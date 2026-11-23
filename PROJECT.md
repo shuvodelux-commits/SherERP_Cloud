@@ -1,3 +1,20 @@
+## 23 November 2026 — final exact-head CI verified; independent review still pending (13:45 Bangladesh; documentation-only)
+
+**Current main:** `51178bb509a72ced6e42d872d5c3bc15ebf60301`. Fresh direct REST open-PR inventory returned exactly one open PR: [#900](https://github.com/shuvodelux-commits/SherERP_Cloud/pull/900), directly targeting `main`, non-draft, mergeable and conflict-free. Exact base is the current main SHA; exact pre-snapshot head is `09ca4d3a1cd9b22b4dc99b9a8d26b9947a87cf67`, four commits ahead and zero behind. Compare lists only `PROJECT.md` (+40/-0).
+
+**Exact-head CI for `09ca4d3`:** GitHub returned 81/81 check runs completed successfully, all tied to that exact SHA. The commit-scoped pull_request workflow query returned 74 runs; latest-attempt jobs were fetched for all 74 runs using the latest-attempt filter, yielding 81/81 successful jobs and no failed steps. Mandatory contexts passed: `m00-audit` (19/19 steps), `Fast PR confidence` (12/12), and `Verify source, Worker and safe preview configuration` (12/12). The eight-job local-only Workerd/D1 workflow and 14-step Chromium desktop/mobile/A4 workflow both completed successfully. These use isolated CI resources and do not establish live Shop D1 acceptance.
+
+**Review gate:** PR #900 still has zero submitted reviews, approvals, review comments, conversation comments, review threads or requested reviewers. Active ruleset `27454206` requires the three named status contexts and review-thread resolution; it sets zero minimum approvals, requires extra approval for unattributed changes, and has no bypass actors (`current_user_can_bypass=never`). The owner's stricter fully-reviewed merge requirement remains unmet. The separate legacy branch-protection endpoint is inaccessible to this integration (HTTP 403); do not claim that endpoint was verified. No merge was performed.
+
+**Main CI:** Current main exposes one successful `Workers Builds: shererp` check, zero GitHub Actions workflow runs and zero legacy combined-status entries. Full current-main Node, Workerd/D1, accounting, authentication, source and browser CI is not independently certified by those endpoints.
+
+**Parallel gate:** Re-read current `AGENTS.md`, `docs/WORKSTREAMS.md`, `docs/PARALLEL_EXECUTION.md`, `docs/M03_PARALLEL_READINESS.md`, `.github/pull_request_template.md`, issue [#456](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/456), and P0 [#690](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/690). Parallel preparation remains READY; shared financial transaction writers remain BLOCKED. M03 is the sole shared schema/repository/RPC/atomic-posting integrator; M02 source reconciliation and M04 authorization remain dependencies. #690 remains open with incomplete hosted end-to-end MVP acceptance. Its latest operational evidence is historical, not a fresh live D1 inspection.
+
+**Safety boundary:** Documentation/GitHub-only. No remote D1 reads, writes or migrations; no financial posting; no Cloudflare staging secrets/build-variable changes; no deployment; no Mohim_ERP source changes. Production financial ERP remains NO-GO pending all source, shared-kernel, authentication, accounting, hosted acceptance, M10/M11 and separate owner release gates.
+
+**Snapshot commit note:** This entry is being added to PR #900 from parent head `09ca4d3`. It will create a new PR head; re-fetch that new head's exact checks and jobs before any merge. The independent-review gate remains open.
+---
+
 ## 23 November 2026 — exact-head CI completed; review still pending (12:03 Bangladesh; development only)
 
 **Verified main:** `51178bb509a72ced6e42d872d5c3bc15ebf60301`. Repository default branch remains `main`. Direct repository-scoped PR search returned exactly one open PR across all target branches: [#900 — Refresh PROJECT.md GitHub snapshot](https://github.com/shuvodelux-commits/SherERP_Cloud/pull/900). It targets main directly, is non-draft, mergeable and conflict-free; no stacked dependency. Before this documentation update, its exact head was `20f60da95b2cb8075925ed03e090cc40d912fd35`, three commits ahead and zero behind; only `PROJECT.md` is changed.
