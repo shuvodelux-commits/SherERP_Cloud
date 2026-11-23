@@ -1,3 +1,20 @@
+## 23 November 2026 — exact-head CI completed; review still pending (12:03 Bangladesh; development only)
+
+**Verified main:** `51178bb509a72ced6e42d872d5c3bc15ebf60301`. Repository default branch remains `main`. Direct repository-scoped PR search returned exactly one open PR across all target branches: [#900 — Refresh PROJECT.md GitHub snapshot](https://github.com/shuvodelux-commits/SherERP_Cloud/pull/900). It targets main directly, is non-draft, mergeable and conflict-free; no stacked dependency. Before this documentation update, its exact head was `20f60da95b2cb8075925ed03e090cc40d912fd35`, three commits ahead and zero behind; only `PROJECT.md` is changed.
+
+**Exact-head CI for parent `20f60da`:** GitHub returned 81 individual check runs, all completed successfully and all attached to that exact SHA. The PR commit workflow query returned 74 pull_request workflows; latest-attempt jobs were fetched for all 74 workflows, yielding 81 jobs, all successful. There were zero failed, queued or running jobs. Mandatory contexts passed: `m00-audit` (19/19 steps), `Fast PR confidence` (12/12), and `Verify source, Worker and safe preview configuration` (12/12). The local-only Workerd/D1 integration workflow completed all eight jobs, including six exact-coverage shards and read-only adapter tests; the preserved-UI Chromium desktop/mobile/A4 print workflow also completed successfully. These are isolated CI resources, not live Shop D1 acceptance.
+
+**Review gate remains open:** PR #900 has zero submitted reviews, zero independent approvals, zero review threads, zero comments and no requested reviewers. Its checklist explicitly requires independent review. Do not self-approve or bypass. Active ruleset `27454206` requires `m00-audit`, `Fast PR confidence`, `Verify source, Worker and safe preview configuration`, and review-thread resolution; it has zero configured minimum approvals, requires extra approval for unattributed changes, and has no bypass actors (`current_user_can_bypass=never`). The owner's stricter independent-review condition still applies. No merge has been performed.
+
+**Main CI evidence:** Current main's check-runs endpoint returned one successful `Workers Builds: shererp` check. The Actions workflow-runs query returned zero GitHub Actions runs for main, and the legacy combined-status endpoint returned zero status entries. Full current-main Node, Workerd/D1, accounting, authentication, source and browser CI is therefore not independently certified by these endpoints.
+
+**Parallel workstream gate:** Current `AGENTS.md`, `docs/WORKSTREAMS.md`, `docs/PARALLEL_EXECUTION.md`, `docs/M03_PARALLEL_READINESS.md`, `.github/pull_request_template.md`, and issue [#456](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/456) were re-read. Parallel preparation is READY; shared financial transaction writers remain BLOCKED. M03 remains the sole integrator for shared `src/db`, migrations, `src/rpc`, Worker bindings, stock/invoice IDs and atomic posting. M02 source reconciliation and M04 authenticated authority remain dependencies. Issue [#690](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/690) remains open; its latest recorded operational evidence is historical and is not a fresh live D1 inspection.
+
+**Operational boundary:** This is a GitHub/documentation-only monitor. No remote D1 read/write or migration, financial posting, Cloudflare Build variable/secret change, Worker deployment, or Mohim_ERP source modification was performed. Production financial activation remains NO-GO pending full M02/M03/M04, accounting, M10/M11 and hosted authenticated acceptance plus separate owner release approval.
+
+**Snapshot commit note:** This entry is being added to the documentation PR from parent head `20f60da`. The resulting new PR head must receive its own exact-head CI and review/protection recheck before any merge. After a permitted merge, verify this content directly on `main`.
+---
+
 # SherERP Cloud — Project Status, Handoff & Task Board
 
 ## 23 November 2026 — refreshed GitHub monitor snapshot (10:50 Bangladesh; development only; no release authorization)
