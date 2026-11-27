@@ -11,6 +11,7 @@ import {createOwnerSupplier,readOwnerSupplierBootstrap,
   recordOwnerSupplierOpening} from './db/m03-owner-supplier-create.js';
 import {createOwnerCustomer,readOwnerCustomerBootstrap,readOwnerPosCustomers}
   from './db/m03-owner-customer.js';
+import {readOwnerPartiesDirectory} from './db/m03-owner-parties-read.js';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,
   postOwnerCreditPurchase,readOwnerPurchaseBootstrap,readOwnerPurchaseHistory,
   readOwnerPurchaseDetail} from './db/m03-owner-mvp-purchase.js';
@@ -189,6 +190,20 @@ app.post('/api/owner/customers',protectLogin,limitBody,async c=>{
   if(result.status==='denied')return c.json({success:false,message:'Owner Customer access denied.'},403);
   if(result.status==='conflict')return c.json({success:false,message:'Customer save was already used with different details.'},409);
   return c.json({success:false,message:'Customer master unavailable.'},503);
+});
+
+// Unified Shop-scoped Party directory (Suppliers + optional Customers, strictly gross).
+const ownerPartiesEnabled=env=>cleanProductsEnabled(env)&&env.OWNER_PARTIES_ENABLED==='true';
+app.get('/api/owner/parties',protectLogin,async c=>{
+  if(!ownerPartiesEnabled(c.env))return c.notFound();
+  const ctx=await verifiedOwnerPurchaseContext(c);
+  if(!ctx)return c.json({success:false,message:'Owner session required.'},401);
+  try{
+    const data=await readOwnerPartiesDirectory(ctx.scope.shopDb,{
+      includeCustomers:ownerCustomerEnabled(c.env),
+    });
+    return c.json({success:true,data});
+  }catch{return c.json({success:false,message:'Party directory unavailable.'},503);}
 });
 
 // Actual private clean-Shop Supplier master; no financial balances are posted.
