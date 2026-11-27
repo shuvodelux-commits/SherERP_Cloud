@@ -111,6 +111,7 @@ export function patchOwnerApp(html){
         document.getElementById('owner-data-notice').textContent =
           'Shop storage verified at sign-in.';
         ownerSupportActivityInit_(session);
+        window.__ownerAnalyticsEnabled = session.analyticsEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -541,18 +542,20 @@ export function patchOwnerApp(html){
   }
 
   function serverCall(fnName) {
-    if (fnName === 'getDayBookTransactions')
-      return postOwnerQuery_('/api/owner/daybook/transactions', arguments[2], 'Day Book data is unavailable.');
-    if (fnName === 'getSalesReport')
-      return postOwnerQuery_('/api/owner/reports/sales', arguments[2], 'Sales report is unavailable.');
-    if (fnName === 'getPurchaseReport')
-      return postOwnerQuery_('/api/owner/reports/purchase', arguments[2], 'Purchase report is unavailable.');
-    if (fnName === 'getCashBankReport')
-      return postOwnerQuery_('/api/owner/reports/cash-bank', arguments[2], 'Cash & Bank report is unavailable.');
-    if (fnName === 'getProfitReport')
-      return postOwnerQuery_('/api/owner/reports/profit', arguments[2], 'Profit report is unavailable.');
-    if (fnName === 'getBalanceSheetReport')
-      return postOwnerQuery_('/api/owner/reports/balance-sheet', { asOf: arguments[2] }, 'Balance sheet is unavailable.');
+    if (window.__ownerAnalyticsEnabled === true) {
+      if (fnName === 'getDayBookTransactions')
+        return postOwnerQuery_('/api/owner/daybook/transactions', arguments[2], 'Day Book data is unavailable.');
+      if (fnName === 'getSalesReport')
+        return postOwnerQuery_('/api/owner/reports/sales', arguments[2], 'Sales report is unavailable.');
+      if (fnName === 'getPurchaseReport')
+        return postOwnerQuery_('/api/owner/reports/purchase', arguments[2], 'Purchase report is unavailable.');
+      if (fnName === 'getCashBankReport')
+        return postOwnerQuery_('/api/owner/reports/cash-bank', arguments[2], 'Cash & Bank report is unavailable.');
+      if (fnName === 'getProfitReport')
+        return postOwnerQuery_('/api/owner/reports/profit', arguments[2], 'Profit report is unavailable.');
+      if (fnName === 'getBalanceSheetReport')
+        return postOwnerQuery_('/api/owner/reports/balance-sheet', { asOf: arguments[2] }, 'Balance sheet is unavailable.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -611,10 +614,10 @@ export function patchOwnerApp(html){
         return Promise.reject(new Error('Invalid Purchase ID.'));
       path='/api/owner/purchases/'+purchaseId;
     }
-    else if (fnName === 'getDashboardStats') path = '/api/owner/dashboard';
-    else if (fnName === 'getDayBookBootstrap') path = '/api/owner/daybook/bootstrap';
-    else if (fnName === 'getReportsBootstrap') path = '/api/owner/reports/bootstrap';
-    else if (fnName === 'getStockReport') path = '/api/owner/reports/stock';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getDashboardStats') path = '/api/owner/dashboard';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getDayBookBootstrap') path = '/api/owner/daybook/bootstrap';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getReportsBootstrap') path = '/api/owner/reports/bootstrap';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getStockReport') path = '/api/owner/reports/stock';
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');

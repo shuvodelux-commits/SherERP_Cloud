@@ -700,6 +700,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
   return session?c.json({
     ...session,
     ...(c.env.OWNER_SUPPORT_AUDIT_ENABLED==='true'?{supportAuditEnabled:true}:{}),
+    ...(c.env.OWNER_ANALYTICS_ENABLED==='true'&&c.env.OWNER_CATALOG_ENABLED==='true'&&c.env.OWNER_MVP_PURCHASE_ENABLED==='true'?{analyticsEnabled:true}:{}),
   }):denied(c);
 });
 
