@@ -1,0 +1,186 @@
+/**
+ * M05 Owner Products, Stock Adjustments, Categories/Units & Stock Lots HTTP installer.
+ * Flag-OFF by default (OWNER_PRODUCTS_MASTER_ENABLED + cleanProductsEnabled).
+ */
+import {
+  updateOwnerProduct,
+  setOwnerProductStatus,
+  adjustOwnerProductStock,
+  addOwnerProductCategory,
+  setOwnerProductCategoryStatus,
+  addOwnerProductUnit,
+  setOwnerProductUnitStatus,
+  readOwnerProductLots,
+  readOwnerUnpricedStockLots,
+  correctOwnerStockLotCosts,
+} from '../db/m03-owner-products-master.js';
+
+export function registerOwnerProductsMasterRoutes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {}
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Owner route integration required');
+  }
+
+  const enabled = c => c.env?.OWNER_PRODUCTS_MASTER_ENABLED === 'true' &&
+    c.env?.OWNER_CLEAN_PRODUCTS_ENABLED === 'true' &&
+    c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
+  const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
+  const denied = c => c.json({ success: false, message: 'Owner product write access denied.' }, 403);
+  const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+      return null;
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch { return null; }
+  }
+
+  function mapWriteResult(c, res, okData, errMsg) {
+    if (res.status === 'updated' || res.status === 'created' || res.status === 'adjusted' || res.status === 'corrected') {
+      return c.json({ success: true, data: okData }, res.status === 'created' ? 201 : 200);
+    }
+    if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+    if (res.status === 'denied') return denied(c);
+    if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found in this Shop.' }, 404);
+    if (res.status === 'conflict') return c.json({ success: false, message: res.message || 'Conflict.' }, 409);
+    return unavailable(c, errMsg);
+  }
+
+  app.post('/api/owner/products/update', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await updateOwnerProduct(ctx.scope, { token: ctx.token, productId: body.productId, payload: body.payload });
+      return mapWriteResult(c, res, { productId: res.productId }, 'Product update unavailable.');
+    } catch { return unavailable(c, 'Product update unavailable.'); }
+  });
+
+  app.post('/api/owner/products/status', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await setOwnerProductStatus(ctx.scope, { token: ctx.token, productId: body.productId, status: body.status });
+      return mapWriteResult(c, res, { productId: res.productId, status: res.productStatus }, 'Product status update unavailable.');
+    } catch { return unavailable(c, 'Product status update unavailable.'); }
+  });
+
+  app.post('/api/owner/products/adjust-stock', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await adjustOwnerProductStock(ctx.scope, {
+        token: ctx.token, productId: body.productId, delta: body.delta, note: body.note,
+      });
+      return mapWriteResult(c, res, { productId: res.productId, stock: res.stock }, 'Stock adjustment unavailable.');
+    } catch { return unavailable(c, 'Stock adjustment unavailable.'); }
+  });
+
+  app.post('/api/owner/products/categories', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await addOwnerProductCategory(ctx.scope, { token: ctx.token, name: body.name });
+      return mapWriteResult(c, res, { id: res.id, name: res.name }, 'Category create unavailable.');
+    } catch { return unavailable(c, 'Category create unavailable.'); }
+  });
+
+  app.post('/api/owner/products/categories/status', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await setOwnerProductCategoryStatus(ctx.scope, { token: ctx.token, categoryId: body.categoryId, status: body.status });
+      return mapWriteResult(c, res, { id: res.id, status: res.categoryStatus }, 'Category status update unavailable.');
+    } catch { return unavailable(c, 'Category status update unavailable.'); }
+  });
+
+  app.post('/api/owner/products/units', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await addOwnerProductUnit(ctx.scope, { token: ctx.token, name: body.name });
+      return mapWriteResult(c, res, { id: res.id, name: res.name }, 'Unit create unavailable.');
+    } catch { return unavailable(c, 'Unit create unavailable.'); }
+  });
+
+  app.post('/api/owner/products/units/status', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await setOwnerProductUnitStatus(ctx.scope, { token: ctx.token, unitId: body.unitId, status: body.status });
+      return mapWriteResult(c, res, { id: res.id, status: res.unitStatus }, 'Unit status update unavailable.');
+    } catch { return unavailable(c, 'Unit status update unavailable.'); }
+  });
+
+  app.get('/api/owner/products/lots/unpriced', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      return c.json({ success: true, data: await readOwnerUnpricedStockLots(ctx.scope.shopDb) });
+    } catch { return unavailable(c, 'Unpriced stock lots unavailable.'); }
+  });
+
+  app.get('/api/owner/products/:productId/lots', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      return c.json({ success: true, data: await readOwnerProductLots(ctx.scope.shopDb, c.req.param('productId')) });
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Product stock lots unavailable.');
+    }
+  });
+
+  app.post('/api/owner/products/lots/correct-cost', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await correctOwnerStockLotCosts(ctx.scope, { token: ctx.token, entries: [body] });
+      return mapWriteResult(c, res, { correctedCount: res.correctedCount, historicalCogsDelta: res.historicalCogsDelta }, 'Lot cost correction unavailable.');
+    } catch { return unavailable(c, 'Lot cost correction unavailable.'); }
+  });
+
+  app.post('/api/owner/products/lots/correct-costs', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    const entries = Array.isArray(body?.entries) ? body.entries : Array.isArray(body?.corrections) ? body.corrections : null;
+    if (!entries) return c.json({ success: false, message: 'Invalid bulk lot correction payload.' }, 400);
+    try {
+      const res = await correctOwnerStockLotCosts(ctx.scope, { token: ctx.token, entries });
+      return mapWriteResult(c, res, { correctedCount: res.correctedCount, historicalCogsDelta: res.historicalCogsDelta }, 'Bulk lot cost correction unavailable.');
+    } catch { return unavailable(c, 'Bulk lot cost correction unavailable.'); }
+  });
+}
