@@ -32,6 +32,8 @@ import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-pro
 import {registerOwnerAnalyticsRoutes} from './modules/m09-owner-analytics-routes.js';
 import {registerOwnerSettingsRoutes} from './modules/m09-owner-settings-routes.js';
 import {registerOwnerProductsMasterRoutes} from './modules/m05-owner-products-master-routes.js';
+import {listOwnerSalesDrafts} from './db/m03-owner-pos-drafts.js';
+import {registerOwnerPosDraftsRoutes} from './modules/m06-owner-pos-drafts-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -401,6 +403,11 @@ registerOwnerProductsMasterRoutes(app,{
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
+registerOwnerPosDraftsRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
 function purchaseError(c,status){
   if(status==='denied')return c.json({success:false,message:'Purchase Owner access denied.'},403);
   if(status==='session-required')return c.json({success:false,
@@ -592,7 +599,11 @@ app.get('/api/owner/pos/drafts',protectLogin,async c=>{
     // There is no draft store for this verified clean new Shop; never
     // fabricate historical drafts or silently claim restored drafts.
     await readOwnerPosBootstrap(ctx.scope.shopDb,{shopName:ctx.shopName});
-    return c.json({success:true,data:[]});
+    if(c.env?.OWNER_POS_DRAFTS_ENABLED==='true'){
+    try{return c.json({success:true,data:await listOwnerSalesDrafts(ctx.scope.shopDb)});}
+    catch{return c.json({success:false,message:'Sales drafts unavailable'},503);}
+  }
+  return c.json({success:true,data:[]});
   }catch{return c.json({success:false,message:'Draft list unavailable'},503);}
 });
 
@@ -717,6 +728,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...(c.env.OWNER_ANALYTICS_ENABLED==='true'&&c.env.OWNER_CATALOG_ENABLED==='true'&&c.env.OWNER_MVP_PURCHASE_ENABLED==='true'?{analyticsEnabled:true}:{}),
     ...(c.env.OWNER_SETTINGS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{settingsEnabled:true}:{}),
     ...(c.env.OWNER_PRODUCTS_MASTER_ENABLED==='true'&&cleanProductsEnabled(c.env)?{productsMasterEnabled:true}:{}),
+    ...(c.env.OWNER_POS_DRAFTS_ENABLED==='true'&&ownerCashPosEnabled(c.env)?{posDraftsEnabled:true}:{}),
   }):denied(c);
 });
 
