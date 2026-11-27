@@ -116,6 +116,7 @@ export function patchOwnerApp(html){
         window.__ownerProductsMasterEnabled = session.productsMasterEnabled === true;
         window.__ownerPosDraftsEnabled = session.posDraftsEnabled === true;
         window.__ownerBankCashEnabled = session.bankCashEnabled === true;
+        window.__ownerExpenseFinanceEnabled = session.expenseFinanceEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -622,6 +623,36 @@ export function patchOwnerApp(html){
       if (fnName === 'saveCashReconciliationExplanation')
         return postOwnerQuery_('/api/owner/cash-reconciliation/explain', { sessionId: arguments[2], phase: arguments[3], entryIds: arguments[4] }, 'Cash explanation save failed.');
     }
+    if (window.__ownerExpenseFinanceEnabled === true) {
+      if (fnName === 'addExpenseCategory')
+        return postOwnerQuery_('/api/owner/expenses/categories', arguments[2], 'Expense category save failed.');
+      if (fnName === 'updateExpenseCategory')
+        return postOwnerQuery_('/api/owner/expenses/categories/update', { categoryId: arguments[2], payload: arguments[3] }, 'Expense category update failed.');
+      if (fnName === 'setExpenseCategoryStatus')
+        return postOwnerQuery_('/api/owner/expenses/categories/status', { categoryId: arguments[2], status: arguments[3] }, 'Expense category status update failed.');
+      if (fnName === 'addExpensePayee')
+        return postOwnerQuery_('/api/owner/expenses/payees', arguments[2], 'Expense payee save failed.');
+      if (fnName === 'updateExpensePayee')
+        return postOwnerQuery_('/api/owner/expenses/payees/update', { payeeId: arguments[2], payload: arguments[3] }, 'Expense payee update failed.');
+      if (fnName === 'setExpensePayeeStatus')
+        return postOwnerQuery_('/api/owner/expenses/payees/status', { payeeId: arguments[2], status: arguments[3] }, 'Expense payee status update failed.');
+      if (fnName === 'addExpense')
+        return postOwnerQuery_('/api/owner/expenses', arguments[2], 'Expense save failed.');
+      if (fnName === 'getExpenseLedger')
+        return postOwnerQuery_('/api/owner/expenses/ledger', arguments[2] || {}, 'Expense ledger unavailable.');
+      if (fnName === 'updateExpense')
+        return postOwnerQuery_('/api/owner/expenses/update', { expenseId: arguments[2], payload: arguments[3] }, 'Expense update failed.');
+      if (fnName === 'addFinancePerson')
+        return postOwnerQuery_('/api/owner/finance/persons', arguments[2], 'Finance person save failed.');
+      if (fnName === 'updateFinancePerson')
+        return postOwnerQuery_('/api/owner/finance/persons/update', { personId: arguments[2], payload: arguments[3] }, 'Finance person update failed.');
+      if (fnName === 'setFinancePersonStatus')
+        return postOwnerQuery_('/api/owner/finance/persons/status', { personId: arguments[2], status: arguments[3] }, 'Finance person status update failed.');
+      if (fnName === 'addFinanceTransaction')
+        return postOwnerQuery_('/api/owner/finance/transactions', arguments[2], 'Finance transaction save failed.');
+      if (fnName === 'getFinanceLedger')
+        return postOwnerQuery_('/api/owner/finance/ledger', arguments[2] || {}, 'Finance ledger unavailable.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -702,6 +733,16 @@ export function patchOwnerApp(html){
     else if (window.__ownerBankCashEnabled === true && fnName === 'getBankAccountsBootstrap') path = '/api/owner/bank/accounts';
     else if (window.__ownerBankCashEnabled === true && fnName === 'getBankTransferHistory') path = '/api/owner/bank/transfers';
     else if (window.__ownerBankCashEnabled === true && fnName === 'getBankLedgerBootstrap') path = '/api/owner/bank/ledger/bootstrap';
+    else if (window.__ownerExpenseFinanceEnabled === true && fnName === 'getExpenseSettingsBootstrap') path = '/api/owner/expenses/settings';
+    else if (window.__ownerExpenseFinanceEnabled === true && fnName === 'getExpensePayeesManagement') path = '/api/owner/expenses/payees';
+    else if (window.__ownerExpenseFinanceEnabled === true && fnName === 'getExpenseBootstrap') path = '/api/owner/expenses/bootstrap';
+    else if (window.__ownerExpenseFinanceEnabled === true && fnName === 'getFinanceBootstrap') path = '/api/owner/finance/bootstrap';
+    else if (window.__ownerExpenseFinanceEnabled === true && fnName === 'getExpenseDetail') {
+      var expIdArg = arguments[2];
+      if (typeof expIdArg !== 'string' || !/^EXP-[A-Za-z0-9_-]{3,28}$/.test(expIdArg))
+        return Promise.reject(new Error('Invalid Expense ID.'));
+      path = '/api/owner/expenses/' + expIdArg;
+    }
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -728,7 +769,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap') {
+            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap' || fnName === 'getExpenseSettingsBootstrap' || fnName === 'getExpensePayeesManagement' || fnName === 'getExpenseBootstrap' || fnName === 'getExpenseDetail' || fnName === 'getFinanceBootstrap') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }
