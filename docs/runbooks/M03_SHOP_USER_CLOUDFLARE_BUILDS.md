@@ -374,6 +374,7 @@ A separate, opt-in protected release value `FIRST_SHOP_CORE_MVP_REFRESH` now acc
 | --- | --- |
 | `SHERERP_FIRST_SHOP_CORE_RELEASE` | `DEVELOPMENT_AUTO` |
 | `SHERERP_DEVELOPMENT_CORE_CONFIRMATION` | `EXISTING_SHOP_CORE_VERIFIED` |
+| `SHERERP_DEVELOPMENT_MODULE_FLAGS` *(optional)* | `ALL_DEV_MODULES` or comma-separated allowlisted `OWNER_*_ENABLED` flags (never enables `OWNER_REDEMPTION_ENABLED` or `OWNER_SUPPORT_AUDIT_ENABLED`; rejected outside `DEVELOPMENT_AUTO`) |
 
 Before setting these values, confirm this is the **already-activated first Shop**: read-only D1 `shop_identity`, 13 migration receipts, approved Supplier overlay, two correct Control/Shop DB bindings and active core flags. This was verified for the existing pilot on 21 November 2026. **Never** use this mode with a new, unverified Shop/D1; first independently provision and verify it. Only the Cloudflare Builds administrator may change protected variables. Do not paste IDs or private reports into public GitHub issues.
 

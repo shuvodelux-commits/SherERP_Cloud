@@ -354,3 +354,52 @@ test('M11: developer confirmation alone cannot silently downgrade to login-only'
  assert.throws(()=>buildShopUserDeployment(env),error=>
    error.code==='RELEASE_MODE_REQUIRED_FOR_CORE');
 });
+
+test('M11: DEVELOPMENT_AUTO allows explicit opt-in module flags via CSV or ALL_DEV_MODULES without enabling forbidden flags',()=>{
+ const csvEnv={...devBuildEnv(),
+  SHERERP_DEVELOPMENT_MODULE_FLAGS:'OWNER_CUSTOMERS_ENABLED, OWNER_ANALYTICS_ENABLED, OWNER_DELETE_ENGINE_ENABLED'};
+ const csvCfg=buildShopUserDeployment(csvEnv);
+ assert.equal(csvCfg.vars.OWNER_CUSTOMERS_ENABLED,'true');
+ assert.equal(csvCfg.vars.OWNER_ANALYTICS_ENABLED,'true');
+ assert.equal(csvCfg.vars.OWNER_DELETE_ENGINE_ENABLED,'true');
+ assert.equal(csvCfg.vars.OWNER_BANK_ENABLED,undefined);
+ assert.equal(csvCfg.vars.OWNER_REDEMPTION_ENABLED,'false');
+ assert.equal(csvCfg.vars.OWNER_SUPPORT_AUDIT_ENABLED,'false');
+
+ const allEnv={...devBuildEnv(),SHERERP_DEVELOPMENT_MODULE_FLAGS:'ALL_DEV_MODULES'};
+ const allCfg=buildShopUserDeployment(allEnv);
+ for(const flag of [
+   'OWNER_CUSTOMERS_ENABLED','OWNER_PARTIES_ENABLED','OWNER_ANALYTICS_ENABLED',
+   'OWNER_SETTINGS_ENABLED','OWNER_PRODUCTS_MASTER_ENABLED','OWNER_POS_DRAFTS_ENABLED',
+   'OWNER_BANK_ENABLED','OWNER_EXPENSE_FINANCE_ENABLED','OWNER_PARTY_COUNTER_ENABLED',
+   'OWNER_RETURNS_EDITS_ENABLED','OWNER_STAFF_VENDORS_ENABLED','OWNER_DELETE_ENGINE_ENABLED',
+   'OWNER_MVP_CASH_RETURN_ENABLED','OWNER_MVP_SUPPLIER_CASH_PAY_ENABLED'
+ ])assert.equal(allCfg.vars[flag],'true',flag);
+ assert.equal(allCfg.vars.OWNER_REDEMPTION_ENABLED,'false');
+ assert.equal(allCfg.vars.OWNER_SUPPORT_AUDIT_ENABLED,'false');
+});
+
+test('M11: SHERERP_DEVELOPMENT_MODULE_FLAGS fails closed on unknown, duplicate, forbidden or non-dev modes',()=>{
+ for(const bad of [
+   'OWNER_REDEMPTION_ENABLED',
+   'OWNER_SUPPORT_AUDIT_ENABLED',
+   'OWNER_UNKNOWN_FLAG_ENABLED',
+   'OWNER_ANALYTICS_ENABLED,OWNER_ANALYTICS_ENABLED',
+   'OWNER_ANALYTICS_ENABLED,',
+   ',OWNER_ANALYTICS_ENABLED',
+   'ALL_DEV_MODULES,OWNER_ANALYTICS_ENABLED',
+   '   '
+ ]){
+   assert.throws(()=>buildShopUserDeployment({
+     ...devBuildEnv(),SHERERP_DEVELOPMENT_MODULE_FLAGS:bad
+   }),error=>error.code==='RELEASE_DEV_FLAGS_INVALID' && !error.message.includes(bad));
+ }
+ for(const env of [
+   {...buildEnv(),SHERERP_DEVELOPMENT_MODULE_FLAGS:'OWNER_ANALYTICS_ENABLED'},
+   {...coreApprovedEnv(),SHERERP_DEVELOPMENT_MODULE_FLAGS:'OWNER_ANALYTICS_ENABLED'},
+   {...refreshApprovedEnv(),SHERERP_DEVELOPMENT_MODULE_FLAGS:'ALL_DEV_MODULES'}
+ ]){
+   assert.throws(()=>buildShopUserDeployment(env),error=>
+     error.code==='RELEASE_DEV_FLAGS_FORBIDDEN');
+ }
+});

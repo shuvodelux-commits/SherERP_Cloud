@@ -140,16 +140,57 @@ export function buildFirstShopCoreCandidate(base,evidence,approval){
   return projectApprovedFirstShopCore(base);
 }
 
+const DEV_OPT_IN_MODULE_FLAGS=Object.freeze([
+  'OWNER_CUSTOMERS_ENABLED',
+  'OWNER_PARTIES_ENABLED',
+  'OWNER_ANALYTICS_ENABLED',
+  'OWNER_SETTINGS_ENABLED',
+  'OWNER_PRODUCTS_MASTER_ENABLED',
+  'OWNER_POS_DRAFTS_ENABLED',
+  'OWNER_BANK_ENABLED',
+  'OWNER_EXPENSE_FINANCE_ENABLED',
+  'OWNER_PARTY_COUNTER_ENABLED',
+  'OWNER_RETURNS_EDITS_ENABLED',
+  'OWNER_STAFF_VENDORS_ENABLED',
+  'OWNER_DELETE_ENGINE_ENABLED',
+  'OWNER_MVP_CASH_RETURN_ENABLED',
+  'OWNER_MVP_SUPPLIER_CASH_PAY_ENABLED'
+]);
+const DEV_OPT_IN_SET=new Set(DEV_OPT_IN_MODULE_FLAGS);
+
+function parseDevModuleFlags(raw){
+  if(raw===undefined)return [];
+  if(typeof raw!=='string'||raw.length===0||raw.length>2000)throw new RangeError('RELEASE_DEV_FLAGS_INVALID');
+  const trimmed=raw.trim();
+  if(!trimmed)throw new RangeError('RELEASE_DEV_FLAGS_INVALID');
+  if(trimmed==='ALL_DEV_MODULES')return [...DEV_OPT_IN_MODULE_FLAGS];
+  const parts=raw.split(',');
+  const out=[];
+  const seen=new Set();
+  for(const part of parts){
+    const name=part.trim();
+    if(!name||!DEV_OPT_IN_SET.has(name)||seen.has(name))
+      throw new RangeError('RELEASE_DEV_FLAGS_INVALID');
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
 /**
  * Existing first-Shop *development* only. The operator must first verify the
  * actual Shop/Control D1 and opt in once in the protected Builds settings.
- * No per-commit SHA/report; always exactly the existing reviewed core flags.
+ * No per-commit SHA/report; always preserves the reviewed core flags and only
+ * allows explicit opt-in development module flags (never Redemption or Support Audit).
  * This never authorizes a commercial production release, DB write or deploy.
  */
-export function buildFirstShopDevelopmentCandidate(base,confirmation){
+export function buildFirstShopDevelopmentCandidate(base,confirmation,devModuleFlags){
   if(confirmation!=='EXISTING_SHOP_CORE_VERIFIED')invalid();
   validateBase(base);
-  return projectApprovedFirstShopCore(base);
+  const enabledFlags=parseDevModuleFlags(devModuleFlags);
+  const candidate=projectApprovedFirstShopCore(base);
+  for(const name of enabledFlags)candidate.vars[name]='true';
+  return candidate;
 }
 
 export async function prepareFirstShopCoreCandidate(base,evidence,approval,root=ROOT){
