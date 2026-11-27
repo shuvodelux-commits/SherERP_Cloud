@@ -7,7 +7,8 @@
  */
 export const ROLES=Object.freeze(['Customer','Supplier','Vendor','Lender','Borrower','Payee','Owner']);
 const SUPPLIER_ID=/^SUP-[0-9]{6,}$/;
-const SOURCE_PARTY_ID=/^PTY-[0-9]{6,}$/;
+const CUSTOMER_ID=/^CUS-[0-9]{6,}$/;
+const SOURCE_PARTY_ID=/^PTY-(?:CUS-)?[0-9]{6,}$/;
 const ROLE_SET=new Set(ROLES);
 const MAX_ROWS=1000;
 const SOURCE_ERROR='Party source data unavailable';
@@ -136,12 +137,18 @@ export function normalizePartyDirectory(raw) {
     }
     const sourceIds={};
     if(row.sourceIds!=null){
-      if(!plainObject(row.sourceIds)||Object.keys(row.sourceIds).some(key=>key!=='Supplier'))
+      if(!plainObject(row.sourceIds)||
+         Object.keys(row.sourceIds).some(key=>key!=='Supplier'&&key!=='Customer'))
         throw new Error(SOURCE_ERROR);
       if(row.sourceIds.Supplier!=null){
         if(!roles.includes('Supplier')||!SUPPLIER_ID.test(row.sourceIds.Supplier))
           throw new Error(SOURCE_ERROR);
         sourceIds.Supplier=row.sourceIds.Supplier;
+      }
+      if(row.sourceIds.Customer!=null){
+        if(!roles.includes('Customer')||!CUSTOMER_ID.test(row.sourceIds.Customer))
+          throw new Error(SOURCE_ERROR);
+        sourceIds.Customer=row.sourceIds.Customer;
       }
     }
     return {
