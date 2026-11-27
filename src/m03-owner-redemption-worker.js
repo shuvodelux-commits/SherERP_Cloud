@@ -29,6 +29,7 @@ import {beginOwnerGoogleLogin,loginOwnerWithGoogle,signOutOwnerBrowser,validateO
 import {hashOpaqueSessionToken} from './auth/session-token.js';
 import {readOwnerSupportAudit} from './auth/m03-support-owner-audit.js';
 import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-profile-routes.js';
+import {registerOwnerAnalyticsRoutes} from './modules/m09-owner-analytics-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -377,6 +378,11 @@ async function verifiedOwnerPurchaseContext(c,subject=false,dashboard=false){
 // default and reuse the current private Owner cookie, Origin and Shop D1 gate.
 // This adds no public RPC, staff account access, invoice printer or D1 migration.
 registerOwnerInvoiceProfileRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
+registerOwnerAnalyticsRoutes(app,{
   protectLogin,
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
