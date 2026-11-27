@@ -114,6 +114,7 @@ export function patchOwnerApp(html){
         window.__ownerAnalyticsEnabled = session.analyticsEnabled === true;
         window.__ownerSettingsEnabled = session.settingsEnabled === true;
         window.__ownerProductsMasterEnabled = session.productsMasterEnabled === true;
+        window.__ownerPosDraftsEnabled = session.posDraftsEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -586,6 +587,18 @@ export function patchOwnerApp(html){
       if (fnName === 'correctInternalStockLotCosts')
         return postOwnerQuery_('/api/owner/products/lots/correct-costs', Array.isArray(arguments[2]) ? { entries: arguments[2] } : arguments[2], 'Bulk stock lot cost correction failed.');
     }
+    if (window.__ownerPosDraftsEnabled === true) {
+      if (fnName === 'saveSalesDraft')
+        return postOwnerQuery_('/api/owner/pos/drafts', arguments[2], 'Draft save failed.');
+      if (fnName === 'updateSalesDraft')
+        return postOwnerQuery_('/api/owner/pos/drafts/update', { draftId: arguments[2], version: arguments[3], payload: arguments[4] }, 'Draft update failed.');
+      if (fnName === 'deleteSalesDraft')
+        return postOwnerQuery_('/api/owner/pos/drafts/delete', { draftId: arguments[2], version: arguments[3], reason: arguments[4] || '' }, 'Draft delete failed.');
+      if (fnName === 'findSalesByPhone')
+        return postOwnerQuery_('/api/owner/pos/phone-history', { phone: arguments[2], customerId: arguments[3] || '' }, 'Phone sales history unavailable.');
+      if (fnName === 'previewPosInvoiceProfit')
+        return postOwnerQuery_('/api/owner/pos/profit-preview', arguments[2], 'Profit preview unavailable.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -657,6 +670,12 @@ export function patchOwnerApp(html){
         return Promise.reject(new Error('Invalid Product ID.'));
       path = '/api/owner/products/' + lotProdId + '/lots';
     }
+    else if (window.__ownerPosDraftsEnabled === true && (fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview')) {
+      var draftIdArg = arguments[2];
+      if (typeof draftIdArg !== 'string' || !/^DRF-[0-9]{6,}$/.test(draftIdArg))
+        return Promise.reject(new Error('Invalid Draft ID.'));
+      path = '/api/owner/pos/drafts/' + draftIdArg + (fnName === 'getSalesDraftPreview' ? '/preview' : '');
+    }
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -683,7 +702,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots') {
+            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }
