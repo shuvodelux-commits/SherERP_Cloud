@@ -120,6 +120,7 @@ export function patchOwnerApp(html){
         window.__ownerPartyCounterEnabled = session.partyCounterEnabled === true;
         window.__ownerReturnsEditsEnabled = session.returnsEditsEnabled === true;
         window.__ownerStaffVendorsEnabled = session.staffVendorsEnabled === true;
+        window.__ownerDeleteEngineEnabled = session.deleteEngineEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -743,6 +744,22 @@ export function patchOwnerApp(html){
       if (fnName === 'receiveProductsFromVendor')
         return postOwnerQuery_('/api/owner/vendors/receive-products', arguments[2], 'Vendor product receipt failed.');
     }
+    var ownerEditPostMap = {
+      updateCustomerPayment: 'customer-payment',
+      updateSupplierPayment: 'supplier-payment',
+      updateFinanceTransaction: 'finance-transaction',
+      updateVendorPayment: 'vendor-payment',
+      updateVendorReceipt: 'vendor-receipt',
+      updateVendorReturn: 'vendor-return',
+      updateVendorReturnReceived: 'vendor-return-received',
+      updateVendorIssue: 'vendor-issue',
+      updateVendorIssueMemo: 'vendor-issue-memo',
+      updateVendorSourcing: 'vendor-sourcing'
+    };
+    if (window.__ownerDeleteEngineEnabled === true && Object.hasOwn(ownerEditPostMap, fnName)) {
+      return postOwnerQuery_('/api/owner/edit-engine/' + ownerEditPostMap[fnName] + '/update',
+        { recordId: arguments[2], payload: arguments[3] }, 'Record update failed.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -895,6 +912,35 @@ export function patchOwnerApp(html){
         return Promise.reject(new Error('Invalid Vendor ID.'));
       path = '/api/owner/vendors/' + vndIdArg;
     }
+    else if (window.__ownerDeleteEngineEnabled === true && Object.hasOwn({
+      getCustomerPaymentForEdit: 'customer-payment',
+      getSupplierPaymentForEdit: 'supplier-payment',
+      getFinanceTransactionForEdit: 'finance-transaction',
+      getVendorPaymentForEdit: 'vendor-payment',
+      getVendorReceiptForEdit: 'vendor-receipt',
+      getVendorReturnForEdit: 'vendor-return',
+      getVendorReturnReceivedForEdit: 'vendor-return-received',
+      getVendorIssueForEdit: 'vendor-issue',
+      getVendorIssueMemoForEdit: 'vendor-issue-memo',
+      getVendorSourcingForEdit: 'vendor-sourcing'
+    }, fnName)) {
+      var editGetMap = {
+        getCustomerPaymentForEdit: 'customer-payment',
+        getSupplierPaymentForEdit: 'supplier-payment',
+        getFinanceTransactionForEdit: 'finance-transaction',
+        getVendorPaymentForEdit: 'vendor-payment',
+        getVendorReceiptForEdit: 'vendor-receipt',
+        getVendorReturnForEdit: 'vendor-return',
+        getVendorReturnReceivedForEdit: 'vendor-return-received',
+        getVendorIssueForEdit: 'vendor-issue',
+        getVendorIssueMemoForEdit: 'vendor-issue-memo',
+        getVendorSourcingForEdit: 'vendor-sourcing'
+      };
+      var editRecId = arguments[2];
+      if (typeof editRecId !== 'string' || !/^[A-Za-z0-9_-]{3,40}$/.test(editRecId))
+        return Promise.reject(new Error('Invalid Record ID.'));
+      path = '/api/owner/edit-engine/' + editGetMap[fnName] + '/' + editRecId;
+    }
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -921,7 +967,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap' || fnName === 'getExpenseSettingsBootstrap' || fnName === 'getExpensePayeesManagement' || fnName === 'getExpenseBootstrap' || fnName === 'getExpenseDetail' || fnName === 'getFinanceBootstrap' || fnName === 'getCounterBootstrap' || fnName === 'getCounterCustomers' || fnName === 'getCounterSuppliers' || fnName === 'getCustomerDetail' || fnName === 'getCustomerPaymentContext' || fnName === 'getInvoicePaymentContext' || fnName === 'getPurchaseReturnHistory' || fnName === 'getReturnHistory' || fnName === 'getPurchaseForUpdate' || fnName === 'getPurchaseForReturn' || fnName === 'getPurchaseReturnDetail' || fnName === 'getSaleForUpdate' || fnName === 'getCustomerInvoicesForReturn' || fnName === 'getReturnBatchDetail' || fnName === 'getReturnDetail' || fnName === 'getReturnForEdit' || fnName === 'getRolesBootstrap' || fnName === 'getUsersBootstrap' || fnName === 'getVendorsBootstrap' || fnName === 'getVendorDetail') {
+            if (fnName.endsWith('ForEdit') || fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap' || fnName === 'getExpenseSettingsBootstrap' || fnName === 'getExpensePayeesManagement' || fnName === 'getExpenseBootstrap' || fnName === 'getExpenseDetail' || fnName === 'getFinanceBootstrap' || fnName === 'getCounterBootstrap' || fnName === 'getCounterCustomers' || fnName === 'getCounterSuppliers' || fnName === 'getCustomerDetail' || fnName === 'getCustomerPaymentContext' || fnName === 'getInvoicePaymentContext' || fnName === 'getPurchaseReturnHistory' || fnName === 'getReturnHistory' || fnName === 'getPurchaseForUpdate' || fnName === 'getPurchaseForReturn' || fnName === 'getPurchaseReturnDetail' || fnName === 'getSaleForUpdate' || fnName === 'getCustomerInvoicesForReturn' || fnName === 'getReturnBatchDetail' || fnName === 'getReturnDetail' || fnName === 'getReturnForEdit' || fnName === 'getRolesBootstrap' || fnName === 'getUsersBootstrap' || fnName === 'getVendorsBootstrap' || fnName === 'getVendorDetail') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }

@@ -40,6 +40,7 @@ import {registerOwnerExpenseFinanceRoutes} from './modules/m08-owner-expense-fin
 import {registerOwnerPartyCounterRoutes} from './modules/m08-owner-party-counter-routes.js';
 import {registerOwnerReturnsEditsRoutes} from './modules/m07-owner-returns-edits-routes.js';
 import {registerOwnerStaffVendorsRoutes} from './modules/m04-owner-staff-vendors-routes.js';
+import {registerOwnerDeleteEngineRoutes} from './modules/m08-owner-delete-engine-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -439,6 +440,11 @@ registerOwnerStaffVendorsRoutes(app,{
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
+registerOwnerDeleteEngineRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
 function purchaseError(c,status){
   if(status==='denied')return c.json({success:false,message:'Purchase Owner access denied.'},403);
   if(status==='session-required')return c.json({success:false,
@@ -772,6 +778,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...(c.env.OWNER_PARTY_COUNTER_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{partyCounterEnabled:true}:{}),
     ...(c.env.OWNER_RETURNS_EDITS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{returnsEditsEnabled:true}:{}),
     ...(c.env.OWNER_STAFF_VENDORS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{staffVendorsEnabled:true}:{}),
+    ...(c.env.OWNER_DELETE_ENGINE_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{deleteEngineEnabled:true}:{}),
   }):denied(c);
 });
 
