@@ -1,0 +1,436 @@
+/**
+ * M03/M08 Owner Bank Accounts, Bank Transfers, Bank Ledger & Cash Reconciliation D1 adapter.
+ * Exact integer paisa accounting with SQL-time shop_identity + shop_owner_write_grant checks.
+ */
+import { hashOpaqueSessionToken } from '../auth/session-token.js';
+
+const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
+const ENTRY_ID = /^BKE-[A-Za-z0-9_-]{4,28}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONEY_RE = /^-?(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
+const ACCOUNT_TYPES = new Set(['Bank', 'MFS', 'CashEquivalent', 'Other']);
+
+const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
+  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
+  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
+    AND g.enabled=1 AND g.token_hash=?
+    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
+
+function cleanText(value, max = 160) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return null;
+  return value.trim();
+}
+
+function parsePaisa(value, { allowNegative = false, allowZero = false } = {}) {
+  const s = String(value ?? '0').trim();
+  if (!MONEY_RE.test(s)) return null;
+  const neg = s.startsWith('-');
+  if (neg && !allowNegative) return null;
+  const digits = neg ? s.slice(1) : s;
+  const [w, f = ''] = digits.split('.');
+  const p = Number(w) * 100 + Number(f.padEnd(2, '0'));
+  const signed = neg ? -p : p;
+  if (!Number.isSafeInteger(signed)) return null;
+  if (!allowZero && signed === 0) return null;
+  return signed;
+}
+
+async function hasTable(db, name) {
+  const row = await db.prepare(
+    `SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`
+  ).bind(name).first();
+  return row?.ok === 1;
+}
+
+async function authContext(scope, token) {
+  if (typeof scope?.shopDb?.batch !== 'function') return null;
+  const digest = await hashOpaqueSessionToken(token);
+  if (!digest) return null;
+  return {
+    db: scope.shopDb,
+    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
+  };
+}
+
+function mapBankAccountRow(r) {
+  return {
+    'Bank Account ID': r.account_id,
+    'Account Name': r.account_name,
+    'Bank Name': r.bank_name || '',
+    'Account Type': r.account_type || 'Bank',
+    'Account Number': r.account_number || '',
+    'Opening Balance': r.opening_paisa / 100,
+    'Current Balance': r.current_balance_paisa / 100,
+    'Status': r.status,
+    'Notes': r.notes || '',
+  };
+}
+
+export async function readOwnerBankAccountsBootstrap(db) {
+  if (!await hasTable(db, 'owner_bank_accounts')) {
+    return { accounts: [], totalBalance: 0 };
+  }
+  const res = await db.prepare(`
+    SELECT account_id, account_name, bank_name, account_type, account_number,
+           opening_paisa, current_balance_paisa, status, notes
+    FROM owner_bank_accounts
+    ORDER BY sequence ASC LIMIT 500
+  `).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Bank accounts unavailable');
+  const accounts = res.results.map(mapBankAccountRow);
+  const totalPaisa = res.results
+    .filter(r => r.status === 'Active')
+    .reduce((sum, r) => sum + r.current_balance_paisa, 0);
+  return { accounts, totalBalance: totalPaisa / 100 };
+}
+
+export async function readOwnerSalesBankAccounts(db) {
+  const { accounts } = await readOwnerBankAccountsBootstrap(db);
+  return accounts
+    .filter(a => a.Status === 'Active')
+    .map(a => ({ id: a['Bank Account ID'], name: a['Account Name'], bankName: a['Bank Name'], currentBalance: a['Current Balance'] }));
+}
+
+export async function addOwnerBankAccount(scope, { token, payload } = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid bank account payload.' };
+  const name = cleanText(payload.accountName ?? payload.name, 120);
+  const bankName = cleanText(payload.bankName ?? '', 120);
+  const accountType = ACCOUNT_TYPES.has(payload.accountType) ? payload.accountType : 'Bank';
+  const accountNumber = cleanText(payload.accountNumber ?? '', 80);
+  const notes = cleanText(payload.notes ?? '', 250);
+  const openingPaisa = parsePaisa(payload.openingBalance ?? '0', { allowNegative: true, allowZero: true });
+  if (!name || bankName === null || accountNumber === null || notes === null || openingPaisa === null) {
+    return { status: 'invalid', message: 'Valid account name and opening balance are required.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const now = Date.now();
+  const id = 'BNK-' + String(now % 1_000_000).padStart(6, '0');
+
+  const [ins, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_bank_accounts(
+        account_id, account_name, bank_name, account_type, account_number,
+        opening_paisa, current_balance_paisa, status, notes, created_at_ms
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
+      WHERE ${AUTH}
+      RETURNING account_id
+    `).bind(id, name, bankName, accountType, accountNumber, openingPaisa, openingPaisa, notes, now, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!ins?.success || !gate?.success) throw new Error('Bank account create unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!ins.results?.length) return { status: 'conflict', message: 'Bank account could not be created.' };
+  return { status: 'created', id };
+}
+
+export async function updateOwnerBankAccount(scope, { token, bankAccountId, payload } = {}) {
+  if (typeof bankAccountId !== 'string' || !BANK_ID.test(bankAccountId)) return { status: 'invalid', message: 'Invalid bank account ID.' };
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid bank account payload.' };
+  const name = cleanText(payload.accountName ?? payload.name, 120);
+  const bankName = cleanText(payload.bankName ?? '', 120);
+  const accountType = ACCOUNT_TYPES.has(payload.accountType) ? payload.accountType : 'Bank';
+  const accountNumber = cleanText(payload.accountNumber ?? '', 80);
+  const notes = cleanText(payload.notes ?? '', 250);
+  if (!name || bankName === null || accountNumber === null || notes === null) {
+    return { status: 'invalid', message: 'Valid bank account details are required.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const [upd, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      UPDATE owner_bank_accounts
+      SET account_name=?, bank_name=?, account_type=?, account_number=?, notes=?
+      WHERE account_id=? AND ${AUTH}
+      RETURNING account_id
+    `).bind(name, bankName, accountType, accountNumber, notes, bankAccountId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!upd?.success || !gate?.success) throw new Error('Bank account update unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!upd.results?.length) return { status: 'not-found' };
+  return { status: 'updated', id: bankAccountId };
+}
+
+export async function setOwnerBankAccountStatus(scope, { token, bankAccountId, status } = {}) {
+  if (typeof bankAccountId !== 'string' || !BANK_ID.test(bankAccountId) || !['Active', 'Inactive'].includes(status)) {
+    return { status: 'invalid', message: 'Invalid bank account ID or status.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const [upd, gate] = await auth.db.batch([
+    auth.db.prepare(`UPDATE owner_bank_accounts SET status=? WHERE account_id=? AND ${AUTH} RETURNING account_id`)
+      .bind(status, bankAccountId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!upd?.success || !gate?.success) throw new Error('Bank status update unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!upd.results?.length) return { status: 'not-found' };
+  return { status: 'updated', id: bankAccountId, accountStatus: status };
+}
+
+export async function readOwnerBankTransfers(db) {
+  if (!await hasTable(db, 'owner_bank_transfers')) return [];
+  const res = await db.prepare(`
+    SELECT t.transfer_id, t.from_account_id, t.to_account_id, t.amount_paisa,
+           t.transfer_date, t.reference_text, t.notes_text,
+           fa.account_name AS from_name, ta.account_name AS to_name
+    FROM owner_bank_transfers t
+    LEFT JOIN owner_bank_accounts fa ON fa.account_id=t.from_account_id
+    LEFT JOIN owner_bank_accounts ta ON ta.account_id=t.to_account_id
+    ORDER BY t.sequence DESC LIMIT 500
+  `).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Bank transfers unavailable');
+  return res.results.map(r => ({
+    transferId: r.transfer_id,
+    fromAccountId: r.from_account_id,
+    fromAccountName: r.from_name || r.from_account_id,
+    toAccountId: r.to_account_id,
+    toAccountName: r.to_name || r.to_account_id,
+    amount: r.amount_paisa / 100,
+    date: r.transfer_date,
+    reference: r.reference_text || '',
+    notes: r.notes_text || '',
+  }));
+}
+
+export async function transferOwnerBankAccounts(scope, { token, ownerSubject, payload } = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid transfer payload.' };
+  const fromId = payload.fromAccountId;
+  const toId = payload.toAccountId;
+  const amountPaisa = parsePaisa(payload.amount, { allowNegative: false, allowZero: false });
+  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date)
+    ? payload.date : new Date().toISOString().slice(0, 10);
+  const reference = cleanText(payload.reference ?? '', 120);
+  const notes = cleanText(payload.notes ?? '', 250);
+  if (typeof fromId !== 'string' || !BANK_ID.test(fromId) || typeof toId !== 'string' || !BANK_ID.test(toId) ||
+      fromId === toId || amountPaisa === null || reference === null || notes === null) {
+    return { status: 'invalid', message: 'Select two distinct bank accounts and a positive amount.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const now = Date.now();
+  const suffix = String(now % 1_000_000).padStart(6, '0');
+  const transferId = 'BTR-' + suffix;
+  const outEntryId = 'BKE-OUT-' + suffix;
+  const inEntryId = 'BKE-IN-' + suffix;
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+
+  const results = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_bank_transfers(transfer_id, from_account_id, to_account_id, amount_paisa, transfer_date, reference_text, notes_text, actor_id, created_at_ms)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+        AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+      RETURNING transfer_id
+    `).bind(transferId, fromId, toId, amountPaisa, date, reference, notes, actorId, now, ...auth.bindings, fromId, toId),
+    auth.db.prepare(`
+      INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
+      SELECT ?, ?, ?, 'Transfer Out', ?, 0, ?, ?, ?, ?, ? WHERE ${AUTH}
+    `).bind(outEntryId, fromId, date, amountPaisa, reference, 'Transfer to ' + toId, notes, actorId, now, ...auth.bindings),
+    auth.db.prepare(`
+      INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
+      SELECT ?, ?, ?, 'Transfer In', 0, ?, ?, ?, ?, ?, ? WHERE ${AUTH}
+    `).bind(inEntryId, toId, date, amountPaisa, reference, 'Transfer from ' + fromId, notes, actorId, now, ...auth.bindings),
+    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa - ? WHERE account_id=? AND ${AUTH}`)
+      .bind(amountPaisa, fromId, ...auth.bindings),
+    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${AUTH}`)
+      .bind(amountPaisa, toId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (results.some(r => r?.success !== true)) throw new Error('Bank transfer unavailable');
+  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) return { status: 'conflict', message: 'One or both bank accounts are inactive or missing.' };
+  return { status: 'created', transferId };
+}
+
+export async function readOwnerBankLedger(db, filters = {}) {
+  const bankAccountId = filters?.bankAccountId;
+  if (typeof bankAccountId !== 'string' || !BANK_ID.test(bankAccountId)) {
+    return { status: 'invalid', message: 'Valid bankAccountId is required.' };
+  }
+  if (!await hasTable(db, 'owner_bank_book')) {
+    return { status: 'ok', data: { entries: [], closingBalance: 0 } };
+  }
+  const acc = await db.prepare(`SELECT opening_paisa, current_balance_paisa FROM owner_bank_accounts WHERE account_id=? LIMIT 1`)
+    .bind(bankAccountId).first();
+  if (!acc) return { status: 'not-found' };
+
+  const res = await db.prepare(`
+    SELECT entry_id, entry_date, entry_type, debit_paisa, credit_paisa,
+           reference_text, description_text, notes_text, reversal_of, is_reversed
+    FROM owner_bank_book
+    WHERE bank_account_id=?
+    ORDER BY entry_date ASC, sequence ASC LIMIT 1000
+  `).bind(bankAccountId).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Bank ledger unavailable');
+
+  let running = acc.opening_paisa;
+  const from = typeof filters.from === 'string' && DATE_RE.test(filters.from) ? filters.from : null;
+  const to = typeof filters.to === 'string' && DATE_RE.test(filters.to) ? filters.to : null;
+  const entries = [];
+  for (const r of res.results) {
+    running += (r.credit_paisa - r.debit_paisa);
+    if (from && r.entry_date < from) continue;
+    if (to && r.entry_date > to) continue;
+    entries.push({
+      entryId: r.entry_id,
+      date: r.entry_date,
+      type: r.entry_type,
+      debit: r.debit_paisa / 100,
+      credit: r.credit_paisa / 100,
+      balance: running / 100,
+      reference: r.reference_text || '',
+      description: r.description_text || '',
+      notes: r.notes_text || '',
+      reversalOf: r.reversal_of || '',
+      isReversed: r.is_reversed === 1,
+    });
+  }
+  return { status: 'ok', data: { entries, openingBalance: acc.opening_paisa / 100, closingBalance: acc.current_balance_paisa / 100 } };
+}
+
+export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payload } = {}) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid bank entry payload.' };
+  const bankAccountId = payload.bankAccountId;
+  const direction = payload.direction === 'debit' || payload.type === 'Withdrawal' ? 'debit' : 'credit';
+  const amountPaisa = parsePaisa(payload.amount, { allowNegative: false, allowZero: false });
+  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date)
+    ? payload.date : new Date().toISOString().slice(0, 10);
+  const entryType = cleanText(payload.type ?? (direction === 'debit' ? 'Manual Debit' : 'Manual Credit'), 80) || 'Manual Entry';
+  const reference = cleanText(payload.reference ?? '', 120);
+  const description = cleanText(payload.description ?? '', 250);
+  const notes = cleanText(payload.notes ?? '', 250);
+  if (typeof bankAccountId !== 'string' || !BANK_ID.test(bankAccountId) || amountPaisa === null ||
+      reference === null || description === null || notes === null) {
+    return { status: 'invalid', message: 'Valid bank account and positive amount are required.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const now = Date.now();
+  const entryId = 'BKE-' + String(now % 1_000_000).padStart(6, '0');
+  const debitPaisa = direction === 'debit' ? amountPaisa : 0;
+  const creditPaisa = direction === 'credit' ? amountPaisa : 0;
+  const deltaPaisa = creditPaisa - debitPaisa;
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+
+  const results = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+      RETURNING entry_id
+    `).bind(entryId, bankAccountId, date, entryType, debitPaisa, creditPaisa, reference, description, notes, actorId, now, ...auth.bindings, bankAccountId),
+    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${AUTH}`)
+      .bind(deltaPaisa, bankAccountId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (results.some(r => r?.success !== true)) throw new Error('Bank manual entry unavailable');
+  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) return { status: 'not-found' };
+  return { status: 'created', entryId };
+}
+
+export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryId, reason = '' } = {}) {
+  if (typeof entryId !== 'string' || !ENTRY_ID.test(entryId)) return { status: 'invalid', message: 'Invalid bank entry ID.' };
+  const cleanReason = cleanText(reason, 250);
+  if (!cleanReason) return { status: 'invalid', message: 'Reversal reason is required.' };
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const orig = await auth.db.prepare(`
+    SELECT entry_id, bank_account_id, debit_paisa, credit_paisa, is_reversed
+    FROM owner_bank_book WHERE entry_id=? LIMIT 1
+  `).bind(entryId).first();
+  if (!orig) return { status: 'not-found' };
+  if (orig.is_reversed === 1) return { status: 'conflict', message: 'Entry was already reversed.' };
+
+  const now = Date.now();
+  const revId = 'BKE-REV-' + String(now % 1_000_000).padStart(6, '0');
+  const today = new Date().toISOString().slice(0, 10);
+  const deltaPaisa = orig.debit_paisa - orig.credit_paisa;
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+
+  const results = await auth.db.batch([
+    auth.db.prepare(`UPDATE owner_bank_book SET is_reversed=1 WHERE entry_id=? AND is_reversed=0 AND ${AUTH} RETURNING entry_id`)
+      .bind(entryId, ...auth.bindings),
+    auth.db.prepare(`
+      INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms)
+      SELECT ?, ?, ?, 'Reversal', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${AUTH}
+    `).bind(revId, orig.bank_account_id, today, orig.credit_paisa, orig.debit_paisa, entryId, 'Reversal of ' + entryId, cleanReason, entryId, actorId, now, ...auth.bindings),
+    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${AUTH}`)
+      .bind(deltaPaisa, orig.bank_account_id, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (results.some(r => r?.success !== true)) throw new Error('Bank reversal unavailable');
+  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) return { status: 'conflict', message: 'Entry already reversed.' };
+  return { status: 'reversed', reversalEntryId: revId };
+}
+
+export async function readOwnerCashReconciliationRows(db) {
+  if (!await hasTable(db, 'owner_mvp_cash_sessions')) return { rows: [], summary: { totalSessions: 0 } };
+  const res = await db.prepare(`
+    SELECT sequence, status, opening_paisa, started_at_ms, closed_at_ms
+    FROM owner_mvp_cash_sessions
+    ORDER BY sequence DESC LIMIT 200
+  `).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Cash reconciliation rows unavailable');
+  const rows = res.results.map(r => ({
+    sessionId: 'CS-' + String(r.sequence).padStart(6, '0'),
+    status: r.status,
+    date: new Date(r.started_at_ms).toISOString().slice(0, 10),
+    openingCash: r.opening_paisa / 100,
+    startedAt: new Date(r.started_at_ms).toISOString(),
+    closedAt: r.closed_at_ms ? new Date(r.closed_at_ms).toISOString() : '',
+  }));
+  return { rows, summary: { totalSessions: rows.length } };
+}
+
+export async function readOwnerCashReconciliationCandidates(db, { sessionId, phase } = {}) {
+  if (typeof sessionId !== 'string' || !sessionId.trim() || !['Opening', 'Closing'].includes(phase)) {
+    return { status: 'invalid', message: 'Valid sessionId and phase (Opening/Closing) are required.' };
+  }
+  let selectedEntryIds = [];
+  if (await hasTable(db, 'owner_cash_reconciliation_explanations')) {
+    const row = await db.prepare(`
+      SELECT entry_ids_json FROM owner_cash_reconciliation_explanations
+      WHERE session_id=? AND phase=? LIMIT 1
+    `).bind(sessionId, phase).first();
+    if (row?.entry_ids_json) selectedEntryIds = JSON.parse(row.entry_ids_json);
+  }
+  return {
+    status: 'ok',
+    data: { sessionId, phase, requiredAmount: 0, requiredDirection: '', selectedEntryIds, candidates: [] },
+  };
+}
+
+export async function saveOwnerCashReconciliationExplanation(scope, { token, ownerSubject, sessionId, phase, entryIds } = {}) {
+  if (typeof sessionId !== 'string' || !sessionId.trim() || !['Opening', 'Closing'].includes(phase) || !Array.isArray(entryIds)) {
+    return { status: 'invalid', message: 'Valid sessionId, phase, and entryIds array are required.' };
+  }
+  const cleanIds = entryIds.map(id => String(id ?? '').trim()).filter(Boolean).slice(0, 100);
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const now = Date.now();
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+
+  const [ins, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_cash_reconciliation_explanations(session_id, phase, entry_ids_json, actor_id, updated_at_ms)
+      SELECT ?, ?, ?, ?, ? WHERE ${AUTH}
+      ON CONFLICT(session_id, phase) DO UPDATE
+        SET entry_ids_json=excluded.entry_ids_json, actor_id=excluded.actor_id, updated_at_ms=excluded.updated_at_ms
+        WHERE ${AUTH}
+    `).bind(sessionId, phase, JSON.stringify(cleanIds), actorId, now, ...auth.bindings, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!ins?.success || !gate?.success) throw new Error('Cash reconciliation explanation unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  return { status: 'saved', sessionId, phase };
+}

@@ -115,6 +115,7 @@ export function patchOwnerApp(html){
         window.__ownerSettingsEnabled = session.settingsEnabled === true;
         window.__ownerProductsMasterEnabled = session.productsMasterEnabled === true;
         window.__ownerPosDraftsEnabled = session.posDraftsEnabled === true;
+        window.__ownerBankCashEnabled = session.bankCashEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -599,6 +600,28 @@ export function patchOwnerApp(html){
       if (fnName === 'previewPosInvoiceProfit')
         return postOwnerQuery_('/api/owner/pos/profit-preview', arguments[2], 'Profit preview unavailable.');
     }
+    if (window.__ownerBankCashEnabled === true) {
+      if (fnName === 'addBankAccount')
+        return postOwnerQuery_('/api/owner/bank/accounts', arguments[2], 'Bank account create failed.');
+      if (fnName === 'updateBankAccount')
+        return postOwnerQuery_('/api/owner/bank/accounts/update', { bankAccountId: arguments[2], payload: arguments[3] }, 'Bank account update failed.');
+      if (fnName === 'setBankAccountStatus')
+        return postOwnerQuery_('/api/owner/bank/accounts/status', { bankAccountId: arguments[2], status: arguments[3] }, 'Bank status update failed.');
+      if (fnName === 'transferBetweenBankAccounts')
+        return postOwnerQuery_('/api/owner/bank/transfers', arguments[2], 'Bank transfer failed.');
+      if (fnName === 'getBankLedger')
+        return postOwnerQuery_('/api/owner/bank/ledger', arguments[2], 'Bank ledger unavailable.');
+      if (fnName === 'addBankManualEntry')
+        return postOwnerQuery_('/api/owner/bank/ledger/manual', arguments[2], 'Bank manual entry failed.');
+      if (fnName === 'reverseBankEntry')
+        return postOwnerQuery_('/api/owner/bank/ledger/reverse', { entryId: arguments[2], reason: arguments[3] }, 'Bank reversal failed.');
+      if (fnName === 'getCashReconciliationRows')
+        return postOwnerQuery_('/api/owner/cash-reconciliation/rows', arguments[2] || {}, 'Cash reconciliation unavailable.');
+      if (fnName === 'getCashReconciliationCandidates')
+        return postOwnerQuery_('/api/owner/cash-reconciliation/candidates', { sessionId: arguments[2], phase: arguments[3], query: arguments[4] || '' }, 'Cash reconciliation candidates unavailable.');
+      if (fnName === 'saveCashReconciliationExplanation')
+        return postOwnerQuery_('/api/owner/cash-reconciliation/explain', { sessionId: arguments[2], phase: arguments[3], entryIds: arguments[4] }, 'Cash explanation save failed.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -676,6 +699,9 @@ export function patchOwnerApp(html){
         return Promise.reject(new Error('Invalid Draft ID.'));
       path = '/api/owner/pos/drafts/' + draftIdArg + (fnName === 'getSalesDraftPreview' ? '/preview' : '');
     }
+    else if (window.__ownerBankCashEnabled === true && fnName === 'getBankAccountsBootstrap') path = '/api/owner/bank/accounts';
+    else if (window.__ownerBankCashEnabled === true && fnName === 'getBankTransferHistory') path = '/api/owner/bank/transfers';
+    else if (window.__ownerBankCashEnabled === true && fnName === 'getBankLedgerBootstrap') path = '/api/owner/bank/ledger/bootstrap';
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -702,7 +728,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview') {
+            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }

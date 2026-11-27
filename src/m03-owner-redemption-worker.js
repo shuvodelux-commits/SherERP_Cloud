@@ -34,6 +34,8 @@ import {registerOwnerSettingsRoutes} from './modules/m09-owner-settings-routes.j
 import {registerOwnerProductsMasterRoutes} from './modules/m05-owner-products-master-routes.js';
 import {listOwnerSalesDrafts} from './db/m03-owner-pos-drafts.js';
 import {registerOwnerPosDraftsRoutes} from './modules/m06-owner-pos-drafts-routes.js';
+import {readOwnerSalesBankAccounts} from './db/m03-owner-bank-cash.js';
+import {registerOwnerBankCashRoutes} from './modules/m08-owner-bank-cash-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -408,6 +410,11 @@ registerOwnerPosDraftsRoutes(app,{
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
+registerOwnerBankCashRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
 function purchaseError(c,status){
   if(status==='denied')return c.json({success:false,message:'Purchase Owner access denied.'},403);
   if(status==='session-required')return c.json({success:false,
@@ -570,8 +577,15 @@ async function ownerSalesHistory(c,sequence=null){
 }
 
 app.get('/api/owner/sales',protectLogin,protectOwnerSales,c=>ownerSalesHistory(c));
-app.get('/api/owner/sales/bank-accounts',protectLogin,protectOwnerSales,c=>
-  salesError(c,501,'SALES_BANK_UNAVAILABLE','Bank payments for Sales invoices are unavailable in this release.'));
+app.get('/api/owner/sales/bank-accounts',protectLogin,protectOwnerSales,async c=>{
+  if(c.env?.OWNER_BANK_ENABLED==='true'&&c.env?.OWNER_WRITE_GRANTS_ENABLED==='true'){
+    const ctx=await verifiedOwnerPurchaseContext(c);
+    if(!ctx)return salesError(c,401,'OWNER_SESSION_REQUIRED','Sign in again to view Bank accounts.');
+    try{return c.json({success:true,data:await readOwnerSalesBankAccounts(ctx.scope.shopDb)});}
+    catch{return salesError(c,503,'SALES_BANK_UNAVAILABLE','Bank accounts unavailable.');}
+  }
+  return salesError(c,501,'SALES_BANK_UNAVAILABLE','Bank payments for Sales invoices are unavailable in this release.');
+});
 app.get('/api/owner/sales/:invoiceId',protectLogin,protectOwnerSales,c=>{
   const sequence=ownerInvoiceSequence(c.req.param('invoiceId'));
   if(sequence===null)return salesError(c,400,'INVALID_INVOICE_ID','Enter a valid invoice ID.');
@@ -729,6 +743,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...(c.env.OWNER_SETTINGS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{settingsEnabled:true}:{}),
     ...(c.env.OWNER_PRODUCTS_MASTER_ENABLED==='true'&&cleanProductsEnabled(c.env)?{productsMasterEnabled:true}:{}),
     ...(c.env.OWNER_POS_DRAFTS_ENABLED==='true'&&ownerCashPosEnabled(c.env)?{posDraftsEnabled:true}:{}),
+    ...(c.env.OWNER_BANK_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{bankCashEnabled:true}:{}),
   }):denied(c);
 });
 
