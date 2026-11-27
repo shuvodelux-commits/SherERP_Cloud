@@ -120,3 +120,57 @@ test('Owner Worker registers analytics routes and frontend maps all 10 RPCs', ()
     assert.ok(builder.includes("'" + rpc + "'"), 'Missing frontend RPC mapping: ' + rpc);
   }
 });
+
+test('analytics snapshot queries canonical 0013 products columns', async () => {
+  const seenSql = [];
+  const db = {
+    prepare(sql) {
+      seenSql.push(sql);
+      return {
+        bind(tableName) {
+          return {
+            async first() {
+              if (sql.includes('sqlite_master') && (tableName === 'products' || tableName === 'owner_mvp_product_stock')) {
+                return { ok: 1 };
+              }
+              return null;
+            },
+          };
+        },
+        async all() {
+          if (sql.includes('FROM products')) {
+            return {
+              success: true,
+              results: [{
+                product_id: 'PRD-000001',
+                product_name: 'Cement Bag',
+                category_name: 'Building',
+                base_unit_name: 'Bag',
+                purchase_price_text: '450',
+                selling_price_text: '520',
+                minimum_stock_text: '10',
+                status: 'Active',
+                qty_micro: 25_000_000,
+              }],
+            };
+          }
+          return { success: true, results: [] };
+        },
+      };
+    },
+  };
+  const { loadOwnerOperationalSnapshot } = await import('../src/db/m03-owner-analytics-snapshot.js');
+  const snap = await loadOwnerOperationalSnapshot(db, { today: '2026-11-27' });
+  const prodSql = seenSql.find(q => q.includes('FROM products'));
+  assert.ok(prodSql, 'Expected products query');
+  assert.match(prodSql, /category_name/);
+  assert.match(prodSql, /base_unit_name/);
+  assert.match(prodSql, /purchase_price_text/);
+  assert.match(prodSql, /selling_price_text/);
+  assert.match(prodSql, /minimum_stock_text/);
+  assert.match(prodSql, /is_deleted\s*=\s*0/);
+  assert.equal(snap.activeProducts.length, 1);
+  assert.equal(snap.activeProducts[0]['Category'], 'Building');
+  assert.equal(snap.activeProducts[0]['Unit'], 'Bag');
+  assert.equal(snap.activeProducts[0]['Current Stock'], 25);
+});
