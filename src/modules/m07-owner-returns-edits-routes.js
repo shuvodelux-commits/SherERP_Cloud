@@ -1,0 +1,271 @@
+/**
+ * M07 Owner Purchase Returns, Sales/Purchase Edits & Full Sales Returns HTTP installer.
+ * Flag-OFF by default (OWNER_RETURNS_EDITS_ENABLED + OWNER_WRITE_GRANTS_ENABLED).
+ */
+import {
+  readOwnerPurchaseForUpdate,
+  updateOwnerPurchase,
+  searchOwnerPurchasesForReturn,
+  readOwnerPurchaseForReturn,
+  completeOwnerPurchaseReturn,
+  readOwnerPurchaseReturnHistory,
+  readOwnerPurchaseReturnDetail,
+  readOwnerSaleForUpdate,
+  updateOwnerSale,
+  searchOwnerCustomersForReturn,
+  readOwnerCustomerInvoicesForReturn,
+  completeOwnerReturnBatch,
+  readOwnerReturnHistory,
+  readOwnerReturnDetail,
+  readOwnerReturnBatchDetail,
+  updateOwnerSalesReturn,
+  deleteOwnerSalesReturn,
+} from '../db/m03-owner-returns-edits.js';
+
+export function registerOwnerReturnsEditsRoutes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {}
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Owner route integration required');
+  }
+
+  const enabled = c => c.env?.OWNER_RETURNS_EDITS_ENABLED === 'true' &&
+    c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
+  const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
+  const denied = c => c.json({ success: false, message: 'Owner edit/return access denied.' }, 403);
+  const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+      return null;
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch { return null; }
+  }
+
+  function mapRes(c, res, okData, errMsg) {
+    if (['created', 'updated', 'deleted'].includes(res.status)) {
+      return c.json({ success: true, data: okData }, res.status === 'created' ? 201 : 200);
+    }
+    if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+    if (res.status === 'denied') return denied(c);
+    if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
+    return unavailable(c, errMsg);
+  }
+
+  // Purchase Edits (2)
+  app.get('/api/owner/purchases/:purchaseId/for-update', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerPurchaseForUpdate(ctx.scope.shopDb, c.req.param('purchaseId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Purchase edit data unavailable.');
+    }
+  });
+
+  app.post('/api/owner/purchases/update', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await updateOwnerPurchase(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, purchaseId: body.purchaseId, payload: body.payload });
+      return mapRes(c, res, { purchaseId: res.purchaseId, logId: res.logId }, 'Purchase update unavailable.');
+    } catch { return unavailable(c, 'Purchase update unavailable.'); }
+  });
+
+  // Purchase Returns (5)
+  app.post('/api/owner/purchase-returns/search', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const body = await readJson(c);
+    try { return c.json({ success: true, data: await searchOwnerPurchasesForReturn(ctx.scope.shopDb, body?.query || '') }); }
+    catch { return unavailable(c, 'Purchase return search unavailable.'); }
+  });
+
+  app.get('/api/owner/purchase-returns/purchase/:purchaseId', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerPurchaseForReturn(ctx.scope.shopDb, c.req.param('purchaseId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Purchase return data unavailable.');
+    }
+  });
+
+  app.post('/api/owner/purchase-returns', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await completeOwnerPurchaseReturn(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, payload: body });
+      return mapRes(c, res, { returnId: res.returnId, totalAmount: res.totalAmount }, 'Purchase return unavailable.');
+    } catch { return unavailable(c, 'Purchase return unavailable.'); }
+  });
+
+  app.get('/api/owner/purchase-returns', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try { return c.json({ success: true, data: await readOwnerPurchaseReturnHistory(ctx.scope.shopDb) }); }
+    catch { return unavailable(c, 'Purchase return history unavailable.'); }
+  });
+
+  app.get('/api/owner/purchase-returns/:returnId', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerPurchaseReturnDetail(ctx.scope.shopDb, c.req.param('returnId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Purchase return detail unavailable.');
+    }
+  });
+
+  // Sale Edits (2)
+  app.get('/api/owner/sales/:invoiceId/for-update', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerSaleForUpdate(ctx.scope.shopDb, c.req.param('invoiceId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Sale edit data unavailable.');
+    }
+  });
+
+  app.post('/api/owner/sales/update', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await updateOwnerSale(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, invoiceId: body.invoiceId, payload: body.payload });
+      return mapRes(c, res, { invoiceId: res.invoiceId, logId: res.logId }, 'Sale update unavailable.');
+    } catch { return unavailable(c, 'Sale update unavailable.'); }
+  });
+
+  // Full Sales Returns (9)
+  app.post('/api/owner/returns/search-customers', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const body = await readJson(c);
+    try { return c.json({ success: true, data: await searchOwnerCustomersForReturn(ctx.scope.shopDb, body?.query || '') }); }
+    catch { return unavailable(c, 'Customer return search unavailable.'); }
+  });
+
+  app.get('/api/owner/returns/customers/:customerId/invoices', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try { return c.json({ success: true, data: await readOwnerCustomerInvoicesForReturn(ctx.scope.shopDb, c.req.param('customerId')) }); }
+    catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Customer return invoices unavailable.');
+    }
+  });
+
+  app.post('/api/owner/returns/batch', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await completeOwnerReturnBatch(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, payload: body });
+      return mapRes(c, res, { batchId: res.batchId, totalAmount: res.totalAmount }, 'Batch return unavailable.');
+    } catch { return unavailable(c, 'Batch return unavailable.'); }
+  });
+
+  app.get('/api/owner/returns/history', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try { return c.json({ success: true, data: await readOwnerReturnHistory(ctx.scope.shopDb) }); }
+    catch { return unavailable(c, 'Return history unavailable.'); }
+  });
+
+  app.get('/api/owner/returns/batches/:batchId', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerReturnBatchDetail(ctx.scope.shopDb, c.req.param('batchId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Return batch detail unavailable.');
+    }
+  });
+
+  app.get('/api/owner/returns/:returnId/for-edit', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerReturnDetail(ctx.scope.shopDb, c.req.param('returnId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Return edit data unavailable.');
+    }
+  });
+
+  app.get('/api/owner/returns/:returnId', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerReturnDetail(ctx.scope.shopDb, c.req.param('returnId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Return detail unavailable.');
+    }
+  });
+
+  app.post('/api/owner/returns/update', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await updateOwnerSalesReturn(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, payload: body });
+      return mapRes(c, res, { returnId: res.returnId, logId: res.logId }, 'Sales return update unavailable.');
+    } catch { return unavailable(c, 'Sales return update unavailable.'); }
+  });
+
+  app.post('/api/owner/returns/delete', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerSalesReturn(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, returnId: body.returnId, reason: body.reason });
+      return mapRes(c, res, { returnId: res.returnId, deleted: true, logId: res.logId }, 'Sales return delete unavailable.');
+    } catch { return unavailable(c, 'Sales return delete unavailable.'); }
+  });
+}
