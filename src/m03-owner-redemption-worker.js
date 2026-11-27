@@ -30,6 +30,7 @@ import {hashOpaqueSessionToken} from './auth/session-token.js';
 import {readOwnerSupportAudit} from './auth/m03-support-owner-audit.js';
 import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-profile-routes.js';
 import {registerOwnerAnalyticsRoutes} from './modules/m09-owner-analytics-routes.js';
+import {registerOwnerSettingsRoutes} from './modules/m09-owner-settings-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -78,6 +79,7 @@ const protect=(flag,rateLimit=true)=>async(c,next)=>{
 };
 
 const limitBody=bodyLimit({maxSize:10240,onError:c=>c.json({error:'Request too large'},413)});
+const limitLogoBody=bodyLimit({maxSize:2306867,onError:c=>c.json({error:'Request too large'},413)});
 async function jsonField(c,key){
   if(c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')return null;
   try{
@@ -385,6 +387,12 @@ registerOwnerInvoiceProfileRoutes(app,{
 registerOwnerAnalyticsRoutes(app,{
   protectLogin,
   limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
+registerOwnerSettingsRoutes(app,{
+  protectLogin,
+  limitBody,
+  limitLogoBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
 function purchaseError(c,status){
@@ -701,6 +709,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...session,
     ...(c.env.OWNER_SUPPORT_AUDIT_ENABLED==='true'?{supportAuditEnabled:true}:{}),
     ...(c.env.OWNER_ANALYTICS_ENABLED==='true'&&c.env.OWNER_CATALOG_ENABLED==='true'&&c.env.OWNER_MVP_PURCHASE_ENABLED==='true'?{analyticsEnabled:true}:{}),
+    ...(c.env.OWNER_SETTINGS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{settingsEnabled:true}:{}),
   }):denied(c);
 });
 

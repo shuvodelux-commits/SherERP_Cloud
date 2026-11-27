@@ -112,6 +112,7 @@ export function patchOwnerApp(html){
           'Shop storage verified at sign-in.';
         ownerSupportActivityInit_(session);
         window.__ownerAnalyticsEnabled = session.analyticsEnabled === true;
+        window.__ownerSettingsEnabled = session.settingsEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -556,6 +557,14 @@ export function patchOwnerApp(html){
       if (fnName === 'getBalanceSheetReport')
         return postOwnerQuery_('/api/owner/reports/balance-sheet', { asOf: arguments[2] }, 'Balance sheet is unavailable.');
     }
+    if (window.__ownerSettingsEnabled === true) {
+      if (fnName === 'updateSettings')
+        return postOwnerQuery_('/api/owner/settings', arguments[2], 'Settings could not be saved.');
+      if (fnName === 'uploadInvoiceLogo')
+        return postOwnerQuery_('/api/owner/settings/invoice-logo', { base64: arguments[2], mimeType: arguments[3] }, 'Logo upload failed.');
+      if (fnName === 'removeInvoiceLogo')
+        return postOwnerQuery_('/api/owner/settings/invoice-logo/remove', {}, 'Logo removal failed.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -618,6 +627,8 @@ export function patchOwnerApp(html){
     else if (window.__ownerAnalyticsEnabled === true && fnName === 'getDayBookBootstrap') path = '/api/owner/daybook/bootstrap';
     else if (window.__ownerAnalyticsEnabled === true && fnName === 'getReportsBootstrap') path = '/api/owner/reports/bootstrap';
     else if (window.__ownerAnalyticsEnabled === true && fnName === 'getStockReport') path = '/api/owner/reports/stock';
+    else if (window.__ownerSettingsEnabled === true && fnName === 'getSettingsBootstrap') path = '/api/owner/settings';
+    else if (window.__ownerSettingsEnabled === true && fnName === 'getInvoiceDesignBootstrap') path = '/api/owner/settings/invoice-design';
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -644,7 +655,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport') {
+            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }
