@@ -29,6 +29,7 @@ import {beginOwnerGoogleLogin,loginOwnerWithGoogle,signOutOwnerBrowser,validateO
 import {hashOpaqueSessionToken} from './auth/session-token.js';
 import {readOwnerSupportAudit} from './auth/m03-support-owner-audit.js';
 import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-profile-routes.js';
+import {registerOwnerAnalyticsRoutes} from './modules/m09-owner-analytics-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -381,6 +382,11 @@ registerOwnerInvoiceProfileRoutes(app,{
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
+registerOwnerAnalyticsRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
 function purchaseError(c,status){
   if(status==='denied')return c.json({success:false,message:'Purchase Owner access denied.'},403);
   if(status==='session-required')return c.json({success:false,
@@ -694,6 +700,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
   return session?c.json({
     ...session,
     ...(c.env.OWNER_SUPPORT_AUDIT_ENABLED==='true'?{supportAuditEnabled:true}:{}),
+    ...(c.env.OWNER_ANALYTICS_ENABLED==='true'&&c.env.OWNER_CATALOG_ENABLED==='true'&&c.env.OWNER_MVP_PURCHASE_ENABLED==='true'?{analyticsEnabled:true}:{}),
   }):denied(c);
 });
 

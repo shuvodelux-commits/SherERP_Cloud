@@ -111,6 +111,7 @@ export function patchOwnerApp(html){
         document.getElementById('owner-data-notice').textContent =
           'Shop storage verified at sign-in.';
         ownerSupportActivityInit_(session);
+        window.__ownerAnalyticsEnabled = session.analyticsEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -520,7 +521,41 @@ export function patchOwnerApp(html){
     return result.data;
   }
 
+  async function postOwnerQuery_(path, payload, unavailable) {
+    var response = await fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload && typeof payload === 'object' ? payload : {})
+    });
+    if (response.status === 401) throw new Error('Your session expired. Sign in again.');
+    if (response.status === 404) {
+      var err404 = new Error('This ERP action is not available yet.');
+      err404.code = 'OWNER_RPC_UNAVAILABLE';
+      throw err404;
+    }
+    var result = await response.json().catch(function () { return null; });
+    if (!response.ok || result?.success !== true)
+      throw new Error(typeof result?.message === 'string' ? result.message : unavailable);
+    return result.data;
+  }
+
   function serverCall(fnName) {
+    if (window.__ownerAnalyticsEnabled === true) {
+      if (fnName === 'getDayBookTransactions')
+        return postOwnerQuery_('/api/owner/daybook/transactions', arguments[2], 'Day Book data is unavailable.');
+      if (fnName === 'getSalesReport')
+        return postOwnerQuery_('/api/owner/reports/sales', arguments[2], 'Sales report is unavailable.');
+      if (fnName === 'getPurchaseReport')
+        return postOwnerQuery_('/api/owner/reports/purchase', arguments[2], 'Purchase report is unavailable.');
+      if (fnName === 'getCashBankReport')
+        return postOwnerQuery_('/api/owner/reports/cash-bank', arguments[2], 'Cash & Bank report is unavailable.');
+      if (fnName === 'getProfitReport')
+        return postOwnerQuery_('/api/owner/reports/profit', arguments[2], 'Profit report is unavailable.');
+      if (fnName === 'getBalanceSheetReport')
+        return postOwnerQuery_('/api/owner/reports/balance-sheet', { asOf: arguments[2] }, 'Balance sheet is unavailable.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -579,6 +614,10 @@ export function patchOwnerApp(html){
         return Promise.reject(new Error('Invalid Purchase ID.'));
       path='/api/owner/purchases/'+purchaseId;
     }
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getDashboardStats') path = '/api/owner/dashboard';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getDayBookBootstrap') path = '/api/owner/daybook/bootstrap';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getReportsBootstrap') path = '/api/owner/reports/bootstrap';
+    else if (window.__ownerAnalyticsEnabled === true && fnName === 'getStockReport') path = '/api/owner/reports/stock';
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -588,6 +627,11 @@ export function patchOwnerApp(html){
     return fetch(path, {method:method,credentials:'same-origin',cache:'no-store'})
       .then(function (response) {
         if (response.status === 401) throw new Error('Your session expired. Sign in again.');
+        if (response.status === 404 && (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport')) {
+          var notReady = new Error('This ERP action is not available yet.');
+          notReady.code = 'OWNER_RPC_UNAVAILABLE';
+          throw notReady;
+        }
         var unavailable = fnName === 'getProductsBootstrap' ? 'Product catalog is unavailable.' :
           fnName === 'getCustomersBootstrap' ? 'Customer list is unavailable.' :
           fnName === 'getSuppliersBootstrap' ? 'Supplier list is unavailable.' :
@@ -600,6 +644,10 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
+            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport') {
+              if (result?.success !== true || !result.data) throw new Error(unavailable);
+              return result.data;
+            }
             if (fnName === 'getSupplierDetail') {
               var detail = result?.data;
               if (result?.success !== true || !['purchase-credit-only','purchase-and-cash-payment'].includes(detail?.scope) ||
