@@ -962,6 +962,7 @@ export function patchOwnerApp(html){
           fnName.startsWith('getPurchase') ? 'Purchase data is unavailable.' :
           fnName === 'getPosBootstrap' || fnName === 'getSalesDraftList' || fnName === 'findInvoice' ? 'POS data is unavailable.' :
           fnName === 'searchInvoicesForReturn' || fnName === 'getInvoiceForReturn' ? 'Returns data is unavailable.' :
+          fnName === 'getDashboardStats' ? 'Dashboard stats unavailable.' :
           fnName === 'getCashSessionSummary' ? 'Cash session data is unavailable.' : 'Owner session is unavailable.';
         if (!response.ok) throw new Error(unavailable);
         return response.json().catch(function () { throw new Error(unavailable); })

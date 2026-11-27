@@ -96,16 +96,17 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
 
   const productRows = hasProducts
     ? await safeAll(db, hasStock
-      ? `SELECT p.product_id, p.product_name, p.category, p.unit,
-                p.purchase_price, p.selling_price, p.minimum_stock, p.status,
+      ? `SELECT p.product_id, p.product_name, p.category_name, p.base_unit_name,
+                p.purchase_price_text, p.selling_price_text, p.minimum_stock_text, p.status,
                 COALESCE(s.quantity_micro, 0) AS qty_micro
          FROM products p
          LEFT JOIN owner_mvp_product_stock s ON s.product_id = p.product_id
+         WHERE p.is_deleted = 0
          ORDER BY p.product_id LIMIT 2000`
-      : `SELECT p.product_id, p.product_name, p.category, p.unit,
-                p.purchase_price, p.selling_price, p.minimum_stock, p.status,
+      : `SELECT p.product_id, p.product_name, p.category_name, p.base_unit_name,
+                p.purchase_price_text, p.selling_price_text, p.minimum_stock_text, p.status,
                 0 AS qty_micro
-         FROM products p ORDER BY p.product_id LIMIT 2000`)
+         FROM products p WHERE p.is_deleted = 0 ORDER BY p.product_id LIMIT 2000`)
     : [];
 
   const lotRows = hasLots
@@ -158,12 +159,12 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   const activeProducts = productRows.map(r => ({
     'Product ID': r.product_id,
     'Product Name': r.product_name || '',
-    'Category': r.category || '',
-    'Unit': r.unit || '',
-    'Purchase Price': Number(r.purchase_price) || 0,
-    'Selling Price': Number(r.selling_price) || 0,
+    'Category': r.category_name || '',
+    'Unit': r.base_unit_name || '',
+    'Purchase Price': Number(r.purchase_price_text) || 0,
+    'Selling Price': Number(r.selling_price_text) || 0,
     'Current Stock': toQty(r.qty_micro),
-    'Minimum Stock': Number(r.minimum_stock) || 0,
+    'Minimum Stock': Number(r.minimum_stock_text) || 0,
     'Status': r.status || 'Active',
   }));
 
