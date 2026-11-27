@@ -113,6 +113,7 @@ export function patchOwnerApp(html){
         ownerSupportActivityInit_(session);
         window.__ownerAnalyticsEnabled = session.analyticsEnabled === true;
         window.__ownerSettingsEnabled = session.settingsEnabled === true;
+        window.__ownerProductsMasterEnabled = session.productsMasterEnabled === true;
         onAuthenticated_({role:'Owner',shopId:session.shopId,shopName:session.dashboard.displayName,
           user:{id:session.shopId,name:session.dashboard.displayName,mobile:'',role:'Owner'}});
       })
@@ -565,6 +566,26 @@ export function patchOwnerApp(html){
       if (fnName === 'removeInvoiceLogo')
         return postOwnerQuery_('/api/owner/settings/invoice-logo/remove', {}, 'Logo removal failed.');
     }
+    if (window.__ownerProductsMasterEnabled === true) {
+      if (fnName === 'updateProduct')
+        return postOwnerQuery_('/api/owner/products/update', { productId: arguments[2], payload: arguments[3] }, 'Product update failed.');
+      if (fnName === 'setProductStatus')
+        return postOwnerQuery_('/api/owner/products/status', { productId: arguments[2], status: arguments[3] }, 'Product status update failed.');
+      if (fnName === 'adjustStock')
+        return postOwnerQuery_('/api/owner/products/adjust-stock', { productId: arguments[2], delta: arguments[3], note: arguments[4] }, 'Stock adjustment failed.');
+      if (fnName === 'addProductCategory')
+        return postOwnerQuery_('/api/owner/products/categories', arguments[2], 'Category save failed.');
+      if (fnName === 'setProductCategoryStatus')
+        return postOwnerQuery_('/api/owner/products/categories/status', { categoryId: arguments[2], status: arguments[3] }, 'Category status update failed.');
+      if (fnName === 'addProductUnit')
+        return postOwnerQuery_('/api/owner/products/units', arguments[2], 'Unit save failed.');
+      if (fnName === 'setProductUnitStatus')
+        return postOwnerQuery_('/api/owner/products/units/status', { unitId: arguments[2], status: arguments[3] }, 'Unit status update failed.');
+      if (fnName === 'correctInternalStockLotCost')
+        return postOwnerQuery_('/api/owner/products/lots/correct-cost', arguments[2], 'Stock lot cost correction failed.');
+      if (fnName === 'correctInternalStockLotCosts')
+        return postOwnerQuery_('/api/owner/products/lots/correct-costs', Array.isArray(arguments[2]) ? { entries: arguments[2] } : arguments[2], 'Bulk stock lot cost correction failed.');
+    }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');
     if (fnName === 'getSaleDetail') {
@@ -629,6 +650,13 @@ export function patchOwnerApp(html){
     else if (window.__ownerAnalyticsEnabled === true && fnName === 'getStockReport') path = '/api/owner/reports/stock';
     else if (window.__ownerSettingsEnabled === true && fnName === 'getSettingsBootstrap') path = '/api/owner/settings';
     else if (window.__ownerSettingsEnabled === true && fnName === 'getInvoiceDesignBootstrap') path = '/api/owner/settings/invoice-design';
+    else if (window.__ownerProductsMasterEnabled === true && fnName === 'getUnpricedInternalStockLots') path = '/api/owner/products/lots/unpriced';
+    else if (window.__ownerProductsMasterEnabled === true && fnName === 'getProductLots') {
+      var lotProdId = arguments[2];
+      if (typeof lotProdId !== 'string' || !/^PRD-[0-9]{6,}$/.test(lotProdId))
+        return Promise.reject(new Error('Invalid Product ID.'));
+      path = '/api/owner/products/' + lotProdId + '/lots';
+    }
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -655,7 +683,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap') {
+            if (fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }
