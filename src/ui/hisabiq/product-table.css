@@ -234,3 +234,229 @@
 @media (prefers-reduced-motion:reduce) {
   #page-products.hpt-page :is(.hpt-category,.hpt-stock-pill,.hpt-column-button,.hpt-chevron) {transition:none!important}
 }
+
+
+/* HisabIQ 4-Tab Products Workspace, KPI Cards, Row Action Menu & Settings Panels */
+#page-products.hpt-page .hpt-original-actions.hpt-view-hidden {display:none!important}
+#page-products.hpt-page .hpt-header {
+  display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;
+  gap:10px 16px;margin:0 0 12px;
+}
+#page-products.hpt-page .hpt-header-copy h1 {
+  margin:0;font:600 20px/26px Geist,'Hind Siliguri',system-ui,sans-serif;
+  color:var(--hds-foreground);letter-spacing:-.015em;
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;
+}
+#page-products.hpt-page .hpt-title-bn,
+#hpt-modal-host .hpt-title-bn {
+  font:400 13px/18px 'Hind Siliguri',Geist,system-ui,sans-serif;
+  color:var(--hds-muted-foreground);
+}
+#page-products.hpt-page .hpt-header-copy p {
+  margin:3px 0 0;font:400 13px/18px Geist,'Hind Siliguri',system-ui,sans-serif;
+  color:var(--hds-muted-foreground);
+}
+#page-products.hpt-page .hpt-header-actions {display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#page-products.hpt-page .hpt-tabs,
+#page-products.hpt-page .hpt-settings-subtabs {
+  display:flex;flex-wrap:nowrap;gap:4px;overflow-x:auto;scrollbar-width:thin;
+  border-bottom:1px solid var(--hds-border);margin:0 0 14px;
+}
+#page-products.hpt-page .hpt-tab {
+  position:relative;flex:0 0 auto;display:inline-flex;align-items:baseline;gap:5px;
+  padding:9px 12px;border:0;border-bottom:2px solid transparent;background:transparent;
+  font:500 13px/18px Geist,'Hind Siliguri',system-ui,sans-serif;
+  color:var(--hds-muted-foreground);cursor:pointer;white-space:nowrap;
+  transition:color 140ms,border-color 140ms;
+}
+#page-products.hpt-page .hpt-tab:hover {color:var(--hds-foreground)}
+#page-products.hpt-page .hpt-tab.hpt-tab-active,
+#page-products.hpt-page .hpt-tab[aria-selected="true"] {
+  color:var(--hds-foreground);border-bottom-color:var(--hds-primary,#0d7c74);font-weight:600;
+}
+#page-products.hpt-page .hpt-tab-bn {font:400 11px/15px 'Hind Siliguri',system-ui,sans-serif;color:var(--hds-helper)}
+#page-products.hpt-page .hpt-summary {
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 14px;
+}
+#page-products.hpt-page .hpt-summary[hidden],
+#page-products.hpt-page .hpt-table-card[hidden],
+#page-products.hpt-page .hpt-subpanel[hidden] {display:none!important}
+#page-products.hpt-page .hpt-kpi {
+  display:flex;flex-direction:column;gap:2px;padding:11px 14px;
+  border:1px solid var(--hds-border);border-radius:12px;
+  background:var(--hds-card);box-shadow:var(--hds-shadow-card);min-width:0;
+}
+#page-products.hpt-page .hpt-kpi-label {
+  font:500 12px/16px Geist,'Hind Siliguri',system-ui,sans-serif;color:var(--hds-muted-foreground);
+  display:flex;flex-wrap:wrap;gap:4px;align-items:baseline;
+}
+#page-products.hpt-page .hpt-kpi-bn {font:400 11px/15px 'Hind Siliguri',system-ui,sans-serif;color:var(--hds-helper)}
+#page-products.hpt-page .hpt-kpi-value {
+  font:600 19px/24px Geist,'Hind Siliguri',system-ui,sans-serif;color:var(--hds-foreground);
+  font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+#page-products.hpt-page .hpt-kpi-sub {font:400 11px/15px Geist,'Hind Siliguri',system-ui,sans-serif;color:var(--hds-helper)}
+#page-products.hpt-page .hpt-tone-warning {color:var(--hds-warning,#b45309)!important}
+#page-products.hpt-page .hpt-tone-danger {color:var(--hds-danger,#be123c)!important}
+#page-products.hpt-page .hpt-tone-ok {color:var(--hds-primary,#0d7c74)!important}
+#page-products.hpt-page .hpt-cell-sub {
+  display:block;font:400 11px/15px Geist,'Hind Siliguri',system-ui,sans-serif;color:var(--hds-helper);
+}
+#page-products.hpt-page .hpt-cell-teal {color:var(--hds-primary,#0d7c74)}
+#page-products.hpt-page .hpt-price-unit {font-weight:400;color:var(--hds-helper);font-size:11.5px}
+#page-products.hpt-page .hpt-badge {
+  display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;
+  font:500 11.5px/15px Geist,'Hind Siliguri',system-ui,sans-serif;white-space:nowrap;
+}
+#page-products.hpt-page .hpt-badge-dot {width:6px;height:6px;border-radius:50%;background:currentColor}
+#page-products.hpt-page .hpt-badge-in {background:rgba(13,124,116,.12);color:#0c6b64}
+#page-products.hpt-page .hpt-badge-low {background:rgba(217,119,6,.14);color:#b45309}
+#page-products.hpt-page .hpt-badge-out {background:rgba(225,29,72,.12);color:#be123c}
+#page-products.hpt-page .hpt-badge-inactive {background:var(--hds-accent);color:var(--hds-muted-foreground)}
+#page-products.hpt-page .hpt-table-footer {
+  display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;
+  border-top:1px solid var(--hds-border);padding:10px 14px;
+  font:400 12px/16px Geist,'Hind Siliguri',system-ui,sans-serif;color:var(--hds-muted-foreground);
+}
+#page-products.hpt-page .hpt-row-menu-btn {
+  display:inline-flex;align-items:center;justify-content:center;
+  width:32px;height:32px;border-radius:6px;border:1px solid transparent;
+  background:transparent;color:var(--hds-muted-foreground);font-size:18px;line-height:1;cursor:pointer;
+}
+#page-products.hpt-page .hpt-row-menu-btn:hover,
+#page-products.hpt-page .hpt-row-menu-btn[aria-expanded="true"] {
+  background:var(--hds-accent);color:var(--hds-foreground);border-color:var(--hds-border);
+}
+#hpt-row-menu {
+  position:fixed;z-index:1200;width:220px;max-width:calc(100vw - 16px);
+  padding:4px 0;border:1px solid var(--hds-border,#dbe3e8);border-radius:9px;
+  background:var(--hds-popover,var(--hds-card,#fff));box-shadow:0 10px 28px rgba(15,23,42,.16);
+  font-family:Geist,'Hind Siliguri',system-ui,sans-serif;
+}
+#hpt-row-menu[hidden] {display:none!important}
+#hpt-row-menu .hpt-row-menu-item {
+  display:block;width:100%;padding:8px 12px;border:0;background:transparent;
+  text-align:left;font:400 13px/18px Geist,'Hind Siliguri',system-ui,sans-serif;
+  color:var(--hds-foreground,#14243b);cursor:pointer;
+}
+#hpt-row-menu .hpt-row-menu-item:hover,
+#hpt-row-menu .hpt-row-menu-item:focus-visible {background:var(--hds-accent,#f1f5f9);outline:none}
+#hpt-row-menu .hpt-row-menu-item.hpt-danger {color:#be123c}
+#hpt-row-menu .hpt-row-menu-divider {height:1px;background:var(--hds-border,#e2e8f0);margin:4px 0}
+#page-products.hpt-page .hpt-btn,
+#hpt-modal-host .hpt-btn {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:34px;padding:6px 12px;border-radius:7px;border:1px solid transparent;
+  font:500 12.5px/18px Geist,'Hind Siliguri',system-ui,sans-serif;cursor:pointer;white-space:nowrap;
+}
+#page-products.hpt-page .hpt-btn-xs {min-height:28px;padding:4px 9px;font-size:12px}
+#page-products.hpt-page .hpt-btn-outline,
+#hpt-modal-host .hpt-btn-outline {
+  border-color:var(--hds-border,#cbd5e1);background:var(--hds-card,#fff);color:var(--hds-foreground,#14243b);
+}
+#page-products.hpt-page .hpt-btn-outline:hover,
+#hpt-modal-host .hpt-btn-outline:hover {background:var(--hds-accent,#f1f5f9)}
+#page-products.hpt-page .hpt-btn-primary,
+#hpt-modal-host .hpt-btn-primary {background:#0d7c74;color:#fff;border-color:#0d7c74}
+#page-products.hpt-page .hpt-btn-primary:hover,
+#hpt-modal-host .hpt-btn-primary:hover {background:#0a665f}
+#page-products.hpt-page .hpt-subpanel {
+  border:1px solid var(--hds-border);border-radius:12px;
+  background:var(--hds-card);box-shadow:var(--hds-shadow-card);overflow:hidden;
+}
+#page-products.hpt-page .hpt-subpanel-toolbar {
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 14px;border-bottom:1px solid var(--hds-border);
+}
+#page-products.hpt-page .hpt-inline-filter {
+  display:inline-flex;align-items:center;gap:8px;font:500 12px/16px Geist,'Hind Siliguri',system-ui,sans-serif;
+  color:var(--hds-muted-foreground);
+}
+#page-products.hpt-page .hpt-inline-filter select {
+  height:34px;border:1px solid var(--hds-border);border-radius:6px;padding:4px 8px;
+  background:var(--hds-card);color:var(--hds-foreground);font:400 12.5px Geist,'Hind Siliguri',system-ui,sans-serif;
+}
+#page-products.hpt-page .hpt-subpanel-meta {display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px;color:var(--hds-muted-foreground)}
+#page-products.hpt-page .hpt-type-pills {display:flex;flex-wrap:wrap;gap:4px}
+#page-products.hpt-page .hpt-subtable-wrap {width:100%;overflow-x:auto;scrollbar-width:thin}
+#page-products.hpt-page .hpt-subtable {width:100%;min-width:680px;border-collapse:collapse;font:400 13px/19px Geist,'Hind Siliguri',system-ui,sans-serif}
+#page-products.hpt-page .hpt-subtable th,
+#page-products.hpt-page .hpt-subtable td {
+  padding:9px 12px;border-bottom:1px solid var(--hds-border);text-align:left;vertical-align:middle;color:var(--hds-foreground);
+}
+#page-products.hpt-page .hpt-subtable th {font-size:12px;font-weight:500;color:var(--hds-muted-foreground);background:var(--hds-background)}
+#page-products.hpt-page .hpt-subtable .hpt-num {text-align:right;font-variant-numeric:tabular-nums}
+#page-products.hpt-page .hpt-short-pill {
+  display:inline-block;padding:2px 8px;border-radius:6px;border:1px solid var(--hds-border);
+  background:var(--hds-background);font:600 12px/16px Geist,monospace;color:var(--hds-foreground);
+}
+#page-products.hpt-page .hpt-setting-add-form {
+  display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px;padding:12px 14px;border-bottom:1px solid var(--hds-border);
+  background:var(--hds-background);
+}
+#page-products.hpt-page .hpt-setting-add-form .hpt-form-field {flex:1 1 180px;min-width:150px}
+#page-products.hpt-page .hpt-setting-actions {display:flex;justify-content:flex-end;gap:6px}
+#page-products.hpt-page .hpt-empty-card,
+#page-products.hpt-page .hpt-loading {padding:28px 16px;text-align:center;color:var(--hds-muted-foreground);font-size:13px}
+#page-products.hpt-page .hpt-empty-card strong {display:block;color:var(--hds-foreground);margin-bottom:4px;font-size:14px}
+#hpt-modal-host {
+  position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;
+  padding:14px;background:rgba(15,23,42,.52);
+}
+#hpt-modal-host[hidden] {display:none!important}
+#hpt-modal-host .hpt-dialog {
+  width:min(540px,100%);max-height:90vh;overflow:auto;
+  border:1px solid var(--hds-border,#dbe3e8);border-radius:12px;
+  background:var(--hds-card,#fff);color:var(--hds-foreground,#14243b);
+  box-shadow:0 20px 44px rgba(15,23,42,.22);font-family:Geist,'Hind Siliguri',system-ui,sans-serif;
+}
+#hpt-modal-host .hpt-dialog-head {
+  display:flex;align-items:flex-start;justify-content:space-between;gap:12px;
+  padding:14px 16px;border-bottom:1px solid var(--hds-border,#e2e8f0);
+}
+#hpt-modal-host .hpt-dialog-head h3 {margin:0;font-size:16px;font-weight:600}
+#hpt-modal-host .hpt-dialog-bn {margin:2px 0 0;font-size:12.5px;color:var(--hds-muted-foreground,#64748b)}
+#hpt-modal-host .hpt-dialog-close {
+  width:32px;height:32px;border:0;border-radius:6px;background:transparent;
+  color:var(--hds-muted-foreground,#64748b);font-size:16px;cursor:pointer;
+}
+#hpt-modal-host .hpt-dialog-body {padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+#hpt-modal-host .hpt-dialog-foot {
+  display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--hds-border,#e2e8f0);
+}
+#hpt-modal-host .hpt-detail-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#hpt-modal-host .hpt-detail-grid > div {
+  padding:8px 10px;border:1px solid var(--hds-border,#e2e8f0);border-radius:8px;background:var(--hds-background,#f8fafc);
+}
+#hpt-modal-host .hpt-detail-grid span {display:block;font-size:11px;color:var(--hds-muted-foreground,#64748b)}
+#hpt-modal-host .hpt-detail-grid strong {display:block;font-size:13px;margin-top:2px}
+#hpt-modal-host .hpt-detail-full {grid-column:1 / -1}
+#page-products.hpt-page .hpt-form-field,
+#hpt-modal-host .hpt-form-field {display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--hds-muted-foreground,#64748b)}
+#page-products.hpt-page .hpt-form-field :is(input,select),
+#hpt-modal-host .hpt-form-field :is(input,select) {
+  height:36px;box-sizing:border-box;padding:6px 10px;border:1px solid var(--hds-border,#cbd5e1);
+  border-radius:6px;background:var(--hds-card,#fff);color:var(--hds-foreground,#14243b);
+  font:400 13px/18px Geist,'Hind Siliguri',system-ui,sans-serif;
+}
+#hpt-modal-host .hpt-field-row,
+#hpt-modal-host .hpt-compound-inputs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#hpt-modal-host .hpt-adjust-current {margin:0;font-size:13px;color:var(--hds-muted-foreground,#475569)}
+#hpt-modal-host .hpt-adjust-preview {
+  padding:9px 12px;border-radius:8px;border:1px solid #b8ded7;background:#eaf8f5;color:#115e59;font-size:13px;
+}
+#hpt-modal-host .hpt-adjust-preview.hpt-preview-invalid {border-color:#fca5a5;background:#fef2f2;color:#b91c1c}
+#page-products.hpt-page .hpt-form-error,
+#hpt-modal-host .hpt-form-error {
+  padding:8px 10px;border-radius:6px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:12.5px;
+}
+@media (max-width:960px) {
+  #page-products.hpt-page .hpt-summary {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+}
+@media (max-width:600px) {
+  #page-products.hpt-page .hpt-kpi {padding:9px 10px}
+  #page-products.hpt-page .hpt-kpi-value {font-size:16px;line-height:21px}
+  #hpt-modal-host .hpt-field-row,
+  #hpt-modal-host .hpt-compound-inputs,
+  #hpt-modal-host .hpt-detail-grid {grid-template-columns:1fr}
+}

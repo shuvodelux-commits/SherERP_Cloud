@@ -165,17 +165,26 @@ export function patchOwnerApp(html){
       return Promise.reject(new Error('Product creation is available from the Products page.'));
     }
     if (ownerProductSaveInProgress) return Promise.reject(new Error('Product save is in progress.'));
-    var fingerprint = JSON.stringify(payload);
+    var extras = typeof window.__hisabiqCollectProductExtras_ === 'function'
+      ? window.__hisabiqCollectProductExtras_()
+      : null;
+    var hasRichMetadata = window.__ownerProductsMasterEnabled === true &&
+      Boolean(extras && (extras.nameBn || extras.unitConfig));
+    var effectivePayload = hasRichMetadata
+      ? Object.assign({}, payload, { nameBn: extras.nameBn || '', unitConfig: extras.unitConfig || null })
+      : payload;
+    var endpoint = hasRichMetadata ? '/api/owner/products/create' : '/api/owner/catalog';
+    var fingerprint = endpoint + '|' + JSON.stringify(effectivePayload);
     if (ownerProductPendingSave?.fingerprint !== fingerprint) {
-      ownerProductPendingSave = {fingerprint:fingerprint,body:JSON.stringify({
-        ...payload,operationId:crypto.randomUUID()
+      ownerProductPendingSave = {fingerprint:fingerprint,endpoint:endpoint,body:JSON.stringify({
+        ...effectivePayload,operationId:crypto.randomUUID()
       })};
     }
     ownerProductSaveInProgress = true;
     var save = document.getElementById('prodSaveBtn');
     save.disabled = true;
     var uncertain = 'Could not confirm save. Retry Save Product.';
-    return fetch('/api/owner/catalog', {method:'POST',credentials:'same-origin',cache:'no-store',
+    return fetch(ownerProductPendingSave.endpoint, {method:'POST',credentials:'same-origin',cache:'no-store',
       headers:{'Content-Type':'application/json'},body:ownerProductPendingSave.body
     }).catch(function () { throw new Error(uncertain); }).then(async function (response) {
       var result = await response.json().catch(function () { throw new Error(uncertain); });
@@ -576,18 +585,35 @@ export function patchOwnerApp(html){
         return postOwnerQuery_('/api/owner/settings/invoice-logo/remove', {}, 'Logo removal failed.');
     }
     if (window.__ownerProductsMasterEnabled === true) {
-      if (fnName === 'updateProduct')
-        return postOwnerQuery_('/api/owner/products/update', { productId: arguments[2], payload: arguments[3] }, 'Product update failed.');
+      if (fnName === 'updateProduct') {
+        var updPayload = Object.assign({}, arguments[3] || {});
+        if (typeof window.__hisabiqCollectProductExtras_ === 'function') {
+          var updExtras = window.__hisabiqCollectProductExtras_();
+          if (updExtras) {
+            if (updPayload.nameBn === undefined) updPayload.nameBn = updExtras.nameBn || '';
+            if (updPayload.unitConfig === undefined && updExtras.hasUnitEditor) updPayload.unitConfig = updExtras.unitConfig;
+          }
+        }
+        return postOwnerQuery_('/api/owner/products/update', { productId: arguments[2], payload: updPayload }, 'Product update failed.');
+      }
       if (fnName === 'setProductStatus')
         return postOwnerQuery_('/api/owner/products/status', { productId: arguments[2], status: arguments[3] }, 'Product status update failed.');
-      if (fnName === 'adjustStock')
-        return postOwnerQuery_('/api/owner/products/adjust-stock', { productId: arguments[2], delta: arguments[3], note: arguments[4] }, 'Stock adjustment failed.');
+      if (fnName === 'adjustStock') {
+        var adjBody = arguments[2] && typeof arguments[2] === 'object'
+          ? arguments[2]
+          : { productId: arguments[2], delta: arguments[3], note: arguments[4] };
+        return postOwnerQuery_('/api/owner/products/adjust-stock', adjBody, 'Stock adjustment failed.');
+      }
       if (fnName === 'addProductCategory')
         return postOwnerQuery_('/api/owner/products/categories', arguments[2], 'Category save failed.');
+      if (fnName === 'updateProductCategory')
+        return postOwnerQuery_('/api/owner/products/categories/update', arguments[2], 'Category update failed.');
       if (fnName === 'setProductCategoryStatus')
         return postOwnerQuery_('/api/owner/products/categories/status', { categoryId: arguments[2], status: arguments[3] }, 'Category status update failed.');
       if (fnName === 'addProductUnit')
         return postOwnerQuery_('/api/owner/products/units', arguments[2], 'Unit save failed.');
+      if (fnName === 'updateProductUnit')
+        return postOwnerQuery_('/api/owner/products/units/update', arguments[2], 'Unit update failed.');
       if (fnName === 'setProductUnitStatus')
         return postOwnerQuery_('/api/owner/products/units/status', { unitId: arguments[2], status: arguments[3] }, 'Unit status update failed.');
       if (fnName === 'correctInternalStockLotCost')
@@ -855,6 +881,17 @@ export function patchOwnerApp(html){
     else if (window.__ownerSettingsEnabled === true && fnName === 'getSettingsBootstrap') path = '/api/owner/settings';
     else if (window.__ownerSettingsEnabled === true && fnName === 'getInvoiceDesignBootstrap') path = '/api/owner/settings/invoice-design';
     else if (window.__ownerProductsMasterEnabled === true && fnName === 'getUnpricedInternalStockLots') path = '/api/owner/products/lots/unpriced';
+    else if (window.__ownerProductsMasterEnabled === true && fnName === 'getAllStockLots') {
+      var allLotsProd = typeof arguments[2] === 'string' && /^PRD-[0-9]{6,}$/.test(arguments[2]) ? arguments[2] : '';
+      path = '/api/owner/products/lots' + (allLotsProd ? '?productId=' + encodeURIComponent(allLotsProd) : '');
+    }
+    else if (window.__ownerProductsMasterEnabled === true && fnName === 'getStockHistory') {
+      var histParams = arguments[2] && typeof arguments[2] === 'object' ? arguments[2] : {};
+      var histQs = [];
+      if (typeof histParams.productId === 'string' && /^PRD-[0-9]{6,}$/.test(histParams.productId)) histQs.push('productId=' + encodeURIComponent(histParams.productId));
+      if (typeof histParams.type === 'string' && histParams.type) histQs.push('type=' + encodeURIComponent(histParams.type));
+      path = '/api/owner/products/history' + (histQs.length ? '?' + histQs.join('&') : '');
+    }
     else if (window.__ownerProductsMasterEnabled === true && fnName === 'getProductLots') {
       var lotProdId = arguments[2];
       if (typeof lotProdId !== 'string' || !/^PRD-[0-9]{6,}$/.test(lotProdId))
@@ -1005,7 +1042,7 @@ export function patchOwnerApp(html){
         return response.json().catch(function () { throw new Error(unavailable); })
           .then(function (result) {
             if (result?.success === false) throw new Error(unavailable);
-            if (fnName.endsWith('ForEdit') || fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap' || fnName === 'getExpenseSettingsBootstrap' || fnName === 'getExpensePayeesManagement' || fnName === 'getExpenseBootstrap' || fnName === 'getExpenseDetail' || fnName === 'getFinanceBootstrap' || fnName === 'getCounterBootstrap' || fnName === 'getCounterCustomers' || fnName === 'getCounterSuppliers' || fnName === 'getCustomerDetail' || fnName === 'getCustomerPaymentContext' || fnName === 'getInvoicePaymentContext' || fnName === 'getPurchaseReturnHistory' || fnName === 'getReturnHistory' || fnName === 'getPurchaseForUpdate' || fnName === 'getPurchaseForReturn' || fnName === 'getPurchaseReturnDetail' || fnName === 'getSaleForUpdate' || fnName === 'getCustomerInvoicesForReturn' || fnName === 'getReturnBatchDetail' || fnName === 'getReturnDetail' || fnName === 'getReturnForEdit' || fnName === 'getRolesBootstrap' || fnName === 'getUsersBootstrap' || fnName === 'getVendorsBootstrap' || fnName === 'getVendorDetail' || fnName === 'getDeletedRecords' || fnName === 'getDeletableModules') {
+            if (fnName.endsWith('ForEdit') || fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getAllStockLots' || fnName === 'getStockHistory' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap' || fnName === 'getExpenseSettingsBootstrap' || fnName === 'getExpensePayeesManagement' || fnName === 'getExpenseBootstrap' || fnName === 'getExpenseDetail' || fnName === 'getFinanceBootstrap' || fnName === 'getCounterBootstrap' || fnName === 'getCounterCustomers' || fnName === 'getCounterSuppliers' || fnName === 'getCustomerDetail' || fnName === 'getCustomerPaymentContext' || fnName === 'getInvoicePaymentContext' || fnName === 'getPurchaseReturnHistory' || fnName === 'getReturnHistory' || fnName === 'getPurchaseForUpdate' || fnName === 'getPurchaseForReturn' || fnName === 'getPurchaseReturnDetail' || fnName === 'getSaleForUpdate' || fnName === 'getCustomerInvoicesForReturn' || fnName === 'getReturnBatchDetail' || fnName === 'getReturnDetail' || fnName === 'getReturnForEdit' || fnName === 'getRolesBootstrap' || fnName === 'getUsersBootstrap' || fnName === 'getVendorsBootstrap' || fnName === 'getVendorDetail' || fnName === 'getDeletedRecords' || fnName === 'getDeletableModules') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
             }
@@ -1031,20 +1068,43 @@ export function patchOwnerApp(html){
             if (fnName === 'getProductsBootstrap') {
               var operational = result.mode === 'operational';
               var products = result.data.map(function (row) {
-                return {'Product ID':row.productId,'Product Name':row.name, 'Brand':row.brand,
-                  'Category':row.category,'Unit':row.unit,'Selling Price':row.listedPrice,
-                  'Purchase Price':row.savedPurchasePrice,'Current Stock':operational ? row.stock : row.stockAtBackup};
+                var stockNum = operational ? row.stock : row.stockAtBackup;
+                var buyNum = Number(row.savedPurchasePrice);
+                var calcVal = operational && Number.isFinite(Number(stockNum)) && Number.isFinite(buyNum)
+                  ? Number((Number(stockNum) * buyNum).toFixed(2)) : null;
+                return {'Product ID':row.productId,'Product Name':row.name,'Product Name BN':row.nameBn || '',
+                  'Brand':row.brand || '','Category':row.category || '','Category Name BN':row.categoryNameBn || '',
+                  'Unit':row.unit || '','Unit Name BN':row.unitNameBn || '','Unit Short Name':row.unitShortName || '',
+                  'Barcode':row.barcode || '','Selling Price':row.listedPrice,
+                  'Purchase Price':row.savedPurchasePrice,'Current Stock':stockNum,
+                  'Stock Display':row.stockDisplay || '','Unit Config':row.unitConfig || null,
+                  'Minimum Stock':row.minStock ?? '','Stock Value':calcVal,
+                  'Status':row.status || 'Active'};
               });
               setOwnerProductsMode_(operational);
               if (operational) {
-                function names(master, field) {
-                  return Array.from(new Set(master.map(function (row) { return row.name; })
-                    .concat(products.map(function (row) { return row[field]; })).filter(Boolean)))
-                    .sort(function (a, b) { return a.localeCompare(b); })
-                    .map(function (name) { return {name:name}; });
+                function mergeMaster(master, field) {
+                  var byKey = new Map();
+                  (master || []).forEach(function (item) {
+                    var n = String(item?.name || '').trim();
+                    if (!n) return;
+                    byKey.set(n.toLowerCase(), Object.assign({ name: n }, item));
+                  });
+                  products.forEach(function (row) {
+                    var n = String(row[field] || '').trim();
+                    if (n && !byKey.has(n.toLowerCase())) byKey.set(n.toLowerCase(), { name: n, status: 'Active' });
+                  });
+                  return Array.from(byKey.values()).sort(function (a, b) { return a.name.localeCompare(b.name); });
                 }
-                return {products:products,units:names(result.units,'Unit'),
-                  categories:names(result.categories,'Category')};
+                var unitsList = mergeMaster(result.units, 'Unit');
+                var categoriesList = mergeMaster(result.categories, 'Category');
+                if (window.prodState) {
+                  window.prodState.allUnits = Array.isArray(result.allUnits) ? result.allUnits : unitsList;
+                  window.prodState.allCategories = Array.isArray(result.allCategories) ? result.allCategories : categoriesList;
+                }
+                return {products:products,units:unitsList,categories:categoriesList,
+                  allUnits:Array.isArray(result.allUnits) ? result.allUnits : unitsList,
+                  allCategories:Array.isArray(result.allCategories) ? result.allCategories : categoriesList};
               }
               return {products:products,units:[],categories:Array.from(new Set(products.map(function (row) {
                 return row.Category;
