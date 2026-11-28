@@ -166,7 +166,7 @@ export function registerOwnerProductsMasterRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = await correctOwnerStockLotCosts(ctx.scope, { token: ctx.token, entries: [body] });
+      const res = await correctOwnerStockLotCosts(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, entries: [body] });
       return mapWriteResult(c, res, { correctedCount: res.correctedCount, historicalCogsDelta: res.historicalCogsDelta }, 'Lot cost correction unavailable.');
     } catch { return unavailable(c, 'Lot cost correction unavailable.'); }
   });
@@ -179,7 +179,7 @@ export function registerOwnerProductsMasterRoutes(
     const entries = Array.isArray(body?.entries) ? body.entries : Array.isArray(body?.corrections) ? body.corrections : null;
     if (!entries) return c.json({ success: false, message: 'Invalid bulk lot correction payload.' }, 400);
     try {
-      const res = await correctOwnerStockLotCosts(ctx.scope, { token: ctx.token, entries });
+      const res = await correctOwnerStockLotCosts(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, entries });
       return mapWriteResult(c, res, { correctedCount: res.correctedCount, historicalCogsDelta: res.historicalCogsDelta }, 'Bulk lot cost correction unavailable.');
     } catch { return unavailable(c, 'Bulk lot cost correction unavailable.'); }
   });
