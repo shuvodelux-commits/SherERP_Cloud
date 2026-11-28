@@ -54,10 +54,14 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
   }
 
   if (includeCustomers && await hasTable(db, 'owner_customer_master')) {
+    const hasCusLedger = await hasTable(db, 'owner_customer_ledger');
+    const dueExpr = hasCusLedger
+      ? `c.opening_paisa + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=c.customer_id AND l.status='Active'), 0)`
+      : `c.current_due_paisa`;
     const cusRes = await db.prepare(`
       SELECT p.party_id AS partyId, p.display_name AS displayName,
              p.phone, p.address, c.customer_id AS customerId,
-             c.status, c.current_due_paisa AS currentDuePaisa
+             c.status, (${dueExpr}) AS currentDuePaisa
       FROM owner_customer_master c
       JOIN parties p ON p.party_id=c.party_id AND p.status='ACTIVE'
       JOIN party_roles r ON r.party_id=c.party_id AND r.role='Customer' AND r.status='ACTIVE'
