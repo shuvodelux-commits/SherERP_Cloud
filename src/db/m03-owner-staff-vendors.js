@@ -375,11 +375,22 @@ export async function readOwnerVendorDetail(db, vendorId) {
   };
 }
 
+const VENDOR_ENTRY_TYPES = Object.freeze(new Set([
+  'Vendor Pay',
+  'Vendor Return',
+  'Vendor Issue',
+  'Vendor Receipt',
+  'Vendor Return Received',
+]));
+
 export async function recordOwnerVendorEntry(scope, {
   token, ownerSubject, vendorId, entryType, amount, method = '', bankAccountId = '',
   items = [], note = '', entryDate = '',
 } = {}) {
   if (typeof vendorId !== 'string' || !ID_RE.test(vendorId)) return { status: 'invalid', message: 'Invalid Vendor ID.' };
+  if (typeof entryType !== 'string' || !VENDOR_ENTRY_TYPES.has(entryType)) {
+    return { status: 'invalid', message: 'Invalid vendor entry type.' };
+  }
   const amountPaisa = amount !== undefined ? parsePositivePaisa(amount) : Math.round(
     (Array.isArray(items) ? items : []).reduce((s, i) => s + (Number(i?.quantity ?? i?.qty ?? 0) * Number(i?.unitPrice ?? i?.price ?? 0)), 0) * 100
   );

@@ -102,7 +102,7 @@ export function registerOwnerPartyCounterRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = await receiveOwnerCustomerPayment(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, ...body });
+      const res = await receiveOwnerCustomerPayment(ctx.scope, { ...body, token: ctx.token, ownerSubject: ctx.ownerSubject });
       return mapRes(c, res, { entryId: res.entryId, amount: res.amount }, 'Customer payment unavailable.');
     } catch { return unavailable(c, 'Customer payment unavailable.'); }
   });
@@ -114,7 +114,7 @@ export function registerOwnerPartyCounterRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = await refundOwnerCustomerAdvance(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, ...body });
+      const res = await refundOwnerCustomerAdvance(ctx.scope, { ...body, token: ctx.token, ownerSubject: ctx.ownerSubject });
       return mapRes(c, res, { entryId: res.entryId, amount: res.amount }, 'Customer refund unavailable.');
     } catch { return unavailable(c, 'Customer refund unavailable.'); }
   });
