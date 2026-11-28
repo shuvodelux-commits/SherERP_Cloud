@@ -41,6 +41,7 @@ import {registerOwnerPartyCounterRoutes} from './modules/m08-owner-party-counter
 import {registerOwnerReturnsEditsRoutes} from './modules/m07-owner-returns-edits-routes.js';
 import {registerOwnerStaffVendorsRoutes} from './modules/m04-owner-staff-vendors-routes.js';
 import {registerOwnerDeleteEngineRoutes} from './modules/m08-owner-delete-engine-routes.js';
+import {registerOwnerPartiesRoutes} from './modules/m03-owner-parties-routes.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -441,6 +442,11 @@ registerOwnerStaffVendorsRoutes(app,{
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
 registerOwnerDeleteEngineRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
+registerOwnerPartiesRoutes(app,{
   protectLogin,
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),

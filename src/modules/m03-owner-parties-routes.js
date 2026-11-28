@@ -1,0 +1,140 @@
+/**
+ * M03/ADR-008 Owner Unified Parties HTTP route installer.
+ * Flag-OFF by default (OWNER_PARTIES_ENABLED + OWNER_CLEAN_PRODUCTS_ENABLED + OWNER_WRITE_GRANTS_ENABLED).
+ * Zero query parameters (strictly compatible with protectLogin's no-query-string guard)
+ * and POST JSON mutations (enforcing protectLogin's same-origin CSRF gate).
+ */
+import {
+  readOwnerPartyDetail,
+  readOwnerPartyRoleLedger,
+} from '../db/m03-owner-parties-read.js';
+import {
+  createOwnerParty,
+  updateOwnerParty,
+  searchOwnerPartyMatches,
+} from '../db/m03-owner-parties-write.js';
+
+export function registerOwnerPartiesRoutes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {}
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Owner Parties route integration required');
+  }
+
+  const enabled = c => c.env?.OWNER_PARTIES_ENABLED === 'true' &&
+    c.env?.OWNER_CLEAN_PRODUCTS_ENABLED === 'true' &&
+    c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
+  const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
+  const denied = c => c.json({ success: false, message: 'Owner Party access denied.' }, 403);
+  const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return null;
+    }
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch { return null; }
+  }
+
+  // Duplicate-awareness match search (POST JSON body, zero query strings)
+  app.post('/api/owner/parties/matches', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const name = typeof body.name === 'string' ? body.name : (typeof body.q === 'string' ? body.q : '');
+    const phone = typeof body.phone === 'string' ? body.phone : '';
+    try {
+      const data = await searchOwnerPartyMatches(ctx.scope.shopDb, { name, phone });
+      return c.json({ success: true, data });
+    } catch { return unavailable(c, 'Party match search unavailable.'); }
+  });
+
+  // Create unified Party with any subset of the 7 roles
+  app.post('/api/owner/parties', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await createOwnerParty(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        input: body,
+      });
+      if (res.status === 'created' || res.status === 'replayed') {
+        return c.json({
+          success: true,
+          data: { partyId: res.partyId, roles: res.roles, sourceIds: res.sourceIds },
+        }, res.status === 'created' ? 201 : 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      return unavailable(c, res.message || 'Party creation unavailable.');
+    } catch { return unavailable(c, 'Party creation unavailable.'); }
+  });
+
+  // Unified Party detail
+  app.get('/api/owner/parties/:partyId', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerPartyDetail(ctx.scope.shopDb, c.req.param('partyId'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Party detail unavailable.');
+    }
+  });
+
+  // Unified per-role chronological ledger (path param :role, zero query strings)
+  app.get('/api/owner/parties/:partyId/ledger/:role', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const data = await readOwnerPartyRoleLedger(ctx.scope.shopDb, c.req.param('partyId'), c.req.param('role'));
+      return data ? c.json({ success: true, data }) : c.notFound();
+    } catch (e) {
+      if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
+      return unavailable(c, 'Party role ledger unavailable.');
+    }
+  });
+
+  // Update Party profile and/or attach additional roles on the same partyId
+  app.post('/api/owner/parties/:partyId/update', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await updateOwnerParty(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        partyId: c.req.param('partyId'),
+        payload: body,
+      });
+      if (res.status === 'updated') {
+        return c.json({
+          success: true,
+          data: { partyId: res.partyId, roles: res.roles, sourceIds: res.sourceIds },
+        }, 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: 'Party not found.' }, 404);
+      if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      return unavailable(c, res.message || 'Party update unavailable.');
+    } catch { return unavailable(c, 'Party update unavailable.'); }
+  });
+}
