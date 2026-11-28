@@ -126,7 +126,10 @@ body:has(#prodModal:not([hidden]) #hapu-details:not([hidden])) #toast:not([hidde
 #prodModal .hapu-result.hapu-error {background:#fff1f1;border-color:#efb6b6;color:#922c33;}
 #prodModal .hapu-nopost {font-size:11px;line-height:18px;color:#915a17;background:#fff9ec;
   border:1px solid #f3e1bc;border-radius:6px;margin:9px 0 0;padding:8px 10px;}
+#prodModal .hapu-nopost.hapu-live-ready {color:#0c5b53;background:#eaf8f5;border-color:#b8ded7;}
+#prodModal .hapu-live-options {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 10px;}
 @media (max-width:600px){
+ #prodModal .hapu-live-options {gap:6px;}
  #prodModal .modal {width:calc(100vw - 12px)!important;max-width:calc(100vw - 12px)!important;}
  #prodModal .hapu-editor {margin:6px 0 8px;}
  #prodModal .modal-footer .btn {white-space:nowrap;font-size:13px;padding-inline:6px;}
