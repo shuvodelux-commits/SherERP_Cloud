@@ -3,6 +3,7 @@
  * All mutations enforce SQL-time shop_identity + shop_owner_write_grant authority.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const LOT_ID = /^LOT-([0-9]{6,})$/;
@@ -146,7 +147,7 @@ export async function addOwnerProductCategory(scope, { token, name } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const id = 'CAT-' + Date.now().toString(36).toUpperCase();
+  const id = nextOwnerRecordId('CAT-');
   const now = new Date().toISOString();
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
@@ -187,7 +188,7 @@ export async function addOwnerProductUnit(scope, { token, name } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const id = 'UNT-' + Date.now().toString(36).toUpperCase();
+  const id = nextOwnerRecordId('UNT-');
   const now = new Date().toISOString();
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`

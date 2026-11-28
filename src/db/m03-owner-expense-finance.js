@@ -4,6 +4,7 @@
  * and strict non-netting gross balances across Lender, Borrower, and Owner roles.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
@@ -73,7 +74,7 @@ export async function addOwnerExpenseCategory(scope, { token, payload } = {}) {
   if (!name || description === null) return { status: 'invalid', message: 'Expense category name is required.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
-  const id = 'EXCAT-' + String(Date.now() % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('EXCAT-');
   const now = new Date().toISOString();
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
@@ -131,7 +132,7 @@ export async function addOwnerExpensePayee(scope, { token, payload } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const id = 'EXPAY-' + String(now % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('EXPAY-', now);
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_expense_payees(payee_id, payee_name, phone, description, status, created_at_ms)
@@ -212,7 +213,7 @@ export async function addOwnerExpense(scope, { token, ownerSubject, payload } = 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const expenseId = 'EXP-' + String(now % 1_000_000).padStart(6, '0');
+  const expenseId = nextOwnerRecordId('EXP-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
@@ -338,7 +339,7 @@ export async function addOwnerFinancePerson(scope, { token, payload } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const id = 'FINP-' + String(now % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('FINP-', now);
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_finance_persons(person_id, person_name, roles_json, phone, description, status, created_at_ms)
@@ -409,7 +410,7 @@ export async function addOwnerFinanceTransaction(scope, { token, ownerSubject, p
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const financeId = 'FIN-' + String(now % 1_000_000).padStart(6, '0');
+  const financeId = nextOwnerRecordId('FIN-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([

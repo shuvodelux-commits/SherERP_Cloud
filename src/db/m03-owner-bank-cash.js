@@ -3,6 +3,7 @@
  * Exact integer paisa accounting with SQL-time shop_identity + shop_owner_write_grant checks.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId, nextOwnerRecordSuffix } from './m03-owner-record-id.js';
 
 const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
 const ENTRY_ID = /^BKE-[A-Za-z0-9_-]{4,28}$/;
@@ -106,7 +107,7 @@ export async function addOwnerBankAccount(scope, { token, payload } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const id = 'BNK-' + String(now % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('BNK-', now);
 
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
@@ -214,7 +215,7 @@ export async function transferOwnerBankAccounts(scope, { token, ownerSubject, pa
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const suffix = String(now % 1_000_000).padStart(6, '0');
+  const suffix = nextOwnerRecordSuffix(now);
   const transferId = 'BTR-' + suffix;
   const outEntryId = 'BKE-OUT-' + suffix;
   const inEntryId = 'BKE-IN-' + suffix;
@@ -313,7 +314,7 @@ export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payl
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const entryId = 'BKE-' + String(now % 1_000_000).padStart(6, '0');
+  const entryId = nextOwnerRecordId('BKE-', now);
   const debitPaisa = direction === 'debit' ? amountPaisa : 0;
   const creditPaisa = direction === 'credit' ? amountPaisa : 0;
   const deltaPaisa = creditPaisa - debitPaisa;
@@ -351,7 +352,7 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
   if (orig.is_reversed === 1) return { status: 'conflict', message: 'Entry was already reversed.' };
 
   const now = Date.now();
-  const revId = 'BKE-REV-' + String(now % 1_000_000).padStart(6, '0');
+  const revId = nextOwnerRecordId('BKE-REV-', now);
   const today = new Date().toISOString().slice(0, 10);
   const deltaPaisa = orig.debit_paisa - orig.credit_paisa;
   const actorId = 'google:' + String(ownerSubject || 'owner');

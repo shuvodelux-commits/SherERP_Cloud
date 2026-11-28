@@ -650,3 +650,71 @@ test('12. route security on real SQLite: client JSON body cannot spoof ownerSubj
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('13. same-millisecond burst writes never collide on UNIQUE record IDs across owner modules', async () => {
+  const h = await openRealOwnerShopDb();
+  const realNow = Date.now;
+  try {
+    const cusId = h.seedCustomer();
+    const fixedNow = realNow();
+    Date.now = () => fixedNow;
+
+    const b1 = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Burst Bank A', bankName: 'DBBL', accountType: 'Bank', openingBalance: '100' },
+    });
+    const b2 = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Burst Bank B', bankName: 'Brac', accountType: 'Bank', openingBalance: '200' },
+    });
+    assert.equal(b1.status, 'created');
+    assert.equal(b2.status, 'created');
+    assert.notEqual(b1.id, b2.id);
+
+    const p1 = await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '50', method: 'Cash', payDate: '2026-11-28',
+    });
+    const p2 = await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '60', method: 'Cash', payDate: '2026-11-28',
+    });
+    assert.equal(p1.status, 'created');
+    assert.equal(p2.status, 'created');
+    assert.notEqual(p1.entryId, p2.entryId);
+
+    const a1 = await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, kind: 'customer-payment', recordId: p1.entryId,
+      payload: { amount: 55, reason: 'Burst 1' },
+    });
+    const a2 = await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, kind: 'customer-payment', recordId: p2.entryId,
+      payload: { amount: 65, reason: 'Burst 2' },
+    });
+    assert.equal(a1.status, 'updated');
+    assert.equal(a2.status, 'updated');
+    assert.notEqual(a1.auditId, a2.auditId);
+
+    const d1 = await saveOwnerSalesDraft(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { customerName: 'A', items: [{ productId: 'PRD-000001', qty: 1, unitPrice: 100 }] },
+    });
+    const d2 = await saveOwnerSalesDraft(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { customerName: 'B', items: [{ productId: 'PRD-000001', qty: 1, unitPrice: 100 }] },
+    });
+    assert.equal(d1.status, 'created');
+    assert.equal(d2.status, 'created');
+    assert.notEqual(d1.draftId, d2.draftId);
+    assert.match(d1.draftId, /^DRF-[0-9]{6,}$/);
+
+    const c1 = await addOwnerProductCategory(h.scope, { token: h.token, name: 'Burst Cat 1' });
+    const c2 = await addOwnerProductCategory(h.scope, { token: h.token, name: 'Burst Cat 2' });
+    assert.equal(c1.status, 'created');
+    assert.equal(c2.status, 'created');
+    assert.notEqual(c1.id, c2.id);
+
+    h.assertIntegrity();
+  } finally {
+    Date.now = realNow;
+    h.close();
+  }
+});

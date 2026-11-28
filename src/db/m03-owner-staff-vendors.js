@@ -5,6 +5,7 @@
  * preserves strictly gross Vendor payable/receivable balances.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const ID_RE = /^[A-Z]{2,5}-[A-Za-z0-9_-]{3,28}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -76,7 +77,7 @@ export async function addOwnerRole(scope, { token, payload } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const id = 'ROL-' + String(now % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('ROL-', now);
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_staff_roles(role_id, role_name, permissions_json, status, created_at_ms)
@@ -169,7 +170,7 @@ export async function createOwnerUser(scope, { token, payload } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const id = 'USR-' + String(now % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('USR-', now);
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms)
@@ -302,7 +303,7 @@ export async function addOwnerVendor(scope, { token, payload } = {}) {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const id = 'VND-' + String(now % 1_000_000).padStart(6, '0');
+  const id = nextOwnerRecordId('VND-', now);
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_vendors(vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms)
@@ -403,7 +404,7 @@ export async function recordOwnerVendorEntry(scope, {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const entryId = 'VLE-' + String(now % 1_000_000).padStart(6, '0');
+  const entryId = nextOwnerRecordId('VLE-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
