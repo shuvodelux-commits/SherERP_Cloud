@@ -1,9 +1,18 @@
 /**
- * M03/M05 Owner Products, Stock Adjustments, Categories/Units & Stock Lots D1 adapter.
+ * M03/M05 Owner Products, Bilingual Metadata, Multi-Unit Configs, Stock Adjustments,
+ * Categories/Units, Stock Lots & Chronological Stock History D1 adapter.
  * All mutations enforce SQL-time shop_identity + shop_owner_write_grant authority.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { createOwnerProduct } from './m03-owner-product-create.js';
+import {
+  normalizeUnitConfig,
+  validateUnitShortName,
+  formatCompoundStock,
+  resolveCompoundQuantityToBase,
+  resolveUnitDisplayMeta,
+} from '../modules/m05-product-unit-display.js';
 
 const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const LOT_ID = /^LOT-([0-9]{6,})$/;
@@ -25,6 +34,10 @@ function cleanText(value, max = 120) {
   return value.trim();
 }
 
+function dhakaTodayIso(ms = Date.now()) {
+  return new Date(ms + 21_600_000).toISOString().slice(0, 10);
+}
+
 function toPaisa(value) {
   const s = String(value ?? '').trim();
   if (!PRICE.test(s)) return null;
@@ -43,12 +56,129 @@ async function authContext(scope, token) {
   };
 }
 
+async function existingTables(db, names) {
+  try {
+    const placeholders = names.map(() => '?').join(',');
+    const res = await db.prepare(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name IN (${placeholders})`
+    ).bind(...names).all();
+    return new Set((res?.results || []).map(r => r?.name).filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+async function loadUnitMetaMap(db) {
+  const tables = await existingTables(db, ['owner_unit_metadata']);
+  const sql = tables.has('owner_unit_metadata')
+    ? `SELECT u.unit_name AS name, COALESCE(m.name_bn,'') AS nameBn, COALESCE(m.short_name,'') AS shortName
+       FROM product_units u LEFT JOIN owner_unit_metadata m ON m.unit_id=u.unit_id`
+    : `SELECT unit_name AS name, '' AS nameBn, '' AS shortName FROM product_units`;
+  const map = new Map();
+  try {
+    const res = await db.prepare(sql).all();
+    for (const r of (res?.results || [])) {
+      if (!r?.name) continue;
+      const fallback = resolveUnitDisplayMeta(r.name);
+      map.set(String(r.name).trim().toLowerCase(), {
+        name: r.name,
+        nameBn: r.nameBn || fallback.nameBn,
+        shortName: r.shortName || fallback.shortName,
+      });
+    }
+  } catch { /* fallback defaults apply */ }
+  return map;
+}
+
+function parseUnitConfigSafe(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch { return null; }
+}
+
+/**
+ * Create a clean-Shop Standard Product with optional Bangla name & multi-unit configuration.
+ * Uses the existing immutable owner_product_create_receipts -> products path, then upserts
+ * additive owner_product_metadata (0027) while keeping products.current_unit_revision = 0.
+ */
+export async function createOwnerProductWithMetadata(scope, { token, ownerSubject, input } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { status: 'invalid', message: 'Invalid product payload.' };
+  }
+  const nameBn = input.nameBn !== undefined ? cleanText(String(input.nameBn ?? ''), 160) : '';
+  if (nameBn === null) return { status: 'invalid', message: 'Invalid Bangla product name.' };
+
+  const baseUnit = typeof input.unit === 'string' && input.unit.trim() ? input.unit.trim() : 'pcs';
+  let normalizedConfig = null;
+  try {
+    normalizedConfig = normalizeUnitConfig(input.unitConfig ?? null, baseUnit);
+  } catch (err) {
+    return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid unit configuration.' };
+  }
+
+  const coreDraft = {
+    operationId: input.operationId,
+    name: input.name,
+    brand: input.brand ?? '',
+    category: input.category ?? '',
+    unit: input.unit ?? '',
+    barcode: input.barcode ?? '',
+    purchasePrice: String(input.purchasePrice ?? '0'),
+    sellingPrice: String(input.sellingPrice ?? '0'),
+    stock: String(input.stock ?? '0'),
+    minStock: String(input.minStock ?? '0'),
+    productType: input.productType ?? 'Standard',
+    components: Array.isArray(input.components) ? input.components : [],
+  };
+
+  const created = await createOwnerProduct(scope, { token, ownerSubject, input: coreDraft });
+  if (created.status !== 'created' && created.status !== 'replayed') {
+    return created;
+  }
+
+  const tables = await existingTables(scope.shopDb, ['owner_product_metadata']);
+  if (tables.has('owner_product_metadata') && (nameBn || normalizedConfig)) {
+    const auth = await authContext(scope, token);
+    if (!auth) return { status: 'denied' };
+    const unitConfigJson = normalizedConfig ? JSON.stringify(normalizedConfig) : '';
+    const nowMs = Date.now();
+    const [metaWrite, gate] = await auth.db.batch([
+      auth.db.prepare(`
+        INSERT INTO owner_product_metadata(product_id, name_bn, unit_config_json, updated_at_ms)
+        SELECT ?, ?, ?, ? WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
+        ON CONFLICT(product_id) DO UPDATE
+          SET name_bn = excluded.name_bn,
+              unit_config_json = excluded.unit_config_json,
+              updated_at_ms = excluded.updated_at_ms
+          WHERE ${AUTH}
+      `).bind(created.id, nameBn, unitConfigJson, nowMs, ...auth.bindings, created.id, ...auth.bindings),
+      auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    ]);
+    if (!metaWrite?.success || !gate?.success) throw new Error('Product metadata save unavailable');
+    if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  }
+
+  return {
+    status: created.status,
+    id: created.id,
+    nameBn,
+    unitConfig: normalizedConfig,
+  };
+}
+
 export async function updateOwnerProduct(scope, { token, productId, payload } = {}) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) return { status: 'invalid', message: 'Invalid product ID.' };
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid product payload.' };
 
   const name = cleanText(payload.name ?? payload['Product Name'], 120);
   if (!name) return { status: 'invalid', message: 'Product name is required.' };
+  const hasNameBn = payload.nameBn !== undefined || payload['Product Name BN'] !== undefined;
+  const nameBn = hasNameBn ? cleanText(String(payload.nameBn ?? payload['Product Name BN'] ?? ''), 160) : null;
+  if (hasNameBn && nameBn === null) return { status: 'invalid', message: 'Invalid Bangla product name.' };
+
   const brand = cleanText(payload.brand ?? payload.Brand ?? '', 120);
   const category = cleanText(payload.category ?? payload.Category ?? 'Uncategorized', 120) || 'Uncategorized';
   const rawUnit = payload.unit !== undefined ? payload.unit : payload.Unit;
@@ -62,10 +192,28 @@ export async function updateOwnerProduct(scope, { token, productId, payload } = 
     return { status: 'invalid', message: 'Invalid product fields or prices.' };
   }
 
+  const hasUnitConfig = Object.hasOwn(payload, 'unitConfig');
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const [upd, existing, gate] = await auth.db.batch([
+  const tables = await existingTables(auth.db, ['owner_product_metadata']);
+  let normalizedConfig = null;
+  if (hasUnitConfig && payload.unitConfig !== null) {
+    let baseForValidation = requestedUnit;
+    if (!baseForValidation) {
+      const existingRow = await auth.db.prepare(
+        `SELECT base_unit_name FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
+      ).bind(productId).first().catch(() => null);
+      baseForValidation = existingRow?.base_unit_name || 'pcs';
+    }
+    try {
+      normalizedConfig = normalizeUnitConfig(payload.unitConfig, baseForValidation);
+    } catch (err) {
+      return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid unit configuration.' };
+    }
+  }
+
+  const stmts = [
     auth.db.prepare(`
       UPDATE products
       SET product_name=?, brand_text=?, category_name=?,
@@ -78,8 +226,34 @@ export async function updateOwnerProduct(scope, { token, productId, payload } = 
     `).bind(name, brand, category, barcode, purchasePrice, sellingPrice, minStock, productId, requestedUnit, requestedUnit, ...auth.bindings),
     auth.db.prepare(`SELECT base_unit_name FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`).bind(productId),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!upd?.success || !existing?.success || !gate?.success) throw new Error('Product update unavailable');
+  ];
+
+  if (tables.has('owner_product_metadata') && (hasNameBn || hasUnitConfig)) {
+    const nowMs = Date.now();
+    const nextBn = hasNameBn ? nameBn : null;
+    const nextCfgJson = hasUnitConfig ? (normalizedConfig ? JSON.stringify(normalizedConfig) : '') : null;
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_product_metadata(product_id, name_bn, unit_config_json, updated_at_ms)
+        SELECT ?, COALESCE(?, ''), COALESCE(?, ''), ?
+        WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0 AND (? IS NULL OR base_unit_name=?))
+        ON CONFLICT(product_id) DO UPDATE
+          SET name_bn = COALESCE(?, owner_product_metadata.name_bn),
+              unit_config_json = COALESCE(?, owner_product_metadata.unit_config_json),
+              updated_at_ms = excluded.updated_at_ms
+          WHERE ${AUTH}
+      `).bind(
+        productId, nextBn, nextCfgJson, nowMs,
+        ...auth.bindings, productId, requestedUnit, requestedUnit,
+        nextBn, nextCfgJson, ...auth.bindings
+      )
+    );
+  }
+
+  const results = await auth.db.batch(stmts);
+  const [upd, existing, gate] = results;
+  if (results.some(r => !r?.success)) throw new Error('Product update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!upd.results?.length) {
     if (existing.results?.length && requestedUnit !== null) {
@@ -111,45 +285,106 @@ export async function setOwnerProductStatus(scope, { token, productId, status } 
   return { status: 'updated', productId, productStatus: status };
 }
 
-export async function adjustOwnerProductStock(scope, { token, productId, delta, note = '' } = {}) {
+export async function adjustOwnerProductStock(
+  scope,
+  { token, ownerSubject = 'owner', productId, delta, parts = null, reason = 'Manual Adjustment', movementType = 'Adjustment', note = '' } = {}
+) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) return { status: 'invalid', message: 'Invalid product ID.' };
-  const numDelta = Number(delta);
-  if (!Number.isFinite(numDelta) || numDelta === 0) return { status: 'invalid', message: 'Stock adjustment delta must be non-zero.' };
-  const deltaMicro = Math.round(numDelta * MICRO);
-  if (!Number.isSafeInteger(deltaMicro) || deltaMicro === 0) return { status: 'invalid', message: 'Invalid stock delta.' };
   const cleanNote = cleanText(String(note ?? ''), 250);
-  if (cleanNote === null) return { status: 'invalid', message: 'Invalid adjustment note.' };
+  const cleanReason = cleanText(String(reason ?? 'Manual Adjustment'), 120) || 'Manual Adjustment';
+  const safeMoveType = ['Opening', 'Adjustment', 'Damage', 'Audit'].includes(movementType) ? movementType : 'Adjustment';
+  if (cleanNote === null || cleanReason === null) return { status: 'invalid', message: 'Invalid adjustment note or reason.' };
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
+  const tables = await existingTables(auth.db, ['owner_product_metadata', 'owner_stock_movements']);
+
+  let numDelta = Number(delta);
+  if (parts && typeof parts === 'object' && !Array.isArray(parts)) {
+    let baseUnit = 'pcs';
+    let unitConfig = null;
+    try {
+      const prodRow = await auth.db.prepare(
+        tables.has('owner_product_metadata')
+          ? `SELECT p.base_unit_name, COALESCE(m.unit_config_json,'') AS unit_config_json
+             FROM products p LEFT JOIN owner_product_metadata m ON m.product_id=p.product_id
+             WHERE p.product_id=? AND p.is_deleted=0 LIMIT 1`
+          : `SELECT base_unit_name, '' AS unit_config_json FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
+      ).bind(productId).first();
+      if (!prodRow) return { status: 'conflict', message: 'Product missing or deleted.' };
+      baseUnit = prodRow.base_unit_name;
+      unitConfig = parseUnitConfigSafe(prodRow.unit_config_json);
+      numDelta = resolveCompoundQuantityToBase(parts, { baseUnit, unitConfig });
+    } catch (err) {
+      return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid compound quantity.' };
+    }
+  }
+
+  if (!Number.isFinite(numDelta) || numDelta === 0) return { status: 'invalid', message: 'Stock adjustment delta must be non-zero.' };
+  const deltaMicro = Math.round(numDelta * MICRO);
+  if (!Number.isSafeInteger(deltaMicro) || deltaMicro === 0) return { status: 'invalid', message: 'Invalid stock delta.' };
+
+  const nowMs = Date.now();
+  const moveDate = dhakaTodayIso(nowMs);
+  const refId = nextOwnerRecordId('ADJ-');
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+
+  const stockStmt = deltaMicro > 0
+    ? auth.db.prepare(`
+        INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+        SELECT ?, ? WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
+        ON CONFLICT(product_id) DO UPDATE
+          SET quantity_micro = quantity_micro + excluded.quantity_micro
+          WHERE ${AUTH}
+        RETURNING quantity_micro
+      `).bind(productId, deltaMicro, ...auth.bindings, productId, ...auth.bindings)
+    : auth.db.prepare(`
+        UPDATE owner_mvp_product_stock
+        SET quantity_micro = CASE WHEN product_id=? THEN quantity_micro + ? ELSE quantity_micro END
+        WHERE product_id=?
+          AND quantity_micro + ? >= 0
+          AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
+          AND ${AUTH}
+        RETURNING quantity_micro
+      `).bind(productId, deltaMicro, productId, deltaMicro, productId, ...auth.bindings);
+
   const [upd, gate] = await auth.db.batch([
-    auth.db.prepare(`
-      INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-      SELECT ?, ? WHERE ${AUTH} AND ? >= 0
-        AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
-      ON CONFLICT(product_id) DO UPDATE
-        SET quantity_micro = quantity_micro + excluded.quantity_micro
-        WHERE quantity_micro + excluded.quantity_micro >= 0 AND ${AUTH}
-      RETURNING quantity_micro
-    `).bind(productId, deltaMicro, ...auth.bindings, deltaMicro, productId, ...auth.bindings),
+    stockStmt,
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Stock adjustment unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!upd.results?.length) return { status: 'conflict', message: 'Product missing or adjustment would drop stock below zero.' };
-  return { status: 'adjusted', productId, stock: upd.results[0].quantity_micro / MICRO };
+
+  const newMicro = upd.results[0].quantity_micro;
+  if (tables.has('owner_stock_movements')) {
+    await auth.db.batch([
+      auth.db.prepare(`
+        INSERT INTO owner_stock_movements(
+          product_id, movement_date, movement_type, qty_delta_micro, balance_after_micro,
+          unit_cost_paisa, reference_id, reason_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?
+        WHERE ${AUTH}
+      `).bind(productId, moveDate, safeMoveType, deltaMicro, newMicro, refId, cleanReason, cleanNote, actorId, nowMs, ...auth.bindings),
+    ]);
+  }
+  return { status: 'adjusted', productId, stock: newMicro / MICRO, referenceId: refId };
 }
 
-export async function addOwnerProductCategory(scope, { token, name } = {}) {
+export async function addOwnerProductCategory(scope, { token, name, nameBn = '' } = {}) {
   const cleanName = cleanText(name, 120);
-  if (!cleanName) return { status: 'invalid', message: 'Category name is required.' };
+  const cleanBn = cleanText(String(nameBn ?? ''), 160);
+  if (!cleanName || cleanBn === null) return { status: 'invalid', message: 'Valid category name is required.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
   const id = nextOwnerRecordId('CAT-');
   const now = new Date().toISOString();
-  const [ins, gate] = await auth.db.batch([
+  const tables = await existingTables(auth.db, ['owner_category_metadata']);
+  const stmts = [
     auth.db.prepare(`
       INSERT INTO product_categories(category_id, category_name, status, created_at)
       SELECT ?, ?, 'Active', ? WHERE ${AUTH}
@@ -157,11 +392,78 @@ export async function addOwnerProductCategory(scope, { token, name } = {}) {
       RETURNING category_id
     `).bind(id, cleanName, now, ...auth.bindings, cleanName),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Category create unavailable');
+  ];
+  if (tables.has('owner_category_metadata') && cleanBn) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_category_metadata(category_id, name_bn, updated_at_ms)
+        SELECT ?, ?, ? WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM product_categories WHERE category_id=?)
+      `).bind(id, cleanBn, Date.now(), ...auth.bindings, id)
+    );
+  }
+  const results = await auth.db.batch(stmts);
+  const [ins, gate] = results;
+  if (results.some(r => !r?.success)) throw new Error('Category create unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!ins.results?.length) return { status: 'conflict', message: 'Category already exists.' };
-  return { status: 'created', id, name: cleanName };
+  return { status: 'created', id, name: cleanName, nameBn: cleanBn };
+}
+
+export async function updateOwnerProductCategory(scope, { token, categoryId, name, nameBn = '' } = {}) {
+  if (typeof categoryId !== 'string' || !CAT_ID.test(categoryId)) {
+    return { status: 'invalid', message: 'Invalid category ID.' };
+  }
+  const cleanName = cleanText(name, 120);
+  const cleanBn = cleanText(String(nameBn ?? ''), 160);
+  if (!cleanName || cleanBn === null) return { status: 'invalid', message: 'Valid category name and Bangla name are required.' };
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const tables = await existingTables(auth.db, ['owner_category_metadata']);
+  const existing = await auth.db.prepare(
+    `SELECT category_name FROM product_categories WHERE category_id=? LIMIT 1`
+  ).bind(categoryId).first().catch(() => null);
+  const oldName = existing?.category_name || '';
+
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE product_categories SET category_name=?
+      WHERE category_id=? AND ${AUTH}
+        AND NOT EXISTS(SELECT 1 FROM product_categories WHERE lower(category_name)=lower(?) AND category_id<>?)
+      RETURNING category_id
+    `).bind(cleanName, categoryId, ...auth.bindings, cleanName, categoryId),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ];
+  if (oldName && oldName !== cleanName) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE products SET category_name=?
+        WHERE category_name=? AND is_deleted=0 AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM product_categories WHERE category_id=? AND category_name=?)
+      `).bind(cleanName, oldName, ...auth.bindings, categoryId, cleanName)
+    );
+  }
+  if (tables.has('owner_category_metadata')) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_category_metadata(category_id, name_bn, updated_at_ms)
+        SELECT ?, ?, ? WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM product_categories WHERE category_id=?)
+        ON CONFLICT(category_id) DO UPDATE
+          SET name_bn = excluded.name_bn, updated_at_ms = excluded.updated_at_ms
+          WHERE ${AUTH}
+      `).bind(categoryId, cleanBn, Date.now(), ...auth.bindings, categoryId, ...auth.bindings)
+    );
+  }
+  const results = await auth.db.batch(stmts);
+  const [upd, gate] = results;
+  if (results.some(r => !r?.success)) throw new Error('Category update unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!upd.results?.length) {
+    return existing ? { status: 'conflict', message: 'Another category with this name already exists.' } : { status: 'not-found' };
+  }
+  return { status: 'updated', id: categoryId, name: cleanName, nameBn: cleanBn };
 }
 
 export async function setOwnerProductCategoryStatus(scope, { token, categoryId, status } = {}) {
@@ -182,15 +484,20 @@ export async function setOwnerProductCategoryStatus(scope, { token, categoryId, 
   return { status: 'updated', id: categoryId, categoryStatus: status };
 }
 
-export async function addOwnerProductUnit(scope, { token, name } = {}) {
+export async function addOwnerProductUnit(scope, { token, name, nameBn = '', shortName = '' } = {}) {
   const cleanName = cleanText(name, 80);
-  if (!cleanName) return { status: 'invalid', message: 'Unit name is required.' };
+  const cleanBn = cleanText(String(nameBn ?? ''), 160);
+  const cleanShort = validateUnitShortName(shortName);
+  if (!cleanName || cleanBn === null || cleanShort === null) {
+    return { status: 'invalid', message: 'Unit name is required and short name must be 1–8 non-whitespace characters.' };
+  }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
   const id = nextOwnerRecordId('UNT-');
   const now = new Date().toISOString();
-  const [ins, gate] = await auth.db.batch([
+  const tables = await existingTables(auth.db, ['owner_unit_metadata']);
+  const stmts = [
     auth.db.prepare(`
       INSERT INTO product_units(unit_id, unit_name, status, created_at)
       SELECT ?, ?, 'Active', ? WHERE ${AUTH}
@@ -198,11 +505,97 @@ export async function addOwnerProductUnit(scope, { token, name } = {}) {
       RETURNING unit_id
     `).bind(id, cleanName, now, ...auth.bindings, cleanName),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Unit create unavailable');
+  ];
+  if (tables.has('owner_unit_metadata') && (cleanBn || cleanShort)) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_unit_metadata(unit_id, name_bn, short_name, updated_at_ms)
+        SELECT ?, ?, ?, ? WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM product_units WHERE unit_id=?)
+      `).bind(id, cleanBn, cleanShort, Date.now(), ...auth.bindings, id)
+    );
+  }
+  const results = await auth.db.batch(stmts);
+  const [ins, gate] = results;
+  if (results.some(r => !r?.success)) throw new Error('Unit create unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!ins.results?.length) return { status: 'conflict', message: 'Unit already exists.' };
-  return { status: 'created', id, name: cleanName };
+  const fallback = resolveUnitDisplayMeta(cleanName);
+  return {
+    status: 'created',
+    id,
+    name: cleanName,
+    nameBn: cleanBn || fallback.nameBn,
+    shortName: cleanShort || fallback.shortName,
+  };
+}
+
+export async function updateOwnerProductUnit(scope, { token, unitId, name, nameBn = '', shortName = '' } = {}) {
+  if (typeof unitId !== 'string' || !UNIT_ID.test(unitId)) {
+    return { status: 'invalid', message: 'Invalid unit ID.' };
+  }
+  const cleanName = cleanText(name, 80);
+  const cleanBn = cleanText(String(nameBn ?? ''), 160);
+  const cleanShort = validateUnitShortName(shortName);
+  if (!cleanName || cleanBn === null || cleanShort === null) {
+    return { status: 'invalid', message: 'Valid unit name and short name (1–8 non-whitespace chars) are required.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const tables = await existingTables(auth.db, ['owner_unit_metadata']);
+  const existing = await auth.db.prepare(
+    `SELECT unit_name FROM product_units WHERE unit_id=? LIMIT 1`
+  ).bind(unitId).first().catch(() => null);
+  const oldName = existing?.unit_name || '';
+
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE product_units SET unit_name=?
+      WHERE unit_id=? AND ${AUTH}
+        AND NOT EXISTS(SELECT 1 FROM product_units WHERE lower(unit_name)=lower(?) AND unit_id<>?)
+      RETURNING unit_id
+    `).bind(cleanName, unitId, ...auth.bindings, cleanName, unitId),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ];
+  if (oldName && oldName !== cleanName) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE products SET base_unit_name=?
+        WHERE base_unit_name=? AND is_deleted=0 AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM product_units WHERE unit_id=? AND unit_name=?)
+      `).bind(cleanName, oldName, ...auth.bindings, unitId, cleanName)
+    );
+  }
+  if (tables.has('owner_unit_metadata')) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_unit_metadata(unit_id, name_bn, short_name, updated_at_ms)
+        SELECT ?, ?, ?, ? WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM product_units WHERE unit_id=?)
+        ON CONFLICT(unit_id) DO UPDATE
+          SET name_bn = excluded.name_bn,
+              short_name = excluded.short_name,
+              updated_at_ms = excluded.updated_at_ms
+          WHERE ${AUTH}
+      `).bind(unitId, cleanBn, cleanShort, Date.now(), ...auth.bindings, unitId, ...auth.bindings)
+    );
+  }
+  const results = await auth.db.batch(stmts);
+  const [upd, gate] = results;
+  if (results.some(r => !r?.success)) throw new Error('Unit update unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!upd.results?.length) {
+    return existing ? { status: 'conflict', message: 'Another unit with this name already exists.' } : { status: 'not-found' };
+  }
+  const fallback = resolveUnitDisplayMeta(cleanName);
+  return {
+    status: 'updated',
+    id: unitId,
+    name: cleanName,
+    nameBn: cleanBn || fallback.nameBn,
+    shortName: cleanShort || fallback.shortName,
+  };
 }
 
 export async function setOwnerProductUnitStatus(scope, { token, unitId, status } = {}) {
@@ -269,6 +662,231 @@ export async function readOwnerProductLots(db, productId) {
     purchasedOn: r.purchased_on,
     isUnpriced: r.unit_cost_paisa === 0,
   }));
+}
+
+export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
+  const filterProd = typeof productId === 'string' && productId.trim() ? productId.trim() : '';
+  if (filterProd && !PRODUCT_ID.test(filterProd)) {
+    throw new TypeError('Invalid product ID filter');
+  }
+  const tables = await existingTables(db, ['owner_stock_lot_cost_corrections', 'owner_product_metadata']);
+  const costExpr = tables.has('owner_stock_lot_cost_corrections') ? EFFECTIVE_LOT_COST_SQL : 'l.unit_cost_paisa';
+  const metaFields = tables.has('owner_product_metadata')
+    ? `, COALESCE(pm.name_bn,'') AS product_name_bn, COALESCE(pm.unit_config_json,'') AS unit_config_json`
+    : `, '' AS product_name_bn, '' AS unit_config_json`;
+  const metaJoin = tables.has('owner_product_metadata')
+    ? `LEFT JOIN owner_product_metadata pm ON pm.product_id=p.product_id`
+    : '';
+  const whereClause = filterProd ? `WHERE l.product_id=?` : '';
+  const sql = `
+    SELECT l.sequence, l.purchase_sequence, l.product_id, p.product_name, p.base_unit_name,
+           l.received_micro, l.qty_micro, ${costExpr} AS unit_cost_paisa, l.purchased_on${metaFields}
+    FROM owner_mvp_stock_lots l
+    JOIN products p ON p.product_id=l.product_id AND p.is_deleted=0
+    ${metaJoin}
+    ${whereClause}
+    ORDER BY l.sequence DESC LIMIT 500
+  `;
+  const res = filterProd
+    ? await db.prepare(sql).bind(filterProd).all()
+    : await db.prepare(sql).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Stock lots unavailable');
+
+  const unitMetaMap = await loadUnitMetaMap(db);
+  const lots = res.results.map(r => {
+    const unitConfig = parseUnitConfigSafe(r.unit_config_json);
+    const receivedQty = r.received_micro / MICRO;
+    const remainingQty = r.qty_micro / MICRO;
+    const unitCost = r.unit_cost_paisa / 100;
+    return {
+      lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
+      purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
+      productId: r.product_id,
+      productName: r.product_name,
+      productNameBn: r.product_name_bn || '',
+      baseUnit: r.base_unit_name,
+      receivedQty,
+      remainingQty,
+      receivedDisplay: formatCompoundStock(receivedQty, { baseUnit: r.base_unit_name, unitConfig, unitMetaMap }),
+      remainingDisplay: formatCompoundStock(remainingQty, { baseUnit: r.base_unit_name, unitConfig, unitMetaMap }),
+      unitCost,
+      totalValue: Number((remainingQty * unitCost).toFixed(2)),
+      purchasedOn: r.purchased_on,
+      isUnpriced: r.unit_cost_paisa === 0,
+    };
+  });
+  return {
+    lots,
+    count: lots.length,
+    unpricedCount: lots.filter(l => l.isUnpriced).length,
+    totalRemainingValue: Number(lots.reduce((sum, l) => sum + l.totalValue, 0).toFixed(2)),
+  };
+}
+
+export async function readOwnerStockHistory(db, { productId = '', type = '' } = {}) {
+  const filterProd = typeof productId === 'string' && productId.trim() ? productId.trim() : '';
+  if (filterProd && !PRODUCT_ID.test(filterProd)) {
+    throw new TypeError('Invalid product ID filter');
+  }
+  const filterType = typeof type === 'string' ? type.trim() : '';
+
+  const tables = await existingTables(db, [
+    'owner_product_metadata',
+    'owner_stock_movements',
+    'owner_mvp_purchase_lines',
+    'owner_mvp_purchase_receipts',
+    'owner_mvp_sale_receipts',
+    'owner_mvp_sale_return_receipts',
+  ]);
+
+  const prodMetaMap = new Map();
+  const prodSql = tables.has('owner_product_metadata')
+    ? `SELECT p.product_id, p.product_name, p.base_unit_name, COALESCE(m.name_bn,'') AS name_bn, COALESCE(m.unit_config_json,'') AS unit_config_json
+       FROM products p LEFT JOIN owner_product_metadata m ON m.product_id=p.product_id WHERE p.is_deleted=0`
+    : `SELECT product_id, product_name, base_unit_name, '' AS name_bn, '' AS unit_config_json FROM products WHERE is_deleted=0`;
+  const prodRes = await db.prepare(prodSql).all();
+  for (const r of (prodRes?.results || [])) {
+    prodMetaMap.set(r.product_id, {
+      name: r.product_name,
+      nameBn: r.name_bn || '',
+      baseUnit: r.base_unit_name,
+      unitConfig: parseUnitConfigSafe(r.unit_config_json),
+    });
+  }
+  const unitMetaMap = await loadUnitMetaMap(db);
+  const events = [];
+
+  if (tables.has('owner_mvp_purchase_lines') && tables.has('owner_mvp_purchase_receipts')) {
+    const sql = `
+      SELECT pl.purchase_sequence, pl.product_id, pl.quantity_micro, pl.unit_cost_paisa,
+             pr.purchase_date, pr.supplier_id, pr.created_at_ms
+      FROM owner_mvp_purchase_lines pl
+      JOIN owner_mvp_purchase_receipts pr ON pr.sequence=pl.purchase_sequence
+      ${filterProd ? 'WHERE pl.product_id=?' : ''}
+      ORDER BY pr.created_at_ms DESC LIMIT 300
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
+    for (const row of (r?.results || [])) {
+      events.push({
+        id: `PUR-${row.purchase_sequence}-${row.product_id}`,
+        productId: row.product_id,
+        date: row.purchase_date,
+        type: 'Purchase',
+        qtyDelta: row.quantity_micro / MICRO,
+        balanceAfter: null,
+        reference: 'PUR-' + String(row.purchase_sequence).padStart(6, '0'),
+        note: 'Supplier ' + row.supplier_id,
+        createdAtMs: row.created_at_ms || 0,
+      });
+    }
+  }
+
+  if (tables.has('owner_mvp_sale_receipts')) {
+    const sql = `
+      SELECT sequence, product_id, quantity_micro, customer_name, created_at_ms
+      FROM owner_mvp_sale_receipts
+      ${filterProd ? 'WHERE product_id=?' : ''}
+      ORDER BY created_at_ms DESC LIMIT 300
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
+    for (const row of (r?.results || [])) {
+      events.push({
+        id: `INV-${row.sequence}`,
+        productId: row.product_id,
+        date: dhakaTodayIso(row.created_at_ms || Date.now()),
+        type: 'Sale',
+        qtyDelta: -(row.quantity_micro / MICRO),
+        balanceAfter: null,
+        reference: 'INV-' + String(row.sequence).padStart(6, '0'),
+        note: row.customer_name || 'Cash sale',
+        createdAtMs: row.created_at_ms || 0,
+      });
+    }
+  }
+
+  if (tables.has('owner_mvp_sale_return_receipts')) {
+    const sql = `
+      SELECT sequence, product_id, quantity_micro, return_date, reason_text, notes_text, created_at_ms
+      FROM owner_mvp_sale_return_receipts
+      ${filterProd ? 'WHERE product_id=?' : ''}
+      ORDER BY created_at_ms DESC LIMIT 300
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
+    for (const row of (r?.results || [])) {
+      events.push({
+        id: `RET-${row.sequence}`,
+        productId: row.product_id,
+        date: row.return_date,
+        type: 'Return',
+        qtyDelta: row.quantity_micro / MICRO,
+        balanceAfter: null,
+        reference: 'RET-' + String(row.sequence).padStart(6, '0'),
+        note: [row.reason_text, row.notes_text].filter(Boolean).join(' · '),
+        createdAtMs: row.created_at_ms || 0,
+      });
+    }
+  }
+
+  if (tables.has('owner_stock_movements')) {
+    const sql = `
+      SELECT sequence, product_id, movement_date, movement_type, qty_delta_micro,
+             balance_after_micro, reference_id, reason_text, notes_text, created_at_ms
+      FROM owner_stock_movements
+      ${filterProd ? 'WHERE product_id=?' : ''}
+      ORDER BY sequence DESC LIMIT 300
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
+    for (const row of (r?.results || [])) {
+      events.push({
+        id: `MOV-${row.sequence}`,
+        productId: row.product_id,
+        date: row.movement_date,
+        type: row.movement_type,
+        qtyDelta: row.qty_delta_micro / MICRO,
+        balanceAfter: row.balance_after_micro / MICRO,
+        reference: row.reference_id,
+        note: [row.reason_text, row.notes_text].filter(Boolean).join(' · '),
+        createdAtMs: row.created_at_ms || 0,
+      });
+    }
+  }
+
+  events.sort((a, b) => (b.createdAtMs - a.createdAtMs) || b.date.localeCompare(a.date));
+
+  const filtered = filterType && filterType !== 'All'
+    ? events.filter(e => e.type.toLowerCase() === filterType.toLowerCase())
+    : events;
+
+  const movements = filtered.slice(0, 500).map(e => {
+    const meta = prodMetaMap.get(e.productId) || { name: e.productId, nameBn: '', baseUnit: 'pcs', unitConfig: null };
+    const absFmt = formatCompoundStock(Math.abs(e.qtyDelta), {
+      baseUnit: meta.baseUnit,
+      unitConfig: meta.unitConfig,
+      unitMetaMap,
+    });
+    const deltaDisplay = (e.qtyDelta >= 0 ? '+' : '-') + absFmt;
+    const balanceDisplay = e.balanceAfter === null
+      ? '—'
+      : formatCompoundStock(e.balanceAfter, { baseUnit: meta.baseUnit, unitConfig: meta.unitConfig, unitMetaMap });
+    return {
+      ...e,
+      productName: meta.name,
+      productNameBn: meta.nameBn,
+      baseUnit: meta.baseUnit,
+      deltaDisplay,
+      balanceDisplay,
+    };
+  });
+
+  return { movements, count: movements.length };
 }
 
 export async function readOwnerUnpricedStockLots(db) {
