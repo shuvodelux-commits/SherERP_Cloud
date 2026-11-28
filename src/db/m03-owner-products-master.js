@@ -50,32 +50,42 @@ export async function updateOwnerProduct(scope, { token, productId, payload } = 
   if (!name) return { status: 'invalid', message: 'Product name is required.' };
   const brand = cleanText(payload.brand ?? payload.Brand ?? '', 120);
   const category = cleanText(payload.category ?? payload.Category ?? 'Uncategorized', 120) || 'Uncategorized';
-  const unit = cleanText(payload.unit ?? payload.Unit ?? 'pcs', 80) || 'pcs';
+  const rawUnit = payload.unit !== undefined ? payload.unit : payload.Unit;
+  const parsedUnit = rawUnit === undefined || rawUnit === null ? '' : cleanText(rawUnit, 80);
+  const requestedUnit = parsedUnit ? parsedUnit : null;
   const barcode = cleanText(payload.barcode ?? payload.Barcode ?? '', 120);
   const purchasePrice = String(payload.purchasePrice ?? payload['Purchase Price'] ?? '0').trim();
   const sellingPrice = String(payload.sellingPrice ?? payload['Selling Price'] ?? '0').trim();
   const minStock = String(payload.minStock ?? payload['Minimum Stock'] ?? '0').trim();
-  if (brand === null || barcode === null || !PRICE.test(purchasePrice) || !PRICE.test(sellingPrice) || !QUANTITY.test(minStock)) {
+  if (brand === null || parsedUnit === null || barcode === null || !PRICE.test(purchasePrice) || !PRICE.test(sellingPrice) || !QUANTITY.test(minStock)) {
     return { status: 'invalid', message: 'Invalid product fields or prices.' };
   }
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const [upd, gate] = await auth.db.batch([
+  const [upd, existing, gate] = await auth.db.batch([
     auth.db.prepare(`
       UPDATE products
-      SET product_name=?, brand_text=?, category_name=?, base_unit_name=?,
+      SET product_name=?, brand_text=?, category_name=?,
           barcode_text=?, purchase_price_text=?, selling_price_text=?,
           minimum_stock_text=?, record_version=record_version+1
-      WHERE product_id=? AND is_deleted=0 AND ${AUTH}
+      WHERE product_id=? AND is_deleted=0
+        AND (? IS NULL OR base_unit_name=?)
+        AND ${AUTH}
       RETURNING product_id
-    `).bind(name, brand, category, unit, barcode, purchasePrice, sellingPrice, minStock, productId, ...auth.bindings),
+    `).bind(name, brand, category, barcode, purchasePrice, sellingPrice, minStock, productId, requestedUnit, requestedUnit, ...auth.bindings),
+    auth.db.prepare(`SELECT base_unit_name FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`).bind(productId),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
   ]);
-  if (!upd?.success || !gate?.success) throw new Error('Product update unavailable');
+  if (!upd?.success || !existing?.success || !gate?.success) throw new Error('Product update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!upd.results?.length) return { status: 'not-found' };
+  if (!upd.results?.length) {
+    if (existing.results?.length && requestedUnit !== null) {
+      return { status: 'conflict', message: 'Base stock unit is sealed and cannot be changed directly.' };
+    }
+    return { status: 'not-found' };
+  }
   return { status: 'updated', productId };
 }
 
@@ -212,11 +222,36 @@ export async function setOwnerProductUnitStatus(scope, { token, unitId, status }
   return { status: 'updated', id: unitId, unitStatus: status };
 }
 
+async function hasLotCostCorrectionsTable(db) {
+  try {
+    const res = await db.prepare(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name='owner_stock_lot_cost_corrections' LIMIT 1`
+    ).all();
+    return res?.success === true && Array.isArray(res.results) &&
+      res.results.some(r => r?.name === 'owner_stock_lot_cost_corrections');
+  } catch {
+    return false;
+  }
+}
+
+const EFFECTIVE_LOT_COST_SQL = `COALESCE(
+  (SELECT c.new_unit_cost_paisa FROM owner_stock_lot_cost_corrections c
+   WHERE c.lot_sequence=l.sequence ORDER BY c.sequence DESC LIMIT 1),
+  l.unit_cost_paisa
+)`;
+
 export async function readOwnerProductLots(db, productId) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) {
     throw new TypeError('Invalid product ID');
   }
-  const res = await db.prepare(`
+  const hasCorrections = await hasLotCostCorrectionsTable(db);
+  const res = await db.prepare(hasCorrections ? `
+    SELECT l.sequence, l.purchase_sequence, l.product_id, l.received_micro, l.qty_micro,
+           ${EFFECTIVE_LOT_COST_SQL} AS unit_cost_paisa, l.purchased_on
+    FROM owner_mvp_stock_lots l
+    WHERE l.product_id=?
+    ORDER BY l.sequence ASC LIMIT 500
+  ` : `
     SELECT sequence, purchase_sequence, product_id, received_micro, qty_micro, unit_cost_paisa, purchased_on
     FROM owner_mvp_stock_lots
     WHERE product_id=?
@@ -236,7 +271,15 @@ export async function readOwnerProductLots(db, productId) {
 }
 
 export async function readOwnerUnpricedStockLots(db) {
-  const res = await db.prepare(`
+  const hasCorrections = await hasLotCostCorrectionsTable(db);
+  const res = await db.prepare(hasCorrections ? `
+    SELECT l.sequence, l.purchase_sequence, l.product_id, p.product_name,
+           l.received_micro, l.qty_micro, ${EFFECTIVE_LOT_COST_SQL} AS unit_cost_paisa, l.purchased_on
+    FROM owner_mvp_stock_lots l
+    JOIN products p ON p.product_id=l.product_id AND p.is_deleted=0
+    WHERE ${EFFECTIVE_LOT_COST_SQL} = 0
+    ORDER BY l.sequence ASC LIMIT 500
+  ` : `
     SELECT l.sequence, l.purchase_sequence, l.product_id, p.product_name,
            l.received_micro, l.qty_micro, l.unit_cost_paisa, l.purchased_on
     FROM owner_mvp_stock_lots l
@@ -258,7 +301,7 @@ export async function readOwnerUnpricedStockLots(db) {
   return { lots, count: lots.length };
 }
 
-export async function correctOwnerStockLotCosts(scope, { token, entries } = {}) {
+export async function correctOwnerStockLotCosts(scope, { token, ownerSubject, entries } = {}) {
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
     return { status: 'invalid', message: 'Provide 1 to 100 stock lot cost corrections.' };
   }
@@ -275,13 +318,19 @@ export async function correctOwnerStockLotCosts(scope, { token, entries } = {}) 
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const now = Date.now();
 
-  const stmts = parsed.map(({ seq, paisa }) =>
+  const stmts = parsed.map(({ seq, paisa, reason }) =>
     auth.db.prepare(`
-      UPDATE owner_mvp_stock_lots SET unit_cost_paisa=?
-      WHERE sequence=? AND ${AUTH}
+      INSERT INTO owner_stock_lot_cost_corrections(
+        lot_sequence, old_unit_cost_paisa, new_unit_cost_paisa, reason_text, actor_id, created_at_ms
+      )
+      SELECT l.sequence, ${EFFECTIVE_LOT_COST_SQL}, ?, ?, ?, ?
+      FROM owner_mvp_stock_lots l
+      WHERE l.sequence=? AND ${AUTH}
       RETURNING sequence
-    `).bind(paisa, seq, ...auth.bindings)
+    `).bind(paisa, reason, actorId, now, seq, ...auth.bindings)
   );
   stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
 
