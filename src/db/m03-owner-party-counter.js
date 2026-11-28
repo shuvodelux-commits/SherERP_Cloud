@@ -9,8 +9,19 @@ import { nextOwnerRecordId } from './m03-owner-record-id.js';
 const CUS_ID = /^CUS-[0-9]{6,}$/;
 const SUP_ID = /^SUP-[0-9]{6,}$/;
 const INV_ID = /^INV-[0-9]{6,}$/;
+const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
+
+function normalizePaymentMethod(raw) {
+  return raw === 'Bank' || raw === 'Mobile Banking' ? 'Bank' : 'Cash';
+}
+
+const DERIVED_CUS_DUE_SQL = `c.opening_paisa + COALESCE((
+  SELECT SUM(l.debit_paisa - l.credit_paisa)
+  FROM owner_customer_ledger l
+  WHERE l.customer_id=c.customer_id AND l.status='Active'
+), 0)`;
 
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
@@ -56,16 +67,19 @@ async function authContext(scope, token) {
 export async function readOwnerCustomerDetail(db, customerId) {
   if (typeof customerId !== 'string' || !CUS_ID.test(customerId)) throw new TypeError('Invalid Customer ID');
   if (!await hasTable(db, 'owner_customer_master')) return null;
+  const hasLedger = await hasTable(db, 'owner_customer_ledger');
+  const dueExpr = hasLedger ? DERIVED_CUS_DUE_SQL : 'c.current_due_paisa';
   const row = await db.prepare(`
     SELECT c.customer_id, p.display_name, p.phone, p.address, c.father_name,
-           c.relation_type, c.notes, c.status, c.opening_paisa, c.current_due_paisa
+           c.relation_type, c.notes, c.status, c.opening_paisa,
+           (${dueExpr}) AS derived_due_paisa, c.current_due_paisa
     FROM owner_customer_master c
     JOIN parties p ON p.party_id=c.party_id
     WHERE c.customer_id=? LIMIT 1
   `).bind(customerId).first();
   if (!row) return null;
 
-  const ledger = (await hasTable(db, 'owner_customer_ledger'))
+  const ledger = hasLedger
     ? ((await db.prepare(`
         SELECT entry_id, entry_date, entry_type, debit_paisa, credit_paisa,
                discount_paisa, payment_method, invoice_id, notes_text
@@ -74,6 +88,12 @@ export async function readOwnerCustomerDetail(db, customerId) {
         ORDER BY sequence DESC LIMIT 100
       `).bind(customerId).all())?.results || [])
     : [];
+
+  const netDuePaisa = Number.isSafeInteger(row.derived_due_paisa)
+    ? row.derived_due_paisa
+    : (Number.isSafeInteger(row.current_due_paisa) ? row.current_due_paisa : 0);
+  const dueReceivablePaisa = netDuePaisa > 0 ? netDuePaisa : 0;
+  const customerCreditPaisa = netDuePaisa < 0 ? -netDuePaisa : 0;
 
   return {
     customer: {
@@ -85,7 +105,9 @@ export async function readOwnerCustomerDetail(db, customerId) {
       'Relation Type': row.relation_type || 'Father',
       Notes: row.notes || '',
       'Opening Balance': row.opening_paisa / 100,
-      'Current Due': row.current_due_paisa / 100,
+      'Current Due': netDuePaisa / 100,
+      'Due Receivable': dueReceivablePaisa / 100,
+      'Customer Credit': customerCreditPaisa / 100,
       Status: row.status,
     },
     ledger: ledger.map(e => ({
@@ -139,11 +161,15 @@ export async function deleteOwnerCustomer(scope, { token, customerId } = {}) {
   if (typeof customerId !== 'string' || !CUS_ID.test(customerId)) return { status: 'invalid', message: 'Invalid Customer ID.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const hasLedger = await hasTable(auth.db, 'owner_customer_ledger');
+  const zeroBalanceClause = hasLedger
+    ? `(opening_paisa + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=owner_customer_master.customer_id AND l.status='Active'), 0)) = 0`
+    : `current_due_paisa = 0`;
 
   const [upd, gate] = await auth.db.batch([
     auth.db.prepare(`
       UPDATE owner_customer_master SET status='Inactive'
-      WHERE customer_id=? AND current_due_paisa=0 AND status='Active' AND ${AUTH}
+      WHERE customer_id=? AND status='Active' AND ${zeroBalanceClause} AND ${AUTH}
       RETURNING customer_id
     `).bind(customerId, ...auth.bindings),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
@@ -162,11 +188,15 @@ export async function receiveOwnerCustomerPayment(scope, {
   const amountPaisa = parsePaisa(amount, { allowZero: false });
   const discountPaisa = parsePaisa(discountAmount ?? 0, { allowZero: true });
   const cleanNote = cleanText(note ?? '', 250);
-  const cleanBank = method === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
+  const normalizedMethod = normalizePaymentMethod(method);
+  const cleanBank = normalizedMethod === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
   const cleanInv = cleanText(allocatedInvoiceId ?? '', 40);
   const date = typeof payDate === 'string' && DATE_RE.test(payDate) ? payDate : new Date().toISOString().slice(0, 10);
   if (amountPaisa === null || discountPaisa === null || cleanNote === null || cleanBank === null || cleanInv === null) {
     return { status: 'invalid', message: 'Valid positive payment amount is required.' };
+  }
+  if (normalizedMethod === 'Bank' && !BANK_ID.test(cleanBank)) {
+    return { status: 'invalid', message: 'Valid active bank account is required for Bank customer payment.' };
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
@@ -175,22 +205,121 @@ export async function receiveOwnerCustomerPayment(scope, {
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const totalCreditPaisa = amountPaisa + discountPaisa;
 
-  const [ins, gate] = await auth.db.batch([
-    auth.db.prepare(`
-      INSERT INTO owner_customer_ledger(
-        entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
-        discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
-        status, actor_id, created_at_ms
+  const discountGuard = `(? = 0 OR (${DERIVED_CUS_DUE_SQL}) >= ?)`;
+  const stmts = [];
+  if (normalizedMethod === 'Cash') {
+    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_customer_ledger(
+          entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+          status, actor_id, created_at_ms
+        )
+        SELECT ?, c.customer_id, ?, 'Payment', 0, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?
+        FROM owner_customer_master c
+        WHERE c.customer_id=? AND c.status='Active'
+          AND ${discountGuard}
+          AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+          AND ${AUTH}
+        RETURNING entry_id
+      `).bind(
+        entryId, date, totalCreditPaisa, discountPaisa, cleanInv, cleanNote, actorId, now,
+        customerId, discountPaisa, totalCreditPaisa, ...auth.bindings
       )
-      SELECT ?, ?, ?, 'Payment', 0, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')
-      RETURNING entry_id
-    `).bind(entryId, customerId, date, totalCreditPaisa, discountPaisa, method === 'Bank' ? 'Bank' : 'Cash', cleanBank, cleanInv, cleanNote, actorId, now, ...auth.bindings, customerId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Customer payment unavailable');
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!ins.results?.length) return { status: 'not-found' };
+    );
+    if (hasCashBook) {
+      const cashEntryId = nextOwnerRecordId('CSH-', now);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Customer Payment', ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${AUTH}
+            AND EXISTS(SELECT 1 FROM owner_customer_ledger WHERE entry_id=?)
+          ORDER BY s.sequence DESC LIMIT 1
+        `).bind(
+          cashEntryId, date, entryId, amountPaisa,
+          'Customer payment ' + customerId, cleanNote, actorId, now,
+          ...auth.bindings, entryId
+        )
+      );
+    }
+  } else {
+    const bankEntryId = nextOwnerRecordId('BKE-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_customer_ledger(
+          entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+          status, actor_id, created_at_ms
+        )
+        SELECT ?, c.customer_id, ?, 'Payment', 0, ?, ?, 'Bank', ?, ?, ?, 'Active', ?, ?
+        FROM owner_customer_master c
+        WHERE c.customer_id=? AND c.status='Active'
+          AND ${discountGuard}
+          AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+          AND ${AUTH}
+        RETURNING entry_id
+      `).bind(
+        entryId, date, totalCreditPaisa, discountPaisa, cleanBank, cleanInv, cleanNote, actorId, now,
+        customerId, discountPaisa, totalCreditPaisa, cleanBank, ...auth.bindings
+      ),
+      auth.db.prepare(`
+        INSERT INTO owner_bank_book(
+          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          reference_text, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Customer Payment', 0, ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_customer_ledger WHERE entry_id=?)
+      `).bind(
+        bankEntryId, cleanBank, date, amountPaisa, entryId,
+        'Customer payment ' + customerId, cleanNote, actorId, now,
+        ...auth.bindings, entryId
+      ),
+      auth.db.prepare(`
+        UPDATE owner_bank_accounts
+        SET current_balance_paisa = current_balance_paisa + ?
+        WHERE account_id=? AND status='Active' AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(amountPaisa, cleanBank, ...auth.bindings, bankEntryId)
+    );
+  }
+  stmts.push(
+    auth.db.prepare(`
+      SELECT ${AUTH} AS allowed,
+        EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active') AS customer_ok,
+        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+        EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
+    `).bind(...auth.bindings, customerId, cleanBank)
+  );
+
+  let results;
+  try {
+    results = await auth.db.batch(stmts);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+      return { status: 'session-required', message: 'Start Day before receiving a Cash customer payment.' };
+    }
+    throw err;
+  }
+  if (results.some(r => r?.success !== true)) throw new Error('Customer payment unavailable');
+  const gateRow = results[results.length - 1]?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    if (gateRow.customer_ok === 0) return { status: 'not-found' };
+    if (normalizedMethod === 'Cash' && gateRow.session_ok === 0) {
+      return { status: 'session-required', message: 'Start Day before receiving a Cash customer payment.' };
+    }
+    if (normalizedMethod === 'Bank' && gateRow.bank_ok === 0) {
+      return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    }
+    return { status: 'conflict', message: 'Discount cannot exceed remaining customer due.' };
+  }
   return { status: 'created', entryId, amount: amountPaisa / 100 };
 }
 
@@ -200,10 +329,14 @@ export async function refundOwnerCustomerAdvance(scope, {
   if (typeof customerId !== 'string' || !CUS_ID.test(customerId)) return { status: 'invalid', message: 'Invalid Customer ID.' };
   const amountPaisa = parsePaisa(amount, { allowZero: false });
   const cleanNote = cleanText(note ?? '', 250);
-  const cleanBank = method === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
+  const normalizedMethod = normalizePaymentMethod(method);
+  const cleanBank = normalizedMethod === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
   const date = typeof payDate === 'string' && DATE_RE.test(payDate) ? payDate : new Date().toISOString().slice(0, 10);
   if (amountPaisa === null || cleanNote === null || cleanBank === null) {
     return { status: 'invalid', message: 'Valid positive refund amount is required.' };
+  }
+  if (normalizedMethod === 'Bank' && !BANK_ID.test(cleanBank)) {
+    return { status: 'invalid', message: 'Valid active bank account is required for Bank customer refund.' };
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
@@ -211,22 +344,118 @@ export async function refundOwnerCustomerAdvance(scope, {
   const entryId = nextOwnerRecordId('CRF-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
-  const [ins, gate] = await auth.db.batch([
+  const creditGuard = `-(${DERIVED_CUS_DUE_SQL}) >= ?`;
+  const stmts = [];
+  if (normalizedMethod === 'Cash') {
+    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_customer_ledger(
+          entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+          status, actor_id, created_at_ms
+        )
+        SELECT ?, c.customer_id, ?, 'Advance Refund', ?, 0, 0, 'Cash', '', '', ?, 'Active', ?, ?
+        FROM owner_customer_master c
+        WHERE c.customer_id=? AND c.status='Active'
+          AND ${creditGuard}
+          AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+          AND ${AUTH}
+        RETURNING entry_id
+      `).bind(entryId, date, amountPaisa, cleanNote, actorId, now, customerId, amountPaisa, ...auth.bindings)
+    );
+    if (hasCashBook) {
+      const cashEntryId = nextOwnerRecordId('CSH-', now);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Customer Advance Refund', ?, ?, 0, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${AUTH}
+            AND EXISTS(SELECT 1 FROM owner_customer_ledger WHERE entry_id=?)
+          ORDER BY s.sequence DESC LIMIT 1
+        `).bind(
+          cashEntryId, date, entryId, amountPaisa,
+          'Customer advance refund ' + customerId, cleanNote, actorId, now,
+          ...auth.bindings, entryId
+        )
+      );
+    }
+  } else {
+    const bankEntryId = nextOwnerRecordId('BKE-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_customer_ledger(
+          entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+          status, actor_id, created_at_ms
+        )
+        SELECT ?, c.customer_id, ?, 'Advance Refund', ?, 0, 0, 'Bank', ?, '', ?, 'Active', ?, ?
+        FROM owner_customer_master c
+        WHERE c.customer_id=? AND c.status='Active'
+          AND ${creditGuard}
+          AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+          AND ${AUTH}
+        RETURNING entry_id
+      `).bind(entryId, date, amountPaisa, cleanBank, cleanNote, actorId, now, customerId, amountPaisa, cleanBank, ...auth.bindings),
+      auth.db.prepare(`
+        INSERT INTO owner_bank_book(
+          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          reference_text, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Customer Advance Refund', ?, 0, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_customer_ledger WHERE entry_id=?)
+      `).bind(
+        bankEntryId, cleanBank, date, amountPaisa, entryId,
+        'Customer advance refund ' + customerId, cleanNote, actorId, now,
+        ...auth.bindings, entryId
+      ),
+      auth.db.prepare(`
+        UPDATE owner_bank_accounts
+        SET current_balance_paisa = current_balance_paisa - ?
+        WHERE account_id=? AND status='Active' AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(amountPaisa, cleanBank, ...auth.bindings, bankEntryId)
+    );
+  }
+  stmts.push(
     auth.db.prepare(`
-      INSERT INTO owner_customer_ledger(
-        entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
-        discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
-        status, actor_id, created_at_ms
-      )
-      SELECT ?, ?, ?, 'Advance Refund', ?, 0, 0, ?, ?, '', ?, 'Active', ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')
-      RETURNING entry_id
-    `).bind(entryId, customerId, date, amountPaisa, method === 'Bank' ? 'Bank' : 'Cash', cleanBank, cleanNote, actorId, now, ...auth.bindings, customerId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Customer advance refund unavailable');
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!ins.results?.length) return { status: 'not-found' };
+      SELECT ${AUTH} AS allowed,
+        EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active') AS customer_ok,
+        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+        EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
+    `).bind(...auth.bindings, customerId, cleanBank)
+  );
+
+  let results;
+  try {
+    results = await auth.db.batch(stmts);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+      return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for advance refund.' };
+    }
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+      return { status: 'session-required', message: 'Start Day before refunding a Cash customer advance.' };
+    }
+    throw err;
+  }
+  if (results.some(r => r?.success !== true)) throw new Error('Customer advance refund unavailable');
+  const gateRow = results[results.length - 1]?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    if (gateRow.customer_ok === 0) return { status: 'not-found' };
+    if (normalizedMethod === 'Cash' && gateRow.session_ok === 0) {
+      return { status: 'session-required', message: 'Start Day before refunding a Cash customer advance.' };
+    }
+    if (normalizedMethod === 'Bank' && gateRow.bank_ok === 0) {
+      return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    }
+    return { status: 'conflict', message: 'Refund exceeds available Customer Credit.' };
+  }
   return { status: 'created', entryId, amount: amountPaisa / 100 };
 }
 
@@ -237,6 +466,8 @@ export async function readOwnerCustomerPaymentContext(db, customerId) {
     customerId,
     customerName: detail.customer['Customer Name'],
     currentDue: detail.customer['Current Due'],
+    dueReceivable: detail.customer['Due Receivable'],
+    customerCredit: detail.customer['Customer Credit'],
     unpaidInvoices: [],
   };
 }
@@ -330,15 +561,28 @@ export async function readOwnerCounterBootstrap(db) {
 
 export async function readOwnerCounterCustomers(db) {
   if (!await hasTable(db, 'owner_customer_master')) return [];
+  const hasLedger = await hasTable(db, 'owner_customer_ledger');
+  const dueExpr = hasLedger ? DERIVED_CUS_DUE_SQL : 'c.current_due_paisa';
   const res = await db.prepare(`
-    SELECT c.customer_id, p.display_name, p.phone, c.current_due_paisa
+    SELECT c.customer_id, p.display_name, p.phone,
+           (${dueExpr}) AS derived_due_paisa, c.current_due_paisa
     FROM owner_customer_master c
     JOIN parties p ON p.party_id=c.party_id
     WHERE c.status='Active' ORDER BY c.customer_id LIMIT 1000
   `).all();
-  return (res?.results || []).map(r => ({
-    id: r.customer_id, name: r.display_name, phone: r.phone || '', currentDue: r.current_due_paisa / 100,
-  }));
+  return (res?.results || []).map(r => {
+    const netDuePaisa = Number.isSafeInteger(r.derived_due_paisa)
+      ? r.derived_due_paisa
+      : (Number.isSafeInteger(r.current_due_paisa) ? r.current_due_paisa : 0);
+    return {
+      id: r.customer_id,
+      name: r.display_name,
+      phone: r.phone || '',
+      currentDue: netDuePaisa / 100,
+      dueReceivable: (netDuePaisa > 0 ? netDuePaisa : 0) / 100,
+      customerCredit: (netDuePaisa < 0 ? -netDuePaisa : 0) / 100,
+    };
+  });
 }
 
 export async function readOwnerCounterSuppliers(db) {

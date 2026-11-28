@@ -434,6 +434,10 @@ test('8. m03-owner-party-counter (#908): customer/supplier detail, updates, paym
     assert.equal((await readOwnerSupplierLedgerPage(h.shopDb, { partyId: supId })).rows.length, 1);
     assert.ok(await readOwnerSupplierLedgerStatement(h.shopDb, { partyId: supId, from: '2026-11-01', to: '2026-11-30' }));
 
+    assert.equal((await deleteOwnerCustomer(h.scope, { token: h.token, customerId: cusId })).status, 'conflict');
+    assert.equal((await refundOwnerCustomerAdvance(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '400', method: 'Cash', note: 'Final refund', payDate: '2026-11-28',
+    })).status, 'created');
     assert.equal((await deleteOwnerCustomer(h.scope, { token: h.token, customerId: cusId })).status, 'deleted');
     h.assertIntegrity();
   } finally { h.close(); }
@@ -540,6 +544,7 @@ test('10. m03-owner-staff-vendors (#910): roles, users with last-admin guard, an
 test('11. m03-owner-delete-engine (#911): read-for-edit and audited update on real SQLite', async () => {
   const h = await openRealOwnerShopDb();
   try {
+    h.seedOpenCashSession();
     const cusId = h.seedCustomer();
     const pay = await receiveOwnerCustomerPayment(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '500', method: 'Cash', note: 'Initial', payDate: '2026-11-28',
@@ -573,6 +578,7 @@ test('11. m03-owner-delete-engine (#911): read-for-edit and audited update on re
 test('12. route security on real SQLite: client JSON body cannot spoof ownerSubject, token, or vendor entryType', async () => {
   const h = await openRealOwnerShopDb();
   try {
+    h.seedOpenCashSession();
     const cusId = h.seedCustomer();
     const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Guard Vendor' } });
     const routes = new Map();
@@ -658,6 +664,7 @@ test('13. same-millisecond burst writes never collide on UNIQUE record IDs acros
   const h = await openRealOwnerShopDb();
   const realNow = Date.now;
   try {
+    h.seedOpenCashSession();
     const cusId = h.seedCustomer();
     const fixedNow = realNow();
     Date.now = () => fixedNow;
