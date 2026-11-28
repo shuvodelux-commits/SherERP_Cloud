@@ -341,6 +341,7 @@ test('6. m03-owner-bank-cash (#906): bank accounts, transfers, manual entry/reve
 test('7. m03-owner-expense-finance (#907/#913): categories, payees, expenses, and finance persons/tx on real SQLite', async () => {
   const h = await openRealOwnerShopDb();
   try {
+    h.seedOpenCashSession();
     const cat = await addOwnerExpenseCategory(h.scope, { token: h.token, payload: { name: 'Electricity', description: 'DESCO' } });
     assert.equal(cat.status, 'created');
     assert.equal((await updateOwnerExpenseCategory(h.scope, { token: h.token, categoryId: cat.id, payload: { name: 'Power Bill', description: 'DESCO' } })).status, 'updated');
@@ -355,20 +356,6 @@ test('7. m03-owner-expense-finance (#907/#913): categories, payees, expenses, an
     assert.equal((await readOwnerExpensePayees(h.shopDb)).length, 1);
     assert.equal((await readOwnerExpenseBootstrap(h.shopDb)).categories.length, 1);
 
-    const exp = await addOwnerExpense(h.scope, {
-      token: h.token,
-      ownerSubject: h.ownerSubject,
-      payload: { categoryId: cat.id, categoryName: 'Power Bill', payeeId: payee.id, payeeName: 'DESCO Rajshahi', amount: '1250.50', date: '2026-11-28' },
-    });
-    assert.equal(exp.status, 'created');
-    assert.ok(await readOwnerExpenseDetail(h.shopDb, exp.expenseId));
-    assert.equal((await updateOwnerExpense(h.scope, {
-      token: h.token,
-      expenseId: exp.expenseId,
-      payload: { categoryName: 'Power Bill', amount: '1300' },
-    })).status, 'updated');
-    assert.equal((await readOwnerExpenseLedger(h.shopDb, { dateFrom: '2026-11-01', dateTo: '2026-11-30' })).totalAmount, 1300);
-
     const fp = await addOwnerFinancePerson(h.scope, {
       token: h.token,
       payload: { name: 'Rahim Mia', roles: ['Lender', 'Borrower'], phone: '01800000001' },
@@ -378,14 +365,30 @@ test('7. m03-owner-expense-finance (#907/#913): categories, payees, expenses, an
     assert.equal((await setOwnerFinancePersonStatus(h.scope, { token: h.token, personId: fp.id, status: 'Active' })).status, 'updated');
     assert.equal((await readOwnerFinanceBootstrap(h.shopDb)).persons.length, 1);
 
+    // Fund drawer via canonical Loan Received before recording Cash expense.
     const tx1 = await addOwnerFinanceTransaction(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
-      payload: { personId: fp.id, roleType: 'Lender', type: 'Loan Taken', amount: '50000', date: '2026-11-28' },
+      payload: { personId: fp.id, roleType: 'Lender', type: 'Loan Received', amount: '50000', date: '2026-11-28' },
     });
     assert.equal(tx1.status, 'created');
     const finLed = await readOwnerFinanceLedger(h.shopDb, { personId: fp.id });
     assert.equal(finLed.roleTotals.Lender, 50000);
+
+    const exp = await addOwnerExpense(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: { categoryId: cat.id, categoryName: 'Power Bill', payeeId: payee.id, payeeName: 'DESCO Rajshahi', amount: '1250.50', date: '2026-11-28' },
+    });
+    assert.equal(exp.status, 'created');
+    assert.ok(await readOwnerExpenseDetail(h.shopDb, exp.expenseId));
+    assert.equal((await updateOwnerExpense(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      expenseId: exp.expenseId,
+      payload: { categoryName: 'Power Bill', amount: '1300' },
+    })).status, 'updated');
+    assert.equal((await readOwnerExpenseLedger(h.shopDb, { dateFrom: '2026-11-01', dateTo: '2026-11-30' })).totalAmount, 1300);
     h.assertIntegrity();
   } finally { h.close(); }
 });
