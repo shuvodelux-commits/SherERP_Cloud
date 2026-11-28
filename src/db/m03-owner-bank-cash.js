@@ -232,16 +232,24 @@ export async function transferOwnerBankAccounts(scope, { token, ownerSubject, pa
     `).bind(transferId, fromId, toId, amountPaisa, date, reference, notes, actorId, now, ...auth.bindings, fromId, toId),
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
-      SELECT ?, ?, ?, 'Transfer Out', ?, 0, ?, ?, ?, ?, ? WHERE ${AUTH}
-    `).bind(outEntryId, fromId, date, amountPaisa, reference, 'Transfer to ' + toId, notes, actorId, now, ...auth.bindings),
+      SELECT ?, ?, ?, 'Transfer Out', ?, 0, ?, ?, ?, ?, ?
+      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
+    `).bind(outEntryId, fromId, date, amountPaisa, reference, 'Transfer to ' + toId, notes, actorId, now, ...auth.bindings, transferId),
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
-      SELECT ?, ?, ?, 'Transfer In', 0, ?, ?, ?, ?, ?, ? WHERE ${AUTH}
-    `).bind(inEntryId, toId, date, amountPaisa, reference, 'Transfer from ' + fromId, notes, actorId, now, ...auth.bindings),
-    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa - ? WHERE account_id=? AND ${AUTH}`)
-      .bind(amountPaisa, fromId, ...auth.bindings),
-    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${AUTH}`)
-      .bind(amountPaisa, toId, ...auth.bindings),
+      SELECT ?, ?, ?, 'Transfer In', 0, ?, ?, ?, ?, ?, ?
+      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
+    `).bind(inEntryId, toId, date, amountPaisa, reference, 'Transfer from ' + fromId, notes, actorId, now, ...auth.bindings, transferId),
+    auth.db.prepare(`
+      UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa - ?
+      WHERE account_id=? AND status='Active' AND ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
+    `).bind(amountPaisa, fromId, ...auth.bindings, transferId),
+    auth.db.prepare(`
+      UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ?
+      WHERE account_id=? AND status='Active' AND ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
+    `).bind(amountPaisa, toId, ...auth.bindings, transferId),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
   ]);
   if (results.some(r => r?.success !== true)) throw new Error('Bank transfer unavailable');
@@ -327,8 +335,11 @@ export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payl
       WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
       RETURNING entry_id
     `).bind(entryId, bankAccountId, date, entryType, debitPaisa, creditPaisa, reference, description, notes, actorId, now, ...auth.bindings, bankAccountId),
-    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${AUTH}`)
-      .bind(deltaPaisa, bankAccountId, ...auth.bindings),
+    auth.db.prepare(`
+      UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ?
+      WHERE account_id=? AND status='Active' AND ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+    `).bind(deltaPaisa, bankAccountId, ...auth.bindings, entryId),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
   ]);
   if (results.some(r => r?.success !== true)) throw new Error('Bank manual entry unavailable');
@@ -345,10 +356,11 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
   if (!auth) return { status: 'denied' };
 
   const orig = await auth.db.prepare(`
-    SELECT entry_id, bank_account_id, debit_paisa, credit_paisa, is_reversed
+    SELECT entry_id, bank_account_id, debit_paisa, credit_paisa, is_reversed, reversal_of
     FROM owner_bank_book WHERE entry_id=? LIMIT 1
   `).bind(entryId).first();
   if (!orig) return { status: 'not-found' };
+  if (orig.reversal_of) return { status: 'conflict', message: 'Reversal entries cannot be reversed.' };
   if (orig.is_reversed === 1) return { status: 'conflict', message: 'Entry was already reversed.' };
 
   const now = Date.now();
@@ -358,14 +370,23 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const results = await auth.db.batch([
-    auth.db.prepare(`UPDATE owner_bank_book SET is_reversed=1 WHERE entry_id=? AND is_reversed=0 AND ${AUTH} RETURNING entry_id`)
-      .bind(entryId, ...auth.bindings),
+    auth.db.prepare(`
+      UPDATE owner_bank_book SET is_reversed=1
+      WHERE entry_id=? AND is_reversed=0 AND reversal_of='' AND ${AUTH}
+      RETURNING entry_id
+    `).bind(entryId, ...auth.bindings),
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms)
-      SELECT ?, ?, ?, 'Reversal', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${AUTH}
-    `).bind(revId, orig.bank_account_id, today, orig.credit_paisa, orig.debit_paisa, entryId, 'Reversal of ' + entryId, cleanReason, entryId, actorId, now, ...auth.bindings),
-    auth.db.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${AUTH}`)
-      .bind(deltaPaisa, orig.bank_account_id, ...auth.bindings),
+      SELECT ?, ?, ?, 'Reversal', ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=? AND is_reversed=1 AND reversal_of='')
+        AND NOT EXISTS(SELECT 1 FROM owner_bank_book WHERE reversal_of=?)
+    `).bind(revId, orig.bank_account_id, today, orig.credit_paisa, orig.debit_paisa, entryId, 'Reversal of ' + entryId, cleanReason, entryId, actorId, now, ...auth.bindings, entryId, entryId),
+    auth.db.prepare(`
+      UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ?
+      WHERE account_id=? AND ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+    `).bind(deltaPaisa, orig.bank_account_id, ...auth.bindings, revId),
     auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
   ]);
   if (results.some(r => r?.success !== true)) throw new Error('Bank reversal unavailable');
@@ -434,4 +455,160 @@ export async function saveOwnerCashReconciliationExplanation(scope, { token, own
   if (!ins?.success || !gate?.success) throw new Error('Cash reconciliation explanation unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
   return { status: 'saved', sessionId, phase };
+}
+
+export const CASH_BOOK_SOURCE_MODULES = Object.freeze(new Set([
+  'Expense', 'Expense Update', 'Expense Delete',
+  'Finance', 'Finance Edit', 'Finance Delete',
+  'Customer Payment', 'Customer Advance Refund', 'Customer Payment Edit', 'Customer Payment Delete',
+  'Supplier Payment Edit', 'Supplier Payment Delete',
+  'Vendor Pay', 'Vendor Receipt', 'Vendor Edit', 'Vendor Delete',
+  'Purchase Return', 'Sales Return Batch', 'Return Reversal', 'Manual Adjustment',
+]));
+
+const OP_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+function matchCashReplay(existing, { sourceModule, sourceId, debitPaisa, creditPaisa, entryDate }) {
+  return existing.source_module === sourceModule &&
+    existing.source_id === sourceId &&
+    existing.debit_paisa === debitPaisa &&
+    existing.credit_paisa === creditPaisa &&
+    existing.entry_date === entryDate;
+}
+
+export async function postOwnerCashBookEntry(scope, {
+  token, ownerSubject, operationId = null, sourceModule, sourceId,
+  direction, amountPaisa, entryDate, description = '', notes = '',
+} = {}) {
+  if (typeof sourceModule !== 'string' || !CASH_BOOK_SOURCE_MODULES.has(sourceModule)) {
+    return { status: 'invalid', message: 'Unsupported Cash Book source module.' };
+  }
+  const cleanSourceId = cleanText(sourceId, 64);
+  const cleanDesc = cleanText(description ?? '', 250);
+  const cleanNotes = cleanText(notes ?? '', 250);
+  const date = typeof entryDate === 'string' && DATE_RE.test(entryDate)
+    ? entryDate : new Date().toISOString().slice(0, 10);
+  const opId = operationId === null || operationId === undefined || operationId === ''
+    ? null
+    : (typeof operationId === 'string' && OP_ID_RE.test(operationId) ? operationId : undefined);
+  if (!cleanSourceId || cleanDesc === null || cleanNotes === null || opId === undefined ||
+      !['in', 'out'].includes(direction) ||
+      !Number.isSafeInteger(amountPaisa) || amountPaisa <= 0 || amountPaisa > 1_000_000_000_000) {
+    return { status: 'invalid', message: 'Invalid Cash Book entry.' };
+  }
+
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const debitPaisa = direction === 'out' ? amountPaisa : 0;
+  const creditPaisa = direction === 'in' ? amountPaisa : 0;
+
+  const authCheck = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+  if (authCheck?.allowed !== 1) return { status: 'denied' };
+
+  const lookupReplay = async () => {
+    if (!opId) return null;
+    const row = await auth.db.prepare(`
+      SELECT entry_id, cash_sequence, source_module, source_id, debit_paisa, credit_paisa, entry_date
+      FROM owner_cash_book WHERE operation_id=? LIMIT 1
+    `).bind(opId).first();
+    if (!row) return null;
+    return matchCashReplay(row, { sourceModule, sourceId: cleanSourceId, debitPaisa, creditPaisa, entryDate: date })
+      ? { status: 'replayed', entryId: row.entry_id, cashSequence: row.cash_sequence }
+      : { status: 'conflict', message: 'Cash Book operation already exists with different details.' };
+  };
+
+  const prior = await lookupReplay();
+  if (prior) return prior;
+
+  const now = Date.now();
+  const entryId = nextOwnerRecordId('CSH-', now);
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+
+  let ins, gate;
+  try {
+    [ins, gate] = await auth.db.batch([
+      auth.db.prepare(`
+        INSERT INTO owner_cash_book(
+          entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+          debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        FROM owner_mvp_cash_sessions s
+        WHERE s.status='Open' AND ${AUTH}
+          AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM owner_cash_book WHERE operation_id=?))
+        ORDER BY s.sequence DESC LIMIT 1
+        RETURNING entry_id, cash_sequence
+      `).bind(
+        entryId, opId, date, sourceModule, cleanSourceId,
+        debitPaisa, creditPaisa, cleanDesc, cleanNotes, actorId, now,
+        ...auth.bindings, opId, opId
+      ),
+      auth.db.prepare(`
+        SELECT ${AUTH} AS allowed,
+          (SELECT sequence FROM owner_mvp_cash_sessions WHERE status='Open' ORDER BY sequence DESC LIMIT 1) AS open_seq
+      `).bind(...auth.bindings),
+    ]);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) return { status: 'insufficient-drawer' };
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) return { status: 'session-required' };
+    if (/UNIQUE constraint failed: owner_cash_book\.operation_id/.test(msg)) {
+      const raced = await lookupReplay();
+      if (raced) return raced;
+      return { status: 'conflict' };
+    }
+    throw err;
+  }
+  if (!ins?.success || !gate?.success) throw new Error('Cash Book write unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (ins.results?.length === 1) {
+    return { status: 'created', entryId: ins.results[0].entry_id, cashSequence: ins.results[0].cash_sequence };
+  }
+  const raced = await lookupReplay();
+  if (raced) return raced;
+  if (!Number.isSafeInteger(gate.results?.[0]?.open_seq)) return { status: 'session-required' };
+  return { status: 'conflict' };
+}
+
+export async function readOwnerUnifiedCashBook(db, { sessionSequence = null, limit = 200 } = {}) {
+  if (!await hasTable(db, 'owner_cash_book')) {
+    return { entries: [], inPaisa: 0, outPaisa: 0, netPaisa: 0 };
+  }
+  const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 200)), 1000);
+  const hasSessionFilter = Number.isSafeInteger(sessionSequence) && sessionSequence > 0;
+  const res = hasSessionFilter
+    ? await db.prepare(`
+        SELECT entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+               debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+        FROM owner_cash_book WHERE cash_sequence=?
+        ORDER BY sequence DESC LIMIT ?
+      `).bind(sessionSequence, safeLimit).all()
+    : await db.prepare(`
+        SELECT entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+               debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+        FROM owner_cash_book
+        ORDER BY sequence DESC LIMIT ?
+      `).bind(safeLimit).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Unified Cash Book unavailable');
+  let inPaisa = 0;
+  let outPaisa = 0;
+  const entries = res.results.map(r => {
+    inPaisa += r.credit_paisa;
+    outPaisa += r.debit_paisa;
+    return {
+      entryId: r.entry_id,
+      operationId: r.operation_id || '',
+      cashSequence: r.cash_sequence,
+      date: r.entry_date,
+      sourceModule: r.source_module,
+      sourceId: r.source_id,
+      debit: r.debit_paisa / 100,
+      credit: r.credit_paisa / 100,
+      description: r.description_text || '',
+      notes: r.notes_text || '',
+      actorId: r.actor_id || '',
+      createdAtMs: r.created_at_ms,
+    };
+  });
+  return { entries, inPaisa, outPaisa, netPaisa: inPaisa - outPaisa };
 }

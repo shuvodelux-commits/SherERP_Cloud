@@ -218,14 +218,19 @@ export async function closeOwnerCashSession(scope,{token,ownerSubject,operationI
   // sessions containing Supplier Pay rather than accepting false totals.
   const supplierCashTable=await DB.prepare(`SELECT 1 FROM sqlite_schema
     WHERE type='table' AND name='owner_mvp_supplier_payment_cash_book'`).first();
+  const unifiedCashTable=await DB.prepare(`SELECT 1 FROM sqlite_schema
+    WHERE type='table' AND name='owner_cash_book'`).first();
   const supplierCashLeg=supplierCashTable?` -
     COALESCE((SELECT SUM(p.paid_paisa) FROM owner_mvp_supplier_payment_cash_book p
       WHERE p.cash_sequence=owner_mvp_cash_sessions.sequence),0)`:'';
+  const unifiedCashLeg=unifiedCashTable?` +
+    COALESCE((SELECT SUM(u.credit_paisa - u.debit_paisa) FROM owner_cash_book u
+      WHERE u.cash_sequence=owner_mvp_cash_sessions.sequence),0)`:'';
   const expected=`(opening_paisa + carried_opening_paisa +
     COALESCE((SELECT SUM(b.received_paisa) FROM owner_mvp_sale_cash_book b
       WHERE b.cash_sequence=owner_mvp_cash_sessions.sequence),0) -
     COALESCE((SELECT SUM(r.debit_paisa) FROM owner_mvp_return_cash_book r
-      WHERE r.cash_sequence=owner_mvp_cash_sessions.sequence),0)${supplierCashLeg})`;
+      WHERE r.cash_sequence=owner_mvp_cash_sessions.sequence),0)${supplierCashLeg}${unifiedCashLeg})`;
   let written,read;
   try{
     [written,read]=await DB.batch([
@@ -274,27 +279,34 @@ export async function readOwnerCashSession(DB){
   // historical cash receipt from an opening/Party/lender balance.
   const sourceNames=[
     'owner_mvp_sale_cash_book','owner_mvp_return_cash_book',
-    'owner_mvp_supplier_payment_cash_book'
+    'owner_mvp_supplier_payment_cash_book','owner_cash_book'
   ];
   const present=await DB.prepare(`SELECT name FROM sqlite_schema
-    WHERE type='table' AND name IN (?,?,?)`).bind(...sourceNames).all();
+    WHERE type='table' AND name IN (?,?,?,?)`).bind(...sourceNames).all();
   if(present?.success!==true)throw Error('Cash Session source check unavailable');
   const installed=new Set(present.results.map(row=>row.name));
   const hasCarry=await DB.prepare(`SELECT 1 AS present FROM pragma_table_info('owner_mvp_cash_sessions')
     WHERE name='carried_opening_paisa'`).first();
   const carryColumn=hasCarry?'s.carried_opening_paisa':'0';
-  const inSql=installed.has('owner_mvp_sale_cash_book')?
+  const saleInSql=installed.has('owner_mvp_sale_cash_book')?
     `COALESCE((SELECT SUM(b.received_paisa) FROM owner_mvp_sale_cash_book b
       WHERE b.cash_sequence=s.sequence),0)`:'0';
+  const unifiedInSql=installed.has('owner_cash_book')?
+    `COALESCE((SELECT SUM(u.credit_paisa) FROM owner_cash_book u
+      WHERE u.cash_sequence=s.sequence),0)`:'0';
+  const inSql=`(${saleInSql}+${unifiedInSql})`;
   const returnedSql=installed.has('owner_mvp_return_cash_book')?
     `COALESCE((SELECT SUM(r.debit_paisa) FROM owner_mvp_return_cash_book r
       WHERE r.cash_sequence=s.sequence),0)`:'0';
   const supplierSql=installed.has('owner_mvp_supplier_payment_cash_book')?
     `COALESCE((SELECT SUM(p.paid_paisa) FROM owner_mvp_supplier_payment_cash_book p
       WHERE p.cash_sequence=s.sequence),0)`:'0';
+  const unifiedOutSql=installed.has('owner_cash_book')?
+    `COALESCE((SELECT SUM(u.debit_paisa) FROM owner_cash_book u
+      WHERE u.cash_sequence=s.sequence),0)`:'0';
   const row=await DB.prepare(`SELECT s.sequence,s.status,s.started_at_ms AS startedMs,
     s.opening_paisa AS openingPaisa,${carryColumn} AS carriedPaisa,
-    ${inSql} AS inPaisa,(${returnedSql}+${supplierSql}) AS outPaisa
+    ${inSql} AS inPaisa,(${returnedSql}+${supplierSql}+${unifiedOutSql}) AS outPaisa
     FROM owner_mvp_cash_sessions s WHERE s.status='Open'
     ORDER BY s.sequence DESC LIMIT 1`).first();
   if(row&&[row.openingPaisa,row.carriedPaisa,row.inPaisa,row.outPaisa]

@@ -19,6 +19,7 @@ export const OWNER_WRITE_OVERLAY_MIGRATIONS = Object.freeze([
   'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql',
   'staging-migrations/shop-owner-write/0022_owner_delete_engine_audit.sql',
   'staging-migrations/shop-owner-write/0023_owner_expense_categories_and_lot_cost_corrections.sql',
+  'staging-migrations/shop-owner-write/0024_owner_unified_cash_book.sql',
 ]);
 
 export function createRealD1Adapter(sqlite) {
