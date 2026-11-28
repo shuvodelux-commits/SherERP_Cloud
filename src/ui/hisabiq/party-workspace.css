@@ -822,3 +822,63 @@ body:has(#page-hisabiqParties:not([hidden])) #owner-data-notice {
 #page-hisabiqParties .hparty-ledger-pager .hds-button:disabled {
   color:var(--hds-muted-foreground);opacity:.65;
 }
+
+/* Slice 2 unified Parties & Ledger UI additions: Edit button, duplicate awareness,
+   all 7 role badges, live payment/refund feedback, and notes tab card. */
+#page-hisabiqParties .hparty-btn-primary {
+  background:var(--hds-primary);color:var(--hds-primary-foreground);
+  border-color:var(--hds-primary);
+}
+#page-hisabiqParties .hparty-profile-title-row {
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+}
+#page-hisabiqParties .hparty-edit-btn {
+  min-height:28px;height:28px;padding:0 10px;font-size:12px;
+  border:1px solid var(--hds-border);border-radius:6px;
+  background:var(--hds-card);color:var(--hds-foreground);
+}
+#page-hisabiqParties .hparty-badge[data-role="Vendor"] {color:var(--hds-primary);}
+#page-hisabiqParties .hparty-badge[data-role="Borrower"] {color:var(--hds-success);}
+#page-hisabiqParties .hparty-badge[data-role="Payee"] {color:var(--hds-muted-foreground);}
+#page-hisabiqParties .hparty-ledger-kind[data-kind="Payment"],
+#page-hisabiqParties .hparty-ledger-kind[data-kind="Vendor Receipt"],
+#page-hisabiqParties .hparty-ledger-kind[data-kind="Owner Investment"] {color:var(--hds-success);}
+#page-hisabiqParties .hparty-ledger-kind[data-kind="Advance Refund"],
+#page-hisabiqParties .hparty-ledger-kind[data-kind="Purchase Return"] {color:var(--hds-warning);}
+#page-hisabiqParties .hparty-duplicate-matches {
+  border:1px solid color-mix(in srgb,var(--hds-warning) 45%,var(--hds-border));
+  background:var(--hds-warning-bg);border-radius:8px;padding:10px 12px;
+  display:flex;flex-direction:column;gap:8px;font-size:12px;
+}
+#page-hisabiqParties .hparty-duplicate-matches[hidden] {display:none!important;}
+#page-hisabiqParties .hparty-duplicate-matches > strong {color:var(--hds-warning);font-size:12px;}
+#page-hisabiqParties .hparty-duplicate-list {display:flex;flex-direction:column;gap:6px;}
+#page-hisabiqParties .hparty-duplicate-item {
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 8px;border-radius:6px;background:var(--hds-card);
+  border:1px solid var(--hds-border);
+}
+#page-hisabiqParties .hparty-duplicate-item .hds-button {
+  min-height:28px;height:28px;padding:0 10px;font-size:11px;flex-shrink:0;
+}
+#page-hisabiqParties .hparty-payment-note-wrap {
+  display:flex;flex-direction:column;gap:4px;margin-bottom:14px;
+}
+#page-hisabiqParties .hparty-payment-unavailable[data-tone="error"] {
+  border-color:color-mix(in srgb,var(--hds-danger) 50%,var(--hds-border));
+  color:var(--hds-danger);
+  background:color-mix(in srgb,var(--hds-danger) 8%,var(--hds-card));
+}
+#page-hisabiqParties .hparty-notes-view {
+  padding:16px;display:flex;flex-direction:column;gap:8px;
+}
+#page-hisabiqParties .hparty-notes-view h3 {
+  margin:0;font-size:14px;font-weight:600;color:var(--hds-foreground);
+}
+#page-hisabiqParties .hparty-notes-view p {
+  margin:0;font-size:13px;line-height:20px;color:var(--hds-foreground);
+  white-space:pre-wrap;overflow-wrap:anywhere;
+}
+#page-hisabiqParties .hparty-preview-extra {
+  margin:10px 0 0;font-size:12px;line-height:18px;color:var(--hds-foreground);
+}

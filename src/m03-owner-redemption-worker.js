@@ -782,6 +782,8 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...(c.env.OWNER_BANK_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{bankCashEnabled:true}:{}),
     ...(c.env.OWNER_EXPENSE_FINANCE_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{expenseFinanceEnabled:true}:{}),
     ...(c.env.OWNER_PARTY_COUNTER_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{partyCounterEnabled:true}:{}),
+    ...(ownerPartiesEnabled(c.env)?{partiesEnabled:true}:{}),
+    ...(ownerSupplierCashPayEnabled(c.env)?{supplierCashPayEnabled:true}:{}),
     ...(c.env.OWNER_RETURNS_EDITS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{returnsEditsEnabled:true}:{}),
     ...(c.env.OWNER_STAFF_VENDORS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{staffVendorsEnabled:true}:{}),
     ...(c.env.OWNER_DELETE_ENGINE_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{deleteEngineEnabled:true}:{}),

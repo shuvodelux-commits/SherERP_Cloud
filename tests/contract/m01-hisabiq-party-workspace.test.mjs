@@ -125,9 +125,9 @@ test('source Party mobile/desktop CSS uses the exact 768px and 1024px breakpoint
   assert.match(source,/aria-modal/);
   assert.match(source,/aria-selected/);
   assert.match(source,/AbortController|AbortSignal/);
-  assert.equal((source.match(/method:\s*['"]POST['"]/g)||[]).length,1,
-    'Only the existing authenticated Supplier create POST is allowed');
+  assert.doesNotMatch(source,/\/api\/rpc\b/,'Party workspace must never call public /api/rpc');
   assert.match(source,/fetch\('\/api\/owner\/suppliers'/);
+  assert.match(source,/fetch\('\/api\/owner\/parties'/);
   assert.doesNotMatch(source,/dispatchPartyPreview|availableParties|mock ledger/i);
 });
 

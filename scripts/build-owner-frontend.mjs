@@ -118,6 +118,8 @@ export function patchOwnerApp(html){
         window.__ownerBankCashEnabled = session.bankCashEnabled === true;
         window.__ownerExpenseFinanceEnabled = session.expenseFinanceEnabled === true;
         window.__ownerPartyCounterEnabled = session.partyCounterEnabled === true;
+        window.__ownerPartiesEnabled = session.partiesEnabled === true;
+        window.__ownerSupplierCashPayEnabled = session.supplierCashPayEnabled === true;
         window.__ownerReturnsEditsEnabled = session.returnsEditsEnabled === true;
         window.__ownerStaffVendorsEnabled = session.staffVendorsEnabled === true;
         window.__ownerDeleteEngineEnabled = session.deleteEngineEnabled === true;
@@ -1047,6 +1049,14 @@ export function patchOwnerApp(html){
               return {products:products,units:[],categories:Array.from(new Set(products.map(function (row) {
                 return row.Category;
               }).filter(Boolean))).map(function (name) { return {name:name}; })};
+            }
+            if (fnName === 'getAppShellData' && window.__ownerPartiesEnabled === true &&
+                result?.data && Array.isArray(result.data.navItems)) {
+              return Object.assign({}, result.data, {
+                navItems: result.data.navItems.filter(function (item) {
+                  return item && item.key !== 'customers' && item.key !== 'suppliers';
+                })
+              });
             }
             return result && result.data !== undefined ? result.data : result;
           });
