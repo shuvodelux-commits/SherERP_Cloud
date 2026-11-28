@@ -432,10 +432,11 @@ function mountProductsTable() {
   lotsPanel.insertAdjacentElement('afterend', historyPanel);
   historyPanel.insertAdjacentElement('afterend', settingsPanel);
 
-  // 6. Floating Row Action Menu + Modals (mounted on document.body so they never clip)
+  // 6. Floating Row Action Menu + Modals (mounted on document.body with scoped HisabIQ tokens)
   const rowMenu = document.createElement('div');
   rowMenu.id = 'hpt-row-menu';
   rowMenu.className = 'hpt-row-menu';
+  rowMenu.dataset.hisabiqDesignSystem = '';
   rowMenu.setAttribute('role', 'menu');
   rowMenu.hidden = true;
   document.body.appendChild(rowMenu);
@@ -443,6 +444,7 @@ function mountProductsTable() {
   const modalHost = document.createElement('div');
   modalHost.id = 'hpt-modal-host';
   modalHost.className = 'hpt-modal-overlay';
+  modalHost.dataset.hisabiqDesignSystem = '';
   modalHost.setAttribute('role', 'dialog');
   modalHost.setAttribute('aria-modal', 'true');
   modalHost.hidden = true;
