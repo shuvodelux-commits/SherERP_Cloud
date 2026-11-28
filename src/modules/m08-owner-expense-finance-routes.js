@@ -56,6 +56,9 @@ export function registerOwnerExpenseFinanceRoutes(
     if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
     if (res.status === 'denied') return denied(c);
     if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
+    if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict') {
+      return c.json({ success: false, code: res.status, message: res.message || errMsg }, 409);
+    }
     return unavailable(c, errMsg);
   }
 
@@ -198,7 +201,7 @@ export function registerOwnerExpenseFinanceRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = await updateOwnerExpense(ctx.scope, { token: ctx.token, expenseId: body.expenseId, payload: body.payload });
+      const res = await updateOwnerExpense(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, expenseId: body.expenseId, payload: body.payload });
       return mapRes(c, res, { expenseId: res.expenseId }, 'Expense update unavailable.');
     } catch { return unavailable(c, 'Expense update unavailable.'); }
   });

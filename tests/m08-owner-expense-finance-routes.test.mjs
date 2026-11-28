@@ -72,15 +72,27 @@ function createEfDb({ allowed = true } = {}) {
           return { success: true, results: [{ payee_id: p.payee_id }] };
         }
         if (stmt._sql.includes('INSERT INTO owner_expenses')) {
-          const [expense_id, expense_date, category_id, category_name, payee_id, payee_name, amount_paisa, payment_method, bank_account_id, reference_text, notes_text] = stmt._args;
-          expenses.set(expense_id, { expense_id, expense_date, category_id, category_name, payee_id, payee_name, amount_paisa, payment_method, bank_account_id, reference_text, notes_text, status: 'Active' });
+          const isBank = stmt._sql.includes("'Bank'");
+          const [expense_id, expense_date, category_id, category_name, payee_id, payee_name, amount_paisa] = stmt._args;
+          const payment_method = isBank ? 'Bank' : 'Cash';
+          const bank_account_id = isBank ? stmt._args[7] : '';
+          const reference_text = isBank ? stmt._args[8] : stmt._args[7];
+          const notes_text = isBank ? stmt._args[9] : stmt._args[8];
+          expenses.set(expense_id, {
+            expense_id, expense_date, category_id, category_name, payee_id, payee_name,
+            amount_paisa, payment_method, bank_account_id, reference_text, notes_text,
+            status: 'Active', updated_at_ms: 1,
+          });
           return { success: true, results: [{ expense_id }] };
         }
         if (stmt._sql.includes('UPDATE owner_expenses')) {
-          const e = expenses.get(stmt._args[5]);
+          const e = expenses.get(stmt._args[7]);
           if (!e) return { success: true, results: [] };
           e.category_name = stmt._args[0];
           e.amount_paisa = stmt._args[1];
+          e.payment_method = stmt._args[2];
+          e.bank_account_id = stmt._args[3];
+          e.updated_at_ms = stmt._args[6];
           return { success: true, results: [{ expense_id: e.expense_id }] };
         }
         if (stmt._sql.includes('INSERT INTO owner_finance_persons')) {
@@ -101,7 +113,12 @@ function createEfDb({ allowed = true } = {}) {
           return { success: true, results: [{ person_id: p.person_id }] };
         }
         if (stmt._sql.includes('INSERT INTO owner_finance_transactions')) {
-          const [finance_id, tx_date, person_id, role_type, tx_type, amount_paisa, payment_method, bank_account_id, reference_text, notes_text] = stmt._args;
+          const isBank = stmt._sql.includes("'Bank'");
+          const [finance_id, tx_date, person_id, role_type, tx_type, amount_paisa] = stmt._args;
+          const payment_method = isBank ? 'Bank' : 'Cash';
+          const bank_account_id = isBank ? stmt._args[6] : '';
+          const reference_text = isBank ? stmt._args[7] : stmt._args[6];
+          const notes_text = isBank ? stmt._args[8] : stmt._args[7];
           if (!persons.has(person_id)) return { success: true, results: [] };
           finTxs.push({ finance_id, tx_date, person_id, person_name: persons.get(person_id).person_name, role_type, tx_type, amount_paisa, payment_method, bank_account_id, reference_text, notes_text });
           return { success: true, results: [{ finance_id }] };
@@ -193,8 +210,8 @@ test('all 19 Expense, ExpenseSettings, and FinanceModule endpoints work end-to-e
   assert.equal((await invoke('POST', '/api/owner/finance/persons/status', { personId, status: 'Active' })).status, 200);
   assert.equal((await invoke('GET', '/api/owner/finance/bootstrap')).status, 200);
 
-  assert.equal((await invoke('POST', '/api/owner/finance/transactions', { personId, roleType: 'Lender', type: 'Loan Taken', amount: '50000' })).status, 201);
-  assert.equal((await invoke('POST', '/api/owner/finance/transactions', { personId, roleType: 'Borrower', type: 'Loan Given', amount: '10000' })).status, 201);
+  assert.equal((await invoke('POST', '/api/owner/finance/transactions', { personId, roleType: 'Lender', type: 'Loan Received', amount: '50000' })).status, 201);
+  assert.equal((await invoke('POST', '/api/owner/finance/transactions', { personId, roleType: 'Borrower', type: 'Borrower Loan', amount: '10000' })).status, 201);
   const finLed = await invoke('POST', '/api/owner/finance/ledger', { personId });
   assert.equal(finLed.status, 200);
   assert.equal(finLed.body.data.roleTotals.Lender, 50000);
