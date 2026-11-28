@@ -527,6 +527,13 @@ test('10. m03-owner-staff-vendors (#910): roles, users with last-admin guard, an
     assert.equal((await setOwnerVendorStatus(h.scope, { token: h.token, vendorId: vnd.id, status: 'Active' })).status, 'updated');
     assert.equal((await readOwnerVendorsBootstrap(h.shopDb)).vendors.length, 1);
 
+    h.seedOpenCashSession();
+    const cusFund = h.seedCustomer({ name: 'Drawer Funder' });
+    assert.equal((await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusFund, amount: '5000', method: 'Cash', payDate: '2026-11-28',
+    })).status, 'created');
+    h.sqlite.prepare(`UPDATE owner_vendors SET payable_paisa=300000 WHERE vendor_id=?`).run(vnd.id);
+
     const ve = await recordOwnerVendorEntry(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id, entryType: 'Vendor Pay', amount: '2500', method: 'Cash', note: 'Advance', entryDate: '2026-11-28',
     });
@@ -547,12 +554,12 @@ test('11. m03-owner-delete-engine (#911): read-for-edit and audited update on re
     h.seedOpenCashSession();
     const cusId = h.seedCustomer();
     const pay = await receiveOwnerCustomerPayment(h.scope, {
-      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '500', method: 'Cash', note: 'Initial', payDate: '2026-11-28',
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '1500', method: 'Cash', note: 'Initial', payDate: '2026-11-28',
     });
     assert.equal(pay.status, 'created');
     const forEdit = await readOwnerRecordForEdit(h.shopDb, 'customer-payment', pay.entryId);
     assert.equal(forEdit.recordId, pay.entryId);
-    assert.equal(forEdit.record.amount, 500);
+    assert.equal(forEdit.record.amount, 1500);
 
     const upd = await updateOwnerEditableRecord(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, kind: 'customer-payment', recordId: pay.entryId,
@@ -561,6 +568,7 @@ test('11. m03-owner-delete-engine (#911): read-for-edit and audited update on re
     assert.equal(upd.status, 'updated');
 
     const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Vendor Edit Test' } });
+    h.sqlite.prepare(`UPDATE owner_vendors SET payable_paisa=150000 WHERE vendor_id=?`).run(vnd.id);
     const ve = await recordOwnerVendorEntry(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id, entryType: 'Vendor Pay', amount: '1000', method: 'Cash', entryDate: '2026-11-28',
     });
@@ -581,6 +589,10 @@ test('12. route security on real SQLite: client JSON body cannot spoof ownerSubj
     h.seedOpenCashSession();
     const cusId = h.seedCustomer();
     const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Guard Vendor' } });
+    h.sqlite.prepare(`UPDATE owner_vendors SET payable_paisa=50000 WHERE vendor_id=?`).run(vnd.id);
+    assert.equal((await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '500', method: 'Cash', payDate: '2026-11-28',
+    })).status, 'created');
     const routes = new Map();
     const app = {
       get(path, ...handlers) { routes.set('GET ' + path, handlers); },
