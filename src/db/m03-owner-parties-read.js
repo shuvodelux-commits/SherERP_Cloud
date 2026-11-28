@@ -1,7 +1,16 @@
 /**
- * M03 Owner unified Party directory read for GET /api/owner/parties.
- * Preserves independent gross role balances (never nets Supplier vs Customer).
+ * M03 Owner unified Party directory, detail, and per-role ledger readers.
+ * Preserves ADR-007/ADR-008 strictly gross, independent role balances across all 7 roles
+ * (Customer, Supplier, Vendor, Lender, Borrower, Payee, Owner) without cross-role netting.
  */
+import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
+
+export const PARTY_ROLES = Object.freeze([
+  'Customer', 'Supplier', 'Vendor', 'Lender', 'Borrower', 'Payee', 'Owner',
+]);
+const PARTY_ROLE_SET = new Set(PARTY_ROLES);
+const PARTY_ID_RE = /^PTY-(?:CUS-)?[0-9]{6,}$/;
+
 async function hasTable(db, name) {
   const row = await db.prepare(
     `SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`
@@ -9,18 +18,67 @@ async function hasTable(db, name) {
   return row?.ok === 1;
 }
 
+function padNum(prefix, num) {
+  return prefix + String(num).padStart(6, '0');
+}
+
+function addOrMergeRole(entry, role, sourceId, balance) {
+  if (!entry.roles.includes(role)) entry.roles.push(role);
+  if (sourceId) entry.sourceIds[role] = sourceId;
+  const idx = entry.roleBalances.findIndex(b => b.role === role);
+  if (idx >= 0) entry.roleBalances[idx] = { role, ...balance };
+  else entry.roleBalances.push({ role, ...balance });
+}
+
+function sortEntryRoles(entry) {
+  entry.roles = PARTY_ROLES.filter(r => entry.roles.includes(r));
+  entry.roleBalances = entry.roles
+    .map(r => entry.roleBalances.find(b => b.role === r))
+    .filter(Boolean);
+  return entry;
+}
+
 export async function readOwnerPartiesDirectory(db, { includeCustomers = false } = {}) {
-  const hasSupplierOpening = await hasTable(db, 'owner_supplier_historical_openings');
-  const openingJoin = hasSupplierOpening
-    ? `LEFT JOIN owner_supplier_historical_openings o ON o.supplier_id=s.supplier_id`
-    : '';
-  const advanceCol = hasSupplierOpening ? `COALESCE(o.supplier_advance_paisa,0)` : `0`;
+  const [
+    hasOpeningCheckpoints,
+    hasLegacyOpening,
+    hasProfiles,
+    hasRoleLinks,
+    hasCustomers,
+    hasCusLedger,
+    hasVendors,
+    hasFinancePersons,
+    hasFinanceTx,
+    hasPayees,
+    hasBankAccounts,
+  ] = await Promise.all([
+    hasTable(db, 'owner_supplier_opening_checkpoints'),
+    hasTable(db, 'owner_supplier_historical_openings'),
+    hasTable(db, 'owner_party_profiles'),
+    hasTable(db, 'owner_party_role_links'),
+    includeCustomers ? hasTable(db, 'owner_customer_master') : false,
+    includeCustomers ? hasTable(db, 'owner_customer_ledger') : false,
+    hasTable(db, 'owner_vendors'),
+    hasTable(db, 'owner_finance_persons'),
+    hasTable(db, 'owner_finance_transactions'),
+    hasTable(db, 'owner_expense_payees'),
+    hasTable(db, 'owner_bank_accounts'),
+  ]);
+
+  const openingJoin = hasOpeningCheckpoints
+    ? `LEFT JOIN owner_supplier_opening_checkpoints oc ON oc.supplier_id=s.supplier_id`
+    : (hasLegacyOpening ? `LEFT JOIN owner_supplier_historical_openings o ON o.supplier_id=s.supplier_id` : '');
+  const advanceCol = hasOpeningCheckpoints
+    ? `CASE WHEN COALESCE(oc.signed_opening_paisa,0) < 0 THEN -oc.signed_opening_paisa ELSE 0 END`
+    : (hasLegacyOpening ? `COALESCE(o.supplier_advance_paisa,0)` : `0`);
+  const signedOpenCol = hasOpeningCheckpoints ? `COALESCE(oc.signed_opening_paisa,0)` : `0`;
 
   const supRes = await db.prepare(`
     SELECT p.party_id AS partyId, p.display_name AS displayName,
            p.phone, p.address, s.supplier_id AS supplierId,
-           s.status, s.current_due_paisa AS currentDuePaisa,
-           ${advanceCol} AS supplierAdvancePaisa
+           s.status, s.notes, s.current_due_paisa AS currentDuePaisa,
+           ${advanceCol} AS supplierAdvancePaisa,
+           ${signedOpenCol} AS supplierSignedOpeningPaisa
     FROM owner_supplier_master s
     JOIN parties p ON p.party_id=s.party_id AND p.status='ACTIVE'
     JOIN party_roles r ON r.party_id=s.party_id AND r.role='Supplier' AND r.status='ACTIVE'
@@ -31,37 +89,59 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
     throw new Error('Supplier party directory unavailable');
 
   const byParty = new Map();
+  const ensureParty = (partyId, seed) => {
+    let entry = byParty.get(partyId);
+    if (!entry) {
+      entry = {
+        partyId,
+        displayName: seed.displayName || '',
+        nameBn: seed.nameBn || '',
+        phone: seed.phone || '',
+        address: seed.address || '',
+        notes: seed.notes || '',
+        roles: [],
+        status: seed.status === 'Inactive' ? 'Inactive' : 'Active',
+        sourceIds: {},
+        roleBalances: [],
+      };
+      byParty.set(partyId, entry);
+    } else {
+      if (!entry.phone && seed.phone) entry.phone = seed.phone;
+      if (!entry.address && seed.address) entry.address = seed.address;
+      if (!entry.notes && seed.notes) entry.notes = seed.notes;
+      if (seed.status === 'Active') entry.status = 'Active';
+    }
+    return entry;
+  };
+
   for (const row of supRes.results) {
     const due = row.currentDuePaisa;
     const advance = row.supplierAdvancePaisa;
     if (!Number.isSafeInteger(due) || !Number.isSafeInteger(advance) || advance < 0)
       throw new Error('Invalid Supplier balance');
-    byParty.set(row.partyId, {
-      partyId: row.partyId,
-      displayName: row.displayName,
-      nameBn: '',
-      phone: row.phone || '',
-      address: row.address || '',
-      roles: ['Supplier'],
-      status: row.status === 'Inactive' ? 'Inactive' : 'Active',
-      sourceIds: { Supplier: row.supplierId },
-      roleBalances: [{
-        role: 'Supplier',
-        receivablePaisa: (due < 0 ? -due : 0) + advance,
-        payablePaisa: due > 0 ? due : 0,
-      }],
+    const entry = ensureParty(row.partyId, row);
+    addOrMergeRole(entry, 'Supplier', row.supplierId, {
+      receivablePaisa: (due < 0 ? -due : 0) + advance,
+      payablePaisa: due > 0 ? due : 0,
     });
+    if (Number.isSafeInteger(row.supplierSignedOpeningPaisa) && row.supplierSignedOpeningPaisa !== 0) {
+      entry.supplierOpening = {
+        signedPaisa: row.supplierSignedOpeningPaisa,
+        payablePaisa: Math.max(0, row.supplierSignedOpeningPaisa),
+        advancePaisa: Math.max(0, -row.supplierSignedOpeningPaisa),
+      };
+    }
   }
 
-  if (includeCustomers && await hasTable(db, 'owner_customer_master')) {
-    const hasCusLedger = await hasTable(db, 'owner_customer_ledger');
+  if (hasCustomers) {
     const dueExpr = hasCusLedger
       ? `c.opening_paisa + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=c.customer_id AND l.status='Active'), 0)`
       : `c.current_due_paisa`;
     const cusRes = await db.prepare(`
       SELECT p.party_id AS partyId, p.display_name AS displayName,
              p.phone, p.address, c.customer_id AS customerId,
-             c.status, (${dueExpr}) AS currentDuePaisa
+             c.father_name AS fatherName, c.relation_type AS relationType,
+             c.notes, c.status, (${dueExpr}) AS currentDuePaisa
       FROM owner_customer_master c
       JOIN parties p ON p.party_id=c.party_id AND p.status='ACTIVE'
       JOIN party_roles r ON r.party_id=c.party_id AND r.role='Customer' AND r.status='ACTIVE'
@@ -73,29 +153,475 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
     for (const row of cusRes.results) {
       const due = row.currentDuePaisa;
       if (!Number.isSafeInteger(due)) throw new Error('Invalid Customer balance');
-      const entry = byParty.get(row.partyId) ?? {
-        partyId: row.partyId,
-        displayName: row.displayName,
-        nameBn: '',
-        phone: row.phone || '',
-        address: row.address || '',
-        roles: [],
-        status: row.status === 'Inactive' ? 'Inactive' : 'Active',
-        sourceIds: {},
-        roleBalances: [],
-      };
-      if (!entry.roles.includes('Customer')) entry.roles.push('Customer');
-      entry.sourceIds.Customer = row.customerId;
-      entry.roleBalances.push({
-        role: 'Customer',
+      const entry = ensureParty(row.partyId, row);
+      if (row.fatherName) entry.fatherName = row.fatherName;
+      if (row.relationType) entry.relationType = row.relationType;
+      addOrMergeRole(entry, 'Customer', row.customerId, {
         receivablePaisa: due > 0 ? due : 0,
         payablePaisa: due < 0 ? -due : 0,
       });
-      byParty.set(row.partyId, entry);
     }
   }
 
-  const parties = Array.from(byParty.values());
+  // Load explicit role links (Vendor / Finance / Payee -> existing party_id) + Bangla profiles.
+  const linkPartyByRoleSource = new Map();
+  if (hasRoleLinks) {
+    const linkRes = await db.prepare(`
+      SELECT l.party_id, l.role, l.source_id, p.display_name, p.phone, p.address, p.status
+      FROM owner_party_role_links l
+      JOIN parties p ON p.party_id=l.party_id AND p.status='ACTIVE'
+      LIMIT 5000
+    `).all();
+    if (linkRes?.success === true && Array.isArray(linkRes.results)) {
+      for (const l of linkRes.results) {
+        linkPartyByRoleSource.set(l.role + ':' + l.source_id, l);
+        ensureParty(l.party_id, {
+          displayName: l.display_name,
+          phone: l.phone || '',
+          address: l.address || '',
+          status: l.status === 'INACTIVE' ? 'Inactive' : 'Active',
+        });
+      }
+    }
+  }
+
+  // Vendors (independent gross Payable vs Receivable — never netted!)
+  if (hasVendors) {
+    const vRes = await db.prepare(`
+      SELECT sequence, vendor_id, vendor_name, phone, address, notes,
+             payable_paisa, receivable_paisa, status
+      FROM owner_vendors ORDER BY sequence ASC LIMIT 1000
+    `).all();
+    if (vRes?.success === true && Array.isArray(vRes.results)) {
+      for (const v of vRes.results) {
+        const linked = linkPartyByRoleSource.get('Vendor:' + v.vendor_id);
+        const pid = linked ? linked.party_id : padNum('PTY-', 700000 + Number(v.sequence || 0));
+        const entry = ensureParty(pid, {
+          displayName: linked?.display_name || v.vendor_name,
+          phone: linked?.phone || v.phone || '',
+          address: linked?.address || v.address || '',
+          notes: v.notes || '',
+          status: v.status,
+        });
+        addOrMergeRole(entry, 'Vendor', v.vendor_id, {
+          receivablePaisa: Number(v.receivable_paisa || 0),
+          payablePaisa: Number(v.payable_paisa || 0),
+        });
+      }
+    }
+  }
+
+  // Finance Persons (Owner, Lender, Borrower — strictly gross per role)
+  if (hasFinancePersons) {
+    const fpRes = await db.prepare(`
+      SELECT sequence, person_id, person_name, roles_json, phone, description, status
+      FROM owner_finance_persons ORDER BY sequence ASC LIMIT 1000
+    `).all();
+    const txByPersonRole = new Map();
+    if (hasFinanceTx) {
+      const txRes = await db.prepare(`
+        SELECT person_id, role_type, tx_type, amount_paisa
+        FROM owner_finance_transactions WHERE status='Active' LIMIT 5000
+      `).all();
+      if (txRes?.success === true && Array.isArray(txRes.results)) {
+        for (const tx of txRes.results) {
+          const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, tx.tx_type)
+            ? FINANCE_TRANSACTION_SPECS[tx.tx_type]
+            : null;
+          const delta = (spec ? spec.balanceEffect : 1) * Number(tx.amount_paisa || 0);
+          const key = tx.person_id + ':' + tx.role_type;
+          txByPersonRole.set(key, (txByPersonRole.get(key) || 0) + delta);
+        }
+      }
+    }
+    if (fpRes?.success === true && Array.isArray(fpRes.results)) {
+      for (const fp of fpRes.results) {
+        let roles = [];
+        try {
+          const parsed = JSON.parse(fp.roles_json || '[]');
+          if (Array.isArray(parsed)) roles = parsed.filter(r => ['Owner', 'Lender', 'Borrower'].includes(r));
+        } catch { roles = []; }
+        if (!roles.length) continue;
+        let linked = null;
+        for (const r of roles) {
+          linked = linkPartyByRoleSource.get(r + ':' + fp.person_id);
+          if (linked) break;
+        }
+        const pid = linked ? linked.party_id : padNum('PTY-', 800000 + Number(fp.sequence || 0));
+        const entry = ensureParty(pid, {
+          displayName: linked?.display_name || fp.person_name,
+          phone: linked?.phone || fp.phone || '',
+          address: linked?.address || '',
+          notes: fp.description || '',
+          status: fp.status,
+        });
+        for (const r of roles) {
+          const signed = txByPersonRole.get(fp.person_id + ':' + r) || 0;
+          let balance;
+          if (r === 'Borrower') {
+            balance = { receivablePaisa: signed > 0 ? signed : 0, payablePaisa: signed < 0 ? -signed : 0 };
+          } else {
+            balance = { receivablePaisa: signed < 0 ? -signed : 0, payablePaisa: signed > 0 ? signed : 0 };
+          }
+          addOrMergeRole(entry, r, fp.person_id, balance);
+        }
+      }
+    }
+  }
+
+  // Expense Payees (identity role — zero automatic payable)
+  if (hasPayees) {
+    const payRes = await db.prepare(`
+      SELECT sequence, payee_id, payee_name, phone, description, status
+      FROM owner_expense_payees ORDER BY sequence ASC LIMIT 1000
+    `).all();
+    if (payRes?.success === true && Array.isArray(payRes.results)) {
+      for (const py of payRes.results) {
+        const linked = linkPartyByRoleSource.get('Payee:' + py.payee_id);
+        const pid = linked ? linked.party_id : padNum('PTY-', 900000 + Number(py.sequence || 0));
+        const entry = ensureParty(pid, {
+          displayName: linked?.display_name || py.payee_name,
+          phone: linked?.phone || py.phone || '',
+          address: linked?.address || '',
+          notes: py.description || '',
+          status: py.status,
+        });
+        addOrMergeRole(entry, 'Payee', py.payee_id, { receivablePaisa: 0, payablePaisa: 0 });
+      }
+    }
+  }
+
+  // Overlay Bangla name & notes from owner_party_profiles
+  if (hasProfiles && byParty.size > 0) {
+    const profRes = await db.prepare(`
+      SELECT party_id, name_bn, notes FROM owner_party_profiles LIMIT 2000
+    `).all();
+    if (profRes?.success === true && Array.isArray(profRes.results)) {
+      for (const pr of profRes.results) {
+        const entry = byParty.get(pr.party_id);
+        if (!entry) continue;
+        if (pr.name_bn) entry.nameBn = pr.name_bn;
+        if (pr.notes) entry.notes = pr.notes;
+      }
+    }
+  }
+
+  // Active bank accounts for Parties payment & credit-refund dialogs
+  let bankAccounts = [];
+  if (hasBankAccounts) {
+    const bRes = await db.prepare(`
+      SELECT account_id, account_name, bank_name, account_type
+      FROM owner_bank_accounts WHERE status='Active'
+      ORDER BY sequence ASC LIMIT 200
+    `).all();
+    if (bRes?.success === true && Array.isArray(bRes.results)) {
+      bankAccounts = bRes.results.map(b => ({
+        id: b.account_id,
+        name: b.account_name,
+        bankName: b.bank_name || '',
+        accountType: b.account_type || 'Bank',
+      }));
+    }
+  }
+
+  const parties = Array.from(byParty.values()).map(sortEntryRoles);
   if (parties.length > 1000) throw new Error('Party directory limit exceeded');
-  return { parties };
+
+  // Gross non-netting directory summary
+  let totalReceivablePaisa = 0;
+  let totalPayablePaisa = 0;
+  const byRole = {};
+  for (const r of PARTY_ROLES) byRole[r] = { count: 0, receivablePaisa: 0, payablePaisa: 0 };
+  for (const p of parties) {
+    if (p.status === 'Inactive') continue;
+    for (const b of p.roleBalances) {
+      byRole[b.role].count += 1;
+      byRole[b.role].receivablePaisa += b.receivablePaisa;
+      byRole[b.role].payablePaisa += b.payablePaisa;
+      totalReceivablePaisa += b.receivablePaisa;
+      totalPayablePaisa += b.payablePaisa;
+    }
+  }
+
+  return {
+    parties,
+    bankAccounts,
+    summary: {
+      totalParties: parties.length,
+      totalReceivablePaisa,
+      totalPayablePaisa,
+      byRole,
+    },
+  };
+}
+
+export async function readOwnerPartyDetail(db, partyId) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    throw new TypeError('Invalid Party ID');
+  }
+  const { parties } = await readOwnerPartiesDirectory(db, { includeCustomers: true });
+  return parties.find(p => p.partyId === partyId) || null;
+}
+
+export async function readOwnerPartyRoleLedger(db, partyId, role) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    throw new TypeError('Invalid Party ID');
+  }
+  if (typeof role !== 'string' || !PARTY_ROLE_SET.has(role)) {
+    throw new TypeError('Invalid Party role');
+  }
+  const party = await readOwnerPartyDetail(db, partyId);
+  if (!party || !party.roles.includes(role)) return null;
+  const sourceId = party.sourceIds[role] || '';
+  const roleBal = party.roleBalances.find(b => b.role === role) || { receivablePaisa: 0, payablePaisa: 0 };
+
+  if (role === 'Customer') {
+    const hasLedger = await hasTable(db, 'owner_customer_ledger');
+    const cusRow = await db.prepare(`SELECT opening_paisa FROM owner_customer_master WHERE customer_id=? LIMIT 1`).bind(sourceId).first();
+    const openingPaisa = Number(cusRow?.opening_paisa || 0);
+    const rows = hasLedger
+      ? ((await db.prepare(`
+          SELECT sequence, entry_id, entry_date, entry_type, debit_paisa, credit_paisa,
+                 discount_paisa, payment_method, bank_account_id, invoice_id, notes_text, created_at_ms
+          FROM owner_customer_ledger
+          WHERE customer_id=? AND status='Active'
+          ORDER BY entry_date ASC, sequence ASC LIMIT 500
+        `).bind(sourceId).all())?.results || [])
+      : [];
+    let running = openingPaisa;
+    const entries = rows.map(r => {
+      const debitPaisa = Number(r.debit_paisa || 0);
+      const creditPaisa = Number(r.credit_paisa || 0);
+      running += debitPaisa - creditPaisa;
+      return {
+        entryId: r.entry_id,
+        kind: r.entry_type,
+        reference: r.invoice_id || r.entry_id,
+        date: r.entry_date,
+        debitPaisa,
+        creditPaisa,
+        discountPaisa: Number(r.discount_paisa || 0),
+        paymentMethod: r.payment_method || '',
+        notes: r.notes_text || '',
+        balancePaisa: running,
+      };
+    }).reverse();
+    return {
+      partyId, role, sourceId,
+      openingBalancePaisa: openingPaisa,
+      closingBalancePaisa: running,
+      receivablePaisa: roleBal.receivablePaisa,
+      payablePaisa: roleBal.payablePaisa,
+      complete: rows.length < 500,
+      entries,
+    };
+  }
+
+  if (role === 'Supplier') {
+    const [hasOpen, hasPur, hasPay, hasPRet] = await Promise.all([
+      hasTable(db, 'owner_supplier_opening_checkpoints'),
+      hasTable(db, 'owner_mvp_purchase_receipts'),
+      hasTable(db, 'owner_mvp_supplier_cash_payment_receipts'),
+      hasTable(db, 'owner_purchase_returns'),
+    ]);
+    const events = [];
+    let openingPayablePaisa = 0;
+    if (hasOpen) {
+      const oc = await db.prepare(`
+        SELECT operation_id, signed_opening_paisa, as_of_date, created_at_ms
+        FROM owner_supplier_opening_checkpoints WHERE supplier_id=? LIMIT 1
+      `).bind(sourceId).first();
+      if (oc && Number(oc.signed_opening_paisa) > 0) {
+        openingPayablePaisa = Number(oc.signed_opening_paisa);
+        events.push({
+          entryId: oc.operation_id,
+          kind: 'Historical Opening',
+          reference: oc.operation_id,
+          date: oc.as_of_date,
+          debitPaisa: openingPayablePaisa,
+          creditPaisa: 0,
+          paymentMethod: '',
+          notes: 'Historical supplier opening',
+          sortMs: 0,
+        });
+      }
+    }
+    if (hasPur) {
+      const purs = (await db.prepare(`
+        SELECT sequence, purchase_date, subtotal_paisa, created_at_ms
+        FROM owner_mvp_purchase_receipts WHERE supplier_id=? ORDER BY sequence ASC LIMIT 500
+      `).bind(sourceId).all())?.results || [];
+      for (const r of purs) {
+        const ref = padNum('PUR-', r.sequence);
+        events.push({
+          entryId: ref, kind: 'Purchase', reference: ref,
+          date: r.purchase_date || new Date(r.created_at_ms).toISOString().slice(0, 10),
+          debitPaisa: Number(r.subtotal_paisa || 0), creditPaisa: 0,
+          paymentMethod: 'Credit', notes: '', sortMs: Number(r.created_at_ms || 0),
+        });
+      }
+    }
+    if (hasPay) {
+      const pays = (await db.prepare(`
+        SELECT sequence, paid_date, paid_paisa, note_text, created_at_ms
+        FROM owner_mvp_supplier_cash_payment_receipts WHERE supplier_id=? ORDER BY sequence ASC LIMIT 500
+      `).bind(sourceId).all())?.results || [];
+      for (const r of pays) {
+        const ref = padNum('SPY-', r.sequence);
+        events.push({
+          entryId: ref, kind: 'Supplier Payment', reference: ref,
+          date: r.paid_date || new Date(r.created_at_ms).toISOString().slice(0, 10),
+          debitPaisa: 0, creditPaisa: Number(r.paid_paisa || 0),
+          paymentMethod: 'Cash', notes: r.note_text || '', sortMs: Number(r.created_at_ms || 0),
+        });
+      }
+    }
+    if (hasPRet) {
+      const rets = (await db.prepare(`
+        SELECT return_id, return_date, total_paisa, refund_method, reason_text, created_at_ms
+        FROM owner_purchase_returns
+        WHERE supplier_id=? AND status='Active' AND refund_method='Supplier Credit'
+        ORDER BY sequence ASC LIMIT 500
+      `).bind(sourceId).all())?.results || [];
+      for (const r of rets) {
+        events.push({
+          entryId: r.return_id, kind: 'Purchase Return', reference: r.return_id,
+          date: r.return_date,
+          debitPaisa: 0, creditPaisa: Number(r.total_paisa || 0),
+          paymentMethod: 'Supplier Credit', notes: r.reason_text || '', sortMs: Number(r.created_at_ms || 0),
+        });
+      }
+    }
+    events.sort((a, b) => (a.date === b.date ? a.sortMs - b.sortMs : a.date.localeCompare(b.date)));
+    let running = 0;
+    const entries = events.map(e => {
+      running += e.debitPaisa - e.creditPaisa;
+      return {
+        entryId: e.entryId, kind: e.kind, reference: e.reference, date: e.date,
+        debitPaisa: e.debitPaisa, creditPaisa: e.creditPaisa,
+        paymentMethod: e.paymentMethod, notes: e.notes, balancePaisa: running,
+      };
+    }).reverse();
+    return {
+      partyId, role, sourceId,
+      openingBalancePaisa: openingPayablePaisa,
+      closingBalancePaisa: running,
+      receivablePaisa: roleBal.receivablePaisa,
+      payablePaisa: roleBal.payablePaisa,
+      complete: events.length < 500,
+      entries,
+    };
+  }
+
+  if (role === 'Vendor') {
+    const hasVL = await hasTable(db, 'owner_vendor_ledger');
+    const rows = hasVL
+      ? ((await db.prepare(`
+          SELECT sequence, entry_id, entry_date, entry_type, amount_paisa,
+                 payment_method, notes_text
+          FROM owner_vendor_ledger
+          WHERE vendor_id=? AND status='Active'
+          ORDER BY entry_date DESC, sequence DESC LIMIT 500
+        `).bind(sourceId).all())?.results || [])
+      : [];
+    const entries = rows.map(r => {
+      const amt = Number(r.amount_paisa || 0);
+      const isReceivableSide = r.entry_type === 'Vendor Issue' || r.entry_type === 'Vendor Receipt' || r.entry_type === 'Vendor Return Received';
+      return {
+        entryId: r.entry_id,
+        kind: r.entry_type,
+        reference: r.entry_id,
+        date: r.entry_date,
+        debitPaisa: r.entry_type === 'Vendor Issue' ? amt : 0,
+        creditPaisa: r.entry_type !== 'Vendor Issue' ? amt : 0,
+        accountSide: isReceivableSide ? 'Receivable' : 'Payable',
+        paymentMethod: r.payment_method || '',
+        notes: r.notes_text || '',
+        balancePaisa: isReceivableSide ? roleBal.receivablePaisa : roleBal.payablePaisa,
+      };
+    });
+    return {
+      partyId, role, sourceId,
+      openingBalancePaisa: 0,
+      closingBalancePaisa: roleBal.payablePaisa,
+      receivablePaisa: roleBal.receivablePaisa,
+      payablePaisa: roleBal.payablePaisa,
+      complete: rows.length < 500,
+      entries,
+    };
+  }
+
+  if (role === 'Owner' || role === 'Lender' || role === 'Borrower') {
+    const hasFT = await hasTable(db, 'owner_finance_transactions');
+    const rows = hasFT
+      ? ((await db.prepare(`
+          SELECT sequence, finance_id, tx_date, tx_type, amount_paisa,
+                 payment_method, reference_text, notes_text
+          FROM owner_finance_transactions
+          WHERE person_id=? AND role_type=? AND status='Active'
+          ORDER BY tx_date ASC, sequence ASC LIMIT 500
+        `).bind(sourceId, role).all())?.results || [])
+      : [];
+    let running = 0;
+    const entries = rows.map(r => {
+      const amt = Number(r.amount_paisa || 0);
+      const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, r.tx_type)
+        ? FINANCE_TRANSACTION_SPECS[r.tx_type]
+        : { balanceEffect: 1 };
+      const delta = spec.balanceEffect * amt;
+      running += delta;
+      return {
+        entryId: r.finance_id,
+        kind: r.tx_type,
+        reference: r.reference_text || r.finance_id,
+        date: r.tx_date,
+        debitPaisa: delta < 0 ? amt : 0,
+        creditPaisa: delta > 0 ? amt : 0,
+        paymentMethod: r.payment_method || '',
+        notes: r.notes_text || '',
+        balancePaisa: running,
+      };
+    }).reverse();
+    return {
+      partyId, role, sourceId,
+      openingBalancePaisa: 0,
+      closingBalancePaisa: running,
+      receivablePaisa: roleBal.receivablePaisa,
+      payablePaisa: roleBal.payablePaisa,
+      complete: rows.length < 500,
+      entries,
+    };
+  }
+
+  // Payee (identity only — expense history with 0 debt balance)
+  const hasExp = await hasTable(db, 'owner_expenses');
+  const rows = hasExp
+    ? ((await db.prepare(`
+        SELECT sequence, expense_id, expense_date, category_name, amount_paisa,
+               payment_method, reference_text, notes_text
+        FROM owner_expenses
+        WHERE payee_id=? AND status='Active'
+        ORDER BY expense_date DESC, sequence DESC LIMIT 500
+      `).bind(sourceId).all())?.results || [])
+    : [];
+  const entries = rows.map(r => ({
+    entryId: r.expense_id,
+    kind: r.category_name || 'Expense',
+    reference: r.reference_text || r.expense_id,
+    date: r.expense_date,
+    debitPaisa: Number(r.amount_paisa || 0),
+    creditPaisa: 0,
+    paymentMethod: r.payment_method || '',
+    notes: r.notes_text || '',
+    balancePaisa: 0,
+  }));
+  return {
+    partyId, role, sourceId,
+    openingBalancePaisa: 0,
+    closingBalancePaisa: 0,
+    receivablePaisa: 0,
+    payablePaisa: 0,
+    complete: rows.length < 500,
+    entries,
+  };
 }

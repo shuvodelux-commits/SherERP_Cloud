@@ -138,17 +138,16 @@ export function normalizePartyDirectory(raw) {
     const sourceIds={};
     if(row.sourceIds!=null){
       if(!plainObject(row.sourceIds)||
-         Object.keys(row.sourceIds).some(key=>key!=='Supplier'&&key!=='Customer'))
+         Object.keys(row.sourceIds).some(key=>!ROLE_SET.has(key)))
         throw new Error(SOURCE_ERROR);
-      if(row.sourceIds.Supplier!=null){
-        if(!roles.includes('Supplier')||!SUPPLIER_ID.test(row.sourceIds.Supplier))
+      for(const [roleKey,sourceVal] of Object.entries(row.sourceIds)){
+        if(sourceVal==null)continue;
+        if(!roles.includes(roleKey)||typeof sourceVal!=='string')throw new Error(SOURCE_ERROR);
+        if(roleKey==='Supplier'&&!SUPPLIER_ID.test(sourceVal))throw new Error(SOURCE_ERROR);
+        if(roleKey==='Customer'&&!CUSTOMER_ID.test(sourceVal))throw new Error(SOURCE_ERROR);
+        if(roleKey!=='Supplier'&&roleKey!=='Customer'&&!/^[A-Z]{2,6}-[A-Za-z0-9_-]{4,32}$/.test(sourceVal))
           throw new Error(SOURCE_ERROR);
-        sourceIds.Supplier=row.sourceIds.Supplier;
-      }
-      if(row.sourceIds.Customer!=null){
-        if(!roles.includes('Customer')||!CUSTOMER_ID.test(row.sourceIds.Customer))
-          throw new Error(SOURCE_ERROR);
-        sourceIds.Customer=row.sourceIds.Customer;
+        sourceIds[roleKey]=sourceVal;
       }
     }
     return {
