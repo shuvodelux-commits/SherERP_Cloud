@@ -4,6 +4,7 @@
  * integer paisa arithmetic, and SQL-time shop_identity + shop_owner_write_grant checks.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const CUS_ID = /^CUS-[0-9]{6,}$/;
 const SUP_ID = /^SUP-[0-9]{6,}$/;
@@ -170,7 +171,7 @@ export async function receiveOwnerCustomerPayment(scope, {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const entryId = 'CPY-' + String(now % 1_000_000).padStart(6, '0');
+  const entryId = nextOwnerRecordId('CPY-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const totalCreditPaisa = amountPaisa + discountPaisa;
 
@@ -207,7 +208,7 @@ export async function refundOwnerCustomerAdvance(scope, {
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const entryId = 'CRF-' + String(now % 1_000_000).padStart(6, '0');
+  const entryId = nextOwnerRecordId('CRF-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([

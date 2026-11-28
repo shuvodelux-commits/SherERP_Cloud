@@ -259,7 +259,7 @@ export function registerOwnerStaffVendorsRoutes(
       if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
       try {
         const res = await recordOwnerVendorEntry(ctx.scope, {
-          token: ctx.token, ownerSubject: ctx.ownerSubject, entryType, ...body,
+          ...body, token: ctx.token, ownerSubject: ctx.ownerSubject, entryType,
         });
         return mapRes(c, res, { entryId: res.entryId, amount: res.amount }, errMsg);
       } catch { return unavailable(c, errMsg); }

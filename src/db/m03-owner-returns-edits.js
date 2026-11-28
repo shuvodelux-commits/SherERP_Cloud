@@ -3,6 +3,7 @@
  * Enforces SQL-time shop_identity + shop_owner_write_grant authority and exact paisa math.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const PUR_ID = /^PUR-([0-9]{6,})$/;
 const INV_ID = /^INV-([0-9]{6,})$/;
@@ -85,7 +86,7 @@ export async function updateOwnerPurchase(scope, { token, ownerSubject, purchase
   if (!auth) return { status: 'denied' };
   const seq = Number(m[1]);
   const now = Date.now();
-  const logId = 'LOG-PUR-' + String(now % 1_000_000).padStart(6, '0');
+  const logId = nextOwnerRecordId('LOG-PUR-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
@@ -149,7 +150,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
   if (!auth) return { status: 'denied' };
   const seq = Number(m[1]);
   const now = Date.now();
-  const returnId = 'PRT-' + String(now % 1_000_000).padStart(6, '0');
+  const returnId = nextOwnerRecordId('PRT-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
@@ -252,7 +253,7 @@ export async function updateOwnerSale(scope, { token, ownerSubject, invoiceId, p
   if (!auth) return { status: 'denied' };
   const seq = Number(m[1]);
   const now = Date.now();
-  const logId = 'LOG-INV-' + String(now % 1_000_000).padStart(6, '0');
+  const logId = nextOwnerRecordId('LOG-INV-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
@@ -330,7 +331,7 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const batchId = 'SRB-' + String(now % 1_000_000).padStart(6, '0');
+  const batchId = nextOwnerRecordId('SRB-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
@@ -436,7 +437,7 @@ export async function updateOwnerSalesReturn(scope, { token, ownerSubject, paylo
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const logId = 'LOG-RET-' + String(now % 1_000_000).padStart(6, '0');
+  const logId = nextOwnerRecordId('LOG-RET-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
@@ -459,7 +460,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const logId = 'LOG-DEL-' + String(now % 1_000_000).padStart(6, '0');
+  const logId = nextOwnerRecordId('LOG-DEL-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const stmts = [];

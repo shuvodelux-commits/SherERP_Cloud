@@ -3,6 +3,7 @@
  * Drafts are non-financial and guarded by SQL-time shop_identity + shop_owner_write_grant.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordSuffix } from './m03-owner-record-id.js';
 
 const DRAFT_ID = /^DRF-[0-9]{6,}$/;
 const MICRO = 1_000_000;
@@ -133,7 +134,7 @@ export async function saveOwnerSalesDraft(scope, { token, ownerSubject, payload 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const seqHint = String(now % 1_000_000).padStart(6, '0');
+  const seqHint = nextOwnerRecordSuffix(now);
   const draftId = 'DRF-' + seqHint;
   const draftNo = 'DRAFT-' + seqHint;
   const actorId = 'google:' + String(ownerSubject || 'owner');

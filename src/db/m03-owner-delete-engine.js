@@ -3,6 +3,7 @@
  * Enforces SQL-time shop_identity + shop_owner_write_grant checks and records immutable audit rows.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 export const EDITABLE_KINDS = Object.freeze(new Set([
   'customer-payment',
@@ -115,7 +116,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
-  const auditId = 'DEA-' + String(now % 1_000_000).padStart(6, '0');
+  const auditId = nextOwnerRecordId('DEA-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const [ins, gate] = await auth.db.batch([
