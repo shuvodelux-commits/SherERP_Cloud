@@ -1621,14 +1621,18 @@ export function mountOwnerParties(){
     search.value=state.query;pickerSearch.value=state.query;
     if(state.mode==='unified'&&state.summary){
       const strip=create('div','hparty-kpi-strip');
-      const addKpi=(kind,label,val)=>{
+      const addKpi=(kind,label,val,first=false)=>{
+        if(!first){
+          const sep=create('span','hparty-sr-only',' · ');
+          strip.append(sep);
+        }
         const pill=create('span','hparty-kpi');
         pill.dataset.kind=kind;
         pill.append(create('span','hparty-kpi-label',label));
         if(val!==undefined)pill.append(create('strong','hparty-kpi-val',val));
         strip.append(pill);
       };
-      addKpi('count','Parties ',String(state.items.length));
+      addKpi('count','Parties ',String(state.items.length),true);
       addKpi('receivable','Gross Receivable ',formatMoneyPaisa(state.summary.totalReceivablePaisa));
       addKpi('payable','Gross Payable ',formatMoneyPaisa(state.summary.totalPayablePaisa));
       addKpi('note','Independent role ledgers');

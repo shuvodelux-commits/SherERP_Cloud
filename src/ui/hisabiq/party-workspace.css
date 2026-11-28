@@ -1077,10 +1077,20 @@ body:has(#page-hisabiqParties:not([hidden])) #owner-data-notice {
     white-space: nowrap;
   }
   #page-hisabiqParties .hparty-kpi-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
     gap: 5px;
     margin-top: 5px;
+    padding-bottom: 2px;
+  }
+  #page-hisabiqParties .hparty-kpi-strip::-webkit-scrollbar {
+    display: none;
   }
   #page-hisabiqParties .hparty-kpi {
+    flex: 0 0 auto;
+    white-space: nowrap;
     font-size: 11px;
     padding: 2px 8px;
   }
