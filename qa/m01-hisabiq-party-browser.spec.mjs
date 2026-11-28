@@ -357,16 +357,22 @@ test('403 Supplier save stays denied without adding a client-side Party',async()
   } finally {denySupplierCreate=false;await page.close();}
 });
 
-test('unified three-role directory never exposes the source-only Supplier writer',async()=>{
+test('unified three-role directory exposes unified Party editor without calling source-only Supplier writer',async()=>{
   genericMode='unified';
+  const supplierPostsBefore=audit.supplierCreateBodies.length;
   const page=await browser.newPage({viewport:{width:1440,height:900}});
   try{
     await page.route(/^https:\/\/fonts\./,route=>route.abort());
     await page.goto(url+'/app',{waitUntil:'domcontentloaded'});
     await page.locator('#navList [data-page="hisabiqParties"]').click();
     await page.locator('#hparty-source-mode').getByText('Unified Party identities').waitFor();
-    assert.equal(await page.locator('#hparty-add-party').isEnabled(),false);
+    assert.equal(await page.locator('#hparty-add-party').isEnabled(),true);
     assert.match(await page.locator('#hparty-add-party').innerText(),/Add Party/);
+    await page.locator('#hparty-add-party').click();
+    await page.locator('#hparty-supplier-modal[data-open="true"]').waitFor({state:'visible'});
+    assert.equal(await page.locator('#hparty-supplier-save').isEnabled(),true);
+    await page.locator('#hparty-supplier-close').click();
+    assert.equal(audit.supplierCreateBodies.length,supplierPostsBefore);
   }finally{genericMode='source-only';await page.close();}
 });
 
