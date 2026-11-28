@@ -8,8 +8,62 @@ import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const ID_RE = /^[A-Z]{2,5}-[A-Za-z0-9_-]{3,28}$/;
+const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
+const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
+const QTY_RE = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
+const MICRO = 1_000_000;
+
+function normalizePaymentMethod(raw) {
+  return raw === 'Bank' || raw === 'Mobile Banking' ? 'Bank' : 'Cash';
+}
+
+function parseNonNegPaisa(value) {
+  const s = String(value ?? '').trim();
+  if (!MONEY_RE.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const p = Number(w) * 100 + Number(f.padEnd(2, '0'));
+  return Number.isSafeInteger(p) && p >= 0 ? p : null;
+}
+
+function parseMicroQty(value) {
+  const s = String(value ?? '').trim();
+  if (!QTY_RE.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const micro = Number(w) * MICRO + Number(f.padEnd(6, '0'));
+  return Number.isSafeInteger(micro) && micro > 0 ? micro : null;
+}
+
+function parseVendorItems(items) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > 50) return null;
+  const seen = new Set();
+  const normalized = [];
+  let totalPaisa = 0;
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    const productId = typeof item.productId === 'string' ? item.productId.trim() : '';
+    if (!PRODUCT_ID.test(productId) || seen.has(productId)) return null;
+    seen.add(productId);
+    const qtyMicro = parseMicroQty(item.quantity ?? item.qty);
+    const unitRaw = item.unitValue ?? item.unitCost ?? item.unitPrice ?? item.price;
+    const unitPaisa = parseNonNegPaisa(unitRaw);
+    if (qtyMicro === null || unitPaisa === null) return null;
+    const linePaisaBig = (BigInt(qtyMicro) * BigInt(unitPaisa) + 500_000n) / 1_000_000n;
+    const linePaisa = Number(linePaisaBig);
+    if (!Number.isSafeInteger(linePaisa) || linePaisa < 0) return null;
+    totalPaisa += linePaisa;
+    normalized.push({
+      productId,
+      qtyMicro,
+      quantity: qtyMicro / MICRO,
+      unitPrice: unitPaisa / 100,
+      lineTotal: linePaisa / 100,
+    });
+  }
+  if (!Number.isSafeInteger(totalPaisa) || totalPaisa <= 0 || totalPaisa > 1_000_000_000_000) return null;
+  return { items: normalized, totalPaisa };
+}
 
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
@@ -277,6 +331,30 @@ export async function readOwnerVendorsBootstrap(db) {
   const vendors = (await hasTable(db, 'owner_vendors'))
     ? ((await db.prepare(`SELECT vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status FROM owner_vendors ORDER BY sequence ASC LIMIT 500`).all())?.results || [])
     : [];
+  const bankAccounts = (await hasTable(db, 'owner_bank_accounts'))
+    ? ((await db.prepare(`SELECT account_id, account_name, bank_name, account_type, current_balance_paisa FROM owner_bank_accounts WHERE status='Active' ORDER BY sequence ASC LIMIT 500`).all())?.results || [])
+        .map(a => ({
+          id: a.account_id,
+          name: a.account_name,
+          bankName: a.bank_name || '',
+          accountType: a.account_type || 'Bank',
+          currentBalance: a.current_balance_paisa / 100,
+        }))
+    : [];
+  const hasProducts = await hasTable(db, 'products');
+  const hasStock = hasProducts && await hasTable(db, 'owner_mvp_product_stock');
+  const productRows = hasProducts
+    ? ((await db.prepare(hasStock
+        ? `SELECT p.product_id, p.product_name, p.brand_text, p.category_name, p.base_unit_name, p.purchase_price_text,
+                  COALESCE(s.quantity_micro, 0) AS qty_micro
+           FROM products p
+           LEFT JOIN owner_mvp_product_stock s ON s.product_id=p.product_id
+           WHERE p.is_deleted=0 AND p.status='Active'
+           ORDER BY p.product_id ASC LIMIT 1000`
+        : `SELECT product_id, product_name, brand_text, category_name, base_unit_name, purchase_price_text, 0 AS qty_micro
+           FROM products WHERE is_deleted=0 AND status='Active'
+           ORDER BY product_id ASC LIMIT 1000`).all())?.results || [])
+    : [];
   return {
     vendors: vendors.map(v => ({
       'Vendor ID': v.vendor_id,
@@ -287,6 +365,17 @@ export async function readOwnerVendorsBootstrap(db) {
       Payable: v.payable_paisa / 100,
       Receivable: v.receivable_paisa / 100,
       Status: v.status,
+    })),
+    bankAccounts,
+    products: productRows.map(p => ({
+      id: p.product_id,
+      name: p.product_name,
+      brand: p.brand_text || '',
+      category: p.category_name || '',
+      unit: p.base_unit_name || '',
+      stock: Number(p.qty_micro || 0) / MICRO,
+      currentStock: Number(p.qty_micro || 0) / MICRO,
+      purchasePrice: Number(p.purchase_price_text) || 0,
     })),
     currencySymbol: '৳',
   };
@@ -392,35 +481,279 @@ export async function recordOwnerVendorEntry(scope, {
   if (typeof entryType !== 'string' || !VENDOR_ENTRY_TYPES.has(entryType)) {
     return { status: 'invalid', message: 'Invalid vendor entry type.' };
   }
-  const amountPaisa = amount !== undefined ? parsePositivePaisa(amount) : Math.round(
-    (Array.isArray(items) ? items : []).reduce((s, i) => s + (Number(i?.quantity ?? i?.qty ?? 0) * Number(i?.unitPrice ?? i?.price ?? 0)), 0) * 100
-  );
-  if (!Number.isSafeInteger(amountPaisa) || amountPaisa <= 0) {
-    return { status: 'invalid', message: 'Valid positive amount or priced items are required.' };
-  }
   const date = typeof entryDate === 'string' && DATE_RE.test(entryDate) ? entryDate : new Date().toISOString().slice(0, 10);
   const cleanNote = cleanText(note ?? '', 250);
   if (cleanNote === null) return { status: 'invalid', message: 'Invalid note.' };
+
+  const isMoneyEntry = entryType === 'Vendor Pay' || entryType === 'Vendor Receipt';
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
   const entryId = nextOwnerRecordId('VLE-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
-  const [ins, gate] = await auth.db.batch([
+  if (isMoneyEntry) {
+    const amountPaisa = parsePositivePaisa(amount);
+    if (amountPaisa === null || amountPaisa > 1_000_000_000_000) {
+      return { status: 'invalid', message: 'Valid positive amount is required.' };
+    }
+    const normalizedMethod = normalizePaymentMethod(method || 'Cash');
+    const cleanBank = normalizedMethod === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
+    if (cleanBank === null || (normalizedMethod === 'Bank' && !BANK_ID.test(cleanBank))) {
+      return { status: 'invalid', message: 'Valid active bank account is required for Bank vendor transaction.' };
+    }
+    const isPay = entryType === 'Vendor Pay';
+    const balanceCol = isPay ? 'payable_paisa' : 'receivable_paisa';
+    const stmts = [];
+
+    if (normalizedMethod === 'Cash') {
+      const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_vendor_ledger(
+            entry_id, vendor_id, entry_date, entry_type, amount_paisa,
+            payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms
+          )
+          SELECT ?, v.vendor_id, ?, ?, ?, 'Cash', '', '[]', ?, 'Active', ?, ?
+          FROM owner_vendors v
+          WHERE v.vendor_id=? AND v.status='Active'
+            AND v.${balanceCol} >= ?
+            AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+            AND ${AUTH}
+          RETURNING entry_id
+        `).bind(
+          entryId, date, entryType, amountPaisa, cleanNote, actorId, now,
+          vendorId, amountPaisa, ...auth.bindings
+        ),
+        auth.db.prepare(`
+          UPDATE owner_vendors
+          SET ${balanceCol} = ${balanceCol} - ?
+          WHERE vendor_id=? AND status='Active' AND ${balanceCol} >= ?
+            AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+        `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId)
+      );
+      if (hasCashBook) {
+        const cashEntryId = nextOwnerRecordId('CSH-', now);
+        const debitPaisa = isPay ? amountPaisa : 0;
+        const creditPaisa = isPay ? 0 : amountPaisa;
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${AUTH}
+              AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+            ORDER BY s.sequence DESC LIMIT 1
+          `).bind(
+            cashEntryId, date, entryType, entryId, debitPaisa, creditPaisa,
+            entryType + ' ' + vendorId, cleanNote, actorId, now,
+            ...auth.bindings, entryId
+          )
+        );
+      }
+    } else {
+      const bankEntryId = nextOwnerRecordId('BKE-', now);
+      const debitPaisa = isPay ? amountPaisa : 0;
+      const creditPaisa = isPay ? 0 : amountPaisa;
+      const balDelta = creditPaisa - debitPaisa;
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_vendor_ledger(
+            entry_id, vendor_id, entry_date, entry_type, amount_paisa,
+            payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms
+          )
+          SELECT ?, v.vendor_id, ?, ?, ?, 'Bank', ?, '[]', ?, 'Active', ?, ?
+          FROM owner_vendors v
+          WHERE v.vendor_id=? AND v.status='Active'
+            AND v.${balanceCol} >= ?
+            AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+            AND ${AUTH}
+          RETURNING entry_id
+        `).bind(
+          entryId, date, entryType, amountPaisa, cleanBank, cleanNote, actorId, now,
+          vendorId, amountPaisa, cleanBank, ...auth.bindings
+        ),
+        auth.db.prepare(`
+          UPDATE owner_vendors
+          SET ${balanceCol} = ${balanceCol} - ?
+          WHERE vendor_id=? AND status='Active' AND ${balanceCol} >= ?
+            AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+        `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId),
+        auth.db.prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+        `).bind(
+          bankEntryId, cleanBank, date, entryType, debitPaisa, creditPaisa, entryId,
+          entryType + ' ' + vendorId, cleanNote, actorId, now,
+          ...auth.bindings, entryId
+        ),
+        auth.db.prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND status='Active' AND ${AUTH}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `).bind(balDelta, cleanBank, ...auth.bindings, bankEntryId)
+      );
+    }
+
+    stmts.push(
+      auth.db.prepare(`
+        SELECT ${AUTH} AS allowed,
+          EXISTS(SELECT 1 FROM owner_vendors WHERE vendor_id=? AND status='Active') AS vendor_ok,
+          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+          EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
+      `).bind(...auth.bindings, vendorId, cleanBank)
+    );
+
+    let results;
+    try {
+      results = await auth.db.batch(stmts);
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+        return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for Vendor Pay.' };
+      }
+      if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+        return { status: 'session-required', message: 'Start Day before recording a Cash vendor transaction.' };
+      }
+      throw err;
+    }
+    if (results.some(r => r?.success !== true)) throw new Error('Vendor ledger write unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0];
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) {
+      if (gateRow.vendor_ok === 0) return { status: 'not-found' };
+      if (normalizedMethod === 'Cash' && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before recording a Cash vendor transaction.' };
+      }
+      if (normalizedMethod === 'Bank' && gateRow.bank_ok === 0) {
+        return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+      }
+      return {
+        status: 'conflict',
+        message: isPay ? 'Payment exceeds Vendor Payable balance.' : 'Receipt exceeds Vendor Receivable balance.',
+      };
+    }
+    return { status: 'created', entryId, amount: amountPaisa / 100 };
+  }
+
+  // Stock-moving Vendor entries: Vendor Return, Vendor Issue, Vendor Return Received.
+  const parsed = parseVendorItems(items);
+  if (!parsed) {
+    return { status: 'invalid', message: 'Provide 1 to 50 unique priced product items with positive quantities.' };
+  }
+  const amountPaisa = parsed.totalPaisa;
+  const itemsJson = JSON.stringify(parsed.items.map(({ productId, quantity, unitPrice, lineTotal }) => ({
+    productId, quantity, unitPrice, lineTotal,
+  })));
+  const isStockOut = entryType === 'Vendor Return' || entryType === 'Vendor Issue';
+
+  const condClauses = [`v.vendor_id=?`, `v.status='Active'`];
+  const condBinds = [vendorId];
+  if (entryType === 'Vendor Return') {
+    condClauses.push(`v.payable_paisa >= ?`);
+    condBinds.push(amountPaisa);
+  } else if (entryType === 'Vendor Return Received') {
+    condClauses.push(`v.receivable_paisa >= ?`);
+    condBinds.push(amountPaisa);
+  }
+  for (const it of parsed.items) {
+    if (isStockOut) {
+      condClauses.push(
+        `EXISTS(SELECT 1 FROM products p JOIN owner_mvp_product_stock s ON s.product_id=p.product_id WHERE p.product_id=? AND p.is_deleted=0 AND s.quantity_micro >= ?)`
+      );
+      condBinds.push(it.productId, it.qtyMicro);
+    } else {
+      condClauses.push(`EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)`);
+      condBinds.push(it.productId);
+    }
+  }
+  condClauses.push(AUTH);
+  condBinds.push(...auth.bindings);
+
+  const stmts = [
     auth.db.prepare(`
       INSERT INTO owner_vendor_ledger(
         entry_id, vendor_id, entry_date, entry_type, amount_paisa,
         payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms
       )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendors WHERE vendor_id=? AND status='Active')
+      SELECT ?, v.vendor_id, ?, ?, ?, '', '', ?, ?, 'Active', ?, ?
+      FROM owner_vendors v
+      WHERE ${condClauses.join(' AND ')}
       RETURNING entry_id
-    `).bind(entryId, vendorId, date, entryType, amountPaisa, method || '', bankAccountId || '', JSON.stringify(Array.isArray(items) ? items : []), cleanNote, actorId, now, ...auth.bindings, vendorId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Vendor ledger write unavailable');
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!ins.results?.length) return { status: 'not-found' };
+    `).bind(entryId, date, entryType, amountPaisa, itemsJson, cleanNote, actorId, now, ...condBinds),
+  ];
+
+  if (entryType === 'Vendor Return') {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_vendors SET payable_paisa = payable_paisa - ?
+        WHERE vendor_id=? AND status='Active' AND payable_paisa >= ?
+          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+      `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId)
+    );
+  } else if (entryType === 'Vendor Issue') {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_vendors SET receivable_paisa = receivable_paisa + ?
+        WHERE vendor_id=? AND status='Active'
+          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+      `).bind(amountPaisa, vendorId, ...auth.bindings, entryId)
+    );
+  } else {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_vendors SET receivable_paisa = receivable_paisa - ?
+        WHERE vendor_id=? AND status='Active' AND receivable_paisa >= ?
+          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+      `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId)
+    );
+  }
+
+  for (const it of parsed.items) {
+    if (isStockOut) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_mvp_product_stock
+          SET quantity_micro = quantity_micro - ?
+          WHERE product_id=? AND quantity_micro >= ?
+            AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+        `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, entryId)
+      );
+    } else {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+          SELECT ?, ?
+          WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+          ON CONFLICT(product_id) DO UPDATE
+            SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
+        `).bind(it.productId, it.qtyMicro, ...auth.bindings, entryId)
+      );
+    }
+  }
+
+  stmts.push(
+    auth.db.prepare(`
+      SELECT ${AUTH} AS allowed,
+        EXISTS(SELECT 1 FROM owner_vendors WHERE vendor_id=? AND status='Active') AS vendor_ok
+    `).bind(...auth.bindings, vendorId)
+  );
+
+  const results = await auth.db.batch(stmts);
+  if (results.some(r => r?.success !== true)) throw new Error('Vendor ledger write unavailable');
+  const gateRow = results[results.length - 1]?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    if (gateRow.vendor_ok === 0) return { status: 'not-found' };
+    return { status: 'conflict', message: 'Insufficient product stock or vendor balance for this operation.' };
+  }
   return { status: 'created', entryId, amount: amountPaisa / 100 };
 }

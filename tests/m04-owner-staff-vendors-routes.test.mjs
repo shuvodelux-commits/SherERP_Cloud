@@ -78,8 +78,17 @@ function createSvDb({ allowed = true } = {}) {
           return { success: true, results: [{ vendor_id }] };
         }
         if (stmt._sql.includes('INSERT INTO owner_vendor_ledger')) {
-          const [entry_id, vendor_id, entry_date, entry_type, amount_paisa, payment_method, _bank, items_json, notes_text] = stmt._args;
-          if (!vendors.has(vendor_id)) return { success: true, results: [] };
+          const entry_id = stmt._args[0];
+          const entry_date = stmt._args[1];
+          const entry_type = stmt._args[2];
+          const amount_paisa = stmt._args[3];
+          const isBank = stmt._sql.includes("'Bank'");
+          const isCash = stmt._sql.includes("'Cash'");
+          const payment_method = isBank ? 'Bank' : (isCash ? 'Cash' : '');
+          const items_json = (isBank || isCash) ? '[]' : stmt._args[4];
+          const notes_text = isBank ? stmt._args[5] : (isCash ? stmt._args[4] : stmt._args[5]);
+          const vendor_id = stmt._args.find(a => typeof a === 'string' && a.startsWith('VND-'));
+          if (!vendor_id || !vendors.has(vendor_id)) return { success: true, results: [] };
           vendorLedger.push({ entry_id, vendor_id, entry_date, entry_type, amount_paisa, payment_method, items_json, notes_text });
           return { success: true, results: [{ entry_id }] };
         }
