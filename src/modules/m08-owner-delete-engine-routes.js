@@ -1,11 +1,15 @@
 /**
- * M08 Owner DeleteEngine HTTP installer (all 20 legacy edit/correction RPCs).
+ * M08 Owner DeleteEngine HTTP installer (all 20 edit/correction + 21 delete/audit RPCs).
  * Flag-OFF by default (OWNER_DELETE_ENGINE_ENABLED + OWNER_WRITE_GRANTS_ENABLED).
  */
 import {
   EDITABLE_KINDS,
+  DELETE_MODULE_KEYS,
   readOwnerRecordForEdit,
   updateOwnerEditableRecord,
+  deleteOwnerRecord,
+  readOwnerDeletedRecords,
+  readOwnerDeletableModules,
 } from '../db/m03-owner-delete-engine.js';
 
 export function registerOwnerDeleteEngineRoutes(
@@ -21,7 +25,7 @@ export function registerOwnerDeleteEngineRoutes(
   const enabled = c => c.env?.OWNER_DELETE_ENGINE_ENABLED === 'true' &&
     c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
   const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
-  const denied = c => c.json({ success: false, message: 'Owner edit-engine access denied.' }, 403);
+  const denied = c => c.json({ success: false, message: 'Owner edit/delete engine access denied.' }, 403);
   const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
 
   async function readJson(c) {
@@ -33,6 +37,20 @@ export function registerOwnerDeleteEngineRoutes(
     } catch { return null; }
   }
 
+  function mapWriteRes(c, res, okData, errMsg) {
+    if (res.status === 'updated' || res.status === 'deleted') {
+      return c.json({ success: true, data: okData }, 200);
+    }
+    if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+    if (res.status === 'denied') return denied(c);
+    if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
+    if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict') {
+      return c.json({ success: false, code: res.status, message: res.message || 'Conflict.' }, 409);
+    }
+    return unavailable(c, errMsg);
+  }
+
+  // Edit Engine (20 RPCs across 10 kinds)
   app.get('/api/owner/edit-engine/:kind/:recordId', protectLogin, async c => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
@@ -64,10 +82,66 @@ export function registerOwnerDeleteEngineRoutes(
         recordId: body.recordId,
         payload: body.payload,
       });
-      if (res.status === 'updated') return c.json({ success: true, data: { kind: res.kind, recordId: res.recordId, auditId: res.auditId } });
-      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
-      if (res.status === 'denied') return denied(c);
-      return unavailable(c, 'Record update unavailable.');
+      return mapWriteRes(c, res, { kind: res.kind, recordId: res.recordId, auditId: res.auditId }, 'Record update unavailable.');
     } catch { return unavailable(c, 'Record update unavailable.'); }
+  });
+
+  // Delete Engine Admin Reads (2 RPCs)
+  app.get('/api/owner/delete-engine/modules', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    return c.json({ success: true, data: readOwnerDeletableModules() });
+  });
+
+  app.get('/api/owner/delete-engine/deleted', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const mod = typeof c.req.query === 'function' ? (c.req.query('module') || '') : '';
+    try {
+      const data = await readOwnerDeletedRecords(ctx.scope.shopDb, mod);
+      return c.json({ success: true, data });
+    } catch { return unavailable(c, 'Deleted records unavailable.'); }
+  });
+
+  // Delete Engine DayBook Dispatch (1 RPC)
+  app.post('/api/owner/delete-engine/daybook', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerRecord(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        moduleKey: body.moduleKey,
+        recordId: body.recordId,
+        reason: body.reason || '',
+      });
+      return mapWriteRes(c, res, { deleteId: res.deleteId, recordId: res.recordId, moduleKey: res.moduleKey, deleted: true }, 'DayBook delete unavailable.');
+    } catch { return unavailable(c, 'DayBook delete unavailable.'); }
+  });
+
+  // Delete Engine Per-Module Atomic Deletes (18 RPCs)
+  app.post('/api/owner/delete-engine/:moduleKey', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const moduleKey = c.req.param('moduleKey');
+    if (!DELETE_MODULE_KEYS.has(moduleKey)) return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerRecord(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        moduleKey,
+        recordId: body.recordId,
+        reason: body.reason || '',
+      });
+      return mapWriteRes(c, res, { deleteId: res.deleteId, recordId: res.recordId, moduleKey: res.moduleKey, deleted: true }, 'Record delete unavailable.');
+    } catch { return unavailable(c, 'Record delete unavailable.'); }
   });
 }

@@ -9,8 +9,60 @@ const PUR_ID = /^PUR-([0-9]{6,})$/;
 const INV_ID = /^INV-([0-9]{6,})$/;
 const RET_ID = /^(?:RET|SRB|PRT)-([A-Za-z0-9_-]{4,28})$/;
 const CUS_ID = /^CUS-[0-9]{6,}$/;
+const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
+const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
+const QTY_RE = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
 const MICRO = 1_000_000;
+
+function parseNonNegPaisa(value) {
+  const s = String(value ?? '').trim();
+  if (!MONEY_RE.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const p = Number(w) * 100 + Number(f.padEnd(2, '0'));
+  return Number.isSafeInteger(p) && p >= 0 ? p : null;
+}
+
+function parseMicroQty(value) {
+  const s = String(value ?? '').trim();
+  if (!QTY_RE.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const micro = Number(w) * MICRO + Number(f.padEnd(6, '0'));
+  return Number.isSafeInteger(micro) && micro > 0 ? micro : null;
+}
+
+function parseReturnItems(items, priceKeys) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > 50) return null;
+  const seen = new Set();
+  const normalized = [];
+  let totalPaisa = 0;
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) return null;
+    const productId = typeof it.productId === 'string' ? it.productId.trim() : '';
+    if (!PRODUCT_ID.test(productId) || seen.has(productId)) return null;
+    seen.add(productId);
+    const qtyMicro = parseMicroQty(it.quantity ?? it.returnQty ?? it.qty);
+    let rawUnit;
+    for (const k of priceKeys) {
+      if (it[k] !== undefined && it[k] !== null && it[k] !== '') { rawUnit = it[k]; break; }
+    }
+    const unitPaisa = parseNonNegPaisa(rawUnit);
+    if (qtyMicro === null || unitPaisa === null) return null;
+    const linePaisa = Number((BigInt(qtyMicro) * BigInt(unitPaisa) + 500_000n) / 1_000_000n);
+    if (!Number.isSafeInteger(linePaisa) || linePaisa < 0) return null;
+    totalPaisa += linePaisa;
+    normalized.push({
+      productId,
+      qtyMicro,
+      quantity: qtyMicro / MICRO,
+      unitPrice: unitPaisa / 100,
+      lineTotal: linePaisa / 100,
+    });
+  }
+  if (!Number.isSafeInteger(totalPaisa) || totalPaisa <= 0 || totalPaisa > 1_000_000_000_000) return null;
+  return { items: normalized, totalPaisa };
+}
 
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
@@ -130,21 +182,23 @@ export async function readOwnerPurchaseForReturn(db, purchaseId) {
 
 export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, payload } = {}) {
   const m = typeof payload?.purchaseId === 'string' ? payload.purchaseId.match(PUR_ID) : null;
-  const items = Array.isArray(payload?.items) ? payload.items : [];
-  if (!m || items.length === 0) return { status: 'invalid', message: 'Valid purchaseId and return items are required.' };
-  const totalPaisa = Math.round(items.reduce((sum, it) => {
-    const qty = Number(it?.quantity ?? it?.returnQty ?? 0);
-    const cost = Number(it?.unitCost ?? it?.price ?? 0);
-    return sum + (Number.isFinite(qty) && Number.isFinite(cost) ? qty * cost : 0);
-  }, 0) * 100);
-  if (!Number.isSafeInteger(totalPaisa) || totalPaisa <= 0) {
-    return { status: 'invalid', message: 'Purchase return total must be positive.' };
-  }
-  const refundMethod = ['Supplier Credit', 'Cash', 'Bank'].includes(payload.refundMethod) ? payload.refundMethod : 'Supplier Credit';
+  const parsed = parseReturnItems(payload?.items, ['unitCost', 'unitPrice', 'price']);
+  if (!m || !parsed) return { status: 'invalid', message: 'Valid purchaseId and unique priced return items are required.' };
+  const totalPaisa = parsed.totalPaisa;
+  const rawMethod = payload?.refundMethod;
+  const refundMethod = rawMethod === 'Cash'
+    ? 'Cash'
+    : (rawMethod === 'Bank' || rawMethod === 'Mobile Banking' ? 'Bank' : 'Supplier Credit');
+  const bankAccountId = refundMethod === 'Bank' ? cleanText(payload?.bankAccountId ?? '', 40) : '';
   const returnDate = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : new Date().toISOString().slice(0, 10);
   const reason = cleanText(payload.reason ?? '', 250);
   const notes = cleanText(payload.notes ?? '', 250);
-  if (reason === null || notes === null) return { status: 'invalid', message: 'Invalid reason or notes.' };
+  if (reason === null || notes === null || bankAccountId === null) {
+    return { status: 'invalid', message: 'Invalid reason, notes, or bankAccountId.' };
+  }
+  if (refundMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
+    return { status: 'invalid', message: 'Valid active bank account is required for Bank purchase return.' };
+  }
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
@@ -152,8 +206,27 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
   const now = Date.now();
   const returnId = nextOwnerRecordId('PRT-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const itemsJson = JSON.stringify(parsed.items.map(({ productId, quantity, unitPrice, lineTotal }) => ({
+    productId, quantity, unitCost: unitPrice, lineTotal,
+  })));
 
-  const [ins, gate] = await auth.db.batch([
+  const extraConds = [];
+  const extraBinds = [];
+  for (const it of parsed.items) {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`);
+    extraBinds.push(it.productId, it.qtyMicro);
+  }
+  if (refundMethod === 'Supplier Credit') {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id=r.supplier_id AND sm.current_due_paisa >= ?)`);
+    extraBinds.push(totalPaisa);
+  } else if (refundMethod === 'Cash') {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+  } else {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
+    extraBinds.push(bankAccountId);
+  }
+
+  const stmts = [
     auth.db.prepare(`
       INSERT INTO owner_purchase_returns(
         return_id, purchase_sequence, supplier_id, return_date, refund_method,
@@ -161,14 +234,99 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
       )
       SELECT ?, r.sequence, r.supplier_id, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
       FROM owner_mvp_purchase_receipts r
-      WHERE r.sequence=? AND ${AUTH}
+      WHERE r.sequence=? AND ${extraConds.join(' AND ')} AND ${AUTH}
       RETURNING return_id
-    `).bind(returnId, returnDate, refundMethod, totalPaisa, JSON.stringify(items), reason, notes, actorId, now, seq, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Purchase return unavailable');
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!ins.results?.length) return { status: 'not-found' };
+    `).bind(returnId, returnDate, refundMethod, totalPaisa, itemsJson, reason, notes, actorId, now, seq, ...extraBinds, ...auth.bindings),
+  ];
+
+  for (const it of parsed.items) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_mvp_product_stock
+        SET quantity_micro = quantity_micro - ?
+        WHERE product_id=? AND quantity_micro >= ?
+          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+      `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, returnId)
+    );
+  }
+
+  if (refundMethod === 'Supplier Credit') {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_supplier_master
+        SET current_due_paisa = current_due_paisa - ?
+        WHERE supplier_id=(SELECT supplier_id FROM owner_purchase_returns WHERE return_id=?)
+          AND current_due_paisa >= ? AND ${AUTH}
+      `).bind(totalPaisa, returnId, totalPaisa, ...auth.bindings)
+    );
+  } else if (refundMethod === 'Cash') {
+    if (await hasTable(auth.db, 'owner_cash_book')) {
+      const cashEntryId = nextOwnerRecordId('CSH-', now);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Purchase Return', ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${AUTH}
+            AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+          ORDER BY s.sequence DESC LIMIT 1
+        `).bind(cashEntryId, returnDate, returnId, totalPaisa, 'Purchase return ' + payload.purchaseId, notes, actorId, now, ...auth.bindings, returnId)
+      );
+    }
+  } else {
+    const bankEntryId = nextOwnerRecordId('BKE-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_bank_book(
+          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          reference_text, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Purchase Return', 0, ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+      `).bind(bankEntryId, bankAccountId, returnDate, totalPaisa, returnId, 'Purchase return ' + payload.purchaseId, notes, actorId, now, ...auth.bindings, returnId),
+      auth.db.prepare(`
+        UPDATE owner_bank_accounts
+        SET current_balance_paisa = current_balance_paisa + ?
+        WHERE account_id=? AND status='Active' AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
+    );
+  }
+
+  stmts.push(
+    auth.db.prepare(`
+      SELECT ${AUTH} AS allowed,
+        EXISTS(SELECT 1 FROM owner_mvp_purchase_receipts WHERE sequence=?) AS purchase_ok,
+        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+        EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
+    `).bind(...auth.bindings, seq, bankAccountId)
+  );
+
+  let results;
+  try {
+    results = await auth.db.batch(stmts);
+  } catch (err) {
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(String(err?.message || ''))) {
+      return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
+    }
+    throw err;
+  }
+  if (results.some(r => r?.success !== true)) throw new Error('Purchase return unavailable');
+  const gateRow = results[results.length - 1]?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    if (gateRow.purchase_ok === 0) return { status: 'not-found' };
+    if (refundMethod === 'Cash' && gateRow.session_ok === 0) {
+      return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
+    }
+    if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
+      return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    }
+    return { status: 'conflict', message: 'Insufficient stock or supplier due for purchase return.' };
+  }
   return { status: 'created', returnId, totalAmount: totalPaisa / 100 };
 }
 
@@ -311,39 +469,164 @@ export async function readOwnerCustomerInvoicesForReturn(db, customerId) {
 }
 
 export async function completeOwnerReturnBatch(scope, { token, ownerSubject, payload } = {}) {
-  const items = Array.isArray(payload?.items) ? payload.items : [];
-  if (typeof payload?.invoiceId !== 'string' || !INV_ID.test(payload.invoiceId) || items.length === 0) {
-    return { status: 'invalid', message: 'Valid invoiceId and return items are required.' };
+  const m = typeof payload?.invoiceId === 'string' ? payload.invoiceId.match(INV_ID) : null;
+  const parsed = parseReturnItems(payload?.items, ['unitRefund', 'unitPrice', 'price']);
+  if (!m || !parsed) {
+    return { status: 'invalid', message: 'Valid invoiceId and unique priced return items are required.' };
   }
-  const totalPaisa = Math.round(items.reduce((sum, it) => {
-    const qty = Number(it?.quantity ?? it?.returnQty ?? 0);
-    const price = Number(it?.unitRefund ?? it?.unitPrice ?? it?.price ?? 0);
-    return sum + (Number.isFinite(qty) && Number.isFinite(price) ? qty * price : 0);
-  }, 0) * 100);
-  if (!Number.isSafeInteger(totalPaisa) || totalPaisa <= 0) {
-    return { status: 'invalid', message: 'Batch return total must be positive.' };
-  }
-  const refundMethod = ['Cash', 'Store Credit', 'Bank'].includes(payload.refundMethod) ? payload.refundMethod : 'Cash';
+  const totalPaisa = parsed.totalPaisa;
+  const rawMethod = payload?.refundMethod;
+  const refundMethod = rawMethod === 'Store Credit'
+    ? 'Store Credit'
+    : (rawMethod === 'Bank' || rawMethod === 'Mobile Banking' ? 'Bank' : 'Cash');
+  const bankAccountId = refundMethod === 'Bank' ? cleanText(payload?.bankAccountId ?? '', 40) : '';
+  const customerId = typeof payload?.customerId === 'string' && CUS_ID.test(payload.customerId) ? payload.customerId : '';
   const returnDate = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : new Date().toISOString().slice(0, 10);
   const reason = cleanText(payload.reason ?? '', 250);
-  if (reason === null) return { status: 'invalid', message: 'Invalid reason.' };
+  if (reason === null || bankAccountId === null) return { status: 'invalid', message: 'Invalid reason or bankAccountId.' };
+  if (refundMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
+    return { status: 'invalid', message: 'Valid active bank account is required for Bank return.' };
+  }
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const seq = Number(m[1]);
   const now = Date.now();
   const batchId = nextOwnerRecordId('SRB-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const itemsJson = JSON.stringify(parsed.items.map(({ productId, quantity, unitPrice, lineTotal }) => ({
+    productId, quantity, unitRefund: unitPrice, lineTotal,
+  })));
 
-  const [ins, gate] = await auth.db.batch([
+  const hasSingleReturns = await hasTable(auth.db, 'owner_mvp_sale_return_receipts');
+  const priorSingleSql = hasSingleReturns
+    ? `COALESCE((SELECT SUM(sr.total_paisa) FROM owner_mvp_sale_return_receipts sr WHERE sr.sale_sequence=r.sequence), 0)`
+    : `0`;
+  const priorBatchSql = `COALESCE((SELECT SUM(rb.total_paisa) FROM owner_return_batches rb WHERE rb.invoice_id=? AND rb.status='Active'), 0)`;
+
+  const extraConds = [`(r.subtotal_paisa - (${priorSingleSql} + ${priorBatchSql})) >= ?`];
+  const extraBinds = [payload.invoiceId, totalPaisa];
+  for (const it of parsed.items) {
+    extraConds.push(`EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)`);
+    extraBinds.push(it.productId);
+  }
+  if (refundMethod === 'Cash') {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+  } else if (refundMethod === 'Bank') {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
+    extraBinds.push(bankAccountId);
+  } else if (customerId) {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')`);
+    extraBinds.push(customerId);
+  }
+
+  const stmts = [
     auth.db.prepare(`
       INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
-      SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ? WHERE ${AUTH}
+      SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
+      FROM owner_mvp_sale_receipts r
+      WHERE r.sequence=? AND ${extraConds.join(' AND ')} AND ${AUTH}
       RETURNING batch_id
-    `).bind(batchId, payload.invoiceId, returnDate, refundMethod, totalPaisa, JSON.stringify(items), reason, actorId, now, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Return batch unavailable');
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    `).bind(batchId, payload.invoiceId, returnDate, refundMethod, totalPaisa, itemsJson, reason, actorId, now, seq, ...extraBinds, ...auth.bindings),
+  ];
+
+  for (const it of parsed.items) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+        SELECT ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+        ON CONFLICT(product_id) DO UPDATE
+          SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
+      `).bind(it.productId, it.qtyMicro, ...auth.bindings, batchId)
+    );
+  }
+
+  if (refundMethod === 'Cash') {
+    if (await hasTable(auth.db, 'owner_cash_book')) {
+      const cashEntryId = nextOwnerRecordId('CSH-', now);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Sales Return Batch', ?, ?, 0, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${AUTH}
+            AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+          ORDER BY s.sequence DESC LIMIT 1
+        `).bind(cashEntryId, returnDate, batchId, totalPaisa, 'Sales return ' + payload.invoiceId, reason, actorId, now, ...auth.bindings, batchId)
+      );
+    }
+  } else if (refundMethod === 'Bank') {
+    const bankEntryId = nextOwnerRecordId('BKE-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_bank_book(
+          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          reference_text, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Sales Return Batch', ?, 0, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+      `).bind(bankEntryId, bankAccountId, returnDate, totalPaisa, batchId, 'Sales return ' + payload.invoiceId, reason, actorId, now, ...auth.bindings, batchId),
+      auth.db.prepare(`
+        UPDATE owner_bank_accounts
+        SET current_balance_paisa = current_balance_paisa - ?
+        WHERE account_id=? AND status='Active' AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
+    );
+  } else if (customerId && await hasTable(auth.db, 'owner_customer_ledger')) {
+    const cusEntryId = nextOwnerRecordId('CRT-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_customer_ledger(
+          entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+          status, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Return', 0, ?, 0, 'Store Credit', '', ?, ?, 'Active', ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+      `).bind(cusEntryId, customerId, returnDate, totalPaisa, payload.invoiceId, reason, actorId, now, ...auth.bindings, batchId)
+    );
+  }
+
+  stmts.push(
+    auth.db.prepare(`
+      SELECT ${AUTH} AS allowed,
+        EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE sequence=?) AS sale_ok,
+        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+        EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
+    `).bind(...auth.bindings, seq, bankAccountId)
+  );
+
+  let results;
+  try {
+    results = await auth.db.batch(stmts);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+      return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for return refund.' };
+    }
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+      return { status: 'session-required', message: 'Start Day before processing a Cash sales return.' };
+    }
+    throw err;
+  }
+  if (results.some(r => r?.success !== true)) throw new Error('Return batch unavailable');
+  const gateRow = results[results.length - 1]?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    if (gateRow.sale_ok === 0) return { status: 'not-found' };
+    if (refundMethod === 'Cash' && gateRow.session_ok === 0) {
+      return { status: 'session-required', message: 'Start Day before processing a Cash sales return.' };
+    }
+    if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
+      return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    }
+    return { status: 'conflict', message: 'Return exceeds net collected invoice amount or references invalid product.' };
+  }
   return { status: 'created', batchId, totalAmount: totalPaisa / 100 };
 }
 
@@ -462,20 +745,157 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   const now = Date.now();
   const logId = nextOwnerRecordId('LOG-DEL-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const today = new Date().toISOString().slice(0, 10);
 
-  const stmts = [];
-  if (returnId.startsWith('SRB-')) {
-    stmts.push(auth.db.prepare(`UPDATE owner_return_batches SET status='Deleted' WHERE batch_id=? AND status='Active' AND ${AUTH} RETURNING batch_id`).bind(returnId, ...auth.bindings));
+  if (!returnId.startsWith('SRB-')) {
+    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    if (allowedRow?.allowed !== 1) return { status: 'denied' };
+    return { status: 'conflict', message: 'Immutable MVP sales return receipts cannot be deleted.' };
   }
-  stmts.push(auth.db.prepare(`
-    INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
-    SELECT ?, 'SalesReturn', ?, 'DELETED', ?, '{}', ?, ? WHERE ${AUTH}
-    RETURNING log_id
-  `).bind(logId, returnId, cleanReason, actorId, now, ...auth.bindings));
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+
+  const batch = await auth.db.prepare(`
+    SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, status
+    FROM owner_return_batches WHERE batch_id=? LIMIT 1
+  `).bind(returnId).first();
+  if (!batch) {
+    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    if (allowedRow?.allowed !== 1) return { status: 'denied' };
+    return { status: 'not-found' };
+  }
+  if (batch.status !== 'Active') {
+    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    if (allowedRow?.allowed !== 1) return { status: 'denied' };
+    return { status: 'conflict', message: 'Sales return batch was already deleted.' };
+  }
+
+  let parsedItems = [];
+  try {
+    const raw = JSON.parse(batch.items_json || '[]');
+    if (Array.isArray(raw)) {
+      for (const it of raw) {
+        const productId = typeof it?.productId === 'string' ? it.productId.trim() : '';
+        const qtyMicro = parseMicroQty(it?.quantity ?? it?.returnQty ?? it?.qty);
+        if (PRODUCT_ID.test(productId) && qtyMicro !== null) parsedItems.push({ productId, qtyMicro });
+      }
+    }
+  } catch { parsedItems = []; }
+
+  const totalPaisa = Number(batch.total_paisa || 0);
+  const isCash = batch.refund_method === 'Cash';
+  const isBank = batch.refund_method === 'Bank';
+  const origBank = isBank && await hasTable(auth.db, 'owner_bank_book')
+    ? await auth.db.prepare(`
+        SELECT entry_id, bank_account_id FROM owner_bank_book
+        WHERE reference_text=? AND entry_type='Sales Return Batch' AND is_reversed=0 LIMIT 1
+      `).bind(returnId).first()
+    : null;
+
+  const updConds = [`batch_id=?`, `status='Active'`];
+  const updBinds = [returnId];
+  for (const it of parsedItems) {
+    updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`);
+    updBinds.push(it.productId, it.qtyMicro);
+  }
+  if (isCash) {
+    updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+  }
+  updConds.push(AUTH);
+  updBinds.push(...auth.bindings);
+
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE owner_return_batches SET status='Deleted'
+      WHERE ${updConds.join(' AND ')}
+      RETURNING batch_id
+    `).bind(...updBinds),
+    auth.db.prepare(`
+      INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+      SELECT ?, 'SalesReturn', ?, 'DELETED', ?, '{}', ?, ?
+      WHERE ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Deleted')
+        AND NOT EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE entity_type='SalesReturn' AND entity_id=? AND action='DELETED')
+      RETURNING log_id
+    `).bind(logId, returnId, cleanReason, actorId, now, ...auth.bindings, returnId, returnId),
+  ];
+
+  const logGuard = `EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)`;
+  for (const it of parsedItems) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_mvp_product_stock
+        SET quantity_micro = quantity_micro - ?
+        WHERE product_id=? AND quantity_micro >= ? AND ${AUTH} AND ${logGuard}
+      `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, logId)
+    );
+  }
+
+  if (isCash && totalPaisa > 0 && await hasTable(auth.db, 'owner_cash_book')) {
+    const cashEntryId = nextOwnerRecordId('CSH-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_cash_book(
+          entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+          debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, NULL, s.sequence, ?, 'Return Reversal', ?, 0, ?, ?, ?, ?, ?
+        FROM owner_mvp_cash_sessions s
+        WHERE s.status='Open' AND ${AUTH} AND ${logGuard}
+        ORDER BY s.sequence DESC LIMIT 1
+      `).bind(cashEntryId, today, returnId, totalPaisa, 'Sales return delete ' + returnId, cleanReason, actorId, now, ...auth.bindings, logId)
+    );
+  } else if (origBank && totalPaisa > 0) {
+    const revId = nextOwnerRecordId('BKE-REV-', now);
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_bank_book SET is_reversed=1
+        WHERE entry_id=? AND is_reversed=0 AND ${AUTH} AND ${logGuard}
+      `).bind(origBank.entry_id, ...auth.bindings, logId),
+      auth.db.prepare(`
+        INSERT INTO owner_bank_book(
+          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Return Reversal', 0, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND ${logGuard}
+      `).bind(revId, origBank.bank_account_id, today, totalPaisa, returnId, 'Sales return delete ' + returnId, cleanReason, origBank.entry_id, actorId, now, ...auth.bindings, logId),
+      auth.db.prepare(`
+        UPDATE owner_bank_accounts
+        SET current_balance_paisa = current_balance_paisa + ?
+        WHERE account_id=? AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(totalPaisa, origBank.bank_account_id, ...auth.bindings, revId)
+    );
+  }
+
+  if (await hasTable(auth.db, 'owner_delete_log')) {
+    const delId = nextOwnerRecordId('DEL-', now);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_delete_log(
+          delete_id, module_key, record_id, record_date, amount_paisa, display_name,
+          reason_text, snapshot_json, actor_id, created_at_ms
+        )
+        SELECT ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND ${logGuard}
+      `).bind(delId, returnId, batch.return_date || today, totalPaisa, batch.invoice_id || returnId, cleanReason, JSON.stringify(batch), actorId, now, ...auth.bindings, logId)
+    );
+  }
+
+  stmts.push(
+    auth.db.prepare(`
+      SELECT ${AUTH} AS allowed,
+        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
+    `).bind(...auth.bindings)
+  );
 
   const results = await auth.db.batch(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Sales return delete unavailable');
-  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  const gateRow = results[results.length - 1]?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    if (isCash && gateRow.session_ok === 0) {
+      return { status: 'session-required', message: 'Start Day before deleting a Cash sales return.' };
+    }
+    return { status: 'conflict', message: 'Insufficient stock to reverse return or batch already deleted.' };
+  }
   return { status: 'deleted', returnId, logId };
 }
