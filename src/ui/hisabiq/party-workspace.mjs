@@ -462,6 +462,7 @@ function saveStatementCsv(party,role,ledger){
 }
 function makeRoleChip(role,active,callback){
   const button=asButton(role==='All'?'All · সব':labelFor(role),'hparty-role-chip');
+  button.dataset.role=role;
   button.setAttribute('aria-pressed',String(active));
   button.addEventListener('click',callback);
   return button;
@@ -478,10 +479,10 @@ export function mountOwnerParties(){
   root.dataset.initialized='true';
   root.innerHTML=`
     <div class="hparty-head">
-      <div><h1>Parties &amp; Ledger <span lang="bn">পার্টি ও খাতা</span></h1>
-        <p id="hparty-summary" role="status">Role-specific accounts · সম্পর্কভিত্তিক হিসাব</p></div>
+      <div class="hparty-head-copy"><h1>Parties &amp; Ledger <span lang="bn">পার্টি ও খাতা</span></h1>
+        <div id="hparty-summary" role="status">Role-specific accounts · সম্পর্কভিত্তিক হিসাব</div></div>
       <div class="hparty-head-actions">
-        <button type="button" class="hds-button" id="hparty-refresh">Refresh · নতুন করে দেখুন</button>
+        <button type="button" class="hds-button" id="hparty-refresh">Refresh<span class="hparty-btn-bn" lang="bn"> · নতুন করে দেখুন</span></button>
         <button type="button" class="hds-button hparty-btn-primary" id="hparty-add-party" disabled title="Loading Party service">+ Add Party</button>
         <button type="button" class="hds-button" id="hparty-change">Change Party</button>
       </div>
@@ -1576,16 +1577,19 @@ export function mountOwnerParties(){
         content.append(sub);
         const balances=create('span','hparty-directory-money');
         if(p.roles.length>1){
+          balances.dataset.tone='multi';
           balances.append(create('strong','','Multiple ledgers'));
           balances.append(create('small','','Select relationship'));
         } else {
           const role=p.roles[0];
           const account=p.gross[role];
           if(role==='Payee'){
+            balances.dataset.tone='neutral';
             balances.append(create('strong','','Payee'));
             balances.append(create('small','','Identity only'));
           }else if(account) {
             const owed=account.payablePaisa>0;
+            balances.dataset.tone=owed?'payable':(account.receivablePaisa>0?'receivable':'settled');
             balances.append(create('strong','',formatMoneyPaisa(
               owed?account.payablePaisa:account.receivablePaisa)));
             balances.append(create('small','',owed?(role==='Customer'?'Credit · অগ্রিম':'Payable · দেনা'):
@@ -1593,7 +1597,10 @@ export function mountOwnerParties(){
             if(owed&&account.receivablePaisa>0)
               balances.append(create('small','',
                 'Receivable '+formatMoneyPaisa(account.receivablePaisa)+' · পাওনা'));
-          }else balances.append(create('small','','Balance unavailable'));
+          }else{
+            balances.dataset.tone='neutral';
+            balances.append(create('small','','Balance unavailable'));
+          }
         }
         button.append(initials,content,balances);
         button.addEventListener('click',()=>chooseParty(p.id));
@@ -1613,10 +1620,23 @@ export function mountOwnerParties(){
     }
     search.value=state.query;pickerSearch.value=state.query;
     if(state.mode==='unified'&&state.summary){
-      header.textContent='Parties '+state.items.length+
-        ' · Gross Receivable '+formatMoneyPaisa(state.summary.totalReceivablePaisa)+
-        ' · Gross Payable '+formatMoneyPaisa(state.summary.totalPayablePaisa)+
-        ' · Independent role ledgers';
+      const strip=create('div','hparty-kpi-strip');
+      const addKpi=(kind,label,val,first=false)=>{
+        if(!first){
+          const sep=create('span','hparty-sr-only',' · ');
+          strip.append(sep);
+        }
+        const pill=create('span','hparty-kpi');
+        pill.dataset.kind=kind;
+        pill.append(create('span','hparty-kpi-label',label));
+        if(val!==undefined)pill.append(create('strong','hparty-kpi-val',val));
+        strip.append(pill);
+      };
+      addKpi('count','Parties ',String(state.items.length),true);
+      addKpi('receivable','Gross Receivable ',formatMoneyPaisa(state.summary.totalReceivablePaisa));
+      addKpi('payable','Gross Payable ',formatMoneyPaisa(state.summary.totalPayablePaisa));
+      addKpi('note','Independent role ledgers');
+      header.replaceChildren(strip);
     }else{
       header.textContent='Parties '+state.items.length+' · '+(state.mode==='supplier-source'?
         'Supplier source only; Customer/Owner/Loan totals unavailable':
@@ -1629,6 +1649,7 @@ export function mountOwnerParties(){
       :(state.mode==='supplier-source'
           ?'Create a clean-Shop Supplier with zero opening balance'
           :'Party writer is unavailable');
+    banner.dataset.mode=state.error?'error':(state.mode==='unified'?'unified':'source');
     banner.textContent=state.error||(
       state.mode==='supplier-source'
         ? 'Supplier-only D1 source view. Multi-role Party linking and Customer ledgers are not connected. Existing Supplier controls remain available.'
@@ -1767,6 +1788,29 @@ export function mountOwnerParties(){
     }finally{
       if(state.ledgerRequest===controller){
         state.loading=false;
+        const bar=detail.querySelector('.hparty-tabs');
+        if(bar&&state.ledger){
+          const role=state.relationship;
+          const entries=state.ledger.entries||[];
+          const counts={
+            Ledger:entries.length,
+            Bills:entries.filter(r=>isBillRow(role,r.kind)).length,
+            Payments:entries.filter(r=>isPaymentRow(role,r.kind)).length
+          };
+          bar.querySelectorAll('.hparty-tab').forEach(btn=>{
+            const k=btn.dataset.tab;
+            if(!Object.hasOwn(counts,k))return;
+            let badge=btn.querySelector('.hparty-tab-count');
+            if(!badge){
+              badge=create('small','hparty-tab-count');
+              btn.append(badge);
+            }
+            badge.textContent=String(counts[k]);
+          });
+          const cur=bar.querySelector('[aria-selected="true"]');
+          const ul=bar.querySelector('.hparty-tab-underline');
+          if(cur&&ul){ul.style.width=cur.offsetWidth+'px';ul.style.transform='translateX('+cur.offsetLeft+'px)';}
+        }
         const target=detail.querySelector('#hparty-tab-content');if(target)renderTab(target);
       }
     }
