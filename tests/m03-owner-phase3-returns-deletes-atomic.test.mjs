@@ -1,0 +1,387 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
+import {
+  addOwnerBankAccount,
+  setOwnerBankAccountStatus,
+  addOwnerBankManualEntry,
+  readOwnerUnifiedCashBook,
+} from '../src/db/m03-owner-bank-cash.js';
+import { readOwnerCashSession, closeOwnerCashSession } from '../src/db/m03-owner-mvp-purchase.js';
+import {
+  addOwnerExpense,
+  addOwnerFinancePerson,
+  addOwnerFinanceTransaction,
+  readOwnerFinanceLedger,
+} from '../src/db/m03-owner-expense-finance.js';
+import {
+  receiveOwnerCustomerPayment,
+  readOwnerCustomerDetail,
+} from '../src/db/m03-owner-party-counter.js';
+import { addOwnerVendor, recordOwnerVendorEntry } from '../src/db/m03-owner-staff-vendors.js';
+import {
+  completeOwnerPurchaseReturn,
+  completeOwnerReturnBatch,
+  deleteOwnerSalesReturn,
+} from '../src/db/m03-owner-returns-edits.js';
+import { updateOwnerEditableRecord } from '../src/db/m03-owner-delete-engine.js';
+
+const MIGRATION_0025 = 'staging-migrations/shop-owner-write/0025_owner_delete_log.sql';
+
+test('PR 3.5 RED/GREEN: migration 0025 owner_delete_log exists, is idempotent, and is immutable', async () => {
+  assert.equal(existsSync(MIGRATION_0025), true, 'Expected 0025_owner_delete_log.sql to exist');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.sqlite.exec(readFileSync(MIGRATION_0025, 'utf8'));
+    h.sqlite.prepare(`
+      INSERT INTO owner_delete_log(delete_id, module_key, record_id, record_date, amount_paisa, display_name, reason_text, snapshot_json, actor_id, created_at_ms)
+      VALUES ('DEL-00000001', 'expense', 'EXP-000001', '2026-11-28', 5000, 'Rent', 'Duplicate', '{}', 'google:owner-test-1', ?)
+    `).run(Date.now());
+    assert.throws(() => h.sqlite.exec(`UPDATE owner_delete_log SET reason_text='tampered'`), /OWNER_DELETE_LOG_IMMUTABLE/);
+    assert.throws(() => h.sqlite.exec(`DELETE FROM owner_delete_log`), /OWNER_DELETE_LOG_IMMUTABLE/);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
+
+test('PR 3.5 RED/GREEN: completeOwnerPurchaseReturn atomically updates stock, Supplier Credit, Cash Book, or Bank Book and guards underflow', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    const supId = h.seedSupplier({ name: 'Padma Cement' });
+    const cs = h.seedOpenCashSession();
+    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs }); // 10 bags @ 450 = 4500.00 due
+    const b1 = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Supplier Bank', bankName: 'DBBL', accountType: 'Bank', openingBalance: '2000' },
+    });
+    const bClosed = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Closed Bank', bankName: 'Old', accountType: 'Bank', openingBalance: '500' },
+    });
+    await setOwnerBankAccountStatus(h.scope, { token: h.token, bankAccountId: bClosed.id, status: 'Inactive' });
+
+    // Stock underflow (12 > 10) -> conflict, zero stock & zero due change.
+    const under = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { purchaseId: pur.purchaseId, refundMethod: 'Supplier Credit', date: '2026-11-28', items: [{ productId: 'PRD-000001', quantity: 12, unitCost: 450 }] },
+    });
+    assert.equal(under.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 10_000_000);
+    assert.equal(h.sqlite.prepare(`SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id=?`).get(supId).current_due_paisa, 450000);
+
+    // Supplier Credit return of 2 bags (900.00): stock 10->8, supplier due 4500->3600.
+    const supRet = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { purchaseId: pur.purchaseId, refundMethod: 'Supplier Credit', date: '2026-11-28', items: [{ productId: 'PRD-000001', quantity: 2, unitCost: 450 }] },
+    });
+    assert.equal(supRet.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+    assert.equal(h.sqlite.prepare(`SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id=?`).get(supId).current_due_paisa, 360000);
+
+    // Cash return of 1 bag (450.00): stock 8->7, Cash Book +450.00, supplier due stays 3600.
+    const cashRet = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { purchaseId: pur.purchaseId, refundMethod: 'Cash', date: '2026-11-28', items: [{ productId: 'PRD-000001', quantity: 1, unitCost: 450 }] },
+    });
+    assert.equal(cashRet.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 7_000_000);
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 450);
+
+    // Inactive Bank return -> conflict, stock stays 7.
+    const badBank = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { purchaseId: pur.purchaseId, refundMethod: 'Bank', bankAccountId: bClosed.id, date: '2026-11-28', items: [{ productId: 'PRD-000001', quantity: 1, unitCost: 450 }] },
+    });
+    assert.equal(badBank.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 7_000_000);
+
+    // Active Bank return of 1 bag (450.00): stock 7->6, Bank 2000->2450.
+    const bankRet = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { purchaseId: pur.purchaseId, refundMethod: 'Bank', bankAccountId: b1.id, date: '2026-11-28', items: [{ productId: 'PRD-000001', quantity: 1, unitCost: 450 }] },
+    });
+    assert.equal(bankRet.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 6_000_000);
+    assert.equal(h.sqlite.prepare(`SELECT current_balance_paisa FROM owner_bank_accounts WHERE account_id=?`).get(b1.id).current_balance_paisa, 245000);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
+
+test('PR 3.5 RED/GREEN: completeOwnerReturnBatch & deleteOwnerSalesReturn enforce net-collected ceiling, restore/reverse stock & Cash, and reconcile Close Day', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    h.seedSupplier();
+    const cs = h.seedOpenCashSession();
+    h.seedCreditPurchase({ cashSequence: cs }); // stock = 10
+    const sale = h.seedCashSale({ cashSequence: cs, lotSequence: 1 }); // 2 bags @ 520 = 1040.00 cash IN, stock = 8
+
+    // Exceeding net-collected ceiling (1200 > 1040) -> conflict, stock stays 8.
+    const overCeil = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { invoiceId: sale.invoiceId, refundMethod: 'Cash', date: '2026-11-28', items: [{ productId: 'PRD-000001', quantity: 3, unitRefund: 400 }] },
+    });
+    assert.equal(overCeil.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+
+    // Valid Cash batch return of 1 bag @ 520: stock 8->9, expectedCash 1040->520.
+    const rb = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { invoiceId: sale.invoiceId, refundMethod: 'Cash', date: '2026-11-28', reason: 'Damaged', items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 520 }] },
+    });
+    assert.equal(rb.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 9_000_000);
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 520);
+
+    // Deleting the batch reverses stock 9->8, posts Return Reversal +520 Cash IN (expectedCash back to 1040), and logs to owner_delete_log.
+    const del = await deleteOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, returnId: rb.batchId, reason: 'Entered by mistake',
+    });
+    assert.equal(del.status, 'deleted');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1040);
+
+    // Deleting again returns conflict (no double reversal).
+    const delAgain = await deleteOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, returnId: rb.batchId, reason: 'Double delete',
+    });
+    assert.equal(delAgain.status, 'conflict');
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1040);
+
+    // Close Day reconciles exactly at 1040.00 with 0 variance.
+    const closed = await closeOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: '56565656-5656-4565-8565-565656565656',
+      countedCash: '1040', notes: 'Reconciled after return + reversal',
+    });
+    assert.equal(closed.status, 'closed');
+    assert.equal(closed.variance, 0);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
+
+test('PR 3.5 RED/GREEN: updateOwnerEditableRecord performs real atomic Cash/Bank/Balance deltas on customer-payment, finance-transaction, and vendor-payment', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedOpenCashSession();
+    const cusId = h.seedCustomer({ name: 'Edit Customer' });
+    // Receive 500 Cash from customer -> expectedCash=500, customer due=-500.
+    const pay = await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId,
+      amount: '500', method: 'Cash', payDate: '2026-11-28',
+    });
+    assert.equal(pay.status, 'created');
+
+    // Edit customer payment from 500 to 650 Cash -> expectedCash=650, customer due=-650.
+    const updPay = await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, kind: 'customer-payment', recordId: pay.entryId,
+      payload: { amount: '650', method: 'Cash', reason: 'Cashier miscount' },
+    });
+    assert.equal(updPay.status, 'updated');
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusId)).customer['Current Due'], -650);
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 650);
+
+    // Finance transaction: Owner Investment 1000 Cash -> edit to 800 Cash -> drawer 650+800=1450, ownerCapital=800.
+    const fp = await addOwnerFinancePerson(h.scope, {
+      token: h.token, payload: { name: 'Owner Partner', roles: ['Owner'] },
+    });
+    const fin = await addOwnerFinanceTransaction(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { personId: fp.id, roleType: 'Owner', type: 'Owner Investment', amount: '1000', paymentMethod: 'Cash', date: '2026-11-28' },
+    });
+    assert.equal(fin.status, 'created');
+    const updFin = await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, kind: 'finance-transaction', recordId: fin.financeId,
+      payload: { amount: '800', paymentMethod: 'Cash', reason: 'Adjusted deposit' },
+    });
+    assert.equal(updFin.status, 'updated');
+    assert.equal((await readOwnerFinanceLedger(h.shopDb, { personId: fp.id })).ownerCapital, 800);
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1450);
+
+    // Vendor Pay: seed payable 1000, pay 300 Cash -> edit to 450 Cash -> payable 550, drawer 1450-450=1000.
+    const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Edit Vendor' } });
+    h.sqlite.prepare(`UPDATE owner_vendors SET payable_paisa=100000 WHERE vendor_id=?`).run(vnd.id);
+    const ve = await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id,
+      entryType: 'Vendor Pay', amount: '300', method: 'Cash', entryDate: '2026-11-28',
+    });
+    assert.equal(ve.status, 'created');
+    const updVe = await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, kind: 'vendor-payment', recordId: ve.entryId,
+      payload: { amount: '450', method: 'Cash', reason: 'Updated receipt' },
+    });
+    assert.equal(updVe.status, 'updated');
+    assert.equal(h.sqlite.prepare(`SELECT payable_paisa FROM owner_vendors WHERE vendor_id=?`).get(vnd.id).payable_paisa, 55000);
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1000);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
+
+test('PR 3.5 RED/GREEN: DeleteEngine atomic deletes, DayBook dispatch, admin audit reads, immutable MVP guards, and 21 frontend RPCs', async () => {
+  const de = await import('../src/db/m03-owner-delete-engine.js');
+  assert.equal(typeof de.deleteOwnerRecord, 'function', 'Expected deleteOwnerRecord export');
+  assert.equal(typeof de.readOwnerDeletedRecords, 'function', 'Expected readOwnerDeletedRecords export');
+  assert.equal(typeof de.readOwnerDeletableModules, 'function', 'Expected readOwnerDeletableModules export');
+
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    h.seedProduct({ productId: 'PRD-000002', name: 'Empty SKU', unit: 'Pcs' });
+    const supId = h.seedSupplier({ name: 'Delete Sup' });
+    const cusId = h.seedCustomer({ name: 'Delete Cus' });
+    const cs = h.seedOpenCashSession();
+    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs }); // PRD-000001 stock=10, sup due=4500
+    const sale = h.seedCashSale({ cashSequence: cs, lotSequence: 1 }); // drawer=1040, stock=8
+    const b1 = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Del Bank', bankName: 'DBBL', accountType: 'Bank', openingBalance: '5000' },
+    });
+
+    // 1. Delete Cash Expense -> cancels row and posts +200 Cash credit back into drawer.
+    const exp = await addOwnerExpense(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { categoryName: 'Utilities', amount: '200', paymentMethod: 'Cash', date: '2026-11-28' },
+    });
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 840);
+    const delExp = await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'expense', recordId: exp.expenseId, reason: 'Duplicate bill',
+    });
+    assert.equal(delExp.status, 'deleted');
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1040);
+
+    // 2. Delete Customer Payment via DayBook dispatch ('customerpayment') -> cancels ledger & debits Cash back.
+    const cPay = await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '300', method: 'Cash', payDate: '2026-11-28',
+    });
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1340);
+    const delCp = await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'customerpayment', recordId: cPay.entryId, reason: 'Wrong customer',
+    });
+    assert.equal(delCp.status, 'deleted');
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1040);
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusId)).customer['Current Due'], 0);
+
+    // 3. Delete Bank manual entry -> reverses bank balance back to 5000.
+    const man = await addOwnerBankManualEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { bankAccountId: b1.id, direction: 'credit', amount: '400', date: '2026-11-28', description: 'Deposit' },
+    });
+    assert.equal(h.sqlite.prepare(`SELECT current_balance_paisa FROM owner_bank_accounts WHERE account_id=?`).get(b1.id).current_balance_paisa, 540000);
+    const delBnk = await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'bank', recordId: man.entryId, reason: 'Erroneous deposit',
+    });
+    assert.equal(delBnk.status, 'deleted');
+    assert.equal(h.sqlite.prepare(`SELECT current_balance_paisa FROM owner_bank_accounts WHERE account_id=?`).get(b1.id).current_balance_paisa, 500000);
+
+    // 4. Master delete guards: product with stock/sales refused; zero-stock unsold product deleted; supplier with due refused.
+    assert.equal((await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'product', recordId: 'PRD-000001', reason: 'Has stock',
+    })).status, 'conflict');
+    assert.equal((await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'product', recordId: 'PRD-000002', reason: 'Unused SKU',
+    })).status, 'deleted');
+    assert.equal((await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'supplier', recordId: supId, reason: 'Has due',
+    })).status, 'conflict');
+
+    // 5. Immutable MVP receipts (sale / purchase) fail closed with conflict instead of faking deletion.
+    assert.equal((await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'sale', recordId: sale.invoiceId, reason: 'Try delete',
+    })).status, 'conflict');
+    assert.equal((await de.deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'purchase', recordId: pur.purchaseId, reason: 'Try delete',
+    })).status, 'conflict');
+
+    // 6. Admin deleted records & deletable modules readback.
+    const delList = await de.readOwnerDeletedRecords(h.shopDb);
+    assert.ok(delList.length >= 4, 'Expected at least 4 entries in owner_delete_log');
+    const mods = de.readOwnerDeletableModules();
+    assert.equal(mods.modules.length, 9);
+    assert.equal(mods.windows.length, 8);
+
+    // 7. Frontend builder wires all 21 DeleteEngine delete + audit RPCs.
+    const builder = readFileSync('scripts/build-owner-frontend.mjs', 'utf8');
+    for (const rpc of [
+      'deleteSalesInvoice', 'deletePurchase', 'deleteExpense', 'deleteExpensePayee',
+      'deleteSupplier', 'deleteProduct', 'deleteVendor', 'deleteBankTransaction',
+      'deleteDayBookEntry', 'deleteCustomerPayment', 'deleteSupplierPayment',
+      'deleteFinanceTransaction', 'deleteVendorPayment', 'deleteVendorReceipt',
+      'deleteVendorReturn', 'deleteVendorReturnReceived', 'deleteVendorIssue',
+      'deleteVendorIssueMemo', 'deleteVendorSourcing', 'getDeletedRecords', 'getDeletableModules',
+    ]) {
+      assert.ok(builder.includes("'" + rpc + "'") || builder.includes(rpc + ':'), 'Missing frontend RPC wiring: ' + rpc);
+    }
+
+    assert.ok((await readOwnerUnifiedCashBook(h.shopDb, { sessionSequence: cs })).entries.length >= 4);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
+
+test('PR 3.5 RED/GREEN: DeleteEngine HTTP routes expose modules/deleted/daybook/per-module delete with 404/401/403/409 guards', async () => {
+  const { registerOwnerDeleteEngineRoutes } = await import('../src/modules/m08-owner-delete-engine-routes.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedOpenCashSession();
+    const cusId = h.seedCustomer({ name: 'HTTP Del Customer' });
+    const pay = await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '400', method: 'Cash', payDate: '2026-11-28',
+    });
+    assert.equal(pay.status, 'created');
+
+    const routes = new Map();
+    const app = {
+      get(path, ...handlers) { routes.set('GET ' + path, handlers); },
+      post(path, ...handlers) { routes.set('POST ' + path, handlers); },
+    };
+    const env = { OWNER_DELETE_ENGINE_ENABLED: 'true', OWNER_WRITE_GRANTS_ENABLED: 'true' };
+    registerOwnerDeleteEngineRoutes(app, {
+      protectLogin: async (c, next) => { c.env = env; return next(); },
+      limitBody: async (_c, next) => next(),
+      currentOwnerContext: async () => ({ token: h.token, ownerSubject: h.ownerSubject, scope: h.scope }),
+    });
+
+    async function invoke(method, path, body = undefined, params = {}, queryMap = {}) {
+      const handlers = routes.get(method + ' ' + path);
+      assert.ok(handlers, 'Missing route ' + method + ' ' + path);
+      const c = {
+        env,
+        req: {
+          header: n => (n.toLowerCase() === 'content-type' && body !== undefined ? 'application/json' : undefined),
+          param: k => params[k],
+          query: k => queryMap[k],
+          json: async () => body,
+        },
+        json: (payload, status = 200) => ({ status, body: payload }),
+        notFound: () => ({ status: 404, body: null }),
+      };
+      let i = 0;
+      const next = async () => (handlers[i] ? handlers[i++](c, next) : undefined);
+      return next();
+    }
+
+    const mods = await invoke('GET', '/api/owner/delete-engine/modules');
+    assert.equal(mods.status, 200);
+    assert.equal(mods.body.data.modules.length, 9);
+
+    // Unknown moduleKey fails closed with 404.
+    const badMod = await invoke('POST', '/api/owner/delete-engine/:moduleKey', { recordId: 'X-1', reason: 'Bad' }, { moduleKey: 'unknown' });
+    assert.equal(badMod.status, 404);
+
+    // Immutable sale delete via daybook dispatch returns 409 conflict.
+    const imm = await invoke('POST', '/api/owner/delete-engine/daybook', { moduleKey: 'sale', recordId: 'INV-000001', reason: 'Immutable' });
+    assert.equal(imm.status, 409);
+    assert.equal(imm.body.code, 'conflict');
+
+    // Valid customer-payment delete via per-module route returns 200 and records to owner_delete_log.
+    const del = await invoke('POST', '/api/owner/delete-engine/:moduleKey', { recordId: pay.entryId, reason: 'HTTP test delete' }, { moduleKey: 'customer-payment' });
+    assert.equal(del.status, 200);
+    assert.equal(del.body.data.deleted, true);
+
+    const listed = await invoke('GET', '/api/owner/delete-engine/deleted', undefined, {}, { module: 'customers' });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.body.data.length, 1);
+    assert.equal(listed.body.data[0].recordId, pay.entryId);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});

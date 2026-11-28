@@ -563,7 +563,7 @@ test('11. m03-owner-delete-engine (#911): read-for-edit and audited update on re
 
     const upd = await updateOwnerEditableRecord(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, kind: 'customer-payment', recordId: pay.entryId,
-      payload: { amount: 550, reason: 'Corrected receipt' },
+      payload: { amount: 1550, reason: 'Corrected receipt' },
     });
     assert.equal(upd.status, 'updated');
 
@@ -572,6 +572,7 @@ test('11. m03-owner-delete-engine (#911): read-for-edit and audited update on re
     const ve = await recordOwnerVendorEntry(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id, entryType: 'Vendor Pay', amount: '1000', method: 'Cash', entryDate: '2026-11-28',
     });
+    assert.equal(ve.status, 'created');
     const vEdit = await readOwnerRecordForEdit(h.shopDb, 'vendor-payment', ve.entryId);
     assert.equal(vEdit.recordId, ve.entryId);
     const vUpd = await updateOwnerEditableRecord(h.scope, {
