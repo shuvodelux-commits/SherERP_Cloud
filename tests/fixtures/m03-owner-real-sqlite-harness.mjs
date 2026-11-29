@@ -22,7 +22,6 @@ export const OWNER_WRITE_OVERLAY_MIGRATIONS = Object.freeze([
   'staging-migrations/shop-owner-write/0024_owner_unified_cash_book.sql',
   'staging-migrations/shop-owner-write/0025_owner_delete_log.sql',
   'staging-migrations/shop-owner-write/0026_owner_party_profiles.sql',
-  'staging-migrations/shop-owner-write/0027_owner_products_bilingual_and_units.sql',
 ]);
 
 export function createRealD1Adapter(sqlite) {
@@ -58,7 +57,6 @@ export function createRealD1Adapter(sqlite) {
         async first() { return makeBound(sql, []).first(); },
         async all() { return makeBound(sql, []).all(); },
         async run() { return makeBound(sql, []).run(); },
-        _exec() { return makeBound(sql, [])._exec(); },
       };
     },
     async batch(statements) {

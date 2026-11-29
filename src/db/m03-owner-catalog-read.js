@@ -1,5 +1,4 @@
 import {CLEAN_PRODUCT_SOURCE} from './m03-owner-product-create.js';
-import {formatCompoundStock, resolveUnitDisplayMeta} from '../modules/m05-product-unit-display.js';
 
 const MAX_PRODUCTS=1000;
 
@@ -8,30 +7,6 @@ function savedDecimal(value,{signed=false}={}){
   const text=value.trim();
   return /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text) &&
     Number.isFinite(Number(text)) && (signed||Number(text)>=0)?text:null;
-}
-
-async function detectMetadataTables(DB){
-  try{
-    const res=await DB.prepare(
-      `SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_product_metadata','owner_category_metadata','owner_unit_metadata')`
-    ).all();
-    const names=new Set((res?.results||[]).map(r=>r?.name).filter(Boolean));
-    return {
-      productMeta:names.has('owner_product_metadata'),
-      categoryMeta:names.has('owner_category_metadata'),
-      unitMeta:names.has('owner_unit_metadata'),
-    };
-  }catch{
-    return {productMeta:false,categoryMeta:false,unitMeta:false};
-  }
-}
-
-function parseUnitConfigJson(raw){
-  if(typeof raw!=='string'||!raw.trim())return null;
-  try{
-    const parsed=JSON.parse(raw);
-    return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:null;
-  }catch{return null;}
 }
 
 // Saved master fields describe the backup. They are not lot valuation or live inventory.
@@ -62,118 +37,21 @@ export async function readOwnerCatalog(DB){
 export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
   // Keep the original nine-migration Shop catalog readable until an
   // explicitly enabled Purchase pilot has the operational stock tables.
-  const meta=await detectMetadataTables(DB);
-  const stockField=withMvpStock?'COALESCE(st.quantity_micro,0) AS stockMicro':'products.opening_stock_text AS stock';
+  const stockField=withMvpStock?'COALESCE(st.quantity_micro,0) AS stockMicro':'opening_stock_text AS stock';
   const stockJoin=withMvpStock?'LEFT JOIN owner_mvp_product_stock st ON st.product_id=products.product_id':'';
-  const prodMetaFields=meta.productMeta
-    ?', COALESCE(pm.name_bn, \'\') AS nameBn, COALESCE(pm.unit_config_json, \'\') AS unitConfigJson'
-    :', \'\' AS nameBn, \'\' AS unitConfigJson';
-  const prodMetaJoin=meta.productMeta?'LEFT JOIN owner_product_metadata pm ON pm.product_id=products.product_id':'';
-
-  const unitsSql=meta.unitMeta
-    ? `SELECT u.unit_id AS id, u.unit_name AS name, COALESCE(m.name_bn, '') AS nameBn,
-        COALESCE(m.short_name, '') AS shortName, u.status AS status
-       FROM product_units u
-       LEFT JOIN owner_unit_metadata m ON m.unit_id=u.unit_id
-       ORDER BY u.unit_name COLLATE NOCASE, u.unit_id`
-    : `SELECT unit_id AS id, unit_name AS name, '' AS nameBn, '' AS shortName, status
-       FROM product_units ORDER BY unit_name COLLATE NOCASE, unit_id`;
-
-  const categoriesSql=meta.categoryMeta
-    ? `SELECT c.category_id AS id, c.category_name AS name, COALESCE(m.name_bn, '') AS nameBn,
-        c.status AS status
-       FROM product_categories c
-       LEFT JOIN owner_category_metadata m ON m.category_id=c.category_id
-       ORDER BY c.category_name COLLATE NOCASE, c.category_id`
-    : `SELECT category_id AS id, category_name AS name, '' AS nameBn, status
-       FROM product_categories ORDER BY category_name COLLATE NOCASE, category_id`;
-
   const [scope,products,units,categories]=await DB.batch([
     DB.prepare(`SELECT (${CLEAN_PRODUCT_SOURCE}) AS clean, EXISTS(SELECT 1 FROM owner_product_create_receipts) AS hasReceipts`),
-    DB.prepare(`SELECT products.product_id AS productId,products.product_name AS name,products.brand_text AS brand,
-      products.category_name AS category,products.base_unit_name AS unit,products.barcode_text AS barcode,
-      products.selling_price_text AS listedPrice,products.purchase_price_text AS savedPurchasePrice,
-      products.minimum_stock_text AS minStock,products.status AS status,NULL AS stockAtBackup,${stockField}${prodMetaFields}
-      FROM products ${stockJoin} ${prodMetaJoin}
-      WHERE products.is_deleted=0 ORDER BY products.product_name COLLATE NOCASE,products.product_id`),
-    DB.prepare(unitsSql),
-    DB.prepare(categoriesSql),
+    DB.prepare(`SELECT products.product_id AS productId,product_name AS name,brand_text AS brand,
+      category_name AS category,base_unit_name AS unit,selling_price_text AS listedPrice,
+      purchase_price_text AS savedPurchasePrice,NULL AS stockAtBackup,${stockField}
+      FROM products ${stockJoin} WHERE products.is_deleted=0 ORDER BY products.product_name COLLATE NOCASE,products.product_id`),
+    DB.prepare("SELECT DISTINCT unit_name AS name FROM product_units WHERE status='Active' ORDER BY name"),
+    DB.prepare("SELECT DISTINCT category_name AS name FROM product_categories WHERE status='Active' ORDER BY name"),
   ]);
   if(![scope,products,units,categories].every(result=>result.success)||scope.results[0]?.clean!==1)
     throw new Error('Operational catalog unavailable');
-
-  const rawProducts=products.results||[];
-  const categoryUsage=new Map();
-  const unitUsage=new Map();
-  for(const row of rawProducts){
-    const cKey=String(row.category||'').trim().toLowerCase();
-    if(cKey)categoryUsage.set(cKey,(categoryUsage.get(cKey)||0)+1);
-    const uKey=String(row.unit||'').trim().toLowerCase();
-    if(uKey)unitUsage.set(uKey,(unitUsage.get(uKey)||0)+1);
-    const parsedCfg=parseUnitConfigJson(row.unitConfigJson);
-    if(parsedCfg?.conversions){
-      for(const conv of parsedCfg.conversions){
-        const k=String(conv?.unitName||'').trim().toLowerCase();
-        if(k)unitUsage.set(k,(unitUsage.get(k)||0)+1);
-      }
-    }
-  }
-
-  const allUnits=(units.results||[]).map(u=>{
-    const fallback=resolveUnitDisplayMeta(u.name);
-    return {
-      id:u.id,
-      name:u.name,
-      nameBn:u.nameBn||fallback.nameBn,
-      shortName:u.shortName||fallback.shortName,
-      status:u.status||'Active',
-      usageCount:unitUsage.get(String(u.name||'').trim().toLowerCase())||0,
-    };
-  });
-  const unitMetaMap=new Map();
-  for(const u of allUnits){
-    unitMetaMap.set(String(u.name||'').trim().toLowerCase(),u);
-  }
-
-  const allCategories=(categories.results||[]).map(c=>({
-    id:c.id,
-    name:c.name,
-    nameBn:c.nameBn||'',
-    status:c.status||'Active',
-    usageCount:categoryUsage.get(String(c.name||'').trim().toLowerCase())||0,
-  }));
-  const categoryMetaMap=new Map();
-  for(const c of allCategories){
-    categoryMetaMap.set(String(c.name||'').trim().toLowerCase(),c);
-  }
-
-  const activeUnits=allUnits.filter(u=>u.status==='Active');
-  const activeCategories=allCategories.filter(c=>c.status==='Active');
-
-  const enrichedProducts=rawProducts.map(({stockMicro,unitConfigJson,...row})=>{
-    const stockVal=withMvpStock?stockMicro/1_000_000:row.stock;
-    const unitConfig=parseUnitConfigJson(unitConfigJson);
-    const unitInfo=resolveUnitDisplayMeta(row.unit,unitMetaMap);
-    const catInfo=categoryMetaMap.get(String(row.category||'').trim().toLowerCase());
-    const stockDisplay=formatCompoundStock(stockVal,{baseUnit:row.unit,unitConfig,unitMetaMap});
-    return {
-      ...row,
-      nameBn:row.nameBn||'',
-      categoryNameBn:catInfo?.nameBn||'',
-      unitNameBn:unitInfo.nameBn||'',
-      unitShortName:unitInfo.shortName||row.unit,
-      stock:stockVal,
-      stockDisplay,
-      unitConfig,
-    };
-  });
-
-  return {
-    mode:'operational',
-    data:enrichedProducts,
-    units:activeUnits.length?activeUnits:[{id:'',name:'pcs',nameBn:'পিস',shortName:'pcs',status:'Active',usageCount:0}],
-    categories:activeCategories,
-    allUnits,
-    allCategories,
-  };
+  return {mode:'operational',data:withMvpStock?products.results.map(({stockMicro,...row})=>({
+      ...row,stock:stockMicro/1_000_000
+    })):products.results,units:units.results.length?units.results:[{name:'pcs'}],
+    categories:categories.results};
 }
