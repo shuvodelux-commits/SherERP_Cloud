@@ -173,8 +173,13 @@ test('private Owner candidate posts a source-ID product once and reads it from t
     assert.equal((await request({...draft,operationId:crypto.randomUUID(),name:'fixture WRENCH'})).status,409);
     const catalog=await (await request()).json();
     assert.equal(catalog.mode,'operational');
-    assert.deepEqual(catalog.data,[{productId:'PRD-000001',name:'Fixture wrench',brand:'',category:'Uncategorized',
-      unit:'pcs',listedPrice:'12.50',savedPurchasePrice:'8.25',stockAtBackup:null,stock:'0'}]);
+    assert.deepEqual(catalog.data,[{
+      productId:'PRD-000001',name:'Fixture wrench',brand:'',category:'Uncategorized',
+      unit:'pcs',barcode:'',listedPrice:'12.50',savedPurchasePrice:'8.25',minStock:'0',
+      status:'Active',stockAtBackup:null,stock:'0',
+      nameBn:'',categoryNameBn:'',unitNameBn:'পিস',unitShortName:'pcs',
+      stockDisplay:'0 pcs',unitConfig:null,
+    }]);
     assert.equal((await SHOP_A_DB.prepare('SELECT count(*) AS n FROM owner_product_create_receipts').first()).n,1);
     assert.equal((await SHOP_B_DB.prepare('SELECT count(*) AS n FROM products').first()).n,0);
 

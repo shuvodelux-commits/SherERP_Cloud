@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import {copyFile,readFile,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {buildFrontend} from './build-frontend.mjs';
 import {patchServerCall} from './patch-rpc.mjs';
@@ -1253,10 +1254,17 @@ export function patchOwnerApp(html){
 
 export async function buildOwnerFrontend({sourceDir='legacy/source',outputDir='dist-owner'}={}){
   const output=resolve(outputDir);
-  const built=await buildFrontend({sourceDir,outputDir:output});
-  let html=await readFile(built.outputPath,'utf8');
+  const stageDir=await mkdtemp(join(tmpdir(),'shererp-owner-stage-'));
+  let built,html;
+  try{
+    built=await buildFrontend({sourceDir,outputDir:stageDir});
+    html=await readFile(built.outputPath,'utf8');
+  }finally{
+    await rm(stageDir,{recursive:true,force:true});
+  }
   html=patchM01ProductsPreview(patchM01Accessibility(
     patchPosV2HiddenVisibility(patchAuthenticatedShellCall(patchServerCall(html)))));
+  await mkdir(output,{recursive:true});
   await installM01ProductsPreviewAssets(output);
   html=patchOwnerSales(patchOwnerApp(html));
   html=await installOwnerHisabiqParties(html);
@@ -1266,12 +1274,13 @@ export async function buildOwnerFrontend({sourceDir='legacy/source',outputDir='d
   html=await installOwnerHisabiqPos(html);
   const surfaceCss=await readFile(new URL('../src/ui/hisabiq/owner-workflow-consistency.css',import.meta.url),'utf8');
   html=html.replace('</head>', '<style id="owner-workflow-consistency">'+surfaceCss+'</style></head>');
+  const outputPath=join(output,'index.html');
   const indexPath=join(output,'owner-erp.html');
   await writeFile(indexPath,html,'utf8');
-  await copyFile('frontend/owner-auth/index.html',built.outputPath);
+  await copyFile('frontend/owner-auth/index.html',outputPath);
   await copyFile('frontend/owner-auth/owner-auth.css',join(output,'owner-auth.css'));
   await copyFile('frontend/owner-auth/owner-auth.js',join(output,'owner-auth.js'));
-  return {...built,outputDir:output,indexPath};
+  return {...built,outputPath,outputDir:output,indexPath};
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===new URL(import.meta.url).pathname){
