@@ -78,6 +78,13 @@ const RANGE_ID_QUERIES = Object.freeze({
   'SUP-': `SELECT MAX(CAST(substr(supplier_id, 5) AS INTEGER)) AS mx FROM owner_supplier_master WHERE supplier_id GLOB 'SUP-5[0-9][0-9][0-9][0-9][0-9]'`,
 });
 const rangeHighWater = new WeakMap();
+const MAX_RANGE_ID_RETRIES = 6;
+
+function isRangeIdUniqueError(err) {
+  const msg = `${err?.message || ''} ${err?.errstr || ''}`;
+  return /UNIQUE constraint failed/i.test(msg) &&
+    /(owner_party_create_receipts\.party_id|parties\.party_id|owner_customer_master\.customer_id|owner_supplier_master\.supplier_id)/i.test(msg);
+}
 
 async function nextRangeId(db, prefix, minBump = 0) {
   const sql = RANGE_ID_QUERIES[prefix];
@@ -192,181 +199,221 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
     };
   }
 
-  const now = Date.now();
-  const nowIso = new Date(now).toISOString();
-  const partyId = await nextRangeId(auth.db, 'PTY-');
-  const sourceIds = {};
-
-  if (roles.includes('Customer')) {
-    sourceIds.Customer = await nextRangeId(auth.db, 'CUS-');
-  }
-  if (roles.includes('Supplier')) {
-    sourceIds.Supplier = await nextRangeId(auth.db, 'SUP-');
-  }
-  if (roles.includes('Vendor')) {
-    sourceIds.Vendor = nextOwnerRecordId('VND-', now);
-  }
-  const requestedFinanceRoles = roles.filter(r => FINANCE_ROLES.has(r));
-  let financePersonId = '';
-  if (requestedFinanceRoles.length > 0) {
-    financePersonId = nextOwnerRecordId('FINP-', now);
-    for (const r of requestedFinanceRoles) sourceIds[r] = financePersonId;
-  }
-  if (roles.includes('Payee')) {
-    sourceIds.Payee = nextOwnerRecordId('PAY-', now);
-  }
-
   const supNameKey = displayName.toLowerCase();
   const supUniqueGuard = roles.includes('Supplier')
     ? `AND NOT EXISTS(SELECT 1 FROM owner_supplier_master WHERE name_key=? AND status='Active')`
     : '';
   const supGuardBinds = roles.includes('Supplier') ? [supNameKey] : [];
   const receiptGuard = `EXISTS(SELECT 1 FROM owner_party_create_receipts WHERE operation_id=? AND party_id=?)`;
+  const requestedFinanceRoles = roles.filter(r => FINANCE_ROLES.has(r));
 
-  const stmts = [
-    auth.db.prepare(`
-      INSERT INTO owner_party_create_receipts(
-        operation_id, actor_id, intent_hash, party_id, source_ids_json, created_at_ms
-      )
-      SELECT ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH}
-        AND NOT EXISTS(SELECT 1 FROM owner_party_create_receipts WHERE operation_id=?)
-        AND NOT EXISTS(SELECT 1 FROM parties WHERE party_id=?)
-        ${supUniqueGuard}
-      RETURNING sequence
-    `).bind(
-      operationId, actorId, intentHash, partyId, JSON.stringify(sourceIds), now,
-      ...auth.bindings, operationId, partyId, ...supGuardBinds
-    ),
-    auth.db.prepare(`
-      INSERT INTO parties(party_id, display_name, party_kind, phone, address, status, created_at, updated_at)
-      SELECT ?, ?, 'UNKNOWN', ?, ?, 'ACTIVE', ?, ?
-      WHERE ${AUTH} AND ${receiptGuard}
-    `).bind(partyId, displayName, phone, address, nowIso, nowIso, ...auth.bindings, operationId, partyId),
-    auth.db.prepare(`
-      INSERT INTO owner_party_profiles(party_id, name_bn, notes, updated_at_ms)
-      SELECT ?, ?, ?, ?
-      WHERE ${AUTH} AND ${receiptGuard}
-    `).bind(partyId, nameBn, notes, now, ...auth.bindings, operationId, partyId),
-  ];
+  for (let attempt = 0; attempt < MAX_RANGE_ID_RETRIES; attempt += 1) {
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const partyId = await nextRangeId(auth.db, 'PTY-');
+    const sourceIds = {};
 
-  for (const role of roles) {
-    stmts.push(
+    if (roles.includes('Customer')) {
+      sourceIds.Customer = await nextRangeId(auth.db, 'CUS-');
+    }
+    if (roles.includes('Supplier')) {
+      sourceIds.Supplier = await nextRangeId(auth.db, 'SUP-');
+    }
+    if (roles.includes('Vendor')) {
+      sourceIds.Vendor = nextOwnerRecordId('VND-', now);
+    }
+    let financePersonId = '';
+    if (requestedFinanceRoles.length > 0) {
+      financePersonId = nextOwnerRecordId('FINP-', now);
+      for (const r of requestedFinanceRoles) sourceIds[r] = financePersonId;
+    }
+    if (roles.includes('Payee')) {
+      sourceIds.Payee = nextOwnerRecordId('PAY-', now);
+    }
+
+    const cusIdGuard = sourceIds.Customer
+      ? `AND NOT EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=?)`
+      : '';
+    const supIdGuard = sourceIds.Supplier
+      ? `AND NOT EXISTS(SELECT 1 FROM owner_supplier_master WHERE supplier_id=?)`
+      : '';
+    const rangeIdGuardBinds = [];
+    if (sourceIds.Customer) rangeIdGuardBinds.push(sourceIds.Customer);
+    if (sourceIds.Supplier) rangeIdGuardBinds.push(sourceIds.Supplier);
+
+    const stmts = [
       auth.db.prepare(`
-        INSERT INTO party_roles(party_id, role, status, created_at)
-        SELECT ?, ?, 'ACTIVE', ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(partyId, role, nowIso, ...auth.bindings, operationId, partyId)
-    );
-  }
-
-  if (sourceIds.Customer) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_customer_master(
-          customer_id, party_id, father_name, relation_type, notes,
-          opening_paisa, current_due_paisa, status, created_at_ms
+        INSERT INTO owner_party_create_receipts(
+          operation_id, actor_id, intent_hash, party_id, source_ids_json, created_at_ms
         )
-        SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ?
+        SELECT ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH}
+          AND NOT EXISTS(SELECT 1 FROM owner_party_create_receipts WHERE operation_id=?)
+          AND NOT EXISTS(SELECT 1 FROM parties WHERE party_id=?)
+          ${cusIdGuard}
+          ${supIdGuard}
+          ${supUniqueGuard}
+        RETURNING sequence
+      `).bind(
+        operationId, actorId, intentHash, partyId, JSON.stringify(sourceIds), now,
+        ...auth.bindings, operationId, partyId, ...rangeIdGuardBinds, ...supGuardBinds
+      ),
+      auth.db.prepare(`
+        INSERT INTO parties(party_id, display_name, party_kind, phone, address, status, created_at, updated_at)
+        SELECT ?, ?, 'UNKNOWN', ?, ?, 'ACTIVE', ?, ?
         WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(sourceIds.Customer, partyId, fatherName, relationType, notes, now, ...auth.bindings, operationId, partyId)
-    );
-  }
+      `).bind(partyId, displayName, phone, address, nowIso, nowIso, ...auth.bindings, operationId, partyId),
+      auth.db.prepare(`
+        INSERT INTO owner_party_profiles(party_id, name_bn, notes, updated_at_ms)
+        SELECT ?, ?, ?, ?
+        WHERE ${AUTH} AND ${receiptGuard}
+      `).bind(partyId, nameBn, notes, now, ...auth.bindings, operationId, partyId),
+    ];
 
-  if (sourceIds.Supplier) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_supplier_master(
-          supplier_id, party_id, name_key, notes, opening_paisa, current_due_paisa, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, 0, 0, 'Active', ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(sourceIds.Supplier, partyId, supNameKey, notes, now, ...auth.bindings, operationId, partyId)
-    );
-  }
-
-  if (sourceIds.Vendor) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_vendors(
-          vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(sourceIds.Vendor, displayName, phone, address, notes, now, ...auth.bindings, operationId, partyId),
-      auth.db.prepare(`
-        INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-        SELECT ?, 'Vendor', ?, ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(partyId, sourceIds.Vendor, now, ...auth.bindings, operationId, partyId)
-    );
-  }
-
-  if (financePersonId) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_finance_persons(
-          person_id, person_name, roles_json, phone, description, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, 'Active', ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(financePersonId, displayName, JSON.stringify(requestedFinanceRoles), phone, notes, now, ...auth.bindings, operationId, partyId)
-    );
-    for (const r of requestedFinanceRoles) {
+    for (const role of roles) {
       stmts.push(
         auth.db.prepare(`
-          INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-          SELECT ?, ?, ?, ?
+          INSERT INTO party_roles(party_id, role, status, created_at)
+          SELECT ?, ?, 'ACTIVE', ?
           WHERE ${AUTH} AND ${receiptGuard}
-        `).bind(partyId, r, financePersonId, now, ...auth.bindings, operationId, partyId)
+        `).bind(partyId, role, nowIso, ...auth.bindings, operationId, partyId)
       );
     }
-  }
 
-  if (sourceIds.Payee) {
+    if (sourceIds.Customer) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_customer_master(
+            customer_id, party_id, father_name, relation_type, notes,
+            opening_paisa, current_due_paisa, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(sourceIds.Customer, partyId, fatherName, relationType, notes, now, ...auth.bindings, operationId, partyId)
+      );
+    }
+
+    if (sourceIds.Supplier) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_supplier_master(
+            supplier_id, party_id, name_key, notes, opening_paisa, current_due_paisa, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, 0, 0, 'Active', ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(sourceIds.Supplier, partyId, supNameKey, notes, now, ...auth.bindings, operationId, partyId)
+      );
+    }
+
+    if (sourceIds.Vendor) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_vendors(
+            vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(sourceIds.Vendor, displayName, phone, address, notes, now, ...auth.bindings, operationId, partyId),
+        auth.db.prepare(`
+          INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
+          SELECT ?, 'Vendor', ?, ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(partyId, sourceIds.Vendor, now, ...auth.bindings, operationId, partyId)
+      );
+    }
+
+    if (financePersonId) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_finance_persons(
+            person_id, person_name, roles_json, phone, description, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, 'Active', ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(financePersonId, displayName, JSON.stringify(requestedFinanceRoles), phone, notes, now, ...auth.bindings, operationId, partyId)
+      );
+      for (const r of requestedFinanceRoles) {
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
+            SELECT ?, ?, ?, ?
+            WHERE ${AUTH} AND ${receiptGuard}
+          `).bind(partyId, r, financePersonId, now, ...auth.bindings, operationId, partyId)
+        );
+      }
+    }
+
+    if (sourceIds.Payee) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_expense_payees(
+            payee_id, payee_name, phone, description, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, 'Active', ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(sourceIds.Payee, displayName, phone, notes, now, ...auth.bindings, operationId, partyId),
+        auth.db.prepare(`
+          INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
+          SELECT ?, 'Payee', ?, ?
+          WHERE ${AUTH} AND ${receiptGuard}
+        `).bind(partyId, sourceIds.Payee, now, ...auth.bindings, operationId, partyId)
+      );
+    }
+
+    const gateSelectBinds = [...auth.bindings, partyId];
+    const cusTakenExpr = sourceIds.Customer
+      ? `EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=?)`
+      : `0`;
+    if (sourceIds.Customer) gateSelectBinds.push(sourceIds.Customer);
+    const supTakenExpr = sourceIds.Supplier
+      ? `EXISTS(SELECT 1 FROM owner_supplier_master WHERE supplier_id=?)`
+      : `0`;
+    if (sourceIds.Supplier) gateSelectBinds.push(sourceIds.Supplier);
+    gateSelectBinds.push(operationId);
+
     stmts.push(
       auth.db.prepare(`
-        INSERT INTO owner_expense_payees(
-          payee_id, payee_name, phone, description, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, 'Active', ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(sourceIds.Payee, displayName, phone, notes, now, ...auth.bindings, operationId, partyId),
-      auth.db.prepare(`
-        INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-        SELECT ?, 'Payee', ?, ?
-        WHERE ${AUTH} AND ${receiptGuard}
-      `).bind(partyId, sourceIds.Payee, now, ...auth.bindings, operationId, partyId)
+        SELECT ${AUTH} AS allowed,
+          EXISTS(SELECT 1 FROM parties WHERE party_id=?) AS party_taken,
+          ${cusTakenExpr} AS cus_taken,
+          ${supTakenExpr} AS sup_taken,
+          r.actor_id, r.intent_hash, r.party_id, r.source_ids_json
+        FROM (SELECT 1) gate
+        LEFT JOIN owner_party_create_receipts r ON r.operation_id=?
+      `).bind(...gateSelectBinds)
     );
-  }
 
-  stmts.push(
-    auth.db.prepare(`
-      SELECT ${AUTH} AS allowed,
-        r.actor_id, r.intent_hash, r.party_id, r.source_ids_json
-      FROM (SELECT 1) gate
-      LEFT JOIN owner_party_create_receipts r ON r.operation_id=?
-    `).bind(...auth.bindings, operationId)
-  );
-
-  const results = await auth.db.batch(stmts);
-  if (results.some(r => r?.success !== true)) throw new Error('Party creation unavailable');
-  const gateRow = results[results.length - 1]?.results?.[0];
-  if (gateRow?.allowed !== 1) return { status: 'denied' };
-  if (results[0]?.results?.length === 1) {
-    return { status: 'created', partyId, roles, sourceIds };
-  }
-  if (gateRow.party_id) {
-    if (gateRow.actor_id === actorId && gateRow.intent_hash === intentHash) {
-      return {
-        status: 'replayed',
-        partyId: gateRow.party_id,
-        sourceIds: JSON.parse(gateRow.source_ids_json || '{}'),
-      };
+    let results;
+    try {
+      results = await auth.db.batch(stmts);
+    } catch (err) {
+      if (isRangeIdUniqueError(err) && attempt + 1 < MAX_RANGE_ID_RETRIES) continue;
+      throw err;
     }
-    return { status: 'conflict', message: 'Operation ID was already used with different Party details.' };
+    if (results.some(r => r?.success !== true)) throw new Error('Party creation unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0];
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (results[0]?.results?.length === 1) {
+      return { status: 'created', partyId, roles, sourceIds };
+    }
+    if (gateRow.party_id) {
+      if (gateRow.actor_id === actorId && gateRow.intent_hash === intentHash) {
+        return {
+          status: 'replayed',
+          partyId: gateRow.party_id,
+          sourceIds: JSON.parse(gateRow.source_ids_json || '{}'),
+        };
+      }
+      return { status: 'conflict', message: 'Operation ID was already used with different Party details.' };
+    }
+    const idCollided = gateRow.party_taken === 1 || gateRow.cus_taken === 1 || gateRow.sup_taken === 1;
+    if (idCollided) {
+      if (attempt + 1 < MAX_RANGE_ID_RETRIES) continue;
+      return { status: 'conflict', message: 'Concurrent Party ID allocation conflict; please retry.' };
+    }
+    return { status: 'conflict', message: 'An active Supplier with this name already exists.' };
   }
-  return { status: 'conflict', message: 'An active Supplier with this name already exists.' };
+  return { status: 'conflict', message: 'Concurrent Party ID allocation conflict; please retry.' };
 }
 
 /**
@@ -430,7 +477,6 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
     return { status: 'unsupported', message: 'Unified Party migration 0026 is required to attach Vendor/Finance/Payee roles.' };
   }
 
-  const nextSourceIds = { ...existing.sourceIds };
   const supNameKey = displayName.toLowerCase();
 
   if (existing.roles.includes('Supplier') || attachRoles.includes('Supplier')) {
@@ -446,188 +492,201 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
     }
   }
 
-  if (attachRoles.includes('Customer')) {
-    nextSourceIds.Customer = await nextRangeId(auth.db, 'CUS-');
-  }
-  if (attachRoles.includes('Supplier')) {
-    nextSourceIds.Supplier = await nextRangeId(auth.db, 'SUP-');
-  }
-  if (attachRoles.includes('Vendor')) {
-    nextSourceIds.Vendor = nextOwnerRecordId('VND-', now);
-  }
   const attachFinRoles = attachRoles.filter(r => FINANCE_ROLES.has(r));
   const existingFinRole = existing.roles.find(r => FINANCE_ROLES.has(r));
   const existingFinPersonId = existingFinRole ? existing.sourceIds[existingFinRole] : '';
-  let newFinPersonId = '';
-  if (attachFinRoles.length > 0) {
-    if (existingFinPersonId) {
-      for (const r of attachFinRoles) nextSourceIds[r] = existingFinPersonId;
-    } else {
-      newFinPersonId = nextOwnerRecordId('FINP-', now);
-      for (const r of attachFinRoles) nextSourceIds[r] = newFinPersonId;
+  const needsRangeRetry = attachRoles.includes('Customer') || attachRoles.includes('Supplier');
+  const maxAttempts = needsRangeRetry ? MAX_RANGE_ID_RETRIES : 1;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const nextSourceIds = { ...existing.sourceIds };
+    if (attachRoles.includes('Customer')) {
+      nextSourceIds.Customer = await nextRangeId(auth.db, 'CUS-');
     }
-  }
-  if (attachRoles.includes('Payee')) {
-    nextSourceIds.Payee = nextOwnerRecordId('PAY-', now);
-  }
+    if (attachRoles.includes('Supplier')) {
+      nextSourceIds.Supplier = await nextRangeId(auth.db, 'SUP-');
+    }
+    if (attachRoles.includes('Vendor')) {
+      nextSourceIds.Vendor = nextOwnerRecordId('VND-', now);
+    }
+    let newFinPersonId = '';
+    if (attachFinRoles.length > 0) {
+      if (existingFinPersonId) {
+        for (const r of attachFinRoles) nextSourceIds[r] = existingFinPersonId;
+      } else {
+        newFinPersonId = nextOwnerRecordId('FINP-', now);
+        for (const r of attachFinRoles) nextSourceIds[r] = newFinPersonId;
+      }
+    }
+    if (attachRoles.includes('Payee')) {
+      nextSourceIds.Payee = nextOwnerRecordId('PAY-', now);
+    }
 
-  const stmts = [
-    auth.db.prepare(`
-      UPDATE parties SET display_name=?, phone=?, address=?, updated_at=?
-      WHERE party_id=? AND status='ACTIVE' AND ${AUTH}
-      RETURNING party_id
-    `).bind(displayName, phone, address, nowIso, partyId, ...auth.bindings),
-  ];
+    const stmts = [
+      auth.db.prepare(`
+        UPDATE parties SET display_name=?, phone=?, address=?, updated_at=?
+        WHERE party_id=? AND status='ACTIVE' AND ${AUTH}
+        RETURNING party_id
+      `).bind(displayName, phone, address, nowIso, partyId, ...auth.bindings),
+    ];
 
-  if (hasProfiles) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_party_profiles(party_id, name_bn, notes, updated_at_ms)
-        SELECT ?, ?, ?, ? WHERE ${AUTH}
-        ON CONFLICT(party_id) DO UPDATE SET
-          name_bn=excluded.name_bn, notes=excluded.notes, updated_at_ms=excluded.updated_at_ms
-      `).bind(partyId, nameBn, notes, now, ...auth.bindings)
-    );
-  }
-
-  if (existing.sourceIds.Customer) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_customer_master SET father_name=?, relation_type=?, notes=?
-        WHERE customer_id=? AND party_id=? AND ${AUTH}
-      `).bind(fatherName, relationType, notes, existing.sourceIds.Customer, partyId, ...auth.bindings)
-    );
-  }
-  if (existing.sourceIds.Supplier) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_supplier_master SET name_key=?, notes=?
-        WHERE supplier_id=? AND party_id=? AND ${AUTH}
-      `).bind(supNameKey, notes, existing.sourceIds.Supplier, partyId, ...auth.bindings)
-    );
-  }
-  if (existing.sourceIds.Vendor) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_vendors SET vendor_name=?, phone=?, address=?, notes=?
-        WHERE vendor_id=? AND ${AUTH}
-      `).bind(displayName, phone, address, notes, existing.sourceIds.Vendor, ...auth.bindings)
-    );
-  }
-  if (existingFinPersonId) {
-    const mergedFinRoles = PARTY_ROLES.filter(
-      r => FINANCE_ROLES.has(r) && (existing.roles.includes(r) || attachFinRoles.includes(r))
-    );
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_finance_persons SET person_name=?, phone=?, description=?, roles_json=?
-        WHERE person_id=? AND ${AUTH}
-      `).bind(displayName, phone, notes, JSON.stringify(mergedFinRoles), existingFinPersonId, ...auth.bindings)
-    );
-  }
-  if (existing.sourceIds.Payee) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_expense_payees SET payee_name=?, phone=?, description=?
-        WHERE payee_id=? AND ${AUTH}
-      `).bind(displayName, phone, notes, existing.sourceIds.Payee, ...auth.bindings)
-    );
-  }
-
-  for (const role of attachRoles) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO party_roles(party_id, role, status, created_at)
-        SELECT ?, ?, 'ACTIVE', ? WHERE ${AUTH}
-        ON CONFLICT(party_id, role) DO UPDATE SET status='ACTIVE'
-      `).bind(partyId, role, nowIso, ...auth.bindings)
-    );
-  }
-
-  if (attachRoles.includes('Customer')) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_customer_master(
-          customer_id, party_id, father_name, relation_type, notes,
-          opening_paisa, current_due_paisa, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
-      `).bind(nextSourceIds.Customer, partyId, fatherName, relationType, notes, now, ...auth.bindings)
-    );
-  }
-  if (attachRoles.includes('Supplier')) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_supplier_master(
-          supplier_id, party_id, name_key, notes, opening_paisa, current_due_paisa, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
-      `).bind(nextSourceIds.Supplier, partyId, supNameKey, notes, now, ...auth.bindings)
-    );
-  }
-  if (attachRoles.includes('Vendor')) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_vendors(
-          vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
-      `).bind(nextSourceIds.Vendor, displayName, phone, address, notes, now, ...auth.bindings),
-      auth.db.prepare(`
-        INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-        SELECT ?, 'Vendor', ?, ? WHERE ${AUTH}
-      `).bind(partyId, nextSourceIds.Vendor, now, ...auth.bindings)
-    );
-  }
-  if (attachFinRoles.length > 0) {
-    const finId = existingFinPersonId || newFinPersonId;
-    if (newFinPersonId) {
+    if (hasProfiles) {
       stmts.push(
         auth.db.prepare(`
-          INSERT INTO owner_finance_persons(
-            person_id, person_name, roles_json, phone, description, status, created_at_ms
-          )
-          SELECT ?, ?, ?, ?, ?, 'Active', ? WHERE ${AUTH}
-        `).bind(newFinPersonId, displayName, JSON.stringify(attachFinRoles), phone, notes, now, ...auth.bindings)
+          INSERT INTO owner_party_profiles(party_id, name_bn, notes, updated_at_ms)
+          SELECT ?, ?, ?, ? WHERE ${AUTH}
+          ON CONFLICT(party_id) DO UPDATE SET
+            name_bn=excluded.name_bn, notes=excluded.notes, updated_at_ms=excluded.updated_at_ms
+        `).bind(partyId, nameBn, notes, now, ...auth.bindings)
       );
     }
-    for (const r of attachFinRoles) {
+
+    if (existing.sourceIds.Customer) {
       stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_customer_master SET father_name=?, relation_type=?, notes=?
+          WHERE customer_id=? AND party_id=? AND ${AUTH}
+        `).bind(fatherName, relationType, notes, existing.sourceIds.Customer, partyId, ...auth.bindings)
+      );
+    }
+    if (existing.sourceIds.Supplier) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_supplier_master SET name_key=?, notes=?
+          WHERE supplier_id=? AND party_id=? AND ${AUTH}
+        `).bind(supNameKey, notes, existing.sourceIds.Supplier, partyId, ...auth.bindings)
+      );
+    }
+    if (existing.sourceIds.Vendor) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_vendors SET vendor_name=?, phone=?, address=?, notes=?
+          WHERE vendor_id=? AND ${AUTH}
+        `).bind(displayName, phone, address, notes, existing.sourceIds.Vendor, ...auth.bindings)
+      );
+    }
+    if (existingFinPersonId) {
+      const mergedFinRoles = PARTY_ROLES.filter(
+        r => FINANCE_ROLES.has(r) && (existing.roles.includes(r) || attachFinRoles.includes(r))
+      );
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_finance_persons SET person_name=?, phone=?, description=?, roles_json=?
+          WHERE person_id=? AND ${AUTH}
+        `).bind(displayName, phone, notes, JSON.stringify(mergedFinRoles), existingFinPersonId, ...auth.bindings)
+      );
+    }
+    if (existing.sourceIds.Payee) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_expense_payees SET payee_name=?, phone=?, description=?
+          WHERE payee_id=? AND ${AUTH}
+        `).bind(displayName, phone, notes, existing.sourceIds.Payee, ...auth.bindings)
+      );
+    }
+
+    for (const role of attachRoles) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO party_roles(party_id, role, status, created_at)
+          SELECT ?, ?, 'ACTIVE', ? WHERE ${AUTH}
+          ON CONFLICT(party_id, role) DO UPDATE SET status='ACTIVE'
+        `).bind(partyId, role, nowIso, ...auth.bindings)
+      );
+    }
+
+    if (attachRoles.includes('Customer')) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_customer_master(
+            customer_id, party_id, father_name, relation_type, notes,
+            opening_paisa, current_due_paisa, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+        `).bind(nextSourceIds.Customer, partyId, fatherName, relationType, notes, now, ...auth.bindings)
+      );
+    }
+    if (attachRoles.includes('Supplier')) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_supplier_master(
+            supplier_id, party_id, name_key, notes, opening_paisa, current_due_paisa, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+        `).bind(nextSourceIds.Supplier, partyId, supNameKey, notes, now, ...auth.bindings)
+      );
+    }
+    if (attachRoles.includes('Vendor')) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_vendors(
+            vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+        `).bind(nextSourceIds.Vendor, displayName, phone, address, notes, now, ...auth.bindings),
         auth.db.prepare(`
           INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-          SELECT ?, ?, ?, ? WHERE ${AUTH}
-        `).bind(partyId, r, finId, now, ...auth.bindings)
+          SELECT ?, 'Vendor', ?, ? WHERE ${AUTH}
+        `).bind(partyId, nextSourceIds.Vendor, now, ...auth.bindings)
       );
     }
+    if (attachFinRoles.length > 0) {
+      const finId = existingFinPersonId || newFinPersonId;
+      if (newFinPersonId) {
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_finance_persons(
+              person_id, person_name, roles_json, phone, description, status, created_at_ms
+            )
+            SELECT ?, ?, ?, ?, ?, 'Active', ? WHERE ${AUTH}
+          `).bind(newFinPersonId, displayName, JSON.stringify(attachFinRoles), phone, notes, now, ...auth.bindings)
+        );
+      }
+      for (const r of attachFinRoles) {
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
+            SELECT ?, ?, ?, ? WHERE ${AUTH}
+          `).bind(partyId, r, finId, now, ...auth.bindings)
+        );
+      }
+    }
+    if (attachRoles.includes('Payee')) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_expense_payees(
+            payee_id, payee_name, phone, description, status, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, 'Active', ? WHERE ${AUTH}
+        `).bind(nextSourceIds.Payee, displayName, phone, notes, now, ...auth.bindings),
+        auth.db.prepare(`
+          INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
+          SELECT ?, 'Payee', ?, ? WHERE ${AUTH}
+        `).bind(partyId, nextSourceIds.Payee, now, ...auth.bindings)
+      );
+    }
+
+    stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+
+    let results;
+    try {
+      results = await auth.db.batch(stmts);
+    } catch (err) {
+      if (needsRangeRetry && isRangeIdUniqueError(err) && attempt + 1 < maxAttempts) continue;
+      throw err;
+    }
+    if (results.some(r => r?.success !== true)) throw new Error('Party update unavailable');
+    if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) return { status: 'not-found' };
+
+    return {
+      status: 'updated',
+      partyId,
+      roles: PARTY_ROLES.filter(r => existing.roles.includes(r) || attachRoles.includes(r)),
+      sourceIds: nextSourceIds,
+    };
   }
-  if (attachRoles.includes('Payee')) {
-    stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_expense_payees(
-          payee_id, payee_name, phone, description, status, created_at_ms
-        )
-        SELECT ?, ?, ?, ?, 'Active', ? WHERE ${AUTH}
-      `).bind(nextSourceIds.Payee, displayName, phone, notes, now, ...auth.bindings),
-      auth.db.prepare(`
-        INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-        SELECT ?, 'Payee', ?, ? WHERE ${AUTH}
-      `).bind(partyId, nextSourceIds.Payee, now, ...auth.bindings)
-    );
-  }
-
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
-
-  const results = await auth.db.batch(stmts);
-  if (results.some(r => r?.success !== true)) throw new Error('Party update unavailable');
-  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!results[0]?.results?.length) return { status: 'not-found' };
-
-  return {
-    status: 'updated',
-    partyId,
-    roles: PARTY_ROLES.filter(r => existing.roles.includes(r) || attachRoles.includes(r)),
-    sourceIds: nextSourceIds,
-  };
+  return { status: 'conflict', message: 'Concurrent Party ID allocation conflict; please retry.' };
 }
 
 /**

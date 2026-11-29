@@ -467,3 +467,109 @@ test('T4 RED/GREEN: concurrent createOwnerParty is collision-free, updateOwnerPa
     h.close();
   }
 });
+
+test('T13 RED/GREEN: multi-isolate concurrent createOwnerParty and updateOwnerParty retry cleanly on range-ID collisions without false conflict or UNIQUE errors', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    // Helper creating an independent "Worker isolate" wrapper (distinct object identity -> separate WeakMap entry)
+    // with a one-shot barrier right before batch() so both isolates compute identical PTY-/CUS-/SUP- IDs first.
+    function makeIsolateDb(barrierFn) {
+      let tripped = false;
+      return {
+        prepare(sql) {
+          return h.shopDb.prepare(sql);
+        },
+        async batch(stmts) {
+          if (!tripped) {
+            tripped = true;
+            await barrierFn();
+          }
+          return h.shopDb.batch(stmts);
+        },
+      };
+    }
+
+    // 1. Concurrent createOwnerParty from two isolates (both creating Customer + Supplier roles)
+    let arrived1 = 0;
+    let release1;
+    const gate1 = new Promise(resolve => { release1 = resolve; });
+    const wait1 = async () => {
+      arrived1 += 1;
+      if (arrived1 === 2) release1();
+      await gate1;
+    };
+    const scopeA = { ...h.scope, shopDb: makeIsolateDb(wait1) };
+    const scopeB = { ...h.scope, shopDb: makeIsolateDb(wait1) };
+
+    const [cA, cB] = await Promise.all([
+      createOwnerParty(scopeA, {
+        token: h.token, ownerSubject: h.ownerSubject,
+        input: { operationId: '77777777-1111-4111-8111-111111111101', displayName: 'Isolate Party A', roles: ['Customer', 'Supplier'] },
+      }),
+      createOwnerParty(scopeB, {
+        token: h.token, ownerSubject: h.ownerSubject,
+        input: { operationId: '77777777-1111-4111-8111-111111111102', displayName: 'Isolate Party B', roles: ['Customer', 'Supplier'] },
+      }),
+    ]);
+    assert.equal(arrived1, 2);
+    assert.equal(cA.status, 'created', `Isolate A createOwnerParty failed: ${JSON.stringify(cA)}`);
+    assert.equal(cB.status, 'created', `Isolate B createOwnerParty failed: ${JSON.stringify(cB)}`);
+    assert.notEqual(cA.partyId, cB.partyId);
+    assert.notEqual(cA.sourceIds.Customer, cB.sourceIds.Customer);
+    assert.notEqual(cA.sourceIds.Supplier, cB.sourceIds.Supplier);
+
+    // 2. Concurrent updateOwnerParty attaching Customer + Supplier roles from two separate isolates
+    const v1 = await createOwnerParty(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { operationId: '77777777-1111-4111-8111-111111111103', displayName: 'Attach Target 1', roles: ['Vendor'] },
+    });
+    const v2 = await createOwnerParty(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { operationId: '77777777-1111-4111-8111-111111111104', displayName: 'Attach Target 2', roles: ['Vendor'] },
+    });
+    assert.equal(v1.status, 'created');
+    assert.equal(v2.status, 'created');
+
+    let arrived2 = 0;
+    let release2;
+    const gate2 = new Promise(resolve => { release2 = resolve; });
+    const wait2 = async () => {
+      arrived2 += 1;
+      if (arrived2 === 2) release2();
+      await gate2;
+    };
+    const updScopeA = { ...h.scope, shopDb: makeIsolateDb(wait2) };
+    const updScopeB = { ...h.scope, shopDb: makeIsolateDb(wait2) };
+
+    const [uA, uB] = await Promise.all([
+      updateOwnerParty(updScopeA, {
+        token: h.token, ownerSubject: h.ownerSubject, partyId: v1.partyId,
+        payload: { displayName: 'Attach Target 1', attachRoles: ['Customer', 'Supplier'] },
+      }),
+      updateOwnerParty(updScopeB, {
+        token: h.token, ownerSubject: h.ownerSubject, partyId: v2.partyId,
+        payload: { displayName: 'Attach Target 2', attachRoles: ['Customer', 'Supplier'] },
+      }),
+    ]);
+    assert.equal(arrived2, 2);
+    assert.equal(uA.status, 'updated', `Isolate A updateOwnerParty failed: ${JSON.stringify(uA)}`);
+    assert.equal(uB.status, 'updated', `Isolate B updateOwnerParty failed: ${JSON.stringify(uB)}`);
+    assert.match(uA.sourceIds.Customer, /^CUS-5\d{5}$/);
+    assert.match(uB.sourceIds.Customer, /^CUS-5\d{5}$/);
+    assert.match(uA.sourceIds.Supplier, /^SUP-5\d{5}$/);
+    assert.match(uB.sourceIds.Supplier, /^SUP-5\d{5}$/);
+    assert.notEqual(uA.sourceIds.Customer, uB.sourceIds.Customer);
+    assert.notEqual(uA.sourceIds.Supplier, uB.sourceIds.Supplier);
+
+    // 3. Genuine duplicate Supplier name still fails with conflict (never infinite-retries)
+    const dupSup = await createOwnerParty(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { operationId: '77777777-1111-4111-8111-111111111105', displayName: 'Isolate Party A', roles: ['Supplier'] },
+    });
+    assert.equal(dupSup.status, 'conflict');
+
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
