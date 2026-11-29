@@ -164,6 +164,8 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     returnBatchDbRows,
     vendorDbRows,
     vendorLedgerDbRows,
+    financeAggRows,
+    cashSumRows,
   ] = await Promise.all([
     hasProducts
       ? safeAll(db, hasStock
@@ -191,35 +193,35 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       : [],
     hasPurchases
       ? safeAll(db, `SELECT sequence, supplier_id, purchase_date, subtotal_paisa, created_at_ms
-                     FROM owner_mvp_purchase_receipts ORDER BY sequence LIMIT 2000`)
+                     FROM owner_mvp_purchase_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasSales
       ? safeAll(db, `SELECT sequence, cash_sequence, lot_sequence, product_id, product_name,
                             unit_name, quantity_micro, unit_price_paisa, subtotal_paisa,
                             customer_name, customer_phone, created_at_ms
-                     FROM owner_mvp_sale_receipts ORDER BY sequence LIMIT 2000`)
+                     FROM owner_mvp_sale_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasFifo
       ? safeAll(db, `SELECT sale_sequence, lot_sequence, quantity_micro, unit_cost_paisa, unit_sell_paisa
-                     FROM owner_mvp_sale_fifo_draws ORDER BY sale_sequence LIMIT 5000`)
+                     FROM owner_mvp_sale_fifo_draws ORDER BY sale_sequence DESC LIMIT 5000`).then(r => r.reverse())
       : [],
     hasReturns
       ? safeAll(db, `SELECT sequence, sale_sequence, cash_sequence, lot_sequence, product_id,
                             quantity_micro, unit_refund_paisa, total_paisa, return_date, created_at_ms
-                     FROM owner_mvp_sale_return_receipts ORDER BY sequence LIMIT 2000`)
+                     FROM owner_mvp_sale_return_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasCashSessions
       ? safeAll(db, `SELECT sequence, status, opening_paisa, started_at_ms, closed_at_ms
-                     FROM owner_mvp_cash_sessions ORDER BY sequence LIMIT 500`)
+                     FROM owner_mvp_cash_sessions ORDER BY sequence DESC LIMIT 500`).then(r => r.reverse())
       : [],
     hasSupPay
       ? safeAll(db, `SELECT sequence, supplier_id, cash_sequence, paid_paisa, note_text, paid_date, created_at_ms
-                     FROM owner_mvp_supplier_cash_payment_receipts ORDER BY sequence LIMIT 2000`)
+                     FROM owner_mvp_supplier_cash_payment_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasUnifiedCash
       ? safeAll(db, `SELECT sequence, entry_id, cash_sequence, entry_date, source_module, source_id,
                             debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
-                     FROM owner_cash_book ORDER BY sequence ASC LIMIT 5000`)
+                     FROM owner_cash_book ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
       : [],
     hasBankAccounts
       ? safeAll(db, `SELECT account_id, account_name, bank_name, account_type, opening_paisa,
@@ -230,18 +232,18 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       ? safeAll(db, `SELECT sequence, entry_id, bank_account_id, entry_date, entry_type,
                             debit_paisa, credit_paisa, reference_text, description_text, notes_text,
                             reversal_of, is_reversed, actor_id, created_at_ms
-                     FROM owner_bank_book ORDER BY sequence ASC LIMIT 5000`)
+                     FROM owner_bank_book ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
       : [],
     hasBankTransfers
       ? safeAll(db, `SELECT sequence, transfer_id, from_account_id, to_account_id, amount_paisa,
                             transfer_date, reference_text, notes_text, actor_id, created_at_ms
-                     FROM owner_bank_transfers ORDER BY sequence ASC LIMIT 2000`)
+                     FROM owner_bank_transfers ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasExpenses
       ? safeAll(db, `SELECT sequence, expense_id, expense_date, category_id, category_name,
                             payee_id, payee_name, amount_paisa, payment_method, bank_account_id,
                             reference_text, notes_text, status, actor_id, created_at_ms
-                     FROM owner_expenses ORDER BY sequence ASC LIMIT 2000`)
+                     FROM owner_expenses ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasFinancePersons
       ? safeAll(db, `SELECT person_id, person_name, roles_json, status
@@ -251,7 +253,7 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       ? safeAll(db, `SELECT sequence, finance_id, tx_date, person_id, role_type, tx_type,
                             amount_paisa, payment_method, bank_account_id, reference_text,
                             notes_text, status, actor_id, created_at_ms
-                     FROM owner_finance_transactions ORDER BY sequence ASC LIMIT 2000`)
+                     FROM owner_finance_transactions ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasCustomers
       ? safeAll(db, (() => {
@@ -279,18 +281,18 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       ? safeAll(db, `SELECT sequence, entry_id, customer_id, entry_date, entry_type,
                             debit_paisa, credit_paisa, discount_paisa, payment_method,
                             bank_account_id, invoice_id, notes_text, status, actor_id, created_at_ms
-                     FROM owner_customer_ledger ORDER BY sequence ASC LIMIT 5000`)
+                     FROM owner_customer_ledger ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
       : [],
     hasPurchaseReturns
       ? safeAll(db, `SELECT sequence, return_id, purchase_sequence, supplier_id, return_date,
                             refund_method, total_paisa, items_json, reason_text, notes_text,
                             status, actor_id, created_at_ms
-                     FROM owner_purchase_returns ORDER BY sequence ASC LIMIT 2000`)
+                     FROM owner_purchase_returns ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasReturnBatches
       ? safeAll(db, `SELECT sequence, batch_id, invoice_id, return_date, refund_method,
                             total_paisa, items_json, reason_text, status, actor_id, created_at_ms
-                     FROM owner_return_batches ORDER BY sequence ASC LIMIT 2000`)
+                     FROM owner_return_batches ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasVendors
       ? safeAll(db, `SELECT vendor_id, vendor_name, payable_paisa, receivable_paisa, status
@@ -300,7 +302,21 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       ? safeAll(db, `SELECT sequence, entry_id, vendor_id, entry_date, entry_type, amount_paisa,
                             payment_method, bank_account_id, items_json, notes_text, status,
                             actor_id, created_at_ms
-                     FROM owner_vendor_ledger ORDER BY sequence ASC LIMIT 5000`)
+                     FROM owner_vendor_ledger ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
+      : [],
+    hasFinanceTx
+      ? safeAll(db, `SELECT person_id, role_type, tx_type, COALESCE(SUM(amount_paisa), 0) AS total_paisa
+                     FROM owner_finance_transactions WHERE status='Active'
+                     GROUP BY person_id, role_type, tx_type`)
+      : [],
+    (hasCashSessions || hasSales || hasReturns || hasSupPay || hasUnifiedCash)
+      ? safeAll(db, `SELECT
+          ${hasCashSessions ? `COALESCE((SELECT SUM(opening_paisa) FROM owner_mvp_cash_sessions WHERE opening_paisa > 0), 0)` : `0`}
+          + ${hasSales ? `COALESCE((SELECT SUM(subtotal_paisa) FROM owner_mvp_sale_receipts), 0)` : `0`}
+          - ${hasReturns ? `COALESCE((SELECT SUM(total_paisa) FROM owner_mvp_sale_return_receipts), 0)` : `0`}
+          - ${hasSupPay ? `COALESCE((SELECT SUM(paid_paisa) FROM owner_mvp_supplier_cash_payment_receipts), 0)` : `0`}
+          + ${hasUnifiedCash ? `COALESCE((SELECT SUM(credit_paisa - debit_paisa) FROM owner_cash_book), 0)` : `0`}
+          AS cash_net_paisa`)
       : [],
   ]);
 
@@ -635,7 +651,8 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       'Is Deleted': false,
     });
   }
-  const cashBalance = toMoney(cashNetPaisa);
+  const sqlCashNetPaisa = cashSumRows?.[0]?.cash_net_paisa;
+  const cashBalance = toMoney(Number.isSafeInteger(sqlCashNetPaisa) ? sqlCashNetPaisa : cashNetPaisa);
 
   // --- Bank Accounts, Bank Book & Bank Transfers ---
   const bankAccounts = bankAccountRows.map(r => ({
@@ -700,23 +717,23 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   }));
   const activeExpenses = expenses.filter(e => !e['Is Deleted']);
 
-  // --- Finance (strictly gross non-netting per person & per role) ---
+  // --- Finance (strictly gross non-netting per person & per role — exact SQL GROUP BY totals) ---
   const byFinPerson = new Map();
+  for (const agg of financeAggRows) {
+    const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, agg.tx_type)
+      ? FINANCE_TRANSACTION_SPECS[agg.tx_type]
+      : null;
+    const effect = spec ? spec.balanceEffect : 1;
+    const signed = effect * Number(agg.total_paisa || 0);
+    let pb = byFinPerson.get(agg.person_id);
+    if (!pb) {
+      pb = { Owner: 0, Lender: 0, Borrower: 0 };
+      byFinPerson.set(agg.person_id, pb);
+    }
+    if (Object.hasOwn(pb, agg.role_type)) pb[agg.role_type] += signed;
+  }
   const daybookFinanceTransactions = financeTxRows.map(r => {
     const isDel = r.status === 'Cancelled';
-    if (!isDel) {
-      const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, r.tx_type)
-        ? FINANCE_TRANSACTION_SPECS[r.tx_type]
-        : null;
-      const effect = spec ? spec.balanceEffect : 1;
-      const signed = effect * Number(r.amount_paisa || 0);
-      let pb = byFinPerson.get(r.person_id);
-      if (!pb) {
-        pb = { Owner: 0, Lender: 0, Borrower: 0 };
-        byFinPerson.set(r.person_id, pb);
-      }
-      if (Object.hasOwn(pb, r.role_type)) pb[r.role_type] += signed;
-    }
     return {
       'Finance ID': r.finance_id,
       'Date': r.tx_date,
