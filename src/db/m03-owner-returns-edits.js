@@ -413,7 +413,7 @@ export async function readOwnerSaleForUpdate(db, invoiceId) {
   if (!r) return null;
   return {
     invoiceId,
-    date: new Date(r.created_at_ms).toISOString().slice(0, 10),
+    date: dhakaTodayIso(r.created_at_ms),
     customerName: r.customer_name || 'Walk-in',
     customerPhone: r.customer_phone || '',
     grandTotal: r.subtotal_paisa / 100,
@@ -498,7 +498,7 @@ export async function readOwnerCustomerInvoicesForReturn(db, customerId) {
     .filter(r => target && String(r.customer_phone || '').replace(/\D/g, '') === target)
     .map(r => ({
       invoiceId: 'INV-' + String(r.sequence).padStart(6, '0'),
-      date: new Date(r.created_at_ms).toISOString().slice(0, 10),
+      date: dhakaTodayIso(r.created_at_ms),
       customerName: r.customer_name || '',
       grandTotal: r.subtotal_paisa / 100,
     }));

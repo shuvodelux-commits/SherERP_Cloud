@@ -4,6 +4,7 @@
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordSuffix } from './m03-owner-record-id.js';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const DRAFT_ID = /^DRF-[0-9]{6,}$/;
 const MICRO = 1_000_000;
@@ -233,7 +234,7 @@ export async function findOwnerSalesByPhone(db, { phone = '' } = {}) {
     .slice(0, 50)
     .map(r => ({
       invoiceId: 'INV-' + String(r.sequence).padStart(6, '0'),
-      date: new Date(r.created_at_ms).toISOString().slice(0, 10),
+      date: dhakaTodayIso(r.created_at_ms),
       customerName: r.customer_name || 'Walk-in',
       customerPhone: r.customer_phone || '',
       grandTotal: r.subtotal_paisa / 100,
