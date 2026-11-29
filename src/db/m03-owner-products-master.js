@@ -1081,13 +1081,25 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     }
   }
 
+  const itemProductFilterSql = filterProd
+    ? ` AND json_type(items_json)='array' AND EXISTS(
+        SELECT 1 FROM json_each(items_json) j
+        WHERE json_type(j.value)='object'
+          AND json_type(j.value, '$.productId')='text'
+          AND trim(json_extract(j.value, '$.productId'))=?
+      )`
+    : '';
+
   if (tables.has('owner_purchase_returns')) {
-    const r = await db.prepare(`
+    const sql = `
       SELECT return_id, return_date, items_json, reason_text, created_at_ms
       FROM owner_purchase_returns
-      WHERE status='Active'
+      WHERE status='Active'${itemProductFilterSql}
       ORDER BY created_at_ms DESC LIMIT 300
-    `).all();
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
     for (const row of (r?.results || [])) {
       let items = [];
       try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }
@@ -1113,12 +1125,15 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
   }
 
   if (tables.has('owner_return_batches')) {
-    const r = await db.prepare(`
+    const sql = `
       SELECT batch_id, return_date, items_json, reason_text, created_at_ms
       FROM owner_return_batches
-      WHERE status='Active'
+      WHERE status='Active'${itemProductFilterSql}
       ORDER BY created_at_ms DESC LIMIT 300
-    `).all();
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
     for (const row of (r?.results || [])) {
       let items = [];
       try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }
@@ -1144,12 +1159,15 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
   }
 
   if (tables.has('owner_vendor_ledger')) {
-    const r = await db.prepare(`
+    const sql = `
       SELECT entry_id, entry_date, entry_type, items_json, notes_text, created_at_ms
       FROM owner_vendor_ledger
-      WHERE status='Active' AND entry_type IN ('Vendor Return','Vendor Issue','Vendor Return Received')
+      WHERE status='Active' AND entry_type IN ('Vendor Return','Vendor Issue','Vendor Return Received')${itemProductFilterSql}
       ORDER BY created_at_ms DESC LIMIT 300
-    `).all();
+    `;
+    const r = filterProd
+      ? await db.prepare(sql).bind(filterProd).all()
+      : await db.prepare(sql).all();
     for (const row of (r?.results || [])) {
       let items = [];
       try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }

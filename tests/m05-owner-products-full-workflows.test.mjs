@@ -1257,3 +1257,62 @@ test('T3 RED/GREEN: replay recovers opening stock without clobbering metadata, a
     h.close();
   }
 });
+
+test('T12 RED/GREEN: readOwnerStockHistory filters productId in SQL before LIMIT 300 on returns and vendor ledger', async () => {
+  const { addOwnerVendor } = await import('../src/db/m03-owner-staff-vendors.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Target SKU', unit: 'Bag' });
+    h.seedProduct({ productId: 'PRD-000002', name: 'High Volume SKU', unit: 'Bag' });
+    const supId = h.seedSupplier({ name: 'T12 Supplier' });
+    const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'T12 Vendor' } });
+    assert.equal(vnd.status, 'created');
+
+    const oldTs = 1_700_000_000_000;
+    const p1Items = JSON.stringify([{ productId: 'PRD-000001', quantity: 2, unitCost: 100, lineTotal: 200 }]);
+    const p2Items = JSON.stringify([{ productId: 'PRD-000002', quantity: 1, unitCost: 100, lineTotal: 100 }]);
+
+    h.sqlite.prepare(`
+      INSERT INTO owner_purchase_returns(return_id, purchase_sequence, supplier_id, return_date, refund_method, total_paisa, items_json, reason_text, notes_text, status, actor_id, created_at_ms)
+      VALUES ('PRT-TARGET01', 1, ?, '2026-11-01', 'Supplier Credit', 20000, ?, 'Old target PR', '', 'Active', 'google:owner-test-1', ?)
+    `).run(supId, p1Items, oldTs);
+    h.sqlite.prepare(`
+      INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
+      VALUES ('SRB-TARGET01', 'INV-000001', '2026-11-01', 'Cash', 20000, ?, 'Old target SRB', 'Active', 'google:owner-test-1', ?)
+    `).run(p1Items, oldTs);
+    h.sqlite.prepare(`
+      INSERT INTO owner_vendor_ledger(entry_id, vendor_id, entry_date, entry_type, amount_paisa, payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms)
+      VALUES ('VLE-TARGET01', ?, '2026-11-01', 'Vendor Issue', 20000, '', '', ?, 'Old target VLE', 'Active', 'google:owner-test-1', ?)
+    `).run(vnd.id, p1Items, oldTs);
+
+    const insPr = h.sqlite.prepare(`
+      INSERT INTO owner_purchase_returns(return_id, purchase_sequence, supplier_id, return_date, refund_method, total_paisa, items_json, reason_text, notes_text, status, actor_id, created_at_ms)
+      VALUES (?, 1, ?, '2026-11-29', 'Supplier Credit', 10000, ?, 'Noise', '', 'Active', 'google:owner-test-1', ?)
+    `);
+    const insSrb = h.sqlite.prepare(`
+      INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
+      VALUES (?, 'INV-000001', '2026-11-29', 'Cash', 10000, ?, 'Noise', 'Active', 'google:owner-test-1', ?)
+    `);
+    const insVle = h.sqlite.prepare(`
+      INSERT INTO owner_vendor_ledger(entry_id, vendor_id, entry_date, entry_type, amount_paisa, payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms)
+      VALUES (?, ?, '2026-11-29', 'Vendor Issue', 10000, '', '', ?, 'Noise', 'Active', 'google:owner-test-1', ?)
+    `);
+    for (let i = 1; i <= 305; i++) {
+      const id = String(i).padStart(6, '0');
+      const ts = oldTs + i * 1000;
+      insPr.run('PRT-NO' + id, supId, p2Items, ts);
+      insSrb.run('SRB-NO' + id, p2Items, ts);
+      insVle.run('VLE-NO' + id, vnd.id, p2Items, ts);
+    }
+
+    const hist = await readOwnerStockHistory(h.shopDb, { productId: 'PRD-000001' });
+    assert.ok(hist.movements.some(m => m.reference === 'PRT-TARGET01'), 'Must not drop target SKU purchase return behind 305 other-SKU rows');
+    assert.ok(hist.movements.some(m => m.reference === 'SRB-TARGET01'), 'Must not drop target SKU sales return batch behind 305 other-SKU rows');
+    assert.ok(hist.movements.some(m => m.reference === 'VLE-TARGET01'), 'Must not drop target SKU vendor entry behind 305 other-SKU rows');
+    assert.equal(hist.movements.length, 3);
+
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
