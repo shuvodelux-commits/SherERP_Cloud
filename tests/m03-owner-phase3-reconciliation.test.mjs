@@ -56,7 +56,7 @@ test('PR 3.6 RED/GREEN: loadOwnerOperationalSnapshot wires live Expenses, Bank, 
     const cs = h.seedOpenCashSession();
 
     // Credit purchase: 10 bags @ 450 = 4500.00 (Supplier payable = 4500.00, stock = 10)
-    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs });
+    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs, date: TODAY });
     // Cash sale: 4 bags @ 520 = 2080.00 (Cash drawer = 2080.00, stock = 6, COGS = 4 * 450 = 1800.00)
     const sale = h.seedCashSale({ cashSequence: cs, lotSequence: 1, qtyMicro: 4_000_000, unitPricePaisa: 52000 });
 
@@ -205,7 +205,7 @@ test('PR 3.6 RED/GREEN: End-to-end conservation proof (Purchase -> Sale -> Retur
     const cs = h.seedOpenCashSession();
 
     // 1. Purchase 10 bags @ 450 = 4500.00 (Stock=10, SupDue=4500)
-    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs });
+    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs, date: TODAY });
     // 2. Sale 4 bags @ 520 = 2080.00 Cash IN (Stock=6, Cash=2080)
     const sale = h.seedCashSale({ cashSequence: cs, lotSequence: 1, qtyMicro: 4_000_000, unitPricePaisa: 52000 });
     // 3. Batch Sales Return 1 bag @ 520 Cash OUT, then delete/reverse it (net Stock=6, net Cash=2080)
