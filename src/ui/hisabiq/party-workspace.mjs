@@ -1098,11 +1098,15 @@ export function mountOwnerParties(){
   const updateUrl=()=>{
     const p=getSelected();
     const url=new URL(location.href);
-    if(p?.partyId)url.searchParams.set('id',p.partyId);
-    else url.searchParams.delete('id');
-    if(p?.partyId&&state.relationship)url.searchParams.set('role',state.relationship);
-    else url.searchParams.delete('role');
-    history.replaceState(history.state,'',url.pathname+url.search+url.hash);
+    url.searchParams.delete('id');
+    url.searchParams.delete('role');
+    const hashParams=new URLSearchParams();
+    if(p?.partyId){
+      hashParams.set('party',p.partyId);
+      if(state.relationship)hashParams.set('role',state.relationship);
+    }
+    const nextHash=hashParams.toString()?'#'+hashParams.toString():'';
+    history.replaceState(history.state,'',url.pathname+url.search+nextHash);
   };
   const applyMode=()=>{
     const dark=document.documentElement.classList.contains('dark')||
@@ -1722,8 +1726,10 @@ export function mountOwnerParties(){
       }
       if(state.request!==controller)return;
       state.items=data;
-      const wantedId=new URL(location.href).searchParams.get('id');
-      const wantedRole=new URL(location.href).searchParams.get('role');
+      const currentUrl=new URL(location.href);
+      const hashParams=new URLSearchParams(String(currentUrl.hash||'').replace(/^#/,''));
+      const wantedId=hashParams.get('party')||currentUrl.searchParams.get('id');
+      const wantedRole=hashParams.get('role')||currentUrl.searchParams.get('role');
       const previous=data.find(p=>p.id===state.selectionId);
       const fromUrl=data.find(p=>p.partyId===wantedId);
       const byPartyId=selectPartyId?data.find(p=>p.partyId===selectPartyId):null;

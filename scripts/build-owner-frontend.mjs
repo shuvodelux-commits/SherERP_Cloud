@@ -570,7 +570,7 @@ export function patchOwnerApp(html){
     }
     var result = await response.json().catch(function () { return null; });
     if (!response.ok || result?.success !== true)
-      throw new Error(typeof result?.message === 'string' ? result.message : unavailable);
+      throw new Error(typeof result?.message === 'string' ? result.message : (typeof result?.error === 'string' ? result.error : unavailable));
     return result.data;
   }
 
@@ -636,6 +636,16 @@ export function patchOwnerApp(html){
         return postOwnerQuery_('/api/owner/products/units/status', { unitId: arguments[2], status: arguments[3] }, 'Unit status update failed.');
       if (fnName === 'deleteProductUnit')
         return postOwnerQuery_('/api/owner/products/units/delete', { unitId: arguments[2] }, 'Unit delete failed.');
+      if (fnName === 'getAllStockLots') {
+        var allLotsProd = typeof arguments[2] === 'string' && /^PRD-[0-9]{6,}$/.test(arguments[2]) ? arguments[2] : '';
+        return postOwnerQuery_('/api/owner/products/lots/query', { productId: allLotsProd }, 'Stock lots are unavailable.');
+      }
+      if (fnName === 'getStockHistory') {
+        var histParams = arguments[2] && typeof arguments[2] === 'object' ? arguments[2] : {};
+        var histProductId = typeof histParams.productId === 'string' && /^PRD-[0-9]{6,}$/.test(histParams.productId) ? histParams.productId : '';
+        var histType = typeof histParams.type === 'string' ? histParams.type : '';
+        return postOwnerQuery_('/api/owner/products/history/query', { productId: histProductId, type: histType }, 'Stock history is unavailable.');
+      }
       if (fnName === 'correctInternalStockLotCost')
         return postOwnerQuery_('/api/owner/products/lots/correct-cost', arguments[2], 'Stock lot cost correction failed.');
       if (fnName === 'correctInternalStockLotCosts')
@@ -828,6 +838,10 @@ export function patchOwnerApp(html){
       deleteVendorIssueMemo: 'vendor-issue-memo',
       deleteVendorSourcing: 'vendor-sourcing'
     };
+    if (window.__ownerDeleteEngineEnabled === true && fnName === 'getDeletedRecords') {
+      var delModArg = typeof arguments[2] === 'string' ? arguments[2].trim() : '';
+      return postOwnerQuery_('/api/owner/delete-engine/deleted/query', { module: delModArg }, 'Deleted records are unavailable.');
+    }
     if (window.__ownerDeleteEngineEnabled === true && fnName === 'deleteDayBookEntry') {
       return postOwnerQuery_('/api/owner/delete-engine/daybook',
         { moduleKey: arguments[2], recordId: arguments[3], reason: arguments[4] || '' }, 'DayBook delete failed.');
@@ -901,17 +915,6 @@ export function patchOwnerApp(html){
     else if (window.__ownerSettingsEnabled === true && fnName === 'getSettingsBootstrap') path = '/api/owner/settings';
     else if (window.__ownerSettingsEnabled === true && fnName === 'getInvoiceDesignBootstrap') path = '/api/owner/settings/invoice-design';
     else if (window.__ownerProductsMasterEnabled === true && fnName === 'getUnpricedInternalStockLots') path = '/api/owner/products/lots/unpriced';
-    else if (window.__ownerProductsMasterEnabled === true && fnName === 'getAllStockLots') {
-      var allLotsProd = typeof arguments[2] === 'string' && /^PRD-[0-9]{6,}$/.test(arguments[2]) ? arguments[2] : '';
-      path = '/api/owner/products/lots' + (allLotsProd ? '?productId=' + encodeURIComponent(allLotsProd) : '');
-    }
-    else if (window.__ownerProductsMasterEnabled === true && fnName === 'getStockHistory') {
-      var histParams = arguments[2] && typeof arguments[2] === 'object' ? arguments[2] : {};
-      var histQs = [];
-      if (typeof histParams.productId === 'string' && /^PRD-[0-9]{6,}$/.test(histParams.productId)) histQs.push('productId=' + encodeURIComponent(histParams.productId));
-      if (typeof histParams.type === 'string' && histParams.type) histQs.push('type=' + encodeURIComponent(histParams.type));
-      path = '/api/owner/products/history' + (histQs.length ? '?' + histQs.join('&') : '');
-    }
     else if (window.__ownerProductsMasterEnabled === true && fnName === 'getProductLots') {
       var lotProdId = arguments[2];
       if (typeof lotProdId !== 'string' || !/^PRD-[0-9]{6,}$/.test(lotProdId))
@@ -1031,10 +1034,6 @@ export function patchOwnerApp(html){
     else if (window.__ownerDeleteEngineEnabled === true && fnName === 'getDeletableModules') {
       path = '/api/owner/delete-engine/modules';
     }
-    else if (window.__ownerDeleteEngineEnabled === true && fnName === 'getDeletedRecords') {
-      var delModArg = typeof arguments[2] === 'string' ? arguments[2].trim() : '';
-      path = '/api/owner/delete-engine/deleted' + (delModArg ? ('?module=' + encodeURIComponent(delModArg)) : '');
-    }
     else if (fnName === 'logout') { path = '/api/owner/auth/logout'; method = 'POST'; }
     else {
       var unsupported = new Error('This ERP action is not available yet.');
@@ -1050,18 +1049,33 @@ export function patchOwnerApp(html){
           throw notReady;
         }
         var unavailable = fnName === 'getProductsBootstrap' ? 'Product catalog is unavailable.' :
-          fnName === 'getCustomersBootstrap' ? 'Customer list is unavailable.' :
+          fnName === 'getProductLots' || fnName === 'getUnpricedInternalStockLots' ? 'Stock lots are unavailable.' :
+          fnName === 'getCustomersBootstrap' || fnName.startsWith('getCustomer') ? 'Customer data is unavailable.' :
           fnName === 'getSuppliersBootstrap' ? 'Supplier list is unavailable.' :
           fnName === 'getSupplierDetail' ? 'Supplier purchase ledger is unavailable.' :
           fnName.startsWith('getPurchase') ? 'Purchase data is unavailable.' :
-          fnName === 'getPosBootstrap' || fnName === 'getSalesDraftList' || fnName === 'findInvoice' ? 'POS data is unavailable.' :
-          fnName === 'searchInvoicesForReturn' || fnName === 'getInvoiceForReturn' ? 'Returns data is unavailable.' :
+          fnName === 'getPosBootstrap' || fnName === 'getSalesDraftList' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'findInvoice' || fnName === 'getSaleForUpdate' || fnName === 'getInvoicePaymentContext' ? 'POS data is unavailable.' :
+          fnName === 'searchInvoicesForReturn' || fnName === 'getInvoiceForReturn' || fnName.startsWith('getReturn') ? 'Returns data is unavailable.' :
           fnName === 'getDashboardStats' ? 'Dashboard stats unavailable.' :
+          fnName === 'getDayBookBootstrap' ? 'Day Book data is unavailable.' :
+          fnName === 'getReportsBootstrap' || fnName === 'getStockReport' ? 'Report data is unavailable.' :
+          fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' ? 'Settings data is unavailable.' :
+          fnName.startsWith('getBank') ? 'Bank data is unavailable.' :
+          fnName.startsWith('getExpense') ? 'Expense data is unavailable.' :
+          fnName.startsWith('getFinance') ? 'Finance data is unavailable.' :
+          fnName.startsWith('getCounter') ? 'Counter data is unavailable.' :
+          fnName === 'getRolesBootstrap' || fnName === 'getUsersBootstrap' || fnName.startsWith('getVendor') ? 'Staff & Vendor data is unavailable.' :
+          fnName === 'getDeletableModules' || fnName.endsWith('ForEdit') ? 'Record data is unavailable.' :
           fnName === 'getCashSessionSummary' ? 'Cash session data is unavailable.' : 'Owner session is unavailable.';
-        if (!response.ok) throw new Error(unavailable);
-        return response.json().catch(function () { throw new Error(unavailable); })
+        return response.json().catch(function () { return null; })
           .then(function (result) {
-            if (result?.success === false) throw new Error(unavailable);
+            if (!response.ok || result?.success === false) {
+              var msg = (typeof result?.message === 'string' && result.message)
+                ? result.message
+                : (typeof result?.error === 'string' && result.error ? result.error : unavailable);
+              throw new Error(msg);
+            }
+            if (!result) throw new Error(unavailable);
             if (fnName.endsWith('ForEdit') || fnName === 'getDashboardStats' || fnName === 'getDayBookBootstrap' || fnName === 'getReportsBootstrap' || fnName === 'getStockReport' || fnName === 'getSettingsBootstrap' || fnName === 'getInvoiceDesignBootstrap' || fnName === 'getProductLots' || fnName === 'getAllStockLots' || fnName === 'getStockHistory' || fnName === 'getUnpricedInternalStockLots' || fnName === 'getSalesDraft' || fnName === 'getSalesDraftPreview' || fnName === 'getBankAccountsBootstrap' || fnName === 'getBankTransferHistory' || fnName === 'getBankLedgerBootstrap' || fnName === 'getExpenseSettingsBootstrap' || fnName === 'getExpensePayeesManagement' || fnName === 'getExpenseBootstrap' || fnName === 'getExpenseDetail' || fnName === 'getFinanceBootstrap' || fnName === 'getCounterBootstrap' || fnName === 'getCounterCustomers' || fnName === 'getCounterSuppliers' || fnName === 'getCustomerDetail' || fnName === 'getCustomerPaymentContext' || fnName === 'getInvoicePaymentContext' || fnName === 'getPurchaseReturnHistory' || fnName === 'getReturnHistory' || fnName === 'getPurchaseForUpdate' || fnName === 'getPurchaseForReturn' || fnName === 'getPurchaseReturnDetail' || fnName === 'getSaleForUpdate' || fnName === 'getCustomerInvoicesForReturn' || fnName === 'getReturnBatchDetail' || fnName === 'getReturnDetail' || fnName === 'getReturnForEdit' || fnName === 'getRolesBootstrap' || fnName === 'getUsersBootstrap' || fnName === 'getVendorsBootstrap' || fnName === 'getVendorDetail' || fnName === 'getDeletedRecords' || fnName === 'getDeletableModules') {
               if (result?.success !== true || !result.data) throw new Error(unavailable);
               return result.data;
