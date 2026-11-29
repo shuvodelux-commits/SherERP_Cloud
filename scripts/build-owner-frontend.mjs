@@ -168,10 +168,22 @@ export function patchOwnerApp(html){
     var extras = typeof window.__hisabiqCollectProductExtras_ === 'function'
       ? window.__hisabiqCollectProductExtras_()
       : null;
+    var effectiveStock = payload.stock;
+    if (window.__ownerProductsMasterEnabled === true && extras && extras.unitConfig &&
+        extras.openingStock !== null && extras.openingStock !== undefined) {
+      effectiveStock = String(extras.openingStock);
+    }
+    var hasOpeningStock = window.__ownerProductsMasterEnabled === true &&
+      effectiveStock !== undefined && effectiveStock !== null &&
+      String(effectiveStock).trim() !== '' && Number(effectiveStock) > 0;
     var hasRichMetadata = window.__ownerProductsMasterEnabled === true &&
-      Boolean(extras && (extras.nameBn || extras.unitConfig));
+      Boolean((extras && (extras.nameBn || extras.unitConfig)) || hasOpeningStock);
     var effectivePayload = hasRichMetadata
-      ? Object.assign({}, payload, { nameBn: extras.nameBn || '', unitConfig: extras.unitConfig || null })
+      ? Object.assign({}, payload, {
+          stock: String(effectiveStock ?? '0'),
+          nameBn: extras?.nameBn || '',
+          unitConfig: extras?.unitConfig || null,
+        })
       : payload;
     var endpoint = hasRichMetadata ? '/api/owner/products/create' : '/api/owner/catalog';
     var fingerprint = endpoint + '|' + JSON.stringify(effectivePayload);
@@ -592,6 +604,9 @@ export function patchOwnerApp(html){
           if (updExtras) {
             if (updPayload.nameBn === undefined) updPayload.nameBn = updExtras.nameBn || '';
             if (updPayload.unitConfig === undefined && updExtras.hasUnitEditor) updPayload.unitConfig = updExtras.unitConfig;
+            if (updExtras.unitConfig && updExtras.openingStock !== null && updExtras.openingStock !== undefined) {
+              updPayload.stock = String(updExtras.openingStock);
+            }
           }
         }
         return postOwnerQuery_('/api/owner/products/update', { productId: arguments[2], payload: updPayload }, 'Product update failed.');
@@ -610,12 +625,16 @@ export function patchOwnerApp(html){
         return postOwnerQuery_('/api/owner/products/categories/update', arguments[2], 'Category update failed.');
       if (fnName === 'setProductCategoryStatus')
         return postOwnerQuery_('/api/owner/products/categories/status', { categoryId: arguments[2], status: arguments[3] }, 'Category status update failed.');
+      if (fnName === 'deleteProductCategory')
+        return postOwnerQuery_('/api/owner/products/categories/delete', { categoryId: arguments[2] }, 'Category delete failed.');
       if (fnName === 'addProductUnit')
         return postOwnerQuery_('/api/owner/products/units', arguments[2], 'Unit save failed.');
       if (fnName === 'updateProductUnit')
         return postOwnerQuery_('/api/owner/products/units/update', arguments[2], 'Unit update failed.');
       if (fnName === 'setProductUnitStatus')
         return postOwnerQuery_('/api/owner/products/units/status', { unitId: arguments[2], status: arguments[3] }, 'Unit status update failed.');
+      if (fnName === 'deleteProductUnit')
+        return postOwnerQuery_('/api/owner/products/units/delete', { unitId: arguments[2] }, 'Unit delete failed.');
       if (fnName === 'correctInternalStockLotCost')
         return postOwnerQuery_('/api/owner/products/lots/correct-cost', arguments[2], 'Stock lot cost correction failed.');
       if (fnName === 'correctInternalStockLotCosts')
@@ -1189,7 +1208,7 @@ export function patchOwnerApp(html){
     ["    prodState.addSource = source || 'products';", `    prodState.addSource = source || 'products';
     if (ownerProductsEnabled) document.getElementById('prodType').disabled = true;`],
     ["    document.getElementById('prodStock').disabled = false;\n    document.getElementById('prodFormError').style.display = 'none';",
-      "    document.getElementById('prodStock').disabled = ownerProductsEnabled;\n    document.getElementById('prodFormError').style.display = 'none';"],
+      "    document.getElementById('prodStock').disabled = ownerProductsEnabled && window.__ownerProductsMasterEnabled !== true;\n    document.getElementById('prodFormError').style.display = 'none';"],
     ['id="prodAddBtn"', 'id="prodAddBtn" hidden style="display:none!important"'],
     ['id="prodUnpricedLotsBtn"', 'id="prodUnpricedLotsBtn" hidden style="display:none!important"'],
     ['No products yet. Click "Add Product" or load demo data from the Sheet menu.', 'No matching products.'],

@@ -706,6 +706,7 @@ function mountProductsTable() {
       { id: 'duplicate', label: 'Duplicate · কপি করুন' },
       { divider: true },
       { id: 'toggle', label: active ? 'Deactivate · নিষ্ক্রিয়' : 'Activate · সক্রিয়', danger: active },
+      ...(window.__ownerDeleteEngineEnabled === true ? [{ id: 'delete', label: 'Delete product · মুছুন', danger: true }] : []),
     ];
     rowMenu.replaceChildren();
     for (const item of items) {
@@ -784,7 +785,68 @@ function mountProductsTable() {
           if (typeof window.prodLoad === 'function') window.prodLoad();
         })
         .catch(err => toastMsg(err.message || 'Status update failed.', 'error'));
+    } else if (action === 'delete') {
+      openDeleteProductModal(product);
     }
+  }
+
+  function openDeleteProductModal(product) {
+    const curStock = Number(product['Current Stock'] ?? 0) || 0;
+    const unitMetaMap = buildUnitMetaMapFromState();
+    const stockText = product['Stock Display'] || formatCompoundStockDisplay(product, undefined, unitMetaMap);
+    modalHost.innerHTML = `
+      <div class="hpt-dialog">
+        <div class="hpt-dialog-head">
+          <div>
+            <h3>Delete product · পণ্য মুছুন</h3>
+            <p class="hpt-dialog-bn">${esc(product['Product Name'])}${product['Product Name BN'] ? ' · ' + esc(product['Product Name BN']) : ''}</p>
+          </div>
+          <button type="button" class="hpt-dialog-close" aria-label="Close dialog">✕</button>
+        </div>
+        <form id="hpt-del-prod-form" class="hpt-dialog-body">
+          <p class="hpt-adjust-current">Current stock: <strong>${esc(stockText)}</strong>. Deleting archives this product into the audit log and hides it from active catalogs.</p>
+          ${curStock > 0 ? `<label class="hpt-check-line"><input type="checkbox" id="hpt-del-clear-stock" checked> <span>Clear remaining stock (${esc(stockText)}) to 0 before deleting</span></label>` : ''}
+          <label class="hpt-form-field"><span>Reason · কারণ</span>
+            <input type="text" id="hpt-del-reason" value="Deleted from Products" maxlength="160" placeholder="Optional reason">
+          </label>
+          <div class="hpt-form-error" id="hpt-del-err" hidden></div>
+          <div class="hpt-dialog-foot">
+            <button type="button" class="hpt-btn hpt-btn-outline" data-act="cancel">Cancel</button>
+            <button type="submit" class="hpt-btn hpt-btn-danger" id="hpt-del-confirm">Delete product</button>
+          </div>
+        </form>
+      </div>
+    `;
+    modalHost.hidden = false;
+    modalHost.querySelector('.hpt-dialog-close')?.addEventListener('click', closeHptModal);
+    modalHost.querySelector('[data-act="cancel"]')?.addEventListener('click', closeHptModal);
+    modalHost.querySelector('#hpt-del-prod-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const errEl = modalHost.querySelector('#hpt-del-err');
+      const btn = modalHost.querySelector('#hpt-del-confirm');
+      errEl.hidden = true;
+      btn.disabled = true;
+      const reason = modalHost.querySelector('#hpt-del-reason')?.value.trim() || 'Deleted from Products';
+      const shouldClear = Boolean(modalHost.querySelector('#hpt-del-clear-stock')?.checked);
+      try {
+        if (curStock > 0 && shouldClear) {
+          await window.serverCall('adjustStock', window.authToken, {
+            productId: product['Product ID'],
+            delta: -curStock,
+            reason: 'Pre-delete clearance',
+            note: reason,
+          });
+        }
+        await window.serverCall('deleteProduct', window.authToken, product['Product ID'], reason);
+        closeHptModal();
+        toastMsg(`${product['Product Name']} deleted`, 'success');
+        if (typeof window.prodLoad === 'function') window.prodLoad();
+      } catch (err) {
+        errEl.textContent = err.message || 'Product delete failed.';
+        errEl.hidden = false;
+        btn.disabled = false;
+      }
+    });
   }
 
   function openDetailsModal(product) {
@@ -1232,7 +1294,8 @@ function mountProductsTable() {
                   <td><span class="hpt-badge ${active ? 'hpt-badge-in' : 'hpt-badge-inactive'}"><span class="hpt-badge-dot" aria-hidden="true"></span>${active ? 'Active' : 'Inactive'}</span></td>
                   ${live ? `<td class="hpt-num hpt-setting-actions">
                     ${item.id ? `<button type="button" class="hpt-btn hpt-btn-outline hpt-btn-xs" data-set-edit="${esc(item.id)}">Edit</button>
-                    <button type="button" class="hpt-btn hpt-btn-outline hpt-btn-xs" data-set-toggle="${esc(item.id)}" data-next="${active ? 'Inactive' : 'Active'}">${active ? 'Deactivate' : 'Activate'}</button>` : '—'}
+                    <button type="button" class="hpt-btn hpt-btn-outline hpt-btn-xs" data-set-toggle="${esc(item.id)}" data-next="${active ? 'Inactive' : 'Active'}">${active ? 'Deactivate' : 'Activate'}</button>
+                    <button type="button" class="hpt-btn hpt-btn-danger-outline hpt-btn-xs" data-set-delete="${esc(item.id)}" data-set-name="${esc(item.name)}">Delete</button>` : '—'}
                   </td>` : ''}
                 </tr>
               `;
@@ -1285,6 +1348,47 @@ function mountProductsTable() {
             window.prodLoad().then(() => { if (state.view === 'settings') renderSettingsPanel(); });
           }
         }).catch(err => toastMsg(err.message || 'Status update failed.', 'error'));
+      });
+    });
+    settingsPanel.querySelectorAll('[data-set-delete]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.setDelete;
+        const label = btn.dataset.setName || id;
+        const kindLabel = isCat ? 'Category' : 'Unit';
+        const fn = isCat ? 'deleteProductCategory' : 'deleteProductUnit';
+        modalHost.innerHTML = `
+          <div class="hpt-dialog">
+            <div class="hpt-dialog-head">
+              <div><h3>Delete ${kindLabel} · মুছুন</h3></div>
+              <button type="button" class="hpt-dialog-close" aria-label="Close dialog">✕</button>
+            </div>
+            <div class="hpt-dialog-body">
+              <p class="hpt-adjust-current">Delete ${kindLabel.toLowerCase()} <strong>${esc(label)}</strong>? Existing products keep their text label.</p>
+              <div class="hpt-form-error" id="hpt-del-set-err" hidden></div>
+            </div>
+            <div class="hpt-dialog-foot">
+              <button type="button" class="hpt-btn hpt-btn-outline" data-act="cancel">Cancel</button>
+              <button type="button" class="hpt-btn hpt-btn-danger" id="hpt-del-set-confirm">Delete</button>
+            </div>
+          </div>
+        `;
+        modalHost.hidden = false;
+        modalHost.querySelector('.hpt-dialog-close')?.addEventListener('click', closeHptModal);
+        modalHost.querySelector('[data-act="cancel"]')?.addEventListener('click', closeHptModal);
+        modalHost.querySelector('#hpt-del-set-confirm').addEventListener('click', () => {
+          const errEl = modalHost.querySelector('#hpt-del-set-err');
+          errEl.hidden = true;
+          window.serverCall(fn, window.authToken, id).then(() => {
+            closeHptModal();
+            toastMsg(`${kindLabel} deleted`, 'success');
+            if (typeof window.prodLoad === 'function') {
+              window.prodLoad().then(() => { if (state.view === 'settings') renderSettingsPanel(); });
+            }
+          }).catch(err => {
+            errEl.textContent = err.message || 'Delete failed.';
+            errEl.hidden = false;
+          });
+        });
       });
     });
   }

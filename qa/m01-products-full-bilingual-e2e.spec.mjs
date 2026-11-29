@@ -10,6 +10,7 @@ import { buildSourceAppShellData } from '../src/modules/source-app-shell-reader.
 import { openRealOwnerShopDb } from '../tests/fixtures/m03-owner-real-sqlite-harness.mjs';
 import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.js';
 import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.js';
+import { deleteOwnerRecord } from '../src/db/m03-owner-delete-engine.js';
 
 function createMiniRouter(h) {
   const routes = [];
@@ -91,6 +92,7 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
           role: 'Owner',
           shopId: h.scope.shopId,
           productsMasterEnabled: true,
+          deleteEngineEnabled: true,
           dashboard: { displayName: 'HisabIQ Tile House', dataAvailable: true },
         }));
         return;
@@ -104,6 +106,22 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
         const catalog = await readCleanOwnerCatalog(h.shopDb, { withMvpStock: true });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(catalog));
+        return;
+      }
+      if (urlObj.pathname === '/api/owner/delete-engine/product' && req.method === 'POST') {
+        const chunks = [];
+        for await (const ch of req) chunks.push(ch);
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        const out = await deleteOwnerRecord(h.scope, {
+          token: h.token,
+          ownerSubject: h.ownerSubject,
+          moduleKey: 'product',
+          recordId: body.recordId,
+          reason: body.reason || 'Deleted',
+        });
+        const status = out.status === 'deleted' ? 200 : out.status === 'conflict' ? 409 : 400;
+        res.writeHead(status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: out.status === 'deleted', data: out, message: out.message }));
         return;
       }
       if (urlObj.pathname.startsWith('/api/owner/products')) {
@@ -150,6 +168,7 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
     await page.locator('#navList .nav-item[aria-label="Products"]').waitFor({ state: 'attached' });
     await page.evaluate(async () => {
       window.__ownerProductsMasterEnabled = true;
+      window.__ownerDeleteEngineEnabled = true;
       const app = document.getElementById('app');
       app.hidden = false; app.style.visibility = ''; app.style.removeProperty('display');
       const overlay = document.getElementById('loginOverlay');
@@ -158,12 +177,20 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
       await window.prodLoad();
     });
 
-    // 1. Product Settings: create bilingual Category & bilingual Units with short names
+    // 1. Product Settings: create bilingual Categories & Units with short names, plus test Delete
     await page.getByRole('tab', { name: /Product settings/ }).click();
     await page.locator('#hpt-new-name').fill('Ceramic Tiles');
     await page.locator('#hpt-new-bn').fill('সিরামিক টাইলস');
     await page.locator('#hpt-setting-add-form button[type="submit"]').click();
     await page.locator('#hpt-panel-settings').getByText('সিরামিক টাইলস').waitFor();
+
+    await page.locator('#hpt-new-name').fill('Temp Cat');
+    await page.locator('#hpt-new-bn').fill('অস্থায়ী');
+    await page.locator('#hpt-setting-add-form button[type="submit"]').click();
+    await page.locator('#hpt-panel-settings').getByText('Temp Cat').waitFor();
+    await page.locator('[data-set-name="Temp Cat"]').click();
+    await page.locator('#hpt-del-set-confirm').click();
+    await page.locator('#hpt-panel-settings').getByText('Temp Cat').waitFor({ state: 'detached' });
 
     await page.getByRole('tab', { name: /Units/ }).click();
     await page.locator('#hpt-new-name').fill('Piece');
@@ -178,9 +205,10 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
     await page.locator('#hpt-setting-add-form button[type="submit"]').click();
     await page.locator('#hpt-panel-settings').getByText('বক্স').waitFor();
 
-    // 2. Product list: create multi-unit bilingual product ("1 Box = 12 pcs")
+    // 2. Product list: create multi-unit bilingual product WITH opening stock ("1 Box 5 pcs")
     await page.getByRole('tab', { name: /Product list/ }).click();
     await page.locator('#prodAddBtn').click();
+    assert.equal(await page.locator('#prodStock').isDisabled(), false, 'Opening stock must be editable when Products Master is enabled');
     await page.locator('#prodName').fill('RAK Floor Tile 16x16');
     await page.locator('#prodNameBn').fill('আরএকে ফ্লোর টাইলস ১৬x১৬');
     await page.locator('#prodBrand').fill('RAK');
@@ -194,6 +222,8 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
     await page.locator('.hapu-switch-wrap').click();
     await page.locator('#hapu-pack').evaluate(el => { el.value = 'Box'; el.dispatchEvent(new Event('change', { bubbles: true })); });
     await page.locator('#hapu-size').fill('12');
+    await page.locator('#hapu-opening-packs').fill('1');
+    await page.locator('#hapu-opening-pieces').fill('5');
     await page.locator('#hapu-pack-sell').fill('440');
     assert.equal(await page.locator('#prodSaveBtn').isDisabled(), false, 'Live multi-unit save must be enabled');
     await page.locator('#prodSaveBtn').click();
@@ -204,22 +234,64 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
     assert.match(rowTextBefore, /আরএকে ফ্লোর টাইলস ১৬x১৬/);
     assert.match(rowTextBefore, /সিরামিক টাইলস/);
     assert.match(rowTextBefore, /1 Box = 12 pcs/);
+    assert.match(rowTextBefore, /1 Box 5 pcs/);
     assert.match(rowTextBefore, /৳440\/Box/);
+    assert.equal(await page.locator('#hpt-kpi-value').innerText(), '৳510');
 
-    // 3. Compound Stock Adjustment: +1 Box + 5 Piece => "1 Box 5 pcs"
+    // 2b. Edit Product modal: edit brand, min stock, pack sell price, AND opening/current stock (1 Box 5 pcs -> 2 Box 3 pcs = 27 pcs)
+    await prodRow.locator('.hpt-row-menu-btn').click();
+    await page.locator('#hpt-row-menu').getByRole('menuitem', { name: /Edit product/ }).click();
+    assert.equal(await page.locator('#hapu-opening-packs').inputValue(), '1');
+    assert.equal(await page.locator('#hapu-opening-pieces').inputValue(), '5');
+    await page.locator('#prodBrand').fill('RAK Ceramics');
+    await page.locator('#prodMinStock').fill('24');
+    await page.locator('#hapu-opening-packs').fill('2');
+    await page.locator('#hapu-opening-pieces').fill('3');
+    await page.locator('#hapu-pack-sell').fill('455');
+    await page.locator('#prodSaveBtn').click();
+
+    await page.waitForFunction(() => {
+      const cell = document.querySelector('#prodTableBody tr [data-hpt-column="stock"]');
+      return cell && cell.textContent.includes('2 Box 3 pcs');
+    });
+    const rowAfterEdit = await prodRow.innerText();
+    assert.match(rowAfterEdit, /RAK Ceramics/);
+    assert.match(rowAfterEdit, /2 Box 3 pcs/);
+    assert.match(rowAfterEdit, /৳455\/Box/);
+
+    // 2c. Create single-unit product WITH Opening Stock = 15 directly in #prodStock, then Delete via row menu
+    await page.locator('#prodAddBtn').click();
+    await page.locator('#prodName').fill('Tile Grout 1kg');
+    await page.locator('#prodUnit').evaluate(el => { el.value = 'Piece'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+    await page.locator('#prodPurchasePrice').fill('50');
+    await page.locator('#prodSellingPrice').fill('70');
+    await page.locator('#prodStock').fill('15');
+    await page.locator('#prodMinStock').fill('5');
+    await page.locator('#prodSaveBtn').click();
+    const groutRow = page.locator('#prodTableBody tr').filter({ hasText: 'Tile Grout 1kg' });
+    await groutRow.waitFor();
+    assert.match(await groutRow.locator('[data-hpt-column="stock"]').innerText(), /15 pcs/);
+
+    // Delete single-unit product with remaining stock cleared automatically
+    await groutRow.locator('.hpt-row-menu-btn').click();
+    await page.locator('#hpt-row-menu').getByRole('menuitem', { name: /Delete product/ }).click();
+    await page.locator('#hpt-del-confirm').click();
+    await groutRow.waitFor({ state: 'detached' });
+
+    // 3. Compound Stock Adjustment on remaining product: +1 Box + 2 Piece => 2 Box 3 pcs + 1 Box 2 pcs = "3 Box 5 pcs"
     await prodRow.locator('.hpt-row-menu-btn').click();
     await page.locator('#hpt-row-menu').getByRole('menuitem', { name: /Adjust stock/ }).click();
     await page.locator('[data-adj-unit="Box"]').fill('1');
-    await page.locator('[data-adj-unit="Piece"]').fill('5');
-    assert.match(await page.locator('#hpt-adj-preview').innerText(), /1 Box 5 pcs/);
+    await page.locator('[data-adj-unit="Piece"]').fill('2');
+    assert.match(await page.locator('#hpt-adj-preview').innerText(), /3 Box 5 pcs/);
     await page.locator('#hpt-adj-save').click();
 
     await page.waitForFunction(() => {
       const cell = document.querySelector('#prodTableBody tr [data-hpt-column="stock"]');
-      return cell && cell.textContent.includes('1 Box 5 pcs');
+      return cell && cell.textContent.includes('3 Box 5 pcs');
     });
-    assert.match(await prodRow.locator('[data-hpt-column="stock"]').innerText(), /1 Box 5 pcs/);
-    assert.equal(await page.locator('#hpt-kpi-value').innerText(), '৳510');
+    assert.match(await prodRow.locator('[data-hpt-column="stock"]').innerText(), /3 Box 5 pcs/);
+    assert.equal(await page.locator('#hpt-kpi-value').innerText(), '৳1,230');
 
     // 4. Column visibility picker hides Purchase & Category while locking Product/Stock/Selling
     await page.locator('#hpt-column-button').click();
@@ -231,9 +303,10 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
     assert.equal(await colMenu.getByRole('menuitemcheckbox', { name: 'Product' }).isDisabled(), true);
     await page.keyboard.press('Escape');
 
-    // 5. Stock History tab shows "+1 Box 5 pcs" movement
+    // 5. Stock History tab shows Opening ("+1 Box 5 pcs"), Product Edit ("+10 pcs"), and Adjustment ("+1 Box 2 pcs")
     await page.getByRole('tab', { name: /Stock history/ }).click();
     await page.locator('#hpt-panel-history').getByText('+1 Box 5 pcs').waitFor();
+    await page.locator('#hpt-panel-history').getByText('+1 Box 2 pcs').waitFor();
 
     // 6. Seed a real purchase lot and verify Stock Lots tab + Correct Cost modal
     h.seedCreditPurchase({
