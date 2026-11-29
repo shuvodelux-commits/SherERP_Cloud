@@ -235,3 +235,103 @@ test('PR 3.3 RED/GREEN: Cash advance refund enforces drawer sufficiency, deleteO
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T11 RED/GREEN: owner_customer_openings (0028) reconciles across detail, counter list, delete guard, payment discount guard, and advance refund guard', async () => {
+  const { setOwnerPartyOpening } = await import('../src/db/m03-owner-parties-write.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    const cs = h.seedOpenCashSession();
+    const bActive = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Opening Bank', bankName: 'DBBL', accountType: 'Bank', openingBalance: '5000' },
+    });
+
+    // Customer A: 1000.00 opening DUE (+100000 paisa) via migration 0028 owner_customer_openings.
+    const cusDue = h.seedCustomer({ name: 'Opening Due Buyer', phone: '01844000011' });
+    const pDue = h.sqlite.prepare(`SELECT party_id FROM owner_customer_master WHERE customer_id=?`).get(cusDue).party_id;
+    assert.equal((await setOwnerPartyOpening(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, partyId: pDue,
+      payload: { role: 'Customer', side: 'receivable', amount: '1000', date: '2026-11-29', notes: 'Carryover due' },
+    })).status, 'updated');
+
+    // Customer B: 600.00 opening ADVANCE (-60000 paisa) via migration 0028 owner_customer_openings.
+    const cusAdv = h.seedCustomer({ name: 'Opening Advance Buyer', phone: '01844000022' });
+    const pAdv = h.sqlite.prepare(`SELECT party_id FROM owner_customer_master WHERE customer_id=?`).get(cusAdv).party_id;
+    assert.equal((await setOwnerPartyOpening(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, partyId: pAdv,
+      payload: { role: 'Customer', side: 'payable', amount: '600', date: '2026-11-29', notes: 'Carryover advance' },
+    })).status, 'updated');
+
+    // 1. readOwnerCustomerDetail must reflect 0028 signed openings.
+    const dDue = await readOwnerCustomerDetail(h.shopDb, cusDue);
+    assert.equal(dDue.customer['Opening Balance'], 1000);
+    assert.equal(dDue.customer['Current Due'], 1000);
+    assert.equal(dDue.customer['Due Receivable'], 1000);
+    assert.equal(dDue.customer['Customer Credit'], 0);
+
+    const dAdv = await readOwnerCustomerDetail(h.shopDb, cusAdv);
+    assert.equal(dAdv.customer['Opening Balance'], -600);
+    assert.equal(dAdv.customer['Current Due'], -600);
+    assert.equal(dAdv.customer['Due Receivable'], 0);
+    assert.equal(dAdv.customer['Customer Credit'], 600);
+
+    // 2. readOwnerCounterCustomers must reflect 0028 signed openings.
+    const counterList = await readOwnerCounterCustomers(h.shopDb);
+    const rowDue = counterList.find(c => c.id === cusDue);
+    const rowAdv = counterList.find(c => c.id === cusAdv);
+    assert.equal(rowDue.currentDue, 1000);
+    assert.equal(rowDue.dueReceivable, 1000);
+    assert.equal(rowDue.customerCredit, 0);
+    assert.equal(rowAdv.currentDue, -600);
+    assert.equal(rowAdv.dueReceivable, 0);
+    assert.equal(rowAdv.customerCredit, 600);
+
+    // 3. deleteOwnerCustomer must REFUSE deleting either customer while 0028 opening balance is non-zero.
+    assert.equal((await deleteOwnerCustomer(h.scope, { token: h.token, customerId: cusDue })).status, 'conflict');
+    assert.equal((await deleteOwnerCustomer(h.scope, { token: h.token, customerId: cusAdv })).status, 'conflict');
+
+    // 4. receiveOwnerCustomerPayment discount guard must recognize 0028 opening due:
+    //    - 900 cash + 200 discount > 1000 opening due -> conflict
+    //    - 900 cash + 100 discount == 1000 opening due -> created (due becomes 0)
+    assert.equal((await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusDue, amount: '900', discountAmount: '200', method: 'Cash', payDate: '2026-11-29',
+    })).status, 'conflict');
+
+    // Partial payment of 400.00 against 1000.00 opening due leaves 600.00 due (NOT 400.00 advance!).
+    assert.equal((await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusDue, amount: '400', method: 'Cash', payDate: '2026-11-29',
+    })).status, 'created');
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusDue)).customer['Current Due'], 600);
+
+    // 5a. refundOwnerCustomerAdvance must REFUSE refunding Customer A (still owes 600.00, zero advance).
+    assert.equal((await refundOwnerCustomerAdvance(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusDue, amount: '100', method: 'Bank', bankAccountId: bActive.id, payDate: '2026-11-29',
+    })).status, 'conflict');
+
+    // Settle remaining 600.00 due with 500 cash + 100 discount -> balance reaches 0 -> deleteOwnerCustomer succeeds.
+    assert.equal((await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusDue, amount: '500', discountAmount: '100', method: 'Cash', payDate: '2026-11-29',
+    })).status, 'created');
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusDue)).customer['Current Due'], 0);
+    assert.equal((await deleteOwnerCustomer(h.scope, { token: h.token, customerId: cusDue })).status, 'deleted');
+
+    // 5b. refundOwnerCustomerAdvance must ALLOW refunding Customer B's 600.00 opening advance (and block >600).
+    assert.equal((await refundOwnerCustomerAdvance(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusAdv, amount: '700', method: 'Bank', bankAccountId: bActive.id, payDate: '2026-11-29',
+    })).status, 'conflict');
+    assert.equal((await refundOwnerCustomerAdvance(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusAdv, amount: '600', method: 'Bank', bankAccountId: bActive.id, payDate: '2026-11-29',
+    })).status, 'created');
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusAdv)).customer['Current Due'], 0);
+    assert.equal((await deleteOwnerCustomer(h.scope, { token: h.token, customerId: cusAdv })).status, 'deleted');
+
+    assert.ok(cs >= 1);
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
