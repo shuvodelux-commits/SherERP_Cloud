@@ -304,3 +304,54 @@ test('PR 3.1 deterministic TOCTOU race: two stale preflights on reverseOwnerBank
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T12 RED/GREEN: readOwnerBankLedger returns newest >1000 rows with exact SQL pre-window running balances and date-range pushdown', async () => {
+  const { readOwnerBankLedger } = await import('../src/db/m03-owner-bank-cash.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    const b1 = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'High Volume Bank', bankName: 'DBBL', accountType: 'Bank', openingBalance: '1000' },
+    });
+    assert.equal(b1.status, 'created');
+
+    const ins = h.sqlite.prepare(`
+      INSERT INTO owner_bank_book(
+        entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+        reference_text, description_text, notes_text, reversal_of, is_reversed, actor_id, created_at_ms
+      ) VALUES (?, ?, ?, 'Manual Credit', 0, ?, '', 'Seed', '', '', 0, 'google:owner-test-1', ?)
+    `);
+    const baseMs = Date.UTC(2026, 10, 1);
+    for (let i = 1; i <= 1000; i++) {
+      ins.run('BKE-' + String(i).padStart(6, '0'), b1.id, '2026-11-10', 1000, baseMs + i);
+    }
+    for (let i = 1001; i <= 1005; i++) {
+      ins.run('BKE-' + String(i).padStart(6, '0'), b1.id, '2026-11-29', 10000, baseMs + i);
+    }
+    // Opening 1000.00 + 1000 * 10.00 + 5 * 100.00 = 11500.00 (1,150,000 paisa)
+    h.sqlite.prepare(`UPDATE owner_bank_accounts SET current_balance_paisa=1150000 WHERE account_id=?`).run(b1.id);
+
+    const full = await readOwnerBankLedger(h.shopDb, { bankAccountId: b1.id });
+    assert.equal(full.status, 'ok');
+    assert.equal(full.data.entries.length, 1000);
+    assert.equal(full.data.hasMore, true);
+    assert.equal(full.data.entries[0].entryId, 'BKE-000006', 'Window must drop oldest 5 rows, not newest 5 rows');
+    assert.equal(full.data.entries[0].balance, 1060, 'First windowed entry balance must include 5 pre-window rows (1000 + 6*10)');
+    assert.equal(full.data.entries[999].entryId, 'BKE-001005', 'Last windowed entry must be the newest row');
+    assert.equal(full.data.entries[999].balance, 11500, 'Last windowed entry balance must equal closingBalance');
+    assert.equal(full.data.closingBalance, 11500);
+
+    // Date-filtered query on newest day must return exact 5 rows with exact running balances.
+    const dayOnly = await readOwnerBankLedger(h.shopDb, {
+      bankAccountId: b1.id, from: '2026-11-29', to: '2026-11-29',
+    });
+    assert.equal(dayOnly.status, 'ok');
+    assert.equal(dayOnly.data.entries.length, 5);
+    assert.equal(dayOnly.data.entries[0].entryId, 'BKE-001001');
+    assert.equal(dayOnly.data.entries[0].balance, 11100);
+    assert.equal(dayOnly.data.entries[4].entryId, 'BKE-001005');
+    assert.equal(dayOnly.data.entries[4].balance, 11500);
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});

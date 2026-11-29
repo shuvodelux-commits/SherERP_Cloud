@@ -274,20 +274,44 @@ export async function readOwnerBankLedger(db, filters = {}) {
     .bind(bankAccountId).first();
   if (!acc) return { status: 'not-found' };
 
-  const res = await db.prepare(`
-    SELECT entry_id, entry_date, entry_type, debit_paisa, credit_paisa,
-           reference_text, description_text, notes_text, reversal_of, is_reversed
-    FROM owner_bank_book
-    WHERE bank_account_id=?
-    ORDER BY entry_date ASC, sequence ASC LIMIT 1000
-  `).bind(bankAccountId).all();
-  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Bank ledger unavailable');
-
-  let running = acc.opening_paisa;
   const from = typeof filters.from === 'string' && DATE_RE.test(filters.from) ? filters.from : null;
   const to = typeof filters.to === 'string' && DATE_RE.test(filters.to) ? filters.to : null;
+
+  const whereParts = ['bank_account_id=?'];
+  const binds = [bankAccountId];
+  if (from) { whereParts.push('entry_date >= ?'); binds.push(from); }
+  if (to) { whereParts.push('entry_date <= ?'); binds.push(to); }
+
+  const res = await db.prepare(`
+    SELECT sequence, entry_id, entry_date, entry_type, debit_paisa, credit_paisa,
+           reference_text, description_text, notes_text, reversal_of, is_reversed
+    FROM owner_bank_book
+    WHERE ${whereParts.join(' AND ')}
+    ORDER BY entry_date DESC, sequence DESC LIMIT 1001
+  `).bind(...binds).all();
+  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Bank ledger unavailable');
+
+  const rawRows = res.results;
+  const hasMore = rawRows.length > 1000;
+  const windowed = rawRows.slice(0, 1000);
+  if (windowed.length > 1 && Number.isSafeInteger(windowed[0].sequence)) {
+    windowed.reverse();
+  }
+
+  let running = acc.opening_paisa;
+  if (windowed.length > 0 && (hasMore || from) && Number.isSafeInteger(windowed[0].sequence)) {
+    const first = windowed[0];
+    const pre = await db.prepare(`
+      SELECT COALESCE(SUM(credit_paisa - debit_paisa), 0) AS pre_net_paisa
+      FROM owner_bank_book
+      WHERE bank_account_id=?
+        AND (entry_date < ? OR (entry_date = ? AND sequence < ?))
+    `).bind(bankAccountId, first.entry_date, first.entry_date, first.sequence).first();
+    if (Number.isSafeInteger(pre?.pre_net_paisa)) running += pre.pre_net_paisa;
+  }
+
   const entries = [];
-  for (const r of res.results) {
+  for (const r of windowed) {
     running += (r.credit_paisa - r.debit_paisa);
     if (from && r.entry_date < from) continue;
     if (to && r.entry_date > to) continue;
@@ -305,7 +329,15 @@ export async function readOwnerBankLedger(db, filters = {}) {
       isReversed: r.is_reversed === 1,
     });
   }
-  return { status: 'ok', data: { entries, openingBalance: acc.opening_paisa / 100, closingBalance: acc.current_balance_paisa / 100 } };
+  return {
+    status: 'ok',
+    data: {
+      entries,
+      hasMore,
+      openingBalance: acc.opening_paisa / 100,
+      closingBalance: acc.current_balance_paisa / 100,
+    },
+  };
 }
 
 export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payload } = {}) {
