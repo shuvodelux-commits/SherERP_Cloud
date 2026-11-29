@@ -105,6 +105,19 @@ export function registerOwnerDeleteEngineRoutes(
     } catch { return unavailable(c, 'Deleted records unavailable.'); }
   });
 
+  app.post('/api/owner/delete-engine/deleted/query', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const mod = typeof body.module === 'string' ? body.module.trim() : '';
+    try {
+      const data = await readOwnerDeletedRecords(ctx.scope.shopDb, mod);
+      return c.json({ success: true, data });
+    } catch { return unavailable(c, 'Deleted records unavailable.'); }
+  });
+
   // Delete Engine DayBook Dispatch (1 RPC)
   app.post('/api/owner/delete-engine/daybook', protectLogin, limitBody, async c => {
     if (!enabled(c)) return c.notFound();
