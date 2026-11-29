@@ -464,3 +464,80 @@ test('T1 RED/GREEN: Store Credit batch return requires active customer, validate
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T2 RED/GREEN: DeleteEngine enforces single-batch atomic bank delete, blocks pre-auth status oracles, and fails closed on corrupt vendor items_json', async () => {
+  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.js');
+  const { reverseOwnerBankEntry } = await import('../src/db/m03-owner-bank-cash.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    h.seedSupplier();
+    const cs = h.seedOpenCashSession();
+    h.seedCreditPurchase({ cashSequence: cs });
+    h.seedCashSale({ cashSequence: cs, lotSequence: 1 }); // drawer = 1040
+
+    const b1 = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'Atomic Bank', bankName: 'DBBL', accountType: 'Bank', openingBalance: '2000' },
+    });
+    const man = await addOwnerBankManualEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { bankAccountId: b1.id, direction: 'credit', amount: '500', date: '2026-11-28', description: 'Check atomic' },
+    });
+    assert.equal(man.status, 'created');
+
+    // 1. Bank delete MUST execute reversal + balance update + owner_delete_log in ONE db.batch() call.
+    let batchCount = 0;
+    const countedScope = {
+      ...h.scope,
+      shopDb: {
+        prepare: sql => h.shopDb.prepare(sql),
+        batch: stmts => { batchCount += 1; return h.shopDb.batch(stmts); },
+      },
+    };
+    const delBank = await deleteOwnerRecord(countedScope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'bank', recordId: man.entryId, reason: 'Atomic bank delete',
+    });
+    assert.equal(delBank.status, 'deleted');
+    assert.equal(batchCount, 1, 'Bank deletion must execute reversal and owner_delete_log inside a single atomic db.batch()');
+    assert.equal(h.sqlite.prepare(`SELECT current_balance_paisa FROM owner_bank_accounts WHERE account_id=?`).get(b1.id).current_balance_paisa, 200000);
+    assert.equal(h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_delete_log WHERE module_key='bank' AND record_id=?`).get(man.entryId).n, 1);
+
+    // 2. Malformed/empty items_json on stock-moving Vendor Issue must fail closed (conflict) without deleting ledger or mutating balances.
+    const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Corrupt Item Vendor' } });
+    h.sqlite.prepare(`UPDATE owner_vendors SET receivable_paisa=50000 WHERE vendor_id=?`).run(vnd.id);
+    const badVleId = 'VLE-99999999';
+    h.sqlite.prepare(`
+      INSERT INTO owner_vendor_ledger(entry_id, vendor_id, entry_date, entry_type, amount_paisa, payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms)
+      VALUES (?, ?, '2026-11-28', 'Vendor Issue', 50000, '', '', '[{"productId":"BAD","quantity":1}]', 'Corrupt', 'Active', 'google:owner-test-1', ?)
+    `).run(badVleId, vnd.id, Date.now());
+    const badVendorDel = await deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'vendor-issue', recordId: badVleId, reason: 'Try corrupt delete',
+    });
+    assert.equal(badVendorDel.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT status FROM owner_vendor_ledger WHERE entry_id=?`).get(badVleId).status, 'Active');
+    assert.equal(h.sqlite.prepare(`SELECT receivable_paisa FROM owner_vendors WHERE vendor_id=?`).get(vnd.id).receivable_paisa, 50000);
+
+    // 3. Pre-auth status oracle check: cancelled expense & reversed bank entry must return 'denied' (not 'conflict' or 'not-found') with invalid token.
+    const exp = await addOwnerExpense(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { categoryName: 'Utilities', amount: '100', paymentMethod: 'Cash', date: '2026-11-28' },
+    });
+    assert.equal((await deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, moduleKey: 'expense', recordId: exp.expenseId, reason: 'Cancel first',
+    })).status, 'deleted');
+
+    const badToken = 'f'.repeat(64);
+    assert.equal((await deleteOwnerRecord(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, moduleKey: 'expense', recordId: exp.expenseId, reason: 'Probe cancelled',
+    })).status, 'denied');
+    assert.equal((await reverseOwnerBankEntry(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, entryId: man.entryId, reason: 'Probe reversed',
+    })).status, 'denied');
+    assert.equal((await reverseOwnerBankEntry(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, entryId: 'BKE-99999999', reason: 'Probe missing',
+    })).status, 'denied');
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
