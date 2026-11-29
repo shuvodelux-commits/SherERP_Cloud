@@ -394,3 +394,79 @@ test('PR 3.6 RED/GREEN: End-to-end conservation proof (Purchase -> Sale -> Retur
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T7 RED/GREEN: closed-session shortage and overage variances reconcile across Dashboard, Cash & Bank Report, Balance Sheet, DayBook, and live Cash Session expectedCash', async () => {
+  const { openOwnerCashSession } = await import('../src/db/m03-owner-mvp-purchase.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
+    const supId = h.seedSupplier({ name: 'Variance Cement' });
+
+    // Session 1: opens first-ever drawer with 500.00 (carried_opening_paisa), 2 bags cash sale = 1540.00 expected cash.
+    const open1 = await openOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: '71717171-7171-4717-8717-717171717100',
+      openingCash: '500', notes: 'First-day drawer float',
+    });
+    assert.equal(open1.status, 'started');
+    const cs1 = h.sqlite.prepare(`SELECT sequence FROM owner_mvp_cash_sessions WHERE status='Open'`).get().sequence;
+    h.seedCreditPurchase({ supplierId: supId, cashSequence: cs1, date: TODAY });
+    h.seedCashSale({ cashSequence: cs1, lotSequence: 1, qtyMicro: 2_000_000, unitPricePaisa: 52000 });
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 1540);
+
+    // Close Session 1 with a -50.00 shortage (counted = 1490.00).
+    const close1 = await closeOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: '71717171-7171-4717-8717-717171717101',
+      countedCash: '1490', notes: 'Shortage on count',
+    });
+    assert.equal(close1.status, 'closed');
+    assert.equal(close1.variance, -50);
+
+    const snap1 = await loadOwnerOperationalSnapshot(h.shopDb, { today: TODAY });
+    assert.equal(snap1.dashboardStats.cashBalance, 1490, 'Dashboard cashBalance must reflect first-day opening + closed-session shortage');
+    assert.equal(projectCashBankReport(snap1, { from: TODAY, to: TODAY }, TODAY).cash.closing, 1490, 'Cash & Bank Report must reflect first-day opening + closed-session shortage');
+    assert.equal(projectBalanceSheetReport(snap1, TODAY).assets.cash, 1490, 'Balance Sheet cash must reflect first-day opening + closed-session shortage');
+    const db1 = projectDayBookCompleteSnapshot(snap1.daybookSnapshot, { dateFrom: TODAY, dateTo: TODAY }, true);
+    assert.ok(db1.rows.length >= 2);
+
+    // Session 2: opens carrying 1490.00 counted cash, +1 bag cash sale (520.00) => 2010.00 expected cash.
+    const open2 = await openOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: '71717171-7171-4717-8717-717171717102',
+      openingCash: '1490', notes: 'Day 2 open',
+    });
+    assert.equal(open2.status, 'started');
+    const cs2 = h.sqlite.prepare(`SELECT sequence FROM owner_mvp_cash_sessions WHERE status='Open'`).get().sequence;
+    h.seedCashSale({ cashSequence: cs2, lotSequence: 1, qtyMicro: 1_000_000, unitPricePaisa: 52000 });
+    assert.equal((await readOwnerCashSession(h.shopDb)).expectedCash, 2010);
+
+    // Close Session 2 with a +25.00 overage (counted = 2035.00).
+    const close2 = await closeOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: '71717171-7171-4717-8717-717171717103',
+      countedCash: '2035', notes: 'Overage on count',
+    });
+    assert.equal(close2.status, 'closed');
+    assert.equal(close2.variance, 25);
+
+    // Session 3 opens carrying 2035.00 -> live expectedCash and all Analytics projections must match at 2035.00!
+    const open3 = await openOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: '71717171-7171-4717-8717-717171717104',
+      openingCash: '2035', notes: 'Day 3 open',
+    });
+    assert.equal(open3.status, 'started');
+    const liveSess = await readOwnerCashSession(h.shopDb);
+    assert.equal(liveSess.expectedCash, 2035);
+
+    const snap3 = await loadOwnerOperationalSnapshot(h.shopDb, { today: TODAY });
+    assert.equal(snap3.dashboardStats.cashBalance, liveSess.expectedCash);
+    assert.equal(projectCashBankReport(snap3, { from: TODAY, to: TODAY }, TODAY).cash.closing, liveSess.expectedCash);
+    assert.equal(projectBalanceSheetReport(snap3, TODAY).assets.cash, liveSess.expectedCash);
+    const db3 = projectDayBookCompleteSnapshot(snap3.daybookSnapshot, { dateFrom: TODAY, dateTo: TODAY }, true);
+    assert.ok(db3.rows.length >= 3);
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
