@@ -8,11 +8,28 @@ import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { PARTY_ROLES, readOwnerPartyDetail } from './m03-owner-parties-read.js';
+import { recordOwnerSupplierOpening } from './m03-owner-supplier-create.js';
+import { addOwnerFinanceTransaction } from './m03-owner-expense-finance.js';
 
 const OPERATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const PARTY_ID_RE = /^PTY-(?:CUS-)?[0-9]{6,}$/;
+const NOTE_ID_RE = /^PNT-[A-Za-z0-9_-]{3,40}$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONEY_RE = /^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/;
 const ROLE_SET = new Set(PARTY_ROLES);
 const FINANCE_ROLES = new Set(['Owner', 'Lender', 'Borrower']);
+
+function dhakaTodayIso(ms = Date.now()) {
+  return new Date(ms + 21_600_000).toISOString().slice(0, 10);
+}
+
+function toPaisa(raw) {
+  const s = String(raw ?? '').trim();
+  if (!MONEY_RE.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const p = Number(w) * 100 + Number(f.padEnd(2, '0'));
+  return Number.isSafeInteger(p) && p >= 0 ? p : null;
+}
 
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
@@ -592,4 +609,426 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
     roles: PARTY_ROLES.filter(r => existing.roles.includes(r) || attachRoles.includes(r)),
     sourceIds: nextSourceIds,
   };
+}
+
+/**
+ * Add a persistent timestamped note on any Party (all 7 roles supported).
+ * Requires migration 0028 (owner_party_notes). Zero query parameters.
+ */
+export async function addOwnerPartyNote(scope, { token, ownerSubject, partyId, role = '', text, date } = {}) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    return { status: 'invalid', message: 'Invalid Party ID.' };
+  }
+  const cleanRole = typeof role === 'string' && role.trim() ? role.trim() : '';
+  if (cleanRole && !ROLE_SET.has(cleanRole)) {
+    return { status: 'invalid', message: 'Invalid Party role.' };
+  }
+  const noteText = cleanText(text, 500);
+  if (!noteText) {
+    return { status: 'invalid', message: 'Note text is required (1–500 characters).' };
+  }
+  const now = Date.now();
+  const noteDate = typeof date === 'string' && DATE_RE.test(date.trim()) ? date.trim() : dhakaTodayIso(now);
+
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  if (!await hasTable(auth.db, 'owner_party_notes')) {
+    return { status: 'unavailable', message: 'Party notes require migration 0028.' };
+  }
+
+  const party = await readOwnerPartyDetail(auth.db, partyId);
+  if (!party) {
+    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+  }
+
+  const noteId = nextOwnerRecordId('PNT-');
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const [ins, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_party_notes(
+        note_id, party_id, role_scope, note_text, note_date, actor_id, created_at_ms, updated_at_ms, is_deleted
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0 WHERE ${AUTH}
+      RETURNING note_id
+    `).bind(noteId, partyId, cleanRole, noteText, noteDate, actorId, now, now, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!ins?.success || !gate?.success) throw new Error('Party note save unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!ins.results?.length) return { status: 'denied' };
+
+  return {
+    status: 'created',
+    note: {
+      noteId,
+      partyId,
+      roleScope: cleanRole,
+      text: noteText,
+      date: noteDate,
+      createdAtMs: now,
+      updatedAtMs: now,
+    },
+  };
+}
+
+/**
+ * Edit an existing persistent Party note.
+ */
+export async function updateOwnerPartyNote(scope, { token, partyId, noteId, text } = {}) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    return { status: 'invalid', message: 'Invalid Party ID.' };
+  }
+  if (typeof noteId !== 'string' || !NOTE_ID_RE.test(noteId)) {
+    return { status: 'invalid', message: 'Invalid Note ID.' };
+  }
+  const noteText = cleanText(text, 500);
+  if (!noteText) {
+    return { status: 'invalid', message: 'Note text is required (1–500 characters).' };
+  }
+
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  if (!await hasTable(auth.db, 'owner_party_notes')) {
+    return { status: 'unavailable', message: 'Party notes require migration 0028.' };
+  }
+
+  const now = Date.now();
+  const [upd, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      UPDATE owner_party_notes
+      SET note_text=?, updated_at_ms=?
+      WHERE note_id=? AND party_id=? AND is_deleted=0 AND ${AUTH}
+      RETURNING note_id, role_scope, note_date, created_at_ms, updated_at_ms
+    `).bind(noteText, now, noteId, partyId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!upd?.success || !gate?.success) throw new Error('Party note update unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  const row = upd.results?.[0];
+  if (!row) return { status: 'not-found' };
+
+  return {
+    status: 'updated',
+    note: {
+      noteId: row.note_id,
+      partyId,
+      roleScope: row.role_scope || '',
+      text: noteText,
+      date: row.note_date,
+      createdAtMs: Number(row.created_at_ms || 0),
+      updatedAtMs: Number(row.updated_at_ms || now),
+    },
+  };
+}
+
+/**
+ * Delete (soft-archive) a Party note.
+ */
+export async function deleteOwnerPartyNote(scope, { token, partyId, noteId } = {}) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    return { status: 'invalid', message: 'Invalid Party ID.' };
+  }
+  if (typeof noteId !== 'string' || !NOTE_ID_RE.test(noteId)) {
+    return { status: 'invalid', message: 'Invalid Note ID.' };
+  }
+
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  if (!await hasTable(auth.db, 'owner_party_notes')) {
+    return { status: 'unavailable', message: 'Party notes require migration 0028.' };
+  }
+
+  const now = Date.now();
+  const [del, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      UPDATE owner_party_notes
+      SET is_deleted=1, updated_at_ms=?
+      WHERE note_id=? AND party_id=? AND is_deleted=0 AND ${AUTH}
+      RETURNING note_id
+    `).bind(now, noteId, partyId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!del?.success || !gate?.success) throw new Error('Party note delete unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!del.results?.length) return { status: 'not-found' };
+  return { status: 'deleted', noteId };
+}
+
+/**
+ * Set or update role-specific Opening Balance on a Party.
+ * - Customer: updates owner_customer_master.opening_paisa & current_due_paisa atomically.
+ * - Supplier: delegates to immutable recordOwnerSupplierOpening.
+ * - Owner/Lender/Borrower: posts historical opening finance transaction (no Cash/Bank impact).
+ * - Vendor: updates payable_paisa or receivable_paisa atomically.
+ */
+export async function setOwnerPartyOpening(scope, { token, ownerSubject, partyId, payload } = {}) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    return { status: 'invalid', message: 'Invalid Party ID.' };
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { status: 'invalid', message: 'Invalid opening balance payload.' };
+  }
+  const role = typeof payload.role === 'string' ? payload.role.trim() : '';
+  if (!ROLE_SET.has(role)) return { status: 'invalid', message: 'Valid Party role is required.' };
+  const side = payload.side === 'payable' || payload.side === 'receivable' ? payload.side : '';
+  const paisa = toPaisa(payload.amount);
+  if (paisa === null) return { status: 'invalid', message: 'Opening amount must be a valid non-negative number.' };
+  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date.trim())
+    ? payload.date.trim()
+    : dhakaTodayIso();
+  const notes = cleanText(payload.notes ?? '', 250);
+  if (notes === null) return { status: 'invalid', message: 'Invalid opening balance notes.' };
+
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const party = await readOwnerPartyDetail(auth.db, partyId);
+  if (!party || !party.roles.includes(role)) {
+    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+  }
+  const sourceId = party.sourceIds[role] || '';
+  if (!sourceId) return { status: 'not-found' };
+
+  if (role === 'Payee') {
+    return { status: 'invalid', message: 'Payee is an expense identity and does not carry an opening debt balance.' };
+  }
+
+  if (role === 'Supplier') {
+    if (paisa === 0) return { status: 'invalid', message: 'Enter a non-zero opening amount for Supplier.' };
+    const signedStr = (side === 'receivable' ? '-' : '') + (paisa / 100).toFixed(2);
+    const opId = typeof payload.operationId === 'string' && OPERATION_ID.test(payload.operationId)
+      ? payload.operationId
+      : crypto.randomUUID();
+    const res = await recordOwnerSupplierOpening(scope, {
+      token,
+      ownerSubject,
+      supplierId: sourceId,
+      operationId: opId,
+      openingBalance: signedStr,
+    });
+    if (res.status === 'created' || res.status === 'recorded' || res.status === 'replayed') {
+      return { status: 'updated', partyId, role, openingPaisa: side === 'receivable' ? -paisa : paisa };
+    }
+    return res.status === 'conflict'
+      ? { status: 'conflict', message: 'Supplier opening is already recorded or transactions exist.' }
+      : res;
+  }
+
+  if (FINANCE_ROLES.has(role)) {
+    if (paisa <= 0) return { status: 'invalid', message: 'Enter a positive opening amount.' };
+    const txType = role === 'Owner' ? 'Opening Owner Capital'
+      : (role === 'Lender' ? 'Opening Loan' : 'Opening Borrower Loan');
+    const res = await addOwnerFinanceTransaction(scope, {
+      token,
+      ownerSubject,
+      payload: {
+        personId: sourceId,
+        roleType: role,
+        type: txType,
+        amount: (paisa / 100).toFixed(2),
+        paymentMethod: 'Cash',
+        date,
+        notes: notes || 'Opening balance',
+      },
+    });
+    if (res.status === 'created') {
+      return { status: 'updated', partyId, role, openingPaisa: paisa };
+    }
+    return res;
+  }
+
+  if (role === 'Customer') {
+    if (!await hasTable(auth.db, 'owner_customer_openings')) {
+      return { status: 'unavailable', message: 'Customer opening balances require migration 0028.' };
+    }
+    const signedPaisa = side === 'payable' ? -paisa : paisa;
+    const now = Date.now();
+    const actorId = 'google:' + String(ownerSubject || 'owner');
+    const [upd, gate] = await auth.db.batch([
+      auth.db.prepare(`
+        INSERT INTO owner_customer_openings(customer_id, signed_opening_paisa, as_of_date, notes_text, actor_id, updated_at_ms)
+        SELECT ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=?)
+        ON CONFLICT(customer_id) DO UPDATE
+          SET signed_opening_paisa = excluded.signed_opening_paisa,
+              as_of_date = excluded.as_of_date,
+              notes_text = excluded.notes_text,
+              actor_id = excluded.actor_id,
+              updated_at_ms = excluded.updated_at_ms
+          WHERE ${AUTH}
+        RETURNING customer_id
+      `).bind(sourceId, signedPaisa, date, notes, actorId, now, ...auth.bindings, sourceId, ...auth.bindings),
+      auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    ]);
+    if (!upd?.success || !gate?.success) throw new Error('Customer opening update unavailable');
+    if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (!upd.results?.length) return { status: 'not-found' };
+    return { status: 'updated', partyId, role, openingPaisa: signedPaisa };
+  }
+
+  // Vendor opening balance (independent gross payable or receivable side)
+  const col = side === 'receivable' ? 'receivable_paisa' : 'payable_paisa';
+  const [upd, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      UPDATE owner_vendors SET ${col}=? WHERE vendor_id=? AND ${AUTH} RETURNING vendor_id
+    `).bind(paisa, sourceId, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (!upd?.success || !gate?.success) throw new Error('Vendor opening update unavailable');
+  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!upd.results?.length) return { status: 'not-found' };
+  return { status: 'updated', partyId, role, openingPaisa: paisa };
+}
+
+/**
+ * Archive/delete an unused Party (all linked role balances must be 0 and no active
+ * purchases/sales ledger rows exist). Logs an immutable audit snapshot into owner_delete_log.
+ */
+export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, reason = '' } = {}) {
+  if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
+    return { status: 'invalid', message: 'Invalid Party ID.' };
+  }
+  const cleanReason = cleanText(reason || 'Deleted from Parties & Ledger', 250);
+  if (cleanReason === null) return { status: 'invalid', message: 'Invalid delete reason.' };
+
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const party = await readOwnerPartyDetail(auth.db, partyId);
+  if (!party) {
+    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+  }
+
+  // Never delete a Party with non-zero balances on any role (preserves accounting conservation)
+  for (const b of (party.roleBalances || [])) {
+    if (Number(b.receivablePaisa || 0) > 0 || Number(b.payablePaisa || 0) > 0) {
+      return {
+        status: 'conflict',
+        message: `Cannot delete ${party.displayName}: ${b.role} balance is non-zero. Settle balances first.`,
+      };
+    }
+  }
+
+  // Check active financial transaction history on Customer / Supplier / Vendor / Finance / Payee
+  const [hasCusL, hasPur, hasVL, hasFT, hasExp, hasDelLog, hasNotes] = await Promise.all([
+    hasTable(auth.db, 'owner_customer_ledger'),
+    hasTable(auth.db, 'owner_mvp_purchase_receipts'),
+    hasTable(auth.db, 'owner_vendor_ledger'),
+    hasTable(auth.db, 'owner_finance_transactions'),
+    hasTable(auth.db, 'owner_expenses'),
+    hasTable(auth.db, 'owner_delete_log'),
+    hasTable(auth.db, 'owner_party_notes'),
+  ]);
+  if (party.sourceIds.Customer && hasCusL) {
+    const cRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_customer_ledger WHERE customer_id=? AND status='Active' LIMIT 1`
+    ).bind(party.sourceIds.Customer).first();
+    if (cRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active Customer ledger history.' };
+  }
+  if (party.sourceIds.Supplier && hasPur) {
+    const sRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_mvp_purchase_receipts WHERE supplier_id=? LIMIT 1`
+    ).bind(party.sourceIds.Supplier).first();
+    if (sRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with recorded Purchase receipts.' };
+  }
+  if (party.sourceIds.Vendor && hasVL) {
+    const vRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_vendor_ledger WHERE vendor_id=? AND status='Active' LIMIT 1`
+    ).bind(party.sourceIds.Vendor).first();
+    if (vRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active Vendor ledger entries.' };
+  }
+  const finId = party.sourceIds.Owner || party.sourceIds.Lender || party.sourceIds.Borrower || '';
+  if (finId && hasFT) {
+    const fRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_finance_transactions WHERE person_id=? AND status='Active' LIMIT 1`
+    ).bind(finId).first();
+    if (fRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active Finance transactions.' };
+  }
+  if (party.sourceIds.Payee && hasExp) {
+    const eRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_expenses WHERE payee_id=? AND status='Active' LIMIT 1`
+    ).bind(party.sourceIds.Payee).first();
+    if (eRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with recorded Expenses.' };
+  }
+
+  const now = Date.now();
+  const today = dhakaTodayIso(now);
+  const nowIso = new Date(now).toISOString();
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const stmts = [];
+
+  if (hasDelLog) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_delete_log(
+          delete_id, module_key, record_id, record_date, amount_paisa, display_name,
+          reason_text, snapshot_json, actor_id, created_at_ms
+        )
+        SELECT ?, 'parties', ?, ?, 0, ?, ?, ?, ?, ? WHERE ${AUTH}
+      `).bind(
+        nextOwnerRecordId('DEL-'), partyId, today, party.displayName,
+        cleanReason, JSON.stringify({ partyId, roles: party.roles, sourceIds: party.sourceIds }),
+        actorId, now, ...auth.bindings
+      )
+    );
+  }
+
+  // Check if a `parties` master row exists (unified PTY-500001+ / legacy PTY-)
+  const hasMasterRow = await auth.db.prepare(
+    `SELECT 1 AS ok FROM parties WHERE party_id=? LIMIT 1`
+  ).bind(partyId).first();
+  if (hasMasterRow?.ok === 1) {
+    stmts.push(
+      auth.db.prepare(`UPDATE parties SET status='INACTIVE', updated_at=? WHERE party_id=? AND ${AUTH}`)
+        .bind(nowIso, partyId, ...auth.bindings)
+    );
+  }
+  if (party.sourceIds.Customer) {
+    stmts.push(
+      auth.db.prepare(`UPDATE owner_customer_master SET status='Inactive' WHERE customer_id=? AND ${AUTH}`)
+        .bind(party.sourceIds.Customer, ...auth.bindings)
+    );
+  }
+  if (party.sourceIds.Supplier) {
+    stmts.push(
+      auth.db.prepare(`UPDATE owner_supplier_master SET status='Inactive' WHERE supplier_id=? AND ${AUTH}`)
+        .bind(party.sourceIds.Supplier, ...auth.bindings)
+    );
+  }
+  if (party.sourceIds.Vendor) {
+    stmts.push(
+      hasMasterRow?.ok === 1
+        ? auth.db.prepare(`UPDATE owner_vendors SET status='Inactive' WHERE vendor_id=? AND ${AUTH}`).bind(party.sourceIds.Vendor, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_vendors WHERE vendor_id=? AND ${AUTH}`).bind(party.sourceIds.Vendor, ...auth.bindings)
+    );
+  }
+  if (finId) {
+    stmts.push(
+      hasMasterRow?.ok === 1
+        ? auth.db.prepare(`UPDATE owner_finance_persons SET status='Inactive' WHERE person_id=? AND ${AUTH}`).bind(finId, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_finance_persons WHERE person_id=? AND ${AUTH}`).bind(finId, ...auth.bindings)
+    );
+  }
+  if (party.sourceIds.Payee) {
+    stmts.push(
+      hasMasterRow?.ok === 1
+        ? auth.db.prepare(`UPDATE owner_expense_payees SET status='Inactive' WHERE payee_id=? AND ${AUTH}`).bind(party.sourceIds.Payee, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_expense_payees WHERE payee_id=? AND ${AUTH}`).bind(party.sourceIds.Payee, ...auth.bindings)
+    );
+  }
+  if (hasNotes) {
+    stmts.push(
+      auth.db.prepare(`UPDATE owner_party_notes SET is_deleted=1, updated_at_ms=? WHERE party_id=? AND is_deleted=0 AND ${AUTH}`)
+        .bind(now, partyId, ...auth.bindings)
+    );
+  }
+  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+
+  const results = await auth.db.batch(stmts);
+  if (results.some(r => r?.success !== true)) throw new Error('Party delete unavailable');
+  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  return { status: 'deleted', partyId };
 }

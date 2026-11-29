@@ -12,6 +12,11 @@ import {
   createOwnerParty,
   updateOwnerParty,
   searchOwnerPartyMatches,
+  addOwnerPartyNote,
+  updateOwnerPartyNote,
+  deleteOwnerPartyNote,
+  setOwnerPartyOpening,
+  deleteOwnerParty,
 } from '../db/m03-owner-parties-write.js';
 
 export function registerOwnerPartiesRoutes(
@@ -136,5 +141,118 @@ export function registerOwnerPartiesRoutes(
       if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
       return unavailable(c, res.message || 'Party update unavailable.');
     } catch { return unavailable(c, 'Party update unavailable.'); }
+  });
+
+  // Persistent Party Notes (add, edit, delete — zero query strings)
+  app.post('/api/owner/parties/:partyId/notes', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await addOwnerPartyNote(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        partyId: c.req.param('partyId'),
+        role: body.role || '',
+        text: body.text,
+        date: body.date,
+      });
+      if (res.status === 'created') return c.json({ success: true, data: res.note }, 201);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: 'Party not found.' }, 404);
+      return unavailable(c, res.message || 'Party note save unavailable.');
+    } catch { return unavailable(c, 'Party note save unavailable.'); }
+  });
+
+  app.post('/api/owner/parties/:partyId/notes/update', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await updateOwnerPartyNote(ctx.scope, {
+        token: ctx.token,
+        partyId: c.req.param('partyId'),
+        noteId: body.noteId,
+        text: body.text,
+      });
+      if (res.status === 'updated') return c.json({ success: true, data: res.note }, 200);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: 'Note not found.' }, 404);
+      return unavailable(c, res.message || 'Party note update unavailable.');
+    } catch { return unavailable(c, 'Party note update unavailable.'); }
+  });
+
+  app.post('/api/owner/parties/:partyId/notes/delete', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerPartyNote(ctx.scope, {
+        token: ctx.token,
+        partyId: c.req.param('partyId'),
+        noteId: body.noteId,
+      });
+      if (res.status === 'deleted') return c.json({ success: true, data: { noteId: res.noteId, deleted: true } }, 200);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: 'Note not found.' }, 404);
+      return unavailable(c, res.message || 'Party note delete unavailable.');
+    } catch { return unavailable(c, 'Party note delete unavailable.'); }
+  });
+
+  // Set/update role-specific Opening Balance on a Party
+  app.post('/api/owner/parties/:partyId/opening', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await setOwnerPartyOpening(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        partyId: c.req.param('partyId'),
+        payload: body,
+      });
+      if (res.status === 'updated') {
+        return c.json({ success: true, data: { partyId: res.partyId, role: res.role, openingPaisa: res.openingPaisa } }, 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: 'Party or role not found.' }, 404);
+      if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      return unavailable(c, res.message || 'Opening balance save unavailable.');
+    } catch { return unavailable(c, 'Opening balance save unavailable.'); }
+  });
+
+  // Delete/archive unused Party (zero balances + zero active ledger history)
+  app.post('/api/owner/parties/:partyId/delete', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerParty(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        partyId: c.req.param('partyId'),
+        reason: typeof body.reason === 'string' ? body.reason : '',
+      });
+      if (res.status === 'deleted') return c.json({ success: true, data: { partyId: res.partyId, deleted: true } }, 200);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: 'Party not found.' }, 404);
+      if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      return unavailable(c, res.message || 'Party delete unavailable.');
+    } catch { return unavailable(c, 'Party delete unavailable.'); }
   });
 }
