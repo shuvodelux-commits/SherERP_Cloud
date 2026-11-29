@@ -378,7 +378,12 @@ test('PR 3.5 RED/GREEN: DeleteEngine HTTP routes expose modules/deleted/daybook/
     assert.equal(del.status, 200);
     assert.equal(del.body.data.deleted, true);
 
-    const listed = await invoke('GET', '/api/owner/delete-engine/deleted', undefined, {}, { module: 'customers' });
+    const listedAll = await invoke('GET', '/api/owner/delete-engine/deleted');
+    assert.equal(listedAll.status, 200);
+    assert.equal(listedAll.body.data.length, 1);
+    assert.equal(listedAll.body.data[0].recordId, pay.entryId);
+
+    const listed = await invoke('POST', '/api/owner/delete-engine/deleted/query', { module: 'customers' });
     assert.equal(listed.status, 200);
     assert.equal(listed.body.data.length, 1);
     assert.equal(listed.body.data[0].recordId, pay.entryId);

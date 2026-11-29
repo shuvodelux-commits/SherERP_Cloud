@@ -327,3 +327,32 @@ test('Static guard: frontend never sends URL query strings to /api/owner/* and P
   );
   assert.match(partyUi, /hashParams\.set\('party'/);
 });
+
+test('T8 RED/GREEN: owner_delete_log unfiltered read uses idx_owner_delete_log_time (no temp B-tree sort) and src/modules has zero dead c.req.query calls', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    const plan = h.sqlite.prepare(`
+      EXPLAIN QUERY PLAN
+      SELECT delete_id, module_key, record_id, record_date, amount_paisa,
+             display_name, reason_text, actor_id, created_at_ms
+      FROM owner_delete_log
+      ORDER BY created_at_ms DESC, sequence DESC LIMIT 500
+    `).all();
+    const details = plan.map(r => String(r.detail || '')).join(' | ');
+    assert.match(details, /idx_owner_delete_log_time/, `Expected idx_owner_delete_log_time in plan, got: ${details}`);
+    assert.doesNotMatch(details, /TEMP B-TREE/i, `Unfiltered owner_delete_log read must not use TEMP B-TREE sort: ${details}`);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+
+  for (const entry of readdirSync('src/modules', { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+    const src = readFileSync(join('src/modules', entry.name), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /\bc\.req\.query\b/,
+      `src/modules/${entry.name} must not call c.req.query (protectLogin rejects URL query strings fail-closed)`
+    );
+  }
+});
