@@ -5,6 +5,7 @@
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
@@ -233,7 +234,7 @@ export async function readOwnerExpenseBootstrap(db) {
 
 export async function addOwnerExpense(scope, { token, ownerSubject, payload } = {}) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid expense payload.' };
-  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : new Date().toISOString().slice(0, 10);
+  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : dhakaTodayIso();
   const categoryId = cleanText(payload.categoryId ?? '', 40);
   const categoryName = cleanText(payload.categoryName ?? payload.category, 120);
   const payeeId = cleanText(payload.payeeId ?? '', 40);
@@ -431,7 +432,7 @@ export async function updateOwnerExpense(scope, { token, ownerSubject, expenseId
 
   const now = Math.max(Date.now(), Number(existing.updated_at_ms || 0) + 1);
   const actorId = 'google:' + String(ownerSubject || 'owner');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dhakaTodayIso(now);
   const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
 
   const sameMethod = oldMethod === newMethod && oldBankId === newBankId;
@@ -638,7 +639,7 @@ export async function addOwnerFinanceTransaction(scope, { token, ownerSubject, p
     ? FINANCE_TRANSACTION_SPECS[txType]
     : null;
   const amountPaisa = parsePositivePaisa(payload.amount);
-  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : new Date().toISOString().slice(0, 10);
+  const date = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : dhakaTodayIso();
   const paymentMethod = spec?.isOpening ? 'Cash' : normalizePaymentMethod(payload.paymentMethod);
   const bankAccountId = (!spec?.isOpening && paymentMethod === 'Bank') ? cleanText(payload.bankAccountId ?? '', 40) : '';
   const reference = cleanText(payload.reference ?? '', 120);

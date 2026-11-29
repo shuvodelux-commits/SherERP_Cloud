@@ -5,6 +5,7 @@
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const CUS_ID = /^CUS-[0-9]{6,}$/;
 const SUP_ID = /^SUP-[0-9]{6,}$/;
@@ -213,7 +214,7 @@ export async function receiveOwnerCustomerPayment(scope, {
   const normalizedMethod = normalizePaymentMethod(method);
   const cleanBank = normalizedMethod === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
   const cleanInv = cleanText(allocatedInvoiceId ?? '', 40);
-  const date = typeof payDate === 'string' && DATE_RE.test(payDate) ? payDate : new Date().toISOString().slice(0, 10);
+  const date = typeof payDate === 'string' && DATE_RE.test(payDate) ? payDate : dhakaTodayIso();
   if (amountPaisa === null || discountPaisa === null || cleanNote === null || cleanBank === null || cleanInv === null) {
     return { status: 'invalid', message: 'Valid positive payment amount is required.' };
   }
@@ -355,7 +356,7 @@ export async function refundOwnerCustomerAdvance(scope, {
   const cleanNote = cleanText(note ?? '', 250);
   const normalizedMethod = normalizePaymentMethod(method);
   const cleanBank = normalizedMethod === 'Bank' ? cleanText(bankAccountId ?? '', 40) : '';
-  const date = typeof payDate === 'string' && DATE_RE.test(payDate) ? payDate : new Date().toISOString().slice(0, 10);
+  const date = typeof payDate === 'string' && DATE_RE.test(payDate) ? payDate : dhakaTodayIso();
   if (amountPaisa === null || cleanNote === null || cleanBank === null) {
     return { status: 'invalid', message: 'Valid positive refund amount is required.' };
   }

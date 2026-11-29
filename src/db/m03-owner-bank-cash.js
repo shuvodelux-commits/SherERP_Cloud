@@ -476,7 +476,7 @@ export async function readOwnerCashReconciliationRows(db) {
   const rows = res.results.map(r => ({
     sessionId: 'CS-' + String(r.sequence).padStart(6, '0'),
     status: r.status,
-    date: new Date(r.started_at_ms).toISOString().slice(0, 10),
+    date: dhakaTodayIso(r.started_at_ms),
     openingCash: r.opening_paisa / 100,
     startedAt: new Date(r.started_at_ms).toISOString(),
     closedAt: r.closed_at_ms ? new Date(r.closed_at_ms).toISOString() : '',

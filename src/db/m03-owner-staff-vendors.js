@@ -6,6 +6,7 @@
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const ID_RE = /^[A-Z]{2,5}-[A-Za-z0-9_-]{3,28}$/;
 const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
@@ -481,7 +482,7 @@ export async function recordOwnerVendorEntry(scope, {
   if (typeof entryType !== 'string' || !VENDOR_ENTRY_TYPES.has(entryType)) {
     return { status: 'invalid', message: 'Invalid vendor entry type.' };
   }
-  const date = typeof entryDate === 'string' && DATE_RE.test(entryDate) ? entryDate : new Date().toISOString().slice(0, 10);
+  const date = typeof entryDate === 'string' && DATE_RE.test(entryDate) ? entryDate : dhakaTodayIso();
   const cleanNote = cleanText(note ?? '', 250);
   if (cleanNote === null) return { status: 'invalid', message: 'Invalid note.' };
 
