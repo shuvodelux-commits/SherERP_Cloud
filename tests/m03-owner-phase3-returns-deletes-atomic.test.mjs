@@ -714,3 +714,159 @@ test('T6 RED/GREEN: immutable MVP purchase/sale/return edits fail closed on fina
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T10 RED/GREEN: cumulative partial sales returns and purchase returns enforce SQL-atomic per-SKU quantity ceilings and purchase subtotal ceilings', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    const supId = h.seedSupplier({ name: 'T10 Supplier' });
+    const cs = h.seedOpenCashSession();
+
+    // Seed PUR-1 with 3 bags @ 450 = 1350, and PUR-2 with 5 bags @ 450 = 2250 (total stock = 8 bags).
+    const pur1 = h.seedCreditPurchase({
+      supplierId: supId, cashSequence: cs,
+      items: [{ productId: 'PRD-000001', productName: 'Cement', unit: 'Bag', qtyMicro: 3_000_000, unitPricePaisa: 45000, sellPricePaisa: 52000, unitRevision: 0 }],
+    });
+    h.seedCreditPurchase({
+      supplierId: supId, cashSequence: cs,
+      items: [{ productId: 'PRD-000001', productName: 'Cement', unit: 'Bag', qtyMicro: 5_000_000, unitPricePaisa: 45000, sellPricePaisa: 52000, unitRevision: 0 }],
+    });
+    // Seed Cash Sale INV-1 of 2 bags @ 520 = 1040 (stock: 8 -> 6, cash drawer = 1040).
+    const sale1 = h.seedCashSale({ cashSequence: cs, lotSequence: 1, qtyMicro: 2_000_000, unitPricePaisa: 52000 });
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 6_000_000);
+
+    // 1. Sales return batch #1: return 2 bags at discounted unitRefund 200 (total 400 <= 1040) -> succeeds, stock 6 -> 8.
+    const sr1 = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale1.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Partial discounted refund', items: [{ productId: 'PRD-000001', quantity: 2, unitRefund: 200 }],
+      },
+    });
+    assert.equal(sr1.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+
+    // 2. Sales return batch #2: try returning 1 more bag @ 200 (cumulative paisa 600 <= 1040, BUT cumulative qty 3 > 2 sold!) -> MUST fail with conflict!
+    const srOverQty = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale1.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Over-quantity attempt', items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 200 }],
+      },
+    });
+    assert.equal(srOverQty.status, 'conflict', 'Cumulative returned unit quantity must never exceed sold quantity');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+
+    // 3. Deleting active batch sr1 restores returnable unit quantity (stock 8 -> 6), so returning 1 bag now succeeds (stock 6 -> 7).
+    assert.equal((await deleteOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, returnId: sr1.batchId, reason: 'Replace with 1 bag',
+    })).status, 'deleted');
+    const srReplacement = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale1.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Valid 1 bag', items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 200 }],
+      },
+    });
+    assert.equal(srReplacement.status, 'created');
+    // Returning 1.5 more bags on a 2-bag invoice (1 + 1.5 = 2.5 > 2) must fail; returning 1 bag succeeds.
+    assert.equal((await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale1.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Fractional overflow', items: [{ productId: 'PRD-000001', quantity: 1.5, unitRefund: 100 }],
+      },
+    })).status, 'conflict');
+    assert.equal((await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale1.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Exact remaining 1 bag', items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 200 }],
+      },
+    })).status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+
+    // 4. Purchase return #1 on PUR-1 (3 bags @ 450 = 1350): return 2 bags @ 300 Cash (600) -> succeeds, stock 8 -> 6.
+    const pr1 = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: pur1.purchaseId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Partial purchase return', items: [{ productId: 'PRD-000001', quantity: 2, unitCost: 300 }],
+      },
+    });
+    assert.equal(pr1.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 6_000_000);
+
+    // 5. Purchase return #2 on PUR-1: try returning 2 more bags @ 300 Cash (stock 6 >= 2, cumulative paisa 1200 <= 1350, BUT cumulative qty 4 > 3 purchased!) -> MUST fail with conflict!
+    const prOverQty = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: pur1.purchaseId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Over-quantity purchase return', items: [{ productId: 'PRD-000001', quantity: 2, unitCost: 300 }],
+      },
+    });
+    assert.equal(prOverQty.status, 'conflict', 'Cumulative purchase return qty must never exceed purchased line qty');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 6_000_000);
+
+    // 6. Purchase return #3 on PUR-1: try returning remaining 1 bag @ 800 Cash (cumulative qty 3 <= 3, BUT cumulative paisa 600 + 800 = 1400 > 1350!) -> MUST fail with conflict!
+    const prOverPaisa = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: pur1.purchaseId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Over-subtotal cash refund', items: [{ productId: 'PRD-000001', quantity: 1, unitCost: 800 }],
+      },
+    });
+    assert.equal(prOverPaisa.status, 'conflict', 'Cumulative purchase return amount must never exceed purchase subtotal');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 6_000_000);
+
+    // 7. Purchase return #4 on PUR-1: valid remaining 1 bag @ 450 Cash (cum qty 3 <= 3, cum paisa 1050 <= 1350) -> succeeds, stock 6 -> 5.
+    const prOk = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: pur1.purchaseId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Valid remaining 1 bag', items: [{ productId: 'PRD-000001', quantity: 1, unitCost: 450 }],
+      },
+    });
+    assert.equal(prOk.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 5_000_000);
+
+    // 8. Cross-table cumulative qty guard: MVP single-SKU return (1 bag) + batch return (1.5 bags -> conflict, 1 bag -> created) on a 2-bag invoice.
+    const { postOwnerCashReturn } = await import('../src/db/m03-owner-mvp-cash-return.js');
+    h.seedProduct({ productId: 'PRD-000002', name: 'Steel Rod', unit: 'Kg' });
+    h.seedCreditPurchase({
+      supplierId: supId, cashSequence: cs,
+      items: [{ productId: 'PRD-000002', productName: 'Steel Rod', unit: 'Kg', qtyMicro: 3_000_000, unitPricePaisa: 9000, sellPricePaisa: 10000, unitRevision: 0 }],
+    });
+    const lot3 = h.sqlite.prepare(`SELECT sequence FROM owner_mvp_stock_lots WHERE product_id='PRD-000002'`).get().sequence;
+    const sale2 = h.seedCashSale({
+      cashSequence: cs, lotSequence: lot3, productId: 'PRD-000002', productName: 'Steel Rod', unit: 'Kg',
+      qtyMicro: 2_000_000, unitPricePaisa: 10000,
+    });
+    const todayDhaka = new Date(Date.now() + 21_600_000).toISOString().slice(0, 10);
+    const mvpRet = await postOwnerCashReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: 'a1010101-1010-4010-8010-101010101001',
+      payload: {
+        invoiceId: sale2.invoiceId, refundMethod: 'Cash', date: todayDhaka, reason: 'MVP partial', notes: '',
+        items: [{ productId: 'PRD-000002', qty: 1, price: '100' }],
+      },
+    });
+    assert.equal(mvpRet.status, 'created');
+    assert.equal((await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale2.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Cross-table over-qty', items: [{ productId: 'PRD-000002', quantity: 1.5, unitRefund: 50 }],
+      },
+    })).status, 'conflict');
+    assert.equal((await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale2.invoiceId, refundMethod: 'Cash', date: '2026-11-29',
+        reason: 'Exact remaining 1 kg after MVP return', items: [{ productId: 'PRD-000002', quantity: 1, unitRefund: 100 }],
+      },
+    })).status, 'created');
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});

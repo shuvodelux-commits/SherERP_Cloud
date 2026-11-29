@@ -15,6 +15,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 const QTY_RE = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
 const MICRO = 1_000_000;
+const ITEM_QTY_MICRO_SQL = `CAST(ROUND(CAST(COALESCE(json_extract(j.value, '$.quantity'), json_extract(j.value, '$.returnQty'), json_extract(j.value, '$.qty'), 0) AS REAL) * 1000000) AS INTEGER)`;
 const IMMUTABLE_FINANCIAL_KEYS = Object.freeze([
   'items', 'amount', 'totalAmount', 'grandTotal', 'subtotal',
   'discount', 'discountAmount', 'paidAmount', 'dueAmount',
@@ -237,11 +238,20 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
     productId, quantity, unitCost: unitPrice, lineTotal,
   })));
 
-  const extraConds = [];
-  const extraBinds = [];
+  const priorPurPaisaSql = `COALESCE((SELECT SUM(pr.total_paisa) FROM owner_purchase_returns pr WHERE pr.purchase_sequence=r.sequence AND pr.status='Active'), 0)`;
+  const priorPurQtySql = `COALESCE((
+    SELECT SUM(${ITEM_QTY_MICRO_SQL})
+    FROM owner_purchase_returns pr, json_each(pr.items_json) j
+    WHERE pr.purchase_sequence=r.sequence AND pr.status='Active'
+      AND json_type(pr.items_json)='array' AND json_type(j.value)='object'
+      AND json_extract(j.value, '$.productId')=pl.product_id
+  ), 0)`;
+
+  const extraConds = [`(r.subtotal_paisa - ${priorPurPaisaSql}) >= ?`];
+  const extraBinds = [totalPaisa];
   for (const it of parsed.items) {
     extraConds.push(
-      `EXISTS(SELECT 1 FROM owner_mvp_purchase_lines pl WHERE pl.purchase_sequence=r.sequence AND pl.product_id=? AND pl.quantity_micro >= ?)`,
+      `EXISTS(SELECT 1 FROM owner_mvp_purchase_lines pl WHERE pl.purchase_sequence=r.sequence AND pl.product_id=? AND (pl.quantity_micro - ${priorPurQtySql}) >= ?)`,
       `EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`
     );
     extraBinds.push(it.productId, it.qtyMicro, it.productId, it.qtyMicro);
@@ -550,15 +560,25 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
     ? `COALESCE((SELECT SUM(sr.total_paisa) FROM owner_mvp_sale_return_receipts sr WHERE sr.sale_sequence=r.sequence), 0)`
     : `0`;
   const priorBatchSql = `COALESCE((SELECT SUM(rb.total_paisa) FROM owner_return_batches rb WHERE rb.invoice_id=? AND rb.status='Active'), 0)`;
+  const priorSingleQtySql = hasSingleReturns
+    ? `COALESCE((SELECT SUM(sr.quantity_micro) FROM owner_mvp_sale_return_receipts sr WHERE sr.sale_sequence=r.sequence AND sr.product_id=r.product_id), 0)`
+    : `0`;
+  const priorBatchQtySql = `COALESCE((
+    SELECT SUM(${ITEM_QTY_MICRO_SQL})
+    FROM owner_return_batches rb, json_each(rb.items_json) j
+    WHERE rb.invoice_id=? AND rb.status='Active'
+      AND json_type(rb.items_json)='array' AND json_type(j.value)='object'
+      AND json_extract(j.value, '$.productId')=r.product_id
+  ), 0)`;
 
   const extraConds = [`(r.subtotal_paisa - (${priorSingleSql} + ${priorBatchSql})) >= ?`];
   const extraBinds = [payload.invoiceId, totalPaisa];
   for (const it of parsed.items) {
     extraConds.push(
-      `r.product_id = ? AND r.quantity_micro >= ?`,
+      `r.product_id = ? AND (r.quantity_micro - (${priorSingleQtySql} + ${priorBatchQtySql})) >= ?`,
       `EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)`
     );
-    extraBinds.push(it.productId, it.qtyMicro, it.productId);
+    extraBinds.push(it.productId, payload.invoiceId, it.qtyMicro, it.productId);
   }
   if (refundMethod === 'Cash') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
