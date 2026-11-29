@@ -98,9 +98,8 @@ export function registerOwnerDeleteEngineRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx) return unauth(c);
-    const mod = typeof c.req.query === 'function' ? (c.req.query('module') || '') : '';
     try {
-      const data = await readOwnerDeletedRecords(ctx.scope.shopDb, mod);
+      const data = await readOwnerDeletedRecords(ctx.scope.shopDb, '');
       return c.json({ success: true, data });
     } catch { return unavailable(c, 'Deleted records unavailable.'); }
   });

@@ -266,9 +266,8 @@ export function registerOwnerProductsMasterRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx) return unauth(c);
-    const productId = typeof c.req.query === 'function' ? (c.req.query('productId') || '') : '';
     try {
-      return c.json({ success: true, data: await readOwnerAllStockLots(ctx.scope.shopDb, { productId }) });
+      return c.json({ success: true, data: await readOwnerAllStockLots(ctx.scope.shopDb, {}) });
     } catch (e) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Stock lots unavailable.');
@@ -294,10 +293,8 @@ export function registerOwnerProductsMasterRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx) return unauth(c);
-    const productId = typeof c.req.query === 'function' ? (c.req.query('productId') || '') : '';
-    const type = typeof c.req.query === 'function' ? (c.req.query('type') || '') : '';
     try {
-      return c.json({ success: true, data: await readOwnerStockHistory(ctx.scope.shopDb, { productId, type }) });
+      return c.json({ success: true, data: await readOwnerStockHistory(ctx.scope.shopDb, {}) });
     } catch (e) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Stock history unavailable.');

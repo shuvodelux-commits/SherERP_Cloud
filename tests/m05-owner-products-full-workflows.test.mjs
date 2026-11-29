@@ -731,7 +731,7 @@ test('Workflow 5: Product status, Lots + Cost Correction, Stock History filterin
         unitRevision: 0,
       }],
     });
-    const lotsRes = await invoke('GET', `/api/owner/products/lots?productId=${p1Id}`);
+    const lotsRes = await invoke('POST', '/api/owner/products/lots/query', { productId: p1Id });
     assert.equal(lotsRes.status, 200);
     assert.equal(lotsRes.body.data.lots.length, 1);
 
@@ -744,13 +744,13 @@ test('Workflow 5: Product status, Lots + Cost Correction, Stock History filterin
     const lotsAfter = await readOwnerAllStockLots(h.shopDb, { productId: p1Id });
     assert.equal(lotsAfter.lots[0].unitCost, 93.5);
 
-    // Filter stock history by type=Opening and type=Purchase via HTTP
-    const histOpen = await invoke('GET', `/api/owner/products/history?productId=${p1Id}&type=Opening`);
+    // Filter stock history by type=Opening and type=Purchase via POST JSON query (zero query strings)
+    const histOpen = await invoke('POST', '/api/owner/products/history/query', { productId: p1Id, type: 'Opening' });
     assert.equal(histOpen.status, 200);
     assert.equal(histOpen.body.data.movements.length, 1);
     assert.equal(histOpen.body.data.movements[0].qtyDelta, 50);
 
-    const histAll = await invoke('GET', `/api/owner/products/history?productId=${p1Id}`);
+    const histAll = await invoke('POST', '/api/owner/products/history/query', { productId: p1Id });
     assert.equal(histAll.status, 200);
     assert.equal(histAll.body.data.movements.length, 3); // Opening + Product Edit + Purchase
 

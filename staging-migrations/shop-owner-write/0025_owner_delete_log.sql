@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS owner_delete_log (
 CREATE INDEX IF NOT EXISTS idx_owner_delete_log_module_time
   ON owner_delete_log(module_key, created_at_ms DESC, sequence DESC);
 -- next statement
+CREATE INDEX IF NOT EXISTS idx_owner_delete_log_time
+  ON owner_delete_log(created_at_ms DESC, sequence DESC);
+-- next statement
 CREATE TRIGGER IF NOT EXISTS owner_delete_log_no_update
 BEFORE UPDATE ON owner_delete_log
 BEGIN
