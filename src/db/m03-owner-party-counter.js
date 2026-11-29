@@ -17,11 +17,24 @@ function normalizePaymentMethod(raw) {
   return raw === 'Bank' || raw === 'Mobile Banking' ? 'Bank' : 'Cash';
 }
 
-const DERIVED_CUS_DUE_SQL = `c.opening_paisa + COALESCE((
+function customerOpeningSql(hasOpenings, alias = 'c') {
+  return hasOpenings
+    ? `COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id=${alias}.customer_id), ${alias}.opening_paisa)`
+    : `${alias}.opening_paisa`;
+}
+
+function derivedCustomerDueSql({ hasLedger, hasOpenings, alias = 'c' }) {
+  if (!hasLedger) {
+    return hasOpenings
+      ? `COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id=${alias}.customer_id), ${alias}.current_due_paisa)`
+      : `${alias}.current_due_paisa`;
+  }
+  return `${customerOpeningSql(hasOpenings, alias)} + COALESCE((
   SELECT SUM(l.debit_paisa - l.credit_paisa)
   FROM owner_customer_ledger l
-  WHERE l.customer_id=c.customer_id AND l.status='Active'
+  WHERE l.customer_id=${alias}.customer_id AND l.status='Active'
 ), 0)`;
+}
 
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
@@ -67,11 +80,16 @@ async function authContext(scope, token) {
 export async function readOwnerCustomerDetail(db, customerId) {
   if (typeof customerId !== 'string' || !CUS_ID.test(customerId)) throw new TypeError('Invalid Customer ID');
   if (!await hasTable(db, 'owner_customer_master')) return null;
-  const hasLedger = await hasTable(db, 'owner_customer_ledger');
-  const dueExpr = hasLedger ? DERIVED_CUS_DUE_SQL : 'c.current_due_paisa';
+  const [hasLedger, hasOpenings] = await Promise.all([
+    hasTable(db, 'owner_customer_ledger'),
+    hasTable(db, 'owner_customer_openings'),
+  ]);
+  const openExpr = customerOpeningSql(hasOpenings, 'c');
+  const dueExpr = derivedCustomerDueSql({ hasLedger, hasOpenings, alias: 'c' });
   const row = await db.prepare(`
     SELECT c.customer_id, p.display_name, p.phone, p.address, c.father_name,
            c.relation_type, c.notes, c.status, c.opening_paisa,
+           (${openExpr}) AS effective_opening_paisa,
            (${dueExpr}) AS derived_due_paisa, c.current_due_paisa
     FROM owner_customer_master c
     JOIN parties p ON p.party_id=c.party_id
@@ -89,6 +107,9 @@ export async function readOwnerCustomerDetail(db, customerId) {
       `).bind(customerId).all())?.results || [])
     : [];
 
+  const effectiveOpeningPaisa = Number.isSafeInteger(row.effective_opening_paisa)
+    ? row.effective_opening_paisa
+    : (Number.isSafeInteger(row.opening_paisa) ? row.opening_paisa : 0);
   const netDuePaisa = Number.isSafeInteger(row.derived_due_paisa)
     ? row.derived_due_paisa
     : (Number.isSafeInteger(row.current_due_paisa) ? row.current_due_paisa : 0);
@@ -104,7 +125,7 @@ export async function readOwnerCustomerDetail(db, customerId) {
       'Father Name': row.father_name || '',
       'Relation Type': row.relation_type || 'Father',
       Notes: row.notes || '',
-      'Opening Balance': row.opening_paisa / 100,
+      'Opening Balance': effectiveOpeningPaisa / 100,
       'Current Due': netDuePaisa / 100,
       'Due Receivable': dueReceivablePaisa / 100,
       'Customer Credit': customerCreditPaisa / 100,
@@ -161,10 +182,11 @@ export async function deleteOwnerCustomer(scope, { token, customerId } = {}) {
   if (typeof customerId !== 'string' || !CUS_ID.test(customerId)) return { status: 'invalid', message: 'Invalid Customer ID.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
-  const hasLedger = await hasTable(auth.db, 'owner_customer_ledger');
-  const zeroBalanceClause = hasLedger
-    ? `(opening_paisa + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=owner_customer_master.customer_id AND l.status='Active'), 0)) = 0`
-    : `current_due_paisa = 0`;
+  const [hasLedger, hasOpenings] = await Promise.all([
+    hasTable(auth.db, 'owner_customer_ledger'),
+    hasTable(auth.db, 'owner_customer_openings'),
+  ]);
+  const zeroBalanceClause = `(${derivedCustomerDueSql({ hasLedger, hasOpenings, alias: 'owner_customer_master' })}) = 0`;
 
   const [upd, gate] = await auth.db.batch([
     auth.db.prepare(`
@@ -205,7 +227,9 @@ export async function receiveOwnerCustomerPayment(scope, {
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const totalCreditPaisa = amountPaisa + discountPaisa;
 
-  const discountGuard = `(? = 0 OR (${DERIVED_CUS_DUE_SQL}) >= ?)`;
+  const hasOpenings = await hasTable(auth.db, 'owner_customer_openings');
+  const dueSql = derivedCustomerDueSql({ hasLedger: true, hasOpenings, alias: 'c' });
+  const discountGuard = `(? = 0 OR (${dueSql}) >= ?)`;
   const stmts = [];
   if (normalizedMethod === 'Cash') {
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
@@ -344,7 +368,9 @@ export async function refundOwnerCustomerAdvance(scope, {
   const entryId = nextOwnerRecordId('CRF-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
-  const creditGuard = `-(${DERIVED_CUS_DUE_SQL}) >= ?`;
+  const hasOpenings = await hasTable(auth.db, 'owner_customer_openings');
+  const dueSql = derivedCustomerDueSql({ hasLedger: true, hasOpenings, alias: 'c' });
+  const creditGuard = `-(${dueSql}) >= ?`;
   const stmts = [];
   if (normalizedMethod === 'Cash') {
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
@@ -561,8 +587,11 @@ export async function readOwnerCounterBootstrap(db) {
 
 export async function readOwnerCounterCustomers(db) {
   if (!await hasTable(db, 'owner_customer_master')) return [];
-  const hasLedger = await hasTable(db, 'owner_customer_ledger');
-  const dueExpr = hasLedger ? DERIVED_CUS_DUE_SQL : 'c.current_due_paisa';
+  const [hasLedger, hasOpenings] = await Promise.all([
+    hasTable(db, 'owner_customer_ledger'),
+    hasTable(db, 'owner_customer_openings'),
+  ]);
+  const dueExpr = derivedCustomerDueSql({ hasLedger, hasOpenings, alias: 'c' });
   const res = await db.prepare(`
     SELECT c.customer_id, p.display_name, p.phone,
            (${dueExpr}) AS derived_due_paisa, c.current_due_paisa
