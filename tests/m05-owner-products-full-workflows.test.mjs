@@ -1090,3 +1090,170 @@ test('Workflow 8: Duplicate product flow, Inactive/Active preservation & multi-u
     h.close();
   }
 });
+
+test('T3 RED/GREEN: replay recovers opening stock without clobbering metadata, adjustOwnerProductStock is single-batch atomic, updateOwnerProduct CAS guards concurrent stock changes, and Stock History includes returns & vendor movements', async () => {
+  const { createOwnerProduct } = await import('../src/db/m03-owner-product-create.js');
+  const { addOwnerVendor, recordOwnerVendorEntry } = await import('../src/db/m03-owner-staff-vendors.js');
+  const h = await openRealOwnerShopDb();
+  const TODAY = new Date(Date.now() + 21_600_000).toISOString().slice(0, 10);
+  try {
+    const cs = h.seedOpenCashSession();
+    const supId = h.seedSupplier({ name: 'T3 Supplier' });
+    await addOwnerProductUnit(h.scope, { token: h.token, name: 'Piece', nameBn: 'পিস', shortName: 'pcs' });
+
+    // 1. Replay recovery: simulate Batch 1 (createOwnerProduct) succeeding and Batch 2 failing before opening stock/metadata wrote.
+    const opRecover = '99999999-9999-4999-8999-999999999101';
+    const baseInput = {
+      operationId: opRecover,
+      name: 'Recovered Tile',
+      brand: 'RAK',
+      category: 'Uncategorized',
+      unit: 'Piece',
+      barcode: 'REC-01',
+      purchasePrice: '30',
+      sellingPrice: '40',
+      stock: '0',
+      minStock: '5',
+      productType: 'Standard',
+      components: [],
+    };
+    const coreOnly = await createOwnerProduct(h.scope, { token: h.token, ownerSubject: h.ownerSubject, input: baseInput });
+    assert.equal(coreOnly.status, 'created');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?`).get(coreOnly.id), undefined);
+
+    // Retry via createOwnerProductWithMetadata with same operationId -> MUST recover opening stock (25) + Bangla name!
+    const recovered = await createOwnerProductWithMetadata(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { ...baseInput, stock: '25', nameBn: 'রিকভার্ড টাইলস' },
+    });
+    assert.equal(recovered.status, 'replayed');
+    assert.equal(recovered.stock, 25);
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?`).get(coreOnly.id).quantity_micro, 25_000_000);
+    assert.equal(h.sqlite.prepare(`SELECT name_bn FROM owner_product_metadata WHERE product_id=?`).get(coreOnly.id).name_bn, 'রিকভার্ড টাইলস');
+
+    // Edit Bangla name, then replay same operationId again -> MUST NOT double-credit stock and MUST NOT clobber edited metadata!
+    assert.equal((await updateOwnerProduct(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, productId: coreOnly.id,
+      payload: { name: 'Recovered Tile', nameBn: 'আপডেটেড নাম', purchasePrice: '30', sellingPrice: '40', minStock: '5' },
+    })).status, 'updated');
+    const replayAgain = await createOwnerProductWithMetadata(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { ...baseInput, stock: '25', nameBn: 'রিকভার্ড টাইলস' },
+    });
+    assert.equal(replayAgain.status, 'replayed');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?`).get(coreOnly.id).quantity_micro, 25_000_000);
+    assert.equal(h.sqlite.prepare(`SELECT name_bn FROM owner_product_metadata WHERE product_id=?`).get(coreOnly.id).name_bn, 'আপডেটেড নাম');
+
+    // 2. adjustOwnerProductStock MUST run stock update + owner_stock_movements insert in ONE single db.batch() call (both + and -).
+    let batchCount = 0;
+    const countedScope = {
+      ...h.scope,
+      shopDb: {
+        prepare: sql => h.shopDb.prepare(sql),
+        batch: stmts => { batchCount += 1; return h.shopDb.batch(stmts); },
+      },
+    };
+    const adjAdd = await adjustOwnerProductStock(countedScope, {
+      token: h.token, ownerSubject: h.ownerSubject, productId: coreOnly.id, delta: 5, reason: 'Recount +5',
+    });
+    assert.equal(adjAdd.status, 'adjusted');
+    assert.equal(adjAdd.stock, 30);
+    assert.equal(batchCount, 1, 'Positive adjustOwnerProductStock must execute stock + movement in one db.batch()');
+
+    batchCount = 0;
+    const adjSub = await adjustOwnerProductStock(countedScope, {
+      token: h.token, ownerSubject: h.ownerSubject, productId: coreOnly.id, delta: -4, reason: 'Damage -4', movementType: 'Damage',
+    });
+    assert.equal(adjSub.status, 'adjusted');
+    assert.equal(adjSub.stock, 26);
+    assert.equal(batchCount, 1, 'Negative adjustOwnerProductStock must execute stock + movement in one db.batch()');
+
+    // Over-decrement must fail with conflict and log zero new movements.
+    const movBeforeFail = h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_stock_movements WHERE product_id=?`).get(coreOnly.id).n;
+    const adjFail = await adjustOwnerProductStock(countedScope, {
+      token: h.token, ownerSubject: h.ownerSubject, productId: coreOnly.id, delta: -999, reason: 'Overdraw',
+    });
+    assert.equal(adjFail.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_stock_movements WHERE product_id=?`).get(coreOnly.id).n, movBeforeFail);
+
+    // Pre-auth oracle guard on adjustOwnerProductStock with parts + missing product + bad token -> 'denied' (not 'conflict').
+    const badAuthAdj = await adjustOwnerProductStock(h.scope, {
+      token: 'f'.repeat(64), ownerSubject: h.ownerSubject, productId: 'PRD-999999', parts: { Piece: 1 }, reason: 'Probe',
+    });
+    assert.equal(badAuthAdj.status, 'denied');
+
+    // 3. updateOwnerProduct CAS guard: concurrent stock change between preflight read and batch MUST return 'conflict' without overwriting stock!
+    let injectedRace = false;
+    const racedScope = {
+      ...h.scope,
+      shopDb: {
+        prepare(sql) {
+          const stmt = h.shopDb.prepare(sql);
+          if (!sql.includes('FROM owner_mvp_product_stock WHERE product_id=?')) return stmt;
+          return {
+            ...stmt,
+            bind(...args) {
+              const bound = stmt.bind(...args);
+              return {
+                ...bound,
+                async first() {
+                  const row = await bound.first();
+                  if (!injectedRace) {
+                    injectedRace = true;
+                    // Simulate concurrent sale reducing stock from 26 -> 20 after updateOwnerProduct read 26!
+                    h.sqlite.prepare(`UPDATE owner_mvp_product_stock SET quantity_micro=20000000 WHERE product_id=?`).run(coreOnly.id);
+                  }
+                  return row;
+                },
+              };
+            },
+          };
+        },
+        batch: stmts => h.shopDb.batch(stmts),
+      },
+    };
+    const racedUpd = await updateOwnerProduct(racedScope, {
+      token: h.token, ownerSubject: h.ownerSubject, productId: coreOnly.id,
+      payload: { name: 'Recovered Tile Raced', purchasePrice: '30', sellingPrice: '40', minStock: '5', stock: '50' },
+    });
+    assert.equal(racedUpd.status, 'conflict', 'Concurrent stock mutation during updateOwnerProduct must fail closed with conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?`).get(coreOnly.id).quantity_micro, 20_000_000);
+
+    // 4. Stock History completeness: includes Purchase Return (-), Batch Sales Return (+), and Vendor Issue (-) / Return Received (+).
+    const pur = h.seedCreditPurchase({
+      supplierId: supId, cashSequence: cs, date: TODAY,
+      items: [{ productId: coreOnly.id, productName: 'Recovered Tile', unit: 'Piece', qtyMicro: 10_000_000, unitPricePaisa: 3000, sellPricePaisa: 4000, unitRevision: 0 }],
+    });
+    const sale = h.seedCashSale({
+      cashSequence: cs, lotSequence: 1, productId: coreOnly.id, productName: 'Recovered Tile', unitName: 'Piece',
+      qtyMicro: 5_000_000, unitPricePaisa: 4000,
+    });
+    assert.equal((await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { purchaseId: pur.purchaseId, refundMethod: 'Supplier Credit', date: TODAY, reason: 'Broken', items: [{ productId: coreOnly.id, quantity: 2, unitCost: 30 }] },
+    })).status, 'created');
+    assert.equal((await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { invoiceId: sale.invoiceId, refundMethod: 'Cash', date: TODAY, reason: 'Excess', items: [{ productId: coreOnly.id, quantity: 1, unitRefund: 40 }] },
+    })).status, 'created');
+    const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Hist Vendor' } });
+    assert.equal((await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id,
+      entryType: 'Vendor Issue', items: [{ productId: coreOnly.id, quantity: 3, unitValue: 40 }], entryDate: TODAY,
+    })).status, 'created');
+    assert.equal((await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id,
+      entryType: 'Vendor Return Received', items: [{ productId: coreOnly.id, quantity: 1, unitValue: 40 }], entryDate: TODAY,
+    })).status, 'created');
+
+    const hist = await readOwnerStockHistory(h.shopDb, { productId: coreOnly.id });
+    assert.ok(hist.movements.some(m => m.type === 'Return' && m.qtyDelta === -2 && m.reference.startsWith('PRT-')), 'Stock history must include Purchase Returns (-2)');
+    assert.ok(hist.movements.some(m => m.type === 'Return' && m.qtyDelta === 1 && m.reference.startsWith('SRB-')), 'Stock history must include Sales Return Batches (+1)');
+    assert.ok(hist.movements.some(m => m.type === 'Vendor' && m.qtyDelta === -3 && m.reference.startsWith('VLE-')), 'Stock history must include Vendor Issue (-3)');
+    assert.ok(hist.movements.some(m => m.type === 'Vendor' && m.qtyDelta === 1 && m.reference.startsWith('VLE-')), 'Stock history must include Vendor Return Received (+1)');
+
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
