@@ -385,3 +385,82 @@ test('PR 3.5 RED/GREEN: DeleteEngine HTTP routes expose modules/deleted/daybook/
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T1 RED/GREEN: Store Credit batch return requires active customer, validates sold SKU, fails closed on corrupt items_json, and deleteOwnerSalesReturn atomically reverses customer credit', async () => {
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    h.seedProduct({ productId: 'PRD-000002', name: 'Rod', unit: 'Kg' });
+    h.seedSupplier();
+    const cusId = h.seedCustomer({ name: 'Credit Return Buyer', phone: '01799000011' });
+    const cs = h.seedOpenCashSession();
+    h.seedCreditPurchase({ cashSequence: cs });
+    const sale = h.seedCashSale({ cashSequence: cs, lotSequence: 1 }); // 2 bags PRD-000001 @ 520 = 1040
+
+    // 1. Store Credit without customerId must fail closed (invalid) instead of silently dropping customer credit.
+    const noCus = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale.invoiceId, refundMethod: 'Store Credit', date: '2026-11-28',
+        items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 520 }],
+      },
+    });
+    assert.equal(noCus.status, 'invalid');
+
+    // 2. Returning a product not sold on the invoice must fail with conflict (zero stock mutation).
+    const wrongSku = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale.invoiceId, refundMethod: 'Store Credit', customerId: cusId, date: '2026-11-28',
+        items: [{ productId: 'PRD-000002', quantity: 1, unitRefund: 100 }],
+      },
+    });
+    assert.equal(wrongSku.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000002'`).get(), undefined);
+
+    // 3. Valid Store Credit return posts customer credit (-520.00 due) and restores stock 8 -> 9.
+    const scRet = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale.invoiceId, refundMethod: 'Store Credit', customerId: cusId, date: '2026-11-28',
+        reason: 'Damaged bag', items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 520 }],
+      },
+    });
+    assert.equal(scRet.status, 'created');
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusId)).customer['Current Due'], -520);
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 9_000_000);
+
+    // 4. Deleting the Store Credit return must atomically cancel the customer credit row back to 0 and revert stock 9 -> 8.
+    const delSc = await deleteOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, returnId: scRet.batchId, reason: 'Entered by mistake',
+    });
+    assert.equal(delSc.status, 'deleted');
+    assert.equal((await readOwnerCustomerDetail(h.shopDb, cusId)).customer['Current Due'], 0);
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 8_000_000);
+
+    // 5. Purchase return must reject SKUs not present on the target purchase.
+    const pur = h.seedCreditPurchase({ cashSequence: cs }); // PRD-000001 only
+    const wrongPurSku = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: pur.purchaseId, refundMethod: 'Supplier Credit', date: '2026-11-28',
+        items: [{ productId: 'PRD-000002', quantity: 1, unitCost: 100 }],
+      },
+    });
+    assert.equal(wrongPurSku.status, 'conflict');
+
+    // 6. Malformed items_json on return batch must fail closed instead of deleting without stock reversal.
+    const badBatchId = 'SRB-99999999';
+    h.sqlite.prepare(`
+      INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
+      VALUES (?, ?, '2026-11-28', 'Cash', 52000, '[]', 'Corrupt empty', 'Active', 'google:owner-test-1', ?)
+    `).run(badBatchId, sale.invoiceId, Date.now());
+    const badDel = await deleteOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, returnId: badBatchId, reason: 'Try delete corrupt',
+    });
+    assert.equal(badDel.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT status FROM owner_return_batches WHERE batch_id=?`).get(badBatchId).status, 'Active');
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
