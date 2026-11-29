@@ -11,6 +11,10 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^-?(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 const ACCOUNT_TYPES = new Set(['Bank', 'MFS', 'CashEquivalent', 'Other']);
 
+function dhakaTodayIso(ms = Date.now()) {
+  return new Date(ms + 21_600_000).toISOString().slice(0, 10);
+}
+
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
   WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
@@ -205,7 +209,7 @@ export async function transferOwnerBankAccounts(scope, { token, ownerSubject, pa
   const toId = payload.toAccountId;
   const amountPaisa = parsePaisa(payload.amount, { allowNegative: false, allowZero: false });
   const date = typeof payload.date === 'string' && DATE_RE.test(payload.date)
-    ? payload.date : new Date().toISOString().slice(0, 10);
+    ? payload.date : dhakaTodayIso();
   const reference = cleanText(payload.reference ?? '', 120);
   const notes = cleanText(payload.notes ?? '', 250);
   if (typeof fromId !== 'string' || !BANK_ID.test(fromId) || typeof toId !== 'string' || !BANK_ID.test(toId) ||
@@ -310,7 +314,7 @@ export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payl
   const direction = payload.direction === 'debit' || payload.type === 'Withdrawal' ? 'debit' : 'credit';
   const amountPaisa = parsePaisa(payload.amount, { allowNegative: false, allowZero: false });
   const date = typeof payload.date === 'string' && DATE_RE.test(payload.date)
-    ? payload.date : new Date().toISOString().slice(0, 10);
+    ? payload.date : dhakaTodayIso();
   const entryType = cleanText(payload.type ?? (direction === 'debit' ? 'Manual Debit' : 'Manual Credit'), 80) || 'Manual Entry';
   const reference = cleanText(payload.reference ?? '', 120);
   const description = cleanText(payload.description ?? '', 250);
@@ -348,7 +352,7 @@ export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payl
   return { status: 'created', entryId };
 }
 
-export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryId, reason = '' } = {}) {
+export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryId, reason = '', deleteLog = null } = {}) {
   if (typeof entryId !== 'string' || !ENTRY_ID.test(entryId)) return { status: 'invalid', message: 'Invalid bank entry ID.' };
   const cleanReason = cleanText(reason, 250);
   if (!cleanReason) return { status: 'invalid', message: 'Reversal reason is required.' };
@@ -356,20 +360,33 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
   if (!auth) return { status: 'denied' };
 
   const orig = await auth.db.prepare(`
-    SELECT entry_id, bank_account_id, debit_paisa, credit_paisa, is_reversed, reversal_of
+    SELECT entry_id, bank_account_id, entry_date, debit_paisa, credit_paisa, description_text, is_reversed, reversal_of
     FROM owner_bank_book WHERE entry_id=? LIMIT 1
   `).bind(entryId).first();
-  if (!orig) return { status: 'not-found' };
-  if (orig.reversal_of) return { status: 'conflict', message: 'Reversal entries cannot be reversed.' };
-  if (orig.is_reversed === 1) return { status: 'conflict', message: 'Entry was already reversed.' };
+  if (!orig) {
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+  }
+  if (orig.reversal_of || orig.is_reversed === 1) {
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    return orig.reversal_of
+      ? { status: 'conflict', message: 'Reversal entries cannot be reversed.' }
+      : { status: 'conflict', message: 'Entry was already reversed.' };
+  }
+
+  const wantDeleteLog = Boolean(deleteLog && typeof deleteLog.deleteId === 'string' && deleteLog.deleteId);
+  if (wantDeleteLog && !await hasTable(auth.db, 'owner_delete_log')) {
+    throw new Error('owner_delete_log table required for atomic deletion');
+  }
 
   const now = Date.now();
   const revId = nextOwnerRecordId('BKE-REV-', now);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dhakaTodayIso(now);
   const deltaPaisa = orig.debit_paisa - orig.credit_paisa;
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
-  const results = await auth.db.batch([
+  const stmts = [
     auth.db.prepare(`
       UPDATE owner_bank_book SET is_reversed=1
       WHERE entry_id=? AND is_reversed=0 AND reversal_of='' AND ${AUTH}
@@ -387,8 +404,29 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
       WHERE account_id=? AND ${AUTH}
         AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
     `).bind(deltaPaisa, orig.bank_account_id, ...auth.bindings, revId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
+  ];
+
+  if (wantDeleteLog) {
+    const amt = Math.max(Number(orig.debit_paisa || 0), Number(orig.credit_paisa || 0));
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_delete_log(
+          delete_id, module_key, record_id, record_date, amount_paisa, display_name,
+          reason_text, snapshot_json, actor_id, created_at_ms
+        )
+        SELECT ?, 'bank', ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(
+        deleteLog.deleteId, entryId, orig.entry_date || today, amt,
+        orig.description_text || entryId, cleanReason,
+        JSON.stringify({ reversalEntryId: revId }), actorId, now,
+        ...auth.bindings, revId
+      )
+    );
+  }
+  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+
+  const results = await auth.db.batch(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Bank reversal unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) return { status: 'conflict', message: 'Entry already reversed.' };
@@ -487,7 +525,7 @@ export async function postOwnerCashBookEntry(scope, {
   const cleanDesc = cleanText(description ?? '', 250);
   const cleanNotes = cleanText(notes ?? '', 250);
   const date = typeof entryDate === 'string' && DATE_RE.test(entryDate)
-    ? entryDate : new Date().toISOString().slice(0, 10);
+    ? entryDate : dhakaTodayIso();
   const opId = operationId === null || operationId === undefined || operationId === ''
     ? null
     : (typeof operationId === 'string' && OP_ID_RE.test(operationId) ? operationId : undefined);

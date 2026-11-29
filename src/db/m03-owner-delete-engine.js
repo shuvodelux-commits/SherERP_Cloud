@@ -60,6 +60,10 @@ const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 const QTY_RE = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
 const MICRO = 1_000_000;
 
+function dhakaTodayIso(ms = Date.now()) {
+  return new Date(ms + 21_600_000).toISOString().slice(0, 10);
+}
+
 const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
   WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
@@ -304,7 +308,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
   const now = Date.now();
   const auditId = nextOwnerRecordId('DEA-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dhakaTodayIso(now);
   const auditGuard = `EXISTS(SELECT 1 FROM owner_delete_engine_audit WHERE audit_id=?)`;
 
   if (kind === 'customer-payment' && await hasTable(auth.db, 'owner_customer_ledger')) {
@@ -735,7 +739,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
   const now = Date.now();
   const delId = nextOwnerRecordId('DEL-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dhakaTodayIso(now);
 
   // Immutable MVP receipts cannot be deleted — enforce fail-closed conflict after auth.
   if (mod === 'sale' || mod === 'purchase' || mod === 'supplier-payment') {
@@ -747,28 +751,13 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
     };
   }
 
-  // Bank transaction deletion delegates to atomic reverseOwnerBankEntry + appends owner_delete_log.
+  // Bank transaction deletion delegates atomically to reverseOwnerBankEntry with owner_delete_log in one batch.
   if (mod === 'bank') {
     const rev = await reverseOwnerBankEntry(scope, {
       token, ownerSubject, entryId: recordId, reason: cleanReason || 'Deleted bank entry',
+      deleteLog: { deleteId: delId },
     });
     if (rev.status !== 'reversed') return rev;
-    if (await hasTable(auth.db, 'owner_delete_log')) {
-      const orig = await auth.db.prepare(`
-        SELECT entry_id, entry_date, debit_paisa, credit_paisa, description_text
-        FROM owner_bank_book WHERE entry_id=? LIMIT 1
-      `).bind(recordId).first();
-      const amt = orig ? Math.max(Number(orig.debit_paisa || 0), Number(orig.credit_paisa || 0)) : 0;
-      await auth.db.batch([
-        auth.db.prepare(`
-          INSERT INTO owner_delete_log(
-            delete_id, module_key, record_id, record_date, amount_paisa, display_name,
-            reason_text, snapshot_json, actor_id, created_at_ms
-          )
-          SELECT ?, 'bank', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${AUTH}
-        `).bind(delId, recordId, orig?.entry_date || today, amt, orig?.description_text || recordId, cleanReason || 'Deleted bank entry', JSON.stringify({ reversalEntryId: rev.reversalEntryId }), actorId, now, ...auth.bindings),
-      ]);
-    }
     return { status: 'deleted', deleteId: delId, recordId, moduleKey: 'bank', reversalEntryId: rev.reversalEntryId };
   }
 
@@ -781,10 +770,19 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
-    if (row.status !== 'Active') return { status: 'conflict', message: 'Expense already cancelled.' };
+    if (row.status !== 'Active') {
+      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Expense already cancelled.' } : { status: 'denied' };
+    }
     const isCash = row.payment_method !== 'Bank';
     const amt = Number(row.amount_paisa);
-    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+    if (isCash && !hasCashBook) {
+      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gateRow?.allowed === 1
+        ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash expense.' }
+        : { status: 'denied' };
+    }
     return runAtomicDeleteWithLog(auth, {
       delId, logModuleKey: 'expense', recordId, recordDate: row.expense_date, amountPaisa: amt,
       displayName: row.category_name + (row.payee_name ? ' - ' + row.payee_name : ''),
@@ -849,13 +847,22 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
-    if (row.status !== 'Active') return { status: 'conflict', message: 'Finance transaction already cancelled.' };
+    if (row.status !== 'Active') {
+      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Finance transaction already cancelled.' } : { status: 'denied' };
+    }
     const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, row.tx_type)
       ? FINANCE_TRANSACTION_SPECS[row.tx_type]
       : { isOpening: false, cashDirection: 'in' };
     const isCash = !spec.isOpening && row.payment_method !== 'Bank';
     const amt = Number(row.amount_paisa);
-    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+    if (isCash && spec.cashDirection !== 'none' && !hasCashBook) {
+      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gateRow?.allowed === 1
+        ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash finance transaction.' }
+        : { status: 'denied' };
+    }
     const reverseDebit = spec.cashDirection === 'in' ? amt : 0;
     const reverseCredit = spec.cashDirection === 'out' ? amt : 0;
 
@@ -903,14 +910,23 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
-    if (row.status !== 'Active') return { status: 'conflict', message: 'Customer ledger entry already cancelled.' };
+    if (row.status !== 'Active') {
+      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Customer ledger entry already cancelled.' } : { status: 'denied' };
+    }
     const isRefund = row.entry_type === 'Advance Refund';
     const cashAmt = isRefund
       ? Number(row.debit_paisa || 0)
       : Math.max(0, Number(row.credit_paisa || 0) - Number(row.discount_paisa || 0));
     const isCash = row.payment_method === 'Cash' && cashAmt > 0;
     const isBank = row.payment_method === 'Bank' && cashAmt > 0;
-    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+    if (isCash && !hasCashBook) {
+      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gateRow?.allowed === 1
+        ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash customer ledger entry.' }
+        : { status: 'denied' };
+    }
 
     return runAtomicDeleteWithLog(auth, {
       delId, logModuleKey: 'customers', recordId, recordDate: row.entry_date, amountPaisa: cashAmt,
@@ -1028,25 +1044,48 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
     const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
     return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
-  if (row.status !== 'Active') return { status: 'conflict', message: 'Vendor ledger entry already deleted.' };
+  if (row.status !== 'Active') {
+    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Vendor ledger entry already deleted.' } : { status: 'denied' };
+  }
 
   const amt = Number(row.amount_paisa || 0);
   const et = row.entry_type;
   const isCash = (et === 'Vendor Pay' || et === 'Vendor Receipt') && row.payment_method !== 'Bank' && amt > 0;
   const isBank = (et === 'Vendor Pay' || et === 'Vendor Receipt') && row.payment_method === 'Bank' && amt > 0;
-  const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+  const isStockVendorEntry = et === 'Vendor Return' || et === 'Vendor Issue' || et === 'Vendor Return Received';
+  const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+  if (isCash && !hasCashBook) {
+    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gateRow?.allowed === 1
+      ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash vendor transaction.' }
+      : { status: 'denied' };
+  }
 
   const parsedItems = [];
+  let itemsValid = true;
   try {
     const rawItems = JSON.parse(row.items_json || '[]');
-    if (Array.isArray(rawItems)) {
+    if (!Array.isArray(rawItems) || (isStockVendorEntry && rawItems.length === 0)) {
+      itemsValid = false;
+    } else {
       for (const it of rawItems) {
         const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
         const qm = parseMicroQty(it?.quantity ?? it?.qty);
-        if (PRODUCT_ID.test(pid) && qm !== null) parsedItems.push({ productId: pid, qtyMicro: qm });
+        if (!PRODUCT_ID.test(pid) || qm === null) {
+          if (isStockVendorEntry) { itemsValid = false; break; }
+          continue;
+        }
+        parsedItems.push({ productId: pid, qtyMicro: qm });
       }
     }
-  } catch { /* ignore malformed historical json */ }
+  } catch { itemsValid = !isStockVendorEntry; }
+  if (isStockVendorEntry && !itemsValid) {
+    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gateRow?.allowed === 1
+      ? { status: 'conflict', message: 'Corrupt or empty vendor item list; stock reversal aborted.' }
+      : { status: 'denied' };
+  }
 
   const preConds = [`EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=? AND status='Active')`];
   const preBinds = [recordId];
