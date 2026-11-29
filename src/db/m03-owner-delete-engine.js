@@ -643,16 +643,65 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
   }
 
   // Audited fallback for immutable MVP supplier-payment and stock vendor edit kinds.
-  const [ins, gate] = await auth.db.batch([
+  if (kind === 'supplier-payment') {
+    const m = recordId.match(/^SPY-([0-9]{6,})$/);
+    if (!m) {
+      const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+      return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+    }
+    const seq = Number(m[1]);
+    const [ins, gate] = await auth.db.batch([
+      auth.db.prepare(`
+        INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
+        SELECT ?, ?, ?, ?, ?, ?, ?
+        WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_mvp_supplier_cash_payment_receipts WHERE sequence=?)
+        RETURNING audit_id
+      `).bind(auditId, kind, recordId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq),
+      auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    ]);
+    if (!ins?.success || !gate?.success) throw new Error('Edit engine update unavailable');
+    if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (!ins.results?.length) return { status: 'not-found' };
+    return { status: 'updated', kind, recordId, auditId };
+  }
+
+  if (payload.items !== undefined) {
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    return {
+      status: 'conflict',
+      message: 'Stock vendor line items cannot be modified directly; delete and re-record the entry.',
+    };
+  }
+  const hasNotesEdit = payload.notes !== undefined || payload.note !== undefined;
+  const newVendorNotes = hasNotesEdit ? cleanText(payload.notes ?? payload.note ?? '', 250) : null;
+  if (hasNotesEdit && newVendorNotes === null) {
+    return { status: 'invalid', message: 'Invalid vendor notes.' };
+  }
+  const fallbackStmts = [
     auth.db.prepare(`
       INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
-      SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${AUTH}
+      SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE ${AUTH}
+        AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=? AND status='Active')
       RETURNING audit_id
-    `).bind(auditId, kind, recordId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Edit engine update unavailable');
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    `).bind(auditId, kind, recordId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, recordId),
+  ];
+  if (hasNotesEdit) {
+    fallbackStmts.push(
+      auth.db.prepare(`
+        UPDATE owner_vendor_ledger SET notes_text=?
+        WHERE entry_id=? AND status='Active' AND ${AUTH} AND ${auditGuard}
+      `).bind(newVendorNotes, recordId, ...auth.bindings, auditId)
+    );
+  }
+  fallbackStmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  const fallbackRes = await auth.db.batch(fallbackStmts);
+  if (fallbackRes.some(r => r?.success !== true)) throw new Error('Edit engine update unavailable');
+  const fallbackGate = fallbackRes[fallbackRes.length - 1];
+  if (fallbackGate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!fallbackRes[0]?.results?.length) return { status: 'not-found' };
   return { status: 'updated', kind, recordId, auditId };
 }
 

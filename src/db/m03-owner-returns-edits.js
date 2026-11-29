@@ -15,6 +15,17 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 const QTY_RE = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/;
 const MICRO = 1_000_000;
+const IMMUTABLE_FINANCIAL_KEYS = Object.freeze([
+  'items', 'amount', 'totalAmount', 'grandTotal', 'subtotal',
+  'discount', 'discountAmount', 'paidAmount', 'dueAmount',
+  'paymentMethod', 'method', 'refundMethod', 'unitPrice',
+  'unitCost', 'unitRefund', 'quantity', 'qty',
+  'bankAccountId', 'supplierId', 'customerId',
+]);
+
+function hasImmutableFinancialMutation(payload) {
+  return IMMUTABLE_FINANCIAL_KEYS.some(k => payload[k] !== undefined);
+}
 
 function dhakaTodayIso(ms = Date.now()) {
   return new Date(ms + 21_600_000).toISOString().slice(0, 10);
@@ -140,6 +151,14 @@ export async function updateOwnerPurchase(scope, { token, ownerSubject, purchase
   if (reason === null) return { status: 'invalid', message: 'Invalid reason.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  if (hasImmutableFinancialMutation(payload)) {
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    return {
+      status: 'conflict',
+      message: 'Immutable MVP purchase receipts cannot have financial or item fields edited directly; use purchase returns or offsetting entries.',
+    };
+  }
   const seq = Number(m[1]);
   const now = Date.now();
   const logId = nextOwnerRecordId('LOG-PUR-', now);
@@ -418,6 +437,14 @@ export async function updateOwnerSale(scope, { token, ownerSubject, invoiceId, p
   if (reason === null) return { status: 'invalid', message: 'Invalid reason.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  if (hasImmutableFinancialMutation(payload)) {
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    return {
+      status: 'conflict',
+      message: 'Immutable MVP sale receipts cannot have financial or item fields edited directly; use sales returns or offsetting entries.',
+    };
+  }
   const seq = Number(m[1]);
   const now = Date.now();
   const logId = nextOwnerRecordId('LOG-INV-', now);
@@ -741,20 +768,58 @@ export async function updateOwnerSalesReturn(scope, { token, ownerSubject, paylo
   if (reason === null) return { status: 'invalid', message: 'Invalid reason.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  if (hasImmutableFinancialMutation(payload)) {
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    return {
+      status: 'conflict',
+      message: 'Sales return financial and item fields cannot be edited directly; delete and re-record the return batch.',
+    };
+  }
   const now = Date.now();
   const logId = nextOwnerRecordId('LOG-RET-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
-  const [ins, gate] = await auth.db.batch([
-    auth.db.prepare(`
-      INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
-      SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ? WHERE ${AUTH}
-      RETURNING log_id
-    `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
-  ]);
-  if (!ins?.success || !gate?.success) throw new Error('Sales return update unavailable');
+  const stmts = [];
+  if (returnId.startsWith('SRB-')) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+        SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+        WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
+        RETURNING log_id
+      `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, returnId),
+      auth.db.prepare(`
+        UPDATE owner_return_batches SET reason_text=?
+        WHERE batch_id=? AND status='Active' AND ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)
+      `).bind(reason, returnId, ...auth.bindings, logId)
+    );
+  } else {
+    const rm = returnId.match(/^RET-([0-9]{6,})$/);
+    if (!rm) {
+      const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+      return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+    }
+    const seq = Number(rm[1]);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+        SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+        WHERE ${AUTH}
+          AND EXISTS(SELECT 1 FROM owner_mvp_sale_return_receipts WHERE sequence=?)
+        RETURNING log_id
+      `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq)
+    );
+  }
+  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+
+  const results = await auth.db.batch(stmts);
+  if (results.some(r => r?.success !== true)) throw new Error('Sales return update unavailable');
+  const gate = results[results.length - 1];
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) return { status: 'not-found' };
   return { status: 'updated', returnId, logId };
 }
 
