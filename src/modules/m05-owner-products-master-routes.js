@@ -11,9 +11,11 @@ import {
   addOwnerProductCategory,
   updateOwnerProductCategory,
   setOwnerProductCategoryStatus,
+  deleteOwnerProductCategory,
   addOwnerProductUnit,
   updateOwnerProductUnit,
   setOwnerProductUnitStatus,
+  deleteOwnerProductUnit,
   readOwnerProductLots,
   readOwnerAllStockLots,
   readOwnerStockHistory,
@@ -73,7 +75,7 @@ export function registerOwnerProductsMasterRoutes(
       return mapWriteResult(
         c,
         res,
-        { id: res.id, nameBn: res.nameBn || '', unitConfig: res.unitConfig || null },
+        { id: res.id, nameBn: res.nameBn || '', unitConfig: res.unitConfig || null, stock: res.stock ?? 0 },
         'Product create unavailable.'
       );
     } catch { return unavailable(c, 'Product create unavailable.'); }
@@ -86,8 +88,18 @@ export function registerOwnerProductsMasterRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = await updateOwnerProduct(ctx.scope, { token: ctx.token, productId: body.productId, payload: body.payload });
-      return mapWriteResult(c, res, { productId: res.productId }, 'Product update unavailable.');
+      const res = await updateOwnerProduct(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        productId: body.productId,
+        payload: body.payload,
+      });
+      return mapWriteResult(
+        c,
+        res,
+        { productId: res.productId, ...(res.stock !== undefined ? { stock: res.stock } : {}) },
+        'Product update unavailable.'
+      );
     } catch { return unavailable(c, 'Product update unavailable.'); }
   });
 
@@ -169,6 +181,18 @@ export function registerOwnerProductsMasterRoutes(
     } catch { return unavailable(c, 'Category status update unavailable.'); }
   });
 
+  app.post('/api/owner/products/categories/delete', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerProductCategory(ctx.scope, { token: ctx.token, categoryId: body.categoryId });
+      return mapWriteResult(c, res, { id: res.id, deleted: true }, 'Category delete unavailable.');
+    } catch { return unavailable(c, 'Category delete unavailable.'); }
+  });
+
   app.post('/api/owner/products/units', protectLogin, limitBody, async c => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
@@ -224,6 +248,18 @@ export function registerOwnerProductsMasterRoutes(
       const res = await setOwnerProductUnitStatus(ctx.scope, { token: ctx.token, unitId: body.unitId, status: body.status });
       return mapWriteResult(c, res, { id: res.id, status: res.unitStatus }, 'Unit status update unavailable.');
     } catch { return unavailable(c, 'Unit status update unavailable.'); }
+  });
+
+  app.post('/api/owner/products/units/delete', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerProductUnit(ctx.scope, { token: ctx.token, unitId: body.unitId });
+      return mapWriteResult(c, res, { id: res.id, deleted: true }, 'Unit delete unavailable.');
+    } catch { return unavailable(c, 'Unit delete unavailable.'); }
   });
 
   app.get('/api/owner/products/lots', protectLogin, async c => {

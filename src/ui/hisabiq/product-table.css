@@ -369,6 +369,24 @@
 #hpt-modal-host .hpt-btn-primary:hover {
   background:var(--hds-primary-hover);border-color:var(--hds-primary-hover);
 }
+#page-products.hpt-page .hpt-btn-danger,
+#hpt-modal-host .hpt-btn-danger {
+  background:var(--hds-danger-bg);color:var(--hds-danger);border-color:var(--hds-danger);font-weight:600;
+}
+#page-products.hpt-page .hpt-btn-danger:hover,
+#hpt-modal-host .hpt-btn-danger:hover {
+  background:var(--hds-danger);color:#ffffff;
+}
+#page-products.hpt-page .hpt-btn-danger-outline {
+  border-color:var(--hds-border);background:var(--hds-card);color:var(--hds-danger);
+}
+#page-products.hpt-page .hpt-btn-danger-outline:hover {
+  background:var(--hds-danger-bg);border-color:var(--hds-danger);
+}
+#hpt-modal-host .hpt-check-line {
+  display:flex;align-items:center;gap:8px;font-size:13px;color:var(--hds-foreground);cursor:pointer;
+}
+#hpt-modal-host .hpt-check-line input {width:16px;height:16px;accent-color:var(--hds-primary)}
 #page-products.hpt-page .hpt-subpanel {
   border:1px solid var(--hds-border);border-radius:12px;
   background:var(--hds-card);box-shadow:var(--hds-shadow-card);overflow:hidden;

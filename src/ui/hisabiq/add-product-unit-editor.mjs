@@ -154,6 +154,7 @@ function mountEditor(){
  const noPostNote=$('hapu-nopost');
  let everActivated=false;
  let lastValidUnitConfig=null;
+ let lastValidOpeningBase=null;
 
  const isLiveMultiUnitEnabled=()=>
    globalThis.__ownerProductsMasterEnabled===true &&
@@ -181,6 +182,7 @@ function mountEditor(){
  }
 
  function hydrateFromProduct(product){
+   const editing=Boolean(globalThis.prodState?.editingId);
    const bnInput=$('prodNameBn');
    if(bnInput)bnInput.value=String(product?.['Product Name BN']||'');
    const cfg=product?.['Unit Config'];
@@ -209,6 +211,27 @@ function mountEditor(){
        outerToggle.setAttribute('aria-expanded','false');
        outerToggle.textContent='＋ Add another unit';
      }
+     if(editing){
+       const curQty=Math.max(0,Math.round(Number(product?.['Current Stock']??0)||0));
+       const packFactor=Math.max(1,Math.round(Number(first?.relationQty||1)));
+       if(second){
+         const outerFactor=Math.max(1,Math.round(Number(second.relationQty||1)));
+         const perOuter=outerFactor*packFactor;
+         const outerQty=Math.floor(curQty/perOuter);
+         const rem=curQty%perOuter;
+         $('hapu-opening-outer').value=String(outerQty);
+         $('hapu-opening-packs').value=String(Math.floor(rem/packFactor));
+         $('hapu-opening-pieces').value=String(rem%packFactor);
+       }else{
+         $('hapu-opening-outer').value='0';
+         $('hapu-opening-packs').value=String(Math.floor(curQty/packFactor));
+         $('hapu-opening-pieces').value=String(curQty%packFactor);
+       }
+     }else{
+       $('hapu-opening-outer').value='0';
+       $('hapu-opening-packs').value='0';
+       $('hapu-opening-pieces').value='0';
+     }
      if(cfg.coverage?.areaPerPiece){
        areaEnable.checked=true;
        $('hapu-area-size').value=String(cfg.coverage.areaPerPiece);
@@ -226,6 +249,9 @@ function mountEditor(){
      outerToggle.textContent='＋ Add another unit';
      areaEnable.checked=false;
      packSellInput.value='';
+     $('hapu-opening-outer').value='0';
+     $('hapu-opening-packs').value='0';
+     $('hapu-opening-pieces').value='0';
      render();
    }
  }
@@ -237,7 +263,10 @@ function mountEditor(){
    container.hidden=bundle;
    // In non-live fixtures, editing products cannot switch to multi-unit.
    enable.disabled=bundle||(!live&&editing);
-   if(live)base.disabled=editing;
+   if(live){
+     base.disabled=editing;
+     stock.disabled=false;
+   }
    const multi=enable.checked&&!bundle&&(live||!editing);
    detail.hidden=!multi;
    liveOptions.hidden=!live;
@@ -273,6 +302,7 @@ function mountEditor(){
    }
 
    lastValidUnitConfig=null;
+   lastValidOpeningBase=null;
    try{
      if(!multi){
        if(live){
@@ -345,6 +375,10 @@ function mountEditor(){
        conversions,
        ...(area?{coverage:{areaPerPiece:areaAmount,unit:'Sqft'}}:{}),
      };
+     lastValidOpeningBase=totalPieces.toString();
+     if(live&&stock){
+       stock.value=lastValidOpeningBase;
+     }
 
      $('hapu-result').classList.remove('hapu-error');
      $('hapu-result').replaceChildren();
@@ -373,6 +407,7 @@ function mountEditor(){
    nameBn:String($('prodNameBn')?.value||'').trim(),
    hasUnitEditor:true,
    unitConfig:enable.checked&&type.value!=='Bundle'?lastValidUnitConfig:null,
+   openingStock:enable.checked&&type.value!=='Bundle'?lastValidOpeningBase:null,
  });
  globalThis.__hisabiqHydrateProductModal_=hydrateFromProduct;
 
