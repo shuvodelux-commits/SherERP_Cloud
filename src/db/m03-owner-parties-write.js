@@ -72,14 +72,27 @@ async function authContext(scope, token) {
   };
 }
 
-async function nextRangeId(db, table, col, prefix) {
-  const glob = prefix + '5[0-9][0-9][0-9][0-9][0-9]';
-  const row = await db.prepare(`
-    SELECT MAX(CAST(substr(${col}, ${prefix.length + 1}) AS INTEGER)) AS mx
-    FROM ${table} WHERE ${col} GLOB ?
-  `).bind(glob).first();
-  const base = Number.isSafeInteger(row?.mx) && row.mx >= 500000 ? row.mx : 500000;
-  return prefix + String(base + 1).padStart(6, '0');
+const RANGE_ID_QUERIES = Object.freeze({
+  'PTY-': `SELECT MAX(CAST(substr(party_id, 5) AS INTEGER)) AS mx FROM parties WHERE party_id GLOB 'PTY-5[0-9][0-9][0-9][0-9][0-9]'`,
+  'CUS-': `SELECT MAX(CAST(substr(customer_id, 5) AS INTEGER)) AS mx FROM owner_customer_master WHERE customer_id GLOB 'CUS-5[0-9][0-9][0-9][0-9][0-9]'`,
+  'SUP-': `SELECT MAX(CAST(substr(supplier_id, 5) AS INTEGER)) AS mx FROM owner_supplier_master WHERE supplier_id GLOB 'SUP-5[0-9][0-9][0-9][0-9][0-9]'`,
+});
+const rangeHighWater = new WeakMap();
+
+async function nextRangeId(db, prefix, minBump = 0) {
+  const sql = RANGE_ID_QUERIES[prefix];
+  if (!sql) throw new TypeError('Unsupported range prefix');
+  const row = await db.prepare(sql).first();
+  const dbMax = Number.isSafeInteger(row?.mx) && row.mx >= 500000 ? row.mx : 500000;
+  let perDb = rangeHighWater.get(db);
+  if (!perDb) {
+    perDb = { 'PTY-': 500000, 'CUS-': 500000, 'SUP-': 500000 };
+    rangeHighWater.set(db, perDb);
+  }
+  const next = Math.max(dbMax, perDb[prefix], minBump) + 1;
+  if (next > 599999) throw new Error('Party range ID ceiling reached');
+  perDb[prefix] = next;
+  return prefix + String(next).padStart(6, '0');
 }
 
 /**
@@ -181,14 +194,14 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
 
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const partyId = await nextRangeId(auth.db, 'parties', 'party_id', 'PTY-');
+  const partyId = await nextRangeId(auth.db, 'PTY-');
   const sourceIds = {};
 
   if (roles.includes('Customer')) {
-    sourceIds.Customer = await nextRangeId(auth.db, 'owner_customer_master', 'customer_id', 'CUS-');
+    sourceIds.Customer = await nextRangeId(auth.db, 'CUS-');
   }
   if (roles.includes('Supplier')) {
-    sourceIds.Supplier = await nextRangeId(auth.db, 'owner_supplier_master', 'supplier_id', 'SUP-');
+    sourceIds.Supplier = await nextRangeId(auth.db, 'SUP-');
   }
   if (roles.includes('Vendor')) {
     sourceIds.Vendor = nextOwnerRecordId('VND-', now);
@@ -376,9 +389,12 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
     const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
     return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
-  const partyExists = await auth.db.prepare(`SELECT 1 AS ok FROM parties WHERE party_id=? LIMIT 1`).bind(partyId).first();
+  const partyExists = await auth.db.prepare(`SELECT 1 AS ok FROM parties WHERE party_id=? AND status='ACTIVE' LIMIT 1`).bind(partyId).first();
   if (partyExists?.ok !== 1) {
-    return { status: 'conflict', message: 'Standalone legacy record must be migrated before multi-role editing.' };
+    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1
+      ? { status: 'conflict', message: 'Standalone legacy record must be migrated before multi-role editing.' }
+      : { status: 'denied' };
   }
 
   const displayName = payload.displayName !== undefined || payload.name !== undefined
@@ -423,15 +439,18 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       WHERE name_key=? AND status='Active' AND party_id != ? LIMIT 1
     `).bind(supNameKey, partyId).first();
     if (dup) {
-      return { status: 'conflict', message: 'Another active Supplier already uses this name.' };
+      const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      return gate?.allowed === 1
+        ? { status: 'conflict', message: 'Another active Supplier already uses this name.' }
+        : { status: 'denied' };
     }
   }
 
   if (attachRoles.includes('Customer')) {
-    nextSourceIds.Customer = await nextRangeId(auth.db, 'owner_customer_master', 'customer_id', 'CUS-');
+    nextSourceIds.Customer = await nextRangeId(auth.db, 'CUS-');
   }
   if (attachRoles.includes('Supplier')) {
-    nextSourceIds.Supplier = await nextRangeId(auth.db, 'owner_supplier_master', 'supplier_id', 'SUP-');
+    nextSourceIds.Supplier = await nextRangeId(auth.db, 'SUP-');
   }
   if (attachRoles.includes('Vendor')) {
     nextSourceIds.Vendor = nextOwnerRecordId('VND-', now);
@@ -455,7 +474,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
   const stmts = [
     auth.db.prepare(`
       UPDATE parties SET display_name=?, phone=?, address=?, updated_at=?
-      WHERE party_id=? AND ${AUTH}
+      WHERE party_id=? AND status='ACTIVE' AND ${AUTH}
       RETURNING party_id
     `).bind(displayName, phone, address, nowIso, partyId, ...auth.bindings),
   ];

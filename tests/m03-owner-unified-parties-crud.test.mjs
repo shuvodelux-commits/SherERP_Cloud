@@ -323,3 +323,147 @@ test('Slice 1 RED/GREEN: Unified Parties HTTP routes enforce 404/401/403 guards,
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T4 RED/GREEN: concurrent createOwnerParty is collision-free, updateOwnerParty closes pre-auth oracles, Supplier advance & Vendor running ledgers are exact, >500 ledgers return newest rows, and Analytics/Parties aggregate Finance in SQL', async () => {
+  const { addOwnerVendor } = await import('../src/db/m03-owner-staff-vendors.js');
+  const { loadOwnerOperationalSnapshot } = await import('../src/db/m03-owner-analytics-snapshot.js');
+  const h = await openRealOwnerShopDb();
+  const realNow = Date.now;
+  try {
+    h.seedOpenCashSession({ openingPaisa: 100000 });
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
+
+    // 1. Concurrent same-millisecond createOwnerParty burst must produce distinct PTY-5 / CUS-5 / SUP-5 IDs (zero collisions).
+    const fixedNow = realNow();
+    Date.now = () => fixedNow;
+    const [pA, pB, pC] = await Promise.all([
+      createOwnerParty(h.scope, {
+        token: h.token, ownerSubject: h.ownerSubject,
+        input: { operationId: '33333333-1111-4111-8111-111111111101', displayName: 'Burst One', roles: ['Customer', 'Supplier'] },
+      }),
+      createOwnerParty(h.scope, {
+        token: h.token, ownerSubject: h.ownerSubject,
+        input: { operationId: '33333333-1111-4111-8111-111111111102', displayName: 'Burst Two', roles: ['Customer', 'Supplier'] },
+      }),
+      createOwnerParty(h.scope, {
+        token: h.token, ownerSubject: h.ownerSubject,
+        input: { operationId: '33333333-1111-4111-8111-111111111103', displayName: 'Burst Three', roles: ['Customer'] },
+      }),
+    ]);
+    Date.now = realNow;
+    assert.equal(pA.status, 'created');
+    assert.equal(pB.status, 'created');
+    assert.equal(pC.status, 'created');
+    assert.equal(new Set([pA.partyId, pB.partyId, pC.partyId]).size, 3);
+    assert.equal(new Set([pA.sourceIds.Customer, pB.sourceIds.Customer, pC.sourceIds.Customer]).size, 3);
+    assert.equal(new Set([pA.sourceIds.Supplier, pB.sourceIds.Supplier]).size, 2);
+
+    // 2. Pre-auth status oracle guard in updateOwnerParty: invalid token must return 'denied' (not 'conflict') on duplicate Supplier name and standalone vendor.
+    const badToken = 'f'.repeat(64);
+    const dupProbe = await updateOwnerParty(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, partyId: pB.partyId,
+      payload: { displayName: 'Burst One' },
+    });
+    assert.equal(dupProbe.status, 'denied');
+
+    const standaloneVnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Standalone Legacy Vendor' } });
+    const dirWithStandalone = await readOwnerPartiesDirectory(h.shopDb, { includeCustomers: true });
+    const standaloneParty = dirWithStandalone.parties.find(p => p.sourceIds.Vendor === standaloneVnd.id);
+    assert.ok(standaloneParty);
+    const standaloneProbe = await updateOwnerParty(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, partyId: standaloneParty.partyId,
+      payload: { displayName: 'Tamper' },
+    });
+    assert.equal(standaloneProbe.status, 'denied');
+
+    // 3. Supplier ledger must include negative signed_opening_paisa (Supplier Advance).
+    h.sqlite.prepare(`
+      INSERT INTO owner_supplier_opening_checkpoints(
+        supplier_id, operation_id, actor_id, signed_opening_paisa, as_of_date, created_at_ms
+      ) VALUES (?, '44444444-1111-4111-8111-111111111101', 'google:owner-test-1', -50000, '2026-11-20', ?)
+    `).run(pA.sourceIds.Supplier, Date.now());
+    const supLed = await readOwnerPartyRoleLedger(h.shopDb, pA.partyId, 'Supplier');
+    assert.equal(supLed.openingBalancePaisa, -50000);
+    assert.equal(supLed.closingBalancePaisa, -50000);
+    assert.equal(supLed.entries.length, 1);
+    assert.equal(supLed.entries[0].creditPaisa, 50000);
+
+    // 4. Vendor ledger must compute chronological running balances per side (not stamp final balance on every row).
+    h.seedCreditPurchase({ supplierId: pA.sourceIds.Supplier, cashSequence: 1 }); // 10 bags stock
+    const vParty = await createOwnerParty(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { operationId: '33333333-1111-4111-8111-111111111104', displayName: 'Running Vendor', roles: ['Vendor'] },
+    });
+    assert.equal(vParty.status, 'created');
+    h.sqlite.prepare(`UPDATE owner_vendors SET payable_paisa=100000 WHERE vendor_id=?`).run(vParty.sourceIds.Vendor);
+    assert.equal((await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vParty.sourceIds.Vendor,
+      entryType: 'Vendor Issue', items: [{ productId: 'PRD-000001', quantity: 1, unitValue: 500 }], entryDate: '2026-11-26',
+    })).status, 'created');
+    assert.equal((await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vParty.sourceIds.Vendor,
+      entryType: 'Vendor Receipt', amount: '200', method: 'Cash', entryDate: '2026-11-27',
+    })).status, 'created');
+    assert.equal((await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vParty.sourceIds.Vendor,
+      entryType: 'Vendor Pay', amount: '150', method: 'Cash', entryDate: '2026-11-28',
+    })).status, 'created');
+    const vLed = await readOwnerPartyRoleLedger(h.shopDb, vParty.partyId, 'Vendor');
+    assert.equal(vLed.entries.length, 3);
+    // Newest first: Vendor Pay (payable 850), Vendor Receipt (receivable 300), Vendor Issue (receivable 500)
+    assert.equal(vLed.entries[0].kind, 'Vendor Pay');
+    assert.equal(vLed.entries[0].balancePaisa, 85000);
+    assert.equal(vLed.entries[1].kind, 'Vendor Receipt');
+    assert.equal(vLed.entries[1].balancePaisa, 30000);
+    assert.equal(vLed.entries[2].kind, 'Vendor Issue');
+    assert.equal(vLed.entries[2].balancePaisa, 50000);
+
+    // 5. Customer ledger with 505 entries must return the NEWEST 500 entries, exact closingBalancePaisa, and complete === false.
+    const insCusLed = h.sqlite.prepare(`
+      INSERT INTO owner_customer_ledger(
+        entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+        discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+        status, actor_id, created_at_ms
+      ) VALUES (?, ?, '2026-11-28', 'Sale', 100, 0, 0, '', '', '', 'Bulk', 'Active', 'google:owner-test-1', ?)
+    `);
+    const baseMs = Date.now();
+    for (let i = 1; i <= 505; i++) {
+      insCusLed.run(`CSL-BULK-${String(i).padStart(4, '0')}`, pC.sourceIds.Customer, baseMs + i);
+    }
+    const cusLed = await readOwnerPartyRoleLedger(h.shopDb, pC.partyId, 'Customer');
+    assert.equal(cusLed.complete, false);
+    assert.equal(cusLed.entries.length, 500);
+    assert.equal(cusLed.closingBalancePaisa, 50500);
+    assert.equal(cusLed.entries[0].entryId, 'CSL-BULK-0505');
+    assert.equal(cusLed.entries[0].balancePaisa, 50500);
+    assert.equal(cusLed.entries[499].entryId, 'CSL-BULK-0006');
+    assert.equal(cusLed.entries[499].balancePaisa, 600);
+
+    // 6. SQL Finance aggregation: >2,000 finance transactions must NOT truncate in loadOwnerOperationalSnapshot or readOwnerPartiesDirectory.
+    const finParty = await createOwnerParty(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      input: { operationId: '33333333-1111-4111-8111-111111111105', displayName: 'Heavy Lender', roles: ['Lender'] },
+    });
+    const insFin = h.sqlite.prepare(`
+      INSERT INTO owner_finance_transactions(
+        finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
+        payment_method, bank_account_id, reference_text, notes_text,
+        status, actor_id, created_at_ms, updated_at_ms
+      ) VALUES (?, '2026-11-28', ?, 'Lender', 'Opening Loan', 100, 'Cash', '', '', '', 'Active', 'google:owner-test-1', ?, ?)
+    `);
+    for (let i = 1; i <= 2005; i++) {
+      insFin.run(`FIN-BULK-${String(i).padStart(4, '0')}`, finParty.sourceIds.Lender, baseMs + i, baseMs + i);
+    }
+    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: '2026-11-28' });
+    assert.equal(snap.financeSummary.outstandingLoan, 2005);
+    assert.equal(snap.dashboardStats.outstandingLoan, 2005);
+    const dirFin = await readOwnerPartiesDirectory(h.shopDb, { includeCustomers: true });
+    const lenderRow = dirFin.parties.find(p => p.partyId === finParty.partyId);
+    assert.equal(lenderRow.roleBalances[0].payablePaisa, 200500);
+
+    h.assertIntegrity();
+  } finally {
+    Date.now = realNow;
+    h.close();
+  }
+});
