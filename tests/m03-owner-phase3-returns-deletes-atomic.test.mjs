@@ -594,3 +594,118 @@ test('T5 RED/GREEN: deleteOwnerRecord product clearStock=true clears stock atomi
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T6 RED/GREEN: immutable MVP purchase/sale/return edits fail closed on financial mutations, enforce record existence, and persist mutable return-batch reason & vendor notes', async () => {
+  const {
+    updateOwnerPurchase,
+    updateOwnerSale,
+    updateOwnerSalesReturn,
+  } = await import('../src/db/m03-owner-returns-edits.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
+    const supId = h.seedSupplier({ name: 'T6 Supplier' });
+    const cs = h.seedOpenCashSession();
+    const pur = h.seedCreditPurchase({ supplierId: supId, cashSequence: cs });
+    const sale = h.seedCashSale({ cashSequence: cs, lotSequence: 1 });
+    const rb = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale.invoiceId, refundMethod: 'Cash', date: '2026-11-28',
+        reason: 'Initial reason', items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: 520 }],
+      },
+    });
+    assert.equal(rb.status, 'created');
+
+    // 1. Financial/item mutations on immutable MVP purchase/sale/return must fail closed with 'conflict' (zero audit rows written).
+    const badPurFin = await updateOwnerPurchase(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: pur.purchaseId,
+      payload: { reason: 'Change cost', items: [{ productId: 'PRD-000001', quantity: 5, unitCost: 400 }] },
+    });
+    assert.equal(badPurFin.status, 'conflict');
+
+    const badSaleFin = await updateOwnerSale(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, invoiceId: sale.invoiceId,
+      payload: { reason: 'Change price', grandTotal: 900 },
+    });
+    assert.equal(badSaleFin.status, 'conflict');
+
+    const badRetFin = await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { returnId: rb.batchId, reason: 'Change refund', totalAmount: 300 },
+    });
+    assert.equal(badRetFin.status, 'conflict');
+
+    assert.equal(h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_transaction_edit_log`).get().n, 0);
+
+    // Pre-auth guard: invalid token with financial fields must return 'denied' (not 'conflict').
+    const badToken = 'f'.repeat(64);
+    assert.equal((await updateOwnerPurchase(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, purchaseId: pur.purchaseId,
+      payload: { reason: 'Probe', amount: 100 },
+    })).status, 'denied');
+    assert.equal((await updateOwnerSale(h.scope, {
+      token: badToken, ownerSubject: h.ownerSubject, invoiceId: sale.invoiceId,
+      payload: { reason: 'Probe', amount: 100 },
+    })).status, 'denied');
+
+    // 2. updateOwnerSalesReturn must reject non-existent returnId with 'not-found' (no phantom audit rows).
+    assert.equal((await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { returnId: 'RET-999999', reason: 'Ghost return' },
+    })).status, 'not-found');
+    assert.equal((await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { returnId: 'SRB-999999', reason: 'Ghost batch' },
+    })).status, 'not-found');
+    assert.equal(h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_transaction_edit_log`).get().n, 0);
+
+    // Valid reason edit on active SRB- batch succeeds AND updates owner_return_batches.reason_text.
+    const okRetUpd = await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { returnId: rb.batchId, reason: 'Verified damaged bag' },
+    });
+    assert.equal(okRetUpd.status, 'updated');
+    assert.equal(
+      h.sqlite.prepare(`SELECT reason_text FROM owner_return_batches WHERE batch_id=?`).get(rb.batchId).reason_text,
+      'Verified damaged bag'
+    );
+
+    // 3. updateOwnerEditableRecord fallback must verify record existence (no phantom audit rows for missing SPY-/VLE-)
+    //    and reject stock-item mutations on immutable stock vendor entries while persisting notes.
+    assert.equal((await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      kind: 'supplier-payment', recordId: 'SPY-999999', payload: { reason: 'Ghost supplier pay' },
+    })).status, 'not-found');
+    assert.equal((await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      kind: 'vendor-issue', recordId: 'VLE-999999', payload: { reason: 'Ghost vendor issue' },
+    })).status, 'not-found');
+    assert.equal(h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_delete_engine_audit`).get().n, 0);
+
+    const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'T6 Vendor' } });
+    const vIssue = await recordOwnerVendorEntry(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, vendorId: vnd.id,
+      entryType: 'Vendor Issue', items: [{ productId: 'PRD-000001', quantity: 1, unitValue: 500 }], entryDate: '2026-11-28',
+    });
+    assert.equal(vIssue.status, 'created');
+    assert.equal((await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      kind: 'vendor-issue', recordId: vIssue.entryId,
+      payload: { reason: 'Try change qty', items: [{ productId: 'PRD-000001', quantity: 5, unitValue: 500 }] },
+    })).status, 'conflict');
+
+    const okVendorNote = await updateOwnerEditableRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      kind: 'vendor-issue', recordId: vIssue.entryId,
+      payload: { reason: 'Add delivery note', notes: 'Delivered to site B' },
+    });
+    assert.equal(okVendorNote.status, 'updated');
+    assert.equal(
+      h.sqlite.prepare(`SELECT notes_text FROM owner_vendor_ledger WHERE entry_id=?`).get(vIssue.entryId).notes_text,
+      'Delivered to site B'
+    );
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});
