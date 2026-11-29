@@ -725,7 +725,7 @@ async function runAtomicDeleteWithLog(auth, {
   return { status: 'deleted', deleteId: delId, recordId, moduleKey: logModuleKey };
 }
 
-export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey, recordId, reason = '' } = {}) {
+export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey, recordId, reason = '', clearStock = false } = {}) {
   const mod = normalizeDeleteModule(moduleKey);
   if (!mod) return { status: 'invalid', message: 'Unsupported delete module.' };
   if (typeof recordId !== 'string' || !RECORD_ID_RE.test(recordId)) {
@@ -970,20 +970,53 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
+    const wantClearStock = clearStock === true;
+    const hasStockMovements = wantClearStock ? await hasTable(auth.db, 'owner_stock_movements') : false;
     return runAtomicDeleteWithLog(auth, {
       delId, logModuleKey: 'products', recordId, recordDate: today, amountPaisa: 0,
       displayName: row.product_name, cleanReason, snapshotObj: row, actorId, now,
-      preconditionSql: `EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
-        AND COALESCE((SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?), 0) = 0
-        AND NOT EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE product_id=?)
-        AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)`,
-      preconditionBinds: [recordId, recordId, recordId, recordId],
-      followUpStmts: (guardSql, guardBinds) => [
-        auth.db.prepare(`
-          UPDATE products SET is_deleted=1, status='Inactive', record_version=record_version+1
-          WHERE product_id=? AND is_deleted=0 AND ${AUTH} AND ${guardSql}
-        `).bind(recordId, ...auth.bindings, ...guardBinds),
-      ],
+      preconditionSql: wantClearStock
+        ? `EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
+          AND NOT EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE product_id=?)
+          AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)`
+        : `EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
+          AND COALESCE((SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?), 0) = 0
+          AND NOT EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE product_id=?)
+          AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)`,
+      preconditionBinds: wantClearStock
+        ? [recordId, recordId, recordId]
+        : [recordId, recordId, recordId, recordId],
+      followUpStmts: (guardSql, guardBinds) => {
+        const list = [];
+        if (wantClearStock && hasStockMovements) {
+          list.push(
+            auth.db.prepare(`
+              INSERT INTO owner_stock_movements(
+                product_id, movement_date, movement_type, qty_delta_micro, balance_after_micro,
+                unit_cost_paisa, reference_id, reason_text, notes_text, actor_id, created_at_ms
+              )
+              SELECT s.product_id, ?, 'Adjustment', -s.quantity_micro, 0, 0, ?, 'Pre-delete clearance', ?, ?, ?
+              FROM owner_mvp_product_stock s
+              WHERE s.product_id=? AND s.quantity_micro > 0 AND ${AUTH} AND ${guardSql}
+            `).bind(today, delId, cleanReason, actorId, now, recordId, ...auth.bindings, ...guardBinds)
+          );
+        }
+        if (wantClearStock) {
+          list.push(
+            auth.db.prepare(`
+              UPDATE owner_mvp_product_stock SET quantity_micro = 0
+              WHERE product_id=? AND quantity_micro > 0 AND ${AUTH} AND ${guardSql}
+            `).bind(recordId, ...auth.bindings, ...guardBinds)
+          );
+        }
+        list.push(
+          auth.db.prepare(`
+            UPDATE products SET is_deleted=1, status='Inactive', record_version=record_version+1
+            WHERE product_id=? AND is_deleted=0 AND ${AUTH} AND ${guardSql}
+          `).bind(recordId, ...auth.bindings, ...guardBinds)
+        );
+        return list;
+      },
     });
   }
 

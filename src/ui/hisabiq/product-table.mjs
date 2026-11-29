@@ -211,7 +211,8 @@ export function computeProductsSummary(products = []) {
 
 function csvCell(val) {
   const s = String(val ?? '');
-  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  const safe = /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+  return /[",\r\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
 }
 
 export function buildProductsCsv(products = [], unitMetaMap = null) {
@@ -829,15 +830,9 @@ function mountProductsTable() {
       const reason = modalHost.querySelector('#hpt-del-reason')?.value.trim() || 'Deleted from Products';
       const shouldClear = Boolean(modalHost.querySelector('#hpt-del-clear-stock')?.checked);
       try {
-        if (curStock > 0 && shouldClear) {
-          await window.serverCall('adjustStock', window.authToken, {
-            productId: product['Product ID'],
-            delta: -curStock,
-            reason: 'Pre-delete clearance',
-            note: reason,
-          });
-        }
-        await window.serverCall('deleteProduct', window.authToken, product['Product ID'], reason);
+        await window.serverCall('deleteProduct', window.authToken, product['Product ID'], reason, {
+          clearStock: curStock > 0 && shouldClear,
+        });
         closeHptModal();
         toastMsg(`${product['Product Name']} deleted`, 'success');
         if (typeof window.prodLoad === 'function') window.prodLoad();

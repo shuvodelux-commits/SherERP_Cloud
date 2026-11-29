@@ -847,8 +847,12 @@ export function patchOwnerApp(html){
         { moduleKey: arguments[2], recordId: arguments[3], reason: arguments[4] || '' }, 'DayBook delete failed.');
     }
     if (window.__ownerDeleteEngineEnabled === true && Object.hasOwn(ownerDeletePostMap, fnName)) {
+      var delBody = { recordId: arguments[2], reason: arguments[3] || '' };
+      if (fnName === 'deleteProduct' && arguments[4] && typeof arguments[4] === 'object' && arguments[4].clearStock === true) {
+        delBody.clearStock = true;
+      }
       return postOwnerQuery_('/api/owner/delete-engine/' + ownerDeletePostMap[fnName],
-        { recordId: arguments[2], reason: arguments[3] || '' }, 'Record delete failed.');
+        delBody, 'Record delete failed.');
     }
     if (fnName === 'getSalesManagementList') return readOwnerSales_('/api/owner/sales', true);
     if (fnName === 'getSalesManagementBankAccounts') return readOwnerSales_('/api/owner/sales/bank-accounts');

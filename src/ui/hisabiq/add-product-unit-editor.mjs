@@ -155,6 +155,7 @@ function mountEditor(){
  let everActivated=false;
  let lastValidUnitConfig=null;
  let lastValidOpeningBase=null;
+ let stockDirty=false;
 
  const isLiveMultiUnitEnabled=()=>
    globalThis.__ownerProductsMasterEnabled===true &&
@@ -182,6 +183,7 @@ function mountEditor(){
  }
 
  function hydrateFromProduct(product){
+   stockDirty=false;
    const editing=Boolean(globalThis.prodState?.editingId);
    const bnInput=$('prodNameBn');
    if(bnInput)bnInput.value=String(product?.['Product Name BN']||'');
@@ -376,7 +378,7 @@ function mountEditor(){
        ...(area?{coverage:{areaPerPiece:areaAmount,unit:'Sqft'}}:{}),
      };
      lastValidOpeningBase=totalPieces.toString();
-     if(live&&stock){
+     if(live&&stock&&(!editing||stockDirty)){
        stock.value=lastValidOpeningBase;
      }
 
@@ -403,15 +405,21 @@ function mountEditor(){
    }
  }
 
- globalThis.__hisabiqCollectProductExtras_=()=>({
-   nameBn:String($('prodNameBn')?.value||'').trim(),
-   hasUnitEditor:true,
-   unitConfig:enable.checked&&type.value!=='Bundle'?lastValidUnitConfig:null,
-   openingStock:enable.checked&&type.value!=='Bundle'?lastValidOpeningBase:null,
- });
+ globalThis.__hisabiqCollectProductExtras_=()=>{
+   const editing=Boolean(globalThis.prodState?.editingId);
+   const isMulti=enable.checked&&type.value!=='Bundle';
+   return {
+     nameBn:String($('prodNameBn')?.value||'').trim(),
+     hasUnitEditor:true,
+     stockDirty,
+     unitConfig:isMulti?lastValidUnitConfig:null,
+     openingStock:isMulti&&(!editing||stockDirty)?lastValidOpeningBase:null,
+   };
+ };
  globalThis.__hisabiqHydrateProductModal_=hydrateFromProduct;
 
  function changed(){render();}
+ function stockChanged(){stockDirty=true;render();}
  enable.addEventListener('change',()=>{
    if(enable.checked&&!everActivated){
      put('m01OpeningCase','0');put('m01OpeningBase','0');put('m01OpeningOuter','0');
@@ -425,8 +433,11 @@ function mountEditor(){
    outerToggle.textContent=active?'− Remove larger unit':'＋ Add another unit';render();
  });
  $('hapu-remove-outer').addEventListener('click',()=>{outerToggle.setAttribute('aria-expanded','false');outerToggle.textContent='＋ Add another unit';render();outerToggle.focus();});
- for(const id of ['hapu-pack','hapu-size','hapu-outer','hapu-outer-size','hapu-opening-outer',
-   'hapu-opening-packs','hapu-opening-pieces','hapu-area-enable','hapu-area-size',
+ for(const id of ['hapu-opening-outer','hapu-opening-packs','hapu-opening-pieces']){
+   $(id).addEventListener('input',stockChanged);$(id).addEventListener('change',stockChanged);
+ }
+ for(const id of ['hapu-pack','hapu-size','hapu-outer','hapu-outer-size',
+   'hapu-area-enable','hapu-area-size',
    'hapu-buy-anchor','hapu-sell-anchor','hapu-stock-view','hapu-pack-sell']){
    $(id).addEventListener('input',changed);$(id).addEventListener('change',changed);
  }

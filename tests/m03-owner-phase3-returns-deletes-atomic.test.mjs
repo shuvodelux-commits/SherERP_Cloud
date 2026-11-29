@@ -541,3 +541,56 @@ test('T2 RED/GREEN: DeleteEngine enforces single-batch atomic bank delete, block
     h.assertIntegrity();
   } finally { h.close(); }
 });
+
+test('T5 RED/GREEN: deleteOwnerRecord product clearStock=true clears stock atomically only when deletable and preserves stock on conflict', async () => {
+  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.js');
+  const h = await openRealOwnerShopDb();
+  try {
+    h.seedOpenCashSession();
+    const supId = h.seedSupplier({ name: 'T5 Supplier' });
+    h.seedProduct({ productId: 'PRD-000001', name: 'Purchased SKU', unit: 'Bag' });
+    h.seedProduct({ productId: 'PRD-000002', name: 'Unused Stock SKU', unit: 'Piece' });
+    // PRD-000001 has purchase history + 10 bags stock
+    h.seedCreditPurchase({ supplierId: supId, cashSequence: 1 });
+    // PRD-000002 has 15 pcs opening stock but ZERO purchase/sale history
+    h.sqlite.prepare(`INSERT INTO owner_mvp_product_stock(product_id, quantity_micro) VALUES ('PRD-000002', 15000000)`).run();
+
+    // 1. Attempting clearStock=true on PRD-000001 (has purchase history) MUST fail with conflict AND leave stock untouched at 10 bags!
+    const blocked = await deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      moduleKey: 'product', recordId: 'PRD-000001', reason: 'Try delete purchased', clearStock: true,
+    });
+    assert.equal(blocked.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 10_000_000);
+    assert.equal(h.sqlite.prepare(`SELECT is_deleted FROM products WHERE product_id='PRD-000001'`).get().is_deleted, 0);
+
+    // 2. Attempting clearStock=false (default) on PRD-000002 with 15 pcs stock MUST still refuse with conflict.
+    const defaultBlocked = await deleteOwnerRecord(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      moduleKey: 'product', recordId: 'PRD-000002', reason: 'Without clearStock',
+    });
+    assert.equal(defaultBlocked.status, 'conflict');
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000002'`).get().quantity_micro, 15_000_000);
+
+    // 3. Attempting clearStock=true on PRD-000002 (no sales/purchases) MUST succeed in ONE atomic batch, zero stock, log movement & delete_log.
+    let batchCount = 0;
+    const countedScope = {
+      ...h.scope,
+      shopDb: {
+        prepare: sql => h.shopDb.prepare(sql),
+        batch: stmts => { batchCount += 1; return h.shopDb.batch(stmts); },
+      },
+    };
+    const deleted = await deleteOwnerRecord(countedScope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      moduleKey: 'product', recordId: 'PRD-000002', reason: 'Clear unused SKU', clearStock: true,
+    });
+    assert.equal(deleted.status, 'deleted');
+    assert.equal(batchCount, 1);
+    assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000002'`).get().quantity_micro, 0);
+    assert.equal(h.sqlite.prepare(`SELECT is_deleted FROM products WHERE product_id='PRD-000002'`).get().is_deleted, 1);
+    assert.equal(h.sqlite.prepare(`SELECT COUNT(*) AS n FROM owner_stock_movements WHERE product_id='PRD-000002' AND qty_delta_micro=-15000000`).get().n, 1);
+
+    h.assertIntegrity();
+  } finally { h.close(); }
+});

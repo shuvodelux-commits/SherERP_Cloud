@@ -91,3 +91,38 @@ test('Slice 2 RED/GREEN: build-owner-frontend wires bilingual bootstrap fields a
     assert.ok(builder.includes(field), 'Missing enriched bootstrap field: ' + field);
   }
 });
+
+test('T5 RED/GREEN: buildProductsCsv neutralizes formula injection, delete modal uses atomic clearStock, and unit editor preserves fractional stock when untouched', () => {
+  const dangerous = [
+    {
+      'Product ID': 'PRD-000001',
+      'Product Name': '=HYPERLINK("http://evil.example","Click")',
+      'Product Name BN': '+SUM(A1:A2)',
+      Barcode: '-10+20',
+      Category: '@SUM(1,2)',
+      Brand: '\t=1+1',
+      Unit: 'Piece',
+      'Current Stock': 5,
+      'Minimum Stock': 1,
+      'Purchase Price': '10',
+      'Selling Price': '15',
+      Status: 'Active',
+    },
+  ];
+  const csv = buildProductsCsv(dangerous);
+  const dataRow = csv.split('\r\n')[1];
+  assert.match(dataRow, /'=HYPERLINK/);
+  assert.match(dataRow, /'\+SUM\(A1:A2\)/);
+  assert.match(dataRow, /'-10\+20/);
+  assert.match(dataRow, /'@SUM\(1,2\)/);
+  assert.match(dataRow, /'\t=1\+1/);
+
+  const tableSrc = readFileSync(new URL('../src/ui/hisabiq/product-table.mjs', import.meta.url), 'utf8');
+  const deleteModalFn = tableSrc.slice(tableSrc.indexOf('function openDeleteProductModal'));
+  const deleteModalBody = deleteModalFn.slice(0, deleteModalFn.indexOf('function openDetailsModal'));
+  assert.doesNotMatch(deleteModalBody, /serverCall\(\s*'adjustStock'/, 'Delete product modal must never call adjustStock before deleteProduct (risk of wiping stock on 409)');
+  assert.match(deleteModalBody, /clearStock/, 'Delete product modal must pass atomic clearStock option to deleteProduct');
+
+  const unitEditorSrc = readFileSync(new URL('../src/ui/hisabiq/add-product-unit-editor.mjs', import.meta.url), 'utf8');
+  assert.match(unitEditorSrc, /stockDirty/, 'Unit editor must track stockDirty so untouched fractional stock is preserved on edit');
+});
