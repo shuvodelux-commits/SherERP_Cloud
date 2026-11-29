@@ -153,6 +153,7 @@ export function registerOwnerDeleteEngineRoutes(
         moduleKey,
         recordId: body.recordId,
         reason: body.reason || '',
+        clearStock: body.clearStock === true,
       });
       return mapWriteRes(c, res, { deleteId: res.deleteId, recordId: res.recordId, moduleKey: res.moduleKey, deleted: true }, 'Record delete unavailable.');
     } catch { return unavailable(c, 'Record delete unavailable.'); }

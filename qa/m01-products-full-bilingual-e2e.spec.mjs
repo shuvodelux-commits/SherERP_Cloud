@@ -118,6 +118,7 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
           moduleKey: 'product',
           recordId: body.recordId,
           reason: body.reason || 'Deleted',
+          clearStock: body.clearStock === true,
         });
         const status = out.status === 'deleted' ? 200 : out.status === 'conflict' ? 409 : 400;
         res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -330,6 +331,31 @@ test('Products 4-tab HisabIQ redesign E2E: bilingual Category/Unit settings, mul
     await page.locator('#hpt-lot-reason').fill('Verified supplier bill');
     await page.locator('#hpt-lot-cost-form button[type="submit"]').click();
     await page.locator('#hpt-panel-lots').getByText('৳29.50').waitFor();
+
+    // 7. Atomic clearStock safety: deleting a product with purchase history MUST fail closed with error AND preserve live stock!
+    const stockBeforeFailedDel = h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro;
+    assert.ok(stockBeforeFailedDel > 0);
+    await page.getByRole('tab', { name: /Product list/ }).click();
+    await prodRow.locator('.hpt-row-menu-btn').click();
+    await page.locator('#hpt-row-menu').getByRole('menuitem', { name: /Delete product/ }).click();
+    await page.locator('#hpt-del-confirm').click();
+    await page.locator('#hpt-del-err').waitFor({ state: 'visible' });
+    assert.equal(
+      h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro,
+      stockBeforeFailedDel,
+      'Failed product deletion must never wipe live stock'
+    );
+    await page.locator('#hpt-modal-host [data-act="cancel"]').click();
+
+    // 8. Responsive viewport check (ui-refine-loop 1440px desktop & 390px mobile: zero horizontal page overflow)
+    for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(vp);
+      const dims = await page.locator('#page-products').evaluate(el => ({
+        scroll: el.scrollWidth,
+        client: el.clientWidth,
+      }));
+      assert.ok(dims.scroll <= dims.client + 2, `Viewport ${vp.width}px overflow: ${JSON.stringify(dims)}`);
+    }
 
     assert.deepEqual(errors, [], 'Zero page errors during full E2E');
     h.assertIntegrity();
