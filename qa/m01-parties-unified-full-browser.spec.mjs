@@ -17,6 +17,11 @@ import {
   createOwnerParty,
   updateOwnerParty,
   searchOwnerPartyMatches,
+  addOwnerPartyNote,
+  updateOwnerPartyNote,
+  deleteOwnerPartyNote,
+  setOwnerPartyOpening,
+  deleteOwnerParty,
 } from '../src/db/m03-owner-parties-write.js';
 import {
   receiveOwnerCustomerPayment,
@@ -121,6 +126,83 @@ before(async () => {
         } else {
           send(res, result.status === 'conflict' ? 409 : 400, { success: false, message: result.message || 'Update failed' });
         }
+        return;
+      }
+      const addNoteMatch = path.match(/^\/api\/owner\/parties\/([^/]+)\/notes$/);
+      if (req.method === 'POST' && addNoteMatch) {
+        const body = await readBody(req);
+        const result = await addOwnerPartyNote(h.scope, {
+          token: h.token,
+          ownerSubject: h.ownerSubject,
+          partyId: decodeURIComponent(addNoteMatch[1]),
+          role: body.role || '',
+          text: body.text,
+          date: body.date,
+        });
+        if (result.status === 'created') send(res, 201, { success: true, data: result.note });
+        else send(res, 400, { success: false, message: result.message || 'Note failed' });
+        return;
+      }
+      const updNoteMatch = path.match(/^\/api\/owner\/parties\/([^/]+)\/notes\/update$/);
+      if (req.method === 'POST' && updNoteMatch) {
+        const body = await readBody(req);
+        const result = await updateOwnerPartyNote(h.scope, {
+          token: h.token,
+          partyId: decodeURIComponent(updNoteMatch[1]),
+          noteId: body.noteId,
+          text: body.text,
+        });
+        if (result.status === 'updated') send(res, 200, { success: true, data: result.note });
+        else send(res, 400, { success: false, message: result.message || 'Note update failed' });
+        return;
+      }
+      const delNoteMatch = path.match(/^\/api\/owner\/parties\/([^/]+)\/notes\/delete$/);
+      if (req.method === 'POST' && delNoteMatch) {
+        const body = await readBody(req);
+        const result = await deleteOwnerPartyNote(h.scope, {
+          token: h.token,
+          partyId: decodeURIComponent(delNoteMatch[1]),
+          noteId: body.noteId,
+        });
+        if (result.status === 'deleted') send(res, 200, { success: true, data: { noteId: result.noteId, deleted: true } });
+        else send(res, 400, { success: false, message: result.message || 'Note delete failed' });
+        return;
+      }
+      const openMatch = path.match(/^\/api\/owner\/parties\/([^/]+)\/opening$/);
+      if (req.method === 'POST' && openMatch) {
+        const body = await readBody(req);
+        const result = await setOwnerPartyOpening(h.scope, {
+          token: h.token,
+          ownerSubject: h.ownerSubject,
+          partyId: decodeURIComponent(openMatch[1]),
+          payload: body,
+        });
+        if (result.status === 'updated') send(res, 200, { success: true, data: result });
+        else send(res, result.status === 'conflict' ? 409 : 400, { success: false, message: result.message || 'Opening failed' });
+        return;
+      }
+      const delPartyMatch = path.match(/^\/api\/owner\/parties\/([^/]+)\/delete$/);
+      if (req.method === 'POST' && delPartyMatch) {
+        const body = await readBody(req);
+        const result = await deleteOwnerParty(h.scope, {
+          token: h.token,
+          ownerSubject: h.ownerSubject,
+          partyId: decodeURIComponent(delPartyMatch[1]),
+          reason: body.reason || '',
+        });
+        if (result.status === 'deleted') send(res, 200, { success: true, data: { partyId: result.partyId, deleted: true } });
+        else send(res, result.status === 'conflict' ? 409 : 400, { success: false, message: result.message || 'Delete failed' });
+        return;
+      }
+      if (req.method === 'POST' && path === '/api/owner/finance/transactions') {
+        const body = await readBody(req);
+        const result = await addOwnerFinanceTransaction(h.scope, {
+          token: h.token,
+          ownerSubject: h.ownerSubject,
+          payload: body,
+        });
+        if (result.status === 'created') send(res, 201, { success: true, data: result });
+        else send(res, 400, { success: false, message: result.message || 'Finance tx failed' });
         return;
       }
       const ledgerMatch = path.match(/^\/api\/owner\/parties\/([^/]+)\/ledger\/([^/]+)$/);
@@ -360,6 +442,34 @@ test('Slice 2 E2E (real node:sqlite + Chromium): removes legacy Customer/Supplie
 
     await page.getByLabel('Selected Party relationship').selectOption('Payee');
     await page.locator('#hparty-tab-content tbody').getByText('Transport').waitFor({ state: 'visible' });
+
+    // 9b. Persistent Notes CRUD in browser (Add note -> appears in Notes tab & Ledger timeline -> Edit -> Delete)
+    await page.getByLabel('Selected Party relationship').selectOption('Customer');
+    await page.locator('#hparty-action-note').click();
+    await page.locator('#hparty-note-input').fill('Promised to clear dues after Eid');
+    await page.locator('#hparty-note-add-btn').click();
+    await page.locator('#hparty-notes-list').getByText('Promised to clear dues after Eid').waitFor({ state: 'visible' });
+    assert.ok(await page.locator('#hparty-detail .hparty-svg').count() >= 6, 'Party detail buttons must render crisp SVG icons');
+
+    // Edit note via pencil icon button
+    await page.locator('[data-note-edit]').first().click();
+    await page.locator('#hparty-note-modal').waitFor({ state: 'visible' });
+    await page.locator('#hparty-note-edit-input').fill('Promised to pay ৳500 after Eid');
+    await page.locator('#hparty-note-modal-confirm').click();
+    await page.locator('#hparty-note-modal').waitFor({ state: 'hidden' });
+    await page.locator('.hparty-tab[data-tab="Notes"]').click();
+    await page.locator('#hparty-notes-list').getByText('Promised to pay ৳500 after Eid').waitFor({ state: 'visible' });
+
+    // Verify note appears in Ledger timeline too
+    await page.locator('.hparty-tab[data-tab="Ledger"]').click();
+    await page.locator('#hparty-tab-content tbody').getByText('Promised to pay ৳500 after Eid').waitFor({ state: 'visible' });
+
+    // Delete note via trash icon button
+    await page.locator('.hparty-tab[data-tab="Notes"]').click();
+    await page.locator('[data-note-delete]').first().click();
+    await page.locator('#hparty-note-modal').waitFor({ state: 'visible' });
+    await page.locator('#hparty-note-modal-confirm').click();
+    await page.locator('#hparty-note-modal').waitFor({ state: 'hidden' });
 
     // 10. Mobile 390px viewport check: zero horizontal overflow & More menu has no legacy Customer/Supplier
     await page.setViewportSize({ width: 390, height: 844 });

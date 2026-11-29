@@ -109,6 +109,7 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     hasFinanceTx,
     hasCustomers,
     hasCustomerLedger,
+    hasCustomerOpenings,
     hasPurchaseReturns,
     hasReturnBatches,
     hasVendors,
@@ -133,6 +134,7 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     hasTable(db, 'owner_finance_transactions'),
     hasTable(db, 'owner_customer_master'),
     hasTable(db, 'owner_customer_ledger'),
+    hasTable(db, 'owner_customer_openings'),
     hasTable(db, 'owner_purchase_returns'),
     hasTable(db, 'owner_return_batches'),
     hasTable(db, 'owner_vendors'),
@@ -252,21 +254,26 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
                      FROM owner_finance_transactions ORDER BY sequence ASC LIMIT 2000`)
       : [],
     hasCustomers
-      ? safeAll(db, hasCustomerLedger
-        ? `SELECT c.customer_id, p.display_name, c.status, c.opening_paisa,
-                  c.opening_paisa + COALESCE((
-                    SELECT SUM(l.debit_paisa - l.credit_paisa)
-                    FROM owner_customer_ledger l
-                    WHERE l.customer_id = c.customer_id AND l.status = 'Active'
-                  ), 0) AS derived_due_paisa
-           FROM owner_customer_master c
-           JOIN parties p ON p.party_id = c.party_id
-           ORDER BY c.customer_id LIMIT 1000`
-        : `SELECT c.customer_id, p.display_name, c.status, c.opening_paisa,
-                  c.current_due_paisa AS derived_due_paisa
-           FROM owner_customer_master c
-           JOIN parties p ON p.party_id = c.party_id
-           ORDER BY c.customer_id LIMIT 1000`)
+      ? safeAll(db, (() => {
+        const openExpr = hasCustomerOpenings
+          ? `COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id = c.customer_id), c.opening_paisa)`
+          : `c.opening_paisa`;
+        return hasCustomerLedger
+          ? `SELECT c.customer_id, p.display_name, c.status, (${openExpr}) AS opening_paisa,
+                    (${openExpr}) + COALESCE((
+                      SELECT SUM(l.debit_paisa - l.credit_paisa)
+                      FROM owner_customer_ledger l
+                      WHERE l.customer_id = c.customer_id AND l.status = 'Active'
+                    ), 0) AS derived_due_paisa
+             FROM owner_customer_master c
+             JOIN parties p ON p.party_id = c.party_id
+             ORDER BY c.customer_id LIMIT 1000`
+          : `SELECT c.customer_id, p.display_name, c.status, (${openExpr}) AS opening_paisa,
+                    (${openExpr}) + c.current_due_paisa AS derived_due_paisa
+             FROM owner_customer_master c
+             JOIN parties p ON p.party_id = c.party_id
+             ORDER BY c.customer_id LIMIT 1000`;
+      })())
       : [],
     hasCustomerLedger
       ? safeAll(db, `SELECT sequence, entry_id, customer_id, entry_date, entry_type,

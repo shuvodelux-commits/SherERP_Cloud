@@ -21,6 +21,121 @@ const BENGALI=Object.freeze({
   Lender:'ঋণদাতা',Borrower:'ঋণগ্রহীতা',Payee:'টাকা প্রাপক',Owner:'মালিক'
 });
 
+const AVATAR_PALETTE=Object.freeze(['#0D7A6E','#18293E','#2563EB','#1E3A5F','#0F766E','#334155']);
+function partyInitials(name){
+  const parts=String(name||'').replace(/^Md\.\s*/i,'').trim().split(/\s+/).filter(w=>/^[A-Za-z]/.test(w));
+  if(parts.length)return parts.slice(0,2).map(w=>w[0]).join('').toUpperCase();
+  const fallback=String(name||'P').trim();
+  return fallback.slice(0,2).toUpperCase()||'P';
+}
+function partyAvatarColor(name){
+  let h=0;
+  const s=String(name||'');
+  for(let i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))>>>0;
+  return AVATAR_PALETTE[h%AVATAR_PALETTE.length];
+}
+function formatShortDate(iso){
+  if(!iso||!DATE_RE.test(iso))return iso||'';
+  const d=new Date(iso+'T12:00:00Z');
+  if(Number.isNaN(d.getTime()))return iso;
+  return new Intl.DateTimeFormat('en-GB',{day:'2-digit',month:'short',year:'numeric',timeZone:'UTC'}).format(d);
+}
+
+const SVG_PATHS=Object.freeze({
+  phone:'<path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/>',
+  change:'<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
+  mapPin:'<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+  handCoins:'<path d="M11 15h2a2 2 0 1 0 0-4h-3c-.6 0-1.1.2-1.4.6L3 17"/><path d="m7 21 1.6-1.4c.3-.4.8-.6 1.4-.6h4c1.1 0 2.1-.4 2.8-1.2l4.6-4.4a2 2 0 0 0-2.75-2.91l-4.2 3.9"/><path d="m2 16 6 6"/><circle cx="16" cy="9" r="2.9"/><circle cx="6" cy="5" r="3"/>',
+  banknote:'<rect width="20" height="12" x="2" y="6" rx="2"/><circle cx="12" cy="12" r="2"/><path d="M6 12h.01M18 12h.01"/>',
+  filePlus:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>',
+  fileText:'<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  piggyBank:'<path d="M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.7-1 2-2h2v-4h-2c0-1-.5-1.5-1-2V5z"/><path d="M2 9v1c0 1.1.9 2 2 2h1"/><path d="M16 11h.01"/>',
+  wallet:'<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  landmark:'<line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/>',
+  arrowDownLeft:'<path d="M17 7 7 17"/><path d="M17 17H7V7"/>',
+  arrowUpRight:'<path d="M7 7h10v10"/><path d="M7 17 17 7"/>',
+  bookOpen:'<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  messageSquare:'<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  stickyNote:'<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v4a2 2 0 0 0 2 2h4"/>',
+  moreHorizontal:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  moreVertical:'<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>',
+  pencil:'<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/>',
+  trash:'<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
+  search:'<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  filter:'<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
+  calendar:'<rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/>',
+  rotateCcw:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  refreshCcw:'<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  printer:'<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/>',
+  download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
+  eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+  plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+  chevronLeft:'<path d="m15 18-6-6 6-6"/>',
+  chevronRight:'<path d="m9 18 6-6-6-6"/>',
+  building:'<rect width="16" height="20" x="4" y="2" rx="2" ry="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M16 6h.01"/><path d="M12 6h.01"/><path d="M12 10h.01"/><path d="M12 14h.01"/><path d="M16 10h.01"/><path d="M16 14h.01"/><path d="M8 10h.01"/><path d="M8 14h.01"/>'
+});
+
+export function partyIconSvg(name,size=16){
+  const inner=SVG_PATHS[name]||SVG_PATHS.fileText;
+  return `<svg class="hparty-svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+function iconButton(iconName,label,className,size=16){
+  const btn=document.createElement('button');
+  btn.type='button';
+  if(className)btn.className=className;
+  btn.innerHTML=partyIconSvg(iconName,size)+(label?`<span>${escapeText(label)}</span>`:'');
+  return btn;
+}
+function escapeText(v){
+  return String(v??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+const ROLE_BALANCE_META=Object.freeze({
+  Customer:{
+    receivable:['Customer receivable','They owe you · ক্রেতার কাছে পাওনা'],
+    payable:['Customer credit','Customer has credit · ক্রেতার জমা টাকা']
+  },
+  Supplier:{
+    receivable:['Supplier receivable','Supplier owes you · সরবরাহকারীর কাছে পাওনা'],
+    payable:['Supplier payable','You owe them · সরবরাহকারীকে দেনা']
+  },
+  Vendor:{
+    receivable:['Vendor receivable','Vendor owes you · ভেন্ডরের কাছে পাওনা'],
+    payable:['Vendor payable','You owe vendor · ভেন্ডরকে দেনা']
+  },
+  Lender:{
+    receivable:['Lender receivable','Lender owes you · ঋণদাতার কাছে পাওনা'],
+    payable:['Lender payable','You owe lender · ঋণদাতাকে দেনা']
+  },
+  Borrower:{
+    receivable:['Borrower receivable','Borrower owes you · ঋণগ্রহীতার কাছে পাওনা'],
+    payable:['Borrower payable','You owe borrower · ঋণগ্রহীতাকে দেনা']
+  },
+  Payee:{
+    receivable:['Payee receivable','They owe you · তাদের কাছে পাওনা'],
+    payable:['Payee payable','You owe payee · পাওনাদারকে দেনা']
+  },
+  Owner:{
+    receivable:['Owner capital','Owner capital balance · মালিকের মূলধনের হিসাব'],
+    payable:['Owner capital','Owner capital balance · মালিকের মূলধনের হিসাব']
+  }
+});
+
+export const PARTY_FINANCE_ACTIONS=Object.freeze({
+  Owner:[
+    {id:'add-capital',label:'Add capital',icon:'piggyBank',txType:'Owner Investment',title:'Add owner capital · মূলধন যোগ'},
+    {id:'owner-drawing',label:'Owner drawing',icon:'wallet',txType:'Owner Withdrawal',title:'Record owner drawing · মালিকের উত্তোলন'}
+  ],
+  Lender:[
+    {id:'repay-loan',label:'Repay loan',icon:'landmark',txType:'Loan Repayment',title:'Repay loan to lender · ঋণ পরিশোধ'},
+    {id:'loan-received',label:'Loan received',icon:'arrowDownLeft',txType:'Loan Received',title:'Record loan received · ঋণ গ্রহণ'}
+  ],
+  Borrower:[
+    {id:'collect-repayment',label:'Collect repayment',icon:'handCoins',txType:'Borrower Repayment',title:'Collect repayment from borrower · ঋণ আদায়'},
+    {id:'lend-money',label:'Lend money',icon:'arrowUpRight',txType:'Borrower Loan',title:'Lend money to borrower · ঋণ প্রদান'}
+  ]
+});
+
 function plainObject(value) {
   return value!==null&&typeof value==='object'&&!Array.isArray(value);
 }
@@ -107,6 +222,7 @@ export function sourceSupplierParties(raw) {
       name:textField(row['Supplier Name'],120),
       nameBn:'',phone:textField(row.Phone,40),address:textField(row.Address,250),
       notes:textField(row.Notes,500),
+      notesList:[],
       roles:['Supplier'],status:row.Status==='Inactive'?'Inactive':'Active',
       supplierOpening,
       gross:{Supplier:{receivablePaisa,payablePaisa:due>0?due:0}}
@@ -157,11 +273,22 @@ export function normalizePartyDirectory(raw) {
       Number.isSafeInteger(row.supplierOpening.payablePaisa)&&
       Number.isSafeInteger(row.supplierOpening.advancePaisa)
       ? row.supplierOpening : null;
+    const notesList=Array.isArray(row.notesList)
+      ? row.notesList.filter(n=>plainObject(n)&&typeof n.noteId==='string'&&typeof n.text==='string').map(n=>({
+          noteId:textField(n.noteId,48),
+          roleScope:textField(n.roleScope||'',24),
+          text:textField(n.text,500),
+          date:typeof n.date==='string'&&DATE_RE.test(n.date)?n.date:'',
+          createdAtMs:Number(n.createdAtMs||0),
+          updatedAtMs:Number(n.updatedAtMs||0)
+        }))
+      : [];
     return {
       id:'party:'+row.partyId,partyId:row.partyId,sourceOnly:false,sourceIds,
       name:textField(row.displayName,180),nameBn:textField(row.nameBn,180),
       phone:textField(row.phone,40),address:textField(row.address,250),
       notes:textField(row.notes,500),
+      notesList,
       fatherName:textField(row.fatherName,180),
       relationType:row.relationType==='Husband'?'Husband':'Father',
       roles,status:row.status==='Inactive'?'Inactive':'Active',gross,
@@ -482,9 +609,9 @@ export function mountOwnerParties(){
       <div class="hparty-head-copy"><h1>Parties &amp; Ledger <span lang="bn">পার্টি ও খাতা</span></h1>
         <div id="hparty-summary" role="status">Role-specific accounts · সম্পর্কভিত্তিক হিসাব</div></div>
       <div class="hparty-head-actions">
-        <button type="button" class="hds-button" id="hparty-refresh">Refresh<span class="hparty-btn-bn" lang="bn"> · নতুন করে দেখুন</span></button>
-        <button type="button" class="hds-button hparty-btn-primary" id="hparty-add-party" disabled title="Loading Party service">+ Add Party</button>
-        <button type="button" class="hds-button" id="hparty-change">Change Party</button>
+        <button type="button" class="hds-button" id="hparty-refresh">${partyIconSvg('refreshCcw',15)}<span>Refresh<span class="hparty-btn-bn" lang="bn"> · নতুন করে দেখুন</span></span></button>
+        <button type="button" class="hds-button hparty-btn-primary" id="hparty-add-party" disabled title="Loading Party service">${partyIconSvg('plus',15)}<span>Add Party</span></button>
+        <button type="button" class="hds-button" id="hparty-change">${partyIconSvg('change',15)}<span>Change Party</span></button>
       </div>
     </div>
     <p class="hparty-connection" id="hparty-source-mode" role="status"></p>
@@ -618,6 +745,88 @@ export function mountOwnerParties(){
           <button class="hds-button hparty-action-main" id="hparty-payment-submit" type="button">Review payment</button></footer>
       </section>
     </div>
+    <div class="hparty-payment-modal" id="hparty-opening-modal" hidden>
+      <button type="button" class="hparty-modal-veil" data-close-opening aria-label="Close opening balance dialog"></button>
+      <section class="hparty-reference-panel hparty-compact-panel" role="dialog" aria-modal="true" aria-labelledby="hparty-opening-title">
+        <header><div><h2 id="hparty-opening-title">Opening balance <span lang="bn">শুরুর জের</span></h2>
+          <p id="hparty-opening-subtitle">Set or update the role-specific opening balance without affecting Cash/Bank.</p></div>
+          <button class="hds-button" type="button" data-close-opening aria-label="Close opening dialog">×</button></header>
+        <div class="hparty-editor-fields">
+          <div><label for="hparty-ob-side">Balance side · দিক</label>
+            <select class="hds-select" id="hparty-ob-side" data-touch-select-skip="true">
+              <option value="receivable">Receivable (They owe you · পাওনা)</option>
+              <option value="payable">Payable (You owe them · দেনা)</option>
+            </select></div>
+          <div><label for="hparty-ob-amount">Amount (BDT) *</label>
+            <input class="hds-input" id="hparty-ob-amount" type="text" inputmode="decimal" placeholder="0.00"/></div>
+          <div><label for="hparty-ob-date">As-of date</label>
+            <input class="hds-input" id="hparty-ob-date" type="date"/></div>
+          <div><label for="hparty-ob-note">Note · নোট</label>
+            <input class="hds-input" id="hparty-ob-note" type="text" maxlength="250" placeholder="Optional opening remark"/></div>
+        </div>
+        <p class="hparty-payment-unavailable" id="hparty-ob-status" role="status"></p>
+        <footer><button class="hds-button" type="button" data-close-opening>Cancel</button>
+          <button class="hds-button hparty-action-main" id="hparty-ob-submit" type="button">${partyIconSvg('bookOpen',15)}<span>Save opening balance</span></button></footer>
+      </section>
+    </div>
+    <div class="hparty-payment-modal" id="hparty-finance-modal" hidden>
+      <button type="button" class="hparty-modal-veil" data-close-finance aria-label="Close transaction dialog"></button>
+      <section class="hparty-reference-panel hparty-compact-panel" role="dialog" aria-modal="true" aria-labelledby="hparty-finance-title">
+        <header><div><h2 id="hparty-finance-title">Record transaction <span lang="bn">লেনদেন</span></h2>
+          <p id="hparty-finance-subtitle">Posts atomically to the authenticated Shop D1 ledger &amp; Cash/Bank Book.</p></div>
+          <button class="hds-button" type="button" data-close-finance aria-label="Close transaction dialog">×</button></header>
+        <div class="hparty-editor-fields">
+          <div><label for="hparty-fin-amount">Amount (BDT) *</label>
+            <input class="hds-input" id="hparty-fin-amount" type="text" inputmode="decimal" placeholder="0.00"/></div>
+          <div><label for="hparty-fin-method">Payment method</label>
+            <select class="hds-select" id="hparty-fin-method" data-touch-select-skip="true">
+              <option value="Cash">Cash</option>
+              <option value="Bank">Bank / Mobile Banking</option>
+            </select></div>
+          <div id="hparty-fin-bank-wrap" hidden><label for="hparty-fin-bank">Bank account *</label>
+            <select class="hds-select" id="hparty-fin-bank" data-touch-select-skip="true"></select></div>
+          <div><label for="hparty-fin-date">Date</label>
+            <input class="hds-input" id="hparty-fin-date" type="date"/></div>
+        </div>
+        <div class="hparty-payment-note-wrap">
+          <label for="hparty-fin-note">Note · নোট</label>
+          <input class="hds-input" id="hparty-fin-note" type="text" maxlength="250" placeholder="Optional reference or remark"/>
+        </div>
+        <p class="hparty-payment-unavailable" id="hparty-fin-status" role="status"></p>
+        <footer><button class="hds-button" type="button" data-close-finance>Cancel</button>
+          <button class="hds-button hparty-action-main" id="hparty-fin-submit" type="button">Confirm transaction</button></footer>
+      </section>
+    </div>
+    <div class="hparty-payment-modal" id="hparty-note-modal" hidden>
+      <button type="button" class="hparty-modal-veil" data-close-note aria-label="Close note dialog"></button>
+      <section class="hparty-reference-panel hparty-compact-panel" role="dialog" aria-modal="true" aria-labelledby="hparty-note-modal-title">
+        <header><div><h2 id="hparty-note-modal-title">Edit note <span lang="bn">নোট বদলান</span></h2>
+          <p id="hparty-note-modal-desc">Updates this party note in Shop D1.</p></div>
+          <button class="hds-button" type="button" data-close-note aria-label="Close note dialog">×</button></header>
+        <div id="hparty-note-edit-wrap">
+          <label for="hparty-note-edit-input">Note · নোট</label>
+          <textarea class="hds-input" id="hparty-note-edit-input" rows="3" maxlength="500"></textarea>
+        </div>
+        <p class="hparty-payment-unavailable" id="hparty-note-modal-status" role="status"></p>
+        <footer><button class="hds-button" type="button" data-close-note>Cancel</button>
+          <button class="hds-button hparty-action-main" id="hparty-note-modal-confirm" type="button">Save note</button></footer>
+      </section>
+    </div>
+    <div class="hparty-payment-modal" id="hparty-delete-modal" hidden>
+      <button type="button" class="hparty-modal-veil" data-close-delete aria-label="Close delete party dialog"></button>
+      <section class="hparty-reference-panel hparty-compact-panel" role="dialog" aria-modal="true" aria-labelledby="hparty-delete-title">
+        <header><div><h2 id="hparty-delete-title">Delete party <span lang="bn">পার্টি মুছুন</span></h2>
+          <p id="hparty-delete-desc">Archive this Party when all balances are ৳0.00 and no active transactions exist.</p></div>
+          <button class="hds-button" type="button" data-close-delete aria-label="Close delete party dialog">×</button></header>
+        <div class="hparty-payment-note-wrap">
+          <label for="hparty-delete-reason">Reason · কারণ</label>
+          <input class="hds-input" id="hparty-delete-reason" type="text" maxlength="250" value="Deleted from Parties & Ledger"/>
+        </div>
+        <p class="hparty-payment-unavailable" id="hparty-delete-status" role="status"></p>
+        <footer><button class="hds-button" type="button" data-close-delete>Cancel</button>
+          <button class="hds-button hparty-btn-danger" id="hparty-delete-confirm" type="button">${partyIconSvg('trash',15)}<span>Delete party</span></button></footer>
+      </section>
+    </div>
   `;
 
   const pick=sel=>root.querySelector(sel);
@@ -627,10 +836,11 @@ export function mountOwnerParties(){
     tab:'Ledger',ledger:null,loading:false,error:'',ledgerError:'',
     mode:'',request:null,ledgerRequest:null,matchRequest:null,matchTimer:null,
     ledgerQuery:'',ledgerType:'All transactions',ledgerDate:'All dates',
-    ledgerPageSize:25,ledgerPage:1,
+    ledgerFiltersOpen:false,ledgerPageSize:25,ledgerPage:1,
     opener:null,closeTimer:null,
     editorMode:'create',editingParty:null,
-    paymentMode:'receive',paymentSaving:false,supplierPayIntent:null
+    paymentMode:'receive',paymentSaving:false,supplierPayIntent:null,
+    financeAction:null,noteModalMode:'edit',noteModalTarget:null
   };
 
   const search=pick('#hparty-search'),pickerSearch=pick('#hparty-picker-search');
@@ -649,6 +859,208 @@ export function mountOwnerParties(){
   let modalOpener=null;
   const paymentModal=pick('#hparty-payment-modal');
   const previewModal=pick('#hparty-source-preview');
+  const openingModal=pick('#hparty-opening-modal');
+  const financeModal=pick('#hparty-finance-modal');
+  const noteModal=pick('#hparty-note-modal');
+  const deleteModal=pick('#hparty-delete-modal');
+
+  async function postPartyJson(url,bodyObj,fallbackMsg){
+    const res=await fetch(url,{
+      method:'POST',credentials:'same-origin',cache:'no-store',
+      headers:{'Content-Type':'application/json',Accept:'application/json'},
+      body:JSON.stringify(bodyObj)
+    });
+    const json=await res.json().catch(()=>null);
+    if(!res.ok||json?.success!==true){
+      throw new Error(json?.message||json?.error||fallbackMsg);
+    }
+    return json.data;
+  }
+
+  function openOpeningDialog(){
+    const party=getSelected();
+    if(!party||state.mode!=='unified'||!party.partyId)return;
+    modalOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const role=state.relationship;
+    const sideSel=pick('#hparty-ob-side');
+    sideSel.value=(role==='Supplier'||role==='Lender'||role==='Owner'||role==='Vendor')?'payable':'receivable';
+    pick('#hparty-opening-subtitle').textContent=`${party.name} · ${role} opening balance (no Cash/Bank movement).`;
+    pick('#hparty-ob-amount').value='';
+    pick('#hparty-ob-date').value=dhakaTodayIso();
+    pick('#hparty-ob-note').value='';
+    const st=pick('#hparty-ob-status');
+    st.dataset.tone='';
+    st.textContent=role==='Payee'
+      ? 'Payee is an expense identity and does not carry an opening debt balance.'
+      : 'Ready to save opening balance to verified Shop D1.';
+    pick('#hparty-ob-submit').disabled=role==='Payee';
+    openingModal.hidden=false;
+    pick('#hparty-ob-amount').focus();
+  }
+
+  pick('#hparty-ob-submit').addEventListener('click',async()=>{
+    const party=getSelected();
+    if(!party||!party.partyId)return;
+    const st=pick('#hparty-ob-status');
+    const btn=pick('#hparty-ob-submit');
+    const amount=pick('#hparty-ob-amount').value.trim();
+    const side=pick('#hparty-ob-side').value;
+    const date=pick('#hparty-ob-date').value||dhakaTodayIso();
+    const notes=pick('#hparty-ob-note').value.trim();
+    if(!/^(?:0|[1-9]\d{0,10})(?:\.\d{1,2})?$/.test(amount)){
+      st.dataset.tone='error';st.textContent='Enter a valid non-negative opening amount.';return;
+    }
+    try{
+      btn.disabled=true;st.dataset.tone='';st.textContent='Saving opening balance…';
+      await postPartyJson('/api/owner/parties/'+encodeURIComponent(party.partyId)+'/opening',{
+        role:state.relationship,side,amount,date,notes,operationId:crypto.randomUUID()
+      },'Opening balance could not be saved.');
+      closeReferenceModal(openingModal);
+      await loadDirectory({selectPartyId:party.partyId,keepRole:state.relationship});
+    }catch(err){
+      st.dataset.tone='error';st.textContent=err instanceof Error?err.message:'Opening balance failed.';
+    }finally{btn.disabled=false;}
+  });
+
+  function openFinanceDialog(spec){
+    const party=getSelected();
+    if(!party||state.mode!=='unified'||!party.partyId)return;
+    modalOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    state.financeAction=spec;
+    pick('#hparty-finance-title').innerHTML=`${partyIconSvg(spec.icon||'handCoins',18)} <span>${escapeText(spec.label)}</span>`;
+    pick('#hparty-finance-subtitle').textContent=`${party.name} · ${spec.title||spec.label}`;
+    pick('#hparty-fin-amount').value='';
+    pick('#hparty-fin-method').value='Cash';
+    pick('#hparty-fin-date').value=dhakaTodayIso();
+    pick('#hparty-fin-note').value='';
+    const bankSel=pick('#hparty-fin-bank');
+    bankSel.replaceChildren(new Option('Select bank account',''));
+    for(const b of state.bankAccounts)bankSel.add(new Option(b.name+(b.bankName?' ('+b.bankName+')':''),b.id));
+    pick('#hparty-fin-bank-wrap').hidden=true;
+    const st=pick('#hparty-fin-status');st.dataset.tone='';st.textContent='Ready to post atomically to Shop D1.';
+    financeModal.hidden=false;
+    pick('#hparty-fin-amount').focus();
+  }
+
+  pick('#hparty-fin-method').addEventListener('change',()=>{
+    pick('#hparty-fin-bank-wrap').hidden=pick('#hparty-fin-method').value!=='Bank';
+  });
+
+  pick('#hparty-fin-submit').addEventListener('click',async()=>{
+    const party=getSelected();
+    const spec=state.financeAction;
+    if(!party||!spec)return;
+    const st=pick('#hparty-fin-status');
+    const btn=pick('#hparty-fin-submit');
+    const amount=pick('#hparty-fin-amount').value.trim();
+    const method=pick('#hparty-fin-method').value;
+    const bankAccountId=method==='Bank'?pick('#hparty-fin-bank').value:'';
+    const date=pick('#hparty-fin-date').value||dhakaTodayIso();
+    const note=pick('#hparty-fin-note').value.trim();
+    if(!/^(?:[1-9]\d{0,10}|0)(?:\.\d{1,2})?$/.test(amount)||Number(amount)<=0){
+      st.dataset.tone='error';st.textContent='Enter a positive amount.';return;
+    }
+    if(method==='Bank'&&!BANK_ID.test(bankAccountId)){
+      st.dataset.tone='error';st.textContent='Select an active bank account.';return;
+    }
+    try{
+      btn.disabled=true;st.dataset.tone='';st.textContent='Posting transaction…';
+      if(spec.kind==='vendor-pay'||spec.kind==='vendor-receive'){
+        const endpoint=spec.kind==='vendor-pay'?'/api/owner/vendors/pay':'/api/owner/vendors/receive-payment';
+        await postPartyJson(endpoint,{
+          vendorId:party.sourceIds.Vendor,amount,method,bankAccountId,note,entryDate:date
+        },'Vendor transaction failed.');
+      }else{
+        const personId=party.sourceIds[state.relationship];
+        await postPartyJson('/api/owner/finance/transactions',{
+          personId,roleType:state.relationship,type:spec.txType,amount,paymentMethod:method,
+          bankAccountId,date,notes:note
+        },'Finance transaction failed.');
+      }
+      closeReferenceModal(financeModal);
+      await loadDirectory({selectPartyId:party.partyId,keepRole:state.relationship});
+    }catch(err){
+      st.dataset.tone='error';st.textContent=err instanceof Error?err.message:'Transaction failed.';
+    }finally{btn.disabled=false;}
+  });
+
+  function openNoteDialog(mode,noteObj){
+    const party=getSelected();
+    if(!party||!party.partyId||!noteObj)return;
+    modalOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    state.noteModalMode=mode;
+    state.noteModalTarget=noteObj;
+    const isDel=mode==='delete';
+    pick('#hparty-note-modal-title').textContent=isDel?'Delete note · নোট মুছুন':'Edit note · নোট বদলান';
+    pick('#hparty-note-modal-desc').textContent=isDel
+      ? 'Remove this note from active Party notes and ledger timeline?'
+      : 'Update this Party note in Shop D1.';
+    pick('#hparty-note-edit-wrap').hidden=isDel;
+    pick('#hparty-note-edit-input').value=noteObj.text||'';
+    const st=pick('#hparty-note-modal-status');st.dataset.tone='';st.textContent=isDel?noteObj.text:'';
+    const btn=pick('#hparty-note-modal-confirm');
+    btn.className='hds-button '+(isDel?'hparty-btn-danger':'hparty-action-main');
+    btn.innerHTML=partyIconSvg(isDel?'trash':'pencil',15)+`<span>${isDel?'Confirm delete':'Save note'}</span>`;
+    noteModal.hidden=false;
+    (isDel?btn:pick('#hparty-note-edit-input')).focus();
+  }
+
+  pick('#hparty-note-modal-confirm').addEventListener('click',async()=>{
+    const party=getSelected();
+    const target=state.noteModalTarget;
+    if(!party||!party.partyId||!target)return;
+    const st=pick('#hparty-note-modal-status');
+    const btn=pick('#hparty-note-modal-confirm');
+    try{
+      btn.disabled=true;st.dataset.tone='';
+      if(state.noteModalMode==='delete'){
+        st.textContent='Deleting note…';
+        await postPartyJson('/api/owner/parties/'+encodeURIComponent(party.partyId)+'/notes/delete',{
+          noteId:target.noteId
+        },'Note delete failed.');
+      }else{
+        const text=pick('#hparty-note-edit-input').value.trim();
+        if(!text){st.dataset.tone='error';st.textContent='Enter note text.';btn.disabled=false;return;}
+        st.textContent='Saving note…';
+        await postPartyJson('/api/owner/parties/'+encodeURIComponent(party.partyId)+'/notes/update',{
+          noteId:target.noteId,text
+        },'Note update failed.');
+      }
+      closeReferenceModal(noteModal);
+      await loadDirectory({selectPartyId:party.partyId,keepRole:state.relationship});
+    }catch(err){
+      st.dataset.tone='error';st.textContent=err instanceof Error?err.message:'Note action failed.';
+    }finally{btn.disabled=false;}
+  });
+
+  function openDeletePartyDialog(){
+    const party=getSelected();
+    if(!party||state.mode!=='unified'||!party.partyId)return;
+    modalOpener=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    pick('#hparty-delete-desc').textContent=`Archive "${party.name}" (${party.roles.join(', ')})? Requires ৳0.00 balance across all roles and no active ledger history.`;
+    pick('#hparty-delete-reason').value='Deleted from Parties & Ledger';
+    const st=pick('#hparty-delete-status');st.dataset.tone='';st.textContent='';
+    deleteModal.hidden=false;
+    pick('#hparty-delete-confirm').focus();
+  }
+
+  pick('#hparty-delete-confirm').addEventListener('click',async()=>{
+    const party=getSelected();
+    if(!party||!party.partyId)return;
+    const st=pick('#hparty-delete-status');
+    const btn=pick('#hparty-delete-confirm');
+    try{
+      btn.disabled=true;st.dataset.tone='';st.textContent='Archiving Party…';
+      await postPartyJson('/api/owner/parties/'+encodeURIComponent(party.partyId)+'/delete',{
+        reason:pick('#hparty-delete-reason').value.trim()||'Deleted from Parties & Ledger'
+      },'Party delete failed.');
+      closeReferenceModal(deleteModal);
+      state.selectionId=null;
+      await loadDirectory({});
+    }catch(err){
+      st.dataset.tone='error';st.textContent=err instanceof Error?err.message:'Party delete failed.';
+    }finally{btn.disabled=false;}
+  });
 
   function syncAddRelationship(){
     const roles=roleInputs().filter(input=>input.checked).map(input=>input.value);
@@ -1076,15 +1488,21 @@ export function mountOwnerParties(){
     }
   });
 
-  for(const modal of [paymentModal,previewModal]){
-    const type=modal===paymentModal?'payment':'preview';
+  for(const [modal,type] of [
+    [paymentModal,'payment'],
+    [previewModal,'preview'],
+    [openingModal,'opening'],
+    [financeModal,'finance'],
+    [noteModal,'note'],
+    [deleteModal,'delete']
+  ]){
     modal.querySelectorAll('[data-close-'+type+']').forEach(button=>
       button.addEventListener('click',()=>closeReferenceModal(modal)));
     modal.addEventListener('keydown',event=>{
       if(event.key==='Escape'){event.preventDefault();closeReferenceModal(modal);}
       if(event.key!=='Tab')return;
       const focus=Array.from(modal.querySelectorAll(
-        'button:not([disabled]),input:not([disabled]),select:not([disabled])'
+        'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled])'
       )).filter(el=>el.getClientRects().length);
       if(event.shiftKey&&document.activeElement===focus[0]){
         event.preventDefault();focus.at(-1)?.focus();
@@ -1145,18 +1563,101 @@ export function mountOwnerParties(){
     return kind.includes('Repayment')||kind.includes('Withdrawal')||kind.includes('Return');
   }
 
+  function ledgerRowIconName(kind){
+    const k=String(kind||'').toLowerCase();
+    if(k==='note')return 'stickyNote';
+    if(k.includes('opening'))return 'bookOpen';
+    if(k.includes('return')||k.includes('refund'))return 'refreshCcw';
+    if(k.includes('sale')||k.includes('invoice')||k.includes('purchase')||k.includes('issue'))return 'fileText';
+    return 'handCoins';
+  }
+
   function renderTab(area) {
     area.replaceChildren();
     const p=getSelected();
     if(!p)return;
     if(state.tab==='Notes'){
-      if(p.notes){
-        const box=create('div','hparty-notes-view');
-        box.append(create('h3','','Party notes · নোট'),create('p','',p.notes));
-        area.append(box);
-      }else{
-        setContent(area,'No notes saved for this Party yet. Use Edit Party to add notes.');
+      const isUnified=state.mode==='unified'&&Boolean(p.partyId);
+      const wrap=create('div','hparty-notes-panel');
+      if(isUnified){
+        const form=create('form','hparty-note-composer');
+        form.id='hparty-note-composer';
+        const input=create('input','hds-input');
+        input.id='hparty-note-input';
+        input.type='text';
+        input.maxLength=500;
+        input.autocomplete='off';
+        input.placeholder='Write a note… e.g. Promised payment after Eid';
+        input.setAttribute('aria-label','New party note');
+        const addBtn=iconButton('messageSquare','Add note','hds-button hparty-action-main hparty-note-submit',16);
+        addBtn.id='hparty-note-add-btn';
+        addBtn.type='submit';
+        const status=create('p','hparty-note-composer-status');
+        status.id='hparty-note-status';
+        status.setAttribute('role','status');
+        form.append(input,addBtn);
+        form.addEventListener('submit',async event=>{
+          event.preventDefault();
+          const text=input.value.trim();
+          if(!text){status.dataset.tone='error';status.textContent='Enter note text first.';input.focus();return;}
+          try{
+            addBtn.disabled=true;status.dataset.tone='';status.textContent='Saving note…';
+            await postPartyJson('/api/owner/parties/'+encodeURIComponent(p.partyId)+'/notes',{
+              role:state.relationship||'',text
+            },'Note save failed.');
+            input.value='';
+            status.textContent='';
+            await loadDirectory({selectPartyId:p.partyId,keepRole:state.relationship});
+            setActiveTab('Notes');
+          }catch(err){
+            status.dataset.tone='error';
+            status.textContent=err instanceof Error?err.message:'Note save failed.';
+          }finally{addBtn.disabled=false;}
+        });
+        wrap.append(form,status);
       }
+
+      const list=create('ul','hparty-notes-list');
+      list.id='hparty-notes-list';
+      const activeNotes=Array.isArray(p.notesList)?p.notesList:[];
+      for(const n of activeNotes){
+        const li=create('li','hparty-note-card');
+        li.dataset.noteId=n.noteId;
+        const row=create('div','hparty-note-card-row');
+        const body=create('p','hparty-note-card-text',n.text);
+        row.append(body);
+        if(isUnified){
+          const actions=create('span','hparty-note-card-actions');
+          const editBtn=iconButton('pencil','','hds-button hparty-icon-btn',15);
+          editBtn.dataset.noteEdit=n.noteId;
+          editBtn.setAttribute('aria-label','Edit note '+n.text);
+          editBtn.title='Edit note · নোট বদলান';
+          editBtn.addEventListener('click',()=>openNoteDialog('edit',n));
+          const delBtn=iconButton('trash','','hds-button hparty-icon-btn hparty-icon-danger',15);
+          delBtn.dataset.noteDelete=n.noteId;
+          delBtn.setAttribute('aria-label','Delete note '+n.text);
+          delBtn.title='Delete note · নোট মুছুন';
+          delBtn.addEventListener('click',()=>openNoteDialog('delete',n));
+          actions.append(editBtn,delBtn);
+          row.append(actions);
+        }
+        const meta=create('small','hparty-note-card-meta',
+          formatShortDate(n.date)+(n.roleScope?' · '+n.roleScope:'')+' · Saved in Shop D1');
+        li.append(row,meta);
+        list.append(li);
+      }
+      if(p.notes){
+        const legacyCard=create('li','hparty-note-card hparty-note-card-profile');
+        const row=create('div','hparty-note-card-row');
+        row.append(create('p','hparty-note-card-text',p.notes));
+        legacyCard.append(row,create('small','hparty-note-card-meta','Profile note · পার্টি প্রোফাইল নোট'));
+        list.append(legacyCard);
+      }
+      if(!activeNotes.length&&!p.notes){
+        list.append(create('li','hparty-message',isUnified?'No notes yet. Write a note above to save it in Shop D1.':'No notes saved for this Party yet.'));
+      }
+      wrap.append(list);
+      area.append(wrap);
       return;
     }
     if(state.tab==='Attachments'){
@@ -1205,6 +1706,8 @@ export function mountOwnerParties(){
     });
 
     const toolbar=create('div','hparty-ledger-toolbar');
+    const qWrap=create('div','hparty-input-icon-wrap hparty-query-wrap');
+    qWrap.innerHTML=partyIconSvg('search',15);
     const qInput=create('input','hds-input');
     qInput.id='hparty-ledger-query';qInput.type='search';qInput.autocomplete='off';
     qInput.placeholder='Search reference or note';qInput.setAttribute('aria-label','Search ledger references');
@@ -1216,6 +1719,10 @@ export function mountOwnerParties(){
       const next=detail.querySelector('#hparty-ledger-query');
       next?.focus();next?.setSelectionRange(pos,pos);
     });
+    qWrap.append(qInput);
+
+    const dateWrap=create('div','hparty-input-icon-wrap hparty-date-wrap');
+    dateWrap.innerHTML=partyIconSvg('calendar',15);
     const date=create('select','hds-select');date.id='hparty-ledger-date';
     date.dataset.touchSelectSkip='true';date.setAttribute('aria-label','Ledger date range');
     for(const value of ['All dates','Last 30 days','Last 90 days']){
@@ -1223,6 +1730,8 @@ export function mountOwnerParties(){
     }
     date.value=state.ledgerDate;
     date.addEventListener('change',()=>{state.ledgerDate=date.value;state.ledgerPage=1;renderTab(area);});
+    dateWrap.append(date);
+
     const type=create('select','hds-select');type.id='hparty-ledger-type';
     type.dataset.touchSelectSkip='true';type.setAttribute('aria-label','Ledger transaction type');
     for(const value of typeOptions){
@@ -1230,7 +1739,9 @@ export function mountOwnerParties(){
     }
     type.value=state.ledgerType;
     type.addEventListener('change',()=>{state.ledgerType=type.value;state.ledgerPage=1;renderTab(area);});
-    const reset=asButton('↻','hds-button');reset.setAttribute('aria-label','Reset ledger filters');
+    const reset=iconButton('rotateCcw','','hds-button hparty-toolbar-icon-btn',15);
+    reset.setAttribute('aria-label','Reset ledger filters');
+    reset.title='Reset ledger filters';
     reset.addEventListener('click',()=>{
       state.ledgerQuery='';state.ledgerDate='All dates';state.ledgerType='All transactions';
       state.ledgerPage=1;renderTab(area);
@@ -1240,12 +1751,12 @@ export function mountOwnerParties(){
     for(const n of [25,50]){const o=create('option','',String(n));o.value=String(n);size.append(o);}
     size.value=String(state.ledgerPageSize);
     size.addEventListener('change',()=>{state.ledgerPageSize=Number(size.value);state.ledgerPage=1;renderTab(area);});
-    const print=asButton('▣ Print statement','hds-button');
+    const print=iconButton('printer','Print statement','hds-button',15);
     print.dataset.variant='outline';
     print.disabled=!ledger.complete;
     print.title=ledger.complete?'Print verified complete statement':'Full source history required before print';
     print.addEventListener('click',()=>window.print());
-    toolbar.append(qInput,date,type,reset,size,print);
+    toolbar.append(qWrap,dateWrap,type,reset,size,print);
     area.append(toolbar);
 
     if(!ledger.complete)area.append(create('p','hparty-warning',
@@ -1273,9 +1784,16 @@ export function mountOwnerParties(){
       const tr=create('tr');
       const particulars=create('td','');
       particulars.dataset.label='Particulars';
+      const kindWrap=create('span','hparty-ledger-kind-wrap');
+      kindWrap.innerHTML=partyIconSvg(ledgerRowIconName(row.kind),14);
       const kind=create('span','hparty-ledger-kind',row.kind);
       kind.dataset.kind=row.kind;
-      particulars.append(kind,create('strong','',row.reference));
+      kindWrap.append(kind);
+      const refText=row.kind==='Note'?(row.notes||row.reference):row.reference;
+      particulars.append(kindWrap,create('strong','',refText));
+      if(row.kind!=='Note'&&row.notes){
+        particulars.append(create('small','hparty-ledger-subnote',row.notes));
+      }
       const dateCell=create('td','',row.date);dateCell.dataset.label='Date';
       const debit=create('td','',row.debitPaisa?formatMoneyPaisa(row.debitPaisa):'—');
       debit.dataset.label='Debit';debit.dataset.numeric='';
@@ -1285,15 +1803,15 @@ export function mountOwnerParties(){
       running.dataset.label='Running';running.dataset.numeric='';
       const actions=create('td','');actions.dataset.label='Actions';
       const menu=create('div','hparty-row-actions');
-      const trigger=asButton('⋮','hds-button hparty-row-trigger');
+      const trigger=iconButton('moreVertical','','hds-button hparty-row-trigger',16);
       trigger.setAttribute('aria-label','Actions for '+row.reference);
       trigger.setAttribute('aria-expanded','false');
       const items=create('div','hparty-row-action-menu');items.hidden=true;
-      const view=asButton('◉ View','hds-button');
+      const view=iconButton('eye','View','hds-button',14);
       view.addEventListener('click',()=>{items.hidden=true;trigger.setAttribute('aria-expanded','false');openSourcePreview(row);});
       items.append(view);
-      for(const text of ['Edit','Print','Delete / reverse']){
-        const button=asButton(text,'hds-button');button.disabled=true;
+      for(const [ic,text] of [['pencil','Edit'],['printer','Print'],['trash','Delete / reverse']]){
+        const button=iconButton(ic,text,'hds-button',14);button.disabled=true;
         button.title='This source action is not connected in the current Shop release';
         items.append(button);
       }
@@ -1335,9 +1853,11 @@ export function mountOwnerParties(){
 
     const pager=create('div','hparty-ledger-pager');
     pager.append(create('span','','Page '+state.ledgerPage+' of '+totalPages+' · '+rows.length+' dated transactions'));
-    const prev=asButton('Previous','hds-button');prev.disabled=state.ledgerPage===1;
+    const prev=iconButton('chevronLeft','Previous','hds-button',15);prev.disabled=state.ledgerPage===1;
     prev.addEventListener('click',()=>{state.ledgerPage--;renderTab(area);});
-    const next=asButton('Next','hds-button');next.disabled=state.ledgerPage===totalPages;
+    const next=document.createElement('button');
+    next.type='button';next.className='hds-button';next.disabled=state.ledgerPage===totalPages;
+    next.innerHTML='<span>Next</span>'+partyIconSvg('chevronRight',15);
     next.addEventListener('click',()=>{state.ledgerPage++;renderTab(area);});
     const buttons=create('div');buttons.append(prev,next);pager.append(buttons);
     area.append(pager);
@@ -1348,166 +1868,297 @@ export function mountOwnerParties(){
     state.ledger=null;state.ledgerError='';
     detail.replaceChildren();
     if(!p) {setContent(detail,state.error||'Choose a Party · পার্টি বাছাই করুন');return;}
+    const isUnified=state.mode==='unified';
+    const role=state.relationship||p.roles[0]||'Customer';
+    const isCus=role==='Customer';
+    const isSup=role==='Supplier';
+    const isVendor=role==='Vendor';
+    const isPayee=role==='Payee';
+    const finSpecs=PARTY_FINANCE_ACTIONS[role]||null;
+
     const head=create('header','hparty-profile');
-    const avatar=create('div','hparty-avatar',p.name.slice(0,1).toUpperCase());
+    const avatar=create('div','hparty-avatar',partyInitials(p.name));
+    avatar.style.background=partyAvatarColor(p.name);
+    avatar.style.color='#ffffff';
     avatar.setAttribute('aria-hidden','true');
+
     const info=create('div','hparty-profile-info');
     const titleRow=create('div','hparty-profile-title-row');
     titleRow.append(create('h2','',p.name));
-    if(state.mode==='unified'&&p.partyId){
-      const editBtn=asButton('Edit · সম্পাদনা','hds-button hparty-edit-btn');
+    if(p.nameBn)titleRow.append(create('span','hparty-bn',p.nameBn));
+    if(isUnified&&p.partyId){
+      const editBtn=iconButton('pencil','Edit · সম্পাদনা','hds-button hparty-edit-btn',13);
       editBtn.id='hparty-edit-party';
       editBtn.addEventListener('click',()=>openPartyEditor('edit',p));
       titleRow.append(editBtn);
     }
     info.append(titleRow);
-    if(p.nameBn)info.append(create('p','hparty-bn',p.nameBn));
-    const sub=create('p','hparty-meta',([p.phone,p.address].filter(Boolean).join(' · '))||'No phone or address');
-    info.append(sub);
-    const badges=create('div','hparty-profile-roles');
-    p.roles.forEach(role=>{
-      const b=create('span','hparty-badge',labelFor(role));
-      b.dataset.role=role;
-      if(p.sourceIds?.[role])b.title=role+' ID: '+p.sourceIds[role];
-      badges.append(b);
+
+    const metaRow=create('div','hparty-profile-roles');
+    p.roles.forEach(r=>{
+      const b=create('span','hparty-badge',labelFor(r));
+      b.dataset.role=r;
+      if(p.sourceIds?.[r])b.title=r+' ID: '+p.sourceIds[r];
+      metaRow.append(b);
     });
-    info.append(badges);
+    const metaInline=create('span','hparty-meta');
+    if(p.phone){
+      const tel=document.createElement('a');
+      tel.className='hparty-meta-link hparty-meta-phone-desktop';
+      tel.href='tel:'+p.phone.replace(/[^+0-9]/g,'');
+      tel.innerHTML=partyIconSvg('phone',13)+`<span>${escapeText(p.phone)}</span>`;
+      metaInline.append(tel);
+    }
+    if(p.address){
+      const loc=create('span','hparty-meta-item');
+      loc.innerHTML=partyIconSvg('mapPin',13)+`<span>${escapeText(p.address)}</span>`;
+      metaInline.append(loc);
+    }
+    if(!p.phone&&!p.address){
+      metaInline.append(create('span','hparty-meta-item','No phone or address'));
+    }
+    metaRow.append(metaInline);
+    info.append(metaRow);
 
     const finances=create('div','hparty-account-balance');
-    const roleAccount=p.gross[state.relationship]||null;
-    if(state.relationship==='Payee'){
-      finances.append(create('span','hparty-message','Payee is an identity, not an automatic debt.'));
+    const roleAccount=p.gross[role]||null;
+    const roleCopy=ROLE_BALANCE_META[role]||ROLE_BALANCE_META.Customer;
+    if(isPayee){
+      const card=create('div','hparty-balance-card');
+      card.dataset.kind='Receivable';
+      card.dataset.tone='neutral';
+      const copyWrap=create('div','hparty-balance-copy');
+      copyWrap.append(
+        create('small','hparty-balance-title',roleCopy.receivable[0]),
+        create('small','hparty-balance-subtitle',roleCopy.receivable[1])
+      );
+      card.append(copyWrap,create('strong','',formatMoneyPaisa(0)));
+      finances.append(card);
     }else if(roleAccount){
       const positions=[
         ['Receivable',roleAccount.receivablePaisa],
         ['Payable',roleAccount.payablePaisa]
       ].filter(([,value])=>value>0);
-      if(!positions.length)positions.push([state.relationship==='Supplier'||state.relationship==='Lender'||state.relationship==='Owner'?'Payable':'Receivable',0]);
+      if(!positions.length)positions.push([role==='Supplier'||role==='Lender'||role==='Owner'?'Payable':'Receivable',0]);
       for(const [kind,value] of positions) {
         const card=create('div','hparty-balance-card');
         card.dataset.kind=kind;
-        const subtitle=state.relationship==='Customer'&&kind==='Payable'
-          ? 'Customer advance credit · ক্রেতার অগ্রিম'
-          : (kind==='Receivable'?'They owe you · আপনার পাওনা':'You owe them · আপনার দেনা');
-        card.append(create('small','',state.relationship+' '+kind.toLowerCase()),
-          create('strong','',formatMoneyPaisa(value)),
-          create('small','hparty-balance-subtitle',subtitle));
-        if(kind==='Receivable'&&state.relationship==='Supplier'&&
-           p.supplierOpening?.advancePaisa>0)
-          card.append(create('small','hparty-balance-note',
-            'Supplier advance '+formatMoneyPaisa(p.supplierOpening.advancePaisa)+
-            ' · সাপ্লায়ার অগ্রিম'));
+        const tone=value===0?'neutral':(kind==='Payable'||role==='Owner'?'payable':'receivable');
+        card.dataset.tone=tone;
+        const pair=kind==='Payable'?roleCopy.payable:roleCopy.receivable;
+        const copyWrap=create('div','hparty-balance-copy');
+        copyWrap.append(
+          create('small','hparty-balance-title',pair[0]),
+          create('small','hparty-balance-subtitle',pair[1])
+        );
+        if(kind==='Receivable'&&role==='Supplier'&&p.supplierOpening?.advancePaisa>0){
+          copyWrap.append(create('small','hparty-balance-note',
+            'Supplier advance '+formatMoneyPaisa(p.supplierOpening.advancePaisa)+' · সাপ্লায়ার অগ্রিম'));
+        }
+        card.append(copyWrap,create('strong','',formatMoneyPaisa(value)));
         finances.append(card);
       }
     }else{
       finances.append(create('span','hparty-message','Account amount not yet connected. No estimated balance.'));
     }
-    head.append(avatar,info,finances);
+
+    const mobileQuick=create('div','hparty-mobile-quick');
+    if(p.phone){
+      const telBtn=document.createElement('a');
+      telBtn.className='hds-button hparty-mobile-quick-btn';
+      telBtn.href='tel:'+p.phone.replace(/[^+0-9]/g,'');
+      telBtn.setAttribute('aria-label','Call '+p.phone);
+      telBtn.innerHTML=partyIconSvg('phone',15)+`<span>${escapeText(p.phone)}</span>`;
+      mobileQuick.append(telBtn);
+    }
+    const mobileChange=iconButton('change','Change party','hds-button hparty-mobile-quick-btn'+(p.phone?'':' hparty-span-2'),15);
+    mobileChange.addEventListener('click',openPicker);
+    mobileQuick.append(mobileChange);
+
+    head.append(avatar,info,finances,mobileQuick);
     detail.append(head);
 
     const top=create('div','hparty-detail-actions hparty-action-bar');
     const actionGroup=create('div','hparty-primary-actions');
-    const isUnified=state.mode==='unified';
-    const isCus=state.relationship==='Customer';
-    const isSup=state.relationship==='Supplier';
     const cusCreditPaisa=isCus?(roleAccount?.payablePaisa||0):0;
 
-    const receive=asButton(isSup?'Pay supplier':'Receive payment','hds-button hparty-action-main');
-    receive.id='hparty-action-receive';
-    if(isUnified){
-      receive.disabled=!((isCus&&p.sourceIds.Customer)||(isSup&&p.sourceIds.Supplier&&(roleAccount?.payablePaisa||0)>0));
-      receive.title=receive.disabled
-        ? (isSup?'No outstanding Supplier payable to pay':'Available for Customer or Supplier roles')
-        : (isSup?'Record atomic Cash payment to Supplier':'Record atomic Customer payment (Cash or Bank)');
+    // Role-specific primary & secondary actions matching hisabiq_ui screenshots
+    if(isCus||isSup){
+      const receive=iconButton(isSup?'banknote':'handCoins',isSup?'Make payment':'Receive payment','hds-button hparty-action-main',16);
+      receive.id='hparty-action-receive';
+      if(isUnified){
+        receive.disabled=!((isCus&&p.sourceIds.Customer)||(isSup&&p.sourceIds.Supplier&&(roleAccount?.payablePaisa||0)>0));
+        receive.title=receive.disabled
+          ? (isSup?'No outstanding Supplier payable to pay':'Available for Customer or Supplier roles')
+          : (isSup?'Record atomic Cash payment to Supplier':'Record atomic Customer payment (Cash or Bank)');
+      }else{
+        receive.disabled=!['Customer','Supplier'].includes(role);
+        receive.title='Preview payment sources only; real posting is not connected';
+      }
+      receive.addEventListener('click',()=>openPaymentDialog('receive'));
+      actionGroup.append(receive);
+
+      const newInvoice=iconButton('filePlus',isSup?'New purchase':'New invoice','hds-button hparty-action-secondary',16);
+      newInvoice.id='hparty-action-invoice';
+      newInvoice.disabled=!isUnified||!(isCus||isSup);
+      newInvoice.title=isUnified
+        ? (isSup?'Open Purchases to record a new supplier purchase':'Open POS to create a new sales invoice')
+        : 'Source-connected Party invoice creation is not enabled';
+      newInvoice.addEventListener('click',()=>{
+        if(typeof window.goToPage==='function')window.goToPage(isSup?'purchase':'posv2');
+      });
+      actionGroup.append(newInvoice);
+
+      const refund=iconButton('handCoins','Refund credit','hds-button hparty-desktop-only-action',15);
+      refund.id='hparty-action-refund';
+      refund.disabled=!(isUnified&&isCus&&p.sourceIds.Customer&&cusCreditPaisa>0);
+      refund.title=refund.disabled
+        ? 'Customer credit refund requires positive Customer Credit'
+        : 'Refund Customer advance credit atomically via Cash or Bank';
+      refund.addEventListener('click',()=>openPaymentDialog('refund'));
+      actionGroup.append(refund);
+    }else if(finSpecs){
+      const [first,second]=finSpecs;
+      const primaryBtn=iconButton(first.icon,first.label,'hds-button hparty-action-main',16);
+      primaryBtn.id='hparty-action-primary-fin';
+      primaryBtn.disabled=!isUnified||!p.sourceIds[role];
+      primaryBtn.title=first.title;
+      primaryBtn.addEventListener('click',()=>openFinanceDialog(first));
+      const secondaryBtn=iconButton(second.icon,second.label,'hds-button hparty-action-secondary',16);
+      secondaryBtn.id='hparty-action-secondary-fin';
+      secondaryBtn.disabled=!isUnified||!p.sourceIds[role];
+      secondaryBtn.title=second.title;
+      secondaryBtn.addEventListener('click',()=>openFinanceDialog(second));
+      actionGroup.append(primaryBtn,secondaryBtn);
+    }else if(isVendor){
+      const payVendorBtn=iconButton('banknote','Pay Vendor','hds-button hparty-action-main',16);
+      payVendorBtn.id='hparty-action-primary-fin';
+      payVendorBtn.disabled=!isUnified||!p.sourceIds.Vendor;
+      payVendorBtn.title='Record Vendor payment · ভেন্ডরকে টাকা দিন';
+      payVendorBtn.addEventListener('click',()=>openFinanceDialog({
+        kind:'vendor-pay',label:'Pay Vendor',icon:'banknote',title:'Pay Vendor · ভেন্ডরকে টাকা দিন'
+      }));
+      const rcvVendorBtn=iconButton('handCoins','Receive Money','hds-button hparty-action-secondary',16);
+      rcvVendorBtn.id='hparty-action-secondary-fin';
+      rcvVendorBtn.disabled=!isUnified||!p.sourceIds.Vendor;
+      rcvVendorBtn.title='Receive money from Vendor · ভেন্ডরের কাছ থেকে টাকা নিন';
+      rcvVendorBtn.addEventListener('click',()=>openFinanceDialog({
+        kind:'vendor-receive',label:'Receive Money',icon:'handCoins',title:'Receive Money · ভেন্ডরের কাছ থেকে টাকা নিন'
+      }));
+      actionGroup.append(payVendorBtn,rcvVendorBtn);
     }else{
-      receive.disabled=!['Customer','Supplier'].includes(state.relationship);
-      receive.title='Preview payment sources only; real posting is not connected';
+      const openBalBtn=iconButton('bookOpen','Opening balance','hds-button hparty-action-main',16);
+      openBalBtn.id='hparty-action-opening';
+      openBalBtn.disabled=!isUnified||!p.partyId;
+      openBalBtn.title='View or set opening balance · শুরুর জের';
+      openBalBtn.addEventListener('click',openOpeningDialog);
+      actionGroup.append(openBalBtn);
     }
-    receive.addEventListener('click',()=>openPaymentDialog('receive'));
 
-    const refund=asButton('Refund credit','hds-button');
-    refund.id='hparty-action-refund';
-    refund.disabled=!(isUnified&&isCus&&p.sourceIds.Customer&&cusCreditPaisa>0);
-    refund.title=refund.disabled
-      ? 'Customer credit refund requires positive Customer Credit'
-      : 'Refund Customer advance credit atomically via Cash or Bank';
-    refund.addEventListener('click',()=>openPaymentDialog('refund'));
-
-    const newInvoice=asButton(isSup?'▣ New purchase':'▣ New invoice','hds-button');
-    newInvoice.id='hparty-action-invoice';
-    newInvoice.disabled=!isUnified||!(isCus||isSup);
-    newInvoice.title=isUnified
-      ? (isSup?'Open Purchases to record a new supplier purchase':'Open POS to create a new sales invoice')
-      : 'Source-connected Party invoice creation is not enabled';
-    newInvoice.addEventListener('click',()=>{
-      if(typeof window.goToPage==='function')window.goToPage(isSup?'purchase':'posv2');
-    });
-
-    const note=asButton('▢ Add note','hds-button');
+    const note=iconButton('messageSquare','Add note','hds-button hparty-desktop-only-action',15);
     note.id='hparty-action-note';
     note.disabled=!isUnified||!p.partyId;
-    note.title=isUnified?'Edit Party profile & notes':'Notes are not yet persisted in Shop D1';
-    note.addEventListener('click',()=>{if(isUnified&&p.partyId)openPartyEditor('edit',p);});
+    note.title=isUnified?'Add a persistent note on this Party':'Notes are not yet persisted in Shop D1';
+    note.addEventListener('click',()=>{
+      if(!isUnified||!p.partyId)return;
+      setActiveTab('Notes');
+      detail.querySelector('#hparty-note-input')?.focus();
+    });
+    actionGroup.append(note);
 
-    const moreWrap=create('div','hparty-more-wrap');
-    const more=asButton('⋯ More','hds-button');
+    const moreWrap=create('div','hparty-more-wrap'+(isPayee?' hparty-span-2-mobile':''));
+    const more=iconButton('moreHorizontal','More','hds-button',16);
     more.id='hparty-more';more.setAttribute('aria-expanded','false');
     const moreMenu=create('div','hparty-more-menu');moreMenu.hidden=true;
     const hideLegacyNav=window.__ownerPartiesEnabled===true;
+    const closeMore=()=>{moreMenu.hidden=true;more.setAttribute('aria-expanded','false');};
+
+    if(isUnified&&p.partyId&&!isPayee){
+      const obItem=iconButton('bookOpen','Opening balance','hds-button',15);
+      obItem.id='hparty-more-opening';
+      obItem.addEventListener('click',()=>{closeMore();openOpeningDialog();});
+      moreMenu.append(obItem);
+    }
+    if(isUnified&&p.partyId){
+      const noteItem=iconButton('stickyNote','Add note','hds-button',15);
+      noteItem.id='hparty-more-note';
+      noteItem.addEventListener('click',()=>{
+        closeMore();setActiveTab('Notes');detail.querySelector('#hparty-note-input')?.focus();
+      });
+      moreMenu.append(noteItem);
+
+      const editItem=iconButton('pencil','Edit party','hds-button',15);
+      editItem.id='hparty-more-edit';
+      editItem.addEventListener('click',()=>{closeMore();openPartyEditor('edit',p);});
+      moreMenu.append(editItem);
+    }
+    if(isUnified&&isCus&&p.sourceIds.Customer&&cusCreditPaisa>0){
+      const refItem=iconButton('handCoins','Refund credit','hds-button',15);
+      refItem.addEventListener('click',()=>{closeMore();openPaymentDialog('refund');});
+      moreMenu.append(refItem);
+    }
     if(!hideLegacyNav&&p.sourceIds.Supplier){
-      const jump=asButton('Open original Supplier ledger','hds-button');
+      const jump=iconButton('building','Open original Supplier ledger','hds-button',15);
       jump.addEventListener('click',()=>{
-        moreMenu.hidden=true;
+        closeMore();
         if(typeof window.goToPage==='function')window.goToPage('suppliers');
       });
       moreMenu.append(jump);
     }
     if(!hideLegacyNav&&p.roles.includes('Customer')){
-      const legacy=asButton('Open original Customer module','hds-button');
+      const legacy=iconButton('building','Open original Customer module','hds-button',15);
       legacy.addEventListener('click',()=>{
-        moreMenu.hidden=true;
+        closeMore();
         if(typeof window.goToPage==='function')window.goToPage('customers');
       });
       moreMenu.append(legacy);
     }
     if(isUnified&&p.roles.includes('Vendor')){
-      const vBtn=asButton('Open Vendor workspace','hds-button');
+      const vBtn=iconButton('building','Open Vendor workspace','hds-button',15);
       vBtn.addEventListener('click',()=>{
-        moreMenu.hidden=true;
+        closeMore();
         if(typeof window.goToPage==='function')window.goToPage('vendors');
       });
       moreMenu.append(vBtn);
     }
     if(isUnified&&p.roles.some(r=>['Owner','Lender','Borrower'].includes(r))){
-      const fBtn=asButton('Open Business Finance','hds-button');
+      const fBtn=iconButton('landmark','Open Business Finance','hds-button',15);
       fBtn.addEventListener('click',()=>{
-        moreMenu.hidden=true;
+        closeMore();
         if(typeof window.goToPage==='function')window.goToPage('finance');
       });
       moreMenu.append(fBtn);
     }
     if(isUnified&&p.roles.includes('Payee')){
-      const eBtn=asButton('Open Expenses','hds-button');
+      const eBtn=iconButton('wallet','Open Expenses','hds-button',15);
       eBtn.addEventListener('click',()=>{
-        moreMenu.hidden=true;
+        closeMore();
         if(typeof window.goToPage==='function')window.goToPage('expense');
       });
       moreMenu.append(eBtn);
     }
-    const csvBtn=asButton('Export CSV statement','hds-button');
+    const csvBtn=iconButton('download','Export CSV statement','hds-button',15);
     csvBtn.id='hparty-export-csv';
     csvBtn.addEventListener('click',()=>{
-      moreMenu.hidden=true;
+      closeMore();
       if(state.ledger?.complete)saveStatementCsv(p,state.relationship,state.ledger);
     });
     moreMenu.append(csvBtn);
-    const print=asButton('Print complete statement','hds-button');
+    const print=iconButton('printer','Print complete statement','hds-button',15);
     print.id='hparty-print-more';
     print.addEventListener('click',()=>{
-      moreMenu.hidden=true;
+      closeMore();
       if(state.ledger?.complete)window.print();
     });
     moreMenu.append(print);
+
+    if(isUnified&&p.partyId){
+      const delItem=iconButton('trash','Delete party','hds-button hparty-menu-danger',15);
+      delItem.id='hparty-more-delete';
+      delItem.addEventListener('click',()=>{closeMore();openDeletePartyDialog();});
+      moreMenu.append(delItem);
+    }
+
     more.addEventListener('click',()=>{
       csvBtn.disabled=!state.ledger?.complete;
       print.disabled=!state.ledger?.complete;
@@ -1515,10 +2166,10 @@ export function mountOwnerParties(){
       more.setAttribute('aria-expanded',String(!moreMenu.hidden));
     });
     moreWrap.addEventListener('keydown',event=>{
-      if(event.key==='Escape'){moreMenu.hidden=true;more.setAttribute('aria-expanded','false');more.focus();}
+      if(event.key==='Escape'){closeMore();more.focus();}
     });
     moreWrap.append(more,moreMenu);
-    actionGroup.append(receive,refund,newInvoice,note,moreWrap);
+    actionGroup.append(moreWrap);
     top.append(actionGroup);
 
     if(p.roles.length>1){
@@ -1526,7 +2177,7 @@ export function mountOwnerParties(){
       const select=create('select','hds-select');
       select.dataset.touchSelectSkip='true';
       select.setAttribute('aria-label','Selected Party relationship');
-      for(const role of p.roles){const o=create('option','',labelFor(role));o.value=role;select.append(o);}
+      for(const r of p.roles){const o=create('option','',labelFor(r));o.value=r;select.append(o);}
       select.value=state.relationship;
       select.addEventListener('change',()=>{
         state.relationship=select.value;state.tab='Ledger';updateUrl();renderDetail();void loadLedger();
@@ -1538,9 +2189,17 @@ export function mountOwnerParties(){
     const tabs=create('div','hparty-tabs');
     tabs.setAttribute('role','tablist');
     const billTabLabel=isCus?'Invoices':'Bills';
-    for(const [key,label] of [['Ledger','Ledger'],['Bills',billTabLabel],['Payments','Payments'],['Notes','Notes'],['Attachments','Attachments']]){
-      const b=asButton(label,'hparty-tab');b.setAttribute('role','tab');
+    const notesCount=(Array.isArray(p.notesList)?p.notesList.length:0)+(p.notes?1:0);
+    for(const [key,label,initCount] of [
+      ['Ledger','Ledger',0],
+      ['Bills',billTabLabel,0],
+      ['Payments','Payments',0],
+      ['Notes','Notes',notesCount],
+      ['Attachments','Attachments',0]
+    ]){
+      const b=asButton('','hparty-tab');b.setAttribute('role','tab');
       b.dataset.tab=key;b.setAttribute('aria-selected',String(state.tab===key));
+      b.append(create('span','',label),create('small','hparty-tab-count',String(initCount)));
       b.addEventListener('click',()=>setActiveTab(key));
       b.addEventListener('keydown',event=>{
         const all=Array.from(tabs.querySelectorAll('[role="tab"]'));
@@ -1573,7 +2232,9 @@ export function mountOwnerParties(){
         button.setAttribute('role','option');
         button.setAttribute('aria-selected',String(state.selectionId===p.id));
         button.tabIndex=state.selectionId===p.id?0:-1;
-        const initials=create('span','hparty-list-avatar',p.name.slice(0,1).toUpperCase());
+        const initials=create('span','hparty-list-avatar',partyInitials(p.name));
+        initials.style.background=partyAvatarColor(p.name);
+        initials.style.color='#ffffff';
         initials.setAttribute('aria-hidden','true');
         const content=create('span','hparty-directory-copy');
         content.append(create('strong','',p.name));

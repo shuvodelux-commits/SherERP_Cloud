@@ -1119,3 +1119,444 @@ body:has(#page-hisabiqParties:not([hidden])) #owner-data-notice {
     height: 44px;
   }
 }
+
+/* ============================================================================
+   HisabIQ UI Parity Redesign (Icons, Tinted Balance Cards, Role Actions,
+   Persistent Notes Composer & Cards, Mobile 2-Column Ergonomics)
+   ============================================================================ */
+#page-hisabiqParties .hparty-svg {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+#page-hisabiqParties .hds-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+#page-hisabiqParties .hparty-avatar {
+  width: 52px;
+  height: 52px;
+  flex: 0 0 52px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+#page-hisabiqParties .hparty-list-avatar {
+  font-size: 12px;
+  font-weight: 700;
+}
+#page-hisabiqParties .hparty-profile-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#page-hisabiqParties .hparty-bn {
+  font: 400 14px/20px 'Hind Siliguri', sans-serif;
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-profile-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 6px;
+}
+#page-hisabiqParties .hparty-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-meta-item,
+#page-hisabiqParties .hparty-meta-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--hds-muted-foreground);
+  text-decoration: none;
+}
+#page-hisabiqParties .hparty-meta-link:hover {
+  color: var(--hds-primary);
+}
+
+/* Role badges matching hisabiq_ui RoleBadge.tsx */
+#page-hisabiqParties .hparty-badge {
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  border: 1px solid transparent;
+}
+#page-hisabiqParties .hparty-badge[data-role="Customer"] {
+  background: color-mix(in srgb, var(--hds-primary) 13%, var(--hds-card));
+  color: var(--hds-primary);
+}
+#page-hisabiqParties .hparty-badge[data-role="Supplier"] {
+  background: color-mix(in srgb, var(--hds-info) 13%, var(--hds-card));
+  color: var(--hds-info);
+}
+#page-hisabiqParties .hparty-badge[data-role="Lender"],
+#page-hisabiqParties .hparty-badge[data-role="Borrower"] {
+  background: var(--hds-warning-bg);
+  color: var(--hds-warning);
+}
+#page-hisabiqParties .hparty-badge[data-role="Owner"] {
+  background: #0b1a2c;
+  color: #ffffff;
+}
+#page-hisabiqParties[data-theme="dark"] .hparty-badge[data-role="Owner"] {
+  background: #e2e8f0;
+  color: #0b1a2c;
+}
+#page-hisabiqParties .hparty-badge[data-role="Vendor"],
+#page-hisabiqParties .hparty-badge[data-role="Payee"] {
+  background: var(--hds-accent);
+  color: var(--hds-muted-foreground);
+}
+
+/* Tinted PartyBalanceCard matching hisabiq_ui screenshots */
+#page-hisabiqParties .hparty-balance-card {
+  border: 1px solid transparent;
+  border-radius: 12px;
+  padding: 12px 16px;
+  min-width: 190px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+}
+#page-hisabiqParties .hparty-balance-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+#page-hisabiqParties .hparty-balance-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+#page-hisabiqParties .hparty-balance-subtitle {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-balance-card strong {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+#page-hisabiqParties .hparty-balance-card[data-tone="receivable"] {
+  background: color-mix(in srgb, var(--hds-primary) 10%, var(--hds-card));
+  border-color: color-mix(in srgb, var(--hds-primary) 22%, transparent);
+}
+#page-hisabiqParties .hparty-balance-card[data-tone="receivable"] .hparty-balance-title,
+#page-hisabiqParties .hparty-balance-card[data-tone="receivable"] strong {
+  color: var(--hds-primary);
+}
+#page-hisabiqParties .hparty-balance-card[data-tone="payable"] {
+  background: var(--hds-danger-bg);
+  border-color: color-mix(in srgb, var(--hds-danger) 20%, transparent);
+}
+#page-hisabiqParties .hparty-balance-card[data-tone="payable"] .hparty-balance-title,
+#page-hisabiqParties .hparty-balance-card[data-tone="payable"] strong {
+  color: var(--hds-danger);
+}
+#page-hisabiqParties .hparty-balance-card[data-tone="neutral"] {
+  background: var(--hds-accent);
+  border-color: var(--hds-border);
+}
+#page-hisabiqParties .hparty-balance-card[data-tone="neutral"] .hparty-balance-title,
+#page-hisabiqParties .hparty-balance-card[data-tone="neutral"] strong {
+  color: var(--hds-foreground);
+}
+
+/* Mobile quick Phone + Change Party row (hidden on desktop) */
+#page-hisabiqParties .hparty-mobile-quick {
+  display: none;
+  width: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#page-hisabiqParties .hparty-mobile-quick-btn {
+  text-decoration: none;
+  color: var(--hds-foreground);
+  background: var(--hds-card);
+  border: 1px solid var(--hds-border);
+  border-radius: 8px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#page-hisabiqParties .hparty-span-2 {
+  grid-column: 1 / -1;
+}
+
+/* Action bar & More menu danger item */
+#page-hisabiqParties .hparty-more-menu .hds-button {
+  justify-content: flex-start;
+  width: 100%;
+  gap: 8px;
+}
+#page-hisabiqParties .hparty-menu-danger {
+  color: var(--hds-danger) !important;
+}
+#page-hisabiqParties .hparty-menu-danger:hover:not(:disabled) {
+  background: var(--hds-danger-bg) !important;
+}
+#page-hisabiqParties .hparty-btn-danger {
+  background: var(--hds-danger);
+  color: #ffffff;
+  border-color: var(--hds-danger);
+  font-weight: 600;
+}
+#page-hisabiqParties .hparty-btn-danger:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+#page-hisabiqParties .hparty-compact-panel {
+  max-width: 480px;
+}
+
+/* Tab bar count pill matching hisabiq_ui */
+#page-hisabiqParties .hparty-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#page-hisabiqParties .hparty-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--hds-accent);
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-tab[aria-selected="true"] .hparty-tab-count {
+  background: color-mix(in srgb, var(--hds-primary) 15%, var(--hds-card));
+  color: var(--hds-primary);
+}
+
+/* Persistent Notes composer & warm amber cards matching Screenshot 6 */
+#page-hisabiqParties .hparty-notes-panel {
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#page-hisabiqParties .hparty-note-composer {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+#page-hisabiqParties .hparty-note-composer .hds-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 40px;
+  border-radius: 8px;
+}
+#page-hisabiqParties .hparty-note-submit {
+  flex: 0 0 auto;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#page-hisabiqParties .hparty-note-composer-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-note-composer-status:empty {
+  display: none;
+}
+#page-hisabiqParties .hparty-note-composer-status[data-tone="error"] {
+  color: var(--hds-danger);
+}
+#page-hisabiqParties .hparty-notes-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#page-hisabiqParties .hparty-note-card {
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--hds-warning) 28%, var(--hds-border));
+  background: color-mix(in srgb, var(--hds-warning-bg) 55%, var(--hds-card));
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#page-hisabiqParties .hparty-note-card-profile {
+  border-color: var(--hds-border);
+  background: var(--hds-accent);
+}
+#page-hisabiqParties .hparty-note-card-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+#page-hisabiqParties .hparty-note-card-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 20px;
+  color: var(--hds-foreground);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#page-hisabiqParties .hparty-note-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+#page-hisabiqParties .hparty-icon-btn {
+  min-width: 34px;
+  width: 34px;
+  min-height: 34px;
+  height: 34px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-icon-btn:hover {
+  background: var(--hds-accent);
+  color: var(--hds-foreground);
+}
+#page-hisabiqParties .hparty-icon-danger {
+  color: var(--hds-danger);
+}
+#page-hisabiqParties .hparty-icon-danger:hover {
+  background: var(--hds-danger-bg);
+  color: var(--hds-danger);
+}
+#page-hisabiqParties .hparty-note-card-meta {
+  font-size: 11.5px;
+  color: var(--hds-muted-foreground);
+}
+
+/* Ledger toolbar icon inputs & row kind icons */
+#page-hisabiqParties .hparty-input-icon-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+#page-hisabiqParties .hparty-input-icon-wrap > .hparty-svg {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+  color: var(--hds-muted-foreground);
+  z-index: 1;
+}
+#page-hisabiqParties .hparty-input-icon-wrap > .hds-input,
+#page-hisabiqParties .hparty-input-icon-wrap > .hds-select {
+  width: 100%;
+  padding-left: 32px;
+}
+#page-hisabiqParties .hparty-ledger-kind-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+#page-hisabiqParties .hparty-ledger-kind-wrap > .hparty-svg {
+  color: var(--hds-muted-foreground);
+}
+#page-hisabiqParties .hparty-ledger-kind[data-kind="Note"] {
+  background: var(--hds-warning-bg);
+  color: var(--hds-warning);
+}
+#page-hisabiqParties .hparty-ledger-subnote {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--hds-muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Mobile 390px layout parity with hisabiq_ui screenshots */
+@media (max-width: 767px) {
+  #page-hisabiqParties .hparty-meta-phone-desktop {
+    display: none;
+  }
+  #page-hisabiqParties .hparty-mobile-quick {
+    display: grid;
+  }
+  #page-hisabiqParties .hparty-account-balance {
+    width: 100%;
+  }
+  #page-hisabiqParties .hparty-balance-card {
+    width: 100%;
+    min-width: 0;
+  }
+  #page-hisabiqParties .hparty-desktop-only-action {
+    display: none;
+  }
+  #page-hisabiqParties .hparty-primary-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+  #page-hisabiqParties .hparty-primary-actions .hparty-action-main {
+    grid-column: 1 / -1;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  #page-hisabiqParties .hparty-more-wrap {
+    width: 100%;
+  }
+  #page-hisabiqParties .hparty-more-wrap > #hparty-more {
+    width: 100%;
+  }
+  #page-hisabiqParties .hparty-span-2-mobile {
+    grid-column: 1 / -1;
+  }
+  #page-hisabiqParties .hparty-query-wrap {
+    grid-column: 1 / -1;
+  }
+  #page-hisabiqParties .hparty-date-wrap {
+    grid-column: 1 / -1;
+  }
+  #page-hisabiqParties .hparty-note-composer .hds-input,
+  #page-hisabiqParties .hparty-note-submit {
+    min-height: 44px;
+    height: 44px;
+  }
+  #page-hisabiqParties .hparty-icon-btn {
+    min-width: 40px;
+    width: 40px;
+    min-height: 40px;
+    height: 40px;
+  }
+}

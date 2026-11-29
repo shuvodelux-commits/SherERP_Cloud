@@ -51,6 +51,8 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
     hasFinanceTx,
     hasPayees,
     hasBankAccounts,
+    hasPartyNotes,
+    hasCustomerOpenings,
   ] = await Promise.all([
     hasTable(db, 'owner_supplier_opening_checkpoints'),
     hasTable(db, 'owner_supplier_historical_openings'),
@@ -63,6 +65,8 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
     hasTable(db, 'owner_finance_transactions'),
     hasTable(db, 'owner_expense_payees'),
     hasTable(db, 'owner_bank_accounts'),
+    hasTable(db, 'owner_party_notes'),
+    includeCustomers ? hasTable(db, 'owner_customer_openings') : false,
   ]);
 
   const openingJoin = hasOpeningCheckpoints
@@ -99,6 +103,7 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
         phone: seed.phone || '',
         address: seed.address || '',
         notes: seed.notes || '',
+        notesList: [],
         roles: [],
         status: seed.status === 'Inactive' ? 'Inactive' : 'Active',
         sourceIds: {},
@@ -134,9 +139,12 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
   }
 
   if (hasCustomers) {
+    const cusOpenExpr = hasCustomerOpenings
+      ? `COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id=c.customer_id), c.opening_paisa)`
+      : `c.opening_paisa`;
     const dueExpr = hasCusLedger
-      ? `c.opening_paisa + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=c.customer_id AND l.status='Active'), 0)`
-      : `c.current_due_paisa`;
+      ? `(${cusOpenExpr}) + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=c.customer_id AND l.status='Active'), 0)`
+      : `(${cusOpenExpr}) + c.current_due_paisa`;
     const cusRes = await db.prepare(`
       SELECT p.party_id AS partyId, p.display_name AS displayName,
              p.phone, p.address, c.customer_id AS customerId,
@@ -165,21 +173,26 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
 
   // Load explicit role links (Vendor / Finance / Payee -> existing party_id) + Bangla profiles.
   const linkPartyByRoleSource = new Map();
+  const inactiveLinkedRoleSource = new Set();
   if (hasRoleLinks) {
     const linkRes = await db.prepare(`
       SELECT l.party_id, l.role, l.source_id, p.display_name, p.phone, p.address, p.status
       FROM owner_party_role_links l
-      JOIN parties p ON p.party_id=l.party_id AND p.status='ACTIVE'
+      JOIN parties p ON p.party_id=l.party_id
       LIMIT 5000
     `).all();
     if (linkRes?.success === true && Array.isArray(linkRes.results)) {
       for (const l of linkRes.results) {
+        if (l.status === 'INACTIVE') {
+          inactiveLinkedRoleSource.add(l.role + ':' + l.source_id);
+          continue;
+        }
         linkPartyByRoleSource.set(l.role + ':' + l.source_id, l);
         ensureParty(l.party_id, {
           displayName: l.display_name,
           phone: l.phone || '',
           address: l.address || '',
-          status: l.status === 'INACTIVE' ? 'Inactive' : 'Active',
+          status: 'Active',
         });
       }
     }
@@ -194,6 +207,7 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
     `).all();
     if (vRes?.success === true && Array.isArray(vRes.results)) {
       for (const v of vRes.results) {
+        if (inactiveLinkedRoleSource.has('Vendor:' + v.vendor_id)) continue;
         const linked = linkPartyByRoleSource.get('Vendor:' + v.vendor_id);
         const pid = linked ? linked.party_id : padNum('PTY-', 700000 + Number(v.sequence || 0));
         const entry = ensureParty(pid, {
@@ -243,10 +257,13 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
         } catch { roles = []; }
         if (!roles.length) continue;
         let linked = null;
+        let isInactiveLinked = false;
         for (const r of roles) {
+          if (inactiveLinkedRoleSource.has(r + ':' + fp.person_id)) { isInactiveLinked = true; break; }
           linked = linkPartyByRoleSource.get(r + ':' + fp.person_id);
           if (linked) break;
         }
+        if (isInactiveLinked) continue;
         const pid = linked ? linked.party_id : padNum('PTY-', 800000 + Number(fp.sequence || 0));
         const entry = ensureParty(pid, {
           displayName: linked?.display_name || fp.person_name,
@@ -277,6 +294,7 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
     `).all();
     if (payRes?.success === true && Array.isArray(payRes.results)) {
       for (const py of payRes.results) {
+        if (inactiveLinkedRoleSource.has('Payee:' + py.payee_id)) continue;
         const linked = linkPartyByRoleSource.get('Payee:' + py.payee_id);
         const pid = linked ? linked.party_id : padNum('PTY-', 900000 + Number(py.sequence || 0));
         const entry = ensureParty(pid, {
@@ -302,6 +320,30 @@ export async function readOwnerPartiesDirectory(db, { includeCustomers = false }
         if (!entry) continue;
         if (pr.name_bn) entry.nameBn = pr.name_bn;
         if (pr.notes) entry.notes = pr.notes;
+      }
+    }
+  }
+
+  // Overlay persistent Party Notes from owner_party_notes (migration 0028)
+  if (hasPartyNotes && byParty.size > 0) {
+    const notesRes = await db.prepare(`
+      SELECT note_id, party_id, role_scope, note_text, note_date, created_at_ms, updated_at_ms
+      FROM owner_party_notes
+      WHERE is_deleted=0
+      ORDER BY note_date DESC, sequence DESC LIMIT 2000
+    `).all();
+    if (notesRes?.success === true && Array.isArray(notesRes.results)) {
+      for (const n of notesRes.results) {
+        const entry = byParty.get(n.party_id);
+        if (!entry) continue;
+        entry.notesList.push({
+          noteId: n.note_id,
+          roleScope: n.role_scope || '',
+          text: n.note_text,
+          date: n.note_date,
+          createdAtMs: Number(n.created_at_ms || 0),
+          updatedAtMs: Number(n.updated_at_ms || 0),
+        });
       }
     }
   }
@@ -364,6 +406,50 @@ export async function readOwnerPartyDetail(db, partyId) {
 }
 
 export async function readOwnerPartyRoleLedger(db, partyId, role) {
+  const result = await readOwnerPartyRoleLedgerCore(db, partyId, role);
+  if (!result) return null;
+  if (!await hasTable(db, 'owner_party_notes')) return result;
+  const noteRows = (await db.prepare(`
+    SELECT note_id, role_scope, note_text, note_date, created_at_ms
+    FROM owner_party_notes
+    WHERE party_id=? AND is_deleted=0 AND (role_scope='' OR role_scope=?)
+    ORDER BY note_date DESC, sequence DESC LIMIT 200
+  `).bind(partyId, role).all())?.results || [];
+  if (!noteRows.length) return result;
+  // Entries are newest-first. Weave each note chronologically with the balance as of that date.
+  const baseAsc = [...result.entries].reverse();
+  const combined = baseAsc.map((e, i) => ({ item: e, date: e.date, order: i * 2 }));
+  for (let i = 0; i < noteRows.length; i++) {
+    const n = noteRows[noteRows.length - 1 - i];
+    // Find latest balance on or before n.note_date
+    let bal = result.openingBalancePaisa || 0;
+    for (const e of baseAsc) {
+      if (e.date <= n.note_date) bal = e.balancePaisa;
+    }
+    combined.push({
+      date: n.note_date,
+      order: baseAsc.length * 2 + i * 2 + 1,
+      item: {
+        entryId: n.note_id,
+        kind: 'Note',
+        reference: n.note_id,
+        date: n.note_date,
+        debitPaisa: 0,
+        creditPaisa: 0,
+        paymentMethod: '',
+        notes: n.note_text,
+        balancePaisa: bal,
+      },
+    });
+  }
+  combined.sort((a, b) => (a.date === b.date ? a.order - b.order : a.date.localeCompare(b.date)));
+  return {
+    ...result,
+    entries: combined.map(x => x.item).reverse(),
+  };
+}
+
+async function readOwnerPartyRoleLedgerCore(db, partyId, role) {
   if (typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
     throw new TypeError('Invalid Party ID');
   }
@@ -376,8 +462,18 @@ export async function readOwnerPartyRoleLedger(db, partyId, role) {
   const roleBal = party.roleBalances.find(b => b.role === role) || { receivablePaisa: 0, payablePaisa: 0 };
 
   if (role === 'Customer') {
-    const hasLedger = await hasTable(db, 'owner_customer_ledger');
-    const cusRow = await db.prepare(`SELECT opening_paisa FROM owner_customer_master WHERE customer_id=? LIMIT 1`).bind(sourceId).first();
+    const [hasLedger, hasCusOpen] = await Promise.all([
+      hasTable(db, 'owner_customer_ledger'),
+      hasTable(db, 'owner_customer_openings'),
+    ]);
+    const cusRow = await db.prepare(
+      hasCusOpen
+        ? `SELECT COALESCE(o.signed_opening_paisa, c.opening_paisa) AS opening_paisa
+           FROM owner_customer_master c
+           LEFT JOIN owner_customer_openings o ON o.customer_id=c.customer_id
+           WHERE c.customer_id=? LIMIT 1`
+        : `SELECT opening_paisa FROM owner_customer_master WHERE customer_id=? LIMIT 1`
+    ).bind(sourceId).first();
     const openingPaisa = Number(cusRow?.opening_paisa || 0);
     const rows = hasLedger
       ? ((await db.prepare(`
