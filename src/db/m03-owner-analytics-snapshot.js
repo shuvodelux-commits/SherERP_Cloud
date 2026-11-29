@@ -46,6 +46,17 @@ async function hasTable(db, name) {
   return row?.ok === 1;
 }
 
+async function hasCashSessionColumn(db, column) {
+  try {
+    const row = await db.prepare(
+      `SELECT 1 AS ok FROM pragma_table_info('owner_mvp_cash_sessions') WHERE name=? LIMIT 1`
+    ).bind(column).first();
+    return row?.ok === 1;
+  } catch {
+    return false;
+  }
+}
+
 async function safeAll(db, sql) {
   const res = await db.prepare(sql).all();
   if (res?.success !== true || !Array.isArray(res.results)) {
@@ -141,6 +152,13 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     hasTable(db, 'owner_vendor_ledger'),
   ]);
 
+  const [hasCashVarianceCol, hasCashCarryCol] = hasCashSessions
+    ? await Promise.all([
+        hasCashSessionColumn(db, 'variance_paisa'),
+        hasCashSessionColumn(db, 'carried_opening_paisa'),
+      ])
+    : [false, false];
+
   const [
     productRows,
     lotRows,
@@ -211,8 +229,11 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
                      FROM owner_mvp_sale_return_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
       : [],
     hasCashSessions
-      ? safeAll(db, `SELECT sequence, status, opening_paisa, started_at_ms, closed_at_ms
-                     FROM owner_mvp_cash_sessions ORDER BY sequence DESC LIMIT 500`).then(r => r.reverse())
+      ? safeAll(db, `SELECT sequence, status, opening_paisa,
+           ${hasCashCarryCol ? 'carried_opening_paisa' : '0 AS carried_opening_paisa'},
+           ${hasCashVarianceCol ? 'variance_paisa' : '0 AS variance_paisa'},
+           started_at_ms, closed_at_ms
+           FROM owner_mvp_cash_sessions ORDER BY sequence DESC LIMIT 500`).then(r => r.reverse())
       : [],
     hasSupPay
       ? safeAll(db, `SELECT sequence, supplier_id, cash_sequence, paid_paisa, note_text, paid_date, created_at_ms
@@ -312,11 +333,14 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     (hasCashSessions || hasSales || hasReturns || hasSupPay || hasUnifiedCash)
       ? safeAll(db, `SELECT
           ${hasCashSessions ? `COALESCE((SELECT SUM(opening_paisa) FROM owner_mvp_cash_sessions WHERE opening_paisa > 0), 0)` : `0`}
+          + ${hasCashCarryCol ? `COALESCE((SELECT carried_opening_paisa FROM owner_mvp_cash_sessions ORDER BY sequence ASC LIMIT 1), 0)` : `0`}
+          + ${hasCashVarianceCol ? `COALESCE((SELECT SUM(variance_paisa) FROM owner_mvp_cash_sessions WHERE status='Closed' AND variance_paisa IS NOT NULL), 0)` : `0`}
           + ${hasSales ? `COALESCE((SELECT SUM(subtotal_paisa) FROM owner_mvp_sale_receipts), 0)` : `0`}
           - ${hasReturns ? `COALESCE((SELECT SUM(total_paisa) FROM owner_mvp_sale_return_receipts), 0)` : `0`}
           - ${hasSupPay ? `COALESCE((SELECT SUM(paid_paisa) FROM owner_mvp_supplier_cash_payment_receipts), 0)` : `0`}
           + ${hasUnifiedCash ? `COALESCE((SELECT SUM(credit_paisa - debit_paisa) FROM owner_cash_book), 0)` : `0`}
-          AS cash_net_paisa`)
+          AS cash_net_paisa,
+          ${hasCashSessions ? `COALESCE((SELECT MIN(sequence) FROM owner_mvp_cash_sessions), 0)` : `0`} AS first_cash_seq`)
       : [],
   ]);
 
@@ -584,9 +608,12 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   const cashRows = [];
   let cashNetPaisa = 0;
 
+  const firstCashSeq = Number(cashSumRows?.[0]?.first_cash_seq || (cashSessionRows[0]?.sequence ?? 0));
   for (const s of cashSessionRows) {
-    if (s.opening_paisa > 0) {
-      cashNetPaisa += s.opening_paisa;
+    const firstCarry = s.sequence === firstCashSeq ? Number(s.carried_opening_paisa || 0) : 0;
+    const sessionOpeningPaisa = Number(s.opening_paisa || 0) + firstCarry;
+    if (sessionOpeningPaisa > 0) {
+      cashNetPaisa += sessionOpeningPaisa;
       cashRows.push({
         'Entry ID': 'CSH-OPEN-' + s.sequence,
         'Date': isoDateFromMs(s.started_at_ms),
@@ -594,7 +621,21 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
         'Type': 'Opening Cash',
         'Reference': 'CS-' + String(s.sequence).padStart(6, '0'),
         'Debit': 0,
-        'Credit': toMoney(s.opening_paisa),
+        'Credit': toMoney(sessionOpeningPaisa),
+        'Is Deleted': false,
+      });
+    }
+    if (s.status === 'Closed' && Number.isSafeInteger(s.variance_paisa) && s.variance_paisa !== 0) {
+      const closedMs = Number.isSafeInteger(s.closed_at_ms) && s.closed_at_ms > 0 ? s.closed_at_ms : s.started_at_ms;
+      cashNetPaisa += s.variance_paisa;
+      cashRows.push({
+        'Entry ID': 'CSH-VAR-' + s.sequence,
+        'Date': isoDateFromMs(closedMs),
+        'Created At': isoStampFromMs(closedMs),
+        'Type': 'Cash Close Variance',
+        'Reference': 'CS-' + String(s.sequence).padStart(6, '0'),
+        'Debit': s.variance_paisa < 0 ? toMoney(-s.variance_paisa) : 0,
+        'Credit': s.variance_paisa > 0 ? toMoney(s.variance_paisa) : 0,
         'Is Deleted': false,
       });
     }
