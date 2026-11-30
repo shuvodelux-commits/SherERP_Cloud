@@ -112,16 +112,81 @@ async function hashStaffPassword(password) {
 
 // --- Roles (5) ---
 
+const ROLE_MODULE_OPTIONS = Object.freeze([
+  Object.freeze({ key: 'dashboard', label: 'Dashboard', permissionMode: '' }),
+  Object.freeze({ key: 'pos', label: 'POS', permissionMode: '' }),
+  Object.freeze({ key: 'sales', label: 'Sales', permissionMode: '' }),
+  Object.freeze({ key: 'returns', label: 'Sales Return', permissionMode: '' }),
+  Object.freeze({ key: 'purchase', label: 'Purchases', permissionMode: '' }),
+  Object.freeze({ key: 'suppliers', label: 'Suppliers', permissionMode: '' }),
+  Object.freeze({ key: 'vendors', label: 'Vendor', permissionMode: '' }),
+  Object.freeze({ key: 'products', label: 'Products', permissionMode: '' }),
+  Object.freeze({ key: 'customers', label: 'Customers', permissionMode: '' }),
+  Object.freeze({ key: 'bank', label: 'Bank Accounts', permissionMode: '' }),
+  Object.freeze({ key: 'expense', label: 'Expenses', permissionMode: '' }),
+  Object.freeze({ key: 'finance', label: 'Business Finance', permissionMode: '' }),
+  Object.freeze({ key: 'daybook', label: 'Day Book', permissionMode: '' }),
+  Object.freeze({ key: 'cashReconciliation', label: 'Cash Reconciliation', permissionMode: '' }),
+  Object.freeze({ key: 'reports', label: 'Reports', permissionMode: '' }),
+  Object.freeze({ key: 'settings', label: 'Settings', permissionMode: '' }),
+  Object.freeze({ key: 'users', label: 'Users', permissionMode: '' }),
+  Object.freeze({ key: 'roles', label: 'Roles', permissionMode: '' }),
+  Object.freeze({ key: 'openingBalance', label: 'Opening Balance Edit', permissionMode: 'editOnly' }),
+  Object.freeze({ key: 'settlementDiscount', label: 'Settlement Discount', permissionMode: 'editOnly' }),
+  Object.freeze({ key: 'posCost', label: 'POS Purchase Price', permissionMode: '' }),
+]);
+
+const ROLE_DELETE_WINDOW_OPTIONS = Object.freeze([
+  Object.freeze({ key: 'disabled', label: 'Disabled' }),
+  Object.freeze({ key: 'same', label: 'Same Day' }),
+  Object.freeze({ key: '1', label: '1 Day' }),
+  Object.freeze({ key: '3', label: '3 Days' }),
+  Object.freeze({ key: '7', label: '7 Days' }),
+  Object.freeze({ key: '15', label: '15 Days' }),
+  Object.freeze({ key: '30', label: '30 Days' }),
+  Object.freeze({ key: 'unlimited', label: 'Unlimited' }),
+]);
+
+function parseRolePermissionsJson(raw) {
+  try {
+    const parsed = JSON.parse(raw || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export async function readOwnerRolesBootstrap(db) {
-  if (!await hasTable(db, 'owner_staff_roles')) return { roles: [] };
+  const moduleOptions = ROLE_MODULE_OPTIONS.map(m => ({ ...m }));
+  const deleteWindowOptions = ROLE_DELETE_WINDOW_OPTIONS.map(o => ({ ...o }));
+  if (!await hasTable(db, 'owner_staff_roles')) {
+    return { roles: [], moduleOptions, deleteWindowOptions };
+  }
   const res = await db.prepare(`SELECT role_id, role_name, permissions_json, status FROM owner_staff_roles ORDER BY sequence ASC LIMIT 200`).all();
   return {
-    roles: (res?.results || []).map(r => ({
-      id: r.role_id,
-      name: r.role_name,
-      permissions: JSON.parse(r.permissions_json),
-      status: r.status,
-    })),
+    roles: (res?.results || []).map(r => {
+      const permissions = parseRolePermissionsJson(r.permissions_json);
+      const allowedModules = Object.keys(permissions).filter(key => {
+        const p = permissions[key];
+        return p && typeof p === 'object' && (
+          p.view === true || p.add === true || p.edit === true ||
+          (p.delete !== undefined && p.delete !== false && p.delete !== 'disabled')
+        );
+      }).join(',');
+      return {
+        id: r.role_id,
+        name: r.role_name,
+        permissions,
+        status: r.status,
+        'Role ID': r.role_id,
+        'Role Name': r.role_name,
+        'Allowed Modules': allowedModules,
+        'Permissions': typeof r.permissions_json === 'string' && r.permissions_json ? r.permissions_json : JSON.stringify(permissions),
+        'Status': r.status,
+      };
+    }),
+    moduleOptions,
+    deleteWindowOptions,
   };
 }
 
