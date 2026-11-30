@@ -570,20 +570,52 @@ export async function setOwnerSupplierStatus(scope, { token, supplierId, status 
 
 // --- Counter ---
 
+const COUNTER_EXPENSE_PAYMENT_METHODS = Object.freeze(['Cash', 'Bank', 'Mobile Banking']);
+
 export async function readOwnerCounterBootstrap(db) {
-  const bankAccounts = (await hasTable(db, 'owner_bank_accounts'))
-    ? ((await db.prepare(`SELECT account_id, account_name FROM owner_bank_accounts WHERE status='Active' ORDER BY sequence ASC LIMIT 200`).all())?.results || [])
-        .map(b => ({ id: b.account_id, name: b.account_name }))
-    : [];
-  const expenseCategories = (await hasTable(db, 'expense_categories'))
-    ? ((await db.prepare(`SELECT category_id, category_name FROM expense_categories WHERE status='Active' ORDER BY row_id ASC LIMIT 200`).all())?.results || [])
-        .map(c => ({ id: c.category_id, name: c.category_name }))
-    : [];
-  const expensePayees = (await hasTable(db, 'owner_expense_payees'))
-    ? ((await db.prepare(`SELECT payee_id, payee_name FROM owner_expense_payees WHERE status='Active' ORDER BY sequence ASC LIMIT 200`).all())?.results || [])
-        .map(p => ({ id: p.payee_id, name: p.payee_name }))
-    : [];
-  return { currencySymbol: '৳', bankAccounts, expenseCategories, expensePayees };
+  const [bankAccounts, expenseCategories, expensePayees, customers, suppliers] = await Promise.all([
+    (async () => (await hasTable(db, 'owner_bank_accounts'))
+      ? ((await db.prepare(`SELECT account_id, account_name, bank_name, account_type, current_balance_paisa FROM owner_bank_accounts WHERE status='Active' ORDER BY sequence ASC LIMIT 200`).all())?.results || [])
+          .map(b => ({
+            id: b.account_id,
+            name: b.account_name,
+            bankName: b.bank_name || '',
+            type: b.account_type === 'MFS' ? 'Mobile Banking' : (b.account_type || 'Bank'),
+            currentBalance: Number.isSafeInteger(b.current_balance_paisa) ? b.current_balance_paisa / 100 : 0,
+          }))
+      : [])(),
+    (async () => (await hasTable(db, 'expense_categories'))
+      ? ((await db.prepare(`SELECT category_id, category_name FROM expense_categories WHERE status='Active' ORDER BY row_id ASC LIMIT 200`).all())?.results || [])
+          .map(c => ({ id: c.category_id, name: c.category_name }))
+      : [])(),
+    (async () => (await hasTable(db, 'owner_expense_payees'))
+      ? ((await db.prepare(`SELECT payee_id, payee_name FROM owner_expense_payees WHERE status='Active' ORDER BY sequence ASC LIMIT 200`).all())?.results || [])
+          .map(p => ({ id: p.payee_id, name: p.payee_name }))
+      : [])(),
+    readOwnerCounterCustomers(db),
+    readOwnerCounterSuppliers(db),
+  ]);
+  return {
+    capabilities: {
+      customerReceive: true,
+      customerAdd: true,
+      supplierPay: true,
+      supplierAdd: true,
+      expenseAdd: true,
+      bankTransfer: true,
+      settlementDiscount: true,
+    },
+    customers,
+    suppliers,
+    currencySymbol: '৳',
+    businessDate: dhakaTodayIso(),
+    bankAccounts,
+    paymentAccounts: bankAccounts,
+    transferAccounts: bankAccounts,
+    expenseCategories,
+    expensePayees,
+    expensePaymentMethods: [...COUNTER_EXPENSE_PAYMENT_METHODS],
+  };
 }
 
 export async function readOwnerCounterCustomers(db) {
@@ -608,6 +640,7 @@ export async function readOwnerCounterCustomers(db) {
       id: r.customer_id,
       name: r.display_name,
       phone: r.phone || '',
+      due: netDuePaisa / 100,
       currentDue: netDuePaisa / 100,
       dueReceivable: (netDuePaisa > 0 ? netDuePaisa : 0) / 100,
       customerCredit: (netDuePaisa < 0 ? -netDuePaisa : 0) / 100,
@@ -624,7 +657,11 @@ export async function readOwnerCounterSuppliers(db) {
     WHERE s.status='Active' ORDER BY s.supplier_id LIMIT 1000
   `).all();
   return (res?.results || []).map(r => ({
-    id: r.supplier_id, name: r.display_name, phone: r.phone || '', currentDue: r.current_due_paisa / 100,
+    id: r.supplier_id,
+    name: r.display_name,
+    phone: r.phone || '',
+    payable: r.current_due_paisa / 100,
+    currentDue: r.current_due_paisa / 100,
   }));
 }
 
