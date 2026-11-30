@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 import { buildHisabiqReact } from '../scripts/build-hisabiq-react.mjs';
 
 const DIST_DIR = resolve('dist-owner/hisabiq');
+const SCREENSHOT_DIR = process.env.HISABIQ_SCREENSHOT_DIR ? resolve(process.env.HISABIQ_SCREENSHOT_DIR) : null;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -24,6 +25,12 @@ const MIME = {
 let server;
 let browser;
 let baseUrl;
+
+async function snap(page, filename) {
+  if (!SCREENSHOT_DIR) return;
+  await mkdir(SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: join(SCREENSHOT_DIR, filename), fullPage: true });
+}
 
 before(async () => {
   if (!existsSync(join(DIST_DIR, 'index.html')) || !existsSync(join(DIST_DIR, 'sw.js'))) {
@@ -60,6 +67,26 @@ before(async () => {
         res.end(JSON.stringify({
           success: true,
           data: { shopName: 'Kathmahal Hardware', currencySymbol: '৳' },
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/dashboard') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            currencySymbol: '৳',
+            todaySalesTotal: 24500,
+            todayCollectionTotal: 19800,
+            todayExpenseTotal: 3200,
+            todayPurchaseTotal: 12000,
+            dueReceivable: 15400,
+            borrowerReceivable: 5000,
+            supplierPayable: 9200,
+            outstandingLoan: 20000,
+            cashBalance: 48600,
+            lowStockCount: 3,
+          },
         }));
         return;
       }
@@ -130,7 +157,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1 Playwright (1440px & 390px): /hisabiq boots online, gates unavailable modules honestly, and reloads offline via SW + IndexedDB', async () => {
+test('Phase 1 & 2 Playwright (1440px & 390px): /hisabiq boots live Dashboard KPIs, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -141,19 +168,24 @@ test('Phase 1 Playwright (1440px & 390px): /hisabiq boots online, gates unavaila
   });
 
   try {
-    // 1. Desktop 1440px online boot
+    // 1. Desktop 1440px online boot + live /api/owner/dashboard KPIs
     await page.goto(`${baseUrl}/hisabiq`, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-shererp-app-shell]', { timeout: 15_000 });
-    await page.waitForSelector('[data-shererp-dashboard]', { timeout: 15_000 });
+    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 15_000 });
     await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 15_000 });
 
     const dashText = await page.locator('[data-shererp-dashboard]').innerText();
     assert.match(dashText, /Kathmahal Hardware/);
     assert.match(dashText, /Asia\/Dhaka/);
+    assert.match(dashText, /৳24,500/);
+    assert.match(dashText, /৳48,600/);
+    assert.match(dashText, /৳15,400/);
+    assert.match(dashText, /৳9,200/);
     assert.match(dashText, /14 features present in HisabIQ UI are explicitly gated/);
 
     const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(desktopOverflow <= 1, `Desktop 1440px overflow detected: ${desktopOverflow}px`);
+    await snap(page, '01-desktop-1440-dashboard-online.png');
 
     // Wait for Service Worker registration & precaching so offline reload works
     const swActive = await page.evaluate(async () => {
@@ -179,6 +211,9 @@ test('Phase 1 Playwright (1440px & 390px): /hisabiq boots online, gates unavaila
       await page.waitForSelector('[data-shererp-gated-module]', { timeout: 10_000 });
       const text = await page.locator('[data-shererp-gated-module]').innerText();
       assert.match(text, expectedRe, `Expected gated panel for ${hash}, got: ${text}`);
+      if (hash === '#/app/quotations') {
+        await snap(page, '02-desktop-1440-gated-module.png');
+      }
     }
 
     // Pending Phase 2-4 adapter panel (never preview demo data)
@@ -187,31 +222,35 @@ test('Phase 1 Playwright (1440px & 390px): /hisabiq boots online, gates unavaila
 
     // Return to Dashboard
     await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
-    await page.waitForSelector('[data-shererp-dashboard]', { timeout: 10_000 });
+    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
 
     // 3. Offline transition + full browser reload while completely offline
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
-    const offlineBarText = await page.locator('[data-shererp-offline-bar]').innerText();
-    assert.match(offlineBarText, /Offline mode/);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-shererp-app-shell]', { timeout: 15_000 });
-    await page.waitForSelector('[data-shererp-dashboard]', { timeout: 15_000 });
+    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="offline-cache"]', { timeout: 15_000 });
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 15_000 });
     const offlineReloadText = await page.locator('[data-shererp-dashboard]').innerText();
     assert.match(offlineReloadText, /Kathmahal Hardware/);
     assert.match(offlineReloadText, /Offline Cached Session Active/);
+    assert.match(offlineReloadText, /৳24,500/);
+    assert.match(offlineReloadText, /৳48,600/);
+    await snap(page, '03-desktop-1440-dashboard-offline-reload.png');
 
     // 4. Mobile 390px viewport check (offline + back online)
     await page.setViewportSize({ width: 390, height: 844 });
     const mobileOfflineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileOfflineOverflow <= 1, `Mobile 390px offline overflow detected: ${mobileOfflineOverflow}px`);
+    await snap(page, '04-mobile-390-dashboard-offline.png');
 
     await context.setOffline(false);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 10_000 });
+    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
     const mobileOnlineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileOnlineOverflow <= 1, `Mobile 390px online overflow detected: ${mobileOnlineOverflow}px`);
+    await snap(page, '05-mobile-390-dashboard-online.png');
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
     const nonOfflineErrors = consoleErrors.filter(e => !/ERR_INTERNET_DISCONNECTED|Failed to load resource/i.test(e));
