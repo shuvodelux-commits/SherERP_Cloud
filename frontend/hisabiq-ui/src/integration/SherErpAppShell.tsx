@@ -31,6 +31,7 @@ import {
   fetchSherErpDashboard,
   type SherErpDashboardResult,
 } from './shererp-dashboard-adapter.ts';
+import { SherErpProductsWorkspace } from './SherErpProductsWorkspace.tsx';
 
 function formatMoney(amount: number, symbol: string): string {
   const formatted = new Intl.NumberFormat('en-IN', {
@@ -60,7 +61,7 @@ function formatDhakaTime(ms: number | null): string {
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
  * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
- * - Wires live `/api/owner/dashboard` KPIs with IndexedDB offline snapshot caching.
+ * - Wires live `/api/owner/dashboard` KPIs and `/api/owner/catalog` + `/api/owner/products/lots` with IndexedDB offline snapshot caching.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
@@ -230,6 +231,8 @@ function SherErpShellFrame() {
           <PageBoundary key={principalKey}>
             {moduleInfo.id === 'dashboard' ? (
               <SherErpDashboardOverview />
+            ) : moduleInfo.id === 'products' ? (
+              <SherErpProductsWorkspace />
             ) : moduleInfo.status === 'unavailable' ? (
               <SherErpGatedModulePanel
                 label={moduleInfo.label}
