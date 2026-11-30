@@ -90,6 +90,64 @@ before(async () => {
         }));
         return;
       }
+      if (pathname === '/api/owner/catalog') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          data: [
+            {
+              productId: 'PRD-000001',
+              name: 'BSRM MS Rod 12mm',
+              nameBn: 'বিএসআরএম রড ১২ মিমি',
+              sku: 'ROD-12',
+              category: 'Steel',
+              brand: 'BSRM',
+              unit: 'Kg',
+              listedPrice: '96.50',
+              savedPurchasePrice: '88.00',
+              stock: 420,
+              minStock: '100',
+              status: 'Active',
+            },
+            {
+              productId: 'PRD-000002',
+              name: 'Crown Cement 50kg',
+              nameBn: 'ক্রাউন সিমেন্ট ৫০ কেজি',
+              sku: 'CEM-50',
+              category: 'Cement',
+              brand: 'Crown',
+              unit: 'Bag',
+              listedPrice: '540.00',
+              savedPurchasePrice: '505.00',
+              stock: 8,
+              minStock: '20',
+              status: 'Active',
+            },
+          ],
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/products/lots') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            lots: [
+              {
+                lotId: 'LOT-000001',
+                productId: 'PRD-000001',
+                productName: 'BSRM MS Rod 12mm',
+                purchaseId: 'PUR-000010',
+                purchasedOn: '2026-11-28',
+                receivedQty: 500,
+                remainingQty: 420,
+                unitCost: 88,
+                sellPrice: 96.5,
+              },
+            ],
+          },
+        }));
+        return;
+      }
       if (pathname === '/api/owner/auth/logout') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ signedOut: true }));
@@ -157,7 +215,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1 & 2 Playwright (1440px & 390px): /hisabiq boots live Dashboard KPIs, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
+test('Phase 1, 2 & 3 Playwright (1440px & 390px): /hisabiq boots live Dashboard & Products, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -195,7 +253,21 @@ test('Phase 1 & 2 Playwright (1440px & 390px): /hisabiq boots live Dashboard KPI
     });
     assert.equal(swActive, true, 'Service Worker must activate for /hisabiq');
 
-    // 2. Spot-check gated modules (route & tab level)
+    // 2. Phase 3: Live Products & Inventory online + FIFO stock lots tab
+    await page.evaluate(() => { window.location.hash = '#/app/products'; });
+    await page.waitForSelector('[data-shererp-products][data-shererp-products-source="live"]', { timeout: 15_000 });
+    const productsText = await page.locator('[data-shererp-products]').innerText();
+    assert.match(productsText, /BSRM MS Rod 12mm/);
+    assert.match(productsText, /Crown Cement 50kg/);
+    assert.match(productsText, /৳96\.5/);
+    const productsDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(productsDesktopOverflow <= 1, `Desktop 1440px Products overflow detected: ${productsDesktopOverflow}px`);
+    await snap(page, '06-desktop-1440-products-online.png');
+
+    await page.click('[data-shererp-products-tab="lots"]');
+    await page.waitForSelector('[data-shererp-lot-row="LOT-000001"]', { timeout: 10_000 });
+
+    // 3. Spot-check gated modules (route & tab level)
     const gatedChecks = [
       ['#/app/quotations', /Quotations & Estimates/],
       ['#/app/online-sales', /Online Sales & COD/],
@@ -224,7 +296,7 @@ test('Phase 1 & 2 Playwright (1440px & 390px): /hisabiq boots live Dashboard KPI
     await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
     await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
 
-    // 3. Offline transition + full browser reload while completely offline
+    // 4. Offline transition + full browser reload while completely offline
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
 
@@ -239,12 +311,22 @@ test('Phase 1 & 2 Playwright (1440px & 390px): /hisabiq boots live Dashboard KPI
     assert.match(offlineReloadText, /৳48,600/);
     await snap(page, '03-desktop-1440-dashboard-offline-reload.png');
 
-    // 4. Mobile 390px viewport check (offline + back online)
+    // 5. Mobile 390px viewport check (offline Dashboard + offline Products + back online)
     await page.setViewportSize({ width: 390, height: 844 });
     const mobileOfflineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileOfflineOverflow <= 1, `Mobile 390px offline overflow detected: ${mobileOfflineOverflow}px`);
     await snap(page, '04-mobile-390-dashboard-offline.png');
 
+    await page.evaluate(() => { window.location.hash = '#/app/products'; });
+    await page.waitForSelector('[data-shererp-products][data-shererp-products-source="offline-cache"]', { timeout: 10_000 });
+    const mobileProductsText = await page.locator('[data-shererp-products]').innerText();
+    assert.match(mobileProductsText, /BSRM MS Rod 12mm/);
+    assert.match(mobileProductsText, /Crown Cement 50kg/);
+    const mobileProductsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileProductsOverflow <= 1, `Mobile 390px offline Products overflow detected: ${mobileProductsOverflow}px`);
+    await snap(page, '07-mobile-390-products-offline.png');
+
+    await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
     await context.setOffline(false);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 10_000 });
     await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
