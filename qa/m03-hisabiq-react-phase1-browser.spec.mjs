@@ -148,6 +148,45 @@ before(async () => {
         }));
         return;
       }
+      if (pathname === '/api/owner/parties') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            parties: [
+              {
+                partyId: 'PTY-000014',
+                displayName: 'Rahim Traders',
+                nameBn: 'রহিম ট্রেডার্স',
+                phone: '01711000000',
+                address: 'Dhaka',
+                status: 'Active',
+                roles: ['Customer', 'Supplier', 'Lender'],
+                sourceIds: { Customer: 'CUS-000001', Supplier: 'SUP-000007' },
+                roleBalances: [
+                  { role: 'Customer', receivablePaisa: 500000, payablePaisa: 0 },
+                  { role: 'Supplier', receivablePaisa: 0, payablePaisa: 120055 },
+                  { role: 'Lender', receivablePaisa: 0, payablePaisa: 2000000 },
+                ],
+              },
+              {
+                partyId: 'PTY-000015',
+                displayName: 'Karim Hardware',
+                nameBn: 'করিম হার্ডওয়্যার',
+                phone: '01812000000',
+                address: 'Chattogram',
+                status: 'Active',
+                roles: ['Borrower'],
+                sourceIds: {},
+                roleBalances: [
+                  { role: 'Borrower', receivablePaisa: 350000, payablePaisa: 0 },
+                ],
+              },
+            ],
+          },
+        }));
+        return;
+      }
       if (pathname === '/api/owner/auth/logout') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ signedOut: true }));
@@ -215,7 +254,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1, 2 & 3 Playwright (1440px & 390px): /hisabiq boots live Dashboard & Products, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
+test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Products & Parties, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -267,7 +306,21 @@ test('Phase 1, 2 & 3 Playwright (1440px & 390px): /hisabiq boots live Dashboard 
     await page.click('[data-shererp-products-tab="lots"]');
     await page.waitForSelector('[data-shererp-lot-row="LOT-000001"]', { timeout: 10_000 });
 
-    // 3. Spot-check gated modules (route & tab level)
+    // 3. Phase 4: Live Parties & Ledgers online (strictly non-netting gross balances)
+    await page.evaluate(() => { window.location.hash = '#/app/parties'; });
+    await page.waitForSelector('[data-shererp-parties][data-shererp-parties-source="live"]', { timeout: 15_000 });
+    const partiesText = await page.locator('[data-shererp-parties]').innerText();
+    assert.match(partiesText, /Rahim Traders/);
+    assert.match(partiesText, /Karim Hardware/);
+    assert.match(partiesText, /৳5,000/);
+    assert.match(partiesText, /৳1,200\.55/);
+    assert.match(partiesText, /৳20,000/);
+    assert.match(partiesText, /৳3,500/);
+    const partiesDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(partiesDesktopOverflow <= 1, `Desktop 1440px Parties overflow detected: ${partiesDesktopOverflow}px`);
+    await snap(page, '08-desktop-1440-parties-online.png');
+
+    // 4. Spot-check gated modules (route & tab level)
     const gatedChecks = [
       ['#/app/quotations', /Quotations & Estimates/],
       ['#/app/online-sales', /Online Sales & COD/],
@@ -296,7 +349,7 @@ test('Phase 1, 2 & 3 Playwright (1440px & 390px): /hisabiq boots live Dashboard 
     await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
     await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
 
-    // 4. Offline transition + full browser reload while completely offline
+    // 5. Offline transition + full browser reload while completely offline
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
 
@@ -311,7 +364,7 @@ test('Phase 1, 2 & 3 Playwright (1440px & 390px): /hisabiq boots live Dashboard 
     assert.match(offlineReloadText, /৳48,600/);
     await snap(page, '03-desktop-1440-dashboard-offline-reload.png');
 
-    // 5. Mobile 390px viewport check (offline Dashboard + offline Products + back online)
+    // 6. Mobile 390px viewport check (offline Dashboard + offline Products + offline Parties + back online)
     await page.setViewportSize({ width: 390, height: 844 });
     const mobileOfflineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileOfflineOverflow <= 1, `Mobile 390px offline overflow detected: ${mobileOfflineOverflow}px`);
@@ -325,6 +378,15 @@ test('Phase 1, 2 & 3 Playwright (1440px & 390px): /hisabiq boots live Dashboard 
     const mobileProductsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileProductsOverflow <= 1, `Mobile 390px offline Products overflow detected: ${mobileProductsOverflow}px`);
     await snap(page, '07-mobile-390-products-offline.png');
+
+    await page.evaluate(() => { window.location.hash = '#/app/parties'; });
+    await page.waitForSelector('[data-shererp-parties][data-shererp-parties-source="offline-cache"]', { timeout: 10_000 });
+    const mobilePartiesText = await page.locator('[data-shererp-parties]').innerText();
+    assert.match(mobilePartiesText, /Rahim Traders/);
+    assert.match(mobilePartiesText, /Karim Hardware/);
+    const mobilePartiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobilePartiesOverflow <= 1, `Mobile 390px offline Parties overflow detected: ${mobilePartiesOverflow}px`);
+    await snap(page, '09-mobile-390-parties-offline.png');
 
     await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
     await context.setOffline(false);
