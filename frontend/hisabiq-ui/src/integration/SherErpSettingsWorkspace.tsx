@@ -106,13 +106,16 @@ export function SherErpSettingsWorkspace() {
   const previewInvoice: InvoiceData = useMemo(() => {
     const shopName =
       payload?.profile.shopName ||
-      (snapshot.status === 'authenticated' ? snapshot.businessName : sampleInvoice.shop);
+      (snapshot.status === 'authenticated' ? snapshot.businessName : sampleInvoice.business.name);
     return {
       ...sampleInvoice,
-      shop: shopName,
-      shopBn: payload?.profile.shopNameBn || sampleInvoice.shopBn,
-      phone: payload?.profile.phone || sampleInvoice.phone,
-      address: payload?.profile.address || sampleInvoice.address,
+      business: {
+        ...sampleInvoice.business,
+        name: shopName,
+        nameBn: payload?.profile.shopNameBn || sampleInvoice.business.nameBn,
+        phone: payload?.profile.phone || sampleInvoice.business.phone,
+        address: payload?.profile.address || sampleInvoice.business.address,
+      },
     };
   }, [payload, snapshot]);
 
@@ -170,9 +173,6 @@ export function SherErpSettingsWorkspace() {
                     `"${activeDesignMeta.bn}" (${design.paper.toUpperCase()}) এই ডিভাইসে সংরক্ষিত হয়েছে।`,
                   ),
                 );
-                if (typeof window !== 'undefined' && typeof window.print === 'function') {
-                  // Keep print non-blocking in headless QA environments
-                }
               }}
             >
               <Printer className="size-3.5" aria-hidden="true" />
@@ -236,7 +236,7 @@ export function SherErpSettingsWorkspace() {
       ) : (
         <div className="grid gap-5 lg:grid-cols-12">
           {/* Controls Column */}
-          <div className="space-y-4 lg:col-span-6">
+          <div className="min-w-0 space-y-4 lg:col-span-6">
             <div className="rounded-xl border border-border bg-card p-4 shadow-card space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-ink">
@@ -399,7 +399,7 @@ export function SherErpSettingsWorkspace() {
           </div>
 
           {/* Live Preview Column */}
-          <div className="lg:col-span-6">
+          <div className="min-w-0 lg:col-span-6">
             <div className="rounded-xl border border-border bg-card p-4 shadow-card space-y-3 lg:sticky lg:top-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-ink">
