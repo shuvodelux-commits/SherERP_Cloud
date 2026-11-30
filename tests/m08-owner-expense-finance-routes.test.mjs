@@ -9,28 +9,59 @@ function createEfDb({ allowed = true } = {}) {
   const expenses = new Map();
   const persons = new Map();
   const finTxs = [];
+  function queryAll(sql, args = []) {
+    if (sql.includes('FROM expense_categories')) return { success: true, results: Array.from(categories.values()) };
+    if (sql.includes('FROM owner_expense_payees')) return { success: true, results: Array.from(payees.values()) };
+    if (sql.includes('FROM owner_expenses')) {
+      let rows = Array.from(expenses.values());
+      if (sql.includes('status = ?')) rows = rows.filter(r => r.status === args[0]);
+      return { success: true, results: rows };
+    }
+    if (sql.includes('FROM owner_finance_persons')) return { success: true, results: Array.from(persons.values()) };
+    if (sql.includes('FROM owner_finance_transactions')) {
+      let rows = finTxs;
+      if (sql.includes('person_id = ?') || sql.includes('person_id=?')) {
+        rows = rows.filter(r => r.person_id === args[0]);
+      }
+      if (sql.includes('GROUP BY person_id, role_type, tx_type')) {
+        const grouped = new Map();
+        for (const r of rows) {
+          const k = `${r.person_id}|${r.role_type}|${r.tx_type}`;
+          const prev = grouped.get(k) || { person_id: r.person_id, role_type: r.role_type, tx_type: r.tx_type, sum_paisa: 0 };
+          prev.sum_paisa += Number(r.amount_paisa || 0);
+          grouped.set(k, prev);
+        }
+        return { success: true, results: Array.from(grouped.values()) };
+      }
+      return { success: true, results: rows };
+    }
+    return { success: true, results: [] };
+  }
+  function queryFirst(sql, args = []) {
+    if (sql.includes('sqlite_master')) return { ok: 1 };
+    if (sql.includes('FROM owner_expenses WHERE expense_id=?')) return expenses.get(args[0]) || null;
+    if (sql.includes('FROM owner_finance_persons WHERE person_id=?')) return persons.get(args[0]) || null;
+    if (sql.includes('SUM(amount_paisa)') && sql.includes('FROM owner_expenses')) {
+      const total_paisa = Array.from(expenses.values())
+        .filter(r => r.status === 'Active')
+        .reduce((sum, r) => sum + Number(r.amount_paisa || 0), 0);
+      return { total_paisa };
+    }
+    return null;
+  }
   return {
     prepare(sql) {
       return {
         bind(...args) {
           return {
-            async first() {
-              if (sql.includes('sqlite_master')) return { ok: 1 };
-              if (sql.includes('FROM owner_expenses WHERE expense_id=?')) return expenses.get(args[0]) || null;
-              return null;
-            },
+            async first() { return queryFirst(sql, args); },
+            async all() { return queryAll(sql, args); },
             _sql: sql,
             _args: args,
           };
         },
-        async all() {
-          if (sql.includes('FROM expense_categories')) return { success: true, results: Array.from(categories.values()) };
-          if (sql.includes('FROM owner_expense_payees')) return { success: true, results: Array.from(payees.values()) };
-          if (sql.includes('FROM owner_expenses')) return { success: true, results: Array.from(expenses.values()) };
-          if (sql.includes('FROM owner_finance_persons')) return { success: true, results: Array.from(persons.values()) };
-          if (sql.includes('FROM owner_finance_transactions')) return { success: true, results: finTxs };
-          return { success: true, results: [] };
-        },
+        async first() { return queryFirst(sql, []); },
+        async all() { return queryAll(sql, []); },
       };
     },
     async batch(statements) {
