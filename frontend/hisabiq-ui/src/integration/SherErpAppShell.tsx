@@ -1,12 +1,20 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Banknote,
   Building2,
   CloudOff,
+  Package,
+  ReceiptText,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  TrendingUp,
+  Users,
+  Wallet,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -19,12 +27,40 @@ import { UserPreferencesProvider } from '../contexts/UserPreferencesContext';
 import { useUiCopy } from '../i18n/useUiCopy';
 import { useSession } from './SessionProvider.tsx';
 import { resolveSherErpModule, SHERERP_GATED_FEATURES } from './moduleRegistry.ts';
+import {
+  fetchSherErpDashboard,
+  type SherErpDashboardResult,
+} from './shererp-dashboard-adapter.ts';
+
+function formatMoney(amount: number, symbol: string): string {
+  const formatted = new Intl.NumberFormat('en-IN', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(amount) ? amount : 0);
+  return `${symbol}${formatted}`;
+}
+
+function formatDhakaTime(ms: number | null): string {
+  if (!ms) return '';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Dhaka',
+      hour: '2-digit',
+      minute: '2-digit',
+      day: '2-digit',
+      month: 'short',
+    }).format(new Date(ms));
+  } catch {
+    return '';
+  }
+}
 
 /**
- * Phase 1 SherERP_Cloud Shell for HisabIQ React UI:
+ * SherERP_Cloud Shell for HisabIQ React UI:
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
  * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
+ * - Wires live `/api/owner/dashboard` KPIs with IndexedDB offline snapshot caching.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
@@ -217,51 +253,189 @@ function SherErpShellFrame() {
 function SherErpDashboardOverview() {
   const { snapshot, offlineMode } = useSession();
   const { text } = useUiCopy();
+  const [loading, setLoading] = useState(true);
+  const [result, setResult] = useState<SherErpDashboardResult | null>(null);
+
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    const next = await fetchSherErpDashboard({
+      isOnline: () => !offlineMode && (typeof navigator === 'undefined' ? true : navigator.onLine !== false),
+    });
+    setResult(next);
+    setLoading(false);
+  }, [offlineMode]);
+
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
   if (snapshot.status !== 'authenticated') return null;
+
+  const stats = result?.data ?? null;
+  const currency = stats?.currencySymbol || '৳';
+  const source = result?.source ?? (loading ? 'loading' : 'empty-offline');
+  const savedStamp = formatDhakaTime(result?.updatedAtMs ?? null);
 
   return (
     <section
       aria-label={text('SherERP Cloud Workspace', 'SherERP ক্লাউড ওয়ার্কস্পেস')}
       data-shererp-dashboard=""
-      className="mx-auto max-w-4xl space-y-5"
+      data-shererp-dashboard-source={source}
+      className="mx-auto max-w-6xl space-y-5"
     >
       <header className="rounded-xl border border-border bg-card p-5 shadow-card">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0 space-y-1">
             <p className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 dark:text-teal-300">
               <ShieldCheck className="size-4" aria-hidden="true" />
-              {offlineMode
+              {offlineMode || source === 'offline-cache'
                 ? text('SherERP Cloud · Offline Cached Session Active', 'SherERP ক্লাউড · অফলাইন সেশন চালু')
                 : text('SherERP Cloud · Authenticated Owner Session', 'SherERP ক্লাউড · যাচাইকৃত মালিকের সেশন')}
             </p>
             <h1 className="text-xl font-semibold text-ink">{snapshot.businessName}</h1>
             <p className="text-[13px] text-ink-500">
               {snapshot.displayName} · {snapshot.roleName} · {snapshot.timezone}
+              {savedStamp ? ` · ${text('Updated', 'আপডেট')}: ${savedStamp}` : ''}
             </p>
           </div>
-          <a
-            href="/app"
-            className="inline-flex h-9 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-ink transition-colors hover:bg-ink-50"
-          >
-            {text('Open Classic ERP (/app)', 'পুরোনো ইআরপি খুলুন (/app)')}
-          </a>
+          <div className="flex flex-wrap items-center gap-2">
+            {!offlineMode && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                className="gap-1.5"
+                onClick={() => { void loadDashboard(); }}
+              >
+                <RefreshCw className={'size-3.5 ' + (loading ? 'animate-spin' : '')} aria-hidden="true" />
+                {text('Refresh', 'রিফ্রেশ')}
+              </Button>
+            )}
+            <a
+              href="/app"
+              className="inline-flex h-9 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-ink transition-colors hover:bg-ink-50"
+            >
+              {text('Open Classic ERP (/app)', 'পুরোনো ইআরপি খুলুন (/app)')}
+            </a>
+          </div>
         </div>
       </header>
+
+      {loading && !stats ? (
+        <div role="status" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[0, 1, 2, 3].map(idx => (
+            <div key={idx} className="h-24 animate-pulse rounded-xl border border-border bg-card p-4 shadow-card" />
+          ))}
+        </div>
+      ) : stats ? (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" data-shererp-kpi-grid="daily">
+            <KpiTile
+              testId="today-sales"
+              icon={<TrendingUp className="size-4 text-teal-600" aria-hidden="true" />}
+              label={text("Today's Sales", 'আজকের বিক্রি')}
+              value={formatMoney(stats.todaySalesTotal, currency)}
+              sub={text('Net of returns', 'ফেরত বাদে নিট')}
+            />
+            <KpiTile
+              testId="today-collection"
+              icon={<ArrowDownLeft className="size-4 text-emerald-600" aria-hidden="true" />}
+              label={text("Today's Collection", 'আজকের আদায়')}
+              value={formatMoney(stats.todayCollectionTotal, currency)}
+              sub={text('Cash sales + customer receipts', 'নগদ বিক্রি + ক্রেতা আদায়')}
+            />
+            <KpiTile
+              testId="today-purchase"
+              icon={<ReceiptText className="size-4 text-sky-600" aria-hidden="true" />}
+              label={text("Today's Purchases", 'আজকের ক্রয়')}
+              value={formatMoney(stats.todayPurchaseTotal, currency)}
+              sub={text('Supplier bills today', 'আজকের সরবরাহকারী বিল')}
+            />
+            <KpiTile
+              testId="today-expense"
+              icon={<ArrowUpRight className="size-4 text-amber-600" aria-hidden="true" />}
+              label={text("Today's Expenses", 'আজকের খরচ')}
+              value={formatMoney(stats.todayExpenseTotal, currency)}
+              sub={text('Cash & bank expenses', 'নগদ ও ব্যাংক খরচ')}
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" data-shererp-kpi-grid="balances">
+            <KpiTile
+              testId="cash-balance"
+              icon={<Banknote className="size-4 text-teal-600" aria-hidden="true" />}
+              label={text('Cash Balance', 'নগদ স্থিতি')}
+              value={formatMoney(stats.cashBalance, currency)}
+              sub={text('Active drawer / cash book', 'সক্রিয় ক্যাশ বুক')}
+            />
+            <KpiTile
+              testId="due-receivable"
+              icon={<Users className="size-4 text-indigo-600" aria-hidden="true" />}
+              label={text('Customer Receivable', 'ক্রেতার বকেয়া')}
+              value={formatMoney(stats.dueReceivable, currency)}
+              sub={text('Customer accounts only', 'শুধুমাত্র ক্রেতা হিসাব')}
+            />
+            <KpiTile
+              testId="supplier-payable"
+              icon={<Wallet className="size-4 text-rose-600" aria-hidden="true" />}
+              label={text('Supplier Payable', 'সরবরাহকারীর পাওনা')}
+              value={formatMoney(stats.supplierPayable, currency)}
+              sub={text('Supplier accounts only', 'শুধুমাত্র সরবরাহকারী হিসাব')}
+            />
+            <KpiTile
+              testId="borrower-receivable"
+              icon={<ArrowDownLeft className="size-4 text-cyan-600" aria-hidden="true" />}
+              label={text('Borrower Receivable', 'ঋণগ্রহীতার পাওনা')}
+              value={formatMoney(stats.borrowerReceivable, currency)}
+              sub={text('Finance borrowers (distinct role)', 'ফাইন্যান্স ঋণগ্রহীতা')}
+            />
+            <KpiTile
+              testId="outstanding-loan"
+              icon={<ArrowUpRight className="size-4 text-orange-600" aria-hidden="true" />}
+              label={text('Outstanding Loan', 'বকেয়া ঋণ')}
+              value={formatMoney(stats.outstandingLoan, currency)}
+              sub={text('Finance lenders (distinct role)', 'ফাইন্যান্স ঋণদাতা')}
+            />
+            <KpiTile
+              testId="low-stock-count"
+              icon={<Package className="size-4 text-amber-600" aria-hidden="true" />}
+              label={text('Low Stock Items', 'কম স্টকের পণ্য')}
+              value={String(stats.lowStockCount)}
+              sub={text('Products at or below threshold', 'সর্বনিম্ন সীমার নিচে')}
+            />
+          </div>
+        </>
+      ) : (
+        <div role="status" className="rounded-xl border border-border bg-card p-5 text-[13px] text-ink-600 shadow-card">
+          {source === 'unauthorized'
+            ? text('Your Owner session expired. Sign in again to load live dashboard metrics.', 'আপনার সেশনের মেয়াদ শেষ হয়েছে। লাইভ ডেটা দেখতে আবার সাইন-ইন করুন।')
+            : source === 'empty-offline'
+              ? text('No offline dashboard snapshot has been cached on this device yet. Connect once to sync.', 'এই ডিভাইসে এখনো অফলাইন ড্যাশবোর্ড স্ন্যাপশট সেভ হয়নি। একবার অনলাইনে সংযুক্ত হন।')
+              : (result?.error || text('Could not load dashboard metrics right now.', 'ড্যাশবোর্ডের তথ্য লোড করা যায়নি।'))}
+        </div>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-border bg-card p-4 shadow-card">
           <div className="flex items-center gap-2 text-xs font-medium text-ink-500">
             <Building2 className="size-4 text-teal-600" aria-hidden="true" />
-            {text('Phase 1 Foundation Status', 'ফেজ ১ ফাউন্ডেশন স্ট্যাটাস')}
+            {text('Live Foundation & Offline Cache', 'লাইভ ফাউন্ডেশন ও অফলাইন ক্যাশ')}
           </div>
           <dl className="mt-3 space-y-2 text-[13px]">
             <div className="flex justify-between gap-2">
-              <dt className="text-ink-500">{text('Auth Bridge', 'অথ ব্রিজ')}</dt>
-              <dd className="font-medium text-ink">HttpOnly Cookie</dd>
+              <dt className="text-ink-500">{text('Data Source', 'ডেটা উৎস')}</dt>
+              <dd className="font-medium text-ink">
+                {source === 'live'
+                  ? text('Live Cloudflare D1', 'লাইভ ক্লাউডফ্লেয়ার ডি১')
+                  : source === 'offline-cache'
+                    ? text('IndexedDB Offline Snapshot', 'অফলাইন স্ন্যাপশট (IndexedDB)')
+                    : text('Awaiting sync', 'সিঙ্কের অপেক্ষায়')}
+              </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-ink-500">{text('Offline PWA', 'অফলাইন পিডব্লিউএ')}</dt>
-              <dd className="font-medium text-ink">IndexedDB + SW</dd>
+              <dt className="text-ink-500">{text('Auth & PWA', 'অথ ও পিডব্লিউএ')}</dt>
+              <dd className="font-medium text-ink">HttpOnly Cookie · IndexedDB + SW</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-ink-500">{text('Enabled Backend Modules', 'সক্রিয় ব্যাকএন্ড মডিউল')}</dt>
@@ -284,6 +458,34 @@ function SherErpDashboardOverview() {
         </div>
       </div>
     </section>
+  );
+}
+
+function KpiTile({
+  testId,
+  icon,
+  label,
+  value,
+  sub,
+}: {
+  testId: string;
+  icon: JSX.Element;
+  label: string;
+  value: string;
+  sub: string;
+}) {
+  return (
+    <div
+      data-shererp-kpi={testId}
+      className="rounded-xl border border-border bg-card p-4 shadow-card"
+    >
+      <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-500">
+        <span className="truncate">{label}</span>
+        {icon}
+      </div>
+      <p className="mt-2 text-xl font-semibold tabular-nums text-ink">{value}</p>
+      <p className="mt-1 truncate text-[11px] text-ink-500">{sub}</p>
+    </div>
   );
 }
 
