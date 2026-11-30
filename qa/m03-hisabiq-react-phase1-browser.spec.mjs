@@ -187,6 +187,70 @@ before(async () => {
         }));
         return;
       }
+      if (pathname === '/api/owner/bank/accounts') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: [
+            {
+              bankAccountId: 'BNK-000001',
+              accountName: 'DBBL Main Business',
+              bankName: 'Dutch-Bangla Bank',
+              accountType: 'Bank',
+              accountNumber: '101.110.45901',
+              balance: 145000,
+              status: 'Active',
+            },
+            {
+              bankAccountId: 'BNK-000002',
+              accountName: 'bKash Merchant',
+              bankName: 'bKash',
+              accountType: 'MFS',
+              accountNumber: '01711009988',
+              balance: 28500,
+              status: 'Active',
+            },
+          ],
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/finance/bootstrap') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            summary: {
+              ownerCapital: 500000,
+              ownerAdvance: 15000,
+              outstandingLoan: 20000,
+              lenderCredit: 0,
+              borrowerReceivable: 3500,
+              borrowerCredit: 0,
+            },
+          },
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/expenses/bootstrap') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            expenses: [
+              {
+                expenseId: 'EXP-000001',
+                date: '2026-11-30',
+                category: 'Shop Rent',
+                payee: 'Haji Plaza',
+                paymentMethod: 'Bank',
+                amount: 18000,
+                notes: 'November rent',
+              },
+            ],
+          },
+        }));
+        return;
+      }
       if (pathname === '/api/owner/auth/logout') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ signedOut: true }));
@@ -254,7 +318,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Products & Parties, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
+test('Phase 1–5 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Products, Parties & Finance, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -320,7 +384,22 @@ test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboa
     assert.ok(partiesDesktopOverflow <= 1, `Desktop 1440px Parties overflow detected: ${partiesDesktopOverflow}px`);
     await snap(page, '08-desktop-1440-parties-online.png');
 
-    // 4. Spot-check gated modules (route & tab level)
+    // 4. Phase 5: Live Finance, Cash/Bank & Expenses online
+    await page.evaluate(() => { window.location.hash = '#/app/finance'; });
+    await page.waitForSelector('[data-shererp-finance][data-shererp-finance-source="live"]', { timeout: 15_000 });
+    const financeText = await page.locator('[data-shererp-finance]').innerText();
+    assert.match(financeText, /DBBL Main Business/);
+    assert.match(financeText, /bKash Merchant/);
+    assert.match(financeText, /৳1,73,500/);
+    assert.match(financeText, /৳5,00,000/);
+    const financeDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(financeDesktopOverflow <= 1, `Desktop 1440px Finance overflow detected: ${financeDesktopOverflow}px`);
+    await snap(page, '10-desktop-1440-finance-online.png');
+
+    await page.click('[data-shererp-finance-tab="expenses"]');
+    await page.waitForSelector('[data-shererp-expense-row="EXP-000001"]', { timeout: 10_000 });
+
+    // 5. Spot-check gated modules (route & tab level, including #/app/finance?tab=cheques)
     const gatedChecks = [
       ['#/app/quotations', /Quotations & Estimates/],
       ['#/app/online-sales', /Online Sales & COD/],
@@ -341,7 +420,7 @@ test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboa
       }
     }
 
-    // Pending Phase 2-4 adapter panel (never preview demo data)
+    // Pending adapter panel (never preview demo data)
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForSelector('[data-shererp-pending-adapter]', { timeout: 10_000 });
 
@@ -349,7 +428,7 @@ test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboa
     await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
     await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
 
-    // 5. Offline transition + full browser reload while completely offline
+    // 6. Offline transition + full browser reload while completely offline
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
 
@@ -364,7 +443,7 @@ test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboa
     assert.match(offlineReloadText, /৳48,600/);
     await snap(page, '03-desktop-1440-dashboard-offline-reload.png');
 
-    // 6. Mobile 390px viewport check (offline Dashboard + offline Products + offline Parties + back online)
+    // 7. Mobile 390px viewport check (offline Dashboard, Products, Parties, Finance + back online)
     await page.setViewportSize({ width: 390, height: 844 });
     const mobileOfflineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileOfflineOverflow <= 1, `Mobile 390px offline overflow detected: ${mobileOfflineOverflow}px`);
@@ -387,6 +466,15 @@ test('Phase 1, 2, 3 & 4 Playwright (1440px & 390px): /hisabiq boots live Dashboa
     const mobilePartiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobilePartiesOverflow <= 1, `Mobile 390px offline Parties overflow detected: ${mobilePartiesOverflow}px`);
     await snap(page, '09-mobile-390-parties-offline.png');
+
+    await page.evaluate(() => { window.location.hash = '#/app/finance'; });
+    await page.waitForSelector('[data-shererp-finance][data-shererp-finance-source="offline-cache"]', { timeout: 10_000 });
+    const mobileFinanceText = await page.locator('[data-shererp-finance]').innerText();
+    assert.match(mobileFinanceText, /DBBL Main Business/);
+    assert.match(mobileFinanceText, /bKash Merchant/);
+    const mobileFinanceOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileFinanceOverflow <= 1, `Mobile 390px offline Finance overflow detected: ${mobileFinanceOverflow}px`);
+    await snap(page, '11-mobile-390-finance-offline.png');
 
     await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
     await context.setOffline(false);
