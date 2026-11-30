@@ -26,6 +26,17 @@ const day=()=>new Date(Date.now()+21600000).toISOString().slice(0,10);
 const saleSeq=id=>Number(id.slice(4));
 const returnId=seq=>'SRT-'+String(seq).padStart(6,'0');
 const money=n=>n/100;
+const BATCH_QTY_MICRO_SQL=`CAST(ROUND(CAST(COALESCE(json_extract(j.value,'$.quantity'),json_extract(j.value,'$.returnQty'),json_extract(j.value,'$.qty'),0) AS REAL)*1000000) AS INTEGER)`;
+const BATCH_PAISA_SQL=`CAST(ROUND(CAST(COALESCE(json_extract(j.value,'$.lineTotal'),CAST(COALESCE(json_extract(j.value,'$.quantity'),json_extract(j.value,'$.returnQty'),json_extract(j.value,'$.qty'),0) AS REAL)*CAST(COALESCE(json_extract(j.value,'$.unitRefund'),json_extract(j.value,'$.unitPrice'),json_extract(j.value,'$.price'),0) AS REAL),0) AS REAL)*100) AS INTEGER)`;
+async function hasActiveBatchReturns(DB,invoiceId){
+  if(typeof DB?.prepare!=='function')return false;
+  const tbl=await DB.prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='owner_return_batches' LIMIT 1`).first();
+  if(tbl?.ok!==1)return false;
+  const col=await DB.prepare(`SELECT 1 AS ok FROM pragma_table_info('owner_return_batches') WHERE name='items_json' LIMIT 1`).first();
+  if(col?.ok!==1)return false;
+  const hit=await DB.prepare(`SELECT 1 AS ok FROM owner_return_batches WHERE invoice_id=? AND status='Active' LIMIT 1`).bind(invoiceId).first();
+  return hit?.ok===1;
+}
 function parsePaisa(value){
   const text=typeof value==='number'&&Number.isFinite(value)?String(value):value;
   if(typeof text!=='string'||!MONEY.test(text)||text.length>14)return null;
@@ -93,18 +104,26 @@ export async function readOwnerInvoiceForReturn(DB,invoiceId){
   if(typeof invoiceId!=='string'||!INV.test(invoiceId))return null;
   const n=saleSeq(invoiceId);
   if(!Number.isSafeInteger(n)||n<1)return null;
+  const activeBatches=await hasActiveBatchReturns(DB,invoiceId);
+  const batchQtySql=activeBatches
+    ?`COALESCE((SELECT SUM(${BATCH_QTY_MICRO_SQL}) FROM owner_return_batches rb, json_each(rb.items_json) j WHERE rb.invoice_id=? AND rb.status='Active' AND json_type(rb.items_json)='array' AND json_type(j.value)='object' AND json_extract(j.value,'$.productId')=sale.product_id),0)`
+    :`0`;
+  const batchPaisaSql=activeBatches
+    ?`COALESCE((SELECT SUM(${BATCH_PAISA_SQL}) FROM owner_return_batches rb, json_each(rb.items_json) j WHERE rb.invoice_id=? AND rb.status='Active' AND json_type(rb.items_json)='array' AND json_type(j.value)='object' AND json_extract(j.value,'$.productId')=sale.product_id),0)`
+    :`0`;
+  const batchBinds=activeBatches?[invoiceId,invoiceId]:[];
   const row=await DB.prepare(`SELECT sale.sequence,sale.product_id,sale.product_name,
     sale.quantity_micro,sale.unit_price_paisa,sale.subtotal_paisa,
     sale.customer_name,sale.customer_phone,sale.customer_address,sale.created_at_ms,
-    paid.received_paisa,COALESCE(SUM(ret.quantity_micro),0) AS returned_micro,
-    COALESCE(SUM(ret.total_paisa),0) AS returned_paisa
+    paid.received_paisa,
+    (COALESCE((SELECT SUM(ret.quantity_micro) FROM owner_mvp_sale_return_receipts ret WHERE ret.sale_sequence=sale.sequence),0)+${batchQtySql}) AS returned_micro,
+    (COALESCE((SELECT SUM(ret.total_paisa) FROM owner_mvp_sale_return_receipts ret WHERE ret.sale_sequence=sale.sequence),0)+${batchPaisaSql}) AS returned_paisa
     FROM owner_mvp_sale_receipts sale
     JOIN owner_mvp_sale_fifo_draws draw ON draw.sale_sequence=sale.sequence
       AND draw.lot_sequence=sale.lot_sequence AND draw.quantity_micro=sale.quantity_micro
     JOIN owner_mvp_sale_cash_book paid ON paid.sale_sequence=sale.sequence
       AND paid.received_paisa=sale.subtotal_paisa
-    LEFT JOIN owner_mvp_sale_return_receipts ret ON ret.sale_sequence=sale.sequence
-    WHERE sale.sequence=? GROUP BY sale.sequence`).bind(n).first();
+    WHERE sale.sequence=?`).bind(...batchBinds,n).first();
   if(!row || row.returned_micro>row.quantity_micro ||
     row.returned_paisa>row.received_paisa) return null;
   const amount=money(row.subtotal_paisa);
@@ -167,12 +186,17 @@ export async function postOwnerCashReturn(scope,{token,ownerSubject,operationId,
   }
   const n=saleSeq(quote.invoiceId);
   if(!Number.isSafeInteger(n)||n<1)return {status:'invalid'};
+  const activeBatches=await hasActiveBatchReturns(DB,quote.invoiceId);
+  const batchQtyExpr=activeBatches
+    ?`+COALESCE((SELECT SUM(${BATCH_QTY_MICRO_SQL}) FROM owner_return_batches rb, json_each(rb.items_json) j WHERE rb.invoice_id=? AND rb.status='Active' AND json_type(rb.items_json)='array' AND json_type(j.value)='object' AND json_extract(j.value,'$.productId')=sale.product_id),0)`
+    :``;
+  const batchQtyBinds=activeBatches?[quote.invoiceId]:[];
   const source=await DB.prepare(`SELECT sale.sequence,sale.product_id,sale.lot_sequence,
     sale.quantity_micro,sale.unit_price_paisa,
-    COALESCE((SELECT SUM(r.quantity_micro)
+    (COALESCE((SELECT SUM(r.quantity_micro)
       FROM owner_mvp_sale_return_receipts r
-      WHERE r.sale_sequence=sale.sequence),0) AS returned_qty
-    FROM owner_mvp_sale_receipts sale WHERE sale.sequence=?`).bind(n).first();
+      WHERE r.sale_sequence=sale.sequence),0)${batchQtyExpr}) AS returned_qty
+    FROM owner_mvp_sale_receipts sale WHERE sale.sequence=?`).bind(...batchQtyBinds,n).first();
   if(!source)return {status:'denied'};
   if(source.product_id!==quote.productId)return {status:'declined'};
   if(source.unit_price_paisa!==quote.price)return {status:'unsupported'};
