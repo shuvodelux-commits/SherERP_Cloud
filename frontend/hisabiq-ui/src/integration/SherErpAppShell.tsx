@@ -64,7 +64,7 @@ function formatDhakaTime(ms: number | null): string {
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
  * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
- * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, and Settings & All 6 Invoice Designs with IndexedDB offline snapshot caching.
+ * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, and Settings (all 6 HisabIQ Invoice Designs) with IndexedDB offline snapshot caching.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
