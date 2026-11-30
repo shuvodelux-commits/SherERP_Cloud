@@ -312,7 +312,7 @@
 #page-products.hpt-page .hpt-badge-in {background:var(--hds-success-bg);color:var(--hds-success)}
 #page-products.hpt-page .hpt-badge-low {background:var(--hds-warning-bg);color:var(--hds-warning)}
 #page-products.hpt-page .hpt-badge-out {background:var(--hds-danger-bg);color:var(--hds-danger)}
-#page-products.hpt-page .hpt-badge-inactive {background:var(--hds-accent);color:var(--hds-muted-foreground)}
+#page-products.hpt-page .hpt-badge-inactive {background:var(--hds-accent);color:var(--hds-foreground)}
 #page-products.hpt-page .hpt-table-footer {
   display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;
   border-top:1px solid var(--hds-border);padding:10px 14px;
