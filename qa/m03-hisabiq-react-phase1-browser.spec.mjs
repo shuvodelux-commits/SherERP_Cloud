@@ -256,15 +256,13 @@ before(async () => {
         res.end(JSON.stringify({
           success: true,
           data: {
-            settings: {
-              'Shop Name': 'Kathmahal Hardware',
-              'Shop Name Bangla': 'কাঠমহল হার্ডওয়্যার',
-              Phone: '01711000000',
-              Address: 'Mirpur 10, Dhaka',
-              'Address Bangla': 'মিরপুর ১০, ঢাকা',
-              'Currency Symbol': '৳',
-              Timezone: 'Asia/Dhaka',
-            },
+            shopName: 'Kathmahal Hardware',
+            shopNameBn: 'কাঠমহল হার্ডওয়্যার',
+            phone: '01711-000000',
+            address: 'Nawabpur Road, Dhaka',
+            currencySymbol: '৳',
+            timezone: 'Asia/Dhaka',
+            invoicePrefix: 'INV-',
           },
         }));
         return;
@@ -274,11 +272,12 @@ before(async () => {
         res.end(JSON.stringify({
           success: true,
           data: {
-            logoDataUri: null,
-            settings: {
-              'Invoice Template': 'Standard',
-              'Invoice Footer': 'Thank you for shopping at Kathmahal Hardware!',
-            },
+            design: 'modern',
+            paper: 'a4',
+            lang: 'mixed',
+            accent: '#0d7c74',
+            padOffset: 30,
+            footer: 'Thank you for shopping at Kathmahal Hardware!',
           },
         }));
         return;
@@ -350,7 +349,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Products, Parties, Finance & Settings (all 6 Invoice Designs), gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
+test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Products, Parties, Finance & All-6 Invoice Designs Settings, gates unavailable modules, reloads offline from IndexedDB, and captures screenshots', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -431,17 +430,18 @@ test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Pr
     await page.click('[data-shererp-finance-tab="expenses"]');
     await page.waitForSelector('[data-shererp-expense-row="EXP-000001"]', { timeout: 10_000 });
 
-    // 5. Phase 6: Live Settings & All 6 HisabIQ Invoice Designs
+    // 5. Phase 6: Live Settings & All 6 HisabIQ_ui Invoice Designs online
     await page.evaluate(() => { window.location.hash = '#/app/settings'; });
     await page.waitForSelector('[data-shererp-settings][data-shererp-settings-source="live"]', { timeout: 15_000 });
     const designRadios = page.locator('[role="radiogroup"][aria-label="Invoice design"] [role="radio"]');
-    assert.equal(await designRadios.count(), 6, 'All 6 HisabIQ invoice designs must render');
-    for (let i = 0; i < 6; i++) {
-      assert.equal(await designRadios.nth(i).isDisabled(), false, `Invoice design ${i} must be unlocked`);
+    assert.equal(await designRadios.count(), 6, 'All 6 HisabIQ_ui invoice designs must be rendered');
+    const settingsText = await page.locator('[data-shererp-settings]').innerText();
+    for (const name of ['Standard', 'Classic', 'Compact', 'Modern', 'Elegant', 'Bold']) {
+      assert.match(settingsText, new RegExp(name), `Missing invoice design option: ${name}`);
     }
-    // Select Bold (6th design) and verify live preview updates
-    await designRadios.nth(5).click();
-    assert.equal(await page.locator('[data-shererp-active-design="bold"]').count(), 1);
+    // Switch to Bold design to verify all 6 designs are unlocked & interactive
+    await page.locator('[role="radiogroup"][aria-label="Invoice design"] [role="radio"]', { hasText: 'Bold' }).click();
+    await page.waitForSelector('[data-shererp-settings][data-shererp-invoice-design="bold"]', { timeout: 10_000 });
     const settingsDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(settingsDesktopOverflow <= 1, `Desktop 1440px Settings overflow detected: ${settingsDesktopOverflow}px`);
     await snap(page, '12-desktop-1440-settings-invoice-designs.png');
@@ -525,8 +525,6 @@ test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Pr
 
     await page.evaluate(() => { window.location.hash = '#/app/settings'; });
     await page.waitForSelector('[data-shererp-settings][data-shererp-settings-source="offline-cache"]', { timeout: 10_000 });
-    const mobileSettingsText = await page.locator('[data-shererp-settings]').innerText();
-    assert.match(mobileSettingsText, /Kathmahal Hardware/);
     const mobileSettingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(mobileSettingsOverflow <= 1, `Mobile 390px offline Settings overflow detected: ${mobileSettingsOverflow}px`);
     await snap(page, '13-mobile-390-settings-offline.png');

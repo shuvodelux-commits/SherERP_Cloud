@@ -1,30 +1,16 @@
 /**
- * SherERP Live Settings & All-6-Templates Invoice Design Read Adapter
+ * SherERP Live Settings & All-6 Invoice Designs Read Adapter
  * (`/api/owner/settings` + `/api/owner/settings/invoice-design`)
  * with Offline IndexedDB Snapshot Caching.
  *
  * - Uses HttpOnly cookie auth (`credentials: 'same-origin'`) with zero URL query parameters.
- * - Normalizes Shop branding + all 6 HisabIQ_ui invoice designs
+ * - Unlocks and normalizes all 6 HisabIQ_ui invoice designs
  *   (`standard`, `classic`, `compact`, `modern`, `elegant`, `bold`),
- *   all 4 paper formats (`a4`, `80mm`, `58mm`, `pad`), all 3 document languages
- *   (`en`, `mixed`, `bn`), brand colors, footer text, pad offset, and all 15 content toggles.
+ *   all 4 paper sizes (`a4`, `80mm`, `58mm`, `pad`), and all 3 languages (`en`, `mixed`, `bn`).
  * - Persists verified online snapshots into IndexedDB (`snapshots['settings_invoice_design']`).
+ * - Degrades gracefully when an individual sub-endpoint is feature-gated (`404`).
  * - Fails closed on `401`/`403` without serving stale cached data.
  */
-import {
-  brandColors,
-  contentToggles,
-  invoiceDesigns,
-  paperOptions,
-  type InvoiceContentKey,
-  type InvoiceDesignId,
-  type PaperSize,
-} from '../settings/magic/invoice/invoiceDesigns';
-import {
-  defaultInvoiceDesign,
-  type InvoiceDesignSettings,
-} from '../settings/magic/invoice/invoiceState';
-import type { DocLanguage } from '../settings/magic/invoice/bangla';
 import {
   getBrowserOfflineDb,
   type SherErpOfflineDb,
@@ -32,21 +18,68 @@ import {
 
 export const SETTINGS_SNAPSHOT_KEY = 'settings_invoice_design';
 
-export interface SherErpShopBranding {
+export const ALL_INVOICE_DESIGN_IDS = [
+  'standard',
+  'classic',
+  'compact',
+  'modern',
+  'elegant',
+  'bold',
+] as const;
+
+export type SherErpInvoiceDesignId = (typeof ALL_INVOICE_DESIGN_IDS)[number];
+
+export const ALL_PAPER_SIZES = ['a4', '80mm', '58mm', 'pad'] as const;
+export type SherErpPaperSize = (typeof ALL_PAPER_SIZES)[number];
+
+export const ALL_DOC_LANGUAGES = ['en', 'mixed', 'bn'] as const;
+export type SherErpDocLanguage = (typeof ALL_DOC_LANGUAGES)[number];
+
+export const ALL_INVOICE_CONTENT_KEYS = [
+  'logo',
+  'businessInfo',
+  'customer',
+  'phone',
+  'address',
+  'sku',
+  'discount',
+  'payments',
+  'due',
+  'amountWords',
+  'signatures',
+  'serial',
+  'warranty',
+  'servedBy',
+  'terms',
+] as const;
+
+export type SherErpInvoiceContentKey = (typeof ALL_INVOICE_CONTENT_KEYS)[number];
+
+export interface SherErpInvoiceDesignProfile {
+  readonly design: SherErpInvoiceDesignId;
+  readonly paper: SherErpPaperSize;
+  readonly lang: SherErpDocLanguage;
+  readonly accent: string;
+  readonly padOffset: number;
+  readonly footer: string;
+  readonly content: Readonly<Record<SherErpInvoiceContentKey, boolean>>;
+}
+
+export interface SherErpShopSettings {
   readonly shopName: string;
   readonly shopNameBn: string;
   readonly phone: string;
   readonly address: string;
-  readonly addressBn: string;
   readonly currencySymbol: string;
   readonly timezone: string;
-  readonly logoDataUri: string | null;
+  readonly invoicePrefix: string;
 }
 
 export interface SherErpSettingsPayload {
-  readonly branding: SherErpShopBranding;
-  readonly invoiceDesign: InvoiceDesignSettings;
-  readonly invoiceDesignEndpointAvailable: boolean;
+  readonly shop: SherErpShopSettings;
+  readonly invoiceDesign: SherErpInvoiceDesignProfile;
+  readonly settingsAvailable: boolean;
+  readonly invoiceDesignAvailable: boolean;
 }
 
 export type SettingsDataSource =
@@ -69,10 +102,33 @@ export interface FetchSherErpSettingsOptions {
   readonly isOnline?: () => boolean;
 }
 
-const DESIGN_IDS = new Set<InvoiceDesignId>(invoiceDesigns.map(d => d.id));
-const PAPER_IDS = new Set<PaperSize>(paperOptions.map(p => p.id));
-const DOC_LANGS = new Set<DocLanguage>(['en', 'mixed', 'bn']);
-const SAFE_LOGO_DATA_URI_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const DEFAULT_OFF_KEYS = new Set<SherErpInvoiceContentKey>(['address', 'sku', 'serial']);
+
+const DESIGN_LOOKUP = new Map<string, SherErpInvoiceDesignId>(
+  ALL_INVOICE_DESIGN_IDS.map(id => [id.toLowerCase(), id]),
+);
+
+const PAPER_LOOKUP = new Map<string, SherErpPaperSize>([
+  ['a4', 'a4'],
+  ['80mm', '80mm'],
+  ['thermal', '80mm'],
+  ['thermal80', '80mm'],
+  ['58mm', '58mm'],
+  ['thermal58', '58mm'],
+  ['pad', 'pad'],
+  ['letterhead', 'pad'],
+  ['business pad', 'pad'],
+]);
+
+const LANG_LOOKUP = new Map<string, SherErpDocLanguage>([
+  ['en', 'en'],
+  ['english', 'en'],
+  ['mixed', 'mixed'],
+  ['bilingual', 'mixed'],
+  ['bn', 'bn'],
+  ['bangla', 'bn'],
+  ['bengali', 'bn'],
+]);
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -84,131 +140,80 @@ function asString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim();
 }
 
-export function normalizeInvoiceDesignId(raw: unknown): InvoiceDesignId {
-  const key = asString(raw).toLowerCase();
-  if (DESIGN_IDS.has(key as InvoiceDesignId)) {
-    return key as InvoiceDesignId;
-  }
-  return defaultInvoiceDesign.design;
+function clampPadOffset(value: unknown): number {
+  if (value === null || value === undefined || value === '') return 30;
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return 30;
+  return Math.max(0, Math.min(120, Math.round(num)));
 }
 
-export function normalizePaperSize(raw: unknown): PaperSize {
-  const key = asString(raw).toLowerCase();
-  if (PAPER_IDS.has(key as PaperSize)) {
-    return key as PaperSize;
-  }
-  if (key.includes('80')) return '80mm';
-  if (key.includes('58')) return '58mm';
-  if (key.includes('pad')) return 'pad';
-  return defaultInvoiceDesign.paper;
+function sanitizeHexColor(value: unknown): string {
+  const s = asString(value);
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : '#0d7c74';
 }
 
-export function normalizeDocLanguage(raw: unknown): DocLanguage {
-  const key = asString(raw).toLowerCase();
-  if (DOC_LANGS.has(key as DocLanguage)) {
-    return key as DocLanguage;
-  }
-  if (key === 'bangla' || key === 'bengali') return 'bn';
-  if (key === 'english') return 'en';
-  return defaultInvoiceDesign.lang;
+export function defaultSherErpInvoiceContent(): Record<SherErpInvoiceContentKey, boolean> {
+  return Object.fromEntries(
+    ALL_INVOICE_CONTENT_KEYS.map(key => [key, !DEFAULT_OFF_KEYS.has(key)]),
+  ) as Record<SherErpInvoiceContentKey, boolean>;
 }
 
-function sanitizeLogoDataUri(raw: unknown): string | null {
-  const str = asString(raw);
-  if (!str || str.length > 400_000) return null;
-  return SAFE_LOGO_DATA_URI_RE.test(str) ? str : null;
-}
+export function normalizeSherErpInvoiceDesign(raw: unknown): SherErpInvoiceDesignProfile {
+  const outer = asRecord(raw);
+  const dataRec = asRecord(outer?.data) ?? outer ?? {};
+  const profileRec =
+    asRecord(dataRec.invoiceDesign) ??
+    asRecord(dataRec.profile) ??
+    asRecord(dataRec.designSettings) ??
+    dataRec;
 
-export function normalizeSherErpSettingsPayload(
-  settingsRaw: unknown,
-  invoiceDesignRaw: unknown = null,
-  invoiceDesignEndpointAvailable = true,
-): SherErpSettingsPayload {
-  const sOuter = asRecord(settingsRaw);
-  const sData = asRecord(sOuter?.data) ?? sOuter ?? {};
-  const sMap = asRecord(sData.settings) ?? sData;
+  const rawDesign = asString(profileRec.design ?? profileRec.template ?? profileRec.designId).toLowerCase();
+  const design: SherErpInvoiceDesignId = DESIGN_LOOKUP.get(rawDesign) ?? 'standard';
 
-  const dOuter = asRecord(invoiceDesignRaw);
-  const dData = asRecord(dOuter?.data) ?? dOuter ?? {};
-  const dMap = asRecord(dData.settings) ?? {};
-  const dDesign = asRecord(dData.invoiceDesign) ?? dData;
+  const rawPaper = asString(profileRec.paper ?? profileRec.paperSize ?? profileRec.pageSize).toLowerCase();
+  const paper: SherErpPaperSize = PAPER_LOOKUP.get(rawPaper) ?? 'a4';
 
-  const pickSetting = (...keys: string[]): string => {
-    for (const k of keys) {
-      const fromDesign = asString(dDesign[k]);
-      if (fromDesign) return fromDesign;
-      const fromDMap = asString(dMap[k]);
-      if (fromDMap) return fromDMap;
-      const fromSMap = asString(sMap[k]);
-      if (fromSMap) return fromSMap;
-      const fromSData = asString(sData[k]);
-      if (fromSData) return fromSData;
-    }
-    return '';
-  };
+  const rawLang = asString(profileRec.lang ?? profileRec.language ?? profileRec.docLanguage).toLowerCase();
+  const lang: SherErpDocLanguage = LANG_LOOKUP.get(rawLang) ?? 'mixed';
 
-  const design = normalizeInvoiceDesignId(
-    pickSetting('design', 'template', 'Invoice Template', 'invoiceTemplate'),
-  );
-  const supportedPapers =
-    invoiceDesigns.find(d => d.id === design)?.papers ?? (['a4', '80mm', '58mm', 'pad'] as PaperSize[]);
-  const rawPaper = normalizePaperSize(
-    pickSetting('paper', 'paperSize', 'Paper Size', 'Invoice Paper Size'),
-  );
-  const paper = supportedPapers.includes(rawPaper) ? rawPaper : supportedPapers[0];
+  const accent = sanitizeHexColor(profileRec.accent ?? profileRec.accentColor ?? profileRec.brandColor);
+  const padOffset = clampPadOffset(profileRec.padOffset ?? profileRec.padTopMm ?? profileRec.letterheadOffsetMm);
+  const footer = asString(profileRec.footer ?? profileRec.footerNote ?? profileRec.thankYouNote).slice(0, 240);
 
-  const lang = normalizeDocLanguage(
-    pickSetting('lang', 'docLang', 'Document Language', 'Invoice Language'),
-  );
-
-  const rawAccent = pickSetting('accent', 'brandColor', 'Brand Color', 'Accent Color');
-  const accent = /^#[0-9a-fA-F]{6}$/.test(rawAccent)
-    ? rawAccent
-    : (brandColors.find(c => c.id === rawAccent.toLowerCase())?.hex ?? defaultInvoiceDesign.accent);
-
-  const rawPadOffset = Number(pickSetting('padOffset', 'Pad Offset', 'Business Pad Offset'));
-  const padOffset = Number.isFinite(rawPadOffset)
-    ? Math.min(80, Math.max(0, Math.round(rawPadOffset)))
-    : defaultInvoiceDesign.padOffset;
-
-  const footer = pickSetting('footer', 'Invoice Footer', 'Thank You Line');
-
-  const rawContent = asRecord(dDesign.content) ?? {};
-  const content = Object.fromEntries(
-    contentToggles.map(t => {
-      if (typeof rawContent[t.key] === 'boolean') {
-        return [t.key, rawContent[t.key] as boolean];
+  const content = defaultSherErpInvoiceContent();
+  const rawContent = asRecord(profileRec.content ?? profileRec.toggles ?? profileRec.visibility);
+  if (rawContent) {
+    for (const key of ALL_INVOICE_CONTENT_KEYS) {
+      if (typeof rawContent[key] === 'boolean') {
+        content[key] = rawContent[key] as boolean;
       }
-      return [t.key, defaultInvoiceDesign.content[t.key]];
-    }),
-  ) as Record<InvoiceContentKey, boolean>;
-
-  const logoDataUri =
-    sanitizeLogoDataUri(dData.logoDataUri) ??
-    sanitizeLogoDataUri(asRecord(sData.branding)?.logoDataUri) ??
-    null;
+    }
+  }
 
   return {
-    branding: {
-      shopName: pickSetting('shopName', 'Shop Name', 'Business Name') || 'My Shop',
-      shopNameBn: pickSetting('shopNameBn', 'Shop Name Bangla', 'Business Name Bangla'),
-      phone: pickSetting('phone', 'Phone', 'Mobile', 'Shop Phone'),
-      address: pickSetting('address', 'Address', 'Shop Address'),
-      addressBn: pickSetting('addressBn', 'Address Bangla', 'Shop Address Bangla'),
-      currencySymbol: pickSetting('currencySymbol', 'Currency Symbol') || '৳',
-      timezone: pickSetting('timezone', 'Timezone') || 'Asia/Dhaka',
-      logoDataUri,
-    },
-    invoiceDesign: {
-      design,
-      paper,
-      lang,
-      accent,
-      padOffset,
-      footer,
-      content,
-    },
-    invoiceDesignEndpointAvailable,
+    design,
+    paper,
+    lang,
+    accent,
+    padOffset,
+    footer,
+    content,
+  };
+}
+
+export function normalizeSherErpShopSettings(raw: unknown): SherErpShopSettings {
+  const outer = asRecord(raw);
+  const dataRec = asRecord(outer?.data) ?? outer ?? {};
+  const settingsRec = asRecord(dataRec.settings) ?? asRecord(dataRec.shop) ?? dataRec;
+
+  return {
+    shopName: asString(settingsRec.shopName ?? settingsRec.businessName ?? settingsRec.name),
+    shopNameBn: asString(settingsRec.shopNameBn ?? settingsRec.businessNameBn ?? settingsRec.nameBn),
+    phone: asString(settingsRec.phone ?? settingsRec.mobile ?? settingsRec.contactPhone),
+    address: asString(settingsRec.address ?? settingsRec.shopAddress),
+    currencySymbol: asString(settingsRec.currencySymbol ?? settingsRec.currency) || '৳',
+    timezone: asString(settingsRec.timezone) || 'Asia/Dhaka',
+    invoicePrefix: asString(settingsRec.invoicePrefix ?? settingsRec.salesPrefix) || 'INV-',
   };
 }
 
@@ -223,17 +228,14 @@ export async function fetchSherErpSettings(
   const readCached = async (): Promise<SherErpSettingsResult> => {
     const cached = await db.getSnapshot<SherErpSettingsPayload>(SETTINGS_SNAPSHOT_KEY);
     if (cached && cached.data && typeof cached.data === 'object') {
-      const normalized = normalizeSherErpSettingsPayload(
-        cached.data.branding,
-        {
-          logoDataUri: cached.data.branding?.logoDataUri ?? null,
-          invoiceDesign: cached.data.invoiceDesign,
-        },
-        Boolean(cached.data.invoiceDesignEndpointAvailable),
-      );
       return {
         source: 'offline-cache',
-        data: normalized,
+        data: {
+          shop: normalizeSherErpShopSettings(cached.data.shop ?? {}),
+          invoiceDesign: normalizeSherErpInvoiceDesign(cached.data.invoiceDesign ?? {}),
+          settingsAvailable: Boolean(cached.data.settingsAvailable),
+          invoiceDesignAvailable: Boolean(cached.data.invoiceDesignAvailable),
+        },
         updatedAtMs: cached.updatedAtMs,
       };
     }
@@ -272,39 +274,55 @@ export async function fetchSherErpSettings(
     };
   }
 
-  if (
-    settingsRes?.status === 401 ||
-    settingsRes?.status === 403 ||
-    designRes?.status === 401 ||
-    designRes?.status === 403
-  ) {
+  const responses = [settingsRes, designRes];
+  if (responses.some(r => r && (r.status === 401 || r.status === 403))) {
     return {
       source: 'unauthorized',
       data: null,
       updatedAtMs: null,
-      error: 'Session expired. Sign in again to load shop settings & invoice designs.',
+      error: 'Session expired. Sign in again to load live shop settings & invoice designs.',
     };
   }
 
-  if (!settingsRes?.ok && !designRes?.ok) {
+  if (!responses.some(r => r && r.ok)) {
     const cached = await readCached();
     if (cached.source === 'offline-cache') return cached;
     return {
       source: 'error',
       data: null,
       updatedAtMs: null,
-      error: `Settings unavailable (HTTP ${settingsRes?.status ?? 0}/${designRes?.status ?? 0})`,
+      error: `Settings endpoints unavailable (HTTP ${settingsRes?.status ?? 0}/${designRes?.status ?? 0})`,
     };
   }
 
-  const settingsBody = settingsRes && settingsRes.ok ? await settingsRes.json().catch(() => null) : null;
-  const designBody = designRes && designRes.ok ? await designRes.json().catch(() => null) : null;
+  let shop = normalizeSherErpShopSettings({});
+  let settingsAvailable = false;
+  if (settingsRes && settingsRes.ok) {
+    try {
+      shop = normalizeSherErpShopSettings(await settingsRes.json());
+      settingsAvailable = true;
+    } catch {
+      shop = normalizeSherErpShopSettings({});
+    }
+  }
 
-  const payload = normalizeSherErpSettingsPayload(
-    settingsBody,
-    designBody,
-    Boolean(designRes && designRes.ok),
-  );
+  let invoiceDesign = normalizeSherErpInvoiceDesign({});
+  let invoiceDesignAvailable = false;
+  if (designRes && designRes.ok) {
+    try {
+      invoiceDesign = normalizeSherErpInvoiceDesign(await designRes.json());
+      invoiceDesignAvailable = true;
+    } catch {
+      invoiceDesign = normalizeSherErpInvoiceDesign({});
+    }
+  }
+
+  const payload: SherErpSettingsPayload = {
+    shop,
+    invoiceDesign,
+    settingsAvailable,
+    invoiceDesignAvailable,
+  };
 
   const saved = await db.putSnapshot<SherErpSettingsPayload>(SETTINGS_SNAPSHOT_KEY, payload);
   return {

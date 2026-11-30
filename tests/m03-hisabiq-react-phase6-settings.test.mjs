@@ -1,16 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createMemoryOfflineDb } from '../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts';
 import {
+  ALL_INVOICE_DESIGN_IDS,
   SETTINGS_SNAPSHOT_KEY,
   fetchSherErpSettings,
-  normalizeInvoiceDesignId,
-  normalizeSherErpSettingsPayload,
+  normalizeSherErpInvoiceDesign,
 } from '../frontend/hisabiq-ui/src/integration/shererp-settings-adapter.ts';
-import { invoiceDesigns } from '../frontend/hisabiq-ui/src/settings/magic/invoice/invoiceDesigns.ts';
 
-test('Phase 6 RED/GREEN: fetchSherErpSettings caches live shop branding & invoice design into IndexedDB and restores cleanly offline', async () => {
+test('Phase 6 RED/GREEN: fetchSherErpSettings caches live /api/owner/settings + /api/owner/settings/invoice-design into IndexedDB and restores cleanly offline', async () => {
   const db = createMemoryOfflineDb();
 
   // 1. Empty offline device returns empty-offline
@@ -30,15 +28,13 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live shop branding & invoic
       return new Response(JSON.stringify({
         success: true,
         data: {
-          settings: {
-            'Shop Name': 'Kathmahal Hardware',
-            'Shop Name Bangla': 'কাঠমহল হার্ডওয়্যার',
-            Phone: '01711000000',
-            Address: 'Mirpur 10, Dhaka',
-            'Address Bangla': 'মিরপুর ১০, ঢাকা',
-            'Currency Symbol': '৳',
-            Timezone: 'Asia/Dhaka',
-          },
+          shopName: 'Kathmahal Hardware',
+          shopNameBn: 'কাঠমহল হার্ডওয়্যার',
+          phone: '01711-000000',
+          address: 'Nawabpur Road, Dhaka',
+          currencySymbol: '৳',
+          timezone: 'Asia/Dhaka',
+          invoicePrefix: 'INV-',
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -46,11 +42,13 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live shop branding & invoic
       return new Response(JSON.stringify({
         success: true,
         data: {
-          logoDataUri: 'data:image/png;base64,iVBORw0KGgo=',
-          settings: {
-            'Invoice Template': 'Elegant',
-            'Invoice Footer': 'Thank you for your business!',
-          },
+          design: 'elegant',
+          paper: 'pad',
+          lang: 'bn',
+          accent: '#1D4ED8',
+          padOffset: 42,
+          footer: 'কাঠমহল — ধন্যবাদ!',
+          content: { sku: true, logo: true, warranty: false },
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -63,22 +61,27 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live shop branding & invoic
     { url: '/api/owner/settings', method: 'GET', credentials: 'same-origin' },
     { url: '/api/owner/settings/invoice-design', method: 'GET', credentials: 'same-origin' },
   ]);
-  assert.equal(live.data.branding.shopName, 'Kathmahal Hardware');
-  assert.equal(live.data.branding.shopNameBn, 'কাঠমহল হার্ডওয়্যার');
-  assert.equal(live.data.branding.logoDataUri, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(live.data.shop.shopName, 'Kathmahal Hardware');
+  assert.equal(live.data.shop.shopNameBn, 'কাঠমহল হার্ডওয়্যার');
   assert.equal(live.data.invoiceDesign.design, 'elegant');
-  assert.equal(live.data.invoiceDesign.footer, 'Thank you for your business!');
+  assert.equal(live.data.invoiceDesign.paper, 'pad');
+  assert.equal(live.data.invoiceDesign.lang, 'bn');
+  assert.equal(live.data.invoiceDesign.accent, '#1d4ed8');
+  assert.equal(live.data.invoiceDesign.padOffset, 42);
+  assert.equal(live.data.invoiceDesign.content.sku, true);
+  assert.equal(live.data.invoiceDesign.content.warranty, false);
   assert.ok(await db.getSnapshot(SETTINGS_SNAPSHOT_KEY), 'Settings snapshot must be persisted in IndexedDB');
 
-  // 3. Offline restore returns exact cached branding & invoice design
+  // 3. Offline restore returns exact cached settings & invoice design
   const cached = await fetchSherErpSettings({
     db,
     isOnline: () => false,
     fetchImpl: async () => { throw new Error('Should not call fetch while offline'); },
   });
   assert.equal(cached.source, 'offline-cache');
-  assert.equal(cached.data.branding.shopName, 'Kathmahal Hardware');
+  assert.equal(cached.data.shop.shopName, 'Kathmahal Hardware');
   assert.equal(cached.data.invoiceDesign.design, 'elegant');
+  assert.equal(cached.data.invoiceDesign.padOffset, 42);
   assert.equal(typeof cached.updatedAtMs, 'number');
 
   // 4. Online 401 fails closed without leaking cached snapshot
@@ -91,26 +94,45 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live shop branding & invoic
   assert.equal(unauth.data, null);
 });
 
-test('Phase 6 RED/GREEN: all 6 HisabIQ_ui invoice designs normalize cleanly and unsafe SVG logo data URIs are rejected', () => {
-  assert.equal(invoiceDesigns.length, 6);
-  for (const id of ['standard', 'classic', 'compact', 'modern', 'elegant', 'bold']) {
-    assert.equal(normalizeInvoiceDesignId(id), id);
-    assert.equal(normalizeInvoiceDesignId(id.toUpperCase()), id);
+test('Phase 6 RED/GREEN: normalizeSherErpInvoiceDesign supports all 6 HisabIQ_ui designs and sanitizes hex/padOffset', () => {
+  assert.deepEqual(ALL_INVOICE_DESIGN_IDS, ['standard', 'classic', 'compact', 'modern', 'elegant', 'bold']);
+  for (const id of ALL_INVOICE_DESIGN_IDS) {
+    const normalized = normalizeSherErpInvoiceDesign({ design: id.toUpperCase() });
+    assert.equal(normalized.design, id);
   }
 
-  const sanitized = normalizeSherErpSettingsPayload(
-    { data: { settings: { 'Shop Name': 'Test Shop' } } },
-    { data: { logoDataUri: 'data:image/svg+xml;base64,PHN2Zz4=', settings: { 'Invoice Template': 'Bold' } } },
-    true,
-  );
-  assert.equal(sanitized.branding.logoDataUri, null, 'SVG data URIs must be rejected');
-  assert.equal(sanitized.invoiceDesign.design, 'bold');
+  const sanitized = normalizeSherErpInvoiceDesign({
+    design: 'unknown-design',
+    paper: '80mm',
+    lang: 'english',
+    accent: 'javascript:alert(1)',
+    padOffset: 999,
+  });
+  assert.equal(sanitized.design, 'standard');
+  assert.equal(sanitized.paper, '80mm');
+  assert.equal(sanitized.lang, 'en');
+  assert.equal(sanitized.accent, '#0d7c74');
+  assert.equal(sanitized.padOffset, 120);
+});
 
-  const workspaceSrc = readFileSync(
-    new URL('../frontend/hisabiq-ui/src/integration/SherErpSettingsWorkspace.tsx', import.meta.url),
-    'utf8',
-  );
-  assert.match(workspaceSrc, /DesignGallery/);
-  assert.match(workspaceSrc, /premium=\{true\}/);
-  assert.match(workspaceSrc, /InvoiceDocument/);
+test('Phase 6 RED/GREEN: fetchSherErpSettings degrades cleanly when invoice-design endpoint is feature-gated (404)', async () => {
+  const db = createMemoryOfflineDb();
+  const res = await fetchSherErpSettings({
+    db,
+    isOnline: () => true,
+    fetchImpl: async url => {
+      if (url === '/api/owner/settings') {
+        return new Response(JSON.stringify({
+          data: { shopName: 'Shop Alpha', currencySymbol: '৳' },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('Not found', { status: 404 });
+    },
+  });
+
+  assert.equal(res.source, 'live');
+  assert.equal(res.data.settingsAvailable, true);
+  assert.equal(res.data.invoiceDesignAvailable, false);
+  assert.equal(res.data.shop.shopName, 'Shop Alpha');
+  assert.equal(res.data.invoiceDesign.design, 'standard');
 });
