@@ -64,7 +64,7 @@ function formatDhakaTime(ms: number | null): string {
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
  * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
- * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, and Settings (all 6 HisabIQ Invoice Designs) with IndexedDB offline snapshot caching.
+ * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, and Settings & all 6 Invoice Designs with IndexedDB offline snapshot caching.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
@@ -548,15 +548,15 @@ function SherErpWiringPendingPanel({ label, bn }: { label: string; bn: string })
       className="mx-auto max-w-xl rounded-xl border border-border bg-card p-6 text-center shadow-card"
     >
       <p className="text-xs font-medium uppercase tracking-wider text-teal-700 dark:text-teal-300">
-        {text('API Adapter Wiring — Phases 2–4', 'এপিআই সংযোগ — ফেজ ২–৪')}
+        {text('API Adapter Wiring — Phases 2–6', 'এপিআই সংযোগ — ফেজ ২–৬')}
       </p>
       <h1 className="mt-1 text-lg font-semibold text-ink">
         {label} <span className="font-bn text-sm font-normal text-ink-500">{bn}</span>
       </h1>
       <p className="mt-2 text-[13px] text-ink-600">
         {text(
-          'Your SherERP_Cloud D1 backend API for this module is live, and the React adapter will connect in Phases 2–4. Until then, use Classic ERP (/app) for live writes.',
-          'এই মডিউলের D1 ব্যাকএন্ড চালু আছে; রিঅ্যাক্ট অ্যাডাপ্টার ফেজ ২–৪-এ যুক্ত হবে। এর আগ পর্যন্ত লাইভ কাজের জন্য পুরোনো ইআরপি (/app) ব্যবহার করুন।',
+          'Your SherERP_Cloud D1 backend API for this module is live, and the React adapter will connect next. Until then, use Classic ERP (/app) for live writes.',
+          'এই মডিউলের D1 ব্যাকএন্ড চালু আছে; রিঅ্যাক্ট অ্যাডাপ্টার পরবর্তী ধাপে যুক্ত হবে। এর আগ পর্যন্ত লাইভ কাজের জন্য পুরোনো ইআরপি (/app) ব্যবহার করুন।',
         )}
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">

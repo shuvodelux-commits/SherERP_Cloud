@@ -3,47 +3,16 @@ import assert from 'node:assert/strict';
 import { createMemoryOfflineDb } from '../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts';
 import {
   ALL_INVOICE_DESIGN_IDS,
-  ALL_PAPER_SIZES,
   SETTINGS_SNAPSHOT_KEY,
+  createDefaultInvoiceDesign,
   fetchSherErpSettings,
-  normalizeSherErpInvoiceDesign,
-  saveLocalInvoiceDesignSnapshot,
+  normalizeDesignId,
+  normalizeDocLanguage,
+  normalizePaperSize,
+  saveSherErpInvoiceDesignPreference,
 } from '../frontend/hisabiq-ui/src/integration/shererp-settings-adapter.ts';
 
-test('Phase 6 RED/GREEN: all 6 HisabIQ_ui invoice designs and 4 paper layouts normalize cleanly', () => {
-  assert.deepEqual(ALL_INVOICE_DESIGN_IDS, [
-    'standard',
-    'classic',
-    'compact',
-    'modern',
-    'elegant',
-    'bold',
-  ]);
-  assert.deepEqual(ALL_PAPER_SIZES, ['a4', '80mm', '58mm', 'pad']);
-
-  for (const id of ALL_INVOICE_DESIGN_IDS) {
-    const label = id[0].toUpperCase() + id.slice(1);
-    const normalized = normalizeSherErpInvoiceDesign({
-      'Invoice Template': label,
-      'Invoice Paper Size': 'A4',
-      'Invoice Language': 'mixed',
-      'Invoice Accent Color': '#0d7c74',
-    });
-    assert.equal(normalized.design, id);
-    assert.equal(normalized.paper, 'a4');
-    assert.equal(normalized.lang, 'mixed');
-  }
-
-  // Unsupported paper falls back to first supported paper for Elegant ('a4')
-  const elegantWith80mm = normalizeSherErpInvoiceDesign({
-    'Invoice Template': 'Elegant',
-    'Invoice Paper Size': '80mm',
-  });
-  assert.equal(elegantWith80mm.design, 'elegant');
-  assert.equal(elegantWith80mm.paper, 'a4');
-});
-
-test('Phase 6 RED/GREEN: fetchSherErpSettings caches live settings + all 6 invoice designs into IndexedDB and restores cleanly offline', async () => {
+test('Phase 6 RED/GREEN: fetchSherErpSettings caches live /api/owner/settings + /api/owner/settings/invoice-design and restores offline', async () => {
   const db = createMemoryOfflineDb();
 
   // 1. Empty offline device returns empty-offline
@@ -66,10 +35,9 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live settings + all 6 invoi
           settings: {
             'Shop Name': 'Kathmahal Hardware',
             'Shop Name (Bangla)': 'কাঠমহল হার্ডওয়্যার',
-            'Shop Phone': '01686-402240',
+            'Shop Phone': '01711-000000',
             'Shop Address': 'Gurudaspur, Natore',
             'Currency Symbol': '৳',
-            'Timezone': 'Asia/Dhaka',
           },
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -79,13 +47,14 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live settings + all 6 invoi
         success: true,
         data: {
           settings: {
-            'Invoice Template': 'Modern',
-            'Invoice Paper Size': '80mm',
+            'Invoice Template': 'elegant',
+            'Invoice Paper Size': 'pad',
             'Invoice Language': 'bn',
             'Invoice Accent Color': '#1d4ed8',
-            'Invoice Footer Note': 'ধন্যবাদ আবার আসবেন',
+            'Invoice Pad Offset': '42',
+            'Invoice Footer': 'Thank you!',
           },
-          logoDataUri: null,
+          logoDataUri: 'data:image/png;base64,iVBORw0KGgo=',
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -100,20 +69,26 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live settings + all 6 invoi
   ]);
   assert.equal(live.data.profile.shopName, 'Kathmahal Hardware');
   assert.equal(live.data.profile.shopNameBn, 'কাঠমহল হার্ডওয়্যার');
-  assert.equal(live.data.invoiceDesign.design, 'modern');
-  assert.equal(live.data.invoiceDesign.paper, '80mm');
+  assert.equal(live.data.profile.logoDataUri, 'data:image/png;base64,iVBORw0KGgo=');
+  assert.equal(live.data.invoiceDesign.design, 'elegant');
+  assert.equal(live.data.invoiceDesign.paper, 'pad');
   assert.equal(live.data.invoiceDesign.lang, 'bn');
   assert.equal(live.data.invoiceDesign.accent, '#1d4ed8');
-  assert.equal(live.data.availableDesigns.length, 6);
+  assert.equal(live.data.invoiceDesign.padOffset, 42);
+  assert.equal(live.data.invoiceDesign.footer, 'Thank you!');
   assert.ok(await db.getSnapshot(SETTINGS_SNAPSHOT_KEY), 'Settings snapshot must be persisted in IndexedDB');
 
-  // 3. Local Studio design selection persists across offline restore
-  await saveLocalInvoiceDesignSnapshot(
+  // 3. Updating local invoice design preference persists in IndexedDB for offline restore
+  await saveSherErpInvoiceDesignPreference(
     {
-      ...live.data,
-      invoiceDesign: { ...live.data.invoiceDesign, design: 'bold', paper: 'a4' },
+      ...createDefaultInvoiceDesign(),
+      design: 'bold',
+      paper: '80mm',
+      lang: 'mixed',
+      accent: '#0b1a2c',
+      footer: 'Visit again!',
     },
-    db,
+    { db },
   );
 
   const cached = await fetchSherErpSettings({
@@ -123,8 +98,8 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live settings + all 6 invoi
   });
   assert.equal(cached.source, 'offline-cache');
   assert.equal(cached.data.invoiceDesign.design, 'bold');
-  assert.equal(cached.data.invoiceDesign.paper, 'a4');
-  assert.equal(typeof cached.updatedAtMs, 'number');
+  assert.equal(cached.data.invoiceDesign.paper, '80mm');
+  assert.equal(cached.data.profile.shopName, 'Kathmahal Hardware');
 
   // 4. Online 401 fails closed without leaking cached snapshot
   const unauth = await fetchSherErpSettings({
@@ -134,4 +109,26 @@ test('Phase 6 RED/GREEN: fetchSherErpSettings caches live settings + all 6 invoi
   });
   assert.equal(unauth.source, 'unauthorized');
   assert.equal(unauth.data, null);
+});
+
+test('Phase 6 RED/GREEN: all 6 HisabIQ_ui invoice designs, 4 paper sizes, and 3 document languages normalize cleanly', () => {
+  assert.deepEqual(ALL_INVOICE_DESIGN_IDS, [
+    'standard',
+    'classic',
+    'compact',
+    'modern',
+    'elegant',
+    'bold',
+  ]);
+  for (const id of ALL_INVOICE_DESIGN_IDS) {
+    assert.equal(normalizeDesignId(id.toUpperCase()), id);
+  }
+  assert.equal(normalizeDesignId('unknown'), 'standard');
+  assert.equal(normalizePaperSize('A4'), 'a4');
+  assert.equal(normalizePaperSize('80mm'), '80mm');
+  assert.equal(normalizePaperSize('58mm'), '58mm');
+  assert.equal(normalizePaperSize('Business Pad'), 'pad');
+  assert.equal(normalizeDocLanguage('Bangla'), 'bn');
+  assert.equal(normalizeDocLanguage('English'), 'en');
+  assert.equal(normalizeDocLanguage('mixed'), 'mixed');
 });
