@@ -1188,6 +1188,12 @@ body:has(#page-hisabiqParties:not([hidden])) #owner-data-notice {
 
 /* Role badges matching hisabiq_ui RoleBadge.tsx */
 #page-hisabiqParties .hparty-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border-radius: 6px;
   padding: 2px 8px;
   font-size: 11px;
@@ -1219,7 +1225,7 @@ body:has(#page-hisabiqParties:not([hidden])) #owner-data-notice {
 #page-hisabiqParties .hparty-badge[data-role="Vendor"],
 #page-hisabiqParties .hparty-badge[data-role="Payee"] {
   background: var(--hds-accent);
-  color: var(--hds-muted-foreground);
+  color: var(--hds-foreground);
 }
 
 /* Tinted PartyBalanceCard matching hisabiq_ui screenshots */
