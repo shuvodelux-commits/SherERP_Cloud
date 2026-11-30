@@ -8,6 +8,7 @@
 import { projectDashboardStats } from '../modules/dashboard-contract.js';
 import { projectReportsBootstrap } from '../modules/reports-bootstrap-read.js';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
+import { dhakaTodayIso, dhakaStampIso } from './m03-owner-dhaka-date.js';
 
 const MICRO = 1_000_000;
 const PAISA = 100;
@@ -21,14 +22,12 @@ function toQty(micro) {
 }
 
 function isoDateFromMs(ms) {
-  if (!Number.isSafeInteger(ms) || ms <= 0) return new Date().toISOString().slice(0, 10);
-  return new Date(ms).toISOString().slice(0, 10);
+  return dhakaTodayIso(ms);
 }
 
 /** Canonical 19-char YYYY-MM-DDTHH:MM:SS timestamp expected by M09 DayBook projectors. */
 function isoStampFromMs(ms) {
-  if (!Number.isSafeInteger(ms) || ms <= 0) return new Date().toISOString().slice(0, 19);
-  return new Date(ms).toISOString().slice(0, 19);
+  return dhakaStampIso(ms);
 }
 
 function padId(prefix, seq) {
@@ -78,7 +77,7 @@ function parseJsonArray(raw) {
 export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, today = null } = {}) {
   const todayStr = typeof today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today)
     ? today
-    : new Date().toISOString().slice(0, 10);
+    : dhakaTodayIso();
 
   const settingsMap = Object.create(null);
   if (await hasTable(db, 'settings')) {
