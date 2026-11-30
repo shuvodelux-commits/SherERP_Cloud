@@ -268,7 +268,7 @@ export async function readOwnerBankLedger(db, filters = {}) {
     return { status: 'invalid', message: 'Valid bankAccountId is required.' };
   }
   if (!await hasTable(db, 'owner_bank_book')) {
-    return { status: 'ok', data: { entries: [], closingBalance: 0 } };
+    return { status: 'ok', data: { entries: [], hasMore: false, totalDebit: 0, totalCredit: 0, openingBalance: 0, closingBalance: 0 } };
   }
   const acc = await db.prepare(`SELECT opening_paisa, current_balance_paisa FROM owner_bank_accounts WHERE account_id=? LIMIT 1`)
     .bind(bankAccountId).first();
@@ -310,11 +310,15 @@ export async function readOwnerBankLedger(db, filters = {}) {
     if (Number.isSafeInteger(pre?.pre_net_paisa)) running += pre.pre_net_paisa;
   }
 
+  let totalDebitPaisa = 0;
+  let totalCreditPaisa = 0;
   const entries = [];
   for (const r of windowed) {
     running += (r.credit_paisa - r.debit_paisa);
     if (from && r.entry_date < from) continue;
     if (to && r.entry_date > to) continue;
+    totalDebitPaisa += r.debit_paisa;
+    totalCreditPaisa += r.credit_paisa;
     entries.push({
       entryId: r.entry_id,
       date: r.entry_date,
@@ -334,6 +338,8 @@ export async function readOwnerBankLedger(db, filters = {}) {
     data: {
       entries,
       hasMore,
+      totalDebit: totalDebitPaisa / 100,
+      totalCredit: totalCreditPaisa / 100,
       openingBalance: acc.opening_paisa / 100,
       closingBalance: acc.current_balance_paisa / 100,
     },

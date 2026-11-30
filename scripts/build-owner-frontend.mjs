@@ -14,6 +14,7 @@ import {installOwnerHisabiqSettings} from './patch-owner-hisabiq-settings.mjs';
 import {installOwnerHisabiqUnitEditor} from './patch-owner-hisabiq-unit-editor.mjs';
 import {installOwnerHisabiqPos} from './patch-owner-hisabiq-pos.mjs';
 import {patchOwnerSales} from './patch-owner-sales.mjs';
+import {patchOwnerBankLedger} from './patch-owner-bank-ledger.mjs';
 
 const ownerNotice='<div id="owner-data-notice" role="status" style="padding:10px 16px;background:var(--color-surface,#fff);color:var(--color-text-muted,#475467);border-bottom:1px solid var(--color-border,#e4e7ec);"></div>';
 const ownerSupportActivity="<section id=\"owner-support-activity\" aria-label=\"Owner support activity\" hidden><div class=\"owner-support-title\">Support activity · read-only</div><p>The Super Admin support history for this shop. Only your own business is shown.</p><button type=\"button\" id=\"owner-support-refresh\" aria-controls=\"owner-support-events\">View support activity</button><p id=\"owner-support-status\" role=\"status\" aria-live=\"polite\"></p><ol id=\"owner-support-events\" aria-label=\"Recorded support actions\"></ol></section>";
@@ -1284,7 +1285,7 @@ export async function buildOwnerFrontend({sourceDir='legacy/source',outputDir='d
     patchPosV2HiddenVisibility(patchAuthenticatedShellCall(patchServerCall(html)))));
   await mkdir(output,{recursive:true});
   await installM01ProductsPreviewAssets(output);
-  html=patchOwnerSales(patchOwnerApp(html));
+  html=patchOwnerBankLedger(patchOwnerSales(patchOwnerApp(html)));
   html=await installOwnerHisabiqParties(html);
   html=await installOwnerHisabiqProducts(html);
   html=await installOwnerHisabiqSettings(html);
