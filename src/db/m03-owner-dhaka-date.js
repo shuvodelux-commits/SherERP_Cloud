@@ -9,3 +9,9 @@ export function dhakaTodayIso(ms = Date.now()) {
   const safeMs = Number.isSafeInteger(ms) && ms > 0 ? ms : Date.now();
   return new Date(safeMs + DHAKA_OFFSET_MS).toISOString().slice(0, 10);
 }
+
+/** Canonical 19-char YYYY-MM-DDTHH:MM:SS timestamp in Asia/Dhaka (UTC+6). */
+export function dhakaStampIso(ms = Date.now()) {
+  const safeMs = Number.isSafeInteger(ms) && ms > 0 ? ms : Date.now();
+  return new Date(safeMs + DHAKA_OFFSET_MS).toISOString().slice(0, 19);
+}
