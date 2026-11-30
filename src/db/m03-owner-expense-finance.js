@@ -470,28 +470,27 @@ export async function readOwnerExpenseLedger(db, filters = {}) {
     ? `WHERE status = 'Active' AND ${whereParts.join(' AND ')}`
     : `WHERE status = 'Active'`;
 
-  const listStmt = db.prepare(`
+  const listSql = `
     SELECT sequence, expense_id, expense_date, category_id, category_name, payee_id, payee_name,
            amount_paisa, payment_method, bank_account_id, reference_text, notes_text, status
     FROM owner_expenses
     ${whereSql}
     ORDER BY expense_date DESC, sequence DESC LIMIT 1001
-  `);
-  const filteredSumStmt = db.prepare(`
+  `;
+  const filteredSumSql = `
     SELECT COALESCE(SUM(amount_paisa), 0) AS total_paisa
     FROM owner_expenses
     ${activeWhereSql}
-  `);
-  const allSumStmt = db.prepare(`
-    SELECT COALESCE(SUM(amount_paisa), 0) AS total_paisa
-    FROM owner_expenses
-    WHERE status = 'Active'
-  `);
+  `;
 
   const [res, filteredSumRow, allSumRow] = await Promise.all([
-    binds.length ? listStmt.bind(...binds).all() : listStmt.all(),
-    binds.length ? filteredSumStmt.bind(...binds).first() : filteredSumStmt.first(),
-    allSumStmt.first(),
+    binds.length ? db.prepare(listSql).bind(...binds).all() : db.prepare(listSql).all(),
+    binds.length ? db.prepare(filteredSumSql).bind(...binds).first() : db.prepare(filteredSumSql).first(),
+    db.prepare(`
+      SELECT COALESCE(SUM(amount_paisa), 0) AS total_paisa
+      FROM owner_expenses
+      WHERE status = 'Active'
+    `).first(),
   ]);
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Expense ledger unavailable');
 
@@ -1049,15 +1048,15 @@ export async function readOwnerFinanceLedger(db, filters = {}) {
     binds.push(queryLike, queryLike, queryLike, queryLike, queryLike, queryLike);
   }
 
-  const listStmt = db.prepare(`
+  const listSql = `
     SELECT t.sequence, t.finance_id, t.tx_date, t.person_id, p.person_name, t.role_type, t.tx_type,
            t.amount_paisa, t.payment_method, t.bank_account_id, t.reference_text, t.notes_text
     FROM owner_finance_transactions t
     LEFT JOIN owner_finance_persons p ON p.person_id=t.person_id
     WHERE ${whereParts.join(' AND ')}
     ORDER BY t.tx_date DESC, t.sequence DESC LIMIT 1001
-  `);
-  const aggStmt = db.prepare(personFilter
+  `;
+  const aggSql = personFilter
     ? `SELECT person_id, role_type, tx_type, COALESCE(SUM(amount_paisa), 0) AS sum_paisa
        FROM owner_finance_transactions
        WHERE status='Active' AND person_id=?
@@ -1065,16 +1064,14 @@ export async function readOwnerFinanceLedger(db, filters = {}) {
     : `SELECT person_id, role_type, tx_type, COALESCE(SUM(amount_paisa), 0) AS sum_paisa
        FROM owner_finance_transactions
        WHERE status='Active'
-       GROUP BY person_id, role_type, tx_type`
-  );
-  const personStmt = personFilter
-    ? db.prepare(`SELECT person_id, person_name, roles_json, phone, description, status FROM owner_finance_persons WHERE person_id=? LIMIT 1`).bind(personFilter)
-    : null;
+       GROUP BY person_id, role_type, tx_type`;
 
   const [res, aggRes, selectedPersonRow] = await Promise.all([
-    binds.length ? listStmt.bind(...binds).all() : listStmt.all(),
-    personFilter ? aggStmt.bind(personFilter).all() : aggStmt.all(),
-    personStmt ? personStmt.first() : Promise.resolve(null),
+    binds.length ? db.prepare(listSql).bind(...binds).all() : db.prepare(listSql).all(),
+    personFilter ? db.prepare(aggSql).bind(personFilter).all() : db.prepare(aggSql).all(),
+    personFilter
+      ? db.prepare(`SELECT person_id, person_name, roles_json, phone, description, status FROM owner_finance_persons WHERE person_id=? LIMIT 1`).bind(personFilter).first()
+      : Promise.resolve(null),
   ]);
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Finance ledger unavailable');
 
