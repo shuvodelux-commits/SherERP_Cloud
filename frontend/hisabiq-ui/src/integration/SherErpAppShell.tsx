@@ -33,6 +33,7 @@ import {
 } from './shererp-dashboard-adapter.ts';
 import { SherErpProductsWorkspace } from './SherErpProductsWorkspace.tsx';
 import { SherErpPartiesWorkspace } from './SherErpPartiesWorkspace.tsx';
+import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
 
 function formatMoney(amount: number, symbol: string): string {
   const formatted = new Intl.NumberFormat('en-IN', {
@@ -62,7 +63,7 @@ function formatDhakaTime(ms: number | null): string {
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
  * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
- * - Wires live `/api/owner/dashboard`, `/api/owner/catalog` + `/api/owner/products/lots`, and `/api/owner/parties` with IndexedDB offline snapshot caching.
+ * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, and Finance & Cash/Bank with IndexedDB offline snapshot caching.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
@@ -230,19 +231,21 @@ function SherErpShellFrame() {
         <SherErpOfflineBar />
         <main id="erp-main" tabIndex={-1} className="min-w-0 flex-1 px-3 py-4 sm:px-4 sm:py-5 lg:px-6">
           <PageBoundary key={principalKey}>
-            {moduleInfo.id === 'dashboard' ? (
-              <SherErpDashboardOverview />
-            ) : moduleInfo.id === 'products' ? (
-              <SherErpProductsWorkspace />
-            ) : moduleInfo.id === 'parties' ? (
-              <SherErpPartiesWorkspace />
-            ) : moduleInfo.status === 'unavailable' ? (
+            {moduleInfo.status === 'unavailable' ? (
               <SherErpGatedModulePanel
                 label={moduleInfo.label}
                 bn={moduleInfo.bn}
                 reason={moduleInfo.reason || 'This feature is not available in SherERP_Cloud backend yet.'}
                 reasonBn={moduleInfo.reasonBn || 'এই সুবিধাটি এখনো SherERP_Cloud ব্যাকএন্ডে যুক্ত হয়নি।'}
               />
+            ) : moduleInfo.id === 'dashboard' ? (
+              <SherErpDashboardOverview />
+            ) : moduleInfo.id === 'products' ? (
+              <SherErpProductsWorkspace />
+            ) : moduleInfo.id === 'parties' ? (
+              <SherErpPartiesWorkspace />
+            ) : moduleInfo.id === 'finance' ? (
+              <SherErpFinanceWorkspace />
             ) : (
               <SherErpWiringPendingPanel
                 label={moduleInfo.label}
