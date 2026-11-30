@@ -1,0 +1,66 @@
+name: HisabIQ React UI & Offline PWA QA
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'frontend/hisabiq-ui/**'
+      - 'scripts/build-hisabiq-react.mjs'
+      - 'qa/m03-hisabiq-react-*.spec.mjs'
+      - 'tests/m03-hisabiq-react-*.test.mjs'
+      - 'src/m03-owner-redemption-worker.js'
+      - '.github/workflows/hisabiq-react-ui-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  hisabiq-react-ui-qa:
+    name: HisabIQ React UI build, offline tests & Playwright 1440px/390px screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Install HisabIQ React UI dependencies
+        run: npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build HisabIQ React UI & Offline PWA bundle
+        run: npm run build:hisabiq-ui
+
+      - name: Run Phase 1 & Phase 2 offline/dashboard unit tests
+        env:
+          TZ: UTC
+        run: node --test tests/m03-hisabiq-react-phase1-offline.test.mjs tests/m03-hisabiq-react-phase2-dashboard.test.mjs
+
+      - name: Run Playwright 1440px & 390px online/offline QA with screenshots
+        env:
+          TZ: UTC
+          HISABIQ_SCREENSHOT_DIR: test-results/hisabiq-react-ui
+        run: node --test qa/m03-hisabiq-react-phase1-browser.spec.mjs
+
+      - name: Upload 1440px & 390px Playwright UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hisabiq-react-ui-screenshots
+          path: test-results/hisabiq-react-ui/
+          if-no-files-found: error
