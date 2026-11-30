@@ -814,6 +814,27 @@ const erpPageCsp=[
   "connect-src 'self'","object-src 'none'",
 ].join('; ');
 
+const hisabiqPageCsp=[
+  "default-src 'self'","base-uri 'self'","frame-ancestors 'none'","form-action 'none'",
+  "script-src 'self' 'unsafe-inline'","style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com","img-src 'self' data: blob:",
+  "connect-src 'self'","worker-src 'self'","manifest-src 'self'","object-src 'none'",
+].join('; ');
+
+const HISABIQ_ASSET_RE=/^[A-Za-z0-9._-]+\.(?:js|css|svg|png|jpg|jpeg|webp|woff2?)$/;
+const HISABIQ_MIME_BY_EXT=Object.freeze({
+  js:'text/javascript; charset=utf-8',
+  css:'text/css; charset=utf-8',
+  svg:'image/svg+xml',
+  png:'image/png',
+  jpg:'image/jpeg',
+  jpeg:'image/jpeg',
+  webp:'image/webp',
+  woff:'font/woff',
+  woff2:'font/woff2',
+});
+const protectHisabiqAsset=protect('OWNER_LOGIN_ENABLED',false);
+
 app.get('/app',protectLogin,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
   const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
@@ -827,6 +848,67 @@ app.get('/app',protectLogin,async c=>{
   c.header('Referrer-Policy','no-referrer');
   c.header('X-Content-Type-Options','nosniff');
   return c.body(await reply.text(),200,{'Content-Type':'text/html; charset=utf-8'});
+});
+
+const serveHisabiqShell=async c=>{
+  if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
+  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
+  if(!session)return c.redirect('/',302);
+  const assets=c.env.ASSETS;
+  if(typeof assets?.fetch!=='function')return unavailable(c);
+  const reply=await assets.fetch(new Request(new URL('/hisabiq/index.html',c.req.url)));
+  if(reply.status!==200)return unavailable(c);
+  c.header('Cache-Control','no-store');
+  c.header('Content-Security-Policy',hisabiqPageCsp);
+  c.header('Referrer-Policy','no-referrer');
+  c.header('X-Content-Type-Options','nosniff');
+  return c.body(await reply.text(),200,{'Content-Type':'text/html; charset=utf-8'});
+};
+
+app.get('/hisabiq',protectLogin,serveHisabiqShell);
+app.get('/hisabiq/',protectLogin,serveHisabiqShell);
+
+app.get('/hisabiq/manifest.webmanifest',protectHisabiqAsset,async c=>{
+  if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
+  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
+  if(!session)return denied(c);
+  const assets=c.env.ASSETS;
+  if(typeof assets?.fetch!=='function')return unavailable(c);
+  const reply=await assets.fetch(new Request(new URL('/hisabiq/manifest.webmanifest',c.req.url)));
+  if(reply.status!==200)return c.notFound();
+  c.header('Cache-Control','no-cache');
+  c.header('X-Content-Type-Options','nosniff');
+  return c.body(reply.body,200,{'Content-Type':'application/manifest+json; charset=utf-8'});
+});
+
+app.get('/hisabiq/sw.js',protectHisabiqAsset,async c=>{
+  if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
+  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
+  if(!session)return denied(c);
+  const assets=c.env.ASSETS;
+  if(typeof assets?.fetch!=='function')return unavailable(c);
+  const reply=await assets.fetch(new Request(new URL('/hisabiq/sw.js',c.req.url)));
+  if(reply.status!==200)return c.notFound();
+  c.header('Cache-Control','no-cache');
+  c.header('Service-Worker-Allowed','/hisabiq');
+  c.header('X-Content-Type-Options','nosniff');
+  return c.body(reply.body,200,{'Content-Type':'text/javascript; charset=utf-8'});
+});
+
+app.get('/hisabiq/assets/:file',protectHisabiqAsset,async c=>{
+  if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
+  const filename=c.req.param('file')||'';
+  if(!HISABIQ_ASSET_RE.test(filename)||filename.includes('..'))return c.notFound();
+  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
+  if(!session)return denied(c);
+  const assets=c.env.ASSETS;
+  if(typeof assets?.fetch!=='function')return unavailable(c);
+  const reply=await assets.fetch(new Request(new URL(`/hisabiq/assets/${filename}`,c.req.url)));
+  if(reply.status!==200)return c.notFound();
+  const ext=filename.slice(filename.lastIndexOf('.')+1).toLowerCase();
+  c.header('Cache-Control','private, max-age=31536000, immutable');
+  c.header('X-Content-Type-Options','nosniff');
+  return c.body(reply.body,200,{'Content-Type':HISABIQ_MIME_BY_EXT[ext]||'application/octet-stream'});
 });
 
 app.get('/index.html',protectLogin,async c=>{
