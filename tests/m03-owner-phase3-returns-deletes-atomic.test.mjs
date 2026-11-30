@@ -867,6 +867,49 @@ test('T10 RED/GREEN: cumulative partial sales returns and purchase returns enfor
       },
     })).status, 'created');
 
+    // 9. Reverse direction parity: active owner_return_batches (SRB) must reduce available qty/amount in
+    //    readOwnerInvoiceForReturn and postOwnerCashReturn as well.
+    const sale3 = h.seedCashSale({
+      cashSequence: cs, lotSequence: lot3, productId: 'PRD-000002', productName: 'Steel Rod', unit: 'Kg',
+      qtyMicro: 2_000_000, unitPricePaisa: 10000,
+    });
+    const batchOnSale3 = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale3.invoiceId, refundMethod: 'Cash', date: todayDhaka,
+        reason: 'Partial batch return 1 kg', items: [{ productId: 'PRD-000002', quantity: 1, unitRefund: 100 }],
+      },
+    });
+    assert.equal(batchOnSale3.status, 'created');
+
+    const { readOwnerInvoiceForReturn } = await import('../src/db/m03-owner-mvp-cash-return.js');
+    const invBeforeMvp = await readOwnerInvoiceForReturn(h.shopDb, sale3.invoiceId);
+    assert.ok(invBeforeMvp);
+    assert.equal(invBeforeMvp.items[0].previouslyReturnedQty, 1);
+    assert.equal(invBeforeMvp.items[0].availableQty, 1);
+    assert.equal(invBeforeMvp.previouslyReturnedAmount, 100);
+    assert.equal(invBeforeMvp.cashRefundAvailable, 100);
+
+    const mvpOverBatch = await postOwnerCashReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: 'a1010101-1010-4010-8010-101010101002',
+      payload: {
+        invoiceId: sale3.invoiceId, refundMethod: 'Cash', date: todayDhaka, reason: 'Over remaining 1 kg', notes: '',
+        items: [{ productId: 'PRD-000002', qty: 2, price: '100' }],
+      },
+    });
+    assert.equal(mvpOverBatch.status, 'declined', 'postOwnerCashReturn must account for active owner_return_batches qty');
+
+    const mvpExactBatch = await postOwnerCashReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: 'a1010101-1010-4010-8010-101010101003',
+      payload: {
+        invoiceId: sale3.invoiceId, refundMethod: 'Cash', date: todayDhaka, reason: 'Exact remaining 1 kg', notes: '',
+        items: [{ productId: 'PRD-000002', qty: 1, price: '100' }],
+      },
+    });
+    assert.equal(mvpExactBatch.status, 'created');
+
     h.assertIntegrity();
   } finally { h.close(); }
 });
