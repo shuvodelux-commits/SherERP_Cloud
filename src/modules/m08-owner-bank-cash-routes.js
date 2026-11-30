@@ -4,6 +4,7 @@
  */
 import {
   readOwnerBankAccountsBootstrap,
+  readOwnerBankLedgerBootstrap,
   addOwnerBankAccount,
   updateOwnerBankAccount,
   setOwnerBankAccountStatus,
@@ -121,7 +122,7 @@ export function registerOwnerBankCashRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx) return unauth(c);
-    try { return c.json({ success: true, data: await readOwnerBankAccountsBootstrap(ctx.scope.shopDb) }); }
+    try { return c.json({ success: true, data: await readOwnerBankLedgerBootstrap(ctx.scope.shopDb) }); }
     catch { return unavailable(c, 'Bank ledger bootstrap unavailable.'); }
   });
 

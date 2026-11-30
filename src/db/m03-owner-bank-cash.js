@@ -10,6 +10,20 @@ const ENTRY_ID = /^BKE-[A-Za-z0-9_-]{4,28}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^-?(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;
 const ACCOUNT_TYPES = new Set(['Bank', 'MFS', 'CashEquivalent', 'Other']);
+const BANK_MANUAL_ENTRY_TYPES = Object.freeze([
+  Object.freeze({ key: 'Bank Charge', label: 'Bank Charge / Fee', direction: 'debit', contra: null }),
+  Object.freeze({ key: 'Interest Received', label: 'Interest Received', direction: 'credit', contra: null }),
+  Object.freeze({ key: 'Cheque Bounced (Received)', label: 'Cheque Bounced — we received', direction: 'debit', contra: null }),
+  Object.freeze({ key: 'Cheque Bounced (Issued)', label: 'Cheque Bounced — we issued', direction: 'credit', contra: null }),
+  Object.freeze({ key: 'Cash Deposit', label: 'Cash Deposited into Bank', direction: 'credit', contra: 'cash' }),
+  Object.freeze({ key: 'Cash Withdrawal', label: 'Cash Withdrawn from Bank', direction: 'debit', contra: 'cash' }),
+  Object.freeze({ key: 'Bank Adjustment', label: 'Other Adjustment', direction: 'either', contra: null }),
+]);
+
+function normalizeAccountType(raw) {
+  if (raw === 'Mobile Banking') return 'MFS';
+  return ACCOUNT_TYPES.has(raw) ? raw : 'Bank';
+}
 
 function dhakaTodayIso(ms = Date.now()) {
   return new Date(ms + 21_600_000).toISOString().slice(0, 10);
@@ -74,7 +88,7 @@ function mapBankAccountRow(r) {
 
 export async function readOwnerBankAccountsBootstrap(db) {
   if (!await hasTable(db, 'owner_bank_accounts')) {
-    return { accounts: [], totalBalance: 0 };
+    return { accounts: [], bankAccounts: [], currencySymbol: '৳', totalBalance: 0 };
   }
   const res = await db.prepare(`
     SELECT account_id, account_name, bank_name, account_type, account_number,
@@ -87,7 +101,27 @@ export async function readOwnerBankAccountsBootstrap(db) {
   const totalPaisa = res.results
     .filter(r => r.status === 'Active')
     .reduce((sum, r) => sum + r.current_balance_paisa, 0);
-  return { accounts, totalBalance: totalPaisa / 100 };
+  return { accounts, bankAccounts: accounts, currencySymbol: '৳', totalBalance: totalPaisa / 100 };
+}
+
+export async function readOwnerBankLedgerBootstrap(db) {
+  const { accounts, currencySymbol } = await readOwnerBankAccountsBootstrap(db);
+  const today = dhakaTodayIso();
+  return {
+    accounts: accounts
+      .filter(a => a.Status !== 'Inactive')
+      .map(a => ({
+        id: a['Bank Account ID'],
+        name: a['Account Name'],
+        bankName: a['Bank Name'] || '',
+        currentBalance: a['Current Balance'],
+        type: a['Account Type'] === 'MFS' ? 'Mobile Banking' : a['Account Type'],
+      })),
+    entryTypes: BANK_MANUAL_ENTRY_TYPES.map(t => ({ ...t })),
+    currencySymbol,
+    defaultFrom: today.slice(0, 8) + '01',
+    defaultTo: today,
+  };
 }
 
 export async function readOwnerSalesBankAccounts(db) {
@@ -101,7 +135,7 @@ export async function addOwnerBankAccount(scope, { token, payload } = {}) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid bank account payload.' };
   const name = cleanText(payload.accountName ?? payload.name, 120);
   const bankName = cleanText(payload.bankName ?? '', 120);
-  const accountType = ACCOUNT_TYPES.has(payload.accountType) ? payload.accountType : 'Bank';
+  const accountType = normalizeAccountType(payload.accountType);
   const accountNumber = cleanText(payload.accountNumber ?? '', 80);
   const notes = cleanText(payload.notes ?? '', 250);
   const openingPaisa = parsePaisa(payload.openingBalance ?? '0', { allowNegative: true, allowZero: true });
@@ -136,7 +170,7 @@ export async function updateOwnerBankAccount(scope, { token, bankAccountId, payl
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid bank account payload.' };
   const name = cleanText(payload.accountName ?? payload.name, 120);
   const bankName = cleanText(payload.bankName ?? '', 120);
-  const accountType = ACCOUNT_TYPES.has(payload.accountType) ? payload.accountType : 'Bank';
+  const accountType = normalizeAccountType(payload.accountType);
   const accountNumber = cleanText(payload.accountNumber ?? '', 80);
   const notes = cleanText(payload.notes ?? '', 250);
   if (!name || bankName === null || accountNumber === null || notes === null) {
@@ -190,17 +224,31 @@ export async function readOwnerBankTransfers(db) {
     ORDER BY t.sequence DESC LIMIT 500
   `).all();
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Bank transfers unavailable');
-  return res.results.map(r => ({
-    transferId: r.transfer_id,
-    fromAccountId: r.from_account_id,
-    fromAccountName: r.from_name || r.from_account_id,
-    toAccountId: r.to_account_id,
-    toAccountName: r.to_name || r.to_account_id,
-    amount: r.amount_paisa / 100,
-    date: r.transfer_date,
-    reference: r.reference_text || '',
-    notes: r.notes_text || '',
-  }));
+  return res.results.map(r => {
+    const fromName = r.from_name || r.from_account_id;
+    const toName = r.to_name || r.to_account_id;
+    const amount = r.amount_paisa / 100;
+    const notes = r.notes_text || '';
+    return {
+      transferId: r.transfer_id,
+      fromAccountId: r.from_account_id,
+      fromAccountName: fromName,
+      toAccountId: r.to_account_id,
+      toAccountName: toName,
+      amount,
+      date: r.transfer_date,
+      reference: r.reference_text || '',
+      notes,
+      'Transfer ID': r.transfer_id,
+      'Date': r.transfer_date,
+      'From Account ID': r.from_account_id,
+      'From Account Name': fromName,
+      'To Account ID': r.to_account_id,
+      'To Account Name': toName,
+      'Amount': amount,
+      'Notes': notes,
+    };
+  });
 }
 
 export async function transferOwnerBankAccounts(scope, { token, ownerSubject, payload } = {}) {
@@ -349,11 +397,16 @@ export async function readOwnerBankLedger(db, filters = {}) {
 export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payload } = {}) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid bank entry payload.' };
   const bankAccountId = payload.bankAccountId;
-  const direction = payload.direction === 'debit' || payload.type === 'Withdrawal' ? 'debit' : 'credit';
+  const rawType = cleanText(payload.entryType ?? payload.type ?? '', 80);
+  if (rawType === null) return { status: 'invalid', message: 'Invalid bank entry type.' };
+  const typeSpec = BANK_MANUAL_ENTRY_TYPES.find(t => t.key === rawType) || null;
+  const direction = typeSpec && typeSpec.direction !== 'either'
+    ? typeSpec.direction
+    : (payload.direction === 'debit' || rawType === 'Withdrawal' ? 'debit' : 'credit');
   const amountPaisa = parsePaisa(payload.amount, { allowNegative: false, allowZero: false });
   const date = typeof payload.date === 'string' && DATE_RE.test(payload.date)
     ? payload.date : dhakaTodayIso();
-  const entryType = cleanText(payload.type ?? (direction === 'debit' ? 'Manual Debit' : 'Manual Credit'), 80) || 'Manual Entry';
+  const entryType = rawType || (direction === 'debit' ? 'Manual Debit' : 'Manual Credit');
   const reference = cleanText(payload.reference ?? '', 120);
   const description = cleanText(payload.description ?? '', 250);
   const notes = cleanText(payload.notes ?? '', 250);
