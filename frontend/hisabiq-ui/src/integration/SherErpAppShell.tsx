@@ -34,6 +34,7 @@ import {
 import { SherErpProductsWorkspace } from './SherErpProductsWorkspace.tsx';
 import { SherErpPartiesWorkspace } from './SherErpPartiesWorkspace.tsx';
 import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
+import { SherErpSettingsWorkspace } from './SherErpSettingsWorkspace.tsx';
 
 function formatMoney(amount: number, symbol: string): string {
   const formatted = new Intl.NumberFormat('en-IN', {
@@ -63,7 +64,7 @@ function formatDhakaTime(ms: number | null): string {
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
  * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
- * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, and Finance & Cash/Bank with IndexedDB offline snapshot caching.
+ * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, and Settings (all 6 HisabIQ invoice designs) with IndexedDB offline snapshot caching.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
@@ -246,6 +247,8 @@ function SherErpShellFrame() {
               <SherErpPartiesWorkspace />
             ) : moduleInfo.id === 'finance' ? (
               <SherErpFinanceWorkspace />
+            ) : moduleInfo.id === 'settings' ? (
+              <SherErpSettingsWorkspace />
             ) : (
               <SherErpWiringPendingPanel
                 label={moduleInfo.label}
