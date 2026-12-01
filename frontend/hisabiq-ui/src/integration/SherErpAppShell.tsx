@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -26,19 +26,23 @@ import { TenantSettingsProvider, useTenantSettings } from '../settings/TenantSet
 import { UserPreferencesProvider } from '../contexts/UserPreferencesContext';
 import { CashSessionProvider } from '../contexts/CashSessionContext';
 import { useUiCopy } from '../i18n/useUiCopy';
-import { useSession } from './SessionProvider.tsx';
+import { SherErpConnectedModeScope, useSession } from './SessionProvider.tsx';
 import { resolveSherErpModule, SHERERP_GATED_FEATURES } from './moduleRegistry.ts';
 import { installSherErpFetchBridge } from './shererp-api-bridge.ts';
+import { registerSherErpProductsBridge } from './shererp-products-bridge.ts';
 import {
   fetchSherErpDashboard,
   type SherErpDashboardResult,
 } from './shererp-dashboard-adapter.ts';
-import { SherErpProductsWorkspace } from './SherErpProductsWorkspace.tsx';
 import { SherErpPartiesWorkspace } from './SherErpPartiesWorkspace.tsx';
 import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
 import { SherErpSettingsWorkspace } from './SherErpSettingsWorkspace.tsx';
 import { SherErpSalesWorkspace } from './SherErpSalesWorkspace.tsx';
 import { SherErpPurchasesWorkspace } from './SherErpPurchasesWorkspace.tsx';
+
+const ConnectedProductsWorkspace = lazy(() =>
+  import('./ConnectedProductsWorkspace.tsx').then(m => ({ default: m.ConnectedProductsWorkspace })),
+);
 
 function formatMoney(amount: number, symbol: string): string {
   const formatted = new Intl.NumberFormat('en-IN', {
@@ -67,7 +71,7 @@ function formatDhakaTime(ms: number | null): string {
  * SherERP_Cloud Shell for HisabIQ React UI:
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
- * - Installs the `/api/v1/*` & `/api/v2/*` -> `/api/owner/*` bridge and mounts `CashSessionProvider`.
+ * - Installs the `/api/v1/*` & `/api/v2/*` -> `/api/owner/*` bridge and mounts untouched HisabIQ_ui workspaces.
  * - Surfaces real online/offline + FIFO outbox status bar with queue inspector without ever mounting preview demo stores.
  * - Shows a clean bilingual "Coming Soon" notice for features not yet in SherERP_Cloud backend.
  */
@@ -76,7 +80,12 @@ export function SherErpAppShell() {
 
   useEffect(() => {
     if (mode !== 'shererp') return;
-    return installSherErpFetchBridge({ syncEngine });
+    const uninstallProducts = registerSherErpProductsBridge();
+    const uninstallFetch = installSherErpFetchBridge({ syncEngine });
+    return () => {
+      uninstallFetch();
+      uninstallProducts();
+    };
   }, [mode, syncEngine]);
 
   if (mode !== 'shererp') {
@@ -286,7 +295,11 @@ function SherErpShellFrame() {
             ) : moduleInfo.id === 'dashboard' ? (
               <SherErpDashboardOverview />
             ) : moduleInfo.id === 'products' ? (
-              <SherErpProductsWorkspace />
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading Products…', 'পণ্য লোড হচ্ছে…')}</div>}>
+                  <ConnectedProductsWorkspace />
+                </Suspense>
+              </SherErpConnectedModeScope>
             ) : moduleInfo.id === 'parties' ? (
               <SherErpPartiesWorkspace />
             ) : moduleInfo.id === 'finance' ? (

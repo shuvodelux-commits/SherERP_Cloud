@@ -171,6 +171,20 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
   );
 }
 
+/**
+ * Exposes `mode: 'connected'` to untouched HisabIQ_ui `Connected*Workspace` children
+ * mounted inside `SherErpAppShell` while preserving the live SherERP cookie session
+ * and fetch-boundary API bridge.
+ */
+export function SherErpConnectedModeScope({ children }: { children: ReactNode }) {
+  const parent = useSession();
+  return (
+    <Context.Provider value={{ ...parent, mode: 'connected' }}>
+      {children}
+    </Context.Provider>
+  );
+}
+
 export function useSession(): SessionContextValue {
   const context = useContext(Context);
   if (context === null) throw new Error('SessionProvider is required for authenticated routes');
