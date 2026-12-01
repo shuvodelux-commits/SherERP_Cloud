@@ -1,0 +1,230 @@
+/**
+ * M04/M03 Issue #867: Private Shop Staff Activation, Sign-In, Session & Logout
+ * HTTP route installer.
+ *
+ * - Separate host-only HttpOnly cookie `__Host-shererp-staff-session`
+ *   (never shares or inherits the Owner Google session cookie).
+ * - Staff login/activate/session/logout routes stay 404 unless
+ *   `OWNER_STAFF_LOGIN_ENABLED === 'true'` (flag-OFF by default).
+ * - Owner invite/reissue routes require `OWNER_STAFF_VENDORS_ENABLED === 'true'`
+ *   + `OWNER_WRITE_GRANTS_ENABLED === 'true'` and verified Owner context.
+ */
+import { getCookie, setCookie } from 'hono/cookie';
+import { pilotShopConfiguration } from '../auth/platform-shop-binding.js';
+import {
+  activateOwnerStaffAccount,
+  issueOwnerStaffInvite,
+  loginOwnerStaff,
+  reissueOwnerStaffInvite,
+  revokeOwnerStaffSession,
+  validateOwnerStaffSession,
+} from '../auth/m04-owner-staff-browser-auth.js';
+
+export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
+const STAFF_COOKIE_OPTS = Object.freeze({
+  path: '/',
+  secure: true,
+  httpOnly: true,
+  sameSite: 'Strict',
+});
+const STAFF_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+
+export function registerOwnerStaffAuthRoutes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {},
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Owner route integration required');
+  }
+
+  const staffVendorsEnabled = c =>
+    c.env?.OWNER_STAFF_VENDORS_ENABLED === 'true' &&
+    c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
+  const staffLoginEnabled = c => c.env?.OWNER_STAFF_LOGIN_ENABLED === 'true';
+
+  const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
+  const denied = c => c.json({ success: false, message: 'Staff access denied.' }, 403);
+  const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return null;
+    }
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Owner-only: issue single-use 15-minute staff activation code
+  app.post('/api/owner/users/invite', protectLogin, limitBody, async c => {
+    if (!staffVendorsEnabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await issueOwnerStaffInvite(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        payload: body,
+      });
+      if (res.status === 'created') {
+        return c.json({
+          success: true,
+          data: {
+            shopId: res.shopId,
+            userId: res.userId,
+            mobile: res.mobile,
+            roleName: res.roleName,
+            activationToken: res.activationToken,
+            expiresAtMs: res.expiresAtMs,
+          },
+        }, 201);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
+      return unavailable(c, 'Staff invitation unavailable.');
+    } catch {
+      return unavailable(c, 'Staff invitation unavailable.');
+    }
+  });
+
+  // Owner-only: rotate expired/unused staff activation code
+  app.post('/api/owner/users/reissue-invite', protectLogin, limitBody, async c => {
+    if (!staffVendorsEnabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await reissueOwnerStaffInvite(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        userId: body.userId,
+      });
+      if (res.status === 'updated') {
+        return c.json({
+          success: true,
+          data: {
+            shopId: res.shopId,
+            userId: res.userId,
+            activationToken: res.activationToken,
+            expiresAtMs: res.expiresAtMs,
+          },
+        }, 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      return unavailable(c, 'Staff invitation rotation unavailable.');
+    } catch {
+      return unavailable(c, 'Staff invitation rotation unavailable.');
+    }
+  });
+
+  // Staff self-activation (sets own PBKDF2 password using single-use 15m code)
+  app.post('/api/owner/staff/activate', protectLogin, limitBody, async c => {
+    if (!staffLoginEnabled(c)) return c.notFound();
+    const scope = pilotShopConfiguration(c.env);
+    if (!scope) return unavailable(c, 'Shop authentication unavailable.');
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await activateOwnerStaffAccount(scope, body);
+      if (res.activated !== true) {
+        return c.json({ success: false, message: 'Activation code is invalid, expired, or already used.' }, 401);
+      }
+      return c.json({
+        success: true,
+        data: { activated: true, shopId: res.shopId, userId: res.userId },
+      }, 200);
+    } catch {
+      return unavailable(c, 'Staff activation unavailable.');
+    }
+  });
+
+  // Staff sign-in (sets dedicated __Host-shererp-staff-session cookie; never leaks token in JSON)
+  app.post('/api/owner/staff/login', protectLogin, limitBody, async c => {
+    if (!staffLoginEnabled(c)) return c.notFound();
+    const scope = pilotShopConfiguration(c.env);
+    if (!scope) return unavailable(c, 'Shop authentication unavailable.');
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await loginOwnerStaff(scope, body);
+      if (res.authenticated !== true) {
+        return c.json({ success: false, message: 'Staff sign-in denied.' }, 401);
+      }
+      setCookie(c, STAFF_SESSION_COOKIE, res.token, {
+        ...STAFF_COOKIE_OPTS,
+        maxAge: STAFF_SESSION_MAX_AGE_SECONDS,
+      });
+      return c.json({
+        success: true,
+        data: {
+          authenticated: true,
+          shopId: res.shopId,
+          role: res.role,
+          user: res.user,
+          permissions: res.permissions,
+          allowedModules: res.allowedModules,
+        },
+      }, 200);
+    } catch {
+      return unavailable(c, 'Staff sign-in unavailable.');
+    }
+  });
+
+  // Staff session validation & live RBAC projection
+  app.get('/api/owner/staff/session', protectLogin, async c => {
+    if (!staffLoginEnabled(c)) return c.notFound();
+    const scope = pilotShopConfiguration(c.env);
+    if (!scope) return unavailable(c, 'Shop authentication unavailable.');
+    const token = getCookie(c, STAFF_SESSION_COOKIE);
+    if (!token) {
+      return c.json({ authenticated: false, message: 'Staff session required.' }, 401);
+    }
+    try {
+      const res = await validateOwnerStaffSession(scope, {
+        selectedShopId: scope.shopId,
+        token,
+      });
+      if (res.authenticated !== true) {
+        setCookie(c, STAFF_SESSION_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
+        return c.json({ authenticated: false, message: 'Staff session required.' }, 401);
+      }
+      return c.json({
+        authenticated: true,
+        shopId: res.shopId,
+        role: res.role,
+        user: res.user,
+        permissions: res.permissions,
+        allowedModules: res.allowedModules,
+      }, 200);
+    } catch {
+      return unavailable(c, 'Staff session unavailable.');
+    }
+  });
+
+  // Staff sign-out (revokes token in D1 and clears cookie)
+  app.post('/api/owner/staff/logout', protectLogin, async c => {
+    if (!staffLoginEnabled(c)) return c.notFound();
+    const scope = pilotShopConfiguration(c.env);
+    const token = getCookie(c, STAFF_SESSION_COOKIE);
+    if (scope && token) {
+      try {
+        await revokeOwnerStaffSession(scope, { selectedShopId: scope.shopId, token });
+      } catch {
+        // Always clear browser cookie even if D1 revocation encounters a transient error.
+      }
+    }
+    setCookie(c, STAFF_SESSION_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
+    return c.json({ signedOut: true }, 200);
+  });
+}
