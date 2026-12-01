@@ -60,7 +60,7 @@ const toneDot = {
 export function TopBar() {
   const { text, language } = useUiCopy();
   const { mode, snapshot, store } = useSession();
-  const connectedAuth = (mode === 'connected' || mode === 'shererp') && snapshot.status === 'authenticated' ? snapshot : null;
+  const connectedAuth = mode === 'connected' && snapshot.status === 'authenticated' ? snapshot : null;
   const cashSession = useOptionalCashSession();
   const setOpen = cashSession?.setOpen ?? (() => undefined);
   const sessionOpen = cashSession?.sessionOpen ?? false;
@@ -136,7 +136,7 @@ export function TopBar() {
   }, [connectedIdentityKey]);
 
   const loadTenants = (force = false) => {
-    if (!connectedAuth || mode !== 'connected') return;
+    if (!connectedAuth) return;
     if (!force && (tenantsLoaded || tenantsLoading)) return;
     tenantsAbortRef.current?.abort();
     const controller = new AbortController();
@@ -436,7 +436,7 @@ export function TopBar() {
             <button
               type="button"
               onClick={() => {
-                if (!open && connectedAuth && mode === 'connected') loadTenants();
+                if (!open && connectedAuth) loadTenants();
                 toggle();
               }}
               aria-expanded={open}
@@ -469,21 +469,19 @@ export function TopBar() {
                   <Settings className="size-4 text-ink-400" aria-hidden="true" />
                   <span className="font-bn">{text('Business settings', 'ব্যবসার সেটিংস')}</span>
                 </button>
-                {mode === 'connected' && (
-                  <button
-                    type="button"
-                    data-connected-pin-trigger=""
-                    onClick={() => {
-                      close();
-                      resetPinDialog();
-                      setPinDialogOpen(true);
-                    }}
-                    className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50"
-                  >
-                    <KeyRound className="size-4 text-ink-400" aria-hidden="true" />
-                    <span className="font-bn">{text('Set / Change 6-digit PIN', '৬ সংখ্যার পিন সেট / বদলান')}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-connected-pin-trigger=""
+                  onClick={() => {
+                    close();
+                    resetPinDialog();
+                    setPinDialogOpen(true);
+                  }}
+                  className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50"
+                >
+                  <KeyRound className="size-4 text-ink-400" aria-hidden="true" />
+                  <span className="font-bn">{text('Set / Change 6-digit PIN', '৬ সংখ্যার পিন সেট / বদলান')}</span>
+                </button>
                 {tenantsLoading && (
                   <p className="px-2.5 py-1 text-[11px] text-ink-500" role="status">
                     {text('Loading businesses…', 'ব্যবসার তালিকা লোড হচ্ছে…')}
@@ -545,17 +543,15 @@ export function TopBar() {
                   </>
                 )}
                 <div className="my-1 h-px bg-ink-100" />
-                {mode === 'connected' && (
-                  <button
-                    type="button"
-                    data-connected-lock-button=""
-                    onClick={() => handleLock(close)}
-                    className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50"
-                  >
-                    <Lock className="size-4 text-ink-400" aria-hidden="true" />
-                    <span className="font-bn">{text('Lock screen', 'স্ক্রিন লক করুন')}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-connected-lock-button=""
+                  onClick={() => handleLock(close)}
+                  className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50"
+                >
+                  <Lock className="size-4 text-ink-400" aria-hidden="true" />
+                  <span className="font-bn">{text('Lock screen', 'স্ক্রিন লক করুন')}</span>
+                </button>
                 <button
                   type="button"
                   data-connected-logout-button=""
@@ -586,11 +582,20 @@ export function TopBar() {
                   <Palette className="size-4 text-ink-400" /> {text("Brand guide","ব্র্যান্ড গাইড")}
                 </Link>
                 <div className="my-1 h-px bg-ink-100" />
-                <button type="button" disabled aria-disabled="true"
-                  title={text("Sign out is not available in the UI preview","UI প্রিভিউতে সাইন আউট চালু নেই")}
-                  className="flex h-9 w-full cursor-not-allowed items-center gap-2 rounded-md px-2.5 py-1 text-ink-400 opacity-70">
-                  <LogOut className="size-4" /> {text("Sign out (preview only)","সাইন আউট (শুধু প্রিভিউ)")}
-                </button>
+                {mode === 'shererp' ? (
+                  <button type="button"
+                    data-shererp-logout-button=""
+                    onClick={() => { close(); void store.logout(); }}
+                    className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-danger hover:bg-ink-50">
+                    <LogOut className="size-4" /> <span className="font-bn">{text('Sign out', 'সাইন আউট')}</span>
+                  </button>
+                ) : (
+                  <button type="button" disabled aria-disabled="true"
+                    title={text("Sign out is not available in the UI preview","UI প্রিভিউতে সাইন আউট চালু নেই")}
+                    className="flex h-9 w-full cursor-not-allowed items-center gap-2 rounded-md px-2.5 py-1 text-ink-400 opacity-70">
+                    <LogOut className="size-4" /> {text("Sign out (preview only)","সাইন আউট (শুধু প্রিভিউ)")}
+                  </button>
+                )}
               </div>
             )}
           </FloatingPanel>

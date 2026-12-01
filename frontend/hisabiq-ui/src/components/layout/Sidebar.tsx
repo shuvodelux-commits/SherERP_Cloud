@@ -25,7 +25,7 @@ export function Sidebar() {
   const { state } = useTenantSettings();
   const { mode, snapshot } = useSession();
   const [collapsed, setCollapsed] = useState(getInitialCollapsed);
-  const connected = (mode === 'connected' || mode === 'shererp') && snapshot.status === 'authenticated';
+  const connected = mode === 'connected' && snapshot.status === 'authenticated';
   const businessName = connected ? snapshot.businessName : (state.sections.business.name || 'Business');
   const businessSubtitle = connected ? snapshot.timezone : text('Main branch · Dhaka', 'মূল শাখা · ঢাকা');
   const businessInitials = businessName.trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase() || 'HQ';

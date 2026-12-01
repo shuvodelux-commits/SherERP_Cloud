@@ -46,10 +46,10 @@ jobs:
       - name: Build HisabIQ React UI & Offline PWA bundle
         run: npm run build:hisabiq-ui
 
-      - name: Run Phase 1 & Phase 2 offline/dashboard unit tests
+      - name: Run offline PWA & live-store hydration unit tests
         env:
           TZ: UTC
-        run: node --test tests/m03-hisabiq-react-phase1-offline.test.mjs tests/m03-hisabiq-react-phase2-dashboard.test.mjs
+        run: node --test tests/m03-hisabiq-react-phase1-offline.test.mjs tests/m03-hisabiq-react-live-store.test.mjs
 
       - name: Run Playwright 1440px & 390px online/offline QA with screenshots
         env:

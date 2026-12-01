@@ -61,6 +61,7 @@ import {planComponentFulfillment,componentSourceKey} from '../bundles/bundleFulf
 import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
+import {notifySherErpSaleCompleted} from '../integration/shererp-live-store';
 import type { SaleLine, SaleTemplate, SalesInvoice } from '../types/erp';
 import type { PartyWorkspaceContext } from '../utils/partyNavigation';
 
@@ -88,7 +89,8 @@ type CompletedSale = {
   change:number;
 };
 
-const quickItems = products.filter((p) => p.active && (p.kind === 'Service' || !p.expiry?.enabled || productStockBreakdown(p, stockLots).sellable > 0)).slice(0, 8);
+const getQuickItems = (catalog: readonly import('../types/erp').Product[]) =>
+  catalog.filter((p) => p.active && (p.kind === 'Service' || !p.expiry?.enabled || productStockBreakdown(p, availableStockLots()).sellable > 0)).slice(0, 8);
 
 
 function paymentsFromInvoice(invoice: SalesInvoice): PosPaymentRow[] {
@@ -565,7 +567,7 @@ export function Pos() {
       }
     }else {setCompletedInstallment(null);setCompletedReceipts([]);setCompletedLifecycle([]);}
     const remainingLots=stockLots.map(lot=>({...lot}));
-    setCompleted({
+    const completedPayload: CompletedSale = {
       invoice,
       customer: cart.customerDetails.name.trim() || cart.customer?.name || undefined,
       customerPhone: cart.customerDetails.phone.trim() || undefined,
@@ -619,7 +621,9 @@ export function Pos() {
       method: activePayments.length > 1 ? 'Multiple' : activePayments[0]?.method ?? 'Cash',
       payments:activePayments.map(row=>({id:row.id,method:row.method,account:row.account,amount:Number(row.amount)})),
       change:t.change
-    });
+    };
+    notifySherErpSaleCompleted(completedPayload);
+    setCompleted(completedPayload);
   };
 
   useEffect(() => {
@@ -901,7 +905,7 @@ export function Pos() {
               <span className="text-xs text-ink-500">{text('Tap to add','যোগ করতে চাপুন')}</span>
             </div>
             <div className="grid grid-cols-1 gap-2 min-[375px]:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-              {quickItems.map((p) =>
+              {getQuickItems(previewCatalog).map((p) =>
               <button
                 key={p.id}
                 onClick={() => cart.addProduct(p)}

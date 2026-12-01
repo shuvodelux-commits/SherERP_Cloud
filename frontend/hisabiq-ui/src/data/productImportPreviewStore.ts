@@ -24,6 +24,25 @@ export const getProductImportPreviewSnapshot=():ProductImportPreviewSnapshot=>sn
 export function subscribeProductImportPreview(listener:()=>void):()=>void {
  listeners.add(listener);return ()=>{listeners.delete(listener);};
 }
+let productWriteHook: ((kind: 'upsert' | 'inventory', product: Product) => void) | null = null;
+export function setProductWriteHook(hook: ((kind: 'upsert' | 'inventory', product: Product) => void) | null): void {
+ productWriteHook = hook;
+}
+export function hydrateProductImportStore(
+ products: readonly Product[],
+ lots: readonly StockLot[] = [],
+ movements: readonly StockMovement[] = [],
+): void {
+ publish({
+  revision: snapshot.revision + 1,
+  appliedSessionIds: [],
+  products: products.map(p => ({ ...p })),
+  lots: lots.map(l => ({ ...l })),
+  movements: movements.map(m => ({ ...m })),
+  bundleVersions: Object.freeze([]),
+  bundleSaleReferences: Object.freeze([]),
+ });
+}
 function publish(next:ProductImportPreviewSnapshot):void {
  snapshot=next;for(const listener of listeners)listener();
 }
@@ -224,6 +243,7 @@ export function upsertProductPreview(product:Product,lot?:StockLot,movement?:Sto
  publish({revision:snapshot.revision+1,appliedSessionIds:snapshot.appliedSessionIds,
   products:[{...product},...products],lots:lot?[{...lot},...snapshot.lots]:snapshot.lots,
   movements:movement?[{...movement},...snapshot.movements]:snapshot.movements,bundleVersions:snapshot.bundleVersions,bundleSaleReferences:snapshot.bundleSaleReferences});
+ productWriteHook?.('upsert', product);
 }
 /** Keep stock corrections and manually received lots visible after Product-page navigation. */
 export function updateProductInventoryPreview(product:Product,lots:readonly StockLot[],movements:readonly StockMovement[]):void {
@@ -233,6 +253,7 @@ export function updateProductInventoryPreview(product:Product,lots:readonly Stoc
  if(!products.some(p=>p.id===product.id))throw new Error('Product does not exist.');
  publish({revision:snapshot.revision+1,appliedSessionIds:snapshot.appliedSessionIds,
   products,lots:[...lots],movements:[...movements],bundleVersions:snapshot.bundleVersions,bundleSaleReferences:snapshot.bundleSaleReferences});
+ productWriteHook?.('inventory', product);
 }
 
 /** Rename current product classification only; inventory and historical documents stay intact. */

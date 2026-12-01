@@ -52,6 +52,14 @@ export function resetFinancePreviewForTest(): void {
   state = fresh();
   listeners.forEach(listener => listener());
 }
+export function hydrateFinanceStore(next: Partial<FinancePreviewState>): void {
+  state = {
+    accounts: next.accounts ? next.accounts.map(a => ({ ...a })) : [],
+    transactions: next.transactions ? next.transactions.map(t => ({ ...t, paymentAccounts: t.paymentAccounts?.map(p => ({ ...p })) })) : [],
+    people: next.people ? next.people.map(p => ({ ...p, roles: [...p.roles] })) : [],
+  };
+  listeners.forEach(listener => listener());
+}
 
 // The baseline relationship cards contain historical balances outside the small
 // fixture transaction list. Apply only the net change from the original fixtures,

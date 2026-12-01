@@ -12,6 +12,14 @@ const listeners = new Set<() => void>();
 export const getExpensePreviewSnapshot = () => state;
 export const subscribeExpensePreview = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export function resetExpensePreviewForTest() { state = fresh(); listeners.forEach(fn => fn()); }
+let expenseWriteHook: ((action: string, after: Expense, reason: string) => void) | null = null;
+export function setExpenseWriteHook(hook: ((action: string, after: Expense, reason: string) => void) | null): void {
+  expenseWriteHook = hook;
+}
+export function hydrateExpenseStore(expenses: readonly Expense[]): void {
+  state = { expenses: expenses.map(e => ({ ...e })), audit: [], revision: state.revision + 1 };
+  listeners.forEach(fn => fn());
+}
 const commit = (before: Expense | undefined, after: Expense, action: string, reason: string, actorId?:string) => {
   const at = new Date().toISOString();
   state = {
@@ -20,6 +28,7 @@ const commit = (before: Expense | undefined, after: Expense, action: string, rea
     revision: state.revision + 1
   };
   listeners.forEach(fn => fn());
+  expenseWriteHook?.(action, after, reason);
 };
 
 /** In-memory UI source preview. No cash, account or ledger posting occurs. */
