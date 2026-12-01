@@ -16,6 +16,7 @@
       <p id="gmail-signin-help" hidden>Use the Gmail address your Super Admin approved for this shop.</p>
       <button id="start-login" class="primary" type="button">Start sign-in</button>
       <button id="open-setup" class="secondary" type="button" hidden>Accept invitation</button>
+      <button id="open-staff-login" class="secondary" type="button" hidden>Staff sign-in</button>
     </section>
     <section id="setup" hidden>
       <h1 tabindex="-1">Accept Owner invitation</h1>
@@ -25,6 +26,33 @@
         <button class="primary" type="submit">Continue setup</button>
       </form>
       <button id="back-setup" class="secondary" type="button">Back to sign-in</button>
+    </section>
+    <section id="staff-login" hidden>
+      <h1 tabindex="-1">Shop Staff sign-in</h1>
+      <form id="staff-login-form">
+        <label for="staff-shop-id">Business Shop ID</label>
+        <input id="staff-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
+        <label for="staff-mobile">Mobile number</label>
+        <input id="staff-mobile" type="tel" required maxlength="40" autocomplete="username" placeholder="017XXXXXXXX">
+        <label for="staff-password">Password</label>
+        <input id="staff-password" type="password" required minlength="8" maxlength="1024" autocomplete="current-password">
+        <button id="staff-login-submit" class="primary" type="submit">Sign in as staff</button>
+      </form>
+      <button id="open-staff-activate" class="secondary" type="button">Activate staff account</button>
+      <button id="back-staff-login" class="secondary" type="button">Back to Owner sign-in</button>
+    </section>
+    <section id="staff-activate" hidden>
+      <h1 tabindex="-1">Activate staff account</h1>
+      <form id="staff-activate-form">
+        <label for="activate-shop-id">Business Shop ID</label>
+        <input id="activate-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
+        <label for="activate-code">Staff activation code</label>
+        <input id="activate-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false">
+        <label for="activate-password">Choose your password (8+ characters)</label>
+        <input id="activate-password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password">
+        <button id="staff-activate-submit" class="primary" type="submit">Activate account</button>
+      </form>
+      <button id="back-staff-activate" class="secondary" type="button">Back to staff sign-in</button>
     </section>
     <section id="google" hidden>
       <h1 tabindex="-1">Continue with Google</h1>

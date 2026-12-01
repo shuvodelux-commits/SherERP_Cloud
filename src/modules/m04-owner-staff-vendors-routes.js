@@ -21,6 +21,7 @@ import {
   readOwnerVendorDetail,
   recordOwnerVendorEntry,
 } from '../db/m03-owner-staff-vendors.js';
+import { registerOwnerStaffAuthRoutes } from './m04-owner-staff-auth-routes.js';
 
 export function registerOwnerStaffVendorsRoutes(
   app,
@@ -267,4 +268,7 @@ export function registerOwnerStaffVendorsRoutes(
       } catch { return unavailable(c, errMsg); }
     });
   }
+
+  // Business-scoped Staff invitation, activation, login, session & logout (#867)
+  registerOwnerStaffAuthRoutes(app, { protectLogin, limitBody, currentOwnerContext });
 }
