@@ -94,13 +94,19 @@ function line(product: Product, qty: number, unit?: string, secondaryQty = ''): 
   };
 }
 
-const byId = (id: string) => products.find((p) => p.id === id) as Product;
+const byId = (id: string) => products.find((p) => p.id === id);
 
-export const demoCart = (): CartLine[] => [
-  line(byId('p1'), 4),
-  line(byId('p2'), 2, 'Box', '5'),
-  line(byId('p5'), 1, 'Gauge', '12')
-];
+export const demoCart = (): CartLine[] => {
+  const p1 = byId('p1');
+  const p2 = byId('p2');
+  const p5 = byId('p5');
+  if (!p1 || !p2 || !p5) return [];
+  return [
+    line(p1, 4),
+    line(p2, 2, 'Box', '5'),
+    line(p5, 1, 'Gauge', '12')
+  ];
+};
 
 const emptyCustomerDetails = (): PosCustomerDetails => ({
   name: '',

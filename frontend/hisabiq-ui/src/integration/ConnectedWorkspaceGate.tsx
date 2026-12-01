@@ -11,15 +11,6 @@ export function ConnectedWorkspaceGate({ children }: { children: ReactNode }) {
   const location = useLocation();
   if (mode === 'preview') return <>{children}</>;
 
-  if (mode === 'shererp') {
-    if (snapshot.status === 'authenticating') {
-      return <main role="status" aria-live="polite" className="p-6 text-sm">
-        Verifying your session… আপনার সেশন যাচাই করা হচ্ছে…
-      </main>;
-    }
-    return <Navigate to="/app/dashboard" replace />;
-  }
-
   if (snapshot.status === 'authenticating') {
     return <main role="status" aria-live="polite" className="p-6 text-sm">
       Verifying your session… আপনার সেশন যাচাই করা হচ্ছে…

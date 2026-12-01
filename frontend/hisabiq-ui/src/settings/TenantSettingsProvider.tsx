@@ -1,5 +1,9 @@
 import {publishPreviewSettings} from '../documents/previewSettings';
 import { useSession } from '../integration/SessionProvider.tsx';
+import {
+  getHydratedSherErpSettings,
+  persistSherErpSettingsSection,
+} from '../integration/shererp-live-store.ts';
 import { watchConnectedAuthority } from './connectedAuthorityWatch.ts';
 import {
   connectedPersonalScope, personalStorageKey,
@@ -117,9 +121,39 @@ export function TenantSettingsProvider({
   // Never load legacy demo business or global personal keys in connected mode.
   // Business fixture state remains structurally required by legacy components;
   // the connected AppShell stays gated until a separate safe-route task.
-  const [initial] = useState(() => connected
-    ? { ...parseSettings(null, currentBusinessId), personal: { ...personalDefaults }, warning: '' }
-    : readInitial());
+  const [initial] = useState(() => {
+    if (connected) {
+      return { ...parseSettings(null, currentBusinessId), personal: { ...personalDefaults }, warning: '' };
+    }
+    const base = mode === 'shererp'
+      ? { ...parseSettings(null, snapshot.status === 'authenticated' ? snapshot.tenantId : currentBusinessId), personal: { ...personalDefaults }, warning: '' }
+      : readInitial();
+    if (mode === 'shererp') {
+      const live = getHydratedSherErpSettings();
+      if (live) {
+        const next = structuredClone(base.state);
+        next.sections.business.name = live.shopName;
+        next.sections.business.nameBn = live.shopNameBn;
+        next.sections.business.phone = live.phone;
+        next.sections.business.address = live.address;
+        next.sections.business.logo = live.invoiceLogo;
+        next.sections.invoices.paper = live.invoicePaper;
+        next.sections.invoices.footer = live.invoiceFooter;
+        next.sections.invoices.showBangla = live.showBangla;
+        next.sections.invoices.showLogo = Boolean(live.invoiceLogo);
+        if (next.sections.team.employees.length > 0) {
+          next.sections.team.employees[0] = {
+            ...next.sections.team.employees[0],
+            name: live.ownerName,
+            email: '',
+            phone: live.phone,
+          };
+        }
+        return { ...base, state: next };
+      }
+    }
+    return base;
+  });
   const [state, setState] = useState(initial.state);
   const ref = useRef(state);
   useLayoutEffect(() => {
@@ -222,6 +256,9 @@ export function TenantSettingsProvider({
     );
     if (!result.ok) return result;
     const persisted=persist(result.state);
+    if (mode === 'shererp') {
+      persistSherErpSettingsSection(section, value as unknown as Record<string, unknown>);
+    }
     return { ok: true, persisted,revision:result.state.revision };
   };
   function updatePersonal(patch: Partial<PersonalSettings>) {

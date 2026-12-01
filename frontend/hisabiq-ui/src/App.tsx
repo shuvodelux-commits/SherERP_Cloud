@@ -14,8 +14,8 @@ import { AppShell } from './components/layout/AppShell';
 import { readIntegrationMode } from './integration/config.ts';
 import { SessionProvider } from './integration/SessionProvider.tsx';
 import { ConnectedWorkspaceGate } from './integration/ConnectedWorkspaceGate.tsx';
+import { SherErpSessionGate } from './integration/SherErpSessionGate.tsx';
 const ConnectedAppShell = lazy(() => import('./integration/ConnectedAppShell').then(module => ({ default: module.ConnectedAppShell })));
-const SherErpAppShell = lazy(() => import('./integration/SherErpAppShell').then(module => ({ default: module.SherErpAppShell })));
 
 const TenantSettingsPage = lazy(() => import('./settings/TenantSettingsPage').then(module => ({ default: module.TenantSettingsPage })));
 const TenantSubscription = lazy(() => import('./saas/TenantPortal').then(module => ({ default: module.TenantSubscription })));
@@ -113,7 +113,7 @@ export function App() {
         </Route>
         <Route path="/app" element={
           integrationMode === 'shererp'
-            ? <Suspense fallback={null}><SherErpAppShell /></Suspense>
+            ? <SherErpSessionGate><AppShell /></SherErpSessionGate>
             : integrationMode === 'connected'
               ? <Suspense fallback={null}><ConnectedAppShell /></Suspense>
               : <ConnectedWorkspaceGate><AppShell /></ConnectedWorkspaceGate>

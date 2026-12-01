@@ -50,7 +50,6 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     () => null,
   );
 
-  // Connected v1 JWT session lifecycle (unchanged from hisabiq_ui)
   useEffect(() => {
     if (mode !== 'connected') return;
     let active = true;
@@ -95,54 +94,48 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     };
   }, [mode, rawSnapshot.status, rawSnapshot.epoch, store]);
 
-  // SherERP HttpOnly cookie-session + offline-first PWA lifecycle
+  // SherERP HttpOnly cookie-session + offline PWA lifecycle
   useEffect(() => {
     if (mode !== 'shererp' || !syncEngine) return;
     let active = true;
     registerHisabiqServiceWorker();
     void syncEngine.init();
 
-    // Wire logout on the shared store instance so TopBar logout wipes SherERP offline data.
     store.logout = async () => {
       await logoutSherErpSession();
       setShererpSnapshot({ status: 'signed-out', epoch: Date.now() });
-      if (typeof window !== 'undefined') {
-        window.location.assign('/');
-      }
+      window.location.replace('/');
     };
 
-    const hydrate = async () => {
+    const runBootstrap = async () => {
       const boot = await bootstrapSherErpSession();
       if (!active) return;
+      setOfflineMode(boot.offlineMode);
       if (boot.status === 'authenticated') {
-        setOfflineMode(boot.offlineMode);
         setShererpSnapshot({
           status: 'authenticated',
-          epoch: boot.verifiedAtMs || 1,
-          accessToken: 'shererp-cookie-session',
-          tenantId: boot.tenantId,
+          epoch: boot.verifiedAtMs || Date.now(),
+          accessToken: 'cookie-session',
           userId: boot.userId,
-          timezone: boot.timezone,
           username: boot.username,
           displayName: boot.displayName,
-          roleName: boot.roleName,
+          tenantId: boot.tenantId,
           businessName: boot.businessName,
+          roleName: boot.roleName,
+          timezone: boot.timezone,
           permissions: [...boot.permissions],
           features: [...boot.features],
-          persistence: 'tab',
         });
       } else {
-        setOfflineMode(false);
-        setShererpSnapshot({ status: 'signed-out', epoch: 1 });
+        setShererpSnapshot({ status: 'signed-out', epoch: Date.now() });
       }
       setBootstrapDone(true);
     };
-    void hydrate();
+    void runBootstrap();
 
     const onOnline = () => {
       setOfflineMode(false);
       syncEngine.setOnlineState(true);
-      void hydrate();
     };
     const onOffline = () => {
       setOfflineMode(true);
@@ -159,27 +152,15 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
 
   const snapshot: SessionSnapshot =
     mode === 'shererp'
-      ? (bootstrapDone ? shererpSnapshot : { status: 'authenticating', epoch: 0 })
+      ? bootstrapDone
+        ? shererpSnapshot
+        : { status: 'authenticating', epoch: 0 }
       : mode === 'connected' && !bootstrapDone && rawSnapshot.status === 'signed-out'
         ? { status: 'authenticating', epoch: rawSnapshot.epoch }
         : rawSnapshot;
 
   return (
     <Context.Provider value={{ mode, snapshot, store, offlineMode, offlineSync, syncEngine }}>
-      {children}
-    </Context.Provider>
-  );
-}
-
-/**
- * Exposes `mode: 'connected'` to untouched HisabIQ_ui `Connected*Workspace` children
- * mounted inside `SherErpAppShell` while preserving the live SherERP cookie session
- * and fetch-boundary API bridge.
- */
-export function SherErpConnectedModeScope({ children }: { children: ReactNode }) {
-  const parent = useSession();
-  return (
-    <Context.Provider value={{ ...parent, mode: 'connected' }}>
       {children}
     </Context.Provider>
   );

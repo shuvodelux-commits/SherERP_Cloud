@@ -41,6 +41,16 @@ export function subscribePartyPreview(listener:()=>void):()=>void {
   return () => {listeners.delete(listener);};
 }
 export function resetPartyPreviewForTest():void { counter=0; importedSessions.clear(); state=fresh(); listeners.forEach(listener=>listener()); }
+let partyWriteHook: ((command: PartyPreviewCommand, next: PartyPreviewState) => void) | null = null;
+export function setPartyWriteHook(hook: ((command: PartyPreviewCommand, next: PartyPreviewState) => void) | null): void {
+  partyWriteHook = hook;
+}
+export function hydratePartyStore(parties: Party[], legacyEntries: import('../types/erp').LedgerEntry[] = []): void {
+  counter = 0;
+  importedSessions.clear();
+  state = normalizePartyFixture(parties, legacyEntries);
+  listeners.forEach(listener => listener());
+}
 
 export class PartyQuickAddConflict extends Error {
   readonly reason:'inactive'|'ambiguous'|'existing-opening';
@@ -413,6 +423,7 @@ export function dispatchPartyPreview(command:PartyPreviewCommand,accounts:readon
       reason:command.type==='set-opening'?command.payload.note:undefined}]};
   state=updated;
   listeners.forEach(listener=>listener());
+  partyWriteHook?.(command, updated);
   return updated;
 }
 

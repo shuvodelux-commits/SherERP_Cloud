@@ -208,8 +208,22 @@ export function renamePreviewExpenseCategory(previous: string, next: string) {
   renamedExpenseCategories.set(original, name);
   if (inactiveExpenseCategories.delete(previous)) inactiveExpenseCategories.add(name);
 }
+let purchaseWriteHook: ((purchase: Purchase) => void) | null = null;
+export function setPurchaseWriteHook(hook: ((purchase: Purchase) => void) | null): void {
+  purchaseWriteHook = hook;
+}
+export function hydratePurchasesStore(livePurchases: readonly Purchase[]): void {
+  createdPurchases.splice(0, createdPurchases.length, ...livePurchases.map(p => structuredClone(p)));
+  purchaseEvents.splice(0, purchaseEvents.length);
+  publishPurchases();
+}
 export function createPreviewPurchase(purchase: Purchase) {
-  if (!availablePurchases().some((item) => item.id === purchase.id)) { if(purchase.cartSnapshot)validatePurchaseSource(purchase); createdPurchases.unshift(structuredClone(purchase)); publishPurchases(); }
+  if (!availablePurchases().some((item) => item.id === purchase.id)) {
+    if (purchase.cartSnapshot) validatePurchaseSource(purchase);
+    createdPurchases.unshift(structuredClone(purchase));
+    publishPurchases();
+    purchaseWriteHook?.(purchase);
+  }
 }
 
 /** Session-only master edits, shared with pickers; never rewrites historical unit keys. */

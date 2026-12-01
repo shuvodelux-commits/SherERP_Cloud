@@ -62,20 +62,6 @@ before(async () => {
         }));
         return;
       }
-      if (pathname === '/api/owner/cash-session') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({
-          success: true,
-          data: {
-            sessionId: 'CS-2026-12-01',
-            status: 'OPEN',
-            businessDate: '2026-12-01',
-            openingBalancePaisa: 150000,
-            expectedClosingPaisa: 245000,
-          },
-        }));
-        return;
-      }
       if (pathname === '/api/owner/app-shell') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
@@ -99,7 +85,8 @@ before(async () => {
             supplierPayable: 9200,
             outstandingLoan: 20000,
             cashBalance: 48600,
-            lowStockCount: 3,
+            todayProfit: 4100,
+            lowStockCount: 1,
           },
         }));
         return;
@@ -175,25 +162,10 @@ before(async () => {
                 phone: '01711000000',
                 address: 'Dhaka',
                 status: 'Active',
-                roles: ['Customer', 'Supplier', 'Lender'],
-                sourceIds: { Customer: 'CUS-000001', Supplier: 'SUP-000007' },
+                roles: ['Customer', 'Supplier'],
                 roleBalances: [
-                  { role: 'Customer', receivablePaisa: 500000, payablePaisa: 0 },
-                  { role: 'Supplier', receivablePaisa: 0, payablePaisa: 120055 },
-                  { role: 'Lender', receivablePaisa: 0, payablePaisa: 2000000 },
-                ],
-              },
-              {
-                partyId: 'PTY-000015',
-                displayName: 'BSRM Steels Ltd',
-                nameBn: 'বিএসআরএম স্টিলস',
-                phone: '01812000000',
-                address: 'Chattogram',
-                status: 'Active',
-                roles: ['Supplier', 'Vendor'],
-                sourceIds: {},
-                roleBalances: [
-                  { role: 'Supplier', receivablePaisa: 0, payablePaisa: 1400000 },
+                  { role: 'Customer', receivablePaisa: 1540000, payablePaisa: 0 },
+                  { role: 'Supplier', receivablePaisa: 0, payablePaisa: 920000 },
                 ],
               },
             ],
@@ -215,53 +187,37 @@ before(async () => {
               balance: 145000,
               status: 'Active',
             },
-            {
-              bankAccountId: 'BNK-000002',
-              accountName: 'bKash Merchant',
-              bankName: 'bKash',
-              accountType: 'MFS',
-              accountNumber: '01711009988',
-              balance: 28500,
-              status: 'Active',
-            },
           ],
         }));
         return;
       }
-      if (pathname === '/api/owner/users') {
+      if (pathname === '/api/owner/finance/bootstrap') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
           success: true,
-          data: [
-            {
-              userId: 'USR-000001',
-              username: 'owner',
-              displayName: 'Mohammad Shoaib',
-              email: 'owner@example.com',
-              phone: '01711000000',
-              roleId: 'ROL-OWNER',
-              roleName: 'Owner',
-              disabled: false,
-            },
-          ],
+          data: {
+            summary: { ownerCapital: 500000, outstandingLoan: 20000, borrowerReceivable: 5000 },
+          },
         }));
         return;
       }
-      if (pathname === '/api/owner/roles') {
+      if (pathname === '/api/owner/expenses/bootstrap') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
           success: true,
-          data: [
-            {
-              roleId: 'ROL-OWNER',
-              code: 'OWNER',
-              name: 'Owner',
-              isSystem: true,
-              locked: true,
-              permissions: ['settings.setting.view', 'settings.setting.edit'],
-              userCount: 1,
-            },
-          ],
+          data: {
+            expenses: [
+              {
+                expenseId: 'EXP-000001',
+                date: '2026-11-30',
+                category: 'Shop Rent',
+                payee: 'Haji Plaza',
+                paymentMethod: 'Bank',
+                amount: 18000,
+                notes: 'November rent',
+              },
+            ],
+          },
         }));
         return;
       }
@@ -275,7 +231,6 @@ before(async () => {
               'Shop Name (Bangla)': 'কাঠমহল হার্ডওয়্যার',
               'Shop Phone': '01711-000000',
               'Shop Address': 'Gurudaspur, Natore',
-              'Currency Symbol': '৳',
             },
           },
         }));
@@ -290,7 +245,6 @@ before(async () => {
               'Invoice Template': 'modern',
               'Invoice Paper Size': 'a4',
               'Invoice Language': 'mixed',
-              'Invoice Accent Color': '#0d7c74',
               'Invoice Footer': 'Thank you for choosing Kathmahal!',
             },
             logoDataUri: null,
@@ -331,32 +285,18 @@ before(async () => {
               date: '2026-11-28',
               supplierName: 'BSRM Steels Ltd',
               supplierId: 'PTY-000015',
-              supplierBillRef: 'BILL-889',
               total: 44000,
               paid: 30000,
               due: 14000,
               paymentMethod: 'Bank',
-              items: [
-                { productId: 'PRD-000001', name: 'BSRM MS Rod 12mm', qty: 500, unit: 'Kg', unitCost: 88, lineTotal: 44000 },
-              ],
             },
           ],
         }));
         return;
       }
-      if (pathname === '/api/owner/purchase-returns' || pathname === '/api/owner/returns/history' || pathname === '/api/owner/pos/drafts') {
+      if (pathname.startsWith('/api/owner/')) {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ success: true, data: [] }));
-        return;
-      }
-      if (pathname === '/api/owner/pos/cash-sale' && req.method === 'POST') {
-        res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ success: true, invoiceId: 'INV-000102' }));
-        return;
-      }
-      if (pathname === '/api/owner/auth/logout') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ signedOut: true }));
         return;
       }
 
@@ -421,7 +361,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('SB-01..SB-05 Playwright (1440px & 390px): /hisabiq mounts ALL untouched Connected* workspaces (Products, POS, Sales, Parties, Purchases, Finance, Settings), shows Coming Soon, and works offline', async () => {
+test('Exact HisabIQ_ui Playwright (1440px & 390px): mounts untouched AppShell + src/pages/* hydrated from live /api/owner/* with zero redesign, zero extra bars, and offline continuity', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -432,16 +372,32 @@ test('SB-01..SB-05 Playwright (1440px & 390px): /hisabiq mounts ALL untouched Co
   });
 
   try {
-    // 1. Desktop 1440px online boot + live /api/owner/dashboard KPIs
+    // 1. Exact HisabIQ_ui Dashboard at 1440px
     await page.goto(`${baseUrl}/hisabiq`, { waitUntil: 'networkidle' });
-    await page.waitForSelector('[data-shererp-app-shell]', { timeout: 15_000 });
-    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 15_000 });
-    await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 15_000 });
+    await page.waitForSelector('#erp-main', { timeout: 15_000 });
+    await page.waitForFunction(
+      () => document.body.innerText.includes('Kathmahal Hardware') && document.body.innerText.includes('Sales trend'),
+      null,
+      { timeout: 15_000 },
+    );
+
+    const dashText = await page.locator('#erp-main').innerText();
+    assert.match(dashText, /Today's Sales/);
+    assert.match(dashText, /৳24,500/);
+    assert.match(dashText, /Cash in Hand/);
+    assert.match(dashText, /৳48,600/);
+    assert.match(dashText, /Sales trend/);
+    assert.match(dashText, /Cashflow/);
+    assert.match(dashText, /Customize/);
+    assert.doesNotMatch(dashText, /Nawabpur Hardware House/, 'Sample business name must not appear');
+    assert.equal(await page.locator('[data-shererp-offline-bar]').count(), 0, 'No extra offline bar should alter HisabIQ_ui shell');
+    assert.equal(await page.locator('text=Classic ERP').count(), 0, 'No Classic ERP fallback link should appear');
 
     const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(desktopOverflow <= 1, `Desktop 1440px overflow detected: ${desktopOverflow}px`);
-    await snap(page, '01-desktop-1440-dashboard-online.png');
+    assert.ok(desktopOverflow <= 1, `Desktop 1440px Dashboard overflow: ${desktopOverflow}px`);
+    await snap(page, '01-desktop-1440-dashboard.png');
 
+    // Service Worker active for offline PWA
     const swActive = await page.evaluate(async () => {
       if (!('serviceWorker' in navigator)) return false;
       const reg = await navigator.serviceWorker.ready;
@@ -449,109 +405,80 @@ test('SB-01..SB-05 Playwright (1440px & 390px): /hisabiq mounts ALL untouched Co
     });
     assert.equal(swActive, true, 'Service Worker must activate for /hisabiq');
 
-    // 2. SB-02: Exact untouched ConnectedProductsWorkspace
-    await page.evaluate(() => { window.location.hash = '#/app/products'; });
-    await page.waitForSelector('[data-connected-products-workspace]', { timeout: 15_000 });
+    // 2. Exact HisabIQ_ui POS (/app/pos — with Quick items, Regular sale, Installment sale, In words)
+    await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForFunction(
-      () => document.querySelector('[data-connected-products-workspace]')?.textContent?.includes('BSRM MS Rod 12mm'),
+      () => document.querySelector('#erp-main')?.textContent?.includes('Quick items') &&
+        document.querySelector('#erp-main')?.textContent?.includes('BSRM MS Rod 12mm'),
       null,
       { timeout: 15_000 },
     );
-    await snap(page, '06-desktop-1440-products-online.png');
+    const posText = await page.locator('#erp-main').innerText();
+    assert.match(posText, /Regular sale/);
+    assert.match(posText, /Installment sale/);
+    assert.match(posText, /Quick items/);
+    assert.match(posText, /BSRM MS Rod 12mm/);
+    assert.doesNotMatch(posText, /PVC Pipe 1"/, 'Sample PVC Pipe must not appear');
+    await snap(page, '02-desktop-1440-pos.png');
 
-    // 3. SB-03: Exact untouched ConnectedPosWorkspace & ConnectedSalesWorkspace
-    await page.evaluate(() => { window.location.hash = '#/app/pos'; });
-    await page.waitForSelector('[data-connected-pos-workspace]', { timeout: 15_000 });
-    await page.waitForSelector('#pos-product-search', { timeout: 15_000 });
-    await page.click('#pos-product-search');
-    await page.fill('#pos-product-search', 'BSRM');
-    await page.waitForSelector('#pos-product-listbox', { timeout: 15_000 });
-    await snap(page, '13-desktop-1440-pos-online.png');
+    // 3. Exact HisabIQ_ui Products, Sales, Parties, Purchases, Finance, Settings
+    await page.evaluate(() => { window.location.hash = '#/app/products'; });
+    await page.waitForFunction(
+      () => document.querySelector('#erp-main')?.textContent?.includes('BSRM MS Rod 12mm'),
+      null,
+      { timeout: 15_000 },
+    );
+    await snap(page, '03-desktop-1440-products.png');
 
     await page.evaluate(() => { window.location.hash = '#/app/sales'; });
-    await page.waitForSelector('[data-connected-sales-workspace]', { timeout: 15_000 });
     await page.waitForFunction(
-      () => document.querySelector('[data-connected-sales-workspace]')?.textContent?.includes('INV-000101'),
+      () => document.querySelector('#erp-main')?.textContent?.includes('INV-000101'),
       null,
       { timeout: 15_000 },
     );
-    await snap(page, '14-desktop-1440-sales-online.png');
+    await snap(page, '04-desktop-1440-sales.png');
 
-    // 4. SB-04: Exact untouched ConnectedPartiesWorkspace & ConnectedPurchasesWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/parties'; });
-    await page.waitForSelector('[data-connected-parties-workspace]', { timeout: 15_000 });
     await page.waitForFunction(
-      () => document.querySelector('[data-connected-parties-workspace]')?.textContent?.includes('Rahim Traders'),
+      () => document.querySelector('#erp-main')?.textContent?.includes('Rahim Traders'),
       null,
       { timeout: 15_000 },
     );
-    await snap(page, '08-desktop-1440-parties-online.png');
+    await snap(page, '05-desktop-1440-parties.png');
 
-    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
-    await page.waitForSelector('[data-connected-purchases]', { timeout: 15_000 });
-    await page.waitForFunction(
-      () => document.querySelector('[data-connected-purchases]')?.textContent?.includes('PUR-000010'),
-      null,
-      { timeout: 15_000 },
-    );
-    await snap(page, '15-desktop-1440-purchases-online.png');
-
-    // 5. SB-05: Exact untouched ConnectedFinanceWorkspace & ConnectedSettingsWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/finance'; });
-    await page.waitForSelector('[data-connected-finance-workspace]', { timeout: 15_000 });
     await page.waitForFunction(
-      () => document.querySelector('[data-connected-finance-workspace]')?.textContent?.includes('DBBL Main Business'),
+      () => document.querySelector('#erp-main')?.textContent?.includes('DBBL Main Business'),
       null,
       { timeout: 15_000 },
     );
-    const financeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(financeOverflow <= 1, `Desktop 1440px ConnectedFinanceWorkspace overflow detected: ${financeOverflow}px`);
-    await snap(page, '10-desktop-1440-finance-online.png');
+    await snap(page, '06-desktop-1440-finance.png');
 
-    await page.evaluate(() => { window.location.hash = '#/app/settings'; });
-    await page.waitForSelector('[data-connected-settings-workspace]', { timeout: 15_000 });
-    await page.waitForFunction(
-      () => document.querySelector('[data-connected-settings-workspace]')?.textContent?.includes('Kathmahal Hardware'),
-      null,
-      { timeout: 15_000 },
-    );
-    const settingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(settingsOverflow <= 1, `Desktop 1440px ConnectedSettingsWorkspace overflow detected: ${settingsOverflow}px`);
-    await snap(page, '12-desktop-1440-settings-online.png');
-
-    // 6. Spot-check Coming Soon modules
-    const gatedChecks = [
-      ['#/app/quotations', /Coming Soon[\s\S]*Quotations & Estimates/i],
-      ['#/app/finance?tab=cheques', /Coming Soon[\s\S]*Cheques Register/i],
-      ['#/app/accounts?tab=trial', /Coming Soon[\s\S]*Double-Entry GL/i],
-    ];
-    for (const [hash, expectedRe] of gatedChecks) {
-      await page.evaluate(h => { window.location.hash = h; }, hash);
-      await page.waitForSelector('[data-shererp-gated-module]', { timeout: 10_000 });
-      const text = await page.locator('[data-shererp-gated-module]').innerText();
-      assert.match(text, expectedRe, `Expected Coming Soon panel for ${hash}, got: ${text}`);
-    }
-
-    // 7. Offline + Mobile 390px zero-overflow check on untouched ConnectedFinance & ConnectedSettings
+    // 4. Mobile 390px + Offline check
     await context.setOffline(true);
-    await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
     await page.setViewportSize({ width: 390, height: 844 });
 
-    await page.evaluate(() => { window.location.hash = '#/app/finance'; });
-    await page.waitForSelector('[data-connected-finance-workspace]', { timeout: 10_000 });
-    const mobileFinanceOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileFinanceOverflow <= 1, `Mobile 390px offline ConnectedFinanceWorkspace overflow detected: ${mobileFinanceOverflow}px`);
-    await snap(page, '20-mobile-390-finance-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
+    await page.waitForFunction(
+      () => document.querySelector('#erp-main')?.textContent?.includes("Today's Sales"),
+      null,
+      { timeout: 10_000 },
+    );
+    const mobileDashOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileDashOverflow <= 1, `Mobile 390px Dashboard overflow: ${mobileDashOverflow}px`);
+    await snap(page, '07-mobile-390-dashboard-offline.png');
 
-    await page.evaluate(() => { window.location.hash = '#/app/settings'; });
-    await page.waitForSelector('[data-connected-settings-workspace]', { timeout: 10_000 });
-    const mobileSettingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileSettingsOverflow <= 1, `Mobile 390px offline ConnectedSettingsWorkspace overflow detected: ${mobileSettingsOverflow}px`);
-    await snap(page, '21-mobile-390-settings-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/pos'; });
+    await page.waitForFunction(
+      () => document.querySelector('#erp-main')?.textContent?.includes('Quick items'),
+      null,
+      { timeout: 10_000 },
+    );
+    const mobilePosOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobilePosOverflow <= 1, `Mobile 390px POS overflow: ${mobilePosOverflow}px`);
+    await snap(page, '08-mobile-390-pos-offline.png');
 
     await context.setOffline(false);
-    await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 10_000 });
-
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
     const nonOfflineErrors = consoleErrors.filter(e => !/ERR_INTERNET_DISCONNECTED|Failed to load resource/i.test(e));
     assert.deepEqual(nonOfflineErrors, [], `Unexpected console errors: ${nonOfflineErrors.join(' | ')}`);

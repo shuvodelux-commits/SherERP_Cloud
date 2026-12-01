@@ -1,0 +1,1137 @@
+/**
+ * SherERP_Cloud Live Store Hydrator & Persistence Layer for exact HisabIQ_ui.
+ *
+ * Pure data-layer bridge — ZERO UI components, ZERO layout modifications.
+ * Hydrates HisabIQ_ui's exact `src/data/*` stores from live `/api/owner/*`
+ * Cloudflare D1 endpoints (with IndexedDB offline cache and 401 fail-closed),
+ * clears hardcoded sample fixtures, and persists mutations back to `/api/owner/*`.
+ */
+import {
+  getBrowserOfflineDb,
+  type SherErpOfflineDb,
+} from './shererp-offline-db.ts';
+import type { SherErpOfflineSyncEngine } from './shererp-offline-sync.ts';
+import {
+  cashflow,
+  duesToCollect,
+  metrics as dashboardMetrics,
+  notifications as dashboardNotifications,
+  salesTrend,
+} from '../data/dashboard.ts';
+import { productCategories, products as seedProducts } from '../data/products.ts';
+import { stockLots, stockMovements } from '../data/productInventory.ts';
+import { productOffers } from '../data/productOffers.ts';
+import { ledgerEntries, parties as seedParties } from '../data/parties.ts';
+import {
+  customerCredits,
+  recentSales,
+  salesDrafts,
+  salesInvoices,
+  salesReturns,
+  saleTemplates,
+  type SalesDraft,
+} from '../data/sales.ts';
+import {
+  expenseCategories,
+  expenses as seedExpenses,
+  purchases as seedPurchases,
+} from '../data/purchases.ts';
+import {
+  accountTransfers,
+  cashSessions,
+  financeAccounts,
+  financePeople,
+  financeTransactions,
+  relationshipSummary,
+  type FinanceAccount,
+  type FinancePerson,
+} from '../data/financeAccounts.ts';
+import { daybookTransactions } from '../data/daybook.ts';
+import { cheques } from '../data/cheques.ts';
+import { warrantyCases } from '../data/warranty.ts';
+import { accountingSources } from '../data/accounting.ts';
+import { auditSourceRecords } from '../data/auditLedger.ts';
+import {
+  hydrateProductImportStore,
+  setProductWriteHook,
+} from '../data/productImportPreviewStore.ts';
+import {
+  hydratePartyStore,
+  setPartyWriteHook,
+  type PartyPreviewCommand,
+} from '../data/partyPreviewStore.ts';
+import {
+  hydrateSalesStore,
+  setSalesWriteHook,
+} from '../data/salesPreviewStore.ts';
+import { hydrateFinanceStore } from '../data/financePreviewStore.ts';
+import {
+  hydrateExpenseStore,
+  setExpenseWriteHook,
+} from '../data/expensePreviewStore.ts';
+import {
+  hydratePurchasesStore,
+  setPurchaseWriteHook,
+} from '../data/erpDemoStore.ts';
+import type {
+  Expense,
+  Party,
+  PartyRole,
+  PaymentMethod,
+  Product,
+  Purchase,
+  Sale,
+  SalesInvoice,
+  SalesReturn,
+  StockLot,
+} from '../types/erp.ts';
+import type { UnifiedTransaction } from '../types/transactions.ts';
+
+export const LIVE_SNAPSHOT_KEY = 'shererp_exact_ui_live_bundle';
+
+export interface SherErpHydratedSettings {
+  readonly shopName: string;
+  readonly shopNameBn: string;
+  readonly phone: string;
+  readonly address: string;
+  readonly ownerName: string;
+  readonly invoiceTemplate: string;
+  readonly invoicePaper: 'A4' | '80 mm' | '58 mm';
+  readonly invoiceFooter: string;
+  readonly invoiceLogo: string;
+  readonly showBangla: boolean;
+}
+
+export interface HydrateSherErpOptions {
+  readonly db?: SherErpOfflineDb;
+  readonly fetchImpl?: typeof fetch;
+  readonly isOnline?: () => boolean;
+  readonly syncEngine?: SherErpOfflineSyncEngine | null;
+  readonly businessName?: string;
+  readonly displayName?: string;
+}
+
+export interface HydrateSherErpResult {
+  readonly status: 'ok' | 'unauthorized';
+  readonly source: 'live' | 'offline-cache';
+  readonly settings: SherErpHydratedSettings;
+}
+
+let hydratedSettings: SherErpHydratedSettings | null = null;
+let activeSyncEngine: SherErpOfflineSyncEngine | null = null;
+let activeFetchImpl: typeof fetch | null = null;
+let activeIsOnline: () => boolean = () =>
+  typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+let liveModeActive = false;
+
+export function getHydratedSherErpSettings(): SherErpHydratedSettings | null {
+  return hydratedSettings;
+}
+
+export function isSherErpLiveModeActive(): boolean {
+  return liveModeActive;
+}
+
+function replaceArray<T>(target: T[], next: readonly T[]): void {
+  target.splice(0, target.length, ...next);
+}
+
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+}
+
+function asString(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim();
+}
+
+function num(v: unknown, fallback = 0): number {
+  if (v === null || v === undefined || v === '') return fallback;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatDisplayDate(raw: unknown): string {
+  const s = asString(raw);
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+  if (m) {
+    const monthIdx = Math.max(0, Math.min(11, Number(m[2]) - 1));
+    return `${m[3]} ${MONTHS_SHORT[monthIdx]} ${m[1]}`;
+  }
+  if (s) return s;
+  const now = new Date();
+  return `${String(now.getDate()).padStart(2, '0')} ${MONTHS_SHORT[now.getMonth()]} ${now.getFullYear()}`;
+}
+
+function toIso(raw: unknown): string {
+  const s = asString(raw);
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  return new Date().toISOString().slice(0, 10);
+}
+
+function mapPaymentMethod(raw: unknown): PaymentMethod {
+  const s = asString(raw).toLowerCase();
+  if (s.includes('bkash')) return 'bKash';
+  if (s.includes('nagad')) return 'Nagad';
+  if (s.includes('bank')) return 'Bank';
+  if (s.includes('card')) return 'Card';
+  if (s.includes('mfs') || s.includes('mobile')) return 'Mobile Banking';
+  if (s.includes('credit') || s.includes('due')) return 'Customer Credit';
+  return 'Cash';
+}
+
+const AVATAR_COLORS = ['#0D7C74', '#22364F', '#B45309', '#3A4D66', '#0A625C', '#14998F', '#5A6B80'];
+function pickColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+}
+
+function extractArray(raw: unknown, ...keys: string[]): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  const outer = asRecord(raw);
+  if (!outer) return [];
+  for (const k of keys) {
+    if (Array.isArray(outer[k])) return outer[k] as unknown[];
+  }
+  const data = asRecord(outer.data);
+  if (Array.isArray(outer.data)) return outer.data as unknown[];
+  if (data) {
+    for (const k of keys) {
+      if (Array.isArray(data[k])) return data[k] as unknown[];
+    }
+  }
+  return [];
+}
+
+interface RawBundle {
+  dashboard: Record<string, unknown>;
+  catalog: unknown[];
+  lots: unknown[];
+  parties: unknown[];
+  sales: unknown[];
+  drafts: unknown[];
+  returns: unknown[];
+  purchases: unknown[];
+  bankAccounts: unknown[];
+  finance: Record<string, unknown>;
+  expenses: Record<string, unknown>;
+  settings: Record<string, unknown>;
+  invoiceDesign: Record<string, unknown>;
+  cashSession: Record<string, unknown>;
+}
+
+const EMPTY_BUNDLE: RawBundle = {
+  dashboard: {},
+  catalog: [],
+  lots: [],
+  parties: [],
+  sales: [],
+  drafts: [],
+  returns: [],
+  purchases: [],
+  bankAccounts: [],
+  finance: {},
+  expenses: {},
+  settings: {},
+  invoiceDesign: {},
+  cashSession: {},
+};
+
+function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
+  // 1. Products & Stock Lots
+  const mappedProducts: Product[] = [];
+  const catSet = new Set<string>(['All']);
+  for (const entry of bundle.catalog) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.productId ?? r.product_id ?? r.id);
+    const name = asString(r.name ?? r.productName);
+    if (!id || !name) continue;
+    const category = asString(r.category ?? r.categoryName) || 'General';
+    catSet.add(category);
+    const active = asString(r.status).toUpperCase() !== 'INACTIVE' && asString(r.status).toUpperCase() !== 'ARCHIVED';
+    mappedProducts.push({
+      id,
+      name,
+      nameBn: asString(r.nameBn ?? r.name_bn) || undefined,
+      sku: asString(r.sku) || id,
+      category,
+      brand: asString(r.brand ?? r.brandName) || undefined,
+      unit: asString(r.unit ?? r.baseUnitName) || 'Pcs',
+      stock: num(r.stock ?? r.currentStock ?? r.stockQty, 0),
+      minStock: num(r.minStock ?? r.minStockQty, 0),
+      sellPrice: num(r.listedPrice ?? r.sellPrice ?? r.sellingPrice, 0),
+      purchasePrice: num(r.savedPurchasePrice ?? r.purchasePrice ?? r.costPrice, 0),
+      active,
+    });
+  }
+
+  const mappedLots: StockLot[] = [];
+  for (const entry of bundle.lots) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.lotId ?? r.lot_id ?? r.id);
+    const productId = asString(r.productId ?? r.product_id);
+    if (!id || !productId) continue;
+    const purchaseId = asString(r.purchaseId ?? r.purchase_id) || undefined;
+    mappedLots.push({
+      id,
+      productId,
+      label: purchaseId || id,
+      receivedAt: formatDisplayDate(r.purchasedOn ?? r.purchased_on ?? r.date),
+      quantity: num(r.receivedQty ?? r.received_qty, 0),
+      available: num(r.remainingQty ?? r.remaining_qty, 0),
+      unitCost: num(r.unitCost ?? r.unit_cost, 0),
+      sellingPrice: r.sellPrice !== undefined ? num(r.sellPrice, 0) : undefined,
+      source: purchaseId ? 'Purchase' : 'Opening',
+      reference: purchaseId,
+    });
+  }
+
+  replaceArray(productCategories, Array.from(catSet));
+  replaceArray(seedProducts, mappedProducts);
+  replaceArray(stockLots, mappedLots);
+  replaceArray(stockMovements, []);
+  replaceArray(productOffers, []);
+  hydrateProductImportStore(mappedProducts, mappedLots, []);
+
+  // 2. Parties (multi-role, non-netting summary preserved)
+  const VALID_ROLES = new Set<PartyRole>(['Customer', 'Supplier', 'Vendor', 'Lender', 'Borrower', 'Payee', 'Owner']);
+  const mappedParties: Party[] = [];
+  let receivablePartiesCount = 0;
+  let payablePartiesCount = 0;
+  const dueRows: Array<{ partyId: string; name: string; amount: number; overdueDays: number }> = [];
+
+  for (const entry of bundle.parties) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.partyId ?? r.party_id ?? r.id);
+    const name = asString(r.displayName ?? r.name);
+    if (!id || !name) continue;
+    const rawRoles = Array.isArray(r.roles) ? r.roles.map(x => asString(x)) : [];
+    const roles: PartyRole[] = [];
+    for (const rr of rawRoles) {
+      const cap = (rr.charAt(0).toUpperCase() + rr.slice(1).toLowerCase()) as PartyRole;
+      if (VALID_ROLES.has(cap) && !roles.includes(cap)) roles.push(cap);
+    }
+    if (roles.length === 0) roles.push('Customer');
+
+    let customerRec = 0;
+    let supplierPay = 0;
+    let netDisplay = 0;
+    if (Array.isArray(r.roleBalances)) {
+      for (const rb of r.roleBalances) {
+        const b = asRecord(rb);
+        if (!b) continue;
+        const roleLower = asString(b.role).toLowerCase();
+        const recTk = num(b.receivablePaisa ?? b.receivable_paisa, 0) / 100;
+        const payTk = num(b.payablePaisa ?? b.payable_paisa, 0) / 100;
+        if (roleLower === 'customer') customerRec += recTk;
+        if (roleLower === 'supplier') supplierPay += payTk;
+        netDisplay += recTk - payTk;
+      }
+    }
+    if (customerRec > 0) {
+      receivablePartiesCount += 1;
+      dueRows.push({ partyId: id, name, amount: customerRec, overdueDays: 0 });
+    }
+    if (supplierPay > 0) payablePartiesCount += 1;
+
+    mappedParties.push({
+      id,
+      name,
+      nameBn: asString(r.nameBn ?? r.name_bn) || undefined,
+      roles,
+      phone: asString(r.phone),
+      area: asString(r.address ?? r.area),
+      balance: Math.round(netDisplay * 100) / 100,
+      lastActivity: asString(r.updatedAt) ? formatDisplayDate(r.updatedAt) : 'Active',
+      avatarColor: pickColor(id + name),
+      status: asString(r.status).toUpperCase() === 'INACTIVE' ? 'Inactive' : 'Active',
+    });
+  }
+
+  replaceArray(seedParties, mappedParties);
+  replaceArray(ledgerEntries, []);
+  hydratePartyStore(mappedParties, []);
+
+  // 3. Sales, Drafts & Returns
+  const mappedSales: SalesInvoice[] = [];
+  for (const entry of bundle.sales) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const inv = asString(r.invoiceId ?? r.invoice_id ?? r.invoice ?? r.id);
+    if (!inv) continue;
+    const total = num(r.total ?? r.grandTotal, 0);
+    const paid = num(r.paid ?? r.paidAmount, 0);
+    const due = r.due !== undefined ? num(r.due, 0) : Math.max(0, total - paid);
+    const discount = num(r.discount, 0);
+    const method = mapPaymentMethod(r.paymentMethod);
+    const rawItems = Array.isArray(r.items) ? r.items : Array.isArray(r.lines) ? r.lines : [];
+    const lines = rawItems
+      .map((item, idx) => {
+        const l = asRecord(item);
+        if (!l) return null;
+        const qtyNum = num(l.qty ?? l.quantity, 1);
+        const price = num(l.rate ?? l.unitPrice ?? l.price, 0);
+        const lineTotal = num(l.lineTotal ?? l.total, qtyNum * price);
+        return {
+          id: `${inv}-${idx + 1}`,
+          productId: asString(l.productId ?? l.product_id) || `item-${idx + 1}`,
+          name: asString(l.name ?? l.productName) || 'Item',
+          quantity: String(qtyNum),
+          unit: asString(l.unit) || 'Pcs',
+          returnableQuantity: qtyNum,
+          soldBaseQuantity: qtyNum,
+          price,
+          total: lineTotal,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    mappedSales.push({
+      id: inv,
+      invoice: inv,
+      date: formatDisplayDate(r.date ?? r.saleDate ?? r.createdAt),
+      time: asString(r.time) || '',
+      party: asString(r.customerName ?? r.customer_name) || 'Walk-in customer',
+      partyId: asString(r.customerId ?? r.partyId) || undefined,
+      phone: asString(r.customerPhone ?? r.phone) || undefined,
+      address: asString(r.customerAddress) || undefined,
+      items: lines.length || 1,
+      subtotal: total + discount,
+      discount,
+      rounding: 0,
+      total,
+      paid,
+      due,
+      method,
+      status: due === 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Due',
+      payments: paid > 0 ? [{ id: `${inv}-p1`, method, amount: paid }] : [],
+      salesperson: fallbackOwner,
+      lines,
+      transactionDate: toIso(r.date ?? r.saleDate ?? r.createdAt),
+    });
+  }
+
+  const mappedRecent: Sale[] = mappedSales.slice(0, 10).map(
+    ({ id, invoice, date, time, party, items, total, paid, method }) => ({
+      id,
+      invoice,
+      date,
+      time,
+      party,
+      items,
+      total,
+      paid,
+      method,
+    }),
+  );
+
+  const mappedDrafts: SalesDraft[] = [];
+  for (const entry of bundle.drafts) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.draftId ?? r.id);
+    if (!id) continue;
+    mappedDrafts.push({
+      id,
+      label: asString(r.label ?? r.customerName) || id,
+      customer: asString(r.customerName) || undefined,
+      savedAt: formatDisplayDate(r.savedAt ?? r.updatedAt ?? r.createdAt),
+      items: num(r.itemCount, 0),
+      total: num(r.total ?? r.grandTotal, 0),
+      lines: [],
+    });
+  }
+
+  const mappedReturns: SalesReturn[] = [];
+  for (const entry of bundle.returns) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.returnId ?? r.id);
+    if (!id) continue;
+    mappedReturns.push({
+      id,
+      date: formatDisplayDate(r.date ?? r.createdAt),
+      customer: asString(r.customerName) || 'Walk-in customer',
+      invoices: asString(r.invoiceId) ? [asString(r.invoiceId)] : [],
+      items: asString(r.itemsSummary ?? r.note) || 'Return',
+      amount: num(r.amount ?? r.total, 0),
+      settlement: asString(r.refundMethod) ? 'Cash refund' : 'Adjust due',
+    });
+  }
+
+  replaceArray(salesInvoices, mappedSales);
+  replaceArray(recentSales, mappedRecent);
+  replaceArray(salesDrafts, mappedDrafts);
+  replaceArray(saleTemplates, []);
+  replaceArray(salesReturns, mappedReturns);
+  replaceArray(customerCredits, []);
+  hydrateSalesStore({
+    invoices: mappedSales,
+    returns: mappedReturns,
+    credits: [],
+    templates: [],
+    drafts: mappedDrafts,
+  });
+
+  // 4. Purchases & Expenses
+  const mappedPurchases: Purchase[] = [];
+  for (const entry of bundle.purchases) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.purchaseId ?? r.purchase_id ?? r.id);
+    if (!id) continue;
+    const rawItems = Array.isArray(r.items) ? r.items : [];
+    const itemsSummary =
+      rawItems.length > 0
+        ? rawItems
+            .map(i => {
+              const rec = asRecord(i);
+              return rec ? `${asString(rec.name)} × ${num(rec.qty, 0)}` : '';
+            })
+            .filter(Boolean)
+            .join(', ')
+        : asString(r.itemsSummary) || 'Purchase bill';
+    mappedPurchases.push({
+      id,
+      ref: id,
+      date: formatDisplayDate(r.date ?? r.purchaseDate ?? r.createdAt),
+      supplierId: asString(r.supplierId ?? r.supplier_id) || undefined,
+      supplier: asString(r.supplierName ?? r.supplier_name) || 'Supplier',
+      items: itemsSummary,
+      total: num(r.total ?? r.grandTotal, 0),
+      paid: num(r.paid ?? r.paidAmount, 0),
+      transactionDate: toIso(r.date ?? r.purchaseDate ?? r.createdAt),
+    });
+  }
+
+  replaceArray(seedPurchases, []);
+  hydratePurchasesStore(mappedPurchases);
+
+  const rawExpenses = extractArray(bundle.expenses, 'expenses', 'items');
+  const mappedExpenses: Expense[] = [];
+  const expCatSet = new Set<string>();
+  for (const entry of rawExpenses) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.expenseId ?? r.id);
+    if (!id) continue;
+    const category = asString(r.category) || 'General';
+    expCatSet.add(category);
+    const amount = num(r.amount, 0);
+    mappedExpenses.push({
+      id,
+      ref: id,
+      date: formatDisplayDate(r.date ?? r.createdAt),
+      category,
+      payee: asString(r.payee) || 'Payee',
+      note: asString(r.notes ?? r.note),
+      amount,
+      paid: r.paid !== undefined ? num(r.paid, amount) : amount,
+      method: mapPaymentMethod(r.paymentMethod),
+      transactionDate: toIso(r.date ?? r.createdAt),
+    });
+  }
+  if (expCatSet.size > 0) replaceArray(expenseCategories, Array.from(expCatSet));
+  replaceArray(seedExpenses, mappedExpenses);
+  hydrateExpenseStore(mappedExpenses);
+
+  // 5. Finance, Bank Accounts & Cash Sessions
+  const cashBal = num(bundle.dashboard.cashBalance, 0);
+  const mappedAccounts: FinanceAccount[] = [
+    {
+      id: 'CASH_DRAWER',
+      name: 'Cash counter',
+      type: 'Cash',
+      balance: cashBal,
+      openingBalance: cashBal,
+      status: 'Active',
+      lastActivity: 'Live',
+    },
+  ];
+  let totalBank = 0;
+  for (const entry of bundle.bankAccounts) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.bankAccountId ?? r.id);
+    const name = asString(r.accountName ?? r.name);
+    if (!id || !name) continue;
+    const rawType = asString(r.accountType ?? r.type).toLowerCase();
+    const type: FinanceAccount['type'] =
+      rawType.includes('mfs') || rawType.includes('bkash') || rawType.includes('nagad') || rawType.includes('mobile')
+        ? 'Mobile Banking'
+        : rawType.includes('cash')
+          ? 'Cash'
+          : 'Bank';
+    const balance = num(r.balance, 0);
+    totalBank += balance;
+    mappedAccounts.push({
+      id,
+      name,
+      type,
+      institution: asString(r.bankName) || undefined,
+      number: asString(r.accountNumber) || undefined,
+      balance,
+      openingBalance: balance,
+      status: asString(r.status).toUpperCase() === 'INACTIVE' ? 'Inactive' : 'Active',
+      lastActivity: 'Live',
+    });
+  }
+
+  const finSummary = asRecord(bundle.finance.summary) ?? {};
+  relationshipSummary.ownerCapital = num(finSummary.ownerCapital, 0);
+  relationshipSummary.outstandingLoan = num(finSummary.outstandingLoan ?? bundle.dashboard.outstandingLoan, 0);
+  relationshipSummary.borrowerReceivable = num(finSummary.borrowerReceivable ?? bundle.dashboard.borrowerReceivable, 0);
+
+  const mappedFinancePeople: FinancePerson[] = mappedParties
+    .filter(p => p.roles.some(r => r === 'Owner' || r === 'Lender' || r === 'Borrower'))
+    .map(p => ({
+      id: p.id,
+      name: p.name,
+      phone: p.phone || undefined,
+      roles: p.roles.filter((r): r is 'Owner' | 'Lender' | 'Borrower' =>
+        r === 'Owner' || r === 'Lender' || r === 'Borrower',
+      ),
+      status: p.status === 'Inactive' ? 'Inactive' : 'Active',
+    }));
+
+  replaceArray(financeAccounts, mappedAccounts);
+  replaceArray(financePeople, mappedFinancePeople);
+  replaceArray(financeTransactions, []);
+  replaceArray(accountTransfers, []);
+  replaceArray(cashSessions, []);
+  hydrateFinanceStore({
+    accounts: mappedAccounts,
+    transactions: [],
+    people: mappedFinancePeople,
+  });
+
+  // 6. Dashboard KPIs, 14-day Sales Trend, 6-month Cashflow & Dues (zero sample numbers)
+  const d = bundle.dashboard;
+  dashboardMetrics.todaySales = {
+    value: num(d.todaySalesTotal, 0),
+    change: 0,
+    invoices: mappedSales.filter(s => s.transactionDate === toIso(new Date().toISOString())).length,
+  };
+  dashboardMetrics.receivable = {
+    value: num(d.dueReceivable, 0),
+    parties: receivablePartiesCount,
+  };
+  dashboardMetrics.payable = {
+    value: num(d.supplierPayable, 0),
+    parties: payablePartiesCount,
+  };
+  dashboardMetrics.cash = {
+    value: cashBal,
+    bank: totalBank,
+  };
+  dashboardMetrics.grossProfit = {
+    value: num(d.todayProfit ?? d.todayGrossProfit, 0),
+    margin:
+      num(d.todaySalesTotal, 0) > 0
+        ? Math.round((num(d.todayProfit ?? d.todayGrossProfit, 0) / num(d.todaySalesTotal, 1)) * 1000) / 10
+        : 0,
+  };
+  dashboardMetrics.lowStock = {
+    value:
+      d.lowStockCount !== undefined
+        ? num(d.lowStockCount, 0)
+        : mappedProducts.filter(p => p.active && p.minStock > 0 && p.stock <= p.minStock).length,
+  };
+
+  // Build 14-day salesTrend from live sales
+  const trendPoints: Array<{ day: string; sales: number; profit: number }> = [];
+  const salesByIso = new Map<string, number>();
+  for (const s of mappedSales) {
+    const k = s.transactionDate || '';
+    if (k) salesByIso.set(k, (salesByIso.get(k) || 0) + s.total);
+  }
+  const now = new Date();
+  for (let offset = 13; offset >= 0; offset -= 1) {
+    const dt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - offset));
+    const iso = dt.toISOString().slice(0, 10);
+    const label = `${String(dt.getUTCDate()).padStart(2, '0')} ${MONTHS_SHORT[dt.getUTCMonth()]}`;
+    trendPoints.push({ day: label, sales: salesByIso.get(iso) || 0, profit: 0 });
+  }
+  replaceArray(salesTrend, trendPoints);
+
+  // Build 6-month cashflow from live sales, purchases & expenses
+  const monthPoints: Array<{ month: string; in: number; out: number }> = [];
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const dt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - offset, 1));
+    const ym = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+    const moneyIn = mappedSales
+      .filter(s => (s.transactionDate || '').startsWith(ym))
+      .reduce((sum, s) => sum + s.paid, 0);
+    const moneyOut =
+      mappedPurchases
+        .filter(p => (p.transactionDate || '').startsWith(ym))
+        .reduce((sum, p) => sum + p.paid, 0) +
+      mappedExpenses
+        .filter(e => (e.transactionDate || '').startsWith(ym))
+        .reduce((sum, e) => sum + e.paid, 0);
+    monthPoints.push({ month: MONTHS_SHORT[dt.getUTCMonth()], in: moneyIn, out: moneyOut });
+  }
+  replaceArray(cashflow, monthPoints);
+  replaceArray(
+    duesToCollect,
+    dueRows.sort((a, b) => b.amount - a.amount).slice(0, 8),
+  );
+  replaceArray(dashboardNotifications, []);
+
+  // 7. Daybook & Unbuilt Modules (clean empty states — no hardcoded sample rows)
+  const liveDaybook: UnifiedTransaction[] = [
+    ...mappedSales.map(s => ({
+      id: `sale-${s.id}`,
+      source: 'sale' as const,
+      sourceId: s.id,
+      sourceRoute: '/app/sales',
+      reference: s.invoice,
+      type: 'Sale',
+      party: s.party,
+      partyId: s.partyId,
+      details: `${s.items} items`,
+      transactionDate: s.transactionDate || toIso(s.date),
+      createdAt: `${s.transactionDate || toIso(s.date)}T12:00:00+06:00`,
+      postedBy: fallbackOwner,
+      amount: s.total,
+      moneyIn: s.paid,
+      moneyOut: 0,
+      accounts: s.paid > 0 ? [s.method] : [],
+      due: s.due,
+      status: 'Posted' as const,
+      countsTowardCashflow: true,
+    })),
+    ...mappedPurchases.map(p => ({
+      id: `purchase-${p.id}`,
+      source: 'purchase' as const,
+      sourceId: p.id,
+      sourceRoute: '/app/purchases',
+      reference: p.ref,
+      type: 'Purchase',
+      party: p.supplier,
+      partyId: p.supplierId,
+      details: p.items,
+      transactionDate: p.transactionDate || toIso(p.date),
+      createdAt: `${p.transactionDate || toIso(p.date)}T12:00:00+06:00`,
+      postedBy: fallbackOwner,
+      amount: p.total,
+      moneyIn: 0,
+      moneyOut: p.paid,
+      accounts: p.paid > 0 ? ['Cash'] : [],
+      due: Math.max(0, p.total - p.paid),
+      status: 'Posted' as const,
+      countsTowardCashflow: true,
+    })),
+    ...mappedExpenses.map(e => ({
+      id: `expense-${e.id}`,
+      source: 'expense' as const,
+      sourceId: e.id,
+      sourceRoute: '/app/expenses',
+      reference: e.ref,
+      type: 'Expense',
+      party: e.payee,
+      details: `${e.category}${e.note ? ' · ' + e.note : ''}`,
+      transactionDate: e.transactionDate || toIso(e.date),
+      createdAt: `${e.transactionDate || toIso(e.date)}T12:00:00+06:00`,
+      postedBy: fallbackOwner,
+      amount: e.amount,
+      moneyIn: 0,
+      moneyOut: e.paid,
+      accounts: e.paid > 0 ? [e.method] : [],
+      due: Math.max(0, e.amount - e.paid),
+      status: 'Posted' as const,
+      countsTowardCashflow: true,
+    })),
+  ];
+  replaceArray(daybookTransactions, liveDaybook);
+  replaceArray(cheques, []);
+  replaceArray(warrantyCases, []);
+  replaceArray(accountingSources, []);
+  replaceArray(auditSourceRecords, []);
+
+  // 8. Shop & Invoice Settings
+  const sMap = asRecord(bundle.settings.settings) ?? bundle.settings;
+  const dOuter = bundle.invoiceDesign;
+  const dMap = asRecord(dOuter.settings) ?? {};
+  const rawPaper = asString(dMap['Invoice Paper Size']).toLowerCase();
+  const invoicePaper: 'A4' | '80 mm' | '58 mm' =
+    rawPaper === '58mm' || rawPaper === '58 mm'
+      ? '58 mm'
+      : rawPaper === '80mm' || rawPaper === '80 mm'
+        ? '80 mm'
+        : 'A4';
+
+  const nextSettings: SherErpHydratedSettings = {
+    shopName: asString(sMap['Shop Name']) || fallbackBusiness || 'My Business',
+    shopNameBn: asString(sMap['Shop Name (Bangla)']) || '',
+    phone: asString(sMap['Shop Phone']) || '',
+    address: asString(sMap['Shop Address']) || '',
+    ownerName: fallbackOwner || 'Owner',
+    invoiceTemplate: asString(dMap['Invoice Template']) || 'standard',
+    invoicePaper,
+    invoiceFooter: asString(dMap['Invoice Footer']) || '',
+    invoiceLogo: asString(dOuter.logoDataUri) || '',
+    showBangla: asString(dMap['Invoice Language']).toLowerCase() !== 'en',
+  };
+  hydratedSettings = nextSettings;
+  return nextSettings;
+}
+
+async function safeGetJson(
+  fetchImpl: typeof fetch,
+  path: string,
+): Promise<{ status: number; body: unknown }> {
+  try {
+    const res = await fetchImpl(path, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { status: res.status, body: null };
+    }
+    if (!res.ok) return { status: res.status, body: null };
+    return { status: res.status, body: await res.json().catch(() => null) };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
+function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queueOffline = false): void {
+  if (!liveModeActive) return;
+  const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!activeIsOnline()) {
+    if (queueOffline && activeSyncEngine) {
+      void activeSyncEngine.enqueue({ endpoint, method: 'POST', payload });
+    }
+    return;
+  }
+  if (!fetchImpl) return;
+  void fetchImpl(endpoint, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(payload),
+  }).catch(() => {
+    if (queueOffline && activeSyncEngine) {
+      void activeSyncEngine.enqueue({ endpoint, method: 'POST', payload });
+    }
+  });
+}
+
+function installWriteHooks(): void {
+  setProductWriteHook((kind, product) => {
+    if (kind === 'upsert') {
+      sendOwnerWrite('/api/owner/products/create', {
+        productId: product.id,
+        name: product.name,
+        nameBn: product.nameBn || '',
+        sku: product.sku,
+        category: product.category,
+        brand: product.brand || '',
+        unit: product.unit,
+        listedPrice: product.sellPrice,
+        savedPurchasePrice: product.purchasePrice,
+        minStock: product.minStock,
+        openingStock: product.stock,
+      });
+    } else if (kind === 'inventory') {
+      sendOwnerWrite('/api/owner/products/adjust-stock', {
+        productId: product.id,
+        newStock: product.stock,
+      });
+    }
+  });
+
+  setPartyWriteHook((command: PartyPreviewCommand) => {
+    if (command.type === 'create-party') {
+      sendOwnerWrite('/api/owner/parties', {
+        displayName: command.party.name,
+        nameBn: command.party.nameBn || '',
+        phone: command.party.phone,
+        address: command.party.area,
+        roles: command.party.roles,
+      });
+    } else if (command.type === 'update-party') {
+      sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.id)}/update`, {
+        displayName: command.patch.name,
+        phone: command.patch.phone,
+        address: command.patch.area,
+        roles: command.patch.roles,
+      });
+    } else if (command.type === 'add-note') {
+      sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.partyId)}/notes`, {
+        note: command.text,
+        role: command.relationship,
+      });
+    } else if (command.type === 'set-opening') {
+      sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.payload.partyId)}/opening`, {
+        role: command.payload.relationship,
+        direction: command.payload.direction,
+        amount: command.payload.amount,
+        date: command.payload.date,
+        note: command.payload.note,
+      });
+    } else if (command.type === 'record-payment') {
+      sendOwnerWrite('/api/owner/customers/receive-payment', {
+        partyId: command.payload.partyId,
+        amount: command.payload.amount,
+        date: command.payload.date,
+        payments: command.payload.payments,
+        note: command.payload.note,
+      });
+    }
+  });
+
+  setSalesWriteHook((key, snap) => {
+    if (key === 'drafts' && snap.drafts[0]) {
+      sendOwnerWrite(
+        '/api/owner/pos/drafts',
+        { ...snap.drafts[0] },
+        true,
+      );
+    }
+  });
+
+  setPurchaseWriteHook(purchase => {
+    sendOwnerWrite('/api/owner/purchases', {
+      purchaseId: purchase.id,
+      date: purchase.transactionDate || toIso(purchase.date),
+      supplierId: purchase.supplierId,
+      supplierName: purchase.supplier,
+      total: purchase.total,
+      paid: purchase.paid,
+      items: purchase.inventoryLines || [],
+    });
+  });
+
+  setExpenseWriteHook((action, after, reason) => {
+    sendOwnerWrite(
+      action === 'create' ? '/api/owner/expenses' : '/api/owner/expenses/update',
+      {
+        expenseId: after.id,
+        date: after.transactionDate || toIso(after.date),
+        category: after.category,
+        payee: after.payee,
+        amount: after.amount,
+        paid: after.paid,
+        paymentMethod: after.method,
+        notes: after.note || reason,
+      },
+    );
+  });
+}
+
+export function notifySherErpSaleCompleted(sale: {
+  invoice: string;
+  customer?: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  subtotal: number;
+  discount: number;
+  total: number;
+  paid: number;
+  due: number;
+  method: string;
+  payments?: Array<{ method: string; account?: string; amount: number }>;
+  lines: Array<{ productId: string; name: string; soldBaseQuantity: number; unit: string; price: number; total: number }>;
+}): void {
+  if (!liveModeActive) return;
+  const isoDate = new Date().toISOString().slice(0, 10);
+  const method = mapPaymentMethod(sale.method);
+  const newInvoice: SalesInvoice = {
+    id: sale.invoice,
+    invoice: sale.invoice,
+    date: formatDisplayDate(isoDate),
+    time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
+    party: sale.customer || 'Walk-in customer',
+    phone: sale.customerPhone,
+    address: sale.customerAddress,
+    items: sale.lines.length,
+    subtotal: sale.subtotal,
+    discount: sale.discount,
+    rounding: 0,
+    total: sale.total,
+    paid: sale.paid,
+    due: sale.due,
+    method,
+    status: sale.due === 0 ? 'Paid' : sale.paid > 0 ? 'Partial' : 'Due',
+    payments: (sale.payments || []).map((p, idx) => ({
+      id: `${sale.invoice}-p${idx + 1}`,
+      method: mapPaymentMethod(p.method),
+      account: p.account,
+      amount: p.amount,
+    })),
+    salesperson: hydratedSettings?.ownerName || 'Owner',
+    lines: sale.lines.map((l, idx) => ({
+      id: `${sale.invoice}-l${idx + 1}`,
+      productId: l.productId,
+      name: l.name,
+      quantity: String(l.soldBaseQuantity),
+      unit: l.unit,
+      returnableQuantity: l.soldBaseQuantity,
+      soldBaseQuantity: l.soldBaseQuantity,
+      price: l.price,
+      total: l.total,
+    })),
+    transactionDate: isoDate,
+  };
+  salesInvoices.unshift(newInvoice);
+  recentSales.unshift({
+    id: newInvoice.id,
+    invoice: newInvoice.invoice,
+    date: newInvoice.date,
+    time: newInvoice.time,
+    party: newInvoice.party,
+    items: newInvoice.items,
+    total: newInvoice.total,
+    paid: newInvoice.paid,
+    method: newInvoice.method,
+  });
+
+  sendOwnerWrite(
+    '/api/owner/pos/sales',
+    {
+      offlineInvoiceNumber: !activeIsOnline() ? sale.invoice : undefined,
+      allowNegativeStockReconcile: !activeIsOnline() ? true : undefined,
+      date: isoDate,
+      customerName: sale.customer || 'Walk-in customer',
+      customerPhone: sale.customerPhone || '',
+      subtotal: sale.subtotal,
+      discount: sale.discount,
+      total: sale.total,
+      paid: sale.paid,
+      due: sale.due,
+      paymentMethod: sale.method,
+      payments: sale.payments || [],
+      items: sale.lines.map(l => ({
+        productId: l.productId,
+        name: l.name,
+        qty: l.soldBaseQuantity,
+        unit: l.unit,
+        rate: l.price,
+        lineTotal: l.total,
+      })),
+    },
+    true,
+  );
+}
+
+export function persistSherErpSettingsSection(section: string, value: Record<string, unknown>): void {
+  if (!liveModeActive) return;
+  if (section === 'business') {
+    sendOwnerWrite('/api/owner/settings', {
+      settings: {
+        'Shop Name': asString(value.name),
+        'Shop Name (Bangla)': asString(value.nameBn),
+        'Shop Phone': asString(value.phone),
+        'Shop Address': asString(value.address),
+      },
+    });
+  } else if (section === 'invoices') {
+    const design = asRecord(value.design);
+    sendOwnerWrite('/api/owner/invoice-profile', {
+      paper: asString(value.paper),
+      footer: asString(value.footer),
+      showLogo: Boolean(value.showLogo),
+      showBangla: Boolean(value.showBangla),
+      design: design ?? undefined,
+    });
+  }
+}
+
+export async function hydrateSherErpLiveStores(
+  options: HydrateSherErpOptions = {},
+): Promise<HydrateSherErpResult> {
+  const db = options.db ?? getBrowserOfflineDb();
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const checkOnline =
+    options.isOnline ?? (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+
+  activeSyncEngine = options.syncEngine ?? null;
+  activeFetchImpl = fetchImpl;
+  activeIsOnline = checkOnline;
+  liveModeActive = true;
+  installWriteHooks();
+
+  const fallbackBusiness = options.businessName || 'My Business';
+  const fallbackOwner = options.displayName || 'Owner';
+
+  if (!checkOnline()) {
+    const cached = await db.getSnapshot<RawBundle>(LIVE_SNAPSHOT_KEY);
+    const settings = applyLiveBundle(cached?.data ?? EMPTY_BUNDLE, fallbackBusiness, fallbackOwner);
+    return { status: 'ok', source: 'offline-cache', settings };
+  }
+
+  const [
+    dashRes,
+    catRes,
+    lotsRes,
+    partiesRes,
+    salesRes,
+    draftsRes,
+    returnsRes,
+    purchasesRes,
+    bankRes,
+    finRes,
+    expRes,
+    settingsRes,
+    designRes,
+    cashRes,
+  ] = await Promise.all([
+    safeGetJson(fetchImpl, '/api/owner/dashboard'),
+    safeGetJson(fetchImpl, '/api/owner/catalog'),
+    safeGetJson(fetchImpl, '/api/owner/products/lots'),
+    safeGetJson(fetchImpl, '/api/owner/parties'),
+    safeGetJson(fetchImpl, '/api/owner/sales'),
+    safeGetJson(fetchImpl, '/api/owner/pos/drafts'),
+    safeGetJson(fetchImpl, '/api/owner/returns/history'),
+    safeGetJson(fetchImpl, '/api/owner/purchases'),
+    safeGetJson(fetchImpl, '/api/owner/bank/accounts'),
+    safeGetJson(fetchImpl, '/api/owner/finance/bootstrap'),
+    safeGetJson(fetchImpl, '/api/owner/expenses/bootstrap'),
+    safeGetJson(fetchImpl, '/api/owner/settings'),
+    safeGetJson(fetchImpl, '/api/owner/settings/invoice-design'),
+    safeGetJson(fetchImpl, '/api/owner/cash-session'),
+  ]);
+
+  // Fail closed if any core endpoint returns 401/403
+  if (
+    dashRes.status === 401 || dashRes.status === 403 ||
+    catRes.status === 401 || catRes.status === 403
+  ) {
+    return {
+      status: 'unauthorized',
+      source: 'live',
+      settings: applyLiveBundle(EMPTY_BUNDLE, fallbackBusiness, fallbackOwner),
+    };
+  }
+
+  const bundle: RawBundle = {
+    dashboard: asRecord(asRecord(dashRes.body)?.data) ?? asRecord(dashRes.body) ?? {},
+    catalog: extractArray(catRes.body, 'products', 'items'),
+    lots: extractArray(lotsRes.body, 'lots'),
+    parties: extractArray(partiesRes.body, 'parties'),
+    sales: extractArray(salesRes.body, 'sales', 'invoices'),
+    drafts: extractArray(draftsRes.body, 'drafts'),
+    returns: extractArray(returnsRes.body, 'returns'),
+    purchases: extractArray(purchasesRes.body, 'purchases'),
+    bankAccounts: extractArray(bankRes.body, 'accounts'),
+    finance: asRecord(asRecord(finRes.body)?.data) ?? {},
+    expenses: asRecord(asRecord(expRes.body)?.data) ?? {},
+    settings: asRecord(asRecord(settingsRes.body)?.data) ?? {},
+    invoiceDesign: asRecord(asRecord(designRes.body)?.data) ?? {},
+    cashSession: asRecord(asRecord(cashRes.body)?.data) ?? {},
+  };
+
+  await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);
+  const settings = applyLiveBundle(bundle, fallbackBusiness, fallbackOwner);
+  return { status: 'ok', source: 'live', settings };
+}
