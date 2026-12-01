@@ -63,6 +63,20 @@ before(async () => {
         }));
         return;
       }
+      if (pathname === '/api/owner/cash-session') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            sessionId: 'CS-2026-12-01',
+            status: 'OPEN',
+            businessDate: '2026-12-01',
+            openingBalancePaisa: 150000,
+            expectedClosingPaisa: 245000,
+          },
+        }));
+        return;
+      }
       if (pathname === '/api/owner/app-shell') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
@@ -400,7 +414,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1–8 Playwright (1440px & 390px): /hisabiq boots all live modules, prints 6-design invoices, queues offline POS writes & syncs FIFO on reconnect', async () => {
+test('Phase 1–8 + SB-01 Playwright (1440px & 390px): /hisabiq boots with API bridge & CashSessionProvider, prints 6-design invoices, shows Coming Soon for unbuilt modules, and syncs offline FIFO on reconnect', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -485,20 +499,20 @@ test('Phase 1–8 Playwright (1440px & 390px): /hisabiq boots all live modules, 
     assert.match(purchasesText, /৳44,000/);
     await snap(page, '15-desktop-1440-purchases-online.png');
 
-    // 7. Spot-check gated modules
+    // 7. Spot-check Coming Soon modules
     const gatedChecks = [
-      ['#/app/quotations', /Quotations & Estimates/],
-      ['#/app/finance?tab=cheques', /Cheques Register/],
-      ['#/app/accounts?tab=trial', /Double-Entry GL/],
+      ['#/app/quotations', /Coming Soon[\s\S]*Quotations & Estimates/],
+      ['#/app/finance?tab=cheques', /Coming Soon[\s\S]*Cheques Register/],
+      ['#/app/accounts?tab=trial', /Coming Soon[\s\S]*Double-Entry GL/],
     ];
     for (const [hash, expectedRe] of gatedChecks) {
       await page.evaluate(h => { window.location.hash = h; }, hash);
       await page.waitForSelector('[data-shererp-gated-module]', { timeout: 10_000 });
       const text = await page.locator('[data-shererp-gated-module]').innerText();
-      assert.match(text, expectedRe, `Expected gated panel for ${hash}, got: ${text}`);
+      assert.match(text, expectedRe, `Expected Coming Soon panel for ${hash}, got: ${text}`);
     }
 
-    // 8. Phase 8: Offline transition + POS offline FIFO outbox queueing + reload offline + auto-sync on reconnect
+    // 8. Phase 8: Offline transition + POS offline FIFO outbox queueing + auto-sync on reconnect
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForSelector('[data-shererp-pos-form]', { timeout: 10_000 });
 
