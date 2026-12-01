@@ -460,10 +460,12 @@ test('SB-01..SB-03 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
     );
     await snap(page, '06-desktop-1440-products-online.png');
 
-    // 3. SB-03: Exact untouched ConnectedPosWorkspace (focus combobox to open #pos-product-listbox)
+    // 3. SB-03: Exact untouched ConnectedPosWorkspace (use exact #pos-product-search input to open #pos-product-listbox)
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForSelector('[data-connected-pos-workspace]', { timeout: 15_000 });
-    await page.click('[data-connected-pos-workspace] [role="combobox"]');
+    await page.waitForSelector('#pos-product-search', { timeout: 15_000 });
+    await page.click('#pos-product-search');
+    await page.fill('#pos-product-search', 'BSRM');
     await page.waitForSelector('#pos-product-listbox', { timeout: 15_000 });
     await page.waitForFunction(
       () => document.querySelector('#pos-product-listbox')?.textContent?.includes('BSRM MS Rod 12mm'),
