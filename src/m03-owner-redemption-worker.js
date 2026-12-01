@@ -839,6 +839,10 @@ app.get('/app',protectLogin,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
   const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
   if(!session)return c.redirect('/',302);
+  if(c.env.OWNER_HISABIQ_UI_DEFAULT_ENABLED==='true'){
+    c.header('Cache-Control','no-store');
+    return c.redirect('/hisabiq',302);
+  }
   const assets=c.env.ASSETS;
   if(typeof assets?.fetch!=='function')return unavailable(c);
   const reply=await assets.fetch(new Request(new URL('/owner-erp.html',c.req.url)));
@@ -914,7 +918,9 @@ app.get('/hisabiq/assets/:file',protectHisabiqAsset,async c=>{
 app.get('/index.html',protectLogin,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
   const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
-  return session?c.redirect('/app',302):denied(c);
+  if(!session)return denied(c);
+  c.header('Cache-Control','no-store');
+  return c.redirect(c.env.OWNER_HISABIQ_UI_DEFAULT_ENABLED==='true'?'/hisabiq':'/app',302);
 });
 
 app.get('/m05-products/*',protectLogin,async c=>{
@@ -961,6 +967,7 @@ for(const [route,path,type] of [
       c.env.OWNER_GMAIL_SIGNUP_ENABLED==='true'?'data-gmail-signin="enabled"':'',
       c.env.OWNER_REDEMPTION_ENABLED==='true'?'data-redemption="enabled"':'',
       c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED==='true'?'data-owner-erp="enabled"':'',
+      c.env.OWNER_HISABIQ_UI_DEFAULT_ENABLED==='true'?'data-hisabiq-default="enabled"':'',
     ].filter(Boolean).join(' ');
     const content=markers?html.replace('<body>','<body '+markers+'>'):html;
     return c.body(content,200,{'Content-Type':type});

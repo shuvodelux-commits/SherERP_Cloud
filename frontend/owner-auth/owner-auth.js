@@ -62,7 +62,7 @@ function showSession(session){
   if(document.body.dataset.ownerErp==='enabled'){
     if(typeof session.dashboard?.displayName!=='string'||session.dashboard.dataAvailable!==false)
       throw new Error('Owner dashboard session missing');
-    window.location.replace('/app');
+    window.location.replace(document.body.dataset.hisabiqDefault==='enabled'?'/hisabiq':'/app');
     return;
   }
   byId('shop-reference').textContent='Shop ID: '+session.shopId;
