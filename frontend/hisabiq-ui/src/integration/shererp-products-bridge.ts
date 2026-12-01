@@ -1,9 +1,8 @@
 /**
  * Super-Board SB-02 — SherERP Products, Catalog & Inventory Bridge.
  *
- * Translates HisabIQ_ui's untouched `ConnectedProductsWorkspace` API calls:
+ * Translates HisabIQ_ui's untouched `ConnectedProductsWorkspace` read API calls:
  *   - GET /api/v1/products, GET /api/v1/products/:id
- *   - POST /api/v1/products, PATCH /api/v1/products/:id, POST /api/v1/products/:id/status
  *   - GET /api/v1/catalog, GET /api/v1/catalog/metadata-v1
  *   - GET /api/v1/inventory, GET /api/v1/inventory/lots, GET /api/v1/inventory/adjustments
  * onto SherERP_Cloud's `/api/owner/catalog` and `/api/owner/products/lots` endpoints
@@ -34,8 +33,6 @@ export const LOTS_BRIDGE_SNAPSHOT_KEY = 'bridge_inventory_lots';
 
 const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 const ULID_RE = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
-const DEFAULT_LOCATION_ID = toStableUlid('location', 'MAIN_SHOP');
-
 const ulidToOriginal = new Map<string, { namespace: string; rawId: string }>();
 
 function fnv1a32(input: string, seed: number): number {
@@ -70,6 +67,8 @@ export function toStableUlid(namespace: string, rawId: string): string {
   ulidToOriginal.set(out, { namespace, rawId: clean });
   return out;
 }
+
+const DEFAULT_LOCATION_ID = toStableUlid('location', 'MAIN_SHOP');
 
 export function resolveOriginalId(ulid: string): string {
   return ulidToOriginal.get(ulid)?.rawId ?? ulid;
