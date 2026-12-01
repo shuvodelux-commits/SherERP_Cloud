@@ -40,8 +40,8 @@ export interface SherErpLogoutOptions {
 }
 
 const OWNER_CONNECTED_PERMISSIONS: readonly string[] = Object.freeze([
-  'settings.setting.view', 'settings.setting.edit',
-  'user.account.view', 'user.account.manage',
+  'settings.setting.view', 'settings.setting.edit', 'settings.module.toggle',
+  'user.account.view', 'user.account.manage', 'user.account.create', 'user.account.edit', 'user.account.disable',
   'user.role.view', 'user.role.manage',
   'catalog.product.view', 'catalog.product.manage', 'catalog.product.create', 'catalog.product.edit', 'catalog.product.delete',
   'catalog.unit.manage', 'catalog.brand.manage', 'catalog.category.manage',
@@ -50,12 +50,13 @@ const OWNER_CONNECTED_PERMISSIONS: readonly string[] = Object.freeze([
   'party.customer.view', 'party.customer.manage',
   'party.supplier.view', 'party.supplier.manage',
   'party.vendor.view', 'party.vendor.manage',
+  'cash.account.view', 'bank.account.view', 'cash.daily.view', 'cash.session.start', 'cash.session.close',
   'money.account.view', 'money.account.manage', 'money.movement.view', 'money.movement.create',
   'money.day.view', 'money.day.open', 'money.day.close',
   'sale.invoice.view', 'sale.invoice.create', 'sale.invoice.edit', 'sale.invoice.void',
-  'sale.return.view', 'sale.return.create',
+  'sale.payment.record', 'sale.return.view', 'sale.return.create',
   'purchase.bill.view', 'purchase.bill.create', 'purchase.bill.edit', 'purchase.bill.void',
-  'purchase.return.view', 'purchase.return.create',
+  'purchase.payment.record', 'purchase.return.view', 'purchase.return.create',
   'expense.view', 'expense.create', 'expense.edit', 'expense.delete',
   'finance.view', 'finance.create', 'finance.edit', 'finance.delete',
   'daybook.view', 'report.view', 'vendor.view', 'vendor.create', 'vendor.edit',

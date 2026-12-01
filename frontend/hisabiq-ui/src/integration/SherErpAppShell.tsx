@@ -32,12 +32,11 @@ import { installSherErpFetchBridge } from './shererp-api-bridge.ts';
 import { registerSherErpProductsBridge } from './shererp-products-bridge.ts';
 import { registerSherErpPartiesPurchasesBridge } from './shererp-parties-purchases-bridge.ts';
 import { registerSherErpPosSalesBridge } from './shererp-pos-sales-bridge.ts';
+import { registerSherErpFinanceSettingsBridge } from './shererp-finance-settings-bridge.ts';
 import {
   fetchSherErpDashboard,
   type SherErpDashboardResult,
 } from './shererp-dashboard-adapter.ts';
-import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
-import { SherErpSettingsWorkspace } from './SherErpSettingsWorkspace.tsx';
 
 const ConnectedProductsWorkspace = lazy(() =>
   import('./ConnectedProductsWorkspace.tsx').then(m => ({ default: m.ConnectedProductsWorkspace })),
@@ -56,6 +55,12 @@ const ConnectedPurchasesWorkspace = lazy(() =>
 );
 const ConnectedPurchaseEditorWorkspace = lazy(() =>
   import('./ConnectedPurchaseEditorWorkspace.tsx').then(m => ({ default: m.ConnectedPurchaseEditorWorkspace })),
+);
+const ConnectedFinanceWorkspace = lazy(() =>
+  import('./ConnectedFinanceWorkspace.tsx').then(m => ({ default: m.ConnectedFinanceWorkspace })),
+);
+const ConnectedSettingsWorkspace = lazy(() =>
+  import('./ConnectedSettingsWorkspace.tsx').then(m => ({ default: m.ConnectedSettingsWorkspace })),
 );
 
 function formatMoney(amount: number, symbol: string): string {
@@ -97,9 +102,11 @@ export function SherErpAppShell() {
     const uninstallProducts = registerSherErpProductsBridge();
     const uninstallPartiesPurchases = registerSherErpPartiesPurchasesBridge();
     const uninstallPosSales = registerSherErpPosSalesBridge();
+    const uninstallFinanceSettings = registerSherErpFinanceSettingsBridge();
     const uninstallFetch = installSherErpFetchBridge({ syncEngine });
     return () => {
       uninstallFetch();
+      uninstallFinanceSettings();
       uninstallPosSales();
       uninstallPartiesPurchases();
       uninstallProducts();
@@ -346,10 +353,20 @@ function SherErpShellFrame() {
                   )}
                 </Suspense>
               </SherErpConnectedModeScope>
-            ) : moduleInfo.id === 'finance' ? (
-              <SherErpFinanceWorkspace />
+            ) : moduleInfo.id === 'finance' || moduleInfo.id === 'counter' || moduleInfo.id === 'accounts' ? (
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading Finance…', 'ফাইন্যান্স লোড হচ্ছে…')}</div>}>
+                  <ConnectedFinanceWorkspace
+                    initialSection={moduleInfo.id === 'counter' ? 'counter' : 'accounts'}
+                  />
+                </Suspense>
+              </SherErpConnectedModeScope>
             ) : moduleInfo.id === 'settings' ? (
-              <SherErpSettingsWorkspace />
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading Settings…', 'সেটিংস লোড হচ্ছে…')}</div>}>
+                  <ConnectedSettingsWorkspace embedded />
+                </Suspense>
+              </SherErpConnectedModeScope>
             ) : (
               <SherErpWiringPendingPanel
                 label={moduleInfo.label}

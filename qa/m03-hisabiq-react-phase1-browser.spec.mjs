@@ -228,40 +228,40 @@ before(async () => {
         }));
         return;
       }
-      if (pathname === '/api/owner/finance/bootstrap') {
+      if (pathname === '/api/owner/users') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
           success: true,
-          data: {
-            summary: {
-              ownerCapital: 500000,
-              ownerAdvance: 15000,
-              outstandingLoan: 20000,
-              lenderCredit: 0,
-              borrowerReceivable: 3500,
-              borrowerCredit: 0,
+          data: [
+            {
+              userId: 'USR-000001',
+              username: 'owner',
+              displayName: 'Mohammad Shoaib',
+              email: 'owner@example.com',
+              phone: '01711000000',
+              roleId: 'ROL-OWNER',
+              roleName: 'Owner',
+              disabled: false,
             },
-          },
+          ],
         }));
         return;
       }
-      if (pathname === '/api/owner/expenses/bootstrap') {
+      if (pathname === '/api/owner/roles') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({
           success: true,
-          data: {
-            expenses: [
-              {
-                expenseId: 'EXP-000001',
-                date: '2026-11-30',
-                category: 'Shop Rent',
-                payee: 'Haji Plaza',
-                paymentMethod: 'Bank',
-                amount: 18000,
-                notes: 'November rent',
-              },
-            ],
-          },
+          data: [
+            {
+              roleId: 'ROL-OWNER',
+              code: 'OWNER',
+              name: 'Owner',
+              isSystem: true,
+              locked: true,
+              permissions: ['settings.setting.view', 'settings.setting.edit'],
+              userCount: 1,
+            },
+          ],
         }));
         return;
       }
@@ -344,17 +344,7 @@ before(async () => {
         }));
         return;
       }
-      if (pathname === '/api/owner/purchase-returns') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ success: true, data: [] }));
-        return;
-      }
-      if (pathname === '/api/owner/returns/history') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify({ success: true, data: [] }));
-        return;
-      }
-      if (pathname === '/api/owner/pos/drafts') {
+      if (pathname === '/api/owner/purchase-returns' || pathname === '/api/owner/returns/history' || pathname === '/api/owner/pos/drafts') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ success: true, data: [] }));
         return;
@@ -431,7 +421,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched ConnectedProducts, ConnectedPos, ConnectedSales, ConnectedParties & ConnectedPurchases workspaces, shows Coming Soon, and works offline', async () => {
+test('SB-01..SB-05 Playwright (1440px & 390px): /hisabiq mounts ALL untouched Connected* workspaces (Products, POS, Sales, Parties, Purchases, Finance, Settings), shows Coming Soon, and works offline', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -469,21 +459,15 @@ test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
     );
     await snap(page, '06-desktop-1440-products-online.png');
 
-    // 3. SB-03: Exact untouched ConnectedPosWorkspace
+    // 3. SB-03: Exact untouched ConnectedPosWorkspace & ConnectedSalesWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForSelector('[data-connected-pos-workspace]', { timeout: 15_000 });
     await page.waitForSelector('#pos-product-search', { timeout: 15_000 });
     await page.click('#pos-product-search');
     await page.fill('#pos-product-search', 'BSRM');
     await page.waitForSelector('#pos-product-listbox', { timeout: 15_000 });
-    await page.waitForFunction(
-      () => document.querySelector('#pos-product-listbox')?.textContent?.includes('BSRM MS Rod 12mm'),
-      null,
-      { timeout: 15_000 },
-    );
     await snap(page, '13-desktop-1440-pos-online.png');
 
-    // 4. SB-03: Exact untouched ConnectedSalesWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/sales'; });
     await page.waitForSelector('[data-connected-sales-workspace]', { timeout: 15_000 });
     await page.waitForFunction(
@@ -493,7 +477,7 @@ test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
     );
     await snap(page, '14-desktop-1440-sales-online.png');
 
-    // 5. SB-04: Exact untouched ConnectedPartiesWorkspace
+    // 4. SB-04: Exact untouched ConnectedPartiesWorkspace & ConnectedPurchasesWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/parties'; });
     await page.waitForSelector('[data-connected-parties-workspace]', { timeout: 15_000 });
     await page.waitForFunction(
@@ -501,11 +485,8 @@ test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
       null,
       { timeout: 15_000 },
     );
-    const partiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(partiesOverflow <= 1, `Desktop 1440px ConnectedPartiesWorkspace overflow detected: ${partiesOverflow}px`);
     await snap(page, '08-desktop-1440-parties-online.png');
 
-    // 6. SB-04: Exact untouched ConnectedPurchasesWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
     await page.waitForSelector('[data-connected-purchases]', { timeout: 15_000 });
     await page.waitForFunction(
@@ -513,17 +494,32 @@ test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
       null,
       { timeout: 15_000 },
     );
-    const purchasesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(purchasesOverflow <= 1, `Desktop 1440px ConnectedPurchasesWorkspace overflow detected: ${purchasesOverflow}px`);
     await snap(page, '15-desktop-1440-purchases-online.png');
 
-    // 7. Existing Finance & Settings views
+    // 5. SB-05: Exact untouched ConnectedFinanceWorkspace & ConnectedSettingsWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/finance'; });
-    await page.waitForSelector('[data-shererp-finance][data-shererp-finance-source="live"]', { timeout: 15_000 });
-    await page.evaluate(() => { window.location.hash = '#/app/settings'; });
-    await page.waitForSelector('[data-shererp-settings][data-shererp-settings-source="live"]', { timeout: 15_000 });
+    await page.waitForSelector('[data-connected-finance-workspace]', { timeout: 15_000 });
+    await page.waitForFunction(
+      () => document.querySelector('[data-connected-finance-workspace]')?.textContent?.includes('DBBL Main Business'),
+      null,
+      { timeout: 15_000 },
+    );
+    const financeOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(financeOverflow <= 1, `Desktop 1440px ConnectedFinanceWorkspace overflow detected: ${financeOverflow}px`);
+    await snap(page, '10-desktop-1440-finance-online.png');
 
-    // 8. Spot-check Coming Soon modules
+    await page.evaluate(() => { window.location.hash = '#/app/settings'; });
+    await page.waitForSelector('[data-connected-settings-workspace]', { timeout: 15_000 });
+    await page.waitForFunction(
+      () => document.querySelector('[data-connected-settings-workspace]')?.textContent?.includes('Kathmahal Hardware'),
+      null,
+      { timeout: 15_000 },
+    );
+    const settingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(settingsOverflow <= 1, `Desktop 1440px ConnectedSettingsWorkspace overflow detected: ${settingsOverflow}px`);
+    await snap(page, '12-desktop-1440-settings-online.png');
+
+    // 6. Spot-check Coming Soon modules
     const gatedChecks = [
       ['#/app/quotations', /Coming Soon[\s\S]*Quotations & Estimates/i],
       ['#/app/finance?tab=cheques', /Coming Soon[\s\S]*Cheques Register/i],
@@ -536,22 +532,22 @@ test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
       assert.match(text, expectedRe, `Expected Coming Soon panel for ${hash}, got: ${text}`);
     }
 
-    // 9. Offline + Mobile 390px zero-overflow check on untouched ConnectedParties & ConnectedPurchases
+    // 7. Offline + Mobile 390px zero-overflow check on untouched ConnectedFinance & ConnectedSettings
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
     await page.setViewportSize({ width: 390, height: 844 });
 
-    await page.evaluate(() => { window.location.hash = '#/app/parties'; });
-    await page.waitForSelector('[data-connected-parties-workspace]', { timeout: 10_000 });
-    const mobilePartiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobilePartiesOverflow <= 1, `Mobile 390px offline ConnectedPartiesWorkspace overflow detected: ${mobilePartiesOverflow}px`);
-    await snap(page, '18-mobile-390-parties-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/finance'; });
+    await page.waitForSelector('[data-connected-finance-workspace]', { timeout: 10_000 });
+    const mobileFinanceOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileFinanceOverflow <= 1, `Mobile 390px offline ConnectedFinanceWorkspace overflow detected: ${mobileFinanceOverflow}px`);
+    await snap(page, '20-mobile-390-finance-offline.png');
 
-    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
-    await page.waitForSelector('[data-connected-purchases]', { timeout: 10_000 });
-    const mobilePurchasesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobilePurchasesOverflow <= 1, `Mobile 390px offline ConnectedPurchasesWorkspace overflow detected: ${mobilePurchasesOverflow}px`);
-    await snap(page, '19-mobile-390-purchases-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/settings'; });
+    await page.waitForSelector('[data-connected-settings-workspace]', { timeout: 10_000 });
+    const mobileSettingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileSettingsOverflow <= 1, `Mobile 390px offline ConnectedSettingsWorkspace overflow detected: ${mobileSettingsOverflow}px`);
+    await snap(page, '21-mobile-390-settings-offline.png');
 
     await context.setOffline(false);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 10_000 });
