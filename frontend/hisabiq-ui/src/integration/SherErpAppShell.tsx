@@ -35,6 +35,8 @@ import { SherErpProductsWorkspace } from './SherErpProductsWorkspace.tsx';
 import { SherErpPartiesWorkspace } from './SherErpPartiesWorkspace.tsx';
 import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
 import { SherErpSettingsWorkspace } from './SherErpSettingsWorkspace.tsx';
+import { SherErpSalesWorkspace } from './SherErpSalesWorkspace.tsx';
+import { SherErpPurchasesWorkspace } from './SherErpPurchasesWorkspace.tsx';
 
 function formatMoney(amount: number, symbol: string): string {
   const formatted = new Intl.NumberFormat('en-IN', {
@@ -63,8 +65,9 @@ function formatDhakaTime(ms: number | null): string {
  * SherERP_Cloud Shell for HisabIQ React UI:
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
- * - Surfaces real online/offline + FIFO outbox status bar without ever mounting preview demo stores.
- * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, and Settings & all 6 Invoice Designs with IndexedDB offline snapshot caching.
+ * - Surfaces real online/offline + FIFO outbox status bar with queue inspector without ever mounting preview demo stores.
+ * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, Settings & all 6 Invoice Designs,
+ *   and Sales/POS + Purchases with IndexedDB offline snapshot caching and FIFO outbox sync.
  * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
  */
 export function SherErpAppShell() {
@@ -108,11 +111,13 @@ export function SherErpAppShell() {
 function SherErpOfflineBar() {
   const { offlineMode, offlineSync, syncEngine } = useSession();
   const { text } = useUiCopy();
+  const [showOutbox, setShowOutbox] = useState(false);
   const isOnline = offlineSync ? offlineSync.isOnline && !offlineMode : !offlineMode;
   const pendingCount = offlineSync?.pendingCount ?? 0;
   const conflictCount = offlineSync?.conflictCount ?? 0;
   const syncing = offlineSync?.syncing ?? false;
   const pausedForAuth = offlineSync?.pausedForAuth ?? false;
+  const items = offlineSync?.items ?? [];
 
   return (
     <div
@@ -120,8 +125,9 @@ function SherErpOfflineBar() {
       aria-live="polite"
       data-shererp-offline-bar=""
       data-online={isOnline ? 'true' : 'false'}
+      data-pending-count={String(pendingCount)}
       className={
-        'flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs sm:px-4 lg:px-6 ' +
+        'border-b text-xs ' +
         (!isOnline
           ? 'border-amber-300/70 bg-amber-50/90 text-amber-950 dark:border-amber-700/60 dark:bg-amber-950/50 dark:text-amber-100'
           : conflictCount > 0 || pausedForAuth
@@ -129,60 +135,90 @@ function SherErpOfflineBar() {
             : 'border-border bg-card/80 text-ink-600')
       }
     >
-      <div className="flex flex-wrap items-center gap-2">
-        {isOnline ? (
-          <span className="inline-flex items-center gap-1.5 font-medium text-teal-700 dark:text-teal-300">
-            <Wifi className="size-3.5" aria-hidden="true" />
-            {text('Online · Cloudflare D1 connected', 'অনলাইন · ক্লাউডফ্লেয়ার ডি১ সংযুক্ত')}
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1.5 font-medium">
-            <WifiOff className="size-3.5" aria-hidden="true" />
-            {text(
-              'Offline mode · Cached workspace active (Delete/Edit/Close Day/Settings locked)',
-              'অফলাইন মোড · ক্যাশড ডেটা চালু (ডিলিট/এডিট/ক্লোজ ডে/সেটিংস বন্ধ)',
-            )}
-          </span>
-        )}
-        {pendingCount > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-200/80 px-2 py-0.5 font-medium text-amber-950 dark:bg-amber-900/70 dark:text-amber-100">
-            <CloudOff className="size-3" aria-hidden="true" />
-            {text(`Pending sync: ${pendingCount}`, `সিঙ্ক বাকি: ${pendingCount}`)}
-          </span>
-        )}
-        {conflictCount > 0 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-red-200/80 px-2 py-0.5 font-medium text-red-950 dark:bg-red-900/70 dark:text-red-100">
-            <AlertTriangle className="size-3" aria-hidden="true" />
-            {text(`Conflicts: ${conflictCount}`, `সমস্যা: ${conflictCount}`)}
-          </span>
-        )}
-        {pausedForAuth && (
-          <span className="font-medium">
-            {text('Sign in again to resume sync', 'সিঙ্ক চালু করতে পুনরায় সাইন-ইন করুন')}
-          </span>
-        )}
-      </div>
-      <div className="flex items-center gap-2">
-        {isOnline && syncEngine && (pendingCount > 0 || syncing) && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={syncing}
-            className="h-7 gap-1 px-2 text-xs"
-            onClick={() => { void syncEngine.syncNow(); }}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 sm:px-4 lg:px-6">
+        <div className="flex flex-wrap items-center gap-2">
+          {isOnline ? (
+            <span className="inline-flex items-center gap-1.5 font-medium text-teal-700 dark:text-teal-300">
+              <Wifi className="size-3.5" aria-hidden="true" />
+              {text('Online · Cloudflare D1 connected', 'অনলাইন · ক্লাউডফ্লেয়ার ডি১ সংযুক্ত')}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <WifiOff className="size-3.5" aria-hidden="true" />
+              {text(
+                'Offline mode · Cached workspace active (Delete/Edit/Close Day/Settings locked)',
+                'অফলাইন মোড · ক্যাশড ডেটা চালু (ডিলিট/এডিট/ক্লোজ ডে/সেটিংস বন্ধ)',
+              )}
+            </span>
+          )}
+          {pendingCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowOutbox(v => !v)}
+              data-shererp-pending-badge=""
+              className="inline-flex items-center gap-1 rounded-full bg-amber-200/80 px-2 py-0.5 font-medium text-amber-950 hover:bg-amber-300/80 dark:bg-amber-900/70 dark:text-amber-100"
+            >
+              <CloudOff className="size-3" aria-hidden="true" />
+              {text(`Pending sync: ${pendingCount}`, `সিঙ্ক বাকি: ${pendingCount}`)}
+            </button>
+          )}
+          {conflictCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowOutbox(v => !v)}
+              className="inline-flex items-center gap-1 rounded-full bg-red-200/80 px-2 py-0.5 font-medium text-red-950 dark:bg-red-900/70 dark:text-red-100"
+            >
+              <AlertTriangle className="size-3" aria-hidden="true" />
+              {text(`Conflicts: ${conflictCount}`, `সমস্যা: ${conflictCount}`)}
+            </button>
+          )}
+          {pausedForAuth && (
+            <span className="font-medium">
+              {text('Sign in again to resume sync', 'সিঙ্ক চালু করতে পুনরায় সাইন-ইন করুন')}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {isOnline && syncEngine && (pendingCount > 0 || syncing) && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={syncing}
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => { void syncEngine.syncNow(); }}
+            >
+              <RefreshCw className={'size-3 ' + (syncing ? 'animate-spin' : '')} aria-hidden="true" />
+              {syncing ? text('Syncing…', 'সিঙ্ক হচ্ছে…') : text('Sync now', 'এখনই সিঙ্ক করুন')}
+            </Button>
+          )}
+          <a
+            href="/app"
+            className="text-xs font-medium text-teal-700 underline-offset-2 hover:underline dark:text-teal-300"
           >
-            <RefreshCw className={'size-3 ' + (syncing ? 'animate-spin' : '')} aria-hidden="true" />
-            {syncing ? text('Syncing…', 'সিঙ্ক হচ্ছে…') : text('Sync now', 'এখনই সিঙ্ক করুন')}
-          </Button>
-        )}
-        <a
-          href="/app"
-          className="text-xs font-medium text-teal-700 underline-offset-2 hover:underline dark:text-teal-300"
-        >
-          {text('Classic ERP (/app)', 'পুরোনো ইআরপি (/app)')}
-        </a>
+            {text('Classic ERP (/app)', 'পুরোনো ইআরপি (/app)')}
+          </a>
+        </div>
       </div>
+
+      {showOutbox && items.length > 0 && (
+        <div data-shererp-outbox-drawer="" className="border-t border-border bg-background/90 px-3 py-2 sm:px-4 lg:px-6">
+          <p className="mb-1.5 text-[11px] font-semibold text-ink">
+            {text('FIFO Offline Sync Outbox', 'অফলাইন সিঙ্ক তালিকা (FIFO)')}
+          </p>
+          <ul className="space-y-1 text-[11px]">
+            {items.map(item => (
+              <li key={item.operationId} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-card px-2 py-1">
+                <span className="font-mono text-ink">{item.endpoint}</span>
+                <span className="text-ink-500">
+                  {item.status}
+                  {item.lastError ? ` · ${item.lastError}` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -249,6 +285,12 @@ function SherErpShellFrame() {
               <SherErpFinanceWorkspace />
             ) : moduleInfo.id === 'settings' ? (
               <SherErpSettingsWorkspace />
+            ) : moduleInfo.id === 'sales' ? (
+              <SherErpSalesWorkspace initialTab="history" />
+            ) : moduleInfo.id === 'pos' ? (
+              <SherErpSalesWorkspace initialTab="pos" />
+            ) : moduleInfo.id === 'purchases' ? (
+              <SherErpPurchasesWorkspace />
             ) : (
               <SherErpWiringPendingPanel
                 label={moduleInfo.label}
@@ -548,7 +590,7 @@ function SherErpWiringPendingPanel({ label, bn }: { label: string; bn: string })
       className="mx-auto max-w-xl rounded-xl border border-border bg-card p-6 text-center shadow-card"
     >
       <p className="text-xs font-medium uppercase tracking-wider text-teal-700 dark:text-teal-300">
-        {text('API Adapter Wiring — Phases 2–6', 'এপিআই সংযোগ — ফেজ ২–৬')}
+        {text('API Adapter Wiring', 'এপিআই সংযোগ')}
       </p>
       <h1 className="mt-1 text-lg font-semibold text-ink">
         {label} <span className="font-bn text-sm font-normal text-ink-500">{bn}</span>

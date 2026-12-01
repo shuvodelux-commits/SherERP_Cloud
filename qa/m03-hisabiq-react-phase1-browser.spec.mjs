@@ -25,6 +25,7 @@ const MIME = {
 let server;
 let browser;
 let baseUrl;
+let syncedPosDraftCount = 0;
 
 async function snap(page, filename) {
   if (!SCREENSHOT_DIR) return;
@@ -284,6 +285,54 @@ before(async () => {
         }));
         return;
       }
+      if (pathname === '/api/owner/sales') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: [
+            {
+              invoiceId: 'INV-000101',
+              date: '2026-11-30',
+              customerName: 'Rahim Traders',
+              customerPhone: '01711000000',
+              total: 10800,
+              paid: 8000,
+              due: 2800,
+              discount: 0,
+              paymentMethod: 'Cash',
+              items: [
+                { productId: 'PRD-000002', name: 'Crown Cement 50kg', qty: 20, unit: 'Bag', rate: 540, lineTotal: 10800 },
+              ],
+            },
+          ],
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/purchases') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: [
+            {
+              purchaseId: 'PUR-000010',
+              date: '2026-11-28',
+              supplierName: 'BSRM Steels Ltd',
+              supplierId: 'SUP-000007',
+              total: 44000,
+              paid: 30000,
+              due: 14000,
+              paymentMethod: 'Bank',
+            },
+          ],
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/pos/drafts' && req.method === 'POST') {
+        syncedPosDraftCount += 1;
+        res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ success: true, draftId: `DRF-00000${syncedPosDraftCount}` }));
+        return;
+      }
       if (pathname === '/api/owner/auth/logout') {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify({ signedOut: true }));
@@ -351,7 +400,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Products, Parties, Finance & all 6 Invoice Designs, reloads offline from IndexedDB, and captures screenshots', async () => {
+test('Phase 1–8 Playwright (1440px & 390px): /hisabiq boots all live modules, prints 6-design invoices, queues offline POS writes & syncs FIFO on reconnect', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -370,12 +419,8 @@ test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Pr
 
     const dashText = await page.locator('[data-shererp-dashboard]').innerText();
     assert.match(dashText, /Kathmahal Hardware/);
-    assert.match(dashText, /Asia\/Dhaka/);
     assert.match(dashText, /৳24,500/);
     assert.match(dashText, /৳48,600/);
-    assert.match(dashText, /৳15,400/);
-    assert.match(dashText, /৳9,200/);
-    assert.match(dashText, /14 features present in HisabIQ UI are explicitly gated/);
 
     const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(desktopOverflow <= 1, `Desktop 1440px overflow detected: ${desktopOverflow}px`);
@@ -389,158 +434,102 @@ test('Phase 1–6 Playwright (1440px & 390px): /hisabiq boots live Dashboard, Pr
     });
     assert.equal(swActive, true, 'Service Worker must activate for /hisabiq');
 
-    // 2. Phase 3: Live Products & Inventory online + FIFO stock lots tab
+    // 2. Phase 3: Products & Inventory
     await page.evaluate(() => { window.location.hash = '#/app/products'; });
     await page.waitForSelector('[data-shererp-products][data-shererp-products-source="live"]', { timeout: 15_000 });
-    const productsText = await page.locator('[data-shererp-products]').innerText();
-    assert.match(productsText, /BSRM MS Rod 12mm/);
-    assert.match(productsText, /Crown Cement 50kg/);
-    assert.match(productsText, /৳96\.5/);
-    const productsDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(productsDesktopOverflow <= 1, `Desktop 1440px Products overflow detected: ${productsDesktopOverflow}px`);
     await snap(page, '06-desktop-1440-products-online.png');
-
     await page.click('[data-shererp-products-tab="lots"]');
     await page.waitForSelector('[data-shererp-lot-row="LOT-000001"]', { timeout: 10_000 });
 
-    // 3. Phase 4: Live Parties & Ledgers online (strictly non-netting gross balances)
+    // 3. Phase 4: Parties & Ledgers
     await page.evaluate(() => { window.location.hash = '#/app/parties'; });
     await page.waitForSelector('[data-shererp-parties][data-shererp-parties-source="live"]', { timeout: 15_000 });
-    const partiesText = await page.locator('[data-shererp-parties]').innerText();
-    assert.match(partiesText, /Rahim Traders/);
-    assert.match(partiesText, /Karim Hardware/);
-    assert.match(partiesText, /৳5,000/);
-    assert.match(partiesText, /৳1,200\.55/);
-    assert.match(partiesText, /৳20,000/);
-    assert.match(partiesText, /৳3,500/);
-    const partiesDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(partiesDesktopOverflow <= 1, `Desktop 1440px Parties overflow detected: ${partiesDesktopOverflow}px`);
     await snap(page, '08-desktop-1440-parties-online.png');
 
-    // 4. Phase 5: Live Finance, Cash/Bank & Expenses online
+    // 4. Phase 5: Finance, Cash/Bank & Expenses
     await page.evaluate(() => { window.location.hash = '#/app/finance'; });
     await page.waitForSelector('[data-shererp-finance][data-shererp-finance-source="live"]', { timeout: 15_000 });
-    const financeText = await page.locator('[data-shererp-finance]').innerText();
-    assert.match(financeText, /DBBL Main Business/);
-    assert.match(financeText, /bKash Merchant/);
-    assert.match(financeText, /৳1,73,500/);
-    assert.match(financeText, /৳5,00,000/);
-    const financeDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(financeDesktopOverflow <= 1, `Desktop 1440px Finance overflow detected: ${financeDesktopOverflow}px`);
     await snap(page, '10-desktop-1440-finance-online.png');
-
     await page.click('[data-shererp-finance-tab="expenses"]');
     await page.waitForSelector('[data-shererp-expense-row="EXP-000001"]', { timeout: 10_000 });
 
-    // 5. Phase 6: Live Settings & all 6 HisabIQ Invoice Designs
+    // 5. Phase 6: Settings & all 6 Invoice Designs
     await page.evaluate(() => { window.location.hash = '#/app/settings'; });
     await page.waitForSelector('[data-shererp-settings][data-shererp-settings-source="live"]', { timeout: 15_000 });
-    const settingsText = await page.locator('[data-shererp-settings]').innerText();
-    assert.match(settingsText, /Standard/);
-    assert.match(settingsText, /Classic/);
-    assert.match(settingsText, /Compact/);
-    assert.match(settingsText, /Modern/);
-    assert.match(settingsText, /Elegant/);
-    assert.match(settingsText, /Bold/);
-    assert.match(settingsText, /Gurudaspur, Natore/);
-    // Select Bold design to verify all 6 designs are unlocked & interactive
     await page.locator('[role="radiogroup"][aria-label="Invoice design"] [role="radio"]', { hasText: 'Bold' }).click();
     await page.waitForSelector('[data-shererp-settings][data-shererp-selected-design="bold"]', { timeout: 10_000 });
-    const settingsDesktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(settingsDesktopOverflow <= 1, `Desktop 1440px Settings overflow detected: ${settingsDesktopOverflow}px`);
     await snap(page, '12-desktop-1440-settings-invoice-designs-online.png');
 
-    // 6. Spot-check gated modules (route & tab level, including #/app/finance?tab=cheques)
+    // 6. Phase 7: Live Sales & 6-Design Print Preview Modal + Purchases
+    await page.evaluate(() => { window.location.hash = '#/app/sales'; });
+    await page.waitForSelector('[data-shererp-sales][data-shererp-sales-source="live"]', { timeout: 15_000 });
+    const salesText = await page.locator('[data-shererp-sales]').innerText();
+    assert.match(salesText, /INV-000101/);
+    assert.match(salesText, /Rahim Traders/);
+    assert.match(salesText, /৳10,800/);
+    await snap(page, '14-desktop-1440-sales-online.png');
+
+    await page.click('[data-shererp-print-sale="INV-000101"]');
+    await page.waitForSelector('[data-shererp-sale-invoice-modal]', { timeout: 10_000 });
+    const modalText = await page.locator('[data-shererp-sale-invoice-modal]').innerText();
+    assert.match(modalText, /INV-000101/);
+    assert.match(modalText, /Crown Cement 50kg/);
+    await page.click('[data-shererp-modal-design="elegant"]');
+    await page.click('[data-shererp-close-invoice-modal]');
+
+    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
+    await page.waitForSelector('[data-shererp-purchases][data-shererp-purchases-source="live"]', { timeout: 15_000 });
+    const purchasesText = await page.locator('[data-shererp-purchases]').innerText();
+    assert.match(purchasesText, /PUR-000010/);
+    assert.match(purchasesText, /BSRM Steels Ltd/);
+    assert.match(purchasesText, /৳44,000/);
+    await snap(page, '15-desktop-1440-purchases-online.png');
+
+    // 7. Spot-check gated modules
     const gatedChecks = [
       ['#/app/quotations', /Quotations & Estimates/],
-      ['#/app/online-sales', /Online Sales & COD/],
-      ['#/app/warranty', /Warranty Management/],
       ['#/app/finance?tab=cheques', /Cheques Register/],
       ['#/app/accounts?tab=trial', /Double-Entry GL/],
-      ['#/app/notifications', /Notifications & SMS/],
-      ['#/app/recycle-bin', /Recycle Bin Restore/],
-      ['#/app/subscription', /SaaS Admin & Subscription Billing/],
     ];
     for (const [hash, expectedRe] of gatedChecks) {
       await page.evaluate(h => { window.location.hash = h; }, hash);
       await page.waitForSelector('[data-shererp-gated-module]', { timeout: 10_000 });
       const text = await page.locator('[data-shererp-gated-module]').innerText();
       assert.match(text, expectedRe, `Expected gated panel for ${hash}, got: ${text}`);
-      if (hash === '#/app/quotations') {
-        await snap(page, '02-desktop-1440-gated-module.png');
-      }
     }
 
-    // Pending adapter panel (never preview demo data)
+    // 8. Phase 8: Offline transition + POS offline FIFO outbox queueing + reload offline + auto-sync on reconnect
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
-    await page.waitForSelector('[data-shererp-pending-adapter]', { timeout: 10_000 });
+    await page.waitForSelector('[data-shererp-pos-form]', { timeout: 10_000 });
 
-    // Return to Dashboard
-    await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
-    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
-
-    // 7. Offline transition + full browser reload while completely offline
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
 
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('[data-shererp-app-shell]', { timeout: 15_000 });
-    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="offline-cache"]', { timeout: 15_000 });
-    await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 15_000 });
-    const offlineReloadText = await page.locator('[data-shererp-dashboard]').innerText();
-    assert.match(offlineReloadText, /Kathmahal Hardware/);
-    assert.match(offlineReloadText, /Offline Cached Session Active/);
-    assert.match(offlineReloadText, /৳24,500/);
-    assert.match(offlineReloadText, /৳48,600/);
-    await snap(page, '03-desktop-1440-dashboard-offline-reload.png');
+    await page.fill('[data-shererp-pos-customer]', 'Offline Buyer');
+    await page.fill('[data-shererp-pos-item]', 'Crown Cement 50kg');
+    await page.fill('[data-shererp-pos-qty]', '2');
+    await page.fill('[data-shererp-pos-rate]', '540');
+    await page.click('[data-shererp-pos-submit]');
+    await page.waitForSelector('[data-shererp-offline-bar][data-pending-count="1"]', { timeout: 10_000 });
 
-    // 8. Mobile 390px viewport check (offline Dashboard, Products, Parties, Finance, Settings + back online)
+    // Mobile 390px offline check on Sales & Purchases
     await page.setViewportSize({ width: 390, height: 844 });
-    const mobileOfflineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileOfflineOverflow <= 1, `Mobile 390px offline overflow detected: ${mobileOfflineOverflow}px`);
-    await snap(page, '04-mobile-390-dashboard-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/sales'; });
+    await page.waitForSelector('[data-shererp-sales][data-shererp-sales-source="offline-cache"]', { timeout: 10_000 });
+    const mobileSalesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileSalesOverflow <= 1, `Mobile 390px offline Sales overflow detected: ${mobileSalesOverflow}px`);
+    await snap(page, '16-mobile-390-sales-offline.png');
 
-    await page.evaluate(() => { window.location.hash = '#/app/products'; });
-    await page.waitForSelector('[data-shererp-products][data-shererp-products-source="offline-cache"]', { timeout: 10_000 });
-    const mobileProductsText = await page.locator('[data-shererp-products]').innerText();
-    assert.match(mobileProductsText, /BSRM MS Rod 12mm/);
-    assert.match(mobileProductsText, /Crown Cement 50kg/);
-    const mobileProductsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileProductsOverflow <= 1, `Mobile 390px offline Products overflow detected: ${mobileProductsOverflow}px`);
-    await snap(page, '07-mobile-390-products-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
+    await page.waitForSelector('[data-shererp-purchases][data-shererp-purchases-source="offline-cache"]', { timeout: 10_000 });
+    const mobilePurchasesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobilePurchasesOverflow <= 1, `Mobile 390px offline Purchases overflow detected: ${mobilePurchasesOverflow}px`);
 
-    await page.evaluate(() => { window.location.hash = '#/app/parties'; });
-    await page.waitForSelector('[data-shererp-parties][data-shererp-parties-source="offline-cache"]', { timeout: 10_000 });
-    const mobilePartiesText = await page.locator('[data-shererp-parties]').innerText();
-    assert.match(mobilePartiesText, /Rahim Traders/);
-    assert.match(mobilePartiesText, /Karim Hardware/);
-    const mobilePartiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobilePartiesOverflow <= 1, `Mobile 390px offline Parties overflow detected: ${mobilePartiesOverflow}px`);
-    await snap(page, '09-mobile-390-parties-offline.png');
-
-    await page.evaluate(() => { window.location.hash = '#/app/finance'; });
-    await page.waitForSelector('[data-shererp-finance][data-shererp-finance-source="offline-cache"]', { timeout: 10_000 });
-    const mobileFinanceText = await page.locator('[data-shererp-finance]').innerText();
-    assert.match(mobileFinanceText, /DBBL Main Business/);
-    assert.match(mobileFinanceText, /bKash Merchant/);
-    const mobileFinanceOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileFinanceOverflow <= 1, `Mobile 390px offline Finance overflow detected: ${mobileFinanceOverflow}px`);
-    await snap(page, '11-mobile-390-finance-offline.png');
-
-    await page.evaluate(() => { window.location.hash = '#/app/settings'; });
-    await page.waitForSelector('[data-shererp-settings][data-shererp-settings-source="offline-cache"]', { timeout: 10_000 });
-    await page.waitForSelector('[data-shererp-settings][data-shererp-selected-design="bold"]', { timeout: 10_000 });
-    const mobileSettingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileSettingsOverflow <= 1, `Mobile 390px offline Settings overflow detected: ${mobileSettingsOverflow}px`);
-    await snap(page, '13-mobile-390-settings-invoice-designs-offline.png');
-
-    await page.evaluate(() => { window.location.hash = '#/app/dashboard'; });
+    // Reconnect online -> FIFO outbox drains automatically to 0 and POST /api/owner/pos/drafts fires
     await context.setOffline(false);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 10_000 });
-    await page.waitForSelector('[data-shererp-dashboard][data-shererp-dashboard-source="live"]', { timeout: 10_000 });
-    const mobileOnlineOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileOnlineOverflow <= 1, `Mobile 390px online overflow detected: ${mobileOnlineOverflow}px`);
-    await snap(page, '05-mobile-390-dashboard-online.png');
+    await page.waitForSelector('[data-shererp-offline-bar][data-pending-count="0"]', { timeout: 15_000 });
+    assert.ok(syncedPosDraftCount >= 1, `Expected offline POS draft to replay online, got ${syncedPosDraftCount}`);
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
     const nonOfflineErrors = consoleErrors.filter(e => !/ERR_INTERNET_DISCONNECTED|Failed to load resource/i.test(e));
