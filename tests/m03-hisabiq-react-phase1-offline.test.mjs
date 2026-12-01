@@ -37,6 +37,36 @@ test('Phase 1 RED/GREEN: Worker gates /hisabiq, /hisabiq/sw.js, /hisabiq/manifes
   assert.equal(qRes.status, 400);
   const badExt = await ownerWorker.fetch(new Request(ORIGIN + '/hisabiq/assets/secret.env'), baseEnv());
   assert.equal(badExt.status, 404);
+
+  // 4. Cutover flag: unsigned /app still redirects to /, GET / injects data-hisabiq-default="enabled",
+  // and owner-auth.js redirects to /hisabiq when enabled (falling back to /app otherwise).
+  const rCutoverUnsigned = await ownerWorker.fetch(
+    new Request(ORIGIN + '/app'),
+    baseEnv({ OWNER_HISABIQ_UI_DEFAULT_ENABLED: 'true' }),
+  );
+  assert.equal(rCutoverUnsigned.status, 302);
+  assert.equal(rCutoverUnsigned.headers.get('location'), '/');
+
+  const assetsStub = {
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === '/index.html') {
+        return new Response('<!doctype html><html><body>login</body></html>', { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  };
+  const rLoginCutover = await ownerWorker.fetch(
+    new Request(ORIGIN + '/'),
+    baseEnv({ OWNER_HISABIQ_UI_DEFAULT_ENABLED: 'true', ASSETS: assetsStub }),
+  );
+  assert.equal(rLoginCutover.status, 200);
+  const loginHtml = await rLoginCutover.text();
+  assert.match(loginHtml, /data-owner-erp="enabled"/);
+  assert.match(loginHtml, /data-hisabiq-default="enabled"/);
+
+  const authJs = await readFile('frontend/owner-auth/owner-auth.js', 'utf8');
+  assert.match(authJs, /dataset\.hisabiqDefault==='enabled'\?'\/hisabiq':'\/app'/);
 });
 
 test('Phase 1 RED/GREEN: build-hisabiq-react.mjs exports deterministic SW/manifest generator & build helper', async () => {
