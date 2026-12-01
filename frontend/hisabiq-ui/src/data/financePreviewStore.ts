@@ -31,6 +31,12 @@ const fresh = (): FinancePreviewState => ({
 
 let state = fresh();
 const listeners = new Set<() => void>();
+let financeWriteHook: (<K extends keyof FinancePreviewState>(key: K, previous: FinancePreviewState[K], next: FinancePreviewState[K]) => void) | null = null;
+export function setFinanceWriteHook(
+  hook: (<K extends keyof FinancePreviewState>(key: K, previous: FinancePreviewState[K], next: FinancePreviewState[K]) => void) | null
+): void {
+  financeWriteHook = hook;
+}
 export const getFinancePreviewSnapshot = (): FinancePreviewState => state;
 export const subscribeFinancePreview = (listener: () => void) => {
   listeners.add(listener);
@@ -47,6 +53,7 @@ export function updateFinancePreview<K extends keyof FinancePreviewState>(
   if (Object.is(current, next)) return;
   state = { ...state, [key]: next };
   listeners.forEach(listener => listener());
+  financeWriteHook?.(key, current, next);
 }
 export function resetFinancePreviewForTest(): void {
   state = fresh();

@@ -59,7 +59,9 @@ export function mutatePreviewPurchase(expected:Purchase, operation:{kind:'correc
  next.sourceRevision=purchaseRevision(current)+1;
  const event:PurchaseSourceEvent={id:'purchase-event-'+current.id+'-'+next.sourceRevision,purchaseId:current.id,kind:operation.kind,date:operation.date,reason:operation.reason.trim(),before:structuredClone(current),after:structuredClone(next),amount,refund,
   ...(operation.kind==='return'?{lines:operation.lines.filter(l=>l.quantity>0),settlement:operation.settlement}:{}),...(operation.kind!=='correction'?{payments:operation.payments}:{})};
- createdPurchases[index]=next;purchaseEvents.push(event);publishPurchases();return structuredClone(next);
+ createdPurchases[index]=next;purchaseEvents.push(event);publishPurchases();
+ purchaseMutateHook?.(event, next);
+ return structuredClone(next);
 }
 
 
@@ -209,8 +211,12 @@ export function renamePreviewExpenseCategory(previous: string, next: string) {
   if (inactiveExpenseCategories.delete(previous)) inactiveExpenseCategories.add(name);
 }
 let purchaseWriteHook: ((purchase: Purchase) => void) | null = null;
+let purchaseMutateHook: ((event: PurchaseSourceEvent, next: Purchase) => void) | null = null;
 export function setPurchaseWriteHook(hook: ((purchase: Purchase) => void) | null): void {
   purchaseWriteHook = hook;
+}
+export function setPurchaseMutateHook(hook: ((event: PurchaseSourceEvent, next: Purchase) => void) | null): void {
+  purchaseMutateHook = hook;
 }
 export function hydratePurchasesStore(livePurchases: readonly Purchase[]): void {
   createdPurchases.splice(0, createdPurchases.length, ...livePurchases.map(p => structuredClone(p)));

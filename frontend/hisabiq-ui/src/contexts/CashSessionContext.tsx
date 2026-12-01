@@ -9,6 +9,11 @@ import { getFinancePreviewSnapshot } from '../data/financePreviewStore';
 import type { CashSessionRecord } from '../data/financeAccounts';
 import { businessToday } from '../utils/dateRange';
 import { useSession } from '../integration/SessionProvider.tsx';
+import {
+  getHydratedSherErpCashSession,
+  persistSherErpCashSessionClose,
+  persistSherErpCashSessionStart,
+} from '../integration/shererp-live-store.ts';
 import { ApiError } from '../integration/errors.ts';
 import { shouldClearPendingCashAfterFailure } from './cashPendingFailure.ts';
 import { generateOperationId } from '../integration/operation.ts';
@@ -93,7 +98,12 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const storeRef = useRef<{ tenantId: string; store: CashSessionStore }>();
   if (storeRef.current?.tenantId !== state.tenantId) {
-    storeRef.current = { tenantId: state.tenantId, store: new CashSessionStore(state.tenantId) };
+    const created = new CashSessionStore(state.tenantId);
+    if (integrationMode === 'shererp') {
+      const liveCash = getHydratedSherErpCashSession();
+      if (liveCash) created.hydrate([liveCash]);
+    }
+    storeRef.current = { tenantId: state.tenantId, store: created };
   }
   const store = storeRef.current.store;
   const [, render] = useState(0);
@@ -373,9 +383,12 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
           amount, counterpart, note, revision, operationId, businessDate,
           accounts: getFinancePreviewSnapshot().accounts.map(item => ({
             id: item.id, name: item.name, active: item.status === 'Active',
-            drawer: item.id === 'acc-cash',
+            drawer: item.id === 'acc-cash' || item.id === 'CASH_DRAWER',
           })),
         });
+        if (integrationMode === 'shererp') {
+          persistSherErpCashSessionStart(operationId, Number(amount) || 0, note);
+        }
         render(value => value + 1);
         return;
       }
@@ -401,6 +414,9 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
         store.count(authority(), {
           counted: String(counted), note, close, revision, operationId,
         });
+        if (integrationMode === 'shererp' && close) {
+          persistSherErpCashSessionClose(operationId, counted, note);
+        }
         render(value => value + 1);
         return;
       }

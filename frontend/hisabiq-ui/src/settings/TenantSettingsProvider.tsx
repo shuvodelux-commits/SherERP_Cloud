@@ -141,7 +141,18 @@ export function TenantSettingsProvider({
         next.sections.invoices.footer = live.invoiceFooter;
         next.sections.invoices.showBangla = live.showBangla;
         next.sections.invoices.showLogo = Boolean(live.invoiceLogo);
-        if (next.sections.team.employees.length > 0) {
+        if (live.users.length > 0) {
+          const ownerBase = next.sections.team.employees[0];
+          next.sections.team.employees = live.users.map((u, idx) => ({
+            id: idx === 0 ? (ownerBase?.id ?? u.id) : u.id,
+            name: u.name,
+            email: u.email,
+            phone: u.phone,
+            roleIds: idx === 0 ? ['owner'] : [u.roleId || 'cashier'],
+            active: !u.disabled,
+            permissions: idx === 0 ? (ownerBase?.permissions ?? []) : [],
+          }));
+        } else if (next.sections.team.employees.length > 0) {
           next.sections.team.employees[0] = {
             ...next.sections.team.employees[0],
             name: live.ownerName,
