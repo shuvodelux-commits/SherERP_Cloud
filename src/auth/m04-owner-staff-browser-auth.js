@@ -290,7 +290,7 @@ export async function reissueOwnerStaffInvite(scope, { token, ownerSubject, user
             AND lower(trim(u.role_name)) <> 'administrator'
             AND u.auth_version = t.target_auth_version
         )
-      RETURNING t.user_id
+      RETURNING user_id
     `).bind(tokenHash, issuer, nowMs, expiresAtMs, userId, checked.shopId, ...authBindings),
     db.prepare(`SELECT ${OWNER_AUTH} AS allowed`).bind(...authBindings),
   ]);
@@ -355,7 +355,7 @@ export async function activateOwnerStaffAccount(scope, input, { nowMs = Date.now
               AND lower(trim(u.role_name)) <> 'administrator'
               AND u.auth_version = t.target_auth_version
           )
-        RETURNING t.token_hash
+        RETURNING token_hash
       `).bind(nowMs, nonce, tokenHash, checked.shopId, nowMs),
       db.prepare(`
         UPDATE owner_staff_users
