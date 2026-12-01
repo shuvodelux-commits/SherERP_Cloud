@@ -117,11 +117,12 @@ test('SB-04 RED/GREEN: V2 Parties (CUSTOMER/SUPPLIER/VENDOR), party-setup, detai
     );
     assert.equal(custList.data.length, 1);
     assert.equal(custList.data[0].name, 'Rahim Traders');
+    assert.equal(custList.data[0].balance.direction, 'RECEIVABLE');
     assert.equal(custList.data[0].balance.outstandingMinor, 500000);
     assert.equal(custList.summary.ungrouped, 1);
     assert.ok(await db.getSnapshot(PARTIES_BRIDGE_SNAPSHOT_KEY));
 
-    // 3. V2 Parties — SUPPLIER (ungrouped MUST be null for Supplier/Vendor)
+    // 3. V2 Parties — SUPPLIER (ungrouped MUST be null; payable stays separate from Customer receivable)
     const supList = decodeTradingPartyList(
       await (await bridgedFetch('/api/v2/parties?role=SUPPLIER&limit=50')).json(),
       'SUPPLIER',
@@ -129,7 +130,9 @@ test('SB-04 RED/GREEN: V2 Parties (CUSTOMER/SUPPLIER/VENDOR), party-setup, detai
     assert.equal(supList.data.length, 2);
     assert.equal(supList.summary.ungrouped, null);
     const rahimSup = supList.data.find(p => p.name === 'Rahim Traders');
-    assert.equal(rahimSup.balance.outstandingMinor, 120055, 'Supplier payable must stay separate from Customer receivable');
+    assert.equal(rahimSup.balance.direction, 'PAYABLE');
+    assert.equal(rahimSup.balance.netMinor, -120055);
+    assert.equal(rahimSup.balance.advanceMinor, 120055);
 
     // 4. V2 Party detail, opening, ledger
     const detail = decodeTradingPartyDetail(
@@ -147,6 +150,7 @@ test('SB-04 RED/GREEN: V2 Parties (CUSTOMER/SUPPLIER/VENDOR), party-setup, detai
     const ledger = decodeTradingLedger(
       await (await bridgedFetch(`/api/v2/parties/${rahimSup.id}/ledger?role=SUPPLIER`)).json(),
       'SUPPLIER',
+      rahimSup.id,
     );
     assert.equal(ledger.partyId, rahimSup.id);
 

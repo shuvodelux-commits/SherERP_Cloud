@@ -30,15 +30,14 @@ import { SherErpConnectedModeScope, useSession } from './SessionProvider.tsx';
 import { resolveSherErpModule, SHERERP_GATED_FEATURES } from './moduleRegistry.ts';
 import { installSherErpFetchBridge } from './shererp-api-bridge.ts';
 import { registerSherErpProductsBridge } from './shererp-products-bridge.ts';
+import { registerSherErpPartiesPurchasesBridge } from './shererp-parties-purchases-bridge.ts';
 import { registerSherErpPosSalesBridge } from './shererp-pos-sales-bridge.ts';
 import {
   fetchSherErpDashboard,
   type SherErpDashboardResult,
 } from './shererp-dashboard-adapter.ts';
-import { SherErpPartiesWorkspace } from './SherErpPartiesWorkspace.tsx';
 import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
 import { SherErpSettingsWorkspace } from './SherErpSettingsWorkspace.tsx';
-import { SherErpPurchasesWorkspace } from './SherErpPurchasesWorkspace.tsx';
 
 const ConnectedProductsWorkspace = lazy(() =>
   import('./ConnectedProductsWorkspace.tsx').then(m => ({ default: m.ConnectedProductsWorkspace })),
@@ -48,6 +47,15 @@ const ConnectedPosWorkspace = lazy(() =>
 );
 const ConnectedSalesWorkspace = lazy(() =>
   import('./ConnectedSalesWorkspace.tsx').then(m => ({ default: m.ConnectedSalesWorkspace })),
+);
+const ConnectedPartiesWorkspace = lazy(() =>
+  import('./ConnectedPartiesWorkspace.tsx').then(m => ({ default: m.ConnectedPartiesWorkspace })),
+);
+const ConnectedPurchasesWorkspace = lazy(() =>
+  import('./ConnectedPurchasesWorkspace.tsx').then(m => ({ default: m.ConnectedPurchasesWorkspace })),
+);
+const ConnectedPurchaseEditorWorkspace = lazy(() =>
+  import('./ConnectedPurchaseEditorWorkspace.tsx').then(m => ({ default: m.ConnectedPurchaseEditorWorkspace })),
 );
 
 function formatMoney(amount: number, symbol: string): string {
@@ -87,11 +95,13 @@ export function SherErpAppShell() {
   useEffect(() => {
     if (mode !== 'shererp') return;
     const uninstallProducts = registerSherErpProductsBridge();
+    const uninstallPartiesPurchases = registerSherErpPartiesPurchasesBridge();
     const uninstallPosSales = registerSherErpPosSalesBridge();
     const uninstallFetch = installSherErpFetchBridge({ syncEngine });
     return () => {
       uninstallFetch();
       uninstallPosSales();
+      uninstallPartiesPurchases();
       uninstallProducts();
     };
   }, [mode, syncEngine]);
@@ -321,13 +331,25 @@ function SherErpShellFrame() {
                 </Suspense>
               </SherErpConnectedModeScope>
             ) : moduleInfo.id === 'parties' ? (
-              <SherErpPartiesWorkspace />
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading Parties…', 'পার্টি লোড হচ্ছে…')}</div>}>
+                  <ConnectedPartiesWorkspace />
+                </Suspense>
+              </SherErpConnectedModeScope>
+            ) : moduleInfo.id === 'purchases' ? (
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading Purchases…', 'ক্রয় লোড হচ্ছে…')}</div>}>
+                  {pathname === '/app/purchases/new' || pathname === '/app/purchases/new/' ? (
+                    <ConnectedPurchaseEditorWorkspace />
+                  ) : (
+                    <ConnectedPurchasesWorkspace />
+                  )}
+                </Suspense>
+              </SherErpConnectedModeScope>
             ) : moduleInfo.id === 'finance' ? (
               <SherErpFinanceWorkspace />
             ) : moduleInfo.id === 'settings' ? (
               <SherErpSettingsWorkspace />
-            ) : moduleInfo.id === 'purchases' ? (
-              <SherErpPurchasesWorkspace />
             ) : (
               <SherErpWiringPendingPanel
                 label={moduleInfo.label}

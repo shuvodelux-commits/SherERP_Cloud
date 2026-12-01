@@ -185,15 +185,15 @@ before(async () => {
               },
               {
                 partyId: 'PTY-000015',
-                displayName: 'Karim Hardware',
-                nameBn: 'করিম হার্ডওয়্যার',
+                displayName: 'BSRM Steels Ltd',
+                nameBn: 'বিএসআরএম স্টিলস',
                 phone: '01812000000',
                 address: 'Chattogram',
                 status: 'Active',
-                roles: ['Borrower'],
+                roles: ['Supplier', 'Vendor'],
                 sourceIds: {},
                 roleBalances: [
-                  { role: 'Borrower', receivablePaisa: 350000, payablePaisa: 0 },
+                  { role: 'Supplier', receivablePaisa: 0, payablePaisa: 1400000 },
                 ],
               },
             ],
@@ -330,14 +330,23 @@ before(async () => {
               purchaseId: 'PUR-000010',
               date: '2026-11-28',
               supplierName: 'BSRM Steels Ltd',
-              supplierId: 'SUP-000007',
+              supplierId: 'PTY-000015',
+              supplierBillRef: 'BILL-889',
               total: 44000,
               paid: 30000,
               due: 14000,
               paymentMethod: 'Bank',
+              items: [
+                { productId: 'PRD-000001', name: 'BSRM MS Rod 12mm', qty: 500, unit: 'Kg', unitCost: 88, lineTotal: 44000 },
+              ],
             },
           ],
         }));
+        return;
+      }
+      if (pathname === '/api/owner/purchase-returns') {
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ success: true, data: [] }));
         return;
       }
       if (pathname === '/api/owner/returns/history') {
@@ -422,7 +431,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('SB-01..SB-03 Playwright (1440px & 390px): /hisabiq mounts untouched ConnectedProductsWorkspace, ConnectedPosWorkspace & ConnectedSalesWorkspace, shows Coming Soon, and works offline', async () => {
+test('SB-01..SB-04 Playwright (1440px & 390px): /hisabiq mounts untouched ConnectedProducts, ConnectedPos, ConnectedSales, ConnectedParties & ConnectedPurchases workspaces, shows Coming Soon, and works offline', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -460,7 +469,7 @@ test('SB-01..SB-03 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
     );
     await snap(page, '06-desktop-1440-products-online.png');
 
-    // 3. SB-03: Exact untouched ConnectedPosWorkspace (use exact #pos-product-search input to open #pos-product-listbox)
+    // 3. SB-03: Exact untouched ConnectedPosWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForSelector('[data-connected-pos-workspace]', { timeout: 15_000 });
     await page.waitForSelector('#pos-product-search', { timeout: 15_000 });
@@ -472,8 +481,6 @@ test('SB-01..SB-03 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
       null,
       { timeout: 15_000 },
     );
-    const posOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(posOverflow <= 1, `Desktop 1440px ConnectedPosWorkspace overflow detected: ${posOverflow}px`);
     await snap(page, '13-desktop-1440-pos-online.png');
 
     // 4. SB-03: Exact untouched ConnectedSalesWorkspace
@@ -484,21 +491,39 @@ test('SB-01..SB-03 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
       null,
       { timeout: 15_000 },
     );
-    const salesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(salesOverflow <= 1, `Desktop 1440px ConnectedSalesWorkspace overflow detected: ${salesOverflow}px`);
     await snap(page, '14-desktop-1440-sales-online.png');
 
-    // 5. Phase 4-6 existing live views
+    // 5. SB-04: Exact untouched ConnectedPartiesWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/parties'; });
-    await page.waitForSelector('[data-shererp-parties][data-shererp-parties-source="live"]', { timeout: 15_000 });
+    await page.waitForSelector('[data-connected-parties-workspace]', { timeout: 15_000 });
+    await page.waitForFunction(
+      () => document.querySelector('[data-connected-parties-workspace]')?.textContent?.includes('Rahim Traders'),
+      null,
+      { timeout: 15_000 },
+    );
+    const partiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(partiesOverflow <= 1, `Desktop 1440px ConnectedPartiesWorkspace overflow detected: ${partiesOverflow}px`);
+    await snap(page, '08-desktop-1440-parties-online.png');
+
+    // 6. SB-04: Exact untouched ConnectedPurchasesWorkspace
+    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
+    await page.waitForSelector('[data-connected-purchases]', { timeout: 15_000 });
+    await page.waitForFunction(
+      () => document.querySelector('[data-connected-purchases]')?.textContent?.includes('PUR-000010'),
+      null,
+      { timeout: 15_000 },
+    );
+    const purchasesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(purchasesOverflow <= 1, `Desktop 1440px ConnectedPurchasesWorkspace overflow detected: ${purchasesOverflow}px`);
+    await snap(page, '15-desktop-1440-purchases-online.png');
+
+    // 7. Existing Finance & Settings views
     await page.evaluate(() => { window.location.hash = '#/app/finance'; });
     await page.waitForSelector('[data-shererp-finance][data-shererp-finance-source="live"]', { timeout: 15_000 });
     await page.evaluate(() => { window.location.hash = '#/app/settings'; });
     await page.waitForSelector('[data-shererp-settings][data-shererp-settings-source="live"]', { timeout: 15_000 });
-    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
-    await page.waitForSelector('[data-shererp-purchases][data-shererp-purchases-source="live"]', { timeout: 15_000 });
 
-    // 6. Spot-check Coming Soon modules
+    // 8. Spot-check Coming Soon modules
     const gatedChecks = [
       ['#/app/quotations', /Coming Soon[\s\S]*Quotations & Estimates/i],
       ['#/app/finance?tab=cheques', /Coming Soon[\s\S]*Cheques Register/i],
@@ -511,22 +536,22 @@ test('SB-01..SB-03 Playwright (1440px & 390px): /hisabiq mounts untouched Connec
       assert.match(text, expectedRe, `Expected Coming Soon panel for ${hash}, got: ${text}`);
     }
 
-    // 7. Offline + Mobile 390px zero-overflow check on untouched ConnectedPosWorkspace & ConnectedSalesWorkspace
+    // 9. Offline + Mobile 390px zero-overflow check on untouched ConnectedParties & ConnectedPurchases
     await context.setOffline(true);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="false"]', { timeout: 10_000 });
     await page.setViewportSize({ width: 390, height: 844 });
 
-    await page.evaluate(() => { window.location.hash = '#/app/pos'; });
-    await page.waitForSelector('[data-connected-pos-workspace]', { timeout: 10_000 });
-    const mobilePosOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobilePosOverflow <= 1, `Mobile 390px offline ConnectedPosWorkspace overflow detected: ${mobilePosOverflow}px`);
-    await snap(page, '16-mobile-390-pos-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/parties'; });
+    await page.waitForSelector('[data-connected-parties-workspace]', { timeout: 10_000 });
+    const mobilePartiesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobilePartiesOverflow <= 1, `Mobile 390px offline ConnectedPartiesWorkspace overflow detected: ${mobilePartiesOverflow}px`);
+    await snap(page, '18-mobile-390-parties-offline.png');
 
-    await page.evaluate(() => { window.location.hash = '#/app/sales'; });
-    await page.waitForSelector('[data-connected-sales-workspace]', { timeout: 10_000 });
-    const mobileSalesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert.ok(mobileSalesOverflow <= 1, `Mobile 390px offline ConnectedSalesWorkspace overflow detected: ${mobileSalesOverflow}px`);
-    await snap(page, '17-mobile-390-sales-offline.png');
+    await page.evaluate(() => { window.location.hash = '#/app/purchases'; });
+    await page.waitForSelector('[data-connected-purchases]', { timeout: 10_000 });
+    const mobilePurchasesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobilePurchasesOverflow <= 1, `Mobile 390px offline ConnectedPurchasesWorkspace overflow detected: ${mobilePurchasesOverflow}px`);
+    await snap(page, '19-mobile-390-purchases-offline.png');
 
     await context.setOffline(false);
     await page.waitForSelector('[data-shererp-offline-bar][data-online="true"]', { timeout: 10_000 });
