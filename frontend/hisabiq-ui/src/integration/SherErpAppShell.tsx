@@ -24,9 +24,11 @@ import { PageBoundary } from '../components/layout/PageBoundary';
 import { Button } from '../components/Button';
 import { TenantSettingsProvider, useTenantSettings } from '../settings/TenantSettingsProvider';
 import { UserPreferencesProvider } from '../contexts/UserPreferencesContext';
+import { CashSessionProvider } from '../contexts/CashSessionContext';
 import { useUiCopy } from '../i18n/useUiCopy';
 import { useSession } from './SessionProvider.tsx';
 import { resolveSherErpModule, SHERERP_GATED_FEATURES } from './moduleRegistry.ts';
+import { installSherErpFetchBridge } from './shererp-api-bridge.ts';
 import {
   fetchSherErpDashboard,
   type SherErpDashboardResult,
@@ -65,13 +67,17 @@ function formatDhakaTime(ms: number | null): string {
  * SherERP_Cloud Shell for HisabIQ React UI:
  * - Preserves the exact HisabIQ Sidebar, TopBar, Tailwind tokens, Bangla/English i18n, and responsiveness.
  * - Uses HttpOnly `__Host-shererp-owner-session` cookie auth via SessionProvider (`mode === 'shererp'`).
+ * - Installs the `/api/v1/*` & `/api/v2/*` -> `/api/owner/*` bridge and mounts `CashSessionProvider`.
  * - Surfaces real online/offline + FIFO outbox status bar with queue inspector without ever mounting preview demo stores.
- * - Wires live Dashboard, Products & Inventory, Parties & Ledgers, Finance & Cash/Bank, Settings & all 6 Invoice Designs,
- *   and Sales/POS + Purchases with IndexedDB offline snapshot caching and FIFO outbox sync.
- * - Gates the 14 approved unavailable backend modules with honest bilingual notices.
+ * - Shows a clean bilingual "Coming Soon" notice for features not yet in SherERP_Cloud backend.
  */
 export function SherErpAppShell() {
-  const { mode, snapshot } = useSession();
+  const { mode, snapshot, syncEngine } = useSession();
+
+  useEffect(() => {
+    if (mode !== 'shererp') return;
+    return installSherErpFetchBridge({ syncEngine });
+  }, [mode, syncEngine]);
 
   if (mode !== 'shererp') {
     return <Navigate to="/app/dashboard" replace />;
@@ -102,7 +108,9 @@ export function SherErpAppShell() {
   return (
     <TenantSettingsProvider pollAuthority={false}>
       <UserPreferencesProvider>
-        <SherErpShellFrame />
+        <CashSessionProvider>
+          <SherErpShellFrame />
+        </CashSessionProvider>
       </UserPreferencesProvider>
     </TenantSettingsProvider>
   );
@@ -272,8 +280,8 @@ function SherErpShellFrame() {
               <SherErpGatedModulePanel
                 label={moduleInfo.label}
                 bn={moduleInfo.bn}
-                reason={moduleInfo.reason || 'This feature is not available in SherERP_Cloud backend yet.'}
-                reasonBn={moduleInfo.reasonBn || 'এই সুবিধাটি এখনো SherERP_Cloud ব্যাকএন্ডে যুক্ত হয়নি।'}
+                reason={moduleInfo.reason || 'This feature is coming soon to SherERP_Cloud.'}
+                reasonBn={moduleInfo.reasonBn || 'এই সুবিধাটি শীঘ্রই SherERP_Cloud-এ যুক্ত হচ্ছে।'}
               />
             ) : moduleInfo.id === 'dashboard' ? (
               <SherErpDashboardOverview />
@@ -501,12 +509,12 @@ function SherErpDashboardOverview() {
         <div className="rounded-xl border border-border bg-card p-4 shadow-card">
           <div className="flex items-center gap-2 text-xs font-medium text-ink-500">
             <ShieldAlert className="size-4 text-amber-600" aria-hidden="true" />
-            {text('Gated Backend Capabilities', 'বন্ধ রাখা ব্যাকএন্ড সুবিধাসমূহ')}
+            {text('Coming Soon Modules', 'শীঘ্রই আসছে')}
           </div>
           <p className="mt-2 text-xs text-ink-500">
             {text(
-              `${SHERERP_GATED_FEATURES.length} features present in HisabIQ UI are explicitly gated until built in SherERP_Cloud D1 backend. Demo data is disabled so no fake numbers appear.`,
-              `ব্যাকএন্ডে না থাকা ${SHERERP_GATED_FEATURES.length}টি সুবিধা স্পষ্টভাবে বন্ধ রাখা হয়েছে। ভুল হিসাব এড়াতে নমুনা তথ্য বন্ধ আছে।`,
+              `${SHERERP_GATED_FEATURES.length} features present in HisabIQ UI are marked Coming Soon until built in SherERP_Cloud D1 backend. Demo data is disabled so no fake numbers appear.`,
+              `ব্যাকএন্ডে এখনো যুক্ত না হওয়া ${SHERERP_GATED_FEATURES.length}টি সুবিধা "শীঘ্রই আসছে" হিসেবে রাখা হয়েছে। ভুল হিসাব এড়াতে নমুনা তথ্য বন্ধ আছে।`,
             )}
           </p>
         </div>
@@ -563,7 +571,7 @@ function SherErpGatedModulePanel({
       className="mx-auto max-w-xl rounded-xl border border-border bg-card p-6 text-center shadow-card"
     >
       <p className="text-xs font-medium uppercase tracking-wider text-amber-700 dark:text-amber-300">
-        {text('Not Available in Backend', 'ব্যাকএন্ডে অনুপলব্ধ')}
+        {text('Coming Soon', 'শীঘ্রই আসছে')}
       </p>
       <h1 className="mt-1 text-lg font-semibold text-ink">
         {label} <span className="font-bn text-sm font-normal text-ink-500">{bn}</span>
@@ -590,15 +598,15 @@ function SherErpWiringPendingPanel({ label, bn }: { label: string; bn: string })
       className="mx-auto max-w-xl rounded-xl border border-border bg-card p-6 text-center shadow-card"
     >
       <p className="text-xs font-medium uppercase tracking-wider text-teal-700 dark:text-teal-300">
-        {text('API Adapter Wiring', 'এপিআই সংযোগ')}
+        {text('Coming Soon · Connecting Live API', 'শীঘ্রই আসছে · লাইভ এপিআই সংযোগ')}
       </p>
       <h1 className="mt-1 text-lg font-semibold text-ink">
         {label} <span className="font-bn text-sm font-normal text-ink-500">{bn}</span>
       </h1>
       <p className="mt-2 text-[13px] text-ink-600">
         {text(
-          'Your SherERP_Cloud D1 backend API for this module is live, and the React adapter will connect next. Until then, use Classic ERP (/app) for live writes.',
-          'এই মডিউলের D1 ব্যাকএন্ড চালু আছে; রিঅ্যাক্ট অ্যাডাপ্টার পরবর্তী ধাপে যুক্ত হবে। এর আগ পর্যন্ত লাইভ কাজের জন্য পুরোনো ইআরপি (/app) ব্যবহার করুন।',
+          'Your SherERP_Cloud D1 backend API for this module is live, and the exact HisabIQ UI workspace is being connected next.',
+          'এই মডিউলের D1 ব্যাকএন্ড চালু আছে; HisabIQ-এর মূল ইউআই পরবর্তী ধাপে সংযুক্ত হচ্ছে।',
         )}
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">
