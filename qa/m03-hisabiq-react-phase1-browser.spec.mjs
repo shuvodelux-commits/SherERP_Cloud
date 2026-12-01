@@ -414,7 +414,7 @@ after(async () => {
   await new Promise(resolveClose => server?.close(resolveClose));
 });
 
-test('Phase 1–8 + SB-01 Playwright (1440px & 390px): /hisabiq boots with API bridge & CashSessionProvider, prints 6-design invoices, shows Coming Soon for unbuilt modules, and syncs offline FIFO on reconnect', async () => {
+test('SB-01 + SB-02 Playwright (1440px & 390px): /hisabiq mounts exact untouched ConnectedProductsWorkspace, prints 6-design invoices, shows Coming Soon, and syncs offline FIFO', async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
   const pageErrors = [];
@@ -448,12 +448,20 @@ test('Phase 1–8 + SB-01 Playwright (1440px & 390px): /hisabiq boots with API b
     });
     assert.equal(swActive, true, 'Service Worker must activate for /hisabiq');
 
-    // 2. Phase 3: Products & Inventory
+    // 2. SB-02: Exact untouched HisabIQ_ui ConnectedProductsWorkspace
     await page.evaluate(() => { window.location.hash = '#/app/products'; });
-    await page.waitForSelector('[data-shererp-products][data-shererp-products-source="live"]', { timeout: 15_000 });
+    await page.waitForSelector('[data-connected-products-workspace]', { timeout: 15_000 });
+    await page.waitForFunction(
+      () => document.querySelector('[data-connected-products-workspace]')?.textContent?.includes('BSRM MS Rod 12mm'),
+      null,
+      { timeout: 15_000 },
+    );
+    const prodText = await page.locator('[data-connected-products-workspace]').innerText();
+    assert.match(prodText, /BSRM MS Rod 12mm/);
+    assert.match(prodText, /Crown Cement 50kg/);
+    const prodOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(prodOverflow <= 1, `Desktop 1440px ConnectedProductsWorkspace overflow detected: ${prodOverflow}px`);
     await snap(page, '06-desktop-1440-products-online.png');
-    await page.click('[data-shererp-products-tab="lots"]');
-    await page.waitForSelector('[data-shererp-lot-row="LOT-000001"]', { timeout: 10_000 });
 
     // 3. Phase 4: Parties & Ledgers
     await page.evaluate(() => { window.location.hash = '#/app/parties'; });
@@ -526,8 +534,13 @@ test('Phase 1–8 + SB-01 Playwright (1440px & 390px): /hisabiq boots with API b
     await page.click('[data-shererp-pos-submit]');
     await page.waitForSelector('[data-shererp-offline-bar][data-pending-count="1"]', { timeout: 10_000 });
 
-    // Mobile 390px offline check on Sales & Purchases
+    // Mobile 390px offline check on ConnectedProductsWorkspace, Sales & Purchases
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => { window.location.hash = '#/app/products'; });
+    await page.waitForSelector('[data-connected-products-workspace]', { timeout: 10_000 });
+    const mobileProdOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileProdOverflow <= 1, `Mobile 390px offline ConnectedProductsWorkspace overflow detected: ${mobileProdOverflow}px`);
+
     await page.evaluate(() => { window.location.hash = '#/app/sales'; });
     await page.waitForSelector('[data-shererp-sales][data-shererp-sales-source="offline-cache"]', { timeout: 10_000 });
     const mobileSalesOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
