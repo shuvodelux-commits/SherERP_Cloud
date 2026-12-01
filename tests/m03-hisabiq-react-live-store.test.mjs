@@ -23,18 +23,23 @@ registerHooks({
 const { createMemoryOfflineDb } = await import('../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts');
 const { SherErpOfflineSyncEngine } = await import('../frontend/hisabiq-ui/src/integration/shererp-offline-sync.ts');
 const {
+  getHydratedSherErpCashSession,
   getHydratedSherErpSettings,
   hydrateSherErpLiveStores,
   LIVE_SNAPSHOT_KEY,
   notifySherErpSaleCompleted,
+  persistSherErpCashSessionClose,
+  persistSherErpCashSessionStart,
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
 const { metrics: dashboardMetrics, duesToCollect, salesTrend } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
 const { getProductImportPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
 const { getPartyPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/partyPreviewStore.ts');
-const { getSalesPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/salesPreviewStore.ts');
+const { getSalesPreviewSnapshot, updateSalesPreview } = await import('../frontend/hisabiq-ui/src/data/salesPreviewStore.ts');
 const { availablePurchases } = await import('../frontend/hisabiq-ui/src/data/erpDemoStore.ts');
 const { getExpensePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/expensePreviewStore.ts');
-const { getFinancePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/financePreviewStore.ts');
+const { getFinancePreviewSnapshot, updateFinancePreview } = await import('../frontend/hisabiq-ui/src/data/financePreviewStore.ts');
+const { accountTransfers, cashSessions } = await import('../frontend/hisabiq-ui/src/data/financeAccounts.ts');
+const { profitSummary, expenseBreakdown } = await import('../frontend/hisabiq-ui/src/data/finance.ts');
 
 function makeOwnerFetch(state) {
   return async (input, init) => {
@@ -119,7 +124,7 @@ function makeOwnerFetch(state) {
         ],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    if (url === '/api/owner/purchases') {
+    if (url === '/api/owner/purchases' && method === 'GET') {
       return new Response(JSON.stringify({
         success: true,
         data: [
@@ -133,7 +138,7 @@ function makeOwnerFetch(state) {
         ],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    if (url === '/api/owner/bank/accounts') {
+    if (url === '/api/owner/bank/accounts' && method === 'GET') {
       return new Response(JSON.stringify({
         success: true,
         data: [
@@ -148,7 +153,7 @@ function makeOwnerFetch(state) {
         ],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    if (url === '/api/owner/expenses/bootstrap') {
+    if (url === '/api/owner/expenses/bootstrap' && method === 'GET') {
       return new Response(JSON.stringify({
         success: true,
         data: {
@@ -158,7 +163,7 @@ function makeOwnerFetch(state) {
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    if (url === '/api/owner/settings') {
+    if (url === '/api/owner/settings' && method === 'GET') {
       return new Response(JSON.stringify({
         success: true,
         data: {
@@ -170,10 +175,54 @@ function makeOwnerFetch(state) {
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
+    if (url === '/api/owner/vendors' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: [
+          { vendorId: 'VND-000001', displayName: 'Shapla Transport', phone: '01911000000', address: 'Dhaka', payable: 6500, status: 'Active' },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/bank/transfers') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: [
+          { transferId: 'TRF-000001', date: '2026-12-01', fromAccountName: 'Cash counter', toAccountName: 'DBBL Main Business', amount: 25000, status: 'Completed' },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/cash-session') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          sessionId: 'CS-2026-12-01',
+          status: 'OPEN',
+          businessDate: '2026-12-01',
+          openingBalancePaisa: 150000,
+          expectedClosingPaisa: 245000,
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/users') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: [
+          { userId: 'USR-1', displayName: 'Mohammad Shoaib', email: 'owner@example.com', phone: '01711-000000', roleId: 'owner', roleName: 'Owner', disabled: false },
+          { userId: 'USR-2', displayName: 'Anis Cashier', email: 'anis@example.com', phone: '01811-000000', roleId: 'cashier', roleName: 'Cashier', disabled: false },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     if (url === '/api/owner/pos/sales' && method === 'POST') {
       state.postedSales.push(JSON.parse(String(init?.body || '{}')));
       return new Response(JSON.stringify({ success: true, invoiceId: 'INV-000102' }), {
         status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST') {
+      state.writes.push({ url, body: JSON.parse(String(init?.body || '{}')) });
+      return new Response(JSON.stringify({ success: true, data: {} }), {
+        status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
     }
@@ -187,7 +236,7 @@ function makeOwnerFetch(state) {
 test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with live /api/owner/* data, caches offline, fails closed on 401, and syncs POS sales', async () => {
   const db = createMemoryOfflineDb();
   let online = true;
-  const state = { calls: [], postedSales: [], force401: false };
+  const state = { calls: [], postedSales: [], writes: [], force401: false };
   const fetchImpl = makeOwnerFetch(state);
   const syncEngine = new SherErpOfflineSyncEngine({ db, fetchImpl, isOnline: () => online });
 
@@ -203,6 +252,14 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   assert.equal(res.status, 'ok');
   assert.equal(res.source, 'live');
   assert.equal(getHydratedSherErpSettings()?.shopName, 'Kathmahal Hardware');
+  assert.equal(getHydratedSherErpSettings()?.users.length, 2);
+  assert.equal(getHydratedSherErpCashSession()?.id, 'CS-2026-12-01');
+  assert.equal(getHydratedSherErpCashSession()?.status, 'Open');
+  assert.equal(cashSessions.length, 1);
+  assert.equal(accountTransfers.length, 1);
+  assert.equal(accountTransfers[0].amount, 25000);
+  assert.equal(profitSummary.find(p => p.label === 'Revenue')?.value, 24500);
+  assert.equal(expenseBreakdown.find(e => e.name === 'Rent')?.value, 18000);
   assert.equal(dashboardMetrics.todaySales.value, 24500);
   assert.equal(dashboardMetrics.cash.value, 48600);
   assert.equal(dashboardMetrics.cash.bank, 145000);
@@ -216,8 +273,27 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   assert.ok(!prodSnap.products.some(p => p.name.includes('PVC Pipe')), 'Hardcoded sample products must be cleared');
 
   const partySnap = getPartyPreviewSnapshot();
-  assert.equal(partySnap.parties.length, 1);
+  assert.equal(partySnap.parties.length, 2);
   assert.equal(partySnap.parties[0].name, 'Rahim Traders');
+  assert.equal(partySnap.parties[1].name, 'Shapla Transport');
+  assert.deepEqual(partySnap.parties[1].roles, ['Vendor']);
+
+  // 1b. Verify Part 2 write hooks (bank account create, sales return, cash session start/close)
+  updateFinancePreview('accounts', accs => [
+    ...accs,
+    { id: 'BNK-NEW', name: 'City Bank', type: 'Bank', institution: 'City Bank', number: '9988', balance: 5000, openingBalance: 5000, status: 'Active', lastActivity: 'Now' },
+  ]);
+  updateSalesPreview('returns', items => [
+    { id: 'RTN-1', date: '01 Dec 2026', customer: 'Rahim Traders', invoices: ['INV-000101'], items: 'Rod x1', amount: 96.5, settlement: 'Adjust due' },
+    ...items,
+  ]);
+  persistSherErpCashSessionStart('op-cs-start', 1500, 'Morning float');
+  persistSherErpCashSessionClose('op-cs-close', 2450, 'Matched');
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/bank/accounts' && w.body.accountName === 'City Bank'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/returns/batch' && w.body.returnId === 'RTN-1'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/cash-session/start' && w.body.operationId === 'op-cs-start'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/cash-session/close' && w.body.operationId === 'op-cs-close'));
 
   const salesSnap = getSalesPreviewSnapshot();
   assert.equal(salesSnap.invoices.length, 1);
@@ -226,7 +302,7 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   assert.equal(availablePurchases().length, 1);
   assert.equal(availablePurchases()[0].ref, 'PUR-000010');
   assert.equal(getExpensePreviewSnapshot().expenses.length, 1);
-  assert.equal(getFinancePreviewSnapshot().accounts.length, 2);
+  assert.equal(getFinancePreviewSnapshot().accounts.length, 3);
   assert.ok(await db.getSnapshot(LIVE_SNAPSHOT_KEY));
 
   // 2. Offline restore works without hitting network

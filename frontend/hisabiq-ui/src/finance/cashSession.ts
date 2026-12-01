@@ -12,6 +12,7 @@ export class CashSessionStore{
  private operations=new Map<string,string>();
  private tenantId:string;
  constructor(tenantId:string){this.tenantId=tenantId;}
+ hydrate(sessions: readonly CashSession[]){this.sessions=sessions.map(s=>({...s,tenantId:this.tenantId,movements:s.movements.map(m=>({...m}))}));this.revision++;}
  snapshot(){return Object.freeze({revision:this.revision,sessions:Object.freeze(this.sessions.map(s=>Object.freeze({...s,movements:Object.freeze(s.movements.map(m=>Object.freeze({...m})))})))});}
  private authorize(a:CashAuthority,permission:string){if(a.tenantId!==this.tenantId)throw Error('Wrong tenant.');if(!a.enabled)throw Error('Cash sessions are disabled.');if(!a.actorId||!a.permissions.includes('cash.daily.view')||!a.permissions.includes(permission))throw Error('Cash permission denied.');}
  private guard(a:CashAuthority,cmd:{revision:number;operationId:string},permission:string,kind:string){this.authorize(a,permission);const fingerprint=JSON.stringify({kind,actor:a.actorId,cmd});const old=this.operations.get(cmd.operationId);if(old){if(old!==fingerprint)throw Error('Operation identity belongs to another intent.');return null;}if(!cmd.operationId)throw Error('Operation identity required.');if(cmd.revision!==this.revision)throw Error('Cash revision changed. Review and retry.');return fingerprint;}

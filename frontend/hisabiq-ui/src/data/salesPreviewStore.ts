@@ -15,8 +15,8 @@ export const getSalesPreviewSnapshot=()=>snapshot;
 export function subscribeSalesPreview(listener:()=>void) {
   listeners.add(listener);return ()=>{listeners.delete(listener);};
 }
-let salesWriteHook: ((key: keyof SalesPreview, next: SalesPreview) => void) | null = null;
-export function setSalesWriteHook(hook: ((key: keyof SalesPreview, next: SalesPreview) => void) | null): void {
+let salesWriteHook: ((key: keyof SalesPreview, next: SalesPreview, prev: SalesPreview) => void) | null = null;
+export function setSalesWriteHook(hook: ((key: keyof SalesPreview, next: SalesPreview, prev: SalesPreview) => void) | null): void {
   salesWriteHook = hook;
 }
 export function hydrateSalesStore(next: Partial<SalesPreview>): void {
@@ -30,9 +30,10 @@ export function hydrateSalesStore(next: Partial<SalesPreview>): void {
   for (const listener of listeners) listener();
 }
 export function updateSalesPreview<K extends keyof SalesPreview>(key:K,update:(items:SalesPreview[K])=>SalesPreview[K]) {
+  const prev = snapshot;
   snapshot={...snapshot,[key]:update(snapshot[key])};
   for(const listener of listeners)listener();
-  salesWriteHook?.(key, snapshot);
+  salesWriteHook?.(key, snapshot, prev);
 }
 export function saveSaleTemplate(template:Omit<SaleTemplate,'id'|'lastUsed'>,expected?:SaleTemplate):SaleTemplate {
   if(!template.name.trim()||!template.lines.length||!Number.isFinite(template.total)||template.total<0)
