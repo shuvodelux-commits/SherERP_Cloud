@@ -499,11 +499,11 @@ test('Phase 1–8 + SB-01 Playwright (1440px & 390px): /hisabiq boots with API b
     assert.match(purchasesText, /৳44,000/);
     await snap(page, '15-desktop-1440-purchases-online.png');
 
-    // 7. Spot-check Coming Soon modules
+    // 7. Spot-check Coming Soon modules (case-insensitive because badge uses CSS uppercase)
     const gatedChecks = [
-      ['#/app/quotations', /Coming Soon[\s\S]*Quotations & Estimates/],
-      ['#/app/finance?tab=cheques', /Coming Soon[\s\S]*Cheques Register/],
-      ['#/app/accounts?tab=trial', /Coming Soon[\s\S]*Double-Entry GL/],
+      ['#/app/quotations', /Coming Soon[\s\S]*Quotations & Estimates/i],
+      ['#/app/finance?tab=cheques', /Coming Soon[\s\S]*Cheques Register/i],
+      ['#/app/accounts?tab=trial', /Coming Soon[\s\S]*Double-Entry GL/i],
     ];
     for (const [hash, expectedRe] of gatedChecks) {
       await page.evaluate(h => { window.location.hash = h; }, hash);
