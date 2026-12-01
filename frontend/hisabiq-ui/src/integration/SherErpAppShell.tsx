@@ -30,6 +30,7 @@ import { SherErpConnectedModeScope, useSession } from './SessionProvider.tsx';
 import { resolveSherErpModule, SHERERP_GATED_FEATURES } from './moduleRegistry.ts';
 import { installSherErpFetchBridge } from './shererp-api-bridge.ts';
 import { registerSherErpProductsBridge } from './shererp-products-bridge.ts';
+import { registerSherErpPosSalesBridge } from './shererp-pos-sales-bridge.ts';
 import {
   fetchSherErpDashboard,
   type SherErpDashboardResult,
@@ -37,11 +38,16 @@ import {
 import { SherErpPartiesWorkspace } from './SherErpPartiesWorkspace.tsx';
 import { SherErpFinanceWorkspace } from './SherErpFinanceWorkspace.tsx';
 import { SherErpSettingsWorkspace } from './SherErpSettingsWorkspace.tsx';
-import { SherErpSalesWorkspace } from './SherErpSalesWorkspace.tsx';
 import { SherErpPurchasesWorkspace } from './SherErpPurchasesWorkspace.tsx';
 
 const ConnectedProductsWorkspace = lazy(() =>
   import('./ConnectedProductsWorkspace.tsx').then(m => ({ default: m.ConnectedProductsWorkspace })),
+);
+const ConnectedPosWorkspace = lazy(() =>
+  import('./ConnectedPosWorkspace.tsx').then(m => ({ default: m.ConnectedPosWorkspace })),
+);
+const ConnectedSalesWorkspace = lazy(() =>
+  import('./ConnectedSalesWorkspace.tsx').then(m => ({ default: m.ConnectedSalesWorkspace })),
 );
 
 function formatMoney(amount: number, symbol: string): string {
@@ -81,9 +87,11 @@ export function SherErpAppShell() {
   useEffect(() => {
     if (mode !== 'shererp') return;
     const uninstallProducts = registerSherErpProductsBridge();
+    const uninstallPosSales = registerSherErpPosSalesBridge();
     const uninstallFetch = installSherErpFetchBridge({ syncEngine });
     return () => {
       uninstallFetch();
+      uninstallPosSales();
       uninstallProducts();
     };
   }, [mode, syncEngine]);
@@ -163,8 +171,8 @@ function SherErpOfflineBar() {
             <span className="inline-flex items-center gap-1.5 font-medium">
               <WifiOff className="size-3.5" aria-hidden="true" />
               {text(
-                'Offline mode · Cached workspace active (Delete/Edit/Close Day/Settings locked)',
-                'অফলাইন মোড · ক্যাশড ডেটা চালু (ডিলিট/এডিট/ক্লোজ ডে/সেটিংস বন্ধ)',
+                'Offline mode · Main Counter local-first ledger active (Close Day/Settings locked)',
+                'অফলাইন মোড · মেইন কাউন্টার লোকাল লেজার চালু (ক্লোজ ডে/সেটিংস বন্ধ)',
               )}
             </span>
           )}
@@ -300,16 +308,24 @@ function SherErpShellFrame() {
                   <ConnectedProductsWorkspace />
                 </Suspense>
               </SherErpConnectedModeScope>
+            ) : moduleInfo.id === 'pos' ? (
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading POS…', 'পিওএস লোড হচ্ছে…')}</div>}>
+                  <ConnectedPosWorkspace />
+                </Suspense>
+              </SherErpConnectedModeScope>
+            ) : moduleInfo.id === 'sales' ? (
+              <SherErpConnectedModeScope>
+                <Suspense fallback={<div className="p-6 text-xs text-ink-500">{text('Loading Sales…', 'বিক্রি লোড হচ্ছে…')}</div>}>
+                  <ConnectedSalesWorkspace />
+                </Suspense>
+              </SherErpConnectedModeScope>
             ) : moduleInfo.id === 'parties' ? (
               <SherErpPartiesWorkspace />
             ) : moduleInfo.id === 'finance' ? (
               <SherErpFinanceWorkspace />
             ) : moduleInfo.id === 'settings' ? (
               <SherErpSettingsWorkspace />
-            ) : moduleInfo.id === 'sales' ? (
-              <SherErpSalesWorkspace initialTab="history" />
-            ) : moduleInfo.id === 'pos' ? (
-              <SherErpSalesWorkspace initialTab="pos" />
             ) : moduleInfo.id === 'purchases' ? (
               <SherErpPurchasesWorkspace />
             ) : (

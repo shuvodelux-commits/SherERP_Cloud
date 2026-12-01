@@ -6,6 +6,7 @@
  * - Uses HttpOnly cookie auth (`credentials: 'same-origin'`) and strips Bearer tokens.
  * - Fails closed on `401`/`403` without serving stale IndexedDB snapshots.
  * - Caches translated GET responses in IndexedDB (`shererp-offline-v1`) for offline reads.
+ * - Enforces 5A Cash Session close guard when offline FIFO outbox has pending items.
  * - Supports modular route registration (`registerSherErpRouteHandler`) for SB-02..SB-05.
  */
 import {
@@ -176,6 +177,20 @@ async function handleCashDayMutation(
     return jsonResponse(
       { message: 'Cash session actions require an active online connection.' },
       503,
+    );
+  }
+  // 5A: Never allow Close Day while offline FIFO outbox still has unsynced sales/writes
+  if (
+    ownerPath === '/api/owner/cash-session/close' &&
+    ctx.syncEngine &&
+    ctx.syncEngine.getSnapshot().pendingCount > 0
+  ) {
+    return jsonResponse(
+      {
+        message: 'Sync all pending offline sales before closing the Cash Session.',
+        code: 'OFFLINE_OUTBOX_NOT_EMPTY',
+      },
+      409,
     );
   }
   const res = await ctx.ownerFetch(ownerPath, {
