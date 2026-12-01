@@ -74,10 +74,10 @@ Under **Workers & Pages → shererp → Settings → Builds**:
 
 **Production branch:** `main`. **Root directory:** `/`.
 
-**Build command** (this is the missing operation):
+**Build command** (builds both Classic ERP `/app` into `dist-owner/` and the HisabIQ React UI PWA `/hisabiq` into `dist-owner/hisabiq/`, then generates `wrangler.shop-user.jsonc`):
 
 ```bash
-npm run build:owner-frontend && node scripts/build-shop-user-deploy.mjs --generate
+npm run build:owner-frontend && npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund && npm run build:hisabiq-ui && node scripts/build-shop-user-deploy.mjs --generate
 ```
 
 **Deploy command** (keep what you already entered):
@@ -89,7 +89,7 @@ npx wrangler@4.161.0 deploy --config wrangler.shop-user.jsonc
 The generated root file contains:
 
 - `name:shererp`, `main:src/m03-owner-redemption-worker.js`
-- `assets.directory:dist-owner` with Worker-first routing
+- `assets.directory:dist-owner` with Worker-first routing (serving both `/app` and `/hisabiq`)
 - `CONTROL_DB` and `PLATFORM_PILOT_DB` D1 bindings from validated inputs
 - `OWNER_INGRESS` rate-limit binding
 - `OWNER_AUTH_ORIGIN=https://shererp.hisab.workers.dev`
@@ -129,6 +129,7 @@ prints only a generic blocker message rather than the account IDs.
 node --test tests/contract/shop-user-cloudflare-build.test.mjs tests/contract/port-p5-shop-user-login.test.mjs
 npm test
 npm run build:owner-frontend
+npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund && npm run build:hisabiq-ui
 ```
 
 Do not run `wrangler deploy` from GitHub Actions or another environment;
@@ -340,10 +341,10 @@ A separate, opt-in protected release value `FIRST_SHOP_CORE_MVP_REFRESH` now acc
 
 
 1. Check the most recent failing **Workers Builds: shererp** check and open its **Details → Build log**. This is necessary to distinguish the protected SHA gate from Cloudflare build-minute limits or unrelated installer/permission errors. Do not infer the error solely from the GitHub summary.
-2. Confirm Cloudflare **Workers & Pages → shererp → Settings → Builds** is connected to `shuvodelux-commits/SherERP_Cloud`, branch `main`, root `/`. Leave the existing build/deploy commands unchanged:
+2. Confirm Cloudflare **Workers & Pages → shererp → Settings → Builds** is connected to `shuvodelux-commits/SherERP_Cloud`, branch `main`, root `/`. Use the updated Build command (which also compiles `dist-owner/hisabiq/`) and keep the existing Deploy command unchanged:
 
    ```bash
-   npm run build:owner-frontend && node scripts/build-shop-user-deploy.mjs --generate
+   npm run build:owner-frontend && npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund && npm run build:hisabiq-ui && node scripts/build-shop-user-deploy.mjs --generate
    npx wrangler@4.161.0 deploy --config wrangler.shop-user.jsonc
    ```
 
@@ -380,10 +381,29 @@ Before setting these values, confirm this is the **already-activated first Shop*
 
 - The pre-existing `SHERERP_FIRST_SHOP_CORE_RELEASE_COMMIT` and `SHERERP_FIRST_SHOP_CORE_READINESS_JSON` values are **not used** in `DEVELOPMENT_AUTO`; they do not need updating after each merge. They may be removed from Build variables to avoid confusion. This is a single account-owner mode choice, not a SHA pin.
 - **Leave all original Cloudflare Builder variables unchanged** (existing account, D1 names/UUIDs, `SHERERP_SHOP_ID`, `SHERERP_SHOP_MARKER`, Google client, `OWNER_INGRESS` and `SHERERP_OWNER_LOGIN_RELEASE=OWNER_LOGIN_ONLY_APPROVED`). Never create/rebind or delete either existing D1. The main-only, Owner-auth and protected deployment-owner checks remain active.
-- **Keep the current Build command** `npm run build:owner-frontend && node scripts/build-shop-user-deploy.mjs --generate` and the existing **Cloudflare Builds-only Deploy command** `npx wrangler@4.161.0 deploy --config wrangler.shop-user.jsonc`. Do not manually run the deploy command on a local machine or create another GitHub Actions deployment owner. Avoid branch previews with private D1 bindings; only configured main builds use this profile.
+- **Update the Build command** to `npm run build:owner-frontend && npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund && npm run build:hisabiq-ui && node scripts/build-shop-user-deploy.mjs --generate` (keeping the existing **Cloudflare Builds-only Deploy command** `npx wrangler@4.161.0 deploy --config wrangler.shop-user.jsonc`). Do not manually run the deploy command on a local machine or create another GitHub Actions deployment owner. Avoid branch previews with private D1 bindings; only configured main builds use this profile.
 - Development mode produces the **same full approved core Worker profile** as the protected `FIRST_SHOP_CORE_MVP_REFRESH` mode: Catalog, Clean Products, Write Grants, credit Purchase, Cash POS ON; Cash Return, Supplier Cash Pay, public Redemption and Owner Support Audit OFF. It does **not** unlock incomplete credit Sales, split payments, multi-unit SQL, cross-role accounting, privileged staff access or any disabled posting capability.
 - After this mode is enabled, subsequent `main` commits can compile and be published by the existing Cloudflare Builds integration **without updating the protected release SHA**. Successful GitHub tests do not prove a Cloudflare build succeeded: check actual Build History and active Worker version, D1 binding IDs and disabled flags, then sign in with the correct Owner account and verify the latest screens.
 - On `RELEASE_DEVELOPMENT_CONFIRMATION_REQUIRED`, set the one-time exact confirmation; on `RELEASE_BUILD_CONTEXT_INVALID` check the production branch/build context; on `RELEASE_SHOP_MANIFEST_INVALID` validate existing build-time Shop IDs privately. Other Build failures (npm, missing variables, incompatible Wrangler config, Cloudflare permissions) still require the *actual Build log*. This change is not a blanket bypass of deployment errors.
 - If the active Worker/D1 bindings or auth/financial behavior change unexpectedly, stop development builds, revert the Worker **version** using reviewed Cloudflare history, and reconcile business data without restoring a D1 snapshot over subsequent writes.
 
 **When ready for commercial production:** Stop development auto-deploys and remove `SHERERP_DEVELOPMENT_CORE_CONFIRMATION`. Set `SHERERP_FIRST_SHOP_CORE_RELEASE=FIRST_SHOP_CORE_MVP_REFRESH` only with separately approved final `main` SHA in `SHERERP_FIRST_SHOP_CORE_RELEASE_COMMIT`, fresh actual read-only `SHERERP_FIRST_SHOP_CORE_READINESS_JSON`, M03/M10/M11 backups and restore rehearsal, two-Shop tenant-isolation acceptance, exact original RPC/finance parity and independent security/accounting signoff. Then use reviewed, explicit releases instead of automatic core updates. **Development build success is never production GO.**
+
+## 1 December 2026 — HisabIQ React UI (`/hisabiq`) Cloudflare Builds command update
+
+Phases 1–8 of the HisabIQ React UI integration (PRs #955–#962, merged to `main` at `a96df566e3ce86af0146c8104b225f24ac3f2cb6`) serve the offline-capable React PWA under `/hisabiq` from `dist-owner/hisabiq/` via `src/m03-owner-redemption-worker.js`.
+
+- **Why `build:hisabiq-ui` stays separate from `build:owner-frontend`:** Six existing GitHub Actions workflows only install root `node_modules` and invoke `npm run build:owner-frontend`. Because `scripts/build-hisabiq-react.mjs` executes `frontend/hisabiq-ui/node_modules/.bin/vite`, keeping `build:hisabiq-ui` separate preserves those CI jobs without requiring `frontend/hisabiq-ui` installs on backend-only workflows.
+- **One-time Cloudflare Workers Builds update** (Cloudflare Dashboard → **Workers & Pages → shererp → Settings → Builds**):
+  - **Build command:**
+    ```bash
+    npm run build:owner-frontend && npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund && npm run build:hisabiq-ui && node scripts/build-shop-user-deploy.mjs --generate
+    ```
+  - **Deploy command (unchanged):**
+    ```bash
+    npx wrangler@4.161.0 deploy --config wrangler.shop-user.jsonc
+    ```
+- **Post-deploy `/hisabiq` acceptance checklist:**
+  1. Unauthenticated `GET /hisabiq`, `/hisabiq/sw.js`, `/hisabiq/manifest.webmanifest`, and `/hisabiq/assets/*` fail closed (redirect/401).
+  2. Signed-in Shop Owner loads `/hisabiq` cleanly across Dashboard, Products & FIFO Lots, Parties, Finance & Expenses, Settings (all 6 `HisabIQ_ui` invoice designs unlocked), Sales/POS (6-design invoice print modal), and Purchases.
+  3. Service Worker registers with scope `/hisabiq`, offline reload restores cached IndexedDB snapshots, and offline POS/Purchase drafts queue in the FIFO outbox and replay automatically on reconnect.
