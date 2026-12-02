@@ -1,0 +1,399 @@
+/**
+ * M03/M09: Unified Audit Ledger, Recycle Bin (with Safe Restore) & Live Operational Alerts Engine.
+ * All writes enforce SQL-time `shop_identity` + `shop_owner_write_grant` authority.
+ */
+import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
+
+const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
+  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
+  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
+    AND g.enabled=1 AND g.token_hash=?
+    AND g.expires_at_ms > ${NOW_SQL})`;
+
+function clean(value, maxLen) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') return null;
+  const s = value.trim();
+  if (s.length > maxLen || /[\u0000-\u001f\u007f]/.test(s)) return null;
+  return s;
+}
+
+async function hasTable(db, name) {
+  const row = await db.prepare(
+    "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+  ).bind(name).first().catch(() => null);
+  return row?.ok === 1;
+}
+
+async function authContext(scope, token) {
+  if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
+  const tokenHash = await hashOpaqueSessionToken(token);
+  if (!tokenHash) return null;
+  return {
+    db: scope.shopDb,
+    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
+  };
+}
+
+/** Appends an immutable business audit event into `owner_audit_events`. */
+export async function recordOwnerAuditEvent(
+  scope,
+  { token, ownerSubject, sourceModule, action, referenceId = '', summaryText, payload = {}, nowMs = Date.now() } = {},
+) {
+  const mod = clean(sourceModule, 64);
+  const act = clean(action, 64);
+  const ref = clean(referenceId, 64);
+  const summary = clean(summaryText, 300);
+  if (!mod || !act || ref === null || !summary) {
+    return { status: 'invalid', message: 'Valid sourceModule, action, and summaryText are required.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const eventId = nextOwnerRecordId('AUD-', nowMs);
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const [ins, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_audit_events(
+        event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${AUTH}
+      RETURNING event_id
+    `).bind(eventId, mod, act, ref, actorId, summary, JSON.stringify(payload || {}), nowMs, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+
+  if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (ins?.results?.length !== 1) return { status: 'unavailable' };
+  return { status: 'created', eventId };
+}
+
+/** Unified chronological audit ledger across direct audit events, warranty, imports, and deletions. */
+export async function readOwnerAuditLedger(db, { sourceFilter = 'ALL', limit = 100 } = {}) {
+  const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 300 ? limit : 100;
+  const filter = typeof sourceFilter === 'string' && sourceFilter.trim() && sourceFilter !== 'ALL'
+    ? sourceFilter.trim().toLowerCase()
+    : null;
+
+  const events = [];
+
+  if (await hasTable(db, 'owner_audit_events')) {
+    const res = await db.prepare(`
+      SELECT event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+      FROM owner_audit_events ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
+    `).bind(safeLimit).all();
+    for (const r of res?.results || []) {
+      events.push({
+        id: r.event_id,
+        source: r.source_module,
+        action: r.action,
+        reference: r.reference_id,
+        actor: r.actor_id,
+        summary: r.summary_text,
+        createdAtMs: r.created_at_ms,
+      });
+    }
+  }
+
+  if (await hasTable(db, 'owner_warranty_events')) {
+    const res = await db.prepare(`
+      SELECT sequence, case_id, action, from_status, to_status, notes_text, actor_id, created_at_ms
+      FROM owner_warranty_events ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
+    `).bind(safeLimit).all();
+    for (const r of res?.results || []) {
+      events.push({
+        id: `WRN-EV-${r.sequence}`,
+        source: 'warranty',
+        action: r.action,
+        reference: r.case_id,
+        actor: r.actor_id,
+        summary: `${r.case_id}: ${r.from_status ? `${r.from_status} → ` : ''}${r.to_status}${r.notes_text ? ` (${r.notes_text})` : ''}`,
+        createdAtMs: r.created_at_ms,
+      });
+    }
+  }
+
+  if (await hasTable(db, 'owner_import_batches')) {
+    const res = await db.prepare(`
+      SELECT batch_id, import_kind, file_name, total_rows, imported_rows, skipped_rows, error_rows, actor_id, created_at_ms
+      FROM owner_import_batches ORDER BY created_at_ms DESC LIMIT ?
+    `).bind(safeLimit).all();
+    for (const r of res?.results || []) {
+      events.push({
+        id: r.batch_id,
+        source: 'import',
+        action: `IMPORT_${String(r.import_kind).toUpperCase()}`,
+        reference: r.batch_id,
+        actor: r.actor_id,
+        summary: `${r.file_name || 'CSV'}: ${r.imported_rows}/${r.total_rows} imported (${r.skipped_rows} skipped, ${r.error_rows} errors)`,
+        createdAtMs: r.created_at_ms,
+      });
+    }
+  }
+
+  if (await hasTable(db, 'owner_delete_log')) {
+    const res = await db.prepare(`
+      SELECT sequence, delete_id, module_key, record_id, display_name, reason_text, actor_id, created_at_ms
+      FROM owner_delete_log ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
+    `).bind(safeLimit).all().catch(() => ({ results: [] }));
+    for (const r of res?.results || []) {
+      events.push({
+        id: r.delete_id || `DEL-${r.sequence}`,
+        source: 'delete',
+        action: 'DELETE_RECORD',
+        reference: r.record_id,
+        actor: r.actor_id,
+        summary: `Deleted ${r.module_key} ${r.record_id}${r.display_name ? ` (${r.display_name})` : ''}${r.reason_text ? ` — ${r.reason_text}` : ''}`,
+        createdAtMs: r.created_at_ms,
+      });
+    }
+  }
+
+  const filtered = filter
+    ? events.filter(e => String(e.source || '').toLowerCase() === filter)
+    : events;
+  filtered.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  return { events: filtered.slice(0, safeLimit), total: filtered.length };
+}
+
+/** Recycle Bin reader combining soft-deleted products, purchase drafts, and owner_delete_log entries. */
+export async function readOwnerRecycleBin(db, { limit = 100 } = {}) {
+  const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 200 ? limit : 100;
+  const items = [];
+
+  if (await hasTable(db, 'products')) {
+    const res = await db.prepare(`
+      SELECT product_id, product_name, category_name, selling_price_text
+      FROM products WHERE is_deleted = 1 ORDER BY product_id DESC LIMIT ?
+    `).bind(safeLimit).all();
+    for (const r of res?.results || []) {
+      items.push({
+        kind: 'product',
+        recordId: r.product_id,
+        title: r.product_name,
+        subtitle: `${r.category_name} · ৳${r.selling_price_text}`,
+        restorable: true,
+        deletedAtMs: 0,
+      });
+    }
+  }
+
+  if (await hasTable(db, 'owner_purchase_drafts')) {
+    const res = await db.prepare(`
+      SELECT draft_id, supplier_name, purchase_date, updated_at_ms
+      FROM owner_purchase_drafts WHERE status = 'Deleted'
+      ORDER BY updated_at_ms DESC LIMIT ?
+    `).bind(safeLimit).all();
+    for (const r of res?.results || []) {
+      items.push({
+        kind: 'purchase_draft',
+        recordId: r.draft_id,
+        title: `Purchase Draft ${r.draft_id}`,
+        subtitle: `${r.supplier_name || 'Unassigned Supplier'}${r.purchase_date ? ` · ${r.purchase_date}` : ''}`,
+        restorable: true,
+        deletedAtMs: r.updated_at_ms,
+      });
+    }
+  }
+
+  if (await hasTable(db, 'owner_delete_log')) {
+    const res = await db.prepare(`
+      SELECT sequence, delete_id, module_key, record_id, display_name, reason_text, created_at_ms
+      FROM owner_delete_log ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
+    `).bind(safeLimit).all().catch(() => ({ results: [] }));
+    for (const r of res?.results || []) {
+      items.push({
+        kind: 'audit_delete',
+        deleteId: r.delete_id || `DEL-${r.sequence}`,
+        moduleKey: r.module_key,
+        recordId: r.record_id,
+        title: `${r.module_key} ${r.record_id}${r.display_name ? ` · ${r.display_name}` : ''}`,
+        subtitle: r.reason_text || 'Deleted record (immutable financial reversal)',
+        restorable: false,
+        deletedAtMs: r.created_at_ms,
+      });
+    }
+  }
+
+  return { items: items.slice(0, safeLimit), count: items.length };
+}
+
+/** Safely restores soft-deleted non-financial records (products & purchase drafts) and logs an immutable audit event. */
+export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, kind, recordId, nowMs = Date.now() } = {}) {
+  const cleanId = clean(recordId, 64);
+  if (!cleanId || !['product', 'purchase_draft'].includes(kind)) {
+    return { status: 'invalid', message: 'Only soft-deleted products and purchase drafts can be restored.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const eventId = nextOwnerRecordId('AUD-', nowMs);
+
+  const restoreStmt = kind === 'product'
+    ? auth.db.prepare(`
+        UPDATE products SET is_deleted = 0, status = 'Active', record_version = record_version + 1
+        WHERE product_id = ? AND is_deleted = 1 AND ${AUTH}
+        RETURNING product_id
+      `).bind(cleanId, ...auth.bindings)
+    : auth.db.prepare(`
+        UPDATE owner_purchase_drafts SET status = 'Draft', actor_id = ?, updated_at_ms = ?
+        WHERE draft_id = ? AND status = 'Deleted' AND ${AUTH}
+        RETURNING draft_id
+      `).bind(actorId, nowMs, cleanId, ...auth.bindings);
+
+  const [restored, , gate] = await auth.db.batch([
+    restoreStmt,
+    auth.db.prepare(`
+      INSERT INTO owner_audit_events(
+        event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+      )
+      SELECT ?, 'recycle_bin', 'RESTORE', ?, ?, ?, ?, ?
+      WHERE ${AUTH}
+    `).bind(
+      eventId, cleanId, actorId, `Restored ${kind} ${cleanId} from Recycle Bin`,
+      JSON.stringify({ kind, recordId: cleanId }), nowMs, ...auth.bindings,
+    ),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+
+  if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (restored?.results?.length !== 1) return { status: 'not-found', message: 'Deleted record not found.' };
+  return { status: 'restored', kind, recordId: cleanId, auditEventId: eventId };
+}
+
+/** Computes live operational alerts (Low Stock, Overdue Warranties, Unpriced Lots). */
+export async function readOwnerOperationalAlerts(db, { nowMs = Date.now(), todayIso } = {}) {
+  const today = todayIso || new Date(nowMs + 6 * 3600_000).toISOString().slice(0, 10);
+  const alerts = [];
+
+  const dismissed = new Map();
+  if (await hasTable(db, 'owner_alert_dismissals')) {
+    const res = await db.prepare('SELECT alert_key, snooze_until_ms FROM owner_alert_dismissals').all();
+    for (const r of res?.results || []) {
+      dismissed.set(r.alert_key, Number(r.snooze_until_ms || 0));
+    }
+  }
+  const isDismissed = key => {
+    if (!dismissed.has(key)) return false;
+    const snooze = dismissed.get(key);
+    return snooze === 0 || snooze > nowMs;
+  };
+
+  // 1. Low stock products
+  if (await hasTable(db, 'products')) {
+    const hasMvpStock = await hasTable(db, 'owner_mvp_product_stock');
+    const stockSql = hasMvpStock
+      ? `SELECT p.product_id, p.product_name, CAST(p.minimum_stock_text AS REAL) AS min_stock,
+                COALESCE(s.quantity_micro / 1000000.0, CAST(p.opening_stock_text AS REAL), 0) AS current_stock
+         FROM products p
+         LEFT JOIN owner_mvp_product_stock s ON s.product_id = p.product_id
+         WHERE p.is_deleted = 0 AND p.status = 'Active' AND CAST(p.minimum_stock_text AS REAL) > 0
+           AND COALESCE(s.quantity_micro / 1000000.0, CAST(p.opening_stock_text AS REAL), 0) <= CAST(p.minimum_stock_text AS REAL)
+         LIMIT 50`
+      : `SELECT product_id, product_name, CAST(minimum_stock_text AS REAL) AS min_stock,
+                CAST(opening_stock_text AS REAL) AS current_stock
+         FROM products
+         WHERE is_deleted = 0 AND status = 'Active' AND CAST(minimum_stock_text AS REAL) > 0
+           AND CAST(opening_stock_text AS REAL) <= CAST(minimum_stock_text AS REAL)
+         LIMIT 50`;
+
+    const res = await db.prepare(stockSql).all().catch(() => ({ results: [] }));
+    for (const r of res?.results || []) {
+      const key = `low_stock:${r.product_id}`;
+      alerts.push({
+        alertKey: key,
+        category: 'inventory',
+        severity: Number(r.current_stock) <= 0 ? 'critical' : 'warning',
+        title: `Low stock: ${r.product_name}`,
+        message: `Current stock ${r.current_stock} is at or below minimum ${r.min_stock}.`,
+        referenceId: r.product_id,
+        acknowledged: isDismissed(key),
+      });
+    }
+  }
+
+  // 2. Overdue warranty cases
+  if (await hasTable(db, 'owner_warranty_cases')) {
+    const res = await db.prepare(`
+      SELECT case_id, customer_name, product_name, expected_date, status
+      FROM owner_warranty_cases
+      WHERE status NOT IN ('Delivered', 'Rejected') AND expected_date <> '' AND expected_date < ?
+      ORDER BY expected_date ASC LIMIT 50
+    `).bind(today).all();
+    for (const r of res?.results || []) {
+      const key = `warranty_overdue:${r.case_id}`;
+      alerts.push({
+        alertKey: key,
+        category: 'warranty',
+        severity: 'warning',
+        title: `Overdue warranty ${r.case_id}`,
+        message: `${r.customer_name} · ${r.product_name} was due ${r.expected_date} (${r.status}).`,
+        referenceId: r.case_id,
+        acknowledged: isDismissed(key),
+      });
+    }
+  }
+
+  // 3. Unpriced stock lots
+  if (await hasTable(db, 'owner_mvp_stock_lots')) {
+    const row = await db.prepare(
+      'SELECT COUNT(*) AS n FROM owner_mvp_stock_lots WHERE unit_cost_paisa = 0 AND qty_micro > 0',
+    ).first().catch(() => null);
+    if (Number(row?.n || 0) > 0) {
+      const key = 'unpriced_stock_lots';
+      alerts.push({
+        alertKey: key,
+        category: 'inventory',
+        severity: 'warning',
+        title: `${row.n} unpriced stock lot(s)`,
+        message: 'Set unit purchase costs on unpriced lots so profit & valuation reports stay accurate.',
+        referenceId: 'LOTS',
+        acknowledged: isDismissed(key),
+      });
+    }
+  }
+
+  return {
+    alerts,
+    unreadCount: alerts.filter(a => !a.acknowledged).length,
+    totalCount: alerts.length,
+  };
+}
+
+export async function acknowledgeOwnerAlert(
+  scope,
+  { token, ownerSubject, alertKey, snoozeMinutes = 0, nowMs = Date.now() } = {},
+) {
+  const key = clean(alertKey, 160);
+  const mins = Number(snoozeMinutes || 0);
+  if (!key || key.length < 3 || !Number.isSafeInteger(mins) || mins < 0 || mins > 43200) {
+    return { status: 'invalid', message: 'Valid alertKey and optional snoozeMinutes (0–43200) are required.' };
+  }
+  const auth = await authContext(scope, token);
+  if (!auth) return { status: 'denied' };
+
+  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const snoozeUntilMs = mins > 0 ? nowMs + mins * 60_000 : 0;
+
+  const [saved, gate] = await auth.db.batch([
+    auth.db.prepare(`
+      INSERT INTO owner_alert_dismissals(alert_key, dismissed_by, dismissed_at_ms, snooze_until_ms)
+      SELECT ?, ?, ?, ?
+      WHERE ${AUTH}
+      ON CONFLICT(alert_key) DO UPDATE SET
+        dismissed_by = excluded.dismissed_by,
+        dismissed_at_ms = excluded.dismissed_at_ms,
+        snooze_until_ms = excluded.snooze_until_ms
+      RETURNING alert_key
+    `).bind(key, actorId, nowMs, snoozeUntilMs, ...auth.bindings),
+    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+  ]);
+
+  if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (saved?.results?.length !== 1) return { status: 'unavailable' };
+  return { status: 'acknowledged', alertKey: key, snoozeUntilMs };
+}

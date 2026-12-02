@@ -13,7 +13,7 @@
  * 4. When `SHOP_BOOTSTRAP_MIGRATION_SQL` is supplied in pool mode (automatically
  *    injected by `build-admin-control-deploy.mjs`), Approve automatically bootstraps
  *    the claimed `SHOP_POOL_01..09` D1 database (`shop_identity`, `shop_owner_write_grant`,
- *    and all ERP tables through `0030`) in bounded chunks, promotes `stage = 'ready'`
+ *    and all ERP tables through `0033`) in bounded chunks, promotes `stage = 'ready'`
  *    (firing the `0011` trigger to populate `platform_shop_bindings` and
  *    `platform_owner_gmail_approvals`), and sends the Brevo/Resend approval email.
  */
@@ -263,6 +263,7 @@ export async function approveBusinessSignup(
           databaseMarker,
           identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
           schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
+          upgradeSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.upgradeSql || [],
         });
         const readyRow = await controlDb.prepare(`
           UPDATE platform_shop_provisioning
@@ -324,9 +325,9 @@ export async function approveBusinessSignup(
 }
 
 /**
- * Super Admin only: idempotently initializes or repairs an already-approved
+ * Super Admin only: idempotently initializes or upgrades an already-approved
  * pool shop's D1 database (`shop_identity`, `shop_owner_write_grant`, full ERP
- * schema) and promotes `stage = 'allocated'` -> `'ready'` if needed.
+ * schema + additive upgrades) and promotes `stage = 'allocated'` -> `'ready'` if needed.
  */
 export async function bootstrapApprovedPoolShop(env, sessionToken, { shopId } = {}) {
   const controlDb = env?.CONTROL_DB;
@@ -370,6 +371,7 @@ export async function bootstrapApprovedPoolShop(env, sessionToken, { shopId } = 
       databaseMarker: prov.database_marker,
       identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
       schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
+      upgradeSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.upgradeSql || [],
     });
   } catch (err) {
     if (err?.message === 'SHOP_IDENTITY_CONFLICT') {
