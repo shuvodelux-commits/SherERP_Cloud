@@ -82,9 +82,9 @@ async function openFullControlDbWithShop() {
     .run(shopId, 'old.owner@gmail.com', 'super-admin-p3', now - 4000);
   sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
     .run(inviteHash, shopId, 'https://accounts.google.com', 'google-sub-owner-1', 'super-admin-p3', now - 3500, now + 60_000);
+  // 0005 trigger platform_shop_owner_access_on_acceptance automatically inserts platform_shop_owner_access(shop_id, 1)
   sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
     .run(shopId, inviteHash, 'https://accounts.google.com', 'google-sub-owner-1', now - 3000);
-  sqlite.prepare('INSERT INTO platform_shop_owner_access VALUES (?, 1)').run(shopId);
   sqlite.prepare('INSERT INTO platform_shop_owner_sessions(shop_id, token_hash, issued_at_ms) VALUES (?, ?, ?)')
     .run(shopId, '8'.repeat(64), now - 2000);
   sqlite.prepare(`
@@ -92,7 +92,7 @@ async function openFullControlDbWithShop() {
     VALUES (?, ?, 'google_gmail', 'old.owner@gmail.com', '01712345678', 'Active', 1, ?)
   `).run(crypto.randomUUID(), shopId, now - 2500);
 
-  return { sqlite, controlDb: createRealD1Adapter(sqlite), adminToken, shopId, close: () => sqlite.close() };
+  return { sqlite, controlDb: createRealD1Adapter(sqlite), adminToken, shopId, now, close: () => sqlite.close() };
 }
 
 test('Phase 3: 100k WebCrypto PBKDF2 Quick-PIN rejects weak PINs, binds to Trusted Device, and enforces 5-attempt 15m lockout', async () => {
@@ -106,8 +106,8 @@ test('Phase 3: 100k WebCrypto PBKDF2 Quick-PIN rejects weak PINs, binds to Trust
   assert.equal(await verifyOwnerQuickPin('492817', hashed), true);
   assert.equal(await verifyOwnerQuickPin('492818', hashed), false);
 
-  const { controlDb, shopId, close } = await openFullControlDbWithShop();
-  const baseNow = 1_800_000_000_000;
+  const { controlDb, shopId, now, close } = await openFullControlDbWithShop();
+  const baseNow = now + 10_000;
   try {
     const reg = await registerOwnerQuickPinAndDevice(controlDb, {
       shopId,
@@ -201,8 +201,8 @@ test('Phase 3: 100k WebCrypto PBKDF2 Quick-PIN rejects weak PINs, binds to Trust
 });
 
 test('Phase 3: Super Admin Freeze/Unfreeze and Owner Gmail Recovery kill all sessions/PINs/devices, bump security_epoch, log immutable audit, and send email', async () => {
-  const { sqlite, controlDb, adminToken, shopId, close } = await openFullControlDbWithShop();
-  const baseNow = 1_800_000_000_000;
+  const { sqlite, controlDb, adminToken, shopId, now, close } = await openFullControlDbWithShop();
+  const baseNow = now + 10_000;
   try {
     const reg = await registerOwnerQuickPinAndDevice(controlDb, {
       shopId,
