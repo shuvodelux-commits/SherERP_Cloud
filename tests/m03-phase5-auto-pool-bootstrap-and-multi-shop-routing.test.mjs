@@ -350,7 +350,7 @@ test('Phase 5 E2E: Signup -> Approve auto-bootstraps SHOP_POOL_01 & promotes rea
 
   // Shop B creates a product -> lands ONLY in SHOP_POOL_01 (0 rows in PLATFORM_PILOT_DB)
   const createProdB = await multiShopOwnerWorker.fetch(
-    new Request(OWNER_ORIGIN + '/api/owner/products', {
+    new Request(OWNER_ORIGIN + '/api/owner/catalog', {
       method: 'POST',
       headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: sessionCookieB },
       body: JSON.stringify({
