@@ -16,6 +16,7 @@ All new routes and UI panels ship **flag-OFF by default** on `main` and require 
 | Phase 2 — Public `/signup` & Admin `/control` Routes | `#974` | `src/ui/public-signup-page.js`, `src/modules/m03-public-signup-routes.js`, `src/ui/platform-control-mvp-page.js`, `src/modules/m03-platform-signup-admin-routes.js`, `frontend/hisabiq-ui/src/magic-saas/pages/saas/home/LiveApprovalQueueCard.tsx` |
 | Phase 3 — Trusted Device + Quick-PIN & Recovery/Freeze | `#975` | `staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql`, `src/auth/m04-owner-trusted-device-pin.js`, `src/auth/platform-owner-recovery.js`, `src/modules/m04-owner-quick-pin-routes.js` |
 | Phase 4 — Composed Admin Worker & Owner UI Wiring | `#976` | `src/m03-platform-control-center-worker.js`, `GET /api/owner/auth/capabilities`, `frontend/owner-auth/index.html`, `frontend/owner-auth/owner-auth.js` |
+| Zero-PC Admin Workers Builds Generator | This PR | `wrangler.admin-control-mvp.jsonc`, `scripts/build-admin-control-deploy.mjs`, `tests/contract/admin-control-cloudflare-build.test.mjs` |
 
 ---
 
@@ -23,8 +24,18 @@ All new routes and UI panels ship **flag-OFF by default** on `main` and require 
 
 > **Important:** `0012_hosted_shop_provisioning_journal.sql` is already applied on `shererp-platform-control-staging`. **Do not execute `0012` again.** Never store live database backups or encryption keys inside GitHub.
 
-Run from the authorized operator workstation (`wrangler@4.161.0`):
+### Option A — Browser-Only via Cloudflare D1 Console (Zero PC Required)
+1. Note the current UTC date and time (Cloudflare D1 Time Travel provides automatic 7-day point-in-time recovery on the Free plan).
+2. In Cloudflare Dashboard, open **Storage & Databases → D1 SQL database → `shererp-platform-control-staging` → Console**.
+3. Copy-paste and **Execute** `staging-migrations/platform-onboarding/0013_platform_signup_requests.sql`, then `staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql`.
+4. Verify integrity in the Console:
+   ```sql
+   PRAGMA quick_check;
+   PRAGMA foreign_key_check;
+   ```
+   Expect `ok` and zero foreign-key rows.
 
+### Option B — CLI via Wrangler (`wrangler@4.161.0`)
 ```bash
 git checkout main && git pull --ff-only
 
@@ -33,81 +44,40 @@ npx wrangler d1 time-travel info shererp-platform-control-staging
 npx wrangler d1 export shererp-platform-control-staging --remote \
   --output=backup-control-pre-0013-0014.sql
 
-# 2b. Apply 0013 (platform_signup_requests, platform_owner_identities, platform_otp_challenges)
+# 2b. Apply 0013 and 0014
 npx wrangler d1 execute shererp-platform-control-staging --remote \
   --file=staging-migrations/platform-onboarding/0013_platform_signup_requests.sql
-
-# 2c. Apply 0014 (platform_shop_trusted_devices, platform_owner_quick_pins, platform_owner_recovery_events)
 npx wrangler d1 execute shererp-platform-control-staging --remote \
   --file=staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql
 
-# 2d. Verify SQLite integrity & foreign keys (expect: ok and zero FK rows)
+# 2c. Verify SQLite integrity & foreign keys (expect: ok and zero FK rows)
 npx wrangler d1 execute shererp-platform-control-staging --remote \
   --command="PRAGMA quick_check; PRAGMA foreign_key_check;"
 ```
 
 ### Optional — Shop D1 Migration `0030` (Only if Enabling `OWNER_STAFF_LOGIN_ENABLED`)
-
-Before enabling Shop Staff login on an existing Shop D1 (e.g., `shererp-shop-001`), take a backup and apply `0030`:
-
-```bash
-npx wrangler d1 time-travel info shererp-shop-001
-npx wrangler d1 export shererp-shop-001 --remote \
-  --output=backup-shop-pre-0030.sql
-
-npx wrangler d1 execute shererp-shop-001 --remote \
-  --file=staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql
-
-npx wrangler d1 execute shererp-shop-001 --remote \
-  --command="PRAGMA quick_check; PRAGMA foreign_key_check;"
-```
+Apply `staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql` on your existing Shop D1 (`shererp-shop-001`) via Cloudflare D1 Console or Wrangler after taking a backup, then verify `PRAGMA quick_check; PRAGMA foreign_key_check;`.
 
 ---
 
 ## 3. Provision Pre-Warmed Shop D1 Pool (`SHOP_POOL_01..09`)
 
-Cloudflare Workers Free permits **up to 10 D1 databases per account** (`1 CONTROL_DB + 1 existing pilot shop + up to 8 pool slots`, or `1 CONTROL_DB + up to 9 pool slots` on a clean account). Create the initial pool slots you need for launch (for example, 3 slots):
+Cloudflare Workers Free permits **up to 10 D1 databases per account** (`1 CONTROL_DB + 1 existing pilot shop + up to 8 pool slots`). Create 3 initial pool databases in **Cloudflare Dashboard → D1 SQL database → Create database** (or via `wrangler d1 create`):
+- `hisabiq-shop-pool-01` → copy UUID (`<POOL_01_UUID>`)
+- `hisabiq-shop-pool-02` → copy UUID (`<POOL_02_UUID>`)
+- `hisabiq-shop-pool-03` → copy UUID (`<POOL_03_UUID>`)
 
-```bash
-for n in 01 02 03; do
-  npx wrangler d1 create "hisabiq-shop-pool-${n}"
-done
-```
+Prepare two single-line JSON strings using those exact UUIDs:
 
-Add the returned `database_id` UUIDs as matching `d1_databases` bindings in your private Wrangler deployment configs for **both** the Admin Control Center Worker (`admin-hisabiq`) and Owner ERP Worker (`shererp`):
+1. **For Admin Worker Build Variable `ADMIN_SHOP_POOL_BINDINGS`** (attaches D1 bindings on every GitHub deploy without wiping them):
+   ```json
+   [{"binding":"SHOP_POOL_01","database_name":"hisabiq-shop-pool-01","database_id":"<POOL_01_UUID>"},{"binding":"SHOP_POOL_02","database_name":"hisabiq-shop-pool-02","database_id":"<POOL_02_UUID>"},{"binding":"SHOP_POOL_03","database_name":"hisabiq-shop-pool-03","database_id":"<POOL_03_UUID>"}]
+   ```
 
-```jsonc
-{
-  "d1_databases": [
-    {
-      "binding": "CONTROL_DB",
-      "database_name": "shererp-platform-control-staging",
-      "database_id": "<CONTROL_DB_UUID>"
-    },
-    {
-      "binding": "SHOP_POOL_01",
-      "database_name": "hisabiq-shop-pool-01",
-      "database_id": "<POOL_01_UUID>"
-    },
-    {
-      "binding": "SHOP_POOL_02",
-      "database_name": "hisabiq-shop-pool-02",
-      "database_id": "<POOL_02_UUID>"
-    },
-    {
-      "binding": "SHOP_POOL_03",
-      "database_name": "hisabiq-shop-pool-03",
-      "database_id": "<POOL_03_UUID>"
-    }
-  ]
-}
-```
-
-Set `SHOP_POOL_INVENTORY` on the Admin Worker as a single-line JSON array matching those exact bindings:
-
-```json
-[{"binding":"SHOP_POOL_01","databaseId":"<POOL_01_UUID>"},{"binding":"SHOP_POOL_02","databaseId":"<POOL_02_UUID>"},{"binding":"SHOP_POOL_03","databaseId":"<POOL_03_UUID>"}]
-```
+2. **For Admin Worker Runtime Variable `SHOP_POOL_INVENTORY`** (read by `shop-provisioning-router.js` when claiming a slot on approval):
+   ```json
+   [{"binding":"SHOP_POOL_01","databaseId":"<POOL_01_UUID>"},{"binding":"SHOP_POOL_02","databaseId":"<POOL_02_UUID>"},{"binding":"SHOP_POOL_03","databaseId":"<POOL_03_UUID>"}]
+   ```
 
 > **Note:** `src/provisioning/shop-provisioning-router.js` (`runChunkedShopMigrations`) executes shop DDL in batches of `<= 40` statements so provisioning stays safely below Cloudflare Free's 50-query/request cap.
 
@@ -116,51 +86,73 @@ Set `SHOP_POOL_INVENTORY` on the Admin Worker as a single-line JSON array matchi
 ## 4. Configure Pluggable Email (`Brevo` MVP) & SMS Secrets
 
 ### Brevo (MVP — $0/mo, No Custom Domain Required)
-1. In Brevo, verify a single sender address (e.g., your Gmail or business email) and generate an API v3 key.
-2. Store the secret on the Admin Worker (never commit API keys to GitHub):
-
-```bash
-npx wrangler secret put BREVO_API_KEY --name admin-hisabiq
-```
+1. In Brevo, go to **Settings → Senders, Domains, IPs → Senders → Add a sender**, enter `HisabIQ` and your Gmail address, and verify the 6-digit code.
+2. Go to **Settings → SMTP & API → API Keys & MCP → Generate API key**, copy the `xkeysib-...` key.
+3. In Cloudflare Dashboard → **Workers & Pages → `admin-hisabiq` → Settings → Variables and Secrets**, add **Secret** `BREVO_API_KEY` (or via CLI: `npx wrangler secret put BREVO_API_KEY --name admin-hisabiq`).
 
 ### SMS OTP Seam (Disabled in MVP)
 Keep `SMS_PROVIDER="disabled"` until you register a BTRC-approved Bangladesh SMS sender ID (`sslwireless`, `bulksmsbd`, or `greenweb`).
 
 ---
 
-## 5. Feature-Flag Checklist & Deploy
+## 5. Zero-PC Cloudflare Workers Builds Setup & Feature Flags
 
-### A. Admin Control Center Worker (`admin-hisabiq`)
-Set `"main": "src/m03-platform-control-center-worker.js"` in your private Admin Wrangler config. This entrypoint composes `src/m03-private-platform-auth-worker.js` without modifying legacy auth, directory, or Support Mode routes.
+### A. Admin Control Center Worker (`admin-hisabiq`) — Zero-PC GitHub Auto-Deploy
 
-| Variable | MVP Value | Purpose |
+`scripts/build-admin-control-deploy.mjs` generates `.wrangler/admin-control-deploy.jsonc` during Cloudflare Workers Builds on `main` with **`keep_vars: true`** (preserving 100% of Dashboard runtime variables & secrets) AND all declared D1 bindings (`CONTROL_DB`, optional `PLATFORM_PILOT_DB`, and `SHOP_POOL_01..09`) so re-deploying from GitHub never wipes Dashboard bindings or variables.
+
+#### 1. Cloudflare Builds Settings (`Workers & Pages → admin-hisabiq → Settings → Build`)
+* **Repository:** `shuvodelux-commits/SherERP_Cloud`
+* **Production branch:** `main`
+* **Build command:**
+  ```bash
+  node scripts/build-admin-control-deploy.mjs --generate
+  ```
+* **Deploy command:**
+  ```bash
+  npx wrangler@4.161.0 deploy --config .wrangler/admin-control-deploy.jsonc
+  ```
+
+#### 2. Build Variables (`Settings → Build → Variables and Secrets`)
+
+| Build Variable | Required | Value |
 |---|---|---|
-| `PLATFORM_AUTH_SCOPE` | `private-platform-auth` | Preserved Super Admin session scope |
-| `PLATFORM_AUTH_ORIGIN` | `https://<admin-worker-host>` | Exact HTTPS origin of the Admin Worker |
-| `OWNER_AUTH_ORIGIN` | `https://<owner-worker-host>` | Exact HTTPS origin of the Owner Worker (used for email links) |
-| `PLATFORM_SIGNUP_APPROVALS_ENABLED` | `true` | Enables `GET /control`, `GET /api/platform/signups`, `POST /api/platform/signups/list\|approve\|reject` |
-| `PLATFORM_OWNER_RECOVERY_ENABLED` | `true` | Enables `POST /api/platform/shops/freeze\|unfreeze\|recover-owner\|recovery-events` |
-| `D1_PROVISION_MODE` | `pool` | Claims the next unassigned `SHOP_POOL_01..09` slot on approval |
-| `SHOP_POOL_INVENTORY` | `[{"binding":"SHOP_POOL_01",...}]` | Pool binding-to-UUID manifest |
-| `EMAIL_PROVIDER` | `brevo` | Dispatches approval & recovery emails via Brevo REST API |
-| `EMAIL_FROM` | `<verified-brevo-sender>` | Verified sender email address |
-| `EMAIL_FROM_NAME` | `HisabIQ` | Sender display name |
-| `SMS_PROVIDER` | `disabled` | Fail-closed until SMS OTP rollout |
+| `ADMIN_CONTROL_RELEASE` | Yes | `ADMIN_CONTROL_MVP_APPROVED` |
+| `ADMIN_WORKER_NAME` | Optional | `admin-hisabiq` *(default; set to your Worker name if different)* |
+| `ADMIN_CONTROL_DB_NAME` | Yes | `shererp-platform-control-staging` |
+| `ADMIN_CONTROL_DB_ID` | Yes | `<CONTROL_DB_UUID>` |
+| `ADMIN_SHOP_POOL_BINDINGS` | Optional | Single-line JSON from Section 3 (preserves `SHOP_POOL_01..09` D1 bindings) |
+| `ADMIN_PILOT_DB_NAME` | Optional | Existing pilot Shop D1 name *(only if Support Mode / pilot is bound)* |
+| `ADMIN_PILOT_DB_ID` | Optional | Existing pilot Shop D1 UUID *(paired with `ADMIN_PILOT_DB_NAME`)* |
+| `ADMIN_RATE_LIMIT_NAMESPACE` | Optional | `658957` *(default)* |
+| `ADMIN_ACCOUNT_ID` | Optional | 32-char Cloudflare Account ID *(cross-checked if set)* |
 
-Dry-run and deploy:
+#### 3. Runtime Variables & Secrets (`Settings → Variables and Secrets` — preserved by `keep_vars: true`)
 
-```bash
-npx wrangler deploy --config <your-private-admin-wrangler.jsonc> --dry-run --strict
-npx wrangler deploy --config <your-private-admin-wrangler.jsonc>
-```
+| Type | Variable | MVP Value | Purpose |
+|---|---|---|---|
+| Secret | `BREVO_API_KEY` | `xkeysib-...` | Brevo transactional API v3 key |
+| Secret | `PLATFORM_TOTP_SECRET` | *(keep existing)* | Existing Super Admin TOTP secret |
+| Text | `PLATFORM_AUTH_SCOPE` | `private-platform-auth` | Preserved Super Admin session scope |
+| Text | `PLATFORM_AUTH_ORIGIN` | `https://<admin-worker-host>` | Exact HTTPS origin of the Admin Worker |
+| Text | `OWNER_AUTH_ORIGIN` | `https://<owner-worker-host>` | Exact HTTPS origin of the Owner Worker (used for email links) |
+| Text | `PLATFORM_SIGNUP_APPROVALS_ENABLED` | `true` | Enables `GET /control` and `/api/platform/signups/*` |
+| Text | `PLATFORM_OWNER_RECOVERY_ENABLED` | `true` | Enables `/api/platform/shops/freeze\|unfreeze\|recover-owner\|recovery-events` |
+| Text | `D1_PROVISION_MODE` | `pool` | Claims the next unassigned `SHOP_POOL_01..09` slot on approval |
+| Text | `SHOP_POOL_INVENTORY` | Single-line JSON from Section 3 | Pool binding-to-UUID manifest |
+| Text | `EMAIL_PROVIDER` | `brevo` | Dispatches approval & recovery emails via Brevo REST API |
+| Text | `EMAIL_FROM` | `<verified-brevo-sender>` | Verified sender email address |
+| Text | `EMAIL_FROM_NAME` | `HisabIQ` | Sender display name |
+| Text | `SMS_PROVIDER` | `disabled` | Fail-closed until SMS OTP rollout |
 
 ### B. Owner ERP Worker (`shererp`)
 Build both frontend bundles before deploying (`src/m03-owner-redemption-worker.js`):
 
 ```bash
-npm run build:hisabiq-ui
-npm run build:owner-frontend
+npm run build:hisabiq-ui && npm run build:owner-frontend
 ```
+
+Attach the same `SHOP_POOL_01..03` D1 bindings and set these runtime variables:
 
 | Variable | MVP Value | Purpose |
 |---|---|---|
@@ -172,13 +164,6 @@ npm run build:owner-frontend
 | `OWNER_HISABIQ_UI_DEFAULT_ENABLED` | `true` | Routes `/app` and post-login redirect to `/hisabiq` |
 
 *(Recommended: bind a Cloudflare Rate Limiting rule named `OWNER_SIGNUP_INGRESS` to throttle `POST /api/owner/signup` by `CF-Connecting-IP`.)*
-
-Dry-run and deploy:
-
-```bash
-npx wrangler deploy --config <your-private-owner-wrangler.jsonc> --dry-run --strict
-npx wrangler deploy --config <your-private-owner-wrangler.jsonc>
-```
 
 ---
 
@@ -192,8 +177,8 @@ npx wrangler deploy --config <your-private-owner-wrangler.jsonc>
 - [ ] **Emergency Freeze & Recovery:** On `/control` -> **Shop Security & Recovery**, freeze the test shop, verify the Owner's quick-PIN cookie immediately returns `401`, and verify an immutable `FREEZE_SHOP` row appears in **Recovery & Freeze Audit Log**.
 
 ### Instant Rollback
-- **Disable any surface immediately:** Set `OWNER_PUBLIC_SIGNUP_ENABLED=false`, `OWNER_QUICK_PIN_ENABLED=false`, `OWNER_STAFF_LOGIN_ENABLED=false`, `PLATFORM_SIGNUP_APPROVALS_ENABLED=false`, or `PLATFORM_OWNER_RECOVERY_ENABLED=false` and redeploy; every gated endpoint immediately returns `404`.
-- **Revert Worker code:** Use `npx wrangler rollback --name <worker-name>` to restore the previous Worker version. Control D1 migrations `0013`–`0014` are strictly additive and safe to leave in place when rolling back Workers.
+- **Disable any surface immediately:** Set `OWNER_PUBLIC_SIGNUP_ENABLED=false`, `OWNER_QUICK_PIN_ENABLED=false`, `OWNER_STAFF_LOGIN_ENABLED=false`, `PLATFORM_SIGNUP_APPROVALS_ENABLED=false`, or `PLATFORM_OWNER_RECOVERY_ENABLED=false` in the Cloudflare Dashboard and click **Deploy**; every gated endpoint immediately returns `404`.
+- **Revert Worker code:** In **Workers & Pages → Worker → Deployments**, click **Rollback** on the previous version (or `npx wrangler rollback --name <worker-name>`). Control D1 migrations `0013`–`0014` are strictly additive and safe to leave in place when rolling back Workers.
 
 ---
 
@@ -202,6 +187,6 @@ npx wrangler deploy --config <your-private-owner-wrangler.jsonc>
 | Upgrade Milestone | Configuration-Only Switch |
 |---|---|
 | **Custom Domain** (`app.yourdomain.com`, `admin.yourdomain.com`) | Attach `custom_domain: true` routes in Wrangler, register the new origins in Google OAuth Authorized JS Origins, and update `OWNER_AUTH_ORIGIN` & `PLATFORM_AUTH_ORIGIN`. |
-| **Brevo -> Resend** | Verify your custom domain in Resend, run `npx wrangler secret put RESEND_API_KEY --name admin-hisabiq`, and set `EMAIL_PROVIDER=resend` + `EMAIL_FROM=noreply@yourdomain.com`. |
+| **Brevo -> Resend** | Verify your custom domain in Resend, add secret `RESEND_API_KEY` on `admin-hisabiq`, and set `EMAIL_PROVIDER=resend` + `EMAIL_FROM=noreply@yourdomain.com`. |
 | **Pool -> Dynamic D1 API ($5 Cloudflare Paid)** | Deploy `shererp-provisioner` (`src/m03-private-shop-provisioner-worker.js`) and set `D1_PROVISION_MODE=dynamic`. Existing pooled shops stay permanently on their native `SHOP_POOL_01..09` bindings. |
-| **Bangladesh SMS OTP** | Set `SMS_PROVIDER=sslwireless` (or `bulksmsbd` / `greenweb`), `SMS_SENDER_ID`, `SMS_API_URL` (if required), and `npx wrangler secret put SMS_API_KEY`. Control D1 `0013` tables (`platform_owner_identities`, `platform_otp_challenges`) already support `bd_mobile_otp` without schema rewrites. |
+| **Bangladesh SMS OTP** | Set `SMS_PROVIDER=sslwireless` (or `bulksmsbd` / `greenweb`), `SMS_SENDER_ID`, `SMS_API_URL` (if required), and add secret `SMS_API_KEY`. Control D1 `0013` tables (`platform_owner_identities`, `platform_otp_challenges`) already support `bd_mobile_otp` without schema rewrites. |
