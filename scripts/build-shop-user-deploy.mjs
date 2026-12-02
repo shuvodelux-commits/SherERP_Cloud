@@ -21,6 +21,8 @@ import {buildShopUserCandidate} from './port-p5-shop-user-login.mjs';
 import {buildFirstShopCoreCandidate,buildFirstShopDevelopmentCandidate}
   from './m03-first-shop-core-activation.mjs';
 import {validateCloudflarePreviewConfig} from './check-cloudflare-preview.mjs';
+import {buildPortableOwnerConfig,parsePortableAccountConfigJson}
+  from './portable-account-config.mjs';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const ADMIN_ORIGIN='https://admin.hisab.workers.dev';
@@ -41,6 +43,7 @@ const SAFE_CODES=new Set([
   'RELEASE_OWNED_BY_PRIVATE_PROVISIONER','RELEASE_BUILD_CONTEXT_INVALID',
   'RELEASE_OWNER_LOGIN_APPROVAL_INVALID','RELEASE_CLOUDFLARE_ACCOUNT_MISMATCH',
   'RELEASE_SHOP_MANIFEST_INVALID','RELEASE_GENERATED_CONFIG_INVALID',
+  'RELEASE_PORTABLE_CONFIG_INVALID',
   'RELEASE_SHOP_POOL_INVALID','RELEASE_OWNER_MVP_FLAGS_INVALID',
   'RELEASE_MODE_INVALID','RELEASE_COMMIT_PIN_INVALID',
   'RELEASE_COMMIT_PIN_MISMATCH','RELEASE_READINESS_JSON_INVALID',
@@ -110,6 +113,19 @@ export function buildShopUserDeployment(env){
   if(env?.SHERERP_DEPLOYMENT_OWNER==='PRIVATE_PROVISIONER')invalid('RELEASE_OWNED_BY_PRIVATE_PROVISIONER');
   if(!env||env.WORKERS_CI!=='1'||env.WORKERS_CI_BRANCH!=='main')
     invalid('RELEASE_BUILD_CONTEXT_INVALID');
+
+  // Portable single-variable mode: one secret-free HISABIQ_DEPLOY_CONFIG_JSON
+  // deploys the full multi-shop Owner Worker to any Cloudflare account/domain.
+  if(typeof env.HISABIQ_DEPLOY_CONFIG_JSON==='string'&&env.HISABIQ_DEPLOY_CONFIG_JSON.trim()){
+    let portable;
+    try{portable=parsePortableAccountConfigJson(env.HISABIQ_DEPLOY_CONFIG_JSON);}
+    catch{invalid('RELEASE_PORTABLE_CONFIG_INVALID');}
+    if(typeof env.CLOUDFLARE_ACCOUNT_ID==='string'&&env.CLOUDFLARE_ACCOUNT_ID.length>0&&
+       env.CLOUDFLARE_ACCOUNT_ID.toLowerCase()!==portable.accountId)
+      invalid('RELEASE_CLOUDFLARE_ACCOUNT_MISMATCH');
+    return buildPortableOwnerConfig(portable,{configInWranglerDir:false});
+  }
+
   if(env.SHERERP_OWNER_LOGIN_RELEASE!=='OWNER_LOGIN_ONLY_APPROVED')
     invalid('RELEASE_OWNER_LOGIN_APPROVAL_INVALID');
   if(typeof env.CLOUDFLARE_ACCOUNT_ID==='string'&&env.CLOUDFLARE_ACCOUNT_ID.length>0&&
