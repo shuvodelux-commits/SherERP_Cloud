@@ -1,6 +1,6 @@
 /**
  * M04/M03 Issue #867: Private Shop Staff Activation, Sign-In, Session & Logout
- * HTTP route installer.
+ * HTTP route installer (plus flag-gated public business signup routes).
  *
  * - Separate host-only HttpOnly cookie `__Host-shererp-staff-session`
  *   (never shares or inherits the Owner Google session cookie).
@@ -8,6 +8,7 @@
  *   `OWNER_STAFF_LOGIN_ENABLED === 'true'` (flag-OFF by default).
  * - Owner invite/reissue routes require `OWNER_STAFF_VENDORS_ENABLED === 'true'`
  *   + `OWNER_WRITE_GRANTS_ENABLED === 'true'` and verified Owner context.
+ * - Public signup routes stay 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  */
 import { getCookie, setCookie } from 'hono/cookie';
 import { pilotShopConfiguration } from '../auth/platform-shop-binding.js';
@@ -19,6 +20,7 @@ import {
   revokeOwnerStaffSession,
   validateOwnerStaffSession,
 } from '../auth/m04-owner-staff-browser-auth.js';
+import { registerPublicSignupRoutes } from './m03-public-signup-routes.js';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
 const STAFF_COOKIE_OPTS = Object.freeze({
@@ -227,4 +229,7 @@ export function registerOwnerStaffAuthRoutes(
     setCookie(c, STAFF_SESSION_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
     return c.json({ signedOut: true }, 200);
   });
+
+  // Public Business Signup page & intake routes (flag-gated by OWNER_PUBLIC_SIGNUP_ENABLED)
+  registerPublicSignupRoutes(app, { protectLogin, limitBody });
 }
