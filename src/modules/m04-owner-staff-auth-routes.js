@@ -1,6 +1,6 @@
 /**
  * M04/M03 Issue #867: Private Shop Staff Activation, Sign-In, Session & Logout
- * HTTP route installer (plus flag-gated public business signup routes).
+ * HTTP route installer (plus flag-gated public business signup & quick-PIN routes).
  *
  * - Separate host-only HttpOnly cookie `__Host-shererp-staff-session`
  *   (never shares or inherits the Owner Google session cookie).
@@ -9,6 +9,7 @@
  * - Owner invite/reissue routes require `OWNER_STAFF_VENDORS_ENABLED === 'true'`
  *   + `OWNER_WRITE_GRANTS_ENABLED === 'true'` and verified Owner context.
  * - Public signup routes stay 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
+ * - Trusted Device + Quick-PIN routes stay 404 unless `OWNER_QUICK_PIN_ENABLED === 'true'`.
  */
 import { getCookie, setCookie } from 'hono/cookie';
 import { pilotShopConfiguration } from '../auth/platform-shop-binding.js';
@@ -21,6 +22,7 @@ import {
   validateOwnerStaffSession,
 } from '../auth/m04-owner-staff-browser-auth.js';
 import { registerPublicSignupRoutes } from './m03-public-signup-routes.js';
+import { registerOwnerQuickPinRoutes } from './m04-owner-quick-pin-routes.js';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
 const STAFF_COOKIE_OPTS = Object.freeze({
@@ -232,4 +234,7 @@ export function registerOwnerStaffAuthRoutes(
 
   // Public Business Signup page & intake routes (flag-gated by OWNER_PUBLIC_SIGNUP_ENABLED)
   registerPublicSignupRoutes(app, { protectLogin, limitBody });
+
+  // Device-Bound Quick Login (Trusted Device + Mobile + 6-digit PIN; flag-gated by OWNER_QUICK_PIN_ENABLED)
+  registerOwnerQuickPinRoutes(app, { protectLogin, limitBody, currentOwnerContext });
 }
