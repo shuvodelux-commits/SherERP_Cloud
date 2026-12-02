@@ -1,0 +1,177 @@
+/**
+ * M04/M03 Phase 3: Flag-gated Trusted Device & 6-Digit Quick PIN HTTP routes.
+ *
+ * - Flag-OFF by default (`OWNER_QUICK_PIN_ENABLED === 'true'`).
+ * - Stores the opaque 256-bit device secret exclusively in host-only HttpOnly cookie
+ *   `__Host-shererp-trusted-device` (30-day rolling TTL, SameSite=Strict, Secure).
+ * - Never returns raw `deviceToken` or `sessionToken` in JSON responses.
+ */
+import { getCookie, setCookie } from 'hono/cookie';
+import {
+  listOwnerTrustedDevices,
+  quickLoginOwnerWithPinAndDevice,
+  registerOwnerQuickPinAndDevice,
+  revokeOwnerTrustedDevice,
+  TRUSTED_DEVICE_LIFETIME_MS,
+} from '../auth/m04-owner-trusted-device-pin.js';
+
+export const TRUSTED_DEVICE_COOKIE = '__Host-shererp-trusted-device';
+export const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
+
+const HOST_COOKIE_OPTS = Object.freeze({
+  path: '/',
+  secure: true,
+  httpOnly: true,
+  sameSite: 'Strict',
+});
+const DEVICE_MAX_AGE_SECONDS = Math.floor(TRUSTED_DEVICE_LIFETIME_MS / 1000);
+const OWNER_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+
+export function registerOwnerQuickPinRoutes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {},
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Quick-PIN route integration required');
+  }
+
+  const enabled = c => c.env?.OWNER_QUICK_PIN_ENABLED === 'true';
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return null;
+    }
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Owner-authenticated: set 6-digit quick PIN + register current device as Trusted Device
+  app.post('/api/owner/trusted-device/setup', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.scope?.shopId || !ctx.ownerSubject) {
+      return c.json({ success: false, message: 'Owner session required.' }, 401);
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON payload.' }, 400);
+
+    try {
+      const res = await registerOwnerQuickPinAndDevice(c.env?.CONTROL_DB, {
+        shopId: ctx.scope.shopId,
+        ownerSubject: ctx.ownerSubject,
+        mobile: body.mobile,
+        pin: body.pin,
+        deviceLabel: typeof body.deviceLabel === 'string' && body.deviceLabel.trim()
+          ? body.deviceLabel.trim()
+          : 'Trusted Browser',
+      });
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return c.json({ success: false, message: res.message }, 403);
+      if (res.status !== 'registered') {
+        return c.json({ success: false, message: 'Could not register trusted device.' }, 503);
+      }
+
+      setCookie(c, TRUSTED_DEVICE_COOKIE, res.deviceToken, {
+        ...HOST_COOKIE_OPTS,
+        maxAge: DEVICE_MAX_AGE_SECONDS,
+      });
+      return c.json({
+        success: true,
+        data: {
+          shopId: res.shopId,
+          deviceId: res.deviceId,
+          deviceLabel: res.deviceLabel,
+          mobileKey: res.mobileKey,
+          expiresAtMs: res.expiresAtMs,
+        },
+      }, 201);
+    } catch {
+      return c.json({ success: false, message: 'Trusted device setup unavailable.' }, 503);
+    }
+  });
+
+  // Device-bound Quick Login (Trusted Device cookie + BD mobile + 6-digit PIN)
+  app.post('/api/owner/quick-login', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const deviceToken = getCookie(c, TRUSTED_DEVICE_COOKIE);
+    if (!deviceToken) {
+      return c.json({ success: false, message: 'This device is not trusted. Sign in with Google first.' }, 401);
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON payload.' }, 400);
+
+    try {
+      const res = await quickLoginOwnerWithPinAndDevice(c.env?.CONTROL_DB, {
+        mobile: body.mobile,
+        pin: body.pin,
+        deviceToken,
+      });
+      if (res.authenticated !== true) {
+        if (res.locked) {
+          return c.json({ success: false, message: 'Too many incorrect PIN attempts. Try again in 15 minutes.' }, 429);
+        }
+        return c.json({ success: false, message: 'Quick login denied. Sign in with Google.' }, 401);
+      }
+
+      if (res.sessionToken) {
+        setCookie(c, OWNER_SESSION_COOKIE, res.sessionToken, {
+          ...HOST_COOKIE_OPTS,
+          maxAge: OWNER_SESSION_MAX_AGE_SECONDS,
+        });
+      }
+      return c.json({
+        success: true,
+        data: {
+          authenticated: true,
+          shopId: res.shopId,
+          deviceId: res.deviceId,
+          mobileKey: res.mobileKey,
+          deviceExpiresAtMs: res.deviceExpiresAtMs,
+        },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Quick login unavailable.' }, 503);
+    }
+  });
+
+  // Owner-authenticated: list trusted devices for this shop
+  app.get('/api/owner/trusted-devices', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.scope?.shopId) {
+      return c.json({ success: false, message: 'Owner session required.' }, 401);
+    }
+    const res = await listOwnerTrustedDevices(c.env?.CONTROL_DB, { shopId: ctx.scope.shopId });
+    return c.json({ success: true, devices: res.devices }, 200);
+  });
+
+  // Owner-authenticated: revoke a lost/stolen trusted device
+  app.post('/api/owner/trusted-device/revoke', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.scope?.shopId) {
+      return c.json({ success: false, message: 'Owner session required.' }, 401);
+    }
+    const body = await readJson(c);
+    if (!body || typeof body.deviceId !== 'string') {
+      return c.json({ success: false, message: 'Valid deviceId is required.' }, 400);
+    }
+    const res = await revokeOwnerTrustedDevice(c.env?.CONTROL_DB, {
+      shopId: ctx.scope.shopId,
+      deviceId: body.deviceId,
+    });
+    if (res.status === 'not-found') {
+      return c.json({ success: false, message: 'Active trusted device not found.' }, 404);
+    }
+    if (res.status !== 'revoked') {
+      return c.json({ success: false, message: 'Invalid device revocation request.' }, 400);
+    }
+    return c.json({ success: true, revoked: true, deviceId: res.deviceId }, 200);
+  });
+}
