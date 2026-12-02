@@ -8,8 +8,10 @@
  *    (or Reject).
  * 3. Approve atomically transitions signup -> `APPROVED`, reserves `shop_id`,
  *    records `platform_owner_identities` (Gmail + canonical BD mobile for future
- *    SMS OTP), approves Owner Gmail, allocates a pre-warmed D1 pool slot when
- *    `D1_PROVISION_MODE=pool`, and sends confirmation email via pluggable
+ *    SMS OTP), creates `platform_shop_provisioning` (`allocated` when claiming a
+ *    pre-warmed pool slot in `pool` mode, or `reserved` for `dynamic` mode —
+ *    deferring `platform_owner_gmail_approvals` until the `0011` `ready` trigger
+ *    verifies the Shop D1 binding), and sends confirmation email via pluggable
  *    Brevo/Resend provider.
  */
 import { normalizeGoogleGmail } from './google-id-token.js';
@@ -137,8 +139,9 @@ export async function listBusinessSignups(controlDb, sessionToken, { statusFilte
 
 /**
  * Super Admin only: approves a PENDING signup, reserves a Shop ID, creates
- * Owner identity records (Gmail + BD mobile), optionally claims a pre-warmed D1
- * pool slot, and dispatches the approval confirmation email.
+ * Owner identity records (Gmail + BD mobile), creates a `platform_shop_provisioning`
+ * record (`allocated` for pre-warmed pool or `reserved` for dynamic mode), and
+ * dispatches the approval confirmation email.
  */
 export async function approveBusinessSignup(
   env,
@@ -181,7 +184,25 @@ export async function approveBusinessSignup(
   const databaseMarker = crypto.randomUUID();
   const identityId = crypto.randomUUID();
 
-  const stmts = [
+  const provisioningStmt = poolSlot
+    ? controlDb.prepare(`
+        INSERT INTO platform_shop_provisioning(
+          shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence
+        )
+        SELECT ?, ?, ?, 'allocated', ?, ?, 'prewarmed-pool-claim'
+        WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        RETURNING shop_id
+      `).bind(shopId, signup.gmail, databaseMarker, poolSlot.databaseId, poolSlot.binding, signupId, shopId)
+    : controlDb.prepare(`
+        INSERT INTO platform_shop_provisioning(
+          shop_id, owner_email, database_marker, stage
+        )
+        SELECT ?, ?, ?, 'reserved'
+        WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        RETURNING shop_id
+      `).bind(shopId, signup.gmail, databaseMarker, signupId, shopId);
+
+  const results = await controlDb.batch([
     controlDb.prepare(`
       INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, created_by_subject, created_at_ms)
       SELECT ?, ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
@@ -203,28 +224,9 @@ export async function approveBusinessSignup(
       WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
       RETURNING identity_id
     `).bind(identityId, shopId, signup.gmail, signup.mobile_key, nowMs, signupId, shopId),
-    controlDb.prepare(`
-      INSERT INTO platform_owner_gmail_approvals(shop_id, email, approved_by_subject, approved_at_ms)
-      SELECT ?, ?, ?, ?
-      WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
-      RETURNING shop_id
-    `).bind(shopId, signup.gmail, admin.subject, nowMs, signupId, shopId),
-  ];
+    provisioningStmt,
+  ]);
 
-  if (poolSlot) {
-    stmts.push(
-      controlDb.prepare(`
-        INSERT INTO platform_shop_provisioning(
-          shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence
-        )
-        SELECT ?, ?, ?, 'allocated', ?, ?, 'prewarmed-pool-claim'
-        WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
-        RETURNING shop_id
-      `).bind(shopId, signup.gmail, databaseMarker, poolSlot.databaseId, poolSlot.binding, signupId, shopId),
-    );
-  }
-
-  const results = await controlDb.batch(stmts);
   if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
     return { status: 'conflict', message: 'Signup could not be approved (already reviewed or session expired).' };
   }
@@ -258,6 +260,7 @@ export async function approveBusinessSignup(
     businessName: signup.business_name,
     businessCategory: signup.business_category,
     provisioningMode: mode,
+    provisioningStage: poolSlot ? 'allocated' : 'reserved',
     poolBinding: poolSlot?.binding || null,
     email: emailResult,
   };
