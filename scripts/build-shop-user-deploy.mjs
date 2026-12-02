@@ -21,12 +21,22 @@ const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const ADMIN_ORIGIN='https://admin.hisab.workers.dev';
 const SHOP_ORIGIN='https://shererp.hisab.workers.dev';
 const TARGET='wrangler.shop-user.jsonc';
+const POOL_BINDING_RE=/^SHOP_POOL_0[1-9]$/;
+const DB_NAME_RE=/^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
+const NON_ZERO_UUID_RE=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const OWNER_MVP_FLAG_NAMES=Object.freeze([
+  'OWNER_PUBLIC_SIGNUP_ENABLED',
+  'OWNER_QUICK_PIN_ENABLED',
+  'OWNER_STAFF_LOGIN_ENABLED',
+  'OWNER_HISABIQ_UI_DEFAULT_ENABLED'
+]);
 // Fixed codes identify a failed protected build gate without printing any
 // account, Shop, Google client, release evidence or user-supplied value.
 const SAFE_CODES=new Set([
   'RELEASE_OWNED_BY_PRIVATE_PROVISIONER','RELEASE_BUILD_CONTEXT_INVALID',
   'RELEASE_OWNER_LOGIN_APPROVAL_INVALID','RELEASE_CLOUDFLARE_ACCOUNT_MISMATCH',
   'RELEASE_SHOP_MANIFEST_INVALID','RELEASE_GENERATED_CONFIG_INVALID',
+  'RELEASE_SHOP_POOL_INVALID','RELEASE_OWNER_MVP_FLAGS_INVALID',
   'RELEASE_MODE_INVALID','RELEASE_COMMIT_PIN_INVALID',
   'RELEASE_COMMIT_PIN_MISMATCH','RELEASE_READINESS_JSON_INVALID',
   'RELEASE_READINESS_PROFILE_MISMATCH','RELEASE_MODE_REQUIRED_FOR_CORE',
@@ -39,6 +49,54 @@ const invalid=(code='RELEASE_POLICY_MISMATCH')=>{
   error.code=SAFE_CODES.has(code)?code:'RELEASE_POLICY_MISMATCH';
   throw error;
 };
+
+function isNonZeroUuid(value){
+  return typeof value==='string'&&NON_ZERO_UUID_RE.test(value)&&!/^0+-0+-0+-0+-0+$/.test(value);
+}
+
+function parsePoolBindings(raw,usedBindings,usedDbNames,usedDbIds){
+  if(raw===undefined||raw===null||String(raw).trim()==='')return [];
+  if(typeof raw!=='string'||raw.length>8192)invalid('RELEASE_SHOP_POOL_INVALID');
+  let parsed;
+  try{parsed=JSON.parse(raw);}catch{invalid('RELEASE_SHOP_POOL_INVALID');}
+  if(!Array.isArray(parsed)||parsed.length===0||parsed.length>9)invalid('RELEASE_SHOP_POOL_INVALID');
+  const out=[];
+  for(const item of parsed){
+    if(!item||typeof item!=='object'||Array.isArray(item))invalid('RELEASE_SHOP_POOL_INVALID');
+    const binding=typeof item.binding==='string'?item.binding.trim():'';
+    const dbName=typeof item.database_name==='string'
+      ?item.database_name.trim()
+      :(typeof item.databaseName==='string'?item.databaseName.trim():'');
+    const dbId=typeof item.database_id==='string'
+      ?item.database_id.trim().toLowerCase()
+      :(typeof item.databaseId==='string'?item.databaseId.trim().toLowerCase():'');
+    if(!POOL_BINDING_RE.test(binding)||!DB_NAME_RE.test(dbName)||!isNonZeroUuid(dbId))
+      invalid('RELEASE_SHOP_POOL_INVALID');
+    if(usedBindings.has(binding)||usedDbNames.has(dbName)||usedDbIds.has(dbId))
+      invalid('RELEASE_SHOP_POOL_INVALID');
+    usedBindings.add(binding);
+    usedDbNames.add(dbName);
+    usedDbIds.add(dbId);
+    out.push({
+      binding,
+      database_name:dbName,
+      database_id:dbId,
+      remote:false
+    });
+  }
+  return out;
+}
+
+function parseOwnerMvpFlags(env){
+  const entries=[];
+  for(const name of OWNER_MVP_FLAG_NAMES){
+    const raw=env[name];
+    if(raw===undefined||raw===null||raw==='')continue;
+    if(raw!=='true'&&raw!=='false')invalid('RELEASE_OWNER_MVP_FLAGS_INVALID');
+    entries.push([name,raw]);
+  }
+  return entries;
+}
 
 export function buildShopUserDeployment(env){
   // Once the private multi-Shop publisher owns the Worker, the legacy
@@ -109,6 +167,24 @@ export function buildShopUserDeployment(env){
     config.ratelimits[0].name!=='OWNER_INGRESS')
     invalid('RELEASE_GENERATED_CONFIG_INVALID');
 
+  const poolBindings=parsePoolBindings(
+    env.SHERERP_SHOP_POOL_BINDINGS,
+    new Set(['CONTROL_DB','PLATFORM_PILOT_DB']),
+    new Set([env.SHERERP_CONTROL_DB_NAME,env.SHERERP_SHOP_DB_NAME]),
+    new Set([env.SHERERP_CONTROL_DB_ID,env.SHERERP_SHOP_DB_ID])
+  );
+  const ownerMvpFlags=parseOwnerMvpFlags(env);
+  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0)
+    ?{
+      ...baseConfig,
+      d1_databases:[...baseConfig.d1_databases,...poolBindings],
+      vars:{
+        ...baseConfig.vars,
+        ...Object.fromEntries(ownerMvpFlags)
+      }
+    }
+    :baseConfig;
+
   // Workers Builds is still the ONLY deploy owner for the one-Shop pilot.
   // An approved core release (first activation OR current-core refresh) is
   // pinned to one exact main SHA and fresh, read-only LIVE D1 proof. A merge
@@ -122,7 +198,7 @@ export function buildShopUserDeployment(env){
        env.SHERERP_FIRST_SHOP_CORE_READINESS_JSON!==undefined||
        env.SHERERP_DEVELOPMENT_CORE_CONFIRMATION!==undefined)
       invalid('RELEASE_MODE_REQUIRED_FOR_CORE');
-    return config;
+    return finalize(config);
   }
   // This is a one-time operator opt-in for an already-activated development
   // Shop. Stale production SHA/report inputs are intentionally not consulted:
@@ -133,9 +209,9 @@ export function buildShopUserDeployment(env){
     if(env.SHERERP_DEVELOPMENT_CORE_CONFIRMATION!==
        'EXISTING_SHOP_CORE_VERIFIED')
       invalid('RELEASE_DEVELOPMENT_CONFIRMATION_REQUIRED');
-    try{return buildFirstShopDevelopmentCandidate(config,
+    try{return finalize(buildFirstShopDevelopmentCandidate(config,
       env.SHERERP_DEVELOPMENT_CORE_CONFIRMATION,
-      env.SHERERP_DEVELOPMENT_MODULE_FLAGS);}
+      env.SHERERP_DEVELOPMENT_MODULE_FLAGS));}
     catch(error){
       if(error?.message==='RELEASE_DEV_FLAGS_INVALID')
         invalid('RELEASE_DEV_FLAGS_INVALID');
@@ -160,8 +236,8 @@ export function buildShopUserDeployment(env){
   try{evidence=JSON.parse(env.SHERERP_FIRST_SHOP_CORE_READINESS_JSON);}
   catch{invalid('RELEASE_READINESS_JSON_INVALID');}
   try{
-    return buildFirstShopCoreCandidate(config,evidence,
-      env.SHERERP_FIRST_SHOP_CORE_RELEASE);
+    return finalize(buildFirstShopCoreCandidate(config,evidence,
+      env.SHERERP_FIRST_SHOP_CORE_RELEASE));
   }catch{invalid('RELEASE_READINESS_PROFILE_MISMATCH');}
 }
 
