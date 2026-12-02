@@ -1,7 +1,11 @@
 /**
- * M04/M03 Phase 3: Flag-gated Trusted Device & 6-Digit Quick PIN HTTP routes.
+ * M04/M03 Phase 3 & 4: Flag-gated Trusted Device, 6-Digit Quick PIN & Auth
+ * Capabilities HTTP routes.
  *
- * - Flag-OFF by default (`OWNER_QUICK_PIN_ENABLED === 'true'`).
+ * - Quick-PIN routes remain 404 unless `OWNER_QUICK_PIN_ENABLED === 'true'`.
+ * - `GET /api/owner/auth/capabilities` (under `protectLogin`) safely reports
+ *   enabled sign-in capabilities and whether the browser holds an HttpOnly
+ *   trusted-device cookie without ever exposing token values.
  * - Stores the opaque 256-bit device secret exclusively in host-only HttpOnly cookie
  *   `__Host-shererp-trusted-device` (30-day rolling TTL, SameSite=Strict, Secure).
  * - Never returns raw `deviceToken` or `sessionToken` in JSON responses.
@@ -50,6 +54,19 @@ export function registerOwnerQuickPinRoutes(
       return null;
     }
   }
+
+  // Safe non-secret capability discovery for Owner sign-in UI
+  app.get('/api/owner/auth/capabilities', protectLogin, async c => {
+    c.header('Cache-Control', 'no-store');
+    const quickPinEnabled = enabled(c);
+    const hasTrustedDevice = quickPinEnabled && Boolean(getCookie(c, TRUSTED_DEVICE_COOKIE));
+    return c.json({
+      quickPinEnabled,
+      publicSignupEnabled: c.env?.OWNER_PUBLIC_SIGNUP_ENABLED === 'true',
+      staffLoginEnabled: c.env?.OWNER_STAFF_LOGIN_ENABLED === 'true',
+      hasTrustedDevice,
+    }, 200);
+  });
 
   // Owner-authenticated: set 6-digit quick PIN + register current device as Trusted Device
   app.post('/api/owner/trusted-device/setup', protectLogin, limitBody, async c => {
