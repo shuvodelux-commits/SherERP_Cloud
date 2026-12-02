@@ -1,0 +1,254 @@
+/**
+ * M03 Phase 5: Automatic Pre-Warmed Shop D1 Pool Bootstrapper.
+ *
+ * Safely initializes a newly claimed `SHOP_POOL_01..09` D1 database inside the
+ * Cloudflare Worker Free tier (<= 30 statements/batch, well under the 50-subrequest
+ * cap):
+ *   1. Creates `shop_identity` (if absent)
+ *   2. Seeds the immutable `(1, shop_id, database_id, database_marker)` row
+ *      (failing closed if a different shop's identity already exists)
+ *   3. Executes the full Shop ERP migration bundle (including `shop_owner_write_grant`
+ *      and all HisabIQ ERP tables through `0030_owner_staff_auth_sessions.sql`)
+ *   4. Verifies `shop_identity` and `shop_owner_write_grant` before returning ready.
+ */
+import { runChunkedShopMigrations } from './shop-provisioning-router.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function isWordChar(ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+    (ch >= '0' && ch <= '9') || ch === '_';
+}
+
+/**
+ * Splits a SQLite migration file into executable top-level statements while
+ * preserving `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... [CASE ... END] ... END;`
+ * blocks and string literals containing semicolons or SQL keywords.
+ */
+export function splitSqlStatements(sql) {
+  if (typeof sql !== 'string' || !sql.trim()) return [];
+  const statements = [];
+  let buf = '';
+  let inSingle = false;
+  let inDouble = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let isTriggerStmt = false;
+  let inTriggerBody = false;
+  let caseDepth = 0;
+
+  const pushCurrent = () => {
+    const trimmed = buf.trim();
+    if (trimmed) statements.push(trimmed);
+    buf = '';
+    isTriggerStmt = false;
+    inTriggerBody = false;
+    caseDepth = 0;
+  };
+
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    const next = sql[i + 1] || '';
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        buf += '\n';
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+        buf += ' ';
+      }
+      continue;
+    }
+    if (inSingle) {
+      buf += ch;
+      if (ch === "'") {
+        if (next === "'") {
+          buf += next;
+          i += 1;
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (inDouble) {
+      buf += ch;
+      if (ch === '"') {
+        if (next === '"') {
+          buf += next;
+          i += 1;
+        } else {
+          inDouble = false;
+        }
+      }
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      buf += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      buf += ch;
+      continue;
+    }
+
+    if (isWordChar(ch)) {
+      let j = i;
+      while (j < sql.length && isWordChar(sql[j])) j += 1;
+      const word = sql.slice(i, j);
+      const upper = word.toUpperCase();
+      buf += word;
+      i = j - 1;
+
+      if (!isTriggerStmt && upper === 'TRIGGER') {
+        if (/^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\b/i.test(buf)) {
+          isTriggerStmt = true;
+        }
+      } else if (isTriggerStmt && !inTriggerBody && upper === 'BEGIN') {
+        inTriggerBody = true;
+        caseDepth = 0;
+      } else if (inTriggerBody) {
+        if (upper === 'CASE') {
+          caseDepth += 1;
+        } else if (upper === 'END') {
+          if (caseDepth > 0) {
+            caseDepth -= 1;
+          } else {
+            inTriggerBody = false;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (ch === ';' && !inTriggerBody) {
+      pushCurrent();
+      continue;
+    }
+
+    buf += ch;
+  }
+
+  pushCurrent();
+  return statements;
+}
+
+/**
+ * Bootstraps an empty (or partially initialized) pre-warmed Shop D1 pool slot
+ * with immutable `shop_identity`, `shop_owner_write_grant`, and the complete
+ * HisabIQ ERP schema. Idempotent if the same shop is already initialized;
+ * refuses to overwrite a database belonging to another shop.
+ */
+export async function bootstrapPoolShopDatabase({
+  shopDb,
+  shopId,
+  databaseId,
+  databaseMarker,
+  identitySql,
+  schemaSql,
+  chunkSize = 30,
+} = {}) {
+  if (typeof shopDb?.prepare !== 'function' || typeof shopDb?.batch !== 'function') {
+    throw new TypeError('SHOP_DB_BINDING_REQUIRED');
+  }
+  if (typeof shopId !== 'string' || !UUID_RE.test(shopId) ||
+      typeof databaseId !== 'string' || !UUID_RE.test(databaseId) ||
+      typeof databaseMarker !== 'string' || !UUID_RE.test(databaseMarker)) {
+    throw new TypeError('SHOP_IDENTITY_SCOPE_INVALID');
+  }
+  if (!Array.isArray(identitySql) || identitySql.length === 0 ||
+      !Array.isArray(schemaSql) || schemaSql.length === 0) {
+    throw new TypeError('SHOP_BOOTSTRAP_SQL_REQUIRED');
+  }
+
+  let executedStatements = 0;
+  let batches = 0;
+
+  // 1. Ensure shop_identity table exists
+  const hasIdentityTable = await shopDb.prepare(
+    "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'shop_identity' LIMIT 1",
+  ).first();
+
+  if (!hasIdentityTable) {
+    const res = await runChunkedShopMigrations(shopDb, identitySql, { chunkSize });
+    executedStatements += res.executed;
+    batches += res.batches;
+  }
+
+  // 2. Check or seed immutable shop_identity singleton row (MUST precede 0002_shop_owner_write_grant FK)
+  const existingIdentity = await shopDb.prepare(
+    'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1',
+  ).first();
+
+  if (existingIdentity) {
+    if (
+      existingIdentity.shop_id !== shopId ||
+      existingIdentity.database_id !== databaseId ||
+      existingIdentity.database_marker !== databaseMarker
+    ) {
+      throw new Error('SHOP_IDENTITY_CONFLICT');
+    }
+  } else {
+    await shopDb.prepare(
+      'INSERT INTO shop_identity (singleton, shop_id, database_id, database_marker) VALUES (1, ?, ?, ?)',
+    ).bind(shopId, databaseId, databaseMarker).run();
+    executedStatements += 1;
+    batches += 1;
+  }
+
+  // 3. Check whether full ERP schema (0002..0030) is already installed
+  const schemaCheck = await shopDb.prepare(
+    "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('shop_owner_write_grant', 'owner_staff_sessions')",
+  ).first();
+  const alreadyInitialized = Number(schemaCheck?.n ?? 0) === 2;
+
+  if (!alreadyInitialized) {
+    const res = await runChunkedShopMigrations(shopDb, schemaSql, { chunkSize });
+    executedStatements += res.executed;
+    batches += res.batches;
+  }
+
+  // 4. Fail-closed verification of immutable identity + write-grant singleton
+  const verifiedIdentity = await shopDb.prepare(
+    'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1',
+  ).first();
+  if (
+    verifiedIdentity?.shop_id !== shopId ||
+    verifiedIdentity?.database_id !== databaseId ||
+    verifiedIdentity?.database_marker !== databaseMarker
+  ) {
+    throw new Error('SHOP_IDENTITY_VERIFICATION_FAILED');
+  }
+
+  const grantRow = await shopDb.prepare(
+    'SELECT singleton FROM shop_owner_write_grant WHERE singleton = 1 LIMIT 1',
+  ).first();
+  if (!grantRow) {
+    throw new Error('SHOP_WRITE_GRANT_VERIFICATION_FAILED');
+  }
+
+  return {
+    status: alreadyInitialized ? 'already-initialized' : 'bootstrapped',
+    executedStatements,
+    batches,
+  };
+}

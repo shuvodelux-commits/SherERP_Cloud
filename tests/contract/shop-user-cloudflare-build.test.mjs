@@ -385,7 +385,7 @@ test('M11: SHERERP_DEVELOPMENT_MODULE_FLAGS fails closed on unknown, duplicate, 
  }
 });
 
-test('M03 Phase 2-4: preserves SHOP_POOL_01..09 D1 bindings and Phase 2-4 Owner flags across login-only and DEVELOPMENT_AUTO builds',()=>{
+test('M03 Phase 2-5: preserves SHOP_POOL_01..09 D1 bindings, selects multi-shop entrypoint, and keeps Phase 2-4 Owner flags',()=>{
  const poolJson=JSON.stringify([
   {binding:'SHOP_POOL_01',database_name:'hisabiq-shop-pool-01',database_id:'55555555-5555-4555-8555-555555555551'},
   {binding:'SHOP_POOL_02',databaseName:'hisabiq-shop-pool-02',databaseId:'55555555-5555-4555-8555-555555555552'},
@@ -400,6 +400,7 @@ test('M03 Phase 2-4: preserves SHOP_POOL_01..09 D1 bindings and Phase 2-4 Owner 
  };
  for(const base of [buildEnv(),devBuildEnv()]){
   const cfg=buildShopUserDeployment({...base,...mvpOverrides});
+  assert.equal(cfg.main,'src/m03-owner-multi-shop-worker.js');
   assert.deepEqual(cfg.d1_databases,[
    {
     binding:'CONTROL_DB',

@@ -5,6 +5,11 @@
  * shererp.hisab.workers.dev URL. All account/Shop values come from approved
  * Workers Builds variables, not repository fixtures or GitHub secrets.
  *
+ * When optional `SHERERP_SHOP_POOL_BINDINGS` is configured, targets
+ * `src/m03-owner-multi-shop-worker.js` (wrapping `m03-owner-redemption-worker.js`)
+ * so `PLATFORM_PILOT_DB` and all `SHOP_POOL_01..09` shops authenticate and route
+ * automatically to their own isolated Shop D1.
+ *
  * No network requests, remote D1 queries, SQL migrations or deployments.
  * Fail closed unless the production branch and explicit Owner-login-only
  * release gate are both selected. This does not prove hosted readiness.
@@ -177,6 +182,7 @@ export function buildShopUserDeployment(env){
   const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0)
     ?{
       ...baseConfig,
+      ...(poolBindings.length>0?{main:'src/m03-owner-multi-shop-worker.js'}:{}),
       d1_databases:[...baseConfig.d1_databases,...poolBindings],
       vars:{
         ...baseConfig.vars,

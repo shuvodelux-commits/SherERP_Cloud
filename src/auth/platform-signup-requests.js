@@ -1,5 +1,5 @@
 /**
- * M03/M04 Phase 1: Public Business Signup Intake & Super Admin Approval Pipeline.
+ * M03/M04 Phase 1 & Phase 5: Public Business Signup Intake & Super Admin Approval Pipeline.
  *
  * Flow:
  * 1. Public signup collects ONLY Gmail, valid BD mobile, Business Name, and
@@ -9,17 +9,25 @@
  * 3. Approve atomically transitions signup -> `APPROVED`, reserves `shop_id`,
  *    records `platform_owner_identities` (Gmail + canonical BD mobile for future
  *    SMS OTP), creates `platform_shop_provisioning` (`allocated` when claiming a
- *    pre-warmed pool slot in `pool` mode, or `reserved` for `dynamic` mode —
- *    deferring `platform_owner_gmail_approvals` until the `0011` `ready` trigger
- *    verifies the Shop D1 binding), and sends confirmation email via pluggable
- *    Brevo/Resend provider.
+ *    pre-warmed pool slot in `pool` mode, or `reserved` for `dynamic` mode).
+ * 4. When `SHOP_BOOTSTRAP_MIGRATION_SQL` is supplied in pool mode (automatically
+ *    injected by `build-admin-control-deploy.mjs`), Approve automatically bootstraps
+ *    the claimed `SHOP_POOL_01..09` D1 database (`shop_identity`, `shop_owner_write_grant`,
+ *    and all ERP tables through `0030`) in bounded chunks, promotes `stage = 'ready'`
+ *    (firing the `0011` trigger to populate `platform_shop_bindings` and
+ *    `platform_owner_gmail_approvals`), and sends the Brevo/Resend approval email.
  */
 import { normalizeGoogleGmail } from './google-id-token.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
 import { hashOpaqueSessionToken } from './session-token.js';
 import { canonicalStaffLoginPhone, requestValues } from './m04-shop-staff-session-scope.js';
 import { buildShopApprovedEmail, sendPlatformEmail } from '../notifications/email-provider.js';
-import { listAvailablePoolSlots, resolveProvisioningMode } from '../provisioning/shop-provisioning-router.js';
+import {
+  listAvailablePoolSlots,
+  resolveProvisioningMode,
+  resolveShopDbBinding,
+} from '../provisioning/shop-provisioning-router.js';
+import { bootstrapPoolShopDatabase } from '../provisioning/shop-pool-bootstrap.js';
 
 export const BD_BUSINESS_CATEGORIES = Object.freeze([
   'Hardware & Sanitary',
@@ -42,6 +50,15 @@ const CATEGORY_SET = new Set(BD_BUSINESS_CATEGORIES);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const NAME_RE = /^[^\u0000-\u001f\u007f]{2,120}$/u;
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
+
+function hasBootstrapSql(env) {
+  const bundle = env?.SHOP_BOOTSTRAP_MIGRATION_SQL;
+  return Boolean(
+    bundle &&
+    Array.isArray(bundle.identitySql) && bundle.identitySql.length > 0 &&
+    Array.isArray(bundle.schemaSql) && bundle.schemaSql.length > 0,
+  );
+}
 
 /** Public signup submission (no session required; caller must rate-limit / Turnstile-gate). */
 export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now() } = {}) {
@@ -140,8 +157,9 @@ export async function listBusinessSignups(controlDb, sessionToken, { statusFilte
 /**
  * Super Admin only: approves a PENDING signup, reserves a Shop ID, creates
  * Owner identity records (Gmail + BD mobile), creates a `platform_shop_provisioning`
- * record (`allocated` for pre-warmed pool or `reserved` for dynamic mode), and
- * dispatches the approval confirmation email.
+ * record (`allocated` for pre-warmed pool or `reserved` for dynamic mode),
+ * automatically bootstraps the claimed pool D1 and promotes `stage='ready'` when
+ * `SHOP_BOOTSTRAP_MIGRATION_SQL` is present, and dispatches the approval email.
  */
 export async function approveBusinessSignup(
   env,
@@ -231,6 +249,44 @@ export async function approveBusinessSignup(
     return { status: 'conflict', message: 'Signup could not be approved (already reviewed or session expired).' };
   }
 
+  let provisioningStage = poolSlot ? 'allocated' : 'reserved';
+  let bootstrap = null;
+
+  if (poolSlot && hasBootstrapSql(env)) {
+    const shopDb = resolveShopDbBinding(env, { binding: poolSlot.binding });
+    if (shopDb) {
+      try {
+        bootstrap = await bootstrapPoolShopDatabase({
+          shopDb,
+          shopId,
+          databaseId: poolSlot.databaseId,
+          databaseMarker,
+          identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
+          schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
+        });
+        const readyRow = await controlDb.prepare(`
+          UPDATE platform_shop_provisioning
+          SET stage = 'ready', failed_stage = NULL
+          WHERE shop_id = ? AND stage = 'allocated'
+          RETURNING shop_id
+        `).bind(shopId).first();
+        if (readyRow?.shop_id === shopId) {
+          provisioningStage = 'ready';
+        }
+      } catch (err) {
+        await controlDb.prepare(`
+          UPDATE platform_shop_provisioning
+          SET failed_stage = 'schema-migrations'
+          WHERE shop_id = ? AND stage = 'allocated'
+        `).bind(shopId).run().catch(() => {});
+        bootstrap = {
+          status: 'failed',
+          error: typeof err?.message === 'string' ? err.message : 'SHOP_BOOTSTRAP_FAILED',
+        };
+      }
+    }
+  }
+
   let emailResult = { sent: false, skipped: true, provider: 'disabled' };
   const loginOrigin = env?.OWNER_AUTH_ORIGIN || '';
   if (loginOrigin) {
@@ -260,9 +316,88 @@ export async function approveBusinessSignup(
     businessName: signup.business_name,
     businessCategory: signup.business_category,
     provisioningMode: mode,
-    provisioningStage: poolSlot ? 'allocated' : 'reserved',
+    provisioningStage,
     poolBinding: poolSlot?.binding || null,
+    ...(bootstrap ? { bootstrap } : {}),
     email: emailResult,
+  };
+}
+
+/**
+ * Super Admin only: idempotently initializes or repairs an already-approved
+ * pool shop's D1 database (`shop_identity`, `shop_owner_write_grant`, full ERP
+ * schema) and promotes `stage = 'allocated'` -> `'ready'` if needed.
+ */
+export async function bootstrapApprovedPoolShop(env, sessionToken, { shopId } = {}) {
+  const controlDb = env?.CONTROL_DB;
+  if (typeof controlDb?.prepare !== 'function') return { status: 'unavailable' };
+  if (typeof shopId !== 'string' || !UUID_RE.test(shopId)) {
+    return { status: 'invalid', message: 'Valid shopId is required.' };
+  }
+  const sessionHash = await hashOpaqueSessionToken(sessionToken);
+  if (!sessionHash) return { status: 'denied' };
+
+  const admin = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`)
+    .bind(sessionHash).first();
+  if (!admin?.subject) return { status: 'denied' };
+
+  if (!hasBootstrapSql(env)) {
+    return { status: 'unavailable', message: 'Shop bootstrap SQL bundle is unavailable in this deployment.' };
+  }
+
+  const prov = await controlDb.prepare(`
+    SELECT shop_id, owner_email, database_id, database_marker, binding_key, stage
+    FROM platform_shop_provisioning
+    WHERE shop_id = ?
+    LIMIT 1
+  `).bind(shopId).first();
+  if (!prov) return { status: 'not-found', message: 'Provisioned shop not found.' };
+  if (!prov.database_id || !prov.database_marker || !prov.binding_key) {
+    return { status: 'conflict', message: 'Shop does not have an assigned pre-warmed D1 pool slot.' };
+  }
+
+  const shopDb = resolveShopDbBinding(env, { binding: prov.binding_key });
+  if (!shopDb) {
+    return { status: 'unavailable', message: `D1 binding ${prov.binding_key} is not attached to this Worker.` };
+  }
+
+  let bootstrap;
+  try {
+    bootstrap = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId: prov.shop_id,
+      databaseId: prov.database_id,
+      databaseMarker: prov.database_marker,
+      identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
+      schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
+    });
+  } catch (err) {
+    if (err?.message === 'SHOP_IDENTITY_CONFLICT') {
+      return { status: 'conflict', message: 'Target pool database already contains a different shop identity.' };
+    }
+    return { status: 'unavailable', message: 'Could not bootstrap target shop database.' };
+  }
+
+  let finalStage = prov.stage;
+  if (prov.stage === 'allocated') {
+    const promoted = await controlDb.prepare(`
+      UPDATE platform_shop_provisioning
+      SET stage = 'ready', failed_stage = NULL
+      WHERE shop_id = ? AND stage = 'allocated'
+      RETURNING shop_id
+    `).bind(shopId).first();
+    if (promoted?.shop_id === shopId) {
+      finalStage = 'ready';
+    }
+  }
+
+  return {
+    status: 'ready',
+    shopId: prov.shop_id,
+    ownerEmail: prov.owner_email,
+    poolBinding: prov.binding_key,
+    provisioningStage: finalStage,
+    bootstrap,
   };
 }
 

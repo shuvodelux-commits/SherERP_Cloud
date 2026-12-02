@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   APPROVAL_TOKEN,
   buildAdminControlDeployment,
+  ENTRY_RELATIVE_PATH,
+  loadShopBootstrapSql,
   TARGET_RELATIVE_PATH,
   writeAdminControlDeployment,
 } from '../../scripts/build-admin-control-deploy.mjs';
+import { bootstrapPoolShopDatabase } from '../../src/provisioning/shop-pool-bootstrap.js';
+import { createRealD1Adapter } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 
 const baseEnv = () => ({
   WORKERS_CI: '1',
@@ -59,7 +64,7 @@ test('buildAdminControlDeployment preserves Dashboard vars via keep_vars and att
   const cfg = buildAdminControlDeployment(env);
   assert.equal(cfg.name, 'admin-hisabiq');
   assert.equal(cfg.account_id, env.ADMIN_ACCOUNT_ID);
-  assert.equal(cfg.main, '../src/m03-platform-control-center-worker.js');
+  assert.equal(cfg.main, 'admin-control-entry.mjs');
   assert.equal(cfg.workers_dev, true);
   assert.equal(cfg.preview_urls, false);
   assert.equal(cfg.keep_vars, true);
@@ -121,16 +126,79 @@ test('buildAdminControlDeployment fails closed on wrong branch, missing approval
   }
 });
 
-test('writeAdminControlDeployment writes private 0600 gitignored config idempotently and refuses symlinks or conflicting overwrites', async () => {
+test('loadShopBootstrapSql bundles the entire Shop ERP migration chain cleanly and passes real SQLite FK & integrity checks', async () => {
+  const sqlBundle = await loadShopBootstrapSql();
+  assert.ok(sqlBundle.identitySql.length >= 4);
+  assert.ok(sqlBundle.schemaSql.length >= 50);
+
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+  try {
+    const shopDb = createRealD1Adapter(sqlite);
+    const shopId = crypto.randomUUID();
+    const databaseId = crypto.randomUUID();
+    const databaseMarker = crypto.randomUUID();
+
+    const first = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId,
+      databaseId,
+      databaseMarker,
+      ...sqlBundle,
+    });
+    assert.equal(first.status, 'bootstrapped');
+    assert.ok(first.batches <= 20, `expected <= 20 D1 batches for Free tier safety, got ${first.batches}`);
+
+    // Idempotent second call succeeds without re-running DDL
+    const second = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId,
+      databaseId,
+      databaseMarker,
+      ...sqlBundle,
+    });
+    assert.equal(second.status, 'already-initialized');
+    assert.equal(second.executedStatements, 0);
+
+    // Integrity & FK verification
+    const quick = sqlite.prepare('PRAGMA quick_check').get();
+    assert.equal(quick.quick_check, 'ok');
+    const fkErrors = sqlite.prepare('PRAGMA foreign_key_check').all();
+    assert.deepEqual(fkErrors, []);
+
+    // Different shop ID on same DB fails closed
+    await assert.rejects(
+      () => bootstrapPoolShopDatabase({
+        shopDb,
+        shopId: crypto.randomUUID(),
+        databaseId,
+        databaseMarker,
+        ...sqlBundle,
+      }),
+      /SHOP_IDENTITY_CONFLICT/,
+    );
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('writeAdminControlDeployment writes private 0600 gitignored config + bundled bootstrap entry idempotently and refuses symlinks or conflicting overwrites', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'shererp-admin-build-'));
   try {
     const outPath = await writeAdminControlDeployment(baseEnv(), dir);
+    const entryPath = join(dir, ENTRY_RELATIVE_PATH);
     assert.equal(outPath, join(dir, TARGET_RELATIVE_PATH));
     assert.equal((await stat(outPath)).mode & 0o077, 0);
+    assert.equal((await stat(entryPath)).mode & 0o077, 0);
+
     const written = JSON.parse(await readFile(outPath, 'utf8'));
     assert.equal(written.keep_vars, true);
-    assert.equal(resolve(dirname(outPath), written.main), join(dir, 'src/m03-platform-control-center-worker.js'));
+    assert.equal(resolve(dirname(outPath), written.main), entryPath);
     assert.equal(resolve(dirname(outPath), written.assets.directory), join(dir, 'frontend/platform-auth'));
+
+    const entrySrc = await readFile(entryPath, 'utf8');
+    assert.match(entrySrc, /\.\.\/src\/m03-platform-control-center-worker\.js/);
+    assert.match(entrySrc, /SHOP_BOOTSTRAP_MIGRATION_SQL/);
 
     // Idempotent repeat succeeds
     assert.equal(await writeAdminControlDeployment(baseEnv(), dir), outPath);

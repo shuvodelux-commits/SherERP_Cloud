@@ -1,8 +1,8 @@
 /**
- * M03 Phase 2 & 3: Protected Super Admin Business Signup Approvals,
- * Owner Account Recovery & Shop Freeze HTTP routes.
+ * M03 Phase 2, 3 & 5: Protected Super Admin Business Signup Approvals,
+ * Pool DB Bootstrap, Owner Account Recovery & Shop Freeze HTTP routes.
  *
- * - Signup approval routes require `PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true'` (`404` when off).
+ * - Signup approval & pool bootstrap routes require `PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true'` (`404` when off).
  * - Owner recovery/freeze routes require `PLATFORM_OWNER_RECOVERY_ENABLED === 'true'` (`404` when off).
  * - Every route requires an active Super Admin TOTP cookie (`__Host-shererp-platform-session`)
  *   verified against `CONTROL_DB`.
@@ -13,6 +13,7 @@ import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import {
   approveBusinessSignup,
+  bootstrapApprovedPoolShop,
   listBusinessSignups,
   rejectBusinessSignup,
 } from '../auth/platform-signup-requests.js';
@@ -111,7 +112,7 @@ export function registerPlatformSignupAdminRoutes(
     return c.json({ signups: res.signups }, 200);
   });
 
-  // Approve a PENDING business signup -> reserve shop, claim pool slot (in pool mode), email owner
+  // Approve a PENDING business signup -> reserve shop, claim & bootstrap pool slot, promote ready, email owner
   app.post('/api/platform/signups/approve', limitIngress, limitBody, async c => {
     if (!approvalsEnabled(c)) return c.notFound();
     const body = await readJson(c);
@@ -127,6 +128,25 @@ export function registerPlatformSignupAdminRoutes(
     if (res.status === 'not-found') return c.json({ error: 'Signup application not found' }, 404);
     if (res.status === 'conflict') return c.json({ error: res.message }, 409);
     if (res.status !== 'approved') return unavailable(c);
+    c.header('Cache-Control', 'no-store');
+    return c.json(res, 200);
+  });
+
+  // Idempotently initialize or sync an approved shop's pre-warmed D1 pool database
+  app.post('/api/platform/shops/bootstrap-pool-db', limitIngress, limitBody, async c => {
+    if (!approvalsEnabled(c)) return c.notFound();
+    const body = await readJson(c);
+    if (!body || typeof body.shopId !== 'string') {
+      return c.json({ error: 'Valid shopId is required' }, 400);
+    }
+    const res = await bootstrapApprovedPoolShop(c.env, getCookie(c, sessionCookie), {
+      shopId: body.shopId,
+    });
+    if (res.status === 'denied') return denied(c);
+    if (res.status === 'invalid') return c.json({ error: res.message }, 400);
+    if (res.status === 'not-found') return c.json({ error: res.message }, 404);
+    if (res.status === 'conflict') return c.json({ error: res.message }, 409);
+    if (res.status !== 'ready') return unavailable(c);
     c.header('Cache-Control', 'no-store');
     return c.json(res, 200);
   });

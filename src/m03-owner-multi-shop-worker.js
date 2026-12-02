@@ -1,0 +1,463 @@
+/**
+ * M03 Phase 5: Composed Multi-Shop Owner Worker Entrypoint.
+ *
+ * Wraps the existing `src/m03-owner-redemption-worker.js` without modifying a
+ * single line of legacy ERP code so multiple isolated shops (`PLATFORM_PILOT_DB`
+ * plus pre-warmed `SHOP_POOL_01..09`) can all sign in with Google, use Quick PIN,
+ * and operate concurrently on their own verified D1 database:
+ *
+ * - `POST /api/owner/auth/challenge`: issues a shop-agnostic Google login
+ *   challenge stored in Control D1 `platform_otp_challenges` (no pilot DB probe
+ *   before the user selects their Google account).
+ * - `POST /api/owner/auth/login`: verifies the Google ID token + nonce, resolves
+ *   the verified Owner's exact shop (returning `platform_first_shop_owners` OR
+ *   first-time `platform_owner_gmail_approvals`), validates `shop_identity` on
+ *   that exact D1 binding (`SHOP_POOL_01..09` or `PLATFORM_PILOT_DB`), enrolls
+ *   if first-time, mints the Control D1 session, and publishes the Shop D1
+ *   write grant (`finishOwnerLogin`).
+ * - Every authenticated request with `__Host-shererp-owner-session`: resolves
+ *   the session's exact `(shop_id, database_id, database_marker, binding_key)`
+ *   from `CONTROL_DB` and delegates to `ownerRedemptionWorker.fetch` with a
+ *   request-scoped `env` bound exclusively to that shop's D1 database.
+ */
+import ownerRedemptionWorker from './m03-owner-redemption-worker.js';
+import { verifyGoogleLoginIdToken } from './auth/google-id-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from './auth/session-token.js';
+import { pilotShopConfiguration, pilotShopIdentityMatches } from './auth/platform-shop-binding.js';
+import { issueOwnerSession } from './auth/platform-owner-sessions.js';
+import { finishOwnerLogin } from './auth/platform-owner-write-session.js';
+import { OWNER_SESSION_MAX_AGE_SECONDS } from './auth/platform-owner-session-deadline.js';
+
+const LOGIN_COOKIE = '__Host-shererp-owner-login';
+const SESSION_COOKIE = '__Host-shererp-owner-session';
+const GOOGLE_CLIENT_RE = /^[a-zA-Z0-9-]{1,218}\.apps\.googleusercontent\.com$/;
+const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
+const CHALLENGE_PREFIX = 'google-owner:';
+const CHALLENGE_TTL_MS = 120_000;
+const MAX_LOGIN_BODY_BYTES = 10_240;
+
+const SECURITY_HEADERS = Object.freeze({
+  'Cache-Control': 'no-store',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  'Referrer-Policy': 'no-referrer',
+  'X-Content-Type-Options': 'nosniff',
+});
+
+function jsonReply(body, status, extraHeaders = {}) {
+  const headers = new Headers(SECURITY_HEADERS);
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    if (Array.isArray(v)) {
+      for (const item of v) headers.append(k, item);
+    } else {
+      headers.set(k, v);
+    }
+  }
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function buildCookie(name, value, maxAgeSeconds) {
+  return `${name}=${value}; Max-Age=${maxAgeSeconds}; Path=/; HttpOnly; Secure; SameSite=Strict`;
+}
+
+function readCookieValue(request, cookieName) {
+  const raw = request.headers.get('Cookie');
+  if (!raw || raw.length > 16384) return null;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    if (part.slice(0, idx).trim() === cookieName) {
+      return part.slice(idx + 1).trim() || null;
+    }
+  }
+  return null;
+}
+
+function extractSetCookieValue(response, cookieName) {
+  const raw = response.headers.get('Set-Cookie');
+  if (!raw) return null;
+  const re = new RegExp(`(?:^|,\\s*)${cookieName}=([0-9a-f]{64})(?:;|$)`);
+  const match = re.exec(raw);
+  return match ? match[1] : null;
+}
+
+function isHttpsOrigin(value) {
+  if (typeof value !== 'string' || !value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && parsed.origin === value && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+
+async function sha256Hex(text) {
+  const bytes = new TextEncoder().encode(String(text));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function randomNonce() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/, '');
+}
+
+export function resolveBoundShopDb(env, row) {
+  if (!env || !row || typeof row.shop_id !== 'string' || typeof row.database_id !== 'string') {
+    return null;
+  }
+  const bindingKey = typeof row.binding_key === 'string' ? row.binding_key.trim() : '';
+  if (POOL_BINDING_RE.test(bindingKey) && Object.hasOwn(env, bindingKey)) {
+    const poolDb = env[bindingKey];
+    if (typeof poolDb?.prepare === 'function') return poolDb;
+  }
+  if (
+    row.shop_id === env.PLATFORM_PILOT_SHOP_ID &&
+    row.database_id === env.PLATFORM_PILOT_D1_ID &&
+    typeof env.PLATFORM_PILOT_DB?.prepare === 'function'
+  ) {
+    return env.PLATFORM_PILOT_DB;
+  }
+  return null;
+}
+
+function withScopedShop(env, row, shopDb) {
+  return {
+    ...env,
+    PLATFORM_PILOT_DB: shopDb,
+    PLATFORM_PILOT_SHOP_ID: row.shop_id,
+    PLATFORM_PILOT_D1_ID: row.database_id,
+    PLATFORM_PILOT_MARKER: row.database_marker,
+  };
+}
+
+async function resolveSessionScopedEnv(env, sessionToken) {
+  if (!sessionToken || typeof env?.CONTROL_DB?.prepare !== 'function') return null;
+  const tokenHash = await hashOpaqueSessionToken(sessionToken);
+  if (!tokenHash) return null;
+  const row = await env.CONTROL_DB.prepare(`
+    SELECT s.shop_id, b.database_id, b.database_marker, p.binding_key
+    FROM platform_shop_owner_sessions s
+    JOIN platform_shop_bindings b ON b.shop_id = s.shop_id
+    LEFT JOIN platform_shop_provisioning p ON p.shop_id = s.shop_id
+    WHERE s.token_hash = ?
+    LIMIT 1
+  `).bind(tokenHash).first().catch(() => null);
+  if (!row) return null;
+  const shopDb = resolveBoundShopDb(env, row);
+  if (!shopDb) return null;
+  return withScopedShop(env, row, shopDb);
+}
+
+async function enforceLoginBoundary(request, env, pathname) {
+  if (env?.OWNER_LOGIN_ENABLED !== 'true') {
+    return jsonReply({ error: 'Not found' }, 404);
+  }
+  const {
+    OWNER_AUTH_ORIGIN: ownerOrigin,
+    PLATFORM_AUTH_ORIGIN: adminOrigin,
+    PLATFORM_OWNER_CLIENT_ID: clientId,
+    OWNER_INGRESS: limiter,
+    CONTROL_DB: db,
+  } = env;
+  if (
+    !isHttpsOrigin(ownerOrigin) || !isHttpsOrigin(adminOrigin) || ownerOrigin === adminOrigin ||
+    typeof clientId !== 'string' || !GOOGLE_CLIENT_RE.test(clientId) ||
+    typeof limiter?.limit !== 'function' ||
+    typeof db?.prepare !== 'function' || typeof db?.batch !== 'function'
+  ) {
+    return jsonReply({ error: 'Owner authentication unavailable' }, 503);
+  }
+  const url = new URL(request.url);
+  const reqOrigin = request.headers.get('Origin');
+  if (url.origin !== ownerOrigin || ((request.method === 'POST' || reqOrigin !== null) && reqOrigin !== ownerOrigin)) {
+    return jsonReply({ error: 'Origin forbidden' }, 403);
+  }
+  if (url.search) {
+    return jsonReply({ error: 'Query parameters are unsupported' }, 400);
+  }
+  const verdict = await limiter.limit({ key: pathname }).catch(() => ({ success: false }));
+  if (verdict?.success !== true) {
+    return jsonReply({ error: 'Try again later' }, 429);
+  }
+  return null;
+}
+
+async function handleMultiShopChallenge(request, env) {
+  const blocked = await enforceLoginBoundary(request, env, '/api/owner/auth/challenge');
+  if (blocked) return blocked;
+
+  const db = env.CONTROL_DB;
+  const browserToken = createOpaqueSessionToken();
+  const challengeHash = await hashOpaqueSessionToken(browserToken);
+  const nonce = randomNonce();
+  const destinationKey = CHALLENGE_PREFIX + nonce;
+  const codeHash = await sha256Hex(destinationKey);
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + CHALLENGE_TTL_MS;
+
+  try {
+    const [, insertRes] = await db.batch([
+      db.prepare(`
+        DELETE FROM platform_otp_challenges
+        WHERE channel = 'email' AND destination_key LIKE 'google-owner:%'
+          AND (expires_at_ms <= ? OR consumed_at_ms IS NOT NULL)
+      `).bind(nowMs),
+      db.prepare(`
+        INSERT INTO platform_otp_challenges(
+          challenge_hash, channel, destination_key, code_hash, attempts, issued_at_ms, expires_at_ms, consumed_at_ms
+        )
+        VALUES (?, 'email', ?, ?, 0, ?, ?, NULL)
+      `).bind(challengeHash, destinationKey, codeHash, nowMs, expiresAtMs),
+    ]);
+    if (!insertRes?.success) {
+      return jsonReply({ error: 'Owner authentication unavailable' }, 503);
+    }
+  } catch {
+    return jsonReply({ error: 'Owner authentication unavailable' }, 503);
+  }
+
+  return jsonReply(
+    { clientId: env.PLATFORM_OWNER_CLIENT_ID, nonce },
+    200,
+    { 'Set-Cookie': buildCookie(LOGIN_COOKIE, browserToken, 120) },
+  );
+}
+
+async function enrollAndMintFirstGmailOwner(scopedEnv, approvedRow, identity, nowMs) {
+  const db = scopedEnv.CONTROL_DB;
+  const token = createOpaqueSessionToken();
+  const tokenHash = await hashOpaqueSessionToken(token);
+  const auditId = createOpaqueSessionToken();
+
+  const results = await db.batch([
+    db.prepare(`
+      INSERT INTO platform_owner_invitations(
+        token_hash, shop_id, recipient_issuer, recipient_subject, issued_by_subject, issued_at_ms, expires_at_ms
+      )
+      SELECT ?, a.shop_id, ?, ?, a.approved_by_subject, ?, ?
+      FROM platform_owner_gmail_approvals a
+      JOIN platform_shop_bindings b ON b.shop_id = a.shop_id
+      WHERE a.shop_id = ? AND b.database_id = ? AND b.database_marker = ?
+        AND a.email = ?
+        AND NOT EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = a.shop_id)
+    `).bind(
+      auditId,
+      identity.issuer,
+      identity.subject,
+      nowMs,
+      nowMs + CHALLENGE_TTL_MS,
+      approvedRow.shop_id,
+      approvedRow.database_id,
+      approvedRow.database_marker,
+      identity.email,
+    ),
+    db.prepare(`
+      INSERT INTO platform_first_shop_owners(shop_id, invite_hash, issuer, subject, accepted_at_ms)
+      SELECT shop_id, token_hash, recipient_issuer, recipient_subject, ?
+      FROM platform_owner_invitations
+      WHERE token_hash = ? AND shop_id = ?
+    `).bind(nowMs, auditId, approvedRow.shop_id),
+    db.prepare(`
+      INSERT INTO platform_shop_owner_sessions(shop_id, token_hash, issued_at_ms, challenge_hash)
+      SELECT o.shop_id, ?, ?, NULL
+      FROM platform_first_shop_owners o
+      JOIN platform_shop_owner_access a ON a.shop_id = o.shop_id AND a.enabled = 1
+      WHERE o.shop_id = ? AND o.invite_hash = ?
+    `).bind(tokenHash, nowMs, approvedRow.shop_id, auditId),
+    db.prepare(
+      'SELECT 1 AS ok FROM platform_shop_owner_sessions WHERE shop_id = ? AND token_hash = ?',
+    ).bind(approvedRow.shop_id, tokenHash),
+  ]);
+
+  if (!results.every(r => r?.success === true) || results.at(-1)?.results?.length !== 1) {
+    return null;
+  }
+  return finishOwnerLogin(scopedEnv, token);
+}
+
+async function handleMultiShopLogin(request, env, ctx) {
+  const blocked = await enforceLoginBoundary(request, env, '/api/owner/auth/login');
+  if (blocked) return blocked;
+
+  const browserToken = readCookieValue(request, LOGIN_COOKIE);
+  const challengeHash = await hashOpaqueSessionToken(browserToken);
+  if (!challengeHash) {
+    return jsonReply({ error: 'Owner setup denied' }, 401);
+  }
+
+  const nowMs = Date.now();
+  const db = env.CONTROL_DB;
+  const challenge = await db.prepare(`
+    SELECT destination_key
+    FROM platform_otp_challenges
+    WHERE challenge_hash = ? AND channel = 'email'
+      AND destination_key LIKE 'google-owner:%'
+      AND consumed_at_ms IS NULL AND expires_at_ms > ?
+    LIMIT 1
+  `).bind(challengeHash, nowMs).first().catch(() => null);
+
+  if (!challenge) {
+    // Fallback for any legacy single-shop login challenge created directly on ownerRedemptionWorker
+    return ownerRedemptionWorker.fetch(request, env, ctx);
+  }
+
+  const contentType = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    return jsonReply({ error: 'Invalid request' }, 400);
+  }
+  const rawBody = await request.text();
+  if (rawBody.length > MAX_LOGIN_BODY_BYTES) {
+    return jsonReply({ error: 'Request too large' }, 413);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return jsonReply({ error: 'Invalid request' }, 400);
+  }
+  const credential = parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+    Object.keys(parsed).length === 1 && typeof parsed.credential === 'string' && parsed.credential.trim()
+    ? parsed.credential.trim()
+    : null;
+  if (!credential) {
+    return jsonReply({ error: 'Invalid request' }, 400);
+  }
+
+  const nonce = challenge.destination_key.slice(CHALLENGE_PREFIX.length);
+  const identity = await verifyGoogleLoginIdToken({
+    token: credential,
+    clientId: env.PLATFORM_OWNER_CLIENT_ID,
+    expectedNonce: nonce,
+    requireGmail: true,
+  });
+  if (!identity) {
+    return jsonReply({ error: 'Owner setup denied' }, 401);
+  }
+
+  // Atomically consume challenge once (prevents parallel replay)
+  const consumed = await db.prepare(`
+    UPDATE platform_otp_challenges
+    SET consumed_at_ms = ?
+    WHERE challenge_hash = ? AND consumed_at_ms IS NULL AND expires_at_ms > ?
+    RETURNING challenge_hash
+  `).bind(nowMs, challengeHash, nowMs).first();
+  if (!consumed?.challenge_hash) {
+    return jsonReply({ error: 'Owner setup denied' }, 401);
+  }
+
+  // 1. Returning enrolled Owner lookup across all bound shops
+  const existingOwner = await db.prepare(`
+    SELECT o.shop_id, b.database_id, b.database_marker, p.binding_key
+    FROM platform_first_shop_owners o
+    JOIN platform_shop_owner_access a ON a.shop_id = o.shop_id AND a.enabled = 1
+    JOIN platform_shop_bindings b ON b.shop_id = o.shop_id
+    LEFT JOIN platform_shop_provisioning p ON p.shop_id = o.shop_id
+    WHERE o.issuer = ? AND o.subject = ?
+    LIMIT 1
+  `).bind(identity.issuer, identity.subject).first();
+
+  if (existingOwner) {
+    const shopDb = resolveBoundShopDb(env, existingOwner);
+    if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
+    const scopedEnv = withScopedShop(env, existingOwner, shopDb);
+    const token = await issueOwnerSession(scopedEnv, identity);
+    if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
+    return jsonReply({ role: 'Owner' }, 200, {
+      'Set-Cookie': [
+        buildCookie(LOGIN_COOKIE, '', 0),
+        buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
+      ],
+    });
+  }
+
+  // 2. First-time approved Gmail Owner lookup across all bound shops
+  if (env.OWNER_GMAIL_SIGNUP_ENABLED === 'true' && identity.email) {
+    const approvedRow = await db.prepare(`
+      SELECT a.shop_id, a.approved_by_subject, b.database_id, b.database_marker, p.binding_key
+      FROM platform_owner_gmail_approvals a
+      JOIN platform_shop_bindings b ON b.shop_id = a.shop_id
+      LEFT JOIN platform_shop_provisioning p ON p.shop_id = a.shop_id
+      WHERE a.email = ?
+        AND NOT EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = a.shop_id)
+      LIMIT 1
+    `).bind(identity.email).first();
+
+    if (approvedRow) {
+      const shopDb = resolveBoundShopDb(env, approvedRow);
+      if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
+      const scopedEnv = withScopedShop(env, approvedRow, shopDb);
+      const scope = pilotShopConfiguration(scopedEnv);
+      if (!scope || !await pilotShopIdentityMatches(scope)) {
+        return jsonReply({ error: 'Owner setup denied' }, 401);
+      }
+      const token = await enrollAndMintFirstGmailOwner(scopedEnv, approvedRow, identity, nowMs);
+      if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
+      return jsonReply({ role: 'Owner' }, 200, {
+        'Set-Cookie': [
+          buildCookie(LOGIN_COOKIE, '', 0),
+          buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
+        ],
+      });
+    }
+  }
+
+  return jsonReply({ error: 'Owner setup denied' }, 401);
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    let pathname = '';
+    try {
+      pathname = new URL(request.url).pathname;
+    } catch {
+      return new Response('Bad Request', { status: 400 });
+    }
+
+    if (request.method === 'POST' && pathname === '/api/owner/auth/challenge') {
+      return handleMultiShopChallenge(request, env);
+    }
+    if (request.method === 'POST' && pathname === '/api/owner/auth/login') {
+      return handleMultiShopLogin(request, env, ctx);
+    }
+
+    // Logout: also purge any pending multi-shop challenge in platform_otp_challenges
+    if (request.method === 'POST' && pathname === '/api/owner/auth/logout') {
+      const loginToken = readCookieValue(request, LOGIN_COOKIE);
+      if (loginToken && typeof env?.CONTROL_DB?.prepare === 'function') {
+        const challengeHash = await hashOpaqueSessionToken(loginToken);
+        if (challengeHash) {
+          await env.CONTROL_DB.prepare(
+            "DELETE FROM platform_otp_challenges WHERE challenge_hash = ? AND channel = 'email'",
+          ).bind(challengeHash).run().catch(() => {});
+        }
+      }
+    }
+
+    // Scope every Owner-authenticated request to the session's exact bound Shop D1
+    const sessionToken = readCookieValue(request, SESSION_COOKIE);
+    const scopedEnv = sessionToken ? await resolveSessionScopedEnv(env, sessionToken) : null;
+    const response = await ownerRedemptionWorker.fetch(request, scopedEnv || env, ctx);
+
+    // Quick-PIN login: publish Shop D1 write grant for the newly minted Owner session
+    if (
+      request.method === 'POST' &&
+      pathname === '/api/owner/quick-login' &&
+      response.status === 200 &&
+      env?.OWNER_WRITE_GRANTS_ENABLED === 'true'
+    ) {
+      const newSessionToken = extractSetCookieValue(response, SESSION_COOKIE);
+      if (newSessionToken) {
+        const quickScopedEnv = await resolveSessionScopedEnv(env, newSessionToken);
+        if (quickScopedEnv) {
+          await finishOwnerLogin(quickScopedEnv, newSessionToken).catch(() => {});
+        }
+      }
+    }
+
+    return response;
+  },
+};
