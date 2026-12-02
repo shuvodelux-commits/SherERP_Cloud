@@ -26,6 +26,10 @@ import { fileURLToPath } from 'node:url';
 import { validateCloudflarePreviewConfig } from './check-cloudflare-preview.mjs';
 import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../src/db/m03-owner-ready-shop-migrations.js';
 import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.js';
+import {
+  buildPortableAdminConfig,
+  parsePortableAccountConfigJson,
+} from './portable-account-config.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const TARGET_RELATIVE_PATH = '.wrangler/admin-control-deploy.jsonc';
@@ -137,6 +141,26 @@ export function buildAdminControlDeployment(env) {
   if (!env || typeof env !== 'object') fail('ADMIN_BUILD_CI_REQUIRED');
   if (env.WORKERS_CI !== '1') fail('ADMIN_BUILD_CI_REQUIRED');
   if (env.WORKERS_CI_BRANCH !== 'main') fail('ADMIN_BUILD_BRANCH_NOT_MAIN');
+
+  // Portable single-variable mode: one secret-free HISABIQ_DEPLOY_CONFIG_JSON
+  // replaces all per-binding and per-flag Build/Dashboard settings on any account.
+  if (typeof env.HISABIQ_DEPLOY_CONFIG_JSON === 'string' && env.HISABIQ_DEPLOY_CONFIG_JSON.trim()) {
+    let portable;
+    try {
+      portable = parsePortableAccountConfigJson(env.HISABIQ_DEPLOY_CONFIG_JSON);
+    } catch {
+      fail('ADMIN_PORTABLE_CONFIG_INVALID');
+    }
+    if (
+      typeof env.CLOUDFLARE_ACCOUNT_ID === 'string' &&
+      env.CLOUDFLARE_ACCOUNT_ID.trim() &&
+      env.CLOUDFLARE_ACCOUNT_ID.trim().toLowerCase() !== portable.accountId
+    ) {
+      fail('ADMIN_ACCOUNT_ID_MISMATCH');
+    }
+    return buildPortableAdminConfig(portable, { configInWranglerDir: true });
+  }
+
   if (env.ADMIN_CONTROL_RELEASE !== APPROVAL_TOKEN) fail('ADMIN_BUILD_APPROVAL_REQUIRED');
 
   const workerName = typeof env.ADMIN_WORKER_NAME === 'string' && env.ADMIN_WORKER_NAME.trim()
