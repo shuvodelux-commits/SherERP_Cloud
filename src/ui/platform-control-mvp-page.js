@@ -1,6 +1,7 @@
 /**
- * Protected Control Center MVP Approval Queue HTML workspace (served at GET /control).
- * Origin-agnostic (same-origin /api/platform/*), mobile-friendly, zero hardcoded hostnames.
+ * Protected Control Center MVP Approval Queue & Shop Security/Recovery HTML workspace
+ * (served at GET /control). Origin-agnostic (same-origin /api/platform/*),
+ * mobile-friendly, zero hardcoded hostnames.
  */
 function escapeHtml(value) {
   return String(value ?? '')
@@ -20,7 +21,7 @@ export function renderPlatformControlMvpHtml({
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>HisabIQ Control Center — Approvals MVP</title>
+  <title>HisabIQ Control Center — Approvals &amp; Recovery MVP</title>
   <style>
     :root { --ink:#111827; --muted:#4b5563; --line:#e5e7eb; --bg:#f8fafc; --card:#ffffff; --accent:#0f766e; --accent-hover:#115e59; --danger:#b91c1c; }
     * { box-sizing:border-box; }
@@ -49,12 +50,17 @@ export function renderPlatformControlMvpHtml({
     .meta { font-size:13px; color:var(--muted); line-height:1.5; }
     .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
     .empty { background:#fff; border:1px dashed #cbd5e1; border-radius:10px; padding:28px; text-align:center; color:var(--muted); font-size:14px; }
+    .panel { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
+    .panel h2 { margin:0 0 8px; font-size:16px; }
+    .grid-2 { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); }
+    label { display:block; font-size:12px; font-weight:600; color:var(--muted); margin-bottom:4px; }
+    input { width:100%; min-height:40px; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:14px; }
   </style>
 </head>
 <body>
   <header>
     <div class="title-group">
-      <h1>HisabIQ Control Center — Approvals Queue</h1>
+      <h1>HisabIQ Control Center — Approvals &amp; Security</h1>
       <div class="badges">
         <span class="badge teal">MVP Mode</span>
         <span class="badge">D1 Provisioner: ${escapeHtml(provisioningMode)}</span>
@@ -72,14 +78,61 @@ export function renderPlatformControlMvpHtml({
       <button class="tab" data-filter="APPROVED" type="button">Approved</button>
       <button class="tab" data-filter="REJECTED" type="button">Rejected</button>
       <button class="tab" data-filter="ALL" type="button">All</button>
+      <button class="tab" data-filter="SECURITY" type="button">Shop Security &amp; Recovery</button>
     </div>
     <div id="status-banner" class="banner" role="status" aria-live="polite" hidden></div>
     <section id="signup-list" class="list"></section>
+
+    <section id="security-panel" hidden>
+      <div class="panel">
+        <h2>Emergency Shop Freeze / Unfreeze</h2>
+        <p class="meta">Freezing immediately terminates Owner sessions, revokes all Trusted Devices and Quick PINs, and increments security_epoch.</p>
+        <div class="grid-2" style="margin-top:12px">
+          <div>
+            <label for="sec-shop-id">Shop ID (UUID)</label>
+            <input id="sec-shop-id" type="text" maxlength="36" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
+          </div>
+          <div>
+            <label for="sec-reason">Audit Reason</label>
+            <input id="sec-reason" type="text" maxlength="250" placeholder="e.g. Owner reported stolen phone">
+          </div>
+        </div>
+        <div class="actions" style="margin-top:12px">
+          <button id="freeze-shop-btn" class="btn danger" type="button">Freeze Shop</button>
+          <button id="unfreeze-shop-btn" class="btn" type="button">Unfreeze Shop</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Owner Account Gmail Recovery</h2>
+        <p class="meta">Reassigns verified Owner Gmail, kills all prior sessions/PINs/devices, writes an immutable audit log, and dispatches recovery email.</p>
+        <div class="grid-2" style="margin-top:12px">
+          <div>
+            <label for="rec-new-gmail">Replacement Owner Gmail</label>
+            <input id="rec-new-gmail" type="email" maxlength="74" placeholder="new.owner@gmail.com">
+          </div>
+          <div>
+            <label for="rec-reason">Recovery Reason</label>
+            <input id="rec-reason" type="text" maxlength="250" placeholder="Verified owner lost Google access">
+          </div>
+        </div>
+        <div class="actions" style="margin-top:12px">
+          <button id="recover-owner-btn" class="btn primary" type="button">Recover Owner Gmail</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h2>Immutable Recovery &amp; Freeze Audit Log</h2>
+        <div id="recovery-events" class="list" style="margin-top:10px"></div>
+      </div>
+    </section>
   </main>
   <script>
     (function () {
       var currentFilter = 'PENDING';
       var listEl = document.getElementById('signup-list');
+      var securityEl = document.getElementById('security-panel');
+      var eventsEl = document.getElementById('recovery-events');
       var bannerEl = document.getElementById('status-banner');
       var refreshBtn = document.getElementById('refresh-btn');
 
@@ -103,7 +156,7 @@ export function renderPlatformControlMvpHtml({
         return data;
       }
 
-      function render(items) {
+      function renderSignups(items) {
         listEl.replaceChildren();
         if (!items.length) {
           var empty = document.createElement('div');
@@ -169,32 +222,129 @@ export function renderPlatformControlMvpHtml({
 
             actions.appendChild(approveBtn);
             actions.appendChild(rejectBtn);
+          } else if (item.shopId) {
+            var manageBtn = document.createElement('button');
+            manageBtn.className = 'btn';
+            manageBtn.type = 'button';
+            manageBtn.textContent = 'Security / Recover';
+            manageBtn.addEventListener('click', function () {
+              document.getElementById('sec-shop-id').value = item.shopId;
+              selectTab('SECURITY');
+            });
+            actions.appendChild(manageBtn);
           }
           card.appendChild(actions);
           listEl.appendChild(card);
         });
       }
 
+      function renderEvents(events) {
+        eventsEl.replaceChildren();
+        if (!events.length) {
+          var empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'No recovery or freeze audit events recorded yet.';
+          eventsEl.appendChild(empty);
+          return;
+        }
+        events.forEach(function (ev) {
+          var row = document.createElement('article');
+          row.className = 'card';
+          var info = document.createElement('div');
+          var title = document.createElement('h2');
+          title.textContent = ev.action + ' · Epoch ' + ev.newSecurityEpoch;
+          var meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'Shop: ' + ev.shopId + (ev.newGmail ? ' · New Gmail: ' + ev.newGmail : '') + (ev.reason ? ' · ' + ev.reason : '');
+          info.appendChild(title);
+          info.appendChild(meta);
+          row.appendChild(info);
+          eventsEl.appendChild(row);
+        });
+      }
+
       async function load() {
         refreshBtn.disabled = true;
+        listEl.hidden = currentFilter === 'SECURITY';
+        securityEl.hidden = currentFilter !== 'SECURITY';
         try {
-          var data = await api('/signups/list', { statusFilter: currentFilter });
-          render(Array.isArray(data.signups) ? data.signups : []);
+          if (currentFilter === 'SECURITY') {
+            var shopId = document.getElementById('sec-shop-id').value.trim();
+            var evData = await api('/shops/recovery-events', shopId ? { shopId: shopId } : {});
+            renderEvents(Array.isArray(evData.events) ? evData.events : []);
+          } else {
+            var data = await api('/signups/list', { statusFilter: currentFilter });
+            renderSignups(Array.isArray(data.signups) ? data.signups : []);
+          }
         } catch (e) {
-          if (e.message !== '401') showBanner('Could not load signups: ' + e.message, 'err');
+          if (e.message !== '401') showBanner('Could not load data: ' + e.message, 'err');
         } finally {
           refreshBtn.disabled = false;
         }
       }
 
-      document.querySelectorAll('.tab').forEach(function (tab) {
-        tab.addEventListener('click', function () {
-          document.querySelectorAll('.tab').forEach(function (t) { t.classList.remove('active'); });
-          tab.classList.add('active');
-          currentFilter = tab.dataset.filter;
-          load();
+      function selectTab(filter) {
+        currentFilter = filter;
+        document.querySelectorAll('.tab').forEach(function (t) {
+          t.classList.toggle('active', t.dataset.filter === filter);
         });
+        load();
+      }
+
+      document.querySelectorAll('.tab').forEach(function (tab) {
+        tab.addEventListener('click', function () { selectTab(tab.dataset.filter); });
       });
+
+      document.getElementById('freeze-shop-btn').addEventListener('click', async function (ev) {
+        var shopId = document.getElementById('sec-shop-id').value.trim();
+        var reason = document.getElementById('sec-reason').value.trim() || 'Suspended by Super Admin';
+        if (!shopId) return showBanner('Enter a valid Shop ID first.', 'err');
+        ev.currentTarget.disabled = true;
+        try {
+          var out = await api('/shops/freeze', { shopId: shopId, reason: reason });
+          showBanner('Shop ' + out.shopId + ' frozen (Epoch ' + out.securityEpoch + '). All sessions & trusted devices revoked.', 'ok');
+          await load();
+        } catch (e) {
+          showBanner('Freeze failed: ' + e.message, 'err');
+        } finally {
+          ev.currentTarget.disabled = false;
+        }
+      });
+
+      document.getElementById('unfreeze-shop-btn').addEventListener('click', async function (ev) {
+        var shopId = document.getElementById('sec-shop-id').value.trim();
+        var reason = document.getElementById('sec-reason').value.trim() || 'Re-enabled by Super Admin';
+        if (!shopId) return showBanner('Enter a valid Shop ID first.', 'err');
+        ev.currentTarget.disabled = true;
+        try {
+          var out = await api('/shops/unfreeze', { shopId: shopId, reason: reason });
+          showBanner('Shop ' + out.shopId + ' unfrozen. Owner must sign in with Google to trust devices again.', 'ok');
+          await load();
+        } catch (e) {
+          showBanner('Unfreeze failed: ' + e.message, 'err');
+        } finally {
+          ev.currentTarget.disabled = false;
+        }
+      });
+
+      document.getElementById('recover-owner-btn').addEventListener('click', async function (ev) {
+        var shopId = document.getElementById('sec-shop-id').value.trim();
+        var newGmail = document.getElementById('rec-new-gmail').value.trim();
+        var reason = document.getElementById('rec-reason').value.trim() || 'Owner account recovery';
+        if (!shopId || !newGmail) return showBanner('Enter both Shop ID and replacement @gmail.com address.', 'err');
+        ev.currentTarget.disabled = true;
+        try {
+          var out = await api('/shops/recover-owner', { shopId: shopId, newGmail: newGmail, reason: reason });
+          showBanner('Owner Gmail recovered to ' + out.newGmail + ' (Epoch ' + out.securityEpoch + ').', 'ok');
+          document.getElementById('rec-new-gmail').value = '';
+          await load();
+        } catch (e) {
+          showBanner('Recovery failed: ' + e.message, 'err');
+        } finally {
+          ev.currentTarget.disabled = false;
+        }
+      });
+
       refreshBtn.addEventListener('click', load);
       load();
     })();

@@ -8,7 +8,40 @@ let generation=0;
 let sdk;
 let activeSessionKind='owner';
 const gmailMode=document.body.dataset.gmailSignin==='enabled';
-const staffLoginEnabled=document.body.dataset.staffLogin==='enabled';
+let staffLoginEnabled=document.body.dataset.staffLogin==='enabled';
+let quickPinEnabled=document.body.dataset.quickPin==='enabled';
+let publicSignupEnabled=document.body.dataset.publicSignup==='enabled';
+let capabilitiesLoaded=false;
+
+function applyCapabilities(caps){
+  if(!caps||typeof caps!=='object')return;
+  if(caps.staffLoginEnabled===true)staffLoginEnabled=true;
+  if(caps.quickPinEnabled===true)quickPinEnabled=true;
+  if(caps.publicSignupEnabled===true)publicSignupEnabled=true;
+  const openStaff=byId('open-staff-login');
+  if(openStaff)openStaff.hidden=!staffLoginEnabled;
+  const openQuickPin=byId('open-quick-pin');
+  if(openQuickPin)openQuickPin.hidden=!quickPinEnabled;
+  const openSignup=byId('open-public-signup');
+  if(openSignup)openSignup.hidden=!publicSignupEnabled;
+  const openPinSetup=byId('open-quick-pin-setup');
+  if(openPinSetup)openPinSetup.hidden=!quickPinEnabled||activeSessionKind!=='owner';
+  const hint=byId('quick-pin-hint');
+  if(hint&&caps.hasTrustedDevice===false){
+    hint.textContent='This device is not trusted yet. Sign in with Google first to trust it.';
+  }else if(hint&&caps.hasTrustedDevice===true){
+    hint.textContent='Trusted device recognized. Enter your mobile and 6-digit PIN.';
+  }
+}
+
+function loadCapabilitiesOnce(){
+  if(capabilitiesLoaded)return;
+  capabilitiesLoaded=true;
+  fetch('/api/owner/auth/capabilities',{method:'GET',credentials:'same-origin',cache:'no-store'})
+    .then(res=>res.ok?res.json():null)
+    .then(data=>{if(data)applyCapabilities(data);})
+    .catch(()=>{});
+}
 
 function show(view,message=''){
   generation++;
@@ -16,10 +49,14 @@ function show(view,message=''){
   const staffPw=byId('staff-password');
   const activateCode=byId('activate-code');
   const activatePw=byId('activate-password');
+  const quickPinCode=byId('quick-pin-code');
+  const setupPinCode=byId('setup-pin-code');
   if(staffPw)staffPw.value='';
   if(activateCode)activateCode.value='';
   if(activatePw)activatePw.value='';
-  if(view!=='signed-in'){
+  if(quickPinCode)quickPinCode.value='';
+  if(setupPinCode)setupPinCode.value='';
+  if(view!=='signed-in'&&view!=='quick-pin-setup'){
     byId('dashboard-bootstrap').hidden=true;
     byId('dashboard-shop-name').textContent='';
     byId('shop-reference').textContent='';
@@ -29,6 +66,7 @@ function show(view,message=''){
   status.textContent=message;
   for(const panel of panels)panel.hidden=panel.id!==view;
   byId(view).querySelector('h1').focus();
+  if(view==='login')loadCapabilitiesOnce();
   return generation;
 }
 
@@ -80,6 +118,9 @@ function showSession(session){
   const showDashboard=typeof dashboard?.displayName==='string'&&dashboard.dataAvailable===false;
   byId('dashboard-bootstrap').hidden=!showDashboard;
   byId('dashboard-shop-name').textContent=showDashboard?dashboard.displayName:'';
+  const openPinSetup=byId('open-quick-pin-setup');
+  if(openPinSetup)openPinSetup.hidden=!quickPinEnabled;
+  loadCapabilitiesOnce();
   show('signed-in');
 }
 
@@ -94,6 +135,8 @@ function showStaffSession(session){
   byId('signed-in').querySelector('h1').textContent='Signed in as '+session.role;
   byId('dashboard-bootstrap').hidden=true;
   byId('dashboard-shop-name').textContent='';
+  const openPinSetup=byId('open-quick-pin-setup');
+  if(openPinSetup)openPinSetup.hidden=true;
   const name=typeof session.user?.name==='string'&&session.user.name?session.user.name+' · ':'';
   byId('shop-reference').textContent=name+'Shop ID: '+session.shopId;
   show('signed-in');
@@ -136,10 +179,7 @@ if(gmailMode){
   byId('start-login').textContent='Sign in with Google';
   byId('gmail-signin-help').hidden=false;
 }
-if(staffLoginEnabled){
-  const openStaff=byId('open-staff-login');
-  if(openStaff)openStaff.hidden=false;
-}
+applyCapabilities({staffLoginEnabled,quickPinEnabled,publicSignupEnabled});
 byId('open-setup').addEventListener('click',()=>show('setup'));
 byId('back-setup').addEventListener('click',()=>show('login'));
 cancel.addEventListener('click',()=>show('login'));
@@ -147,6 +187,50 @@ byId('start-login').addEventListener('click',()=>startGoogle('login'));
 byId('invite-form').addEventListener('submit',event=>{
   event.preventDefault();
   startGoogle('setup',invite.value);
+});
+byId('open-public-signup')?.addEventListener('click',()=>{window.location.assign('/signup');});
+byId('open-quick-pin')?.addEventListener('click',()=>show('quick-pin-login'));
+byId('back-quick-pin')?.addEventListener('click',()=>show('login'));
+byId('open-quick-pin-setup')?.addEventListener('click',()=>show('quick-pin-setup'));
+byId('back-quick-pin-setup')?.addEventListener('click',()=>show('signed-in'));
+byId('quick-pin-form')?.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const btn=byId('quick-pin-submit');
+  btn.disabled=true;
+  status.textContent='Verifying PIN…';
+  try{
+    await api('/quick-login','POST',{
+      mobile:byId('quick-pin-mobile').value.trim(),
+      pin:byId('quick-pin-code').value.trim(),
+    });
+    showSession(await api('/auth/session','GET'));
+  }catch(error){
+    show('quick-pin-login',error.message==='429'
+      ?'Too many incorrect PIN attempts. Try again in 15 minutes.'
+      :'Quick login denied. Check your mobile/PIN or sign in with Google.');
+  }finally{
+    btn.disabled=false;
+  }
+});
+byId('quick-pin-setup-form')?.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const btn=byId('quick-pin-setup-submit');
+  btn.disabled=true;
+  status.textContent='Saving Quick PIN…';
+  try{
+    await api('/trusted-device/setup','POST',{
+      mobile:byId('setup-pin-mobile').value.trim(),
+      pin:byId('setup-pin-code').value.trim(),
+      deviceLabel:byId('setup-pin-label').value.trim(),
+    });
+    show('signed-in','Quick PIN saved and this device is now trusted for 30 days.');
+  }catch(error){
+    show('quick-pin-setup',error.message==='400'
+      ?'Enter a valid BD mobile number and a non-trivial 6-digit PIN.'
+      :'Could not save Quick PIN. Try again.');
+  }finally{
+    btn.disabled=false;
+  }
 });
 byId('open-staff-login')?.addEventListener('click',()=>show('staff-login'));
 byId('back-staff-login')?.addEventListener('click',()=>show('login'));

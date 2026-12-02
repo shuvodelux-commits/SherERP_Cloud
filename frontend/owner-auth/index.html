@@ -15,8 +15,36 @@
       <h1 tabindex="-1">Shop Owner sign-in</h1>
       <p id="gmail-signin-help" hidden>Use the Gmail address your Super Admin approved for this shop.</p>
       <button id="start-login" class="primary" type="button">Start sign-in</button>
+      <button id="open-quick-pin" class="secondary" type="button" hidden>Quick PIN sign-in</button>
       <button id="open-setup" class="secondary" type="button" hidden>Accept invitation</button>
       <button id="open-staff-login" class="secondary" type="button" hidden>Staff sign-in</button>
+      <button id="open-public-signup" class="secondary" type="button" hidden>Create a business account</button>
+    </section>
+    <section id="quick-pin-login" hidden>
+      <h1 tabindex="-1">Quick PIN sign-in</h1>
+      <p id="quick-pin-hint">Enter your mobile number and 6-digit PIN on this trusted device.</p>
+      <form id="quick-pin-form">
+        <label for="quick-pin-mobile">Mobile number</label>
+        <input id="quick-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
+        <label for="quick-pin-code">6-digit PIN</label>
+        <input id="quick-pin-code" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="off" placeholder="••••••">
+        <button id="quick-pin-submit" class="primary" type="submit">Sign in with PIN</button>
+      </form>
+      <button id="back-quick-pin" class="secondary" type="button">Back to Google sign-in</button>
+    </section>
+    <section id="quick-pin-setup" hidden>
+      <h1 tabindex="-1">Trust this device &amp; set PIN</h1>
+      <p>Set a 6-digit quick login PIN for fast sign-in on this device.</p>
+      <form id="quick-pin-setup-form">
+        <label for="setup-pin-mobile">Owner mobile number</label>
+        <input id="setup-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
+        <label for="setup-pin-code">Choose 6-digit PIN</label>
+        <input id="setup-pin-code" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="new-password" placeholder="6 digits">
+        <label for="setup-pin-label">Device name</label>
+        <input id="setup-pin-label" type="text" required maxlength="120" autocomplete="off" placeholder="e.g. Shop Counter Phone">
+        <button id="quick-pin-setup-submit" class="primary" type="submit">Save PIN &amp; trust device</button>
+      </form>
+      <button id="back-quick-pin-setup" class="secondary" type="button">Back</button>
     </section>
     <section id="setup" hidden>
       <h1 tabindex="-1">Accept Owner invitation</h1>
@@ -66,6 +94,7 @@
         <p>Business data is not connected to this dashboard yet.</p>
       </div>
       <p id="shop-reference"></p>
+      <button id="open-quick-pin-setup" class="secondary" type="button" hidden>Set up Quick PIN &amp; trust device</button>
       <button id="sign-out" class="primary" type="button">Sign out</button>
     </section>
     <noscript><p>Enable JavaScript to sign in.</p></noscript>
