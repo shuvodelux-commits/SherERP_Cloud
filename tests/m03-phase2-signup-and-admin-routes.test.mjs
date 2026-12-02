@@ -66,6 +66,7 @@ test('Phase 2: Owner Worker mounts flag-gated /signup UI and /api/owner/signup i
     // 1. Flag-OFF by default: /signup and /api/owner/signup return 404
     const offPage = await ownerWorker.fetch(new Request(OWNER_ORIGIN + '/signup'), ownerBaseEnv(controlDb));
     assert.equal(offPage.status, 404);
+    assert.doesNotMatch(offPage.headers.get('Content-Security-Policy') || '', /unsafe-inline/);
     const offPost = await ownerWorker.fetch(
       new Request(OWNER_ORIGIN + '/api/owner/signup', {
         method: 'POST',
@@ -83,11 +84,19 @@ test('Phase 2: Owner Worker mounts flag-gated /signup UI and /api/owner/signup i
 
     const onEnv = ownerBaseEnv(controlDb, { OWNER_PUBLIC_SIGNUP_ENABLED: 'true' });
 
-    // 2. GET /signup returns HTML page with BD categories & strict headers
+    // 2. GET /signup returns HTML page with BD categories & page-level CSP allowing inline style/script + same-origin POST
     const pageRes = await ownerWorker.fetch(new Request(OWNER_ORIGIN + '/signup'), onEnv);
     assert.equal(pageRes.status, 200);
     assert.equal(pageRes.headers.get('Cache-Control'), 'no-store');
     assert.equal(pageRes.headers.get('X-Frame-Options'), 'DENY');
+    const signupCsp = pageRes.headers.get('Content-Security-Policy') || '';
+    assert.match(signupCsp, /default-src 'none'/);
+    assert.match(signupCsp, /base-uri 'none'/);
+    assert.match(signupCsp, /frame-ancestors 'none'/);
+    assert.match(signupCsp, /form-action 'none'/);
+    assert.match(signupCsp, /script-src 'unsafe-inline'/);
+    assert.match(signupCsp, /style-src 'unsafe-inline'/);
+    assert.match(signupCsp, /connect-src 'self'/);
     const html = await pageRes.text();
     assert.match(html, /Hardware &amp; Sanitary/);
     assert.match(html, /Electronics &amp; Mobile/);

@@ -13,6 +13,16 @@ import {
 } from '../auth/platform-signup-requests.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
+const SIGNUP_PAGE_CSP = [
+  "default-src 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  "connect-src 'self'",
+].join('; ');
+
 export function registerPublicSignupRoutes(
   app,
   { protectLogin, limitBody } = {},
@@ -40,6 +50,7 @@ export function registerPublicSignupRoutes(
   app.get('/signup', protectLogin, async c => {
     if (!signupEnabled(c)) return c.notFound();
     c.header('Cache-Control', 'no-store');
+    c.header('Content-Security-Policy', SIGNUP_PAGE_CSP);
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'no-referrer');
