@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb, createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
+import { createOwnerProduct } from '../src/db/m03-owner-product-create.js';
 import {
   createOwnerWarrantyCase,
   readOwnerWarrantyBootstrap,
@@ -154,7 +154,26 @@ test('Module 1: Warranty & Serial/IMEI — register serials, sell with expiry, o
 test('Module 2: Bulk Excel/CSV Import & Persistent Purchase Drafts — preview, idempotent commit, replay, draft lifecycle', async () => {
   const h = await openShopWithModules();
   try {
-    h.seedProduct({ productId: 'PRD-000001', name: 'Existing Cement', unit: 'Bag' });
+    // Seed existing product via canonical receipt writer so sequence advances cleanly to PRD-000001
+    const seeded = await createOwnerProduct(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      input: {
+        operationId: crypto.randomUUID(),
+        name: 'Existing Cement',
+        unit: 'Bag',
+        category: 'Building',
+        brand: '',
+        purchasePrice: '500',
+        sellingPrice: '550',
+        stock: '0',
+        minStock: '5',
+        barcode: '',
+        productType: 'Standard',
+        components: [],
+      },
+    });
+    assert.equal(seeded.status, 'created');
 
     const productRows = [
       { name: 'Existing Cement', unit: 'Bag', category: 'Building', purchasePrice: '500', sellingPrice: '550', minStock: '5' },
@@ -279,7 +298,8 @@ test('Module 3: Unified Audit Ledger, Recycle Bin (Safe Restore) & Live Alerts �
   const h = await openShopWithModules();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Low Stock Switch', unit: 'pcs' });
-    h.sqlite.prepare("UPDATE products SET minimum_stock_text='10', opening_stock_text='2' WHERE product_id='PRD-000001'").run();
+    h.sqlite.prepare("UPDATE products SET minimum_stock_text='10' WHERE product_id='PRD-000001'").run();
+    h.sqlite.prepare("INSERT INTO owner_mvp_product_stock(product_id, quantity_micro) VALUES ('PRD-000001', 2000000)").run();
 
     h.seedProduct({ productId: 'PRD-000002', name: 'Soft Deleted Item', unit: 'pcs' });
     h.sqlite.prepare("UPDATE products SET is_deleted=1, status='Inactive' WHERE product_id='PRD-000002'").run();

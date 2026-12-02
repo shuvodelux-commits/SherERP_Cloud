@@ -46,34 +46,31 @@ export async function readOwnerWarrantyBootstrap(db, { statusFilter = 'ALL', lim
   const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 500 ? limit : 200;
   const filterStatus = WARRANTY_STATUSES.has(statusFilter) ? statusFilter : null;
 
-  const casesQuery = filterStatus
-    ? db.prepare(`
+  const casesRes = filterStatus
+    ? await db.prepare(`
         SELECT case_id, received_at_ms, customer_name, customer_phone, invoice_id,
                product_id, product_name, serial_number, issue_text, status, route,
                supplier_name, supplier_ref, expected_date, resolution_notes, actor_id, updated_at_ms
         FROM owner_warranty_cases
         WHERE status = ?
         ORDER BY received_at_ms DESC LIMIT ?
-      `).bind(filterStatus, safeLimit)
-    : db.prepare(`
+      `).bind(filterStatus, safeLimit).all()
+    : await db.prepare(`
         SELECT case_id, received_at_ms, customer_name, customer_phone, invoice_id,
                product_id, product_name, serial_number, issue_text, status, route,
                supplier_name, supplier_ref, expected_date, resolution_notes, actor_id, updated_at_ms
         FROM owner_warranty_cases
         ORDER BY received_at_ms DESC LIMIT ?
-      `).bind(safeLimit);
+      `).bind(safeLimit).all();
 
-  const [casesRes, serialsRes] = await Promise.all([
-    casesQuery.all(),
-    db.prepare(`
-      SELECT s.serial_id, s.product_id, p.product_name, s.serial_number, s.imei_number,
-             s.status, s.purchase_ref, s.sale_invoice_id, s.customer_name, s.customer_phone,
-             s.warranty_months, s.warranty_expires_on, s.notes_text, s.created_at_ms, s.updated_at_ms
-      FROM owner_product_serials s
-      LEFT JOIN products p ON p.product_id = s.product_id
-      ORDER BY s.updated_at_ms DESC LIMIT ?
-    `).bind(safeLimit).all(),
-  ]);
+  const serialsRes = await db.prepare(`
+    SELECT s.serial_id, s.product_id, p.product_name, s.serial_number, s.imei_number,
+           s.status, s.purchase_ref, s.sale_invoice_id, s.customer_name, s.customer_phone,
+           s.warranty_months, s.warranty_expires_on, s.notes_text, s.created_at_ms, s.updated_at_ms
+    FROM owner_product_serials s
+    LEFT JOIN products p ON p.product_id = s.product_id
+    ORDER BY s.updated_at_ms DESC LIMIT ?
+  `).bind(safeLimit).all();
 
   const cases = (casesRes?.results || []).map(r => ({
     id: r.case_id,
