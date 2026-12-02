@@ -136,18 +136,18 @@ export async function readOwnerAuditLedger(db, { sourceFilter = 'ALL', limit = 1
 
   if (await hasTable(db, 'owner_delete_log')) {
     const res = await db.prepare(`
-      SELECT sequence, record_id, module_name, reason_text, actor_id, deleted_at_ms
-      FROM owner_delete_log ORDER BY deleted_at_ms DESC, sequence DESC LIMIT ?
+      SELECT sequence, delete_id, module_key, record_id, display_name, reason_text, actor_id, created_at_ms
+      FROM owner_delete_log ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
     `).bind(safeLimit).all().catch(() => ({ results: [] }));
     for (const r of res?.results || []) {
       events.push({
-        id: `DEL-${r.sequence}`,
+        id: r.delete_id || `DEL-${r.sequence}`,
         source: 'delete',
         action: 'DELETE_RECORD',
         reference: r.record_id,
         actor: r.actor_id,
-        summary: `Deleted ${r.module_name} ${r.record_id}${r.reason_text ? ` — ${r.reason_text}` : ''}`,
-        createdAtMs: r.deleted_at_ms,
+        summary: `Deleted ${r.module_key} ${r.record_id}${r.display_name ? ` (${r.display_name})` : ''}${r.reason_text ? ` — ${r.reason_text}` : ''}`,
+        createdAtMs: r.created_at_ms,
       });
     }
   }
@@ -201,17 +201,19 @@ export async function readOwnerRecycleBin(db, { limit = 100 } = {}) {
 
   if (await hasTable(db, 'owner_delete_log')) {
     const res = await db.prepare(`
-      SELECT sequence, record_id, module_name, reason_text, deleted_at_ms
-      FROM owner_delete_log ORDER BY deleted_at_ms DESC, sequence DESC LIMIT ?
+      SELECT sequence, delete_id, module_key, record_id, display_name, reason_text, created_at_ms
+      FROM owner_delete_log ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
     `).bind(safeLimit).all().catch(() => ({ results: [] }));
     for (const r of res?.results || []) {
       items.push({
         kind: 'audit_delete',
+        deleteId: r.delete_id || `DEL-${r.sequence}`,
+        moduleKey: r.module_key,
         recordId: r.record_id,
-        title: `${r.module_name} ${r.record_id}`,
+        title: `${r.module_key} ${r.record_id}${r.display_name ? ` · ${r.display_name}` : ''}`,
         subtitle: r.reason_text || 'Deleted record (immutable financial reversal)',
         restorable: false,
-        deletedAtMs: r.deleted_at_ms,
+        deletedAtMs: r.created_at_ms,
       });
     }
   }
@@ -263,7 +265,7 @@ export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, k
   return { status: 'restored', kind, recordId: cleanId, auditEventId: eventId };
 }
 
-/** Computes live operational alerts (Low Stock, Overdue Warranties, Unpriced Lots, Open Cash Session). */
+/** Computes live operational alerts (Low Stock, Overdue Warranties, Unpriced Lots). */
 export async function readOwnerOperationalAlerts(db, { nowMs = Date.now(), todayIso } = {}) {
   const today = todayIso || new Date(nowMs + 6 * 3600_000).toISOString().slice(0, 10);
   const alerts = [];

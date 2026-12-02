@@ -43,6 +43,7 @@ const DB_NAME_RE = /^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const NAMESPACE_RE = /^[1-9][0-9]{0,15}$/;
 const EXTRA_SHOP_MIGRATION_RE = /^(?:001[0-9]|002[0-9]|003[0-9])_[a-z0-9_]+\.sql$/;
+const ADDITIVE_UPGRADE_MIGRATION_RE = /^003[1-9]_[a-z0-9_]+\.sql$/;
 const FORBIDDEN_WORKER_NAMES = new Set(['hisabiq', 'shererp', 'shererp-cloud', 'shererp-cloud-staging']);
 
 function fail(code) {
@@ -58,8 +59,9 @@ function isNonZeroUuid(value) {
 /**
  * Loads the complete Shop D1 SQL bootstrap statements from checked-in repo
  * migrations: `identitySql` (`0001_shop_identity.sql`) + `schemaSql`
- * (remaining 12 `OWNER_READY_SHOP_MIGRATION_PLAN` files + `0010`..`0030` in
- * `staging-migrations/shop-owner-write/`).
+ * (remaining 12 `OWNER_READY_SHOP_MIGRATION_PLAN` files + `0010`..`0039` in
+ * `staging-migrations/shop-owner-write/`) + `upgradeSql` (idempotent `0031`..`0039`
+ * additive upgrades for already-initialized shops).
  */
 export async function loadShopBootstrapSql(sourceRoot = ROOT) {
   const resolved = resolve(sourceRoot);
@@ -70,10 +72,10 @@ export async function loadShopBootstrapSql(sourceRoot = ROOT) {
 
   const schemaFiles = OWNER_READY_SHOP_MIGRATION_PLAN.slice(1).map(step => step.name);
   const ownerWriteDir = join(resolved, 'staging-migrations', 'shop-owner-write');
-  const extraFiles = (await readdir(ownerWriteDir))
+  const allExtraNames = (await readdir(ownerWriteDir))
     .filter(name => EXTRA_SHOP_MIGRATION_RE.test(name))
-    .sort()
-    .map(name => `staging-migrations/shop-owner-write/${name}`);
+    .sort();
+  const extraFiles = allExtraNames.map(name => `staging-migrations/shop-owner-write/${name}`);
 
   const seen = new Set([identityFile, ...schemaFiles]);
   for (const rel of extraFiles) {
@@ -84,15 +86,21 @@ export async function loadShopBootstrapSql(sourceRoot = ROOT) {
   }
 
   const schemaSql = [];
+  const upgradeSql = [];
   for (const rel of schemaFiles) {
     const raw = await readFile(join(resolved, rel), 'utf8');
-    schemaSql.push(...splitSqlStatements(raw));
+    const stmts = splitSqlStatements(raw);
+    schemaSql.push(...stmts);
+    const base = rel.split('/').pop() || '';
+    if (ADDITIVE_UPGRADE_MIGRATION_RE.test(base)) {
+      upgradeSql.push(...stmts);
+    }
   }
 
   if (identitySql.length === 0 || schemaSql.length === 0) {
     fail('ADMIN_BUILD_SOURCE_MISSING');
   }
-  return { identitySql, schemaSql };
+  return { identitySql, schemaSql, upgradeSql };
 }
 
 function parsePoolBindings(raw, usedBindings, usedDbNames, usedDbIds) {

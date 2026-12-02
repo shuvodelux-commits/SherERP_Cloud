@@ -1,6 +1,7 @@
 /**
  * M04/M03 Issue #867: Private Shop Staff Activation, Sign-In, Session & Logout
- * HTTP route installer (plus flag-gated public business signup & quick-PIN routes).
+ * HTTP route installer (plus flag-gated public business signup, quick-PIN,
+ * warranty/serials, bulk import/purchase drafts, and audit/recycle/alerts routes).
  *
  * - Separate host-only HttpOnly cookie `__Host-shererp-staff-session`
  *   (never shares or inherits the Owner Google session cookie).
@@ -10,6 +11,8 @@
  *   + `OWNER_WRITE_GRANTS_ENABLED === 'true'` and verified Owner context.
  * - Public signup routes stay 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  * - Trusted Device + Quick-PIN routes stay 404 unless `OWNER_QUICK_PIN_ENABLED === 'true'`.
+ * - Warranty/Serials, Bulk Import/Purchase Drafts, and Audit/Recycle/Alerts stay 404
+ *   unless their respective Owner write flags are enabled.
  */
 import { getCookie, setCookie } from 'hono/cookie';
 import { pilotShopConfiguration } from '../auth/platform-shop-binding.js';
@@ -23,6 +26,9 @@ import {
 } from '../auth/m04-owner-staff-browser-auth.js';
 import { registerPublicSignupRoutes } from './m03-public-signup-routes.js';
 import { registerOwnerQuickPinRoutes } from './m04-owner-quick-pin-routes.js';
+import { registerOwnerWarrantyRoutes } from './m05-owner-warranty-routes.js';
+import { registerOwnerImportDraftsRoutes } from './m05-owner-import-drafts-routes.js';
+import { registerOwnerAuditRecycleAlertsRoutes } from './m09-owner-audit-recycle-alerts-routes.js';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
 const STAFF_COOKIE_OPTS = Object.freeze({
@@ -237,4 +243,9 @@ export function registerOwnerStaffAuthRoutes(
 
   // Device-Bound Quick Login (Trusted Device + Mobile + 6-digit PIN; flag-gated by OWNER_QUICK_PIN_ENABLED)
   registerOwnerQuickPinRoutes(app, { protectLogin, limitBody, currentOwnerContext });
+
+  // Warranty & Serial/IMEI, Bulk Excel/CSV Import & Purchase Drafts, Audit Ledger, Recycle Bin & Alerts
+  registerOwnerWarrantyRoutes(app, { protectLogin, limitBody, currentOwnerContext });
+  registerOwnerImportDraftsRoutes(app, { protectLogin, limitBody, currentOwnerContext });
+  registerOwnerAuditRecycleAlertsRoutes(app, { protectLogin, limitBody, currentOwnerContext });
 }

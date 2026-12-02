@@ -1,0 +1,178 @@
+/**
+ * M05 Owner Excel/CSV Bulk Import & Persistent Purchase Drafts HTTP routes.
+ * Flag-gated fail-closed (404 when off); zero URL query string parsing.
+ */
+import { bodyLimit } from 'hono/body-limit';
+import {
+  commitOwnerBulkImport,
+  previewOwnerBulkImport,
+  readOwnerImportBatches,
+  readOwnerPurchaseDrafts,
+  saveOwnerPurchaseDraft,
+  setOwnerPurchaseDraftStatus,
+} from '../db/m03-owner-import-purchase-drafts.js';
+
+export function registerOwnerImportDraftsRoutes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {},
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Import/Drafts route integration required');
+  }
+
+  const enabled = c =>
+    (c.env?.OWNER_IMPORT_DRAFTS_ENABLED === 'true' || c.env?.OWNER_PRODUCTS_MASTER_ENABLED === 'true') &&
+    c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
+
+  const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
+  const denied = c => c.json({ success: false, message: 'Import/draft access denied.' }, 403);
+  const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
+
+  const importBodyLimit = bodyLimit({
+    maxSize: 128 * 1024,
+    onError: c => c.json({ success: false, message: 'Import payload too large (max 128 KB).' }, 413),
+  });
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return null;
+    }
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // --- Bulk Excel/CSV Import ---
+  app.get('/api/owner/import/batches', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const batches = await readOwnerImportBatches(ctx.scope.shopDb);
+      return c.json({ success: true, data: { batches } }, 200);
+    } catch {
+      return unavailable(c, 'Import batch history unavailable.');
+    }
+  });
+
+  app.post('/api/owner/import/preview', protectLogin, importBodyLimit, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await previewOwnerBulkImport(ctx.scope.shopDb, body);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      return c.json({ success: true, data: res }, 200);
+    } catch {
+      return unavailable(c, 'Import preview unavailable.');
+    }
+  });
+
+  app.post('/api/owner/import/commit', protectLogin, importBodyLimit, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await commitOwnerBulkImport(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        payload: body,
+      });
+      if (res.status === 'created' || res.status === 'replayed') {
+        return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      return unavailable(c, 'Bulk import commit unavailable.');
+    } catch {
+      return unavailable(c, 'Bulk import commit unavailable.');
+    }
+  });
+
+  // --- Persistent Purchase Drafts ---
+  app.get('/api/owner/purchase-drafts', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const drafts = await readOwnerPurchaseDrafts(ctx.scope.shopDb);
+      return c.json({ success: true, data: { drafts } }, 200);
+    } catch {
+      return unavailable(c, 'Purchase drafts unavailable.');
+    }
+  });
+
+  app.post('/api/owner/purchase-drafts/list', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const drafts = await readOwnerPurchaseDrafts(ctx.scope.shopDb, {
+        includeDeleted: body.includeDeleted === true,
+        limit: Number.isSafeInteger(body.limit) ? body.limit : 100,
+      });
+      return c.json({ success: true, data: { drafts } }, 200);
+    } catch {
+      return unavailable(c, 'Purchase drafts unavailable.');
+    }
+  });
+
+  app.post('/api/owner/purchase-drafts', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await saveOwnerPurchaseDraft(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        payload: body,
+      });
+      if (res.status === 'saved') return c.json({ success: true, data: { draftId: res.draftId } }, 200);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
+      return unavailable(c, 'Could not save purchase draft.');
+    } catch {
+      return unavailable(c, 'Could not save purchase draft.');
+    }
+  });
+
+  app.post('/api/owner/purchase-drafts/status', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await setOwnerPurchaseDraftStatus(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        draftId: body.draftId,
+        nextStatus: body.nextStatus ?? body.status,
+        convertedPurchaseRef: typeof body.convertedPurchaseRef === 'string' ? body.convertedPurchaseRef : '',
+      });
+      if (res.status === 'updated') {
+        return c.json({ success: true, data: { draftId: res.draftId, status: res.draftStatus } }, 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      return unavailable(c, 'Could not update purchase draft status.');
+    } catch {
+      return unavailable(c, 'Could not update purchase draft status.');
+    }
+  });
+}

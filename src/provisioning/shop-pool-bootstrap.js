@@ -8,8 +8,10 @@
  *   2. Seeds the immutable `(1, shop_id, database_id, database_marker)` row
  *      (failing closed if a different shop's identity already exists)
  *   3. Executes the full Shop ERP migration bundle (including `shop_owner_write_grant`
- *      and all HisabIQ ERP tables through `0030_owner_staff_auth_sessions.sql`)
- *   4. Verifies `shop_identity` and `shop_owner_write_grant` before returning ready.
+ *      and all HisabIQ ERP tables through `0033`)
+ *   4. On already-initialized shops, applies any missing idempotent additive
+ *      upgrade statements (`upgradeSql`, e.g. `0031`–`0033`) cleanly
+ *   5. Verifies `shop_identity` and `shop_owner_write_grant` before returning ready.
  */
 import { runChunkedShopMigrations } from './shop-provisioning-router.js';
 
@@ -153,9 +155,9 @@ export function splitSqlStatements(sql) {
 }
 
 /**
- * Bootstraps an empty (or partially initialized) pre-warmed Shop D1 pool slot
- * with immutable `shop_identity`, `shop_owner_write_grant`, and the complete
- * HisabIQ ERP schema. Idempotent if the same shop is already initialized;
+ * Bootstraps an empty (or upgrades an already-initialized) pre-warmed Shop D1
+ * pool slot with immutable `shop_identity`, `shop_owner_write_grant`, and the
+ * complete HisabIQ ERP schema. Idempotent if the same shop is already current;
  * refuses to overwrite a database belonging to another shop.
  */
 export async function bootstrapPoolShopDatabase({
@@ -165,6 +167,7 @@ export async function bootstrapPoolShopDatabase({
   databaseMarker,
   identitySql,
   schemaSql,
+  upgradeSql = [],
   chunkSize = 30,
 } = {}) {
   if (typeof shopDb?.prepare !== 'function' || typeof shopDb?.batch !== 'function') {
@@ -215,16 +218,27 @@ export async function bootstrapPoolShopDatabase({
     batches += 1;
   }
 
-  // 3. Check whether full ERP schema (0002..0030) is already installed
+  // 3. Check whether base ERP schema (0002..0030) is already installed
   const schemaCheck = await shopDb.prepare(
     "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('shop_owner_write_grant', 'owner_staff_sessions')",
   ).first();
   const alreadyInitialized = Number(schemaCheck?.n ?? 0) === 2;
+  let upgraded = false;
 
   if (!alreadyInitialized) {
     const res = await runChunkedShopMigrations(shopDb, schemaSql, { chunkSize });
     executedStatements += res.executed;
     batches += res.batches;
+  } else if (Array.isArray(upgradeSql) && upgradeSql.length > 0) {
+    const extCheck = await shopDb.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events')",
+    ).first();
+    if (Number(extCheck?.n ?? 0) < 3) {
+      const res = await runChunkedShopMigrations(shopDb, upgradeSql, { chunkSize });
+      executedStatements += res.executed;
+      batches += res.batches;
+      upgraded = true;
+    }
   }
 
   // 4. Fail-closed verification of immutable identity + write-grant singleton
@@ -247,7 +261,7 @@ export async function bootstrapPoolShopDatabase({
   }
 
   return {
-    status: alreadyInitialized ? 'already-initialized' : 'bootstrapped',
+    status: !alreadyInitialized ? 'bootstrapped' : (upgraded ? 'upgraded' : 'already-initialized'),
     executedStatements,
     batches,
   };
