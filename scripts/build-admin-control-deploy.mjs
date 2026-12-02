@@ -2,11 +2,15 @@
 /**
  * M03 Admin Control Center Cloudflare Workers Builds release generator.
  *
- * Generates `.wrangler/admin-control-deploy.jsonc` (gitignored) during
- * Cloudflare Workers Builds on `main` using Build Environment Variables so
- * operators can deploy `admin-hisabiq` directly from GitHub with zero PC CLI:
+ * Generates `.wrangler/admin-control-deploy.jsonc` and
+ * `.wrangler/admin-control-entry.mjs` (gitignored) during Cloudflare Workers
+ * Builds on `main` using Build Environment Variables so operators can deploy
+ * `admin` directly from GitHub with zero PC CLI:
  *
- * - Entrypoint: `src/m03-platform-control-center-worker.js`
+ * - Entrypoint: `.wrangler/admin-control-entry.mjs` wrapping
+ *   `src/m03-platform-control-center-worker.js` and injecting the bundled
+ *   `SHOP_BOOTSTRAP_MIGRATION_SQL` statements so approving a pool shop
+ *   automatically initializes its Shop D1 schema in-Worker without manual SQL.
  * - `keep_vars: true` + omitted `vars`: preserves 100% of Cloudflare Dashboard
  *   runtime environment variables (feature flags, origins, Brevo/Resend config,
  *   `SHOP_POOL_INVENTORY`) and secrets (`BREVO_API_KEY`, `PLATFORM_TOTP_SECRET`).
@@ -16,13 +20,16 @@
  *
  * Zero network calls, zero remote D1 writes, zero secrets in output or errors.
  */
-import { lstat, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateCloudflarePreviewConfig } from './check-cloudflare-preview.mjs';
+import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../src/db/m03-owner-ready-shop-migrations.js';
+import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const TARGET_RELATIVE_PATH = '.wrangler/admin-control-deploy.jsonc';
+export const ENTRY_RELATIVE_PATH = '.wrangler/admin-control-entry.mjs';
 export const APPROVAL_TOKEN = 'ADMIN_CONTROL_MVP_APPROVED';
 
 const ACCOUNT_RE = /^[a-f0-9]{32}$/;
@@ -31,6 +38,7 @@ const SLUG_RE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DB_NAME_RE = /^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const NAMESPACE_RE = /^[1-9][0-9]{0,15}$/;
+const EXTRA_SHOP_MIGRATION_RE = /^(?:001[0-9]|002[0-9]|003[0-9])_[a-z0-9_]+\.sql$/;
 const FORBIDDEN_WORKER_NAMES = new Set(['hisabiq', 'shererp', 'shererp-cloud', 'shererp-cloud-staging']);
 
 function fail(code) {
@@ -41,6 +49,46 @@ function fail(code) {
 
 function isNonZeroUuid(value) {
   return typeof value === 'string' && UUID_RE.test(value) && !/^0+-0+-0+-0+-0+$/.test(value);
+}
+
+/**
+ * Loads the complete Shop D1 SQL bootstrap statements from checked-in repo
+ * migrations: `identitySql` (`0001_shop_identity.sql`) + `schemaSql`
+ * (remaining 12 `OWNER_READY_SHOP_MIGRATION_PLAN` files + `0010`..`0030` in
+ * `staging-migrations/shop-owner-write/`).
+ */
+export async function loadShopBootstrapSql(sourceRoot = ROOT) {
+  const resolved = resolve(sourceRoot);
+  const identityFile = OWNER_READY_SHOP_MIGRATION_PLAN[0]?.name;
+  if (!identityFile) fail('ADMIN_BUILD_SOURCE_MISSING');
+  const identityRaw = await readFile(join(resolved, identityFile), 'utf8');
+  const identitySql = splitSqlStatements(identityRaw);
+
+  const schemaFiles = OWNER_READY_SHOP_MIGRATION_PLAN.slice(1).map(step => step.name);
+  const ownerWriteDir = join(resolved, 'staging-migrations', 'shop-owner-write');
+  const extraFiles = (await readdir(ownerWriteDir))
+    .filter(name => EXTRA_SHOP_MIGRATION_RE.test(name))
+    .sort()
+    .map(name => `staging-migrations/shop-owner-write/${name}`);
+
+  const seen = new Set([identityFile, ...schemaFiles]);
+  for (const rel of extraFiles) {
+    if (!seen.has(rel)) {
+      seen.add(rel);
+      schemaFiles.push(rel);
+    }
+  }
+
+  const schemaSql = [];
+  for (const rel of schemaFiles) {
+    const raw = await readFile(join(resolved, rel), 'utf8');
+    schemaSql.push(...splitSqlStatements(raw));
+  }
+
+  if (identitySql.length === 0 || schemaSql.length === 0) {
+    fail('ADMIN_BUILD_SOURCE_MISSING');
+  }
+  return { identitySql, schemaSql };
 }
 
 function parsePoolBindings(raw, usedBindings, usedDbNames, usedDbIds) {
@@ -168,7 +216,7 @@ export function buildAdminControlDeployment(env) {
   const config = {
     name: workerName,
     ...(accountId ? { account_id: accountId } : {}),
-    main: '../src/m03-platform-control-center-worker.js',
+    main: 'admin-control-entry.mjs',
     compatibility_date: '2026-11-14',
     workers_dev: true,
     preview_urls: false,
@@ -195,31 +243,48 @@ export function buildAdminControlDeployment(env) {
   return config;
 }
 
-export async function writeAdminControlDeployment(env, root = ROOT) {
-  const config = buildAdminControlDeployment(env);
-  const resolvedRoot = resolve(root);
-  const targetPath = join(resolvedRoot, TARGET_RELATIVE_PATH);
-  const contents = JSON.stringify(config, null, 2) + '\n';
-
-  await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
-
+async function writeFilePrivateIdempotent(targetPath, contents, errorLabel) {
   try {
     const st = await lstat(targetPath);
     if (!st.isFile() || st.isSymbolicLink() || (await readFile(targetPath, 'utf8')) !== contents) {
-      throw new Error('Refusing to overwrite existing admin-control configuration');
+      throw new Error(errorLabel);
     }
     return targetPath;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
-
   try {
     await writeFile(targetPath, contents, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if (error.code !== 'EEXIST' || (await readFile(targetPath, 'utf8')) !== contents) {
-      throw new Error('Refusing to overwrite existing admin-control configuration');
+      throw new Error(errorLabel);
     }
   }
+  return targetPath;
+}
+
+export async function writeAdminControlDeployment(env, root = ROOT, { sourceRoot = ROOT } = {}) {
+  const config = buildAdminControlDeployment(env);
+  const bootstrapSql = await loadShopBootstrapSql(sourceRoot);
+  const resolvedRoot = resolve(root);
+  const targetPath = join(resolvedRoot, TARGET_RELATIVE_PATH);
+  const entryPath = join(resolvedRoot, ENTRY_RELATIVE_PATH);
+  const contents = JSON.stringify(config, null, 2) + '\n';
+  const entryContents = [
+    '// Generated by scripts/build-admin-control-deploy.mjs (gitignored).',
+    "import controlCenterWorker from '../src/m03-platform-control-center-worker.js';",
+    `const SHOP_BOOTSTRAP_MIGRATION_SQL = Object.freeze(${JSON.stringify(bootstrapSql)});`,
+    'export default {',
+    '  fetch(request, env, ctx) {',
+    '    return controlCenterWorker.fetch(request, { ...env, SHOP_BOOTSTRAP_MIGRATION_SQL }, ctx);',
+    '  },',
+    '};',
+    '',
+  ].join('\n');
+
+  await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+  await writeFilePrivateIdempotent(entryPath, entryContents, 'Refusing to overwrite existing admin-control entry');
+  await writeFilePrivateIdempotent(targetPath, contents, 'Refusing to overwrite existing admin-control configuration');
   return targetPath;
 }
 
@@ -242,7 +307,7 @@ async function main() {
 
   await writeAdminControlDeployment(process.env);
   process.stdout.write(
-    `Admin Control Center deploy config written to ${TARGET_RELATIVE_PATH} (keep_vars: true; Dashboard vars/secrets preserved)\n`,
+    `Admin Control Center deploy config written to ${TARGET_RELATIVE_PATH} (keep_vars: true; Shop D1 bootstrap SQL bundled)\n`,
   );
 }
 

@@ -195,7 +195,7 @@ export function renderPlatformControlMvpHtml({
               approveBtn.disabled = true;
               try {
                 var out = await api('/signups/approve', { signupId: item.signupId, operationId: crypto.randomUUID() });
-                showBanner('Approved ' + out.businessName + ' (Shop ID: ' + out.shopId + ', Mode: ' + out.provisioningMode + (out.poolBinding ? ', Slot: ' + out.poolBinding : '') + ').', 'ok');
+                showBanner('Approved ' + out.businessName + ' (Shop ID: ' + out.shopId + ', Stage: ' + out.provisioningStage + (out.poolBinding ? ', Slot: ' + out.poolBinding : '') + ').', 'ok');
                 await load();
               } catch (e) {
                 showBanner('Approval failed: ' + e.message, 'err');
@@ -223,6 +223,22 @@ export function renderPlatformControlMvpHtml({
             actions.appendChild(approveBtn);
             actions.appendChild(rejectBtn);
           } else if (item.shopId) {
+            var syncBtn = document.createElement('button');
+            syncBtn.className = 'btn primary';
+            syncBtn.type = 'button';
+            syncBtn.textContent = 'Sync / Init DB';
+            syncBtn.addEventListener('click', async function () {
+              syncBtn.disabled = true;
+              try {
+                var res = await api('/shops/bootstrap-pool-db', { shopId: item.shopId });
+                showBanner('Shop DB ready for ' + item.businessName + ' (Slot: ' + res.poolBinding + ', Status: ' + (res.bootstrap && res.bootstrap.status ? res.bootstrap.status : res.provisioningStage) + '). Owner can sign in with Google now.', 'ok');
+              } catch (e) {
+                showBanner('DB sync failed: ' + e.message, 'err');
+              } finally {
+                syncBtn.disabled = false;
+              }
+            });
+
             var manageBtn = document.createElement('button');
             manageBtn.className = 'btn';
             manageBtn.type = 'button';
@@ -231,6 +247,8 @@ export function renderPlatformControlMvpHtml({
               document.getElementById('sec-shop-id').value = item.shopId;
               selectTab('SECURITY');
             });
+
+            actions.appendChild(syncBtn);
             actions.appendChild(manageBtn);
           }
           card.appendChild(actions);

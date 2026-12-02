@@ -1,10 +1,11 @@
 /**
- * M03 Phase 4: Composed Private Platform Control Center Worker Entrypoint.
+ * M03 Phase 4 & 5: Composed Private Platform Control Center Worker Entrypoint.
  *
  * Wraps the existing `src/m03-private-platform-auth-worker.js` (Google + TOTP
  * Super Admin auth, Business Directory, Read-Only Support Mode) and mounts the
- * flag-gated Phase 2 & 3 Control Center MVP routes (`/control`,
- * `/api/platform/signups/*`, `/api/platform/shops/freeze|unfreeze|recover-owner|recovery-events`)
+ * flag-gated Phase 2, 3 & 5 Control Center MVP routes (`/control`,
+ * `/api/platform/signups/*`, `/api/platform/shops/bootstrap-pool-db`,
+ * `/api/platform/shops/freeze|unfreeze|recover-owner|recovery-events`)
  * under identical HTTPS Origin, no-query-string, body-limit, and ingress rate-limit
  * boundaries—without modifying a single line of the legacy platform auth worker.
  */
@@ -19,6 +20,7 @@ const CONTROL_ROUTES = new Set([
   '/api/platform/signups/list',
   '/api/platform/signups/approve',
   '/api/platform/signups/reject',
+  '/api/platform/shops/bootstrap-pool-db',
   '/api/platform/shops/freeze',
   '/api/platform/shops/unfreeze',
   '/api/platform/shops/recover-owner',
