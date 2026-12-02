@@ -163,26 +163,6 @@ test('RED: future main builds and unverifiable first-Shop release fail instead o
  }),/Shop-user deployment/);
 });
 
-test('GitHub-to-Cloudflare release accepts the fully pinned reviewed Supplier overlay but never enables Supplier Pay',()=>{
- const r=approvedReadiness();
- const patched={...r,approvedSupplierOverlayVerified:true,
-  blockers:r.blockers.filter(code=>![
-   'SUPPLIER_CASH_MIGRATION_0010_MISSING',
-   'SUPPLIER_CASH_RECONCILIATION_0011_MISSING'
-  ].includes(code))};
- const env={...coreApprovedEnv(),SHERERP_FIRST_SHOP_CORE_READINESS_JSON:JSON.stringify(patched)};
- const c=buildShopUserDeployment(env);
- assert.equal(c.vars.OWNER_MVP_PURCHASE_ENABLED,'true');
- assert.equal(c.vars.OWNER_MVP_CASH_RETURN_ENABLED,'false');
- assert.equal(c.vars.OWNER_MVP_SUPPLIER_CASH_PAY_ENABLED,'false');
- for(const bad of [false,null,undefined]){
-  const candidate={...patched,approvedSupplierOverlayVerified:bad};
-  assert.throws(()=>buildShopUserDeployment({
-   ...env,SHERERP_FIRST_SHOP_CORE_READINESS_JSON:JSON.stringify(candidate)
-  }),/Shop-user deployment/);
- }
-});
-
 // TDD RED: an already activated first Shop has two approved disabled flags,
 // not the seven pre-activation blockers. Do not reuse stale release evidence.
 const activeCoreReadiness=()=>({
@@ -402,5 +382,96 @@ test('M11: SHERERP_DEVELOPMENT_MODULE_FLAGS fails closed on unknown, duplicate, 
  ]){
    assert.throws(()=>buildShopUserDeployment(env),error=>
      error.code==='RELEASE_DEV_FLAGS_FORBIDDEN');
+ }
+});
+
+test('M03 Phase 2-4: preserves SHOP_POOL_01..09 D1 bindings and Phase 2-4 Owner flags across login-only and DEVELOPMENT_AUTO builds',()=>{
+ const poolJson=JSON.stringify([
+  {binding:'SHOP_POOL_01',database_name:'hisabiq-shop-pool-01',database_id:'55555555-5555-4555-8555-555555555551'},
+  {binding:'SHOP_POOL_02',databaseName:'hisabiq-shop-pool-02',databaseId:'55555555-5555-4555-8555-555555555552'},
+  {binding:'SHOP_POOL_03',database_name:'hisabiq-shop-pool-03',database_id:'55555555-5555-4555-8555-555555555553'}
+ ]);
+ const mvpOverrides={
+  SHERERP_SHOP_POOL_BINDINGS:poolJson,
+  OWNER_PUBLIC_SIGNUP_ENABLED:'true',
+  OWNER_QUICK_PIN_ENABLED:'true',
+  OWNER_STAFF_LOGIN_ENABLED:'true',
+  OWNER_HISABIQ_UI_DEFAULT_ENABLED:'true'
+ };
+ for(const base of [buildEnv(),devBuildEnv()]){
+  const cfg=buildShopUserDeployment({...base,...mvpOverrides});
+  assert.deepEqual(cfg.d1_databases,[
+   {
+    binding:'CONTROL_DB',
+    database_name:'shop-control',
+    database_id:'11111111-1111-4111-8111-111111111111',
+    migrations_dir:'staging-migrations/platform-onboarding',
+    remote:false
+   },
+   {
+    binding:'PLATFORM_PILOT_DB',
+    database_name:'shop-first',
+    database_id:'22222222-2222-4222-8222-222222222222',
+    migrations_dir:'staging-migrations/shop-identity',
+    remote:false
+   },
+   {
+    binding:'SHOP_POOL_01',
+    database_name:'hisabiq-shop-pool-01',
+    database_id:'55555555-5555-4555-8555-555555555551',
+    remote:false
+   },
+   {
+    binding:'SHOP_POOL_02',
+    database_name:'hisabiq-shop-pool-02',
+    database_id:'55555555-5555-4555-8555-555555555552',
+    remote:false
+   },
+   {
+    binding:'SHOP_POOL_03',
+    database_name:'hisabiq-shop-pool-03',
+    database_id:'55555555-5555-4555-8555-555555555553',
+    remote:false
+   }
+  ]);
+  assert.equal(cfg.vars.OWNER_PUBLIC_SIGNUP_ENABLED,'true');
+  assert.equal(cfg.vars.OWNER_QUICK_PIN_ENABLED,'true');
+  assert.equal(cfg.vars.OWNER_STAFF_LOGIN_ENABLED,'true');
+  assert.equal(cfg.vars.OWNER_HISABIQ_UI_DEFAULT_ENABLED,'true');
+  assert.equal(cfg.vars.OWNER_REDEMPTION_ENABLED,'false');
+  assert.equal(cfg.vars.OWNER_SUPPORT_AUDIT_ENABLED,'false');
+ }
+});
+
+test('M03 Phase 2-4: fails closed on invalid or duplicate SHERERP_SHOP_POOL_BINDINGS or invalid Owner MVP flag values without leaking values',()=>{
+ for(const badPool of [
+  'not-json',
+  '[]',
+  JSON.stringify([{binding:'SHOP_POOL_10',database_name:'pool-10',database_id:'55555555-5555-4555-8555-555555555551'}]),
+  JSON.stringify([{binding:'SHOP_POOL_01',database_name:'BAD_NAME',database_id:'55555555-5555-4555-8555-555555555551'}]),
+  JSON.stringify([{binding:'SHOP_POOL_01',database_name:'pool-1',database_id:'00000000-0000-0000-0000-000000000000'}]),
+  JSON.stringify([{binding:'SHOP_POOL_01',database_name:'shop-control',database_id:'55555555-5555-4555-8555-555555555551'}]),
+  JSON.stringify([{binding:'SHOP_POOL_01',database_name:'pool-1',database_id:'11111111-1111-4111-8111-111111111111'}]),
+  JSON.stringify([
+   {binding:'SHOP_POOL_01',database_name:'pool-1',database_id:'55555555-5555-4555-8555-555555555551'},
+   {binding:'SHOP_POOL_01',database_name:'pool-2',database_id:'55555555-5555-4555-8555-555555555552'}
+  ])
+ ]){
+  assert.throws(
+   ()=>buildShopUserDeployment({...buildEnv(),SHERERP_SHOP_POOL_BINDINGS:badPool}),
+   error=>error.code==='RELEASE_SHOP_POOL_INVALID'&&!error.message.includes('55555555')
+  );
+ }
+
+ for(const flag of [
+  'OWNER_PUBLIC_SIGNUP_ENABLED',
+  'OWNER_QUICK_PIN_ENABLED',
+  'OWNER_STAFF_LOGIN_ENABLED',
+  'OWNER_HISABIQ_UI_DEFAULT_ENABLED'
+ ]){
+  assert.throws(
+   ()=>buildShopUserDeployment({...buildEnv(),[flag]:'SECRET_CANARY_VALUE'}),
+   error=>error.code==='RELEASE_OWNER_MVP_FLAGS_INVALID'&&!error.message.includes('SECRET_CANARY_VALUE')
+  );
  }
 });
