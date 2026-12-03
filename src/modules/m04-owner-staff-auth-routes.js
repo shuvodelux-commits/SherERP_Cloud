@@ -30,6 +30,7 @@ import { registerOwnerWarrantyRoutes } from './m05-owner-warranty-routes.js';
 import { registerOwnerImportDraftsRoutes } from './m05-owner-import-drafts-routes.js';
 import { registerOwnerAuditRecycleAlertsRoutes } from './m09-owner-audit-recycle-alerts-routes.js';
 import { registerOwnerFullTransactionsV2Routes } from './m06-owner-full-transactions-v2-routes.js';
+import { registerOwnerQuotationsChequesRoutes } from './m06-owner-quotations-cheques-routes.js';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
 export const STAFF_SHOP_COOKIE = '__Host-shererp-staff-shop';
@@ -259,4 +260,7 @@ export function registerOwnerStaffAuthRoutes(
 
   // Full Daily Transaction Engine V2 (Multi-item POS Sales, Full Purchases & Multi-Method Supplier Payments)
   registerOwnerFullTransactionsV2Routes(app, { protectLogin, limitBody, currentOwnerContext });
+
+  // Quotations & Estimates (with 1-click Convert to V2 Sale) and Cheque Register
+  registerOwnerQuotationsChequesRoutes(app, { protectLogin, limitBody, currentOwnerContext });
 }

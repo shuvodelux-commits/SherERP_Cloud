@@ -11,6 +11,7 @@ export type Quotation={
  id:string;number:string;date:string;validUntil:string;
  partyId?:string;customerName:string;customerPhone?:string;
  lines:QuoteLine[];discount:number;note:string;status:QuoteStatus;
+ convertedInvoiceId?:string;
  updatedAt:string;
 };
 export type QuoteDraft=Omit<Quotation,'id'|'number'|'updatedAt'>;
@@ -37,6 +38,26 @@ const initial:Quotation[]=[
 let snapshot:QuoteSnapshot={revision:0,quotes:initial};
 const watchers=new Set<()=>void>();
 let counter=43;
+export type QuotationWriteAction =
+  | { type: 'save'; quote: Quotation; isEdit: boolean }
+  | { type: 'status'; quoteId: string; status: QuoteStatus }
+  | { type: 'delete'; quoteId: string };
+let quoteWriteHook: ((action: QuotationWriteAction) => void) | null = null;
+export function setQuotationWriteHook(hook: ((action: QuotationWriteAction) => void) | null): void {
+  quoteWriteHook = hook;
+}
+export function hydrateQuotationsStore(quotes: readonly Quotation[]): void {
+  publish(quotes.map(q => ({ ...q, lines: q.lines.map(l => ({ ...l })) })));
+}
+export function markQuotationConverted(quoteId: string, invoiceId: string): void {
+  publish(
+    snapshot.quotes.map(q =>
+      q.id === quoteId
+        ? { ...q, status: 'Accepted', convertedInvoiceId: invoiceId, updatedAt: today() }
+        : q,
+    ),
+  );
+}
 export const getQuoteSnapshot=()=>snapshot;
 export const subscribeQuotes=(listener:()=>void)=>{watchers.add(listener);return()=>{watchers.delete(listener);};};
 function publish(quotes:Quotation[]){snapshot={quotes,revision:snapshot.revision+1};watchers.forEach(fn=>fn());}
@@ -83,11 +104,15 @@ export function saveQuote(input:QuoteDraft,existingId?:string):Quotation{
   if(!original)throw new Error('Quotation not found.');
   if(original.status==='Declined')throw new Error('Declined quotation cannot be edited. Duplicate it instead.');
   const updated:Quotation={...draft,id:original.id,number:original.number,status:'Draft',updatedAt:today()};
-  publish(snapshot.quotes.map(q=>q.id===existingId?updated:q));return updated;
+  publish(snapshot.quotes.map(q=>q.id===existingId?updated:q));
+  quoteWriteHook?.({ type: 'save', quote: updated, isEdit: true });
+  return updated;
  }
  const number='QT-'+String(counter++).padStart(6,'0');
  const next:Quotation={...draft,id:'quote-preview-'+number,number,updatedAt:today(),status:'Draft'};
- publish([next,...snapshot.quotes]);return next;
+ publish([next,...snapshot.quotes]);
+ quoteWriteHook?.({ type: 'save', quote: next, isEdit: false });
+ return next;
 }
 export function duplicateQuote(id:string):Quotation{
  const source=snapshot.quotes.find(q=>q.id===id);if(!source)throw new Error('Quotation not found.');
@@ -100,7 +125,12 @@ export function changeQuoteStatus(id:string,status:QuoteStatus):Quotation{
  if(status==='Sent'||status==='Accepted')requireCurrentBundleHandoffs(original.lines);
  if(status==='Accepted'&&quoteDisplayStatus(original)==='Expired')throw new Error('Expired quotation cannot be accepted; revise it first.');
  const next:Quotation={...original,status,updatedAt:today()};
- publish(snapshot.quotes.map(q=>q.id===id?next:q));return next;
+ publish(snapshot.quotes.map(q=>q.id===id?next:q));
+ quoteWriteHook?.({ type: 'status', quoteId: id, status });
+ return next;
 }
-export function deleteDraftQuote(id:string,ctx:RecoveryContext,expectedRevision?:string):void{recoveryStore.delete('quotation',id,ctx,new Date().toISOString(),expectedRevision);}
+export function deleteDraftQuote(id:string,ctx:RecoveryContext,expectedRevision?:string):void{
+ recoveryStore.delete('quotation',id,ctx,new Date().toISOString(),expectedRevision);
+ quoteWriteHook?.({ type: 'delete', quoteId: id });
+}
 recoveryStore.register<Quotation>({kind:'quotation',module:'sales',tenantId:'t1',get:id=>snapshot.quotes.find(q=>q.id===id),label:q=>q.number,revision:JSON.stringify,checkDelete:q=>{if(q.status!=='Draft')throw Error('Only draft quotations may be deleted.');},checkRestore:q=>{if(q.partyId&&!getPartyPreviewSnapshot().parties.some(p=>p.id===q.partyId))throw Error('The original party is unavailable.');if(q.lines.some(l=>!getProductImportPreviewSnapshot().products.some(p=>p.id===l.productId)))throw Error('A source product is unavailable.');},remove:id=>publish(snapshot.quotes.filter(q=>q.id!==id)),restore:q=>publish([q,...snapshot.quotes])});

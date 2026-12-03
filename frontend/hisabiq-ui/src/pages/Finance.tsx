@@ -69,6 +69,12 @@ import {
   type CashSessionRecord
 } from '../data/financeAccounts';
 import { cheques as seedCheques, type ChequeRecord, type ChequeStatus } from '../data/cheques';
+import {
+  createSherErpCheque,
+  isSherErpLiveModeActive,
+  transitionSherErpChequeStatus,
+  updateSherErpCheque,
+} from '../integration/shererp-live-store.ts';
 import { taka } from '../utils/currency';
 import { chequeMoneyAccount, renameChequeAccountReferences } from '../utils/chequeAccount';
 import {businessToday,formatDay} from '../utils/dateRange';
@@ -668,6 +674,21 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
 
   const updateCheque = (updated: ChequeRecord) => {
     setChequeRecords((current) => current.map((item) => item.id === updated.id ? updated : item));
+    if (isSherErpLiveModeActive()) {
+      void updateSherErpCheque(updated.id, {
+        chequeNumber: updated.chequeNumber,
+        bank: updated.bank,
+        branch: updated.branch || '',
+        accountHolder: updated.accountHolder || '',
+        amount: updated.amount,
+        party: updated.party,
+        chequeDate: updated.chequeDate,
+        depositAccountId: updated.depositAccountId || '',
+        depositAccount: updated.depositAccount || '',
+        reference: updated.reference || '',
+        note: updated.note || '',
+      });
+    }
     setChequeActionMode('view');
     setChequeAction(updated);
     toast.success('Cheque updated', { description: updated.id });
@@ -686,14 +707,23 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
       status: nextStatus,
       depositAccountId: bankAccount?.id ?? cheque.depositAccountId,
       statusReason: reason,
-      statusUpdatedAt: '2026-10-07T16:40:00+06:00',
-      statusUpdatedBy: 'Shuvo'
+      statusUpdatedAt: new Date().toISOString(),
+      statusUpdatedBy: 'Owner'
     };
     setChequeRecords((current) => current.map((item) => item.id === cheque.id ? updated : item));
     if (nextStatus === 'Cleared' && cheque.status !== 'Cleared' && cheque.depositAccount) {
       setAccounts((current) => current.map((account) => account.id === bankAccount?.id
         ? { ...account, balance: account.balance + (cheque.direction === 'Received' ? cheque.amount : -cheque.amount), lastActivity: 'Just now' }
         : account));
+    }
+    if (isSherErpLiveModeActive()) {
+      void transitionSherErpChequeStatus({
+        chequeId: cheque.id,
+        nextStatus,
+        depositAccountId: bankAccount?.id ?? cheque.depositAccountId ?? '',
+        depositAccount: bankAccount?.name ?? cheque.depositAccount ?? '',
+        reason: reason || '',
+      });
     }
     setChequeActionMode('view');
     setChequeAction(updated);
@@ -1376,6 +1406,29 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
         onOpenChange={setChequeOpen}
         onSave={(cheque) => {
           setChequeRecords((current) => [cheque, ...current]);
+          if (isSherErpLiveModeActive()) {
+            void createSherErpCheque({
+              chequeId: cheque.id,
+              direction: cheque.direction,
+              chequeNumber: cheque.chequeNumber,
+              bank: cheque.bank,
+              branch: cheque.branch || '',
+              accountHolder: cheque.accountHolder || '',
+              amount: cheque.amount,
+              party: cheque.party,
+              partyId: cheque.partyId || '',
+              receivedOrIssuedDate: cheque.receivedOrIssuedDate,
+              chequeDate: cheque.chequeDate,
+              depositAccountId: cheque.depositAccountId || '',
+              depositAccount: cheque.depositAccount || '',
+              reference: cheque.reference || '',
+              note: cheque.note || '',
+            }).then(res => {
+              if (res.ok && res.data?.chequeId && res.data.chequeId !== cheque.id) {
+                setChequeRecords(current => current.map(item => (item.id === cheque.id ? { ...item, id: res.data!.chequeId } : item)));
+              }
+            });
+          }
           toast.success('Cheque saved', { description: cheque.direction + ' · ' + taka(cheque.amount) });
         }}
       />

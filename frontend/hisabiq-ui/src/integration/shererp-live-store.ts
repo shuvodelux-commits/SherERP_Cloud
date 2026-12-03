@@ -55,7 +55,14 @@ import {
   profitSummary,
 } from '../data/finance.ts';
 import { daybookTransactions } from '../data/daybook.ts';
-import { cheques } from '../data/cheques.ts';
+import { cheques, type ChequeDirection, type ChequeRecord, type ChequeStatus } from '../data/cheques.ts';
+import {
+  hydrateQuotationsStore,
+  markQuotationConverted,
+  setQuotationWriteHook,
+  type Quotation,
+  type QuoteStatus,
+} from '../quotations/quotePreviewStore.ts';
 import { warrantyCases } from '../data/warranty.ts';
 import { accountingSources } from '../data/accounting.ts';
 import { auditSourceRecords } from '../data/auditLedger.ts';
@@ -365,6 +372,8 @@ interface RawBundle {
   expenseSettings?: Record<string, unknown>;
   expensePayees?: unknown[];
   nextCashOpening?: Record<string, unknown>;
+  quotations?: unknown[];
+  cheques?: unknown[];
 }
 
 const EMPTY_BUNDLE: RawBundle = {
@@ -399,6 +408,8 @@ const EMPTY_BUNDLE: RawBundle = {
   expenseSettings: {},
   expensePayees: [],
   nextCashOpening: {},
+  quotations: [],
+  cheques: [],
 };
 
 function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
@@ -1110,7 +1121,95 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     })),
   ];
   replaceArray(daybookTransactions, liveDaybook);
-  replaceArray(cheques, []);
+
+  const validChequeStatuses = new Set<ChequeStatus>([
+    'Received', 'Issued', 'Deposited', 'Presented', 'Cleared', 'Bounced', 'Returned', 'Cancelled', 'Stopped',
+  ]);
+  const mappedCheques: ChequeRecord[] = (bundle.cheques || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.chequeId ?? r.id);
+      const chequeNumber = asString(r.chequeNumber);
+      const bank = asString(r.bank ?? r.bankName);
+      const party = asString(r.party ?? r.partyName);
+      if (!id || !chequeNumber || !bank || !party) return null;
+      const direction: ChequeDirection = asString(r.direction) === 'Issued' ? 'Issued' : 'Received';
+      const rawStatus = asString(r.status) as ChequeStatus;
+      const status: ChequeStatus = validChequeStatuses.has(rawStatus) ? rawStatus : direction;
+      return {
+        id,
+        direction,
+        chequeNumber,
+        bank,
+        branch: asString(r.branch) || undefined,
+        accountHolder: asString(r.accountHolder) || undefined,
+        amount: num(r.amount, 0),
+        party,
+        partyId: asString(r.partyId) || undefined,
+        receivedOrIssuedDate: toIso(r.receivedOrIssuedDate ?? r.issueDate),
+        chequeDate: toIso(r.chequeDate),
+        depositAccount: asString(r.depositAccount) || undefined,
+        depositAccountId: asString(r.depositAccountId) || undefined,
+        reference: asString(r.reference) || undefined,
+        note: asString(r.note) || undefined,
+        status,
+        statusReason: asString(r.statusReason) || undefined,
+        createdAt: asString(r.createdAt) || undefined,
+        statusUpdatedAt: asString(r.statusUpdatedAt) || undefined,
+        postedBy: asString(r.postedBy) || fallbackOwner,
+      } as ChequeRecord;
+    })
+    .filter((x): x is ChequeRecord => x !== null);
+  replaceArray(cheques, mappedCheques);
+
+  const mappedQuotes: Quotation[] = (bundle.quotations || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.quoteId ?? r.id);
+      const number = asString(r.number) || id;
+      const customerName = asString(r.customerName);
+      if (!id || !customerName) return null;
+      const rawStatus = asString(r.status);
+      const status: QuoteStatus =
+        rawStatus === 'Sent' ? 'Sent'
+          : rawStatus === 'Accepted' || rawStatus === 'Converted' ? 'Accepted'
+            : rawStatus === 'Declined' ? 'Declined'
+              : 'Draft';
+      const rawLines = Array.isArray(r.lines) ? r.lines : [];
+      const lines = rawLines
+        .map((l, idx) => {
+          const lr = asRecord(l);
+          if (!lr) return null;
+          return {
+            id: asString(lr.id) || `ql-${id}-${idx + 1}`,
+            productId: asString(lr.productId),
+            name: asString(lr.name) || 'Item',
+            unit: asString(lr.unit) || 'Pcs',
+            quantity: num(lr.quantity, 1),
+            price: num(lr.price, 0),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      return {
+        id,
+        number,
+        date: toIso(r.date),
+        validUntil: toIso(r.validUntil ?? r.date),
+        partyId: asString(r.partyId) || undefined,
+        customerName,
+        customerPhone: asString(r.customerPhone) || undefined,
+        lines,
+        discount: num(r.discount, 0),
+        note: asString(r.note),
+        status,
+        convertedInvoiceId: asString(r.convertedInvoiceId) || undefined,
+        updatedAt: toIso(r.updatedAt ?? r.date),
+      } as Quotation;
+    })
+    .filter((x): x is Quotation => x !== null);
+  hydrateQuotationsStore(mappedQuotes);
 
   // Hydrate live Warranty cases from /api/owner/warranty/bootstrap
   const mapBackendWarrantyStatus = (raw: string): WarrantyStatus => {
@@ -1952,6 +2051,40 @@ function installWriteHooks(): void {
       }
     }
   });
+
+  setQuotationWriteHook(action => {
+    if (action.type === 'save') {
+      const q = action.quote;
+      sendOwnerWrite('/api/owner/quotations', {
+        quoteId: q.id,
+        number: q.number,
+        date: q.date,
+        validUntil: q.validUntil,
+        partyId: q.partyId || '',
+        customerName: q.customerName,
+        customerPhone: q.customerPhone || '',
+        discount: q.discount,
+        note: q.note,
+        lines: q.lines.map(l => ({
+          productId: l.productId,
+          name: l.name,
+          unit: l.unit,
+          quantity: l.quantity,
+          price: l.price,
+        })),
+      });
+    } else if (action.type === 'status') {
+      sendOwnerWrite('/api/owner/quotations/status', {
+        quoteId: action.quoteId,
+        status: action.status,
+      });
+    } else if (action.type === 'delete') {
+      sendOwnerWrite('/api/owner/quotations/status', {
+        quoteId: action.quoteId,
+        status: 'Deleted',
+      });
+    }
+  });
 }
 
 function toBackendWarrantyStatus(status?: WarrantyStatus): string | undefined {
@@ -2510,6 +2643,91 @@ export function searchSherErpPartyMatches(payload: {
   return sendOwnerJsonRequest('/api/owner/parties/matches', payload);
 }
 
+// --- P1: Quotations & Cheque Register ---
+
+export function saveSherErpQuotation(payload: Record<string, unknown>): Promise<SherErpApiResult<{
+  quoteId: string;
+  number: string;
+  total: number;
+}>> {
+  return sendOwnerJsonRequest('/api/owner/quotations', payload);
+}
+
+export function transitionSherErpQuotationStatus(
+  quoteId: string,
+  status: string,
+): Promise<SherErpApiResult<{ quoteId: string; quoteStatus: string }>> {
+  return sendOwnerJsonRequest('/api/owner/quotations/status', { quoteId, status });
+}
+
+export async function convertSherErpQuotationToSaleV2(payload: {
+  quoteId: string;
+  paymentMethod?: string;
+  paid?: number;
+  payments?: Array<{ method: string; bankAccountId?: string; amount: number }>;
+  date?: string;
+  notes?: string;
+}): Promise<SherErpApiResult<{
+  quoteId: string;
+  invoiceId: string;
+  total: number;
+  paid: number;
+  due: number;
+}>> {
+  const res = await sendOwnerJsonRequest<{
+    quoteId: string;
+    invoiceId: string;
+    total: number;
+    paid: number;
+    due: number;
+  }>('/api/owner/quotations/convert', payload);
+  if (res.ok && res.data?.invoiceId) {
+    markQuotationConverted(payload.quoteId, res.data.invoiceId);
+  }
+  return res;
+}
+
+export function createSherErpCheque(payload: {
+  chequeId?: string;
+  operationId?: string;
+  direction: ChequeDirection;
+  chequeNumber: string;
+  bank: string;
+  branch?: string;
+  accountHolder?: string;
+  amount: number;
+  party: string;
+  partyId?: string;
+  receivedOrIssuedDate?: string;
+  chequeDate: string;
+  depositAccountId?: string;
+  depositAccount?: string;
+  reference?: string;
+  note?: string;
+}): Promise<SherErpApiResult<{ chequeId: string; chequeStatus: string; amount: number }>> {
+  return sendOwnerJsonRequest('/api/owner/cheques', {
+    operationId: payload.operationId || crypto.randomUUID(),
+    ...payload,
+  });
+}
+
+export function updateSherErpCheque(
+  chequeId: string,
+  payload: Record<string, unknown>,
+): Promise<SherErpApiResult<{ chequeId: string }>> {
+  return sendOwnerJsonRequest('/api/owner/cheques/update', { chequeId, payload });
+}
+
+export function transitionSherErpChequeStatus(payload: {
+  chequeId: string;
+  nextStatus: ChequeStatus;
+  depositAccountId?: string;
+  depositAccount?: string;
+  reason?: string;
+}): Promise<SherErpApiResult<{ chequeId: string; chequeStatus: string; bankEntryId?: string }>> {
+  return sendOwnerJsonRequest('/api/owner/cheques/status', payload);
+}
+
 export async function hydrateSherErpLiveStores(
   options: HydrateSherErpOptions = {},
 ): Promise<HydrateSherErpResult> {
@@ -2566,6 +2784,8 @@ export async function hydrateSherErpLiveStores(
     expenseSettingsRes,
     expensePayeesRes,
     nextCashOpeningRes,
+    quotationsRes,
+    chequesRes,
   ] = await Promise.all([
     safeGetJson(fetchImpl, '/api/owner/dashboard'),
     safeGetJson(fetchImpl, '/api/owner/catalog'),
@@ -2601,6 +2821,8 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/expenses/settings'),
     safeGetJson(fetchImpl, '/api/owner/expenses/payees'),
     safeGetJson(fetchImpl, '/api/owner/cash-session/next-opening'),
+    safeGetJson(fetchImpl, '/api/owner/quotations'),
+    safeGetJson(fetchImpl, '/api/owner/cheques'),
   ]);
 
   // Fail closed on 401 (and 403 for Owner sessions; Staff sessions may legitimately get 403 on restricted modules)
@@ -2674,6 +2896,8 @@ export async function hydrateSherErpLiveStores(
     expenseSettings: asRecord(asRecord(expenseSettingsRes.body)?.data) ?? {},
     expensePayees: extractArray(expensePayeesRes.body, 'payees', 'items'),
     nextCashOpening: asRecord(asRecord(nextCashOpeningRes.body)?.data) ?? {},
+    quotations: extractArray(quotationsRes.body, 'quotes', 'quotations'),
+    cheques: extractArray(chequesRes.body, 'cheques'),
   };
 
   await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);
