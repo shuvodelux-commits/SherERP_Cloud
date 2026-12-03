@@ -23,9 +23,20 @@ registerHooks({
 const { createMemoryOfflineDb } = await import('../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts');
 const { SherErpOfflineSyncEngine } = await import('../frontend/hisabiq-ui/src/integration/shererp-offline-sync.ts');
 const {
+  bootstrapSherErpSession,
+  logoutSherErpSession,
+  mapStaffPermissionsToConnectedCodes,
+} = await import('../frontend/hisabiq-ui/src/integration/shererp-session-bridge.ts');
+const { resolveConnectedNavAccess } = await import('../frontend/hisabiq-ui/src/integration/usePermissions.ts');
+const {
+  createSherErpRole,
+  deleteSherErpRole,
+  deleteSherErpStaffUser,
   getHydratedSherErpCashSession,
   getHydratedSherErpSettings,
+  getHydratedSherErpTrustedDevices,
   hydrateSherErpLiveStores,
+  inviteSherErpStaff,
   LIVE_SNAPSHOT_KEY,
   notifySherErpSaleCompleted,
   persistSherErpAlertAcknowledge,
@@ -36,6 +47,15 @@ const {
   persistSherErpSerialStatus,
   persistSherErpWarrantyCaseCreate,
   persistSherErpWarrantyCaseStatus,
+  reissueSherErpStaffInvite,
+  removeSherErpInvoiceLogo,
+  resetSherErpStaffPassword,
+  revokeSherErpTrustedDevice,
+  setSherErpRoleStatus,
+  setSherErpStaffUserStatus,
+  updateSherErpRole,
+  updateSherErpStaffUser,
+  uploadSherErpInvoiceLogo,
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
 const { metrics: dashboardMetrics, duesToCollect, notifications: dashboardNotifications, salesTrend } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
 const { commitProductImportPreview, getProductImportPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
@@ -542,4 +562,158 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
     syncEngine,
   });
   assert.equal(unauthRes.status, 'unauthorized');
+});
+
+test('Tier 1 UI Gaps: Staff session fallback + permission-filtered nav, Team/Roles CRUD, Trusted Devices, Invoice Logo, and Sold Serial status', async () => {
+  const db = createMemoryOfflineDb();
+  const seen = [];
+  const fetchImpl = async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    seen.push({ url, method, body });
+
+    if (url === '/api/owner/auth/session') {
+      return new Response(JSON.stringify({ error: 'Owner session required' }), { status: 401 });
+    }
+    if (url === '/api/owner/staff/session') {
+      return new Response(JSON.stringify({
+        authenticated: true,
+        shopId: 'shop-staff-1',
+        role: 'Cashier',
+        user: { id: 'USR-CASHIER-1', name: 'Anis Cashier', mobile: '01720000001', role: 'Cashier' },
+        permissions: { pos: { view: true, add: true, edit: false }, products: { view: true, add: false } },
+        allowedModules: ['pos', 'products'],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/app-shell') {
+      return new Response(JSON.stringify({ success: true, data: { shopName: 'Kathmahal Timber', currencySymbol: '৳' } }), { status: 200 });
+    }
+    if (url === '/api/owner/staff/logout' && method === 'POST') {
+      return new Response(JSON.stringify({ signedOut: true }), { status: 200 });
+    }
+    if (url === '/api/owner/dashboard') {
+      return new Response(JSON.stringify({ success: false, code: 'STAFF_PERMISSION_DENIED' }), { status: 403 });
+    }
+    if (url === '/api/owner/catalog') {
+      return new Response(JSON.stringify({ data: [{ productId: 'PRD-1', name: 'Plywood 18mm', unit: 'Sheet', listedPrice: '1500', stock: 10, status: 'Active' }] }), { status: 200 });
+    }
+    if (url === '/api/owner/roles' && method === 'GET') {
+      return new Response(JSON.stringify({ success: true, data: [{ roleId: 'ROL-1', name: 'Cashier', status: 'Active', permissions: { pos: { view: true, add: true } } }] }), { status: 200 });
+    }
+    if (url === '/api/owner/trusted-devices' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        devices: [{ deviceId: 'DEV-01', deviceLabel: 'Counter Chrome', mobileKey: '01711000000', createdAtMs: 1_700_000_000_000, lastUsedAtMs: 1_700_000_100_000, expiresAtMs: 1_800_000_000_000, status: 'Active' }],
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/users/invite' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true, data: { shopId: 'shop-staff-1', userId: 'USR-NEW-1', mobile: '01711223344', roleName: 'Cashier', activationToken: 'a'.repeat(64), expiresAtMs: Date.now() + 900_000 } }), { status: 201 });
+    }
+    if (url === '/api/owner/users/reissue-invite' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true, data: { shopId: 'shop-staff-1', userId: 'USR-NEW-1', activationToken: 'b'.repeat(64), expiresAtMs: Date.now() + 900_000 } }), { status: 200 });
+    }
+    if (url === '/api/owner/roles' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true, data: { id: 'ROL-2', name: 'Manager' } }), { status: 201 });
+    }
+    if (url === '/api/owner/settings/invoice-logo' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true, data: { dataUri: 'data:image/png;base64,iVBORw0KGgo=' } }), { status: 200 });
+    }
+    if (url === '/api/owner/settings/invoice-logo/remove' && method === 'POST') {
+      return new Response(JSON.stringify({ success: true, data: { removed: true } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+  };
+
+  // 1. Staff session fallback + permission-filtered navigation
+  const boot = await bootstrapSherErpSession({ db, fetchImpl, isOnline: () => true });
+  assert.equal(boot.status, 'authenticated');
+  assert.equal(boot.isStaffSession, true);
+  assert.equal(boot.roleName, 'Cashier');
+  assert.equal(boot.businessName, 'Kathmahal Timber');
+  assert.ok(boot.features.includes('staff-rbac'));
+  const staffSnap = {
+    status: 'authenticated',
+    epoch: 1,
+    accessToken: 'cookie-session',
+    userId: boot.userId,
+    username: boot.username,
+    displayName: boot.displayName,
+    tenantId: boot.tenantId,
+    businessName: boot.businessName,
+    roleName: boot.roleName,
+    timezone: boot.timezone,
+    permissions: [...boot.permissions],
+    features: [...boot.features],
+  };
+  assert.equal(resolveConnectedNavAccess(staffSnap, 'pos'), true);
+  assert.equal(resolveConnectedNavAccess(staffSnap, 'products'), true);
+  assert.equal(resolveConnectedNavAccess(staffSnap, 'purchases'), false);
+  assert.equal(resolveConnectedNavAccess(staffSnap, 'settings'), false);
+  assert.equal(resolveConnectedNavAccess(staffSnap, 'owner'), false);
+  assert.ok(mapStaffPermissionsToConnectedCodes('Administrator', { all: true }).includes('sale.invoice.create'));
+
+  // Staff hydration tolerates 403 on restricted /api/owner/dashboard without bouncing user out
+  const staffHydrate = await hydrateSherErpLiveStores({ db, fetchImpl, isOnline: () => true, isStaffSession: true });
+  assert.equal(staffHydrate.status, 'ok');
+
+  // Staff logout hits /api/owner/staff/logout (not Owner logout)
+  await logoutSherErpSession({ db, fetchImpl, clearServiceWorkerCaches: async () => {} });
+  assert.ok(seen.some(s => s.url === '/api/owner/staff/logout' && s.method === 'POST'));
+
+  // 2. Owner hydration loads Roles & Trusted Devices and exercises all Tier 1 write helpers
+  const ownerHydrate = await hydrateSherErpLiveStores({
+    db,
+    fetchImpl: async (input, init) => {
+      const url = typeof input === 'string' ? input : String(input);
+      if (url === '/api/owner/dashboard') return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+      return fetchImpl(input, init);
+    },
+    isOnline: () => true,
+    isStaffSession: false,
+  });
+  assert.equal(ownerHydrate.status, 'ok');
+  assert.equal(getHydratedSherErpSettings()?.roles.length, 1);
+  assert.equal(getHydratedSherErpTrustedDevices().length, 1);
+  assert.equal(getHydratedSherErpTrustedDevices()[0].deviceId, 'DEV-01');
+
+  const inv = await inviteSherErpStaff({ fullName: 'New Cashier', mobile: '01711223344', roleName: 'Cashier' });
+  assert.equal(inv.ok, true);
+  assert.equal(inv.data?.activationToken, 'a'.repeat(64));
+  const reissued = await reissueSherErpStaffInvite('USR-NEW-1');
+  assert.equal(reissued.ok, true);
+  assert.equal((await updateSherErpStaffUser('USR-NEW-1', { name: 'Renamed', mobile: '01711223344', role: 'Cashier' })).ok, true);
+  assert.equal((await setSherErpStaffUserStatus('USR-NEW-1', 'Inactive')).ok, true);
+  assert.equal((await resetSherErpStaffPassword('USR-NEW-1', 'NewPass2026!')).ok, true);
+  assert.equal((await deleteSherErpStaffUser('USR-NEW-1')).ok, true);
+
+  assert.equal((await createSherErpRole({ name: 'Manager', permissions: { pos: { view: true } } })).ok, true);
+  assert.equal((await updateSherErpRole('ROL-2', { name: 'Senior Manager', permissions: { pos: { view: true } } })).ok, true);
+  assert.equal((await setSherErpRoleStatus('ROL-2', 'Inactive')).ok, true);
+  assert.equal((await deleteSherErpRole('ROL-2')).ok, true);
+
+  assert.equal((await revokeSherErpTrustedDevice('DEV-01')).ok, true);
+  assert.equal(getHydratedSherErpTrustedDevices().length, 0);
+
+  const logoUp = await uploadSherErpInvoiceLogo('iVBORw0KGgo=', 'image/png');
+  assert.equal(logoUp.ok, true);
+  assert.equal(getHydratedSherErpSettings()?.invoiceLogo, 'data:image/png;base64,iVBORw0KGgo=');
+  const logoRm = await removeSherErpInvoiceLogo();
+  assert.equal(logoRm.ok, true);
+  assert.equal(getHydratedSherErpSettings()?.invoiceLogo, '');
+
+  // POS sale with serials posts both /api/owner/v2/sales and /api/owner/serials/status
+  notifySherErpSaleCompleted({
+    invoice: 'INV-SRL-1',
+    customer: 'Karim',
+    subtotal: 1500,
+    discount: 0,
+    total: 1500,
+    paid: 1500,
+    due: 0,
+    method: 'Cash',
+    lines: [{ productId: 'PRD-1', name: 'Plywood 18mm', soldBaseQuantity: 1, unit: 'Sheet', price: 1500, total: 1500, serials: ['SN-PLY-001'] }],
+  });
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(seen.some(s => s.url === '/api/owner/serials/status' && s.body?.serialNumber === 'SN-PLY-001' && s.body?.status === 'Sold'));
 });

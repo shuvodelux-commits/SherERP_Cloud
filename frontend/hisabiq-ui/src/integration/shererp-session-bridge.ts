@@ -23,6 +23,7 @@ export interface SherErpBootSession {
   readonly currencySymbol: string;
   readonly permissions: readonly string[];
   readonly features: readonly string[];
+  readonly isStaffSession: boolean;
   readonly offlineMode: boolean;
   readonly verifiedAtMs: number;
 }
@@ -86,6 +87,64 @@ function extractEnabledFeatures(raw: Record<string, unknown>): string[] {
   return features;
 }
 
+const STAFF_MODULE_TO_UI_PERMS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  pos: ['sale.invoice.create', 'sale.invoice.view', 'cash.daily.view', 'sale.payment.record'],
+  sales: ['sale.invoice.view', 'sale.invoice.edit', 'sale.return.view', 'sale.return.create', 'sale.payment.record'],
+  returns: ['sale.return.view', 'sale.return.create', 'sale.invoice.view'],
+  purchases: ['purchase.bill.view', 'purchase.bill.create', 'purchase.bill.edit', 'purchase.payment.record', 'purchase.return.view'],
+  products: ['catalog.product.view', 'inventory.stock.view', 'catalog.product.create', 'catalog.product.edit'],
+  inventory: ['catalog.product.view', 'inventory.stock.view', 'inventory.stock.adjust'],
+  customers: ['party.customer.view', 'party.customer.manage', 'party.view'],
+  suppliers: ['party.supplier.view', 'party.supplier.manage', 'party.view'],
+  parties: ['party.view', 'party.customer.view', 'party.supplier.view', 'party.vendor.view'],
+  vendors: ['party.vendor.view', 'party.vendor.manage', 'vendor.view', 'vendor.create'],
+  warranty: ['warranty.view', 'sale.invoice.view'],
+  cash: ['cash.account.view', 'cash.daily.view', 'cash.session.start', 'cash.session.close', 'money.day.view'],
+  bank: ['bank.account.view', 'money.account.view', 'money.movement.view', 'money.movement.create'],
+  expenses: ['expense.view', 'expense.create', 'expense.record.view', 'expense.record.create'],
+  finance: ['finance.view', 'finance.create', 'cash.account.view', 'bank.account.view', 'money.movement.create'],
+  daybook: ['daybook.view', 'cash.daily.view'],
+  reports: ['report.view', 'audit.event.view'],
+  audit: ['audit.event.view'],
+  settings: ['settings.setting.view', 'settings.setting.edit'],
+  users: ['user.account.view'],
+  roles: ['user.role.view'],
+});
+
+export function mapStaffPermissionsToConnectedCodes(
+  roleName: string,
+  rawPermissions: unknown,
+  allowedModules: readonly string[] = [],
+): string[] {
+  const permsObj = rawPermissions && typeof rawPermissions === 'object' && !Array.isArray(rawPermissions)
+    ? rawPermissions as Record<string, unknown>
+    : {};
+  if (roleName === 'Administrator' || permsObj.all === true || allowedModules.includes('*')) {
+    return OWNER_CONNECTED_PERMISSIONS.filter(code => code !== 'user.role.manage');
+  }
+  const codes = new Set<string>();
+  const addModule = (modKey: string, grant: unknown) => {
+    const k = modKey.trim().toLowerCase();
+    const mapped = STAFF_MODULE_TO_UI_PERMS[k];
+    if (!mapped) return;
+    if (grant === true) {
+      for (const code of mapped) codes.add(code);
+      return;
+    }
+    if (grant && typeof grant === 'object') {
+      const g = grant as Record<string, unknown>;
+      const hasAny = g.view === true || g.add === true || g.edit === true || (g.delete !== undefined && g.delete !== false && g.delete !== 'disabled');
+      if (hasAny) {
+        for (const code of mapped) codes.add(code);
+      }
+      if (g.edit === true && (k === 'sales' || k === 'pos')) codes.add('sale.invoice.void');
+    }
+  };
+  for (const [k, v] of Object.entries(permsObj)) addModule(k, v);
+  for (const mod of allowedModules) addModule(mod, true);
+  return Array.from(codes);
+}
+
 function toBootSession(cached: VerifiedOfflineSession, offlineMode: boolean): SherErpBootSession {
   return {
     status: 'authenticated',
@@ -100,6 +159,7 @@ function toBootSession(cached: VerifiedOfflineSession, offlineMode: boolean): Sh
     currencySymbol: cached.currencySymbol,
     permissions: [...cached.permissions],
     features: [...cached.features],
+    isStaffSession: cached.isStaffSession === true,
     offlineMode,
     verifiedAtMs: cached.verifiedAtMs,
   };
@@ -119,6 +179,7 @@ function signedOutResult(): SherErpBootSession {
     currencySymbol: '৳',
     permissions: [],
     features: [],
+    isStaffSession: false,
     offlineMode: false,
     verifiedAtMs: 0,
   };
@@ -149,6 +210,66 @@ export async function bootstrapSherErpSession(
   }
 
   if (sessionRes.status === 401 || sessionRes.status === 403) {
+    // Fallback to business-scoped Staff session (__Host-shererp-staff-session)
+    try {
+      const staffRes = await fetchImpl('/api/owner/staff/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (staffRes.ok) {
+        const staffBody = await staffRes.json() as {
+          authenticated?: boolean;
+          shopId?: string;
+          role?: string;
+          user?: { id?: string; name?: string; mobile?: string; role?: string };
+          permissions?: Record<string, unknown>;
+          allowedModules?: string[];
+        };
+        if (staffBody?.authenticated === true && staffBody.user?.id) {
+          let shopName = '';
+          let currencySymbol = '৳';
+          try {
+            const shellRes = await fetchImpl('/api/owner/app-shell', {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { Accept: 'application/json' },
+            });
+            if (shellRes.ok) {
+              const shellBody = await shellRes.json() as { data?: { shopName?: string; currencySymbol?: string } };
+              if (shellBody?.data?.shopName?.trim()) shopName = shellBody.data.shopName.trim();
+              if (shellBody?.data?.currencySymbol?.trim()) currencySymbol = shellBody.data.currencySymbol.trim();
+            }
+          } catch {
+            // Non-fatal
+          }
+          const roleName = String(staffBody.role || staffBody.user.role || 'Staff');
+          const mappedPermissions = mapStaffPermissionsToConnectedCodes(
+            roleName,
+            staffBody.permissions,
+            Array.isArray(staffBody.allowedModules) ? staffBody.allowedModules : [],
+          );
+          const verifiedStaff: VerifiedOfflineSession = {
+            shopId: String(staffBody.shopId || 'shop-default'),
+            userId: String(staffBody.user.id),
+            username: String(staffBody.user.mobile || staffBody.user.id),
+            displayName: String(staffBody.user.name || 'Staff Member'),
+            roleName,
+            businessName: shopName || 'SherERP Shop',
+            timezone: 'Asia/Dhaka',
+            currencySymbol,
+            permissions: mappedPermissions,
+            features: ['offline-pwa', 'staff-rbac'],
+            isStaffSession: true,
+            verifiedAtMs: Date.now(),
+          };
+          await db.saveVerifiedSession(verifiedStaff);
+          return toBootSession(verifiedStaff, false);
+        }
+      }
+    } catch {
+      // Fall through to signed-out
+    }
     return signedOutResult();
   }
   if (!sessionRes.ok) {
@@ -205,6 +326,7 @@ export async function bootstrapSherErpSession(
     currencySymbol,
     permissions: [...OWNER_CONNECTED_PERMISSIONS],
     features: extractEnabledFeatures(rawSession),
+    isStaffSession: false,
     verifiedAtMs: Date.now(),
   };
 
@@ -227,8 +349,11 @@ export async function logoutSherErpSession(options: SherErpLogoutOptions = {}): 
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const clearSw = options.clearServiceWorkerCaches ?? clearHisabiqServiceWorkerCaches;
 
+  const cached = await db.loadVerifiedSession().catch(() => null);
+  const logoutEndpoint = cached?.isStaffSession ? '/api/owner/staff/logout' : '/api/owner/auth/logout';
+
   try {
-    await fetchImpl('/api/owner/auth/logout', {
+    await fetchImpl(logoutEndpoint, {
       method: 'POST',
       credentials: 'same-origin',
     });

@@ -14,6 +14,11 @@ import { PinConfirmDialog } from './PinConfirmDialog';
 import { ago, dhakaTime, useSessionsPreview } from './sessionPreview';
 import { PREVIEW_NOW } from './sessionPreview';
 import type { LoginSession, SessionFlag } from './sessionPreview';
+import { useSession } from '../../../integration/SessionProvider.tsx';
+import {
+  getHydratedSherErpTrustedDevices,
+  revokeSherErpTrustedDevice,
+} from '../../../integration/shererp-live-store.ts';
 
 function previewToast(message: string, options?: { action?: { label: string; onClick: () => void } }) {
   toast.success(message, { description: 'UI preview only. No real session, login, account or role was changed.', action: options?.action });
@@ -25,7 +30,24 @@ const isOnline = (s: LoginSession) => new Date(PREVIEW_NOW).getTime() - new Date
 
 /** Owner tool: every signed-in device, with sign-out, pause access and plain-language flags. */
 export function SessionsPage({ canManage }: { canManage: boolean }) {
+  const { mode, snapshot } = useSession();
+  const isSherErp = mode === 'shererp' && snapshot.status === 'authenticated';
   const sec = useSessionsPreview();
+  const [liveDevices, setLiveDevices] = useState(() =>
+    getHydratedSherErpTrustedDevices().map(d => ({
+      id: d.deviceId,
+      personId: 'OWNER',
+      device: d.deviceLabel,
+      kind: 'desktop' as const,
+      browser: d.mobileKey ? `Quick-PIN · ${d.mobileKey}` : 'Trusted Browser',
+      city: 'Bangladesh',
+      signedInAt: new Date(d.createdAtMs).toISOString(),
+      lastActive: new Date(d.lastUsedAtMs).toISOString(),
+      current: false,
+      trusted: true,
+      flags: [] as SessionFlag[],
+    })),
+  );
   const reduced = useReducedMotion();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -35,26 +57,41 @@ export function SessionsPage({ canManage }: { canManage: boolean }) {
   const [idle, setIdle] = useState('30');
   const [pinNew, setPinNew] = useState(true);
 
-  const name = (id: string) => sec.person(id)?.name ?? 'Unknown';
+  const activeSessions = isSherErp ? liveDevices : sec.sessions;
+  const name = (id: string) =>
+    isSherErp
+      ? (snapshot.status === 'authenticated' ? snapshot.displayName || 'Shop Owner' : 'Shop Owner')
+      : (sec.person(id)?.name ?? 'Unknown');
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return sec.sessions
+    return activeSessions
       .filter((s) => (filter === 'online' ? isOnline(s) : filter === 'new' ? s.flags.includes('new') : filter === 'unusual' ? s.flags.some((f) => f !== 'new') : true))
-      .filter((s) => !q || `${sec.person(s.personId)?.name} ${s.device} ${s.browser} ${s.city}`.toLowerCase().includes(q))
+      .filter((s) => !q || `${name(s.personId)} ${s.device} ${s.browser} ${s.city}`.toLowerCase().includes(q))
       .sort((a, b) => (a.current ? -1 : b.current ? 1 : b.lastActive.localeCompare(a.lastActive)));
-  }, [sec, filter, query]);
+  }, [activeSessions, filter, query]);
 
   const stats = {
-    online: sec.sessions.filter(isOnline).length,
-    total: sec.sessions.length,
-    fresh: sec.sessions.filter((s) => s.flags.includes('new')).length,
-    unusual: sec.sessions.filter((s) => s.flags.some((f) => f !== 'new')).length,
+    online: activeSessions.filter(isOnline).length,
+    total: activeSessions.length,
+    fresh: activeSessions.filter((s) => s.flags.includes('new')).length,
+    unusual: activeSessions.filter((s) => s.flags.some((f) => f !== 'new')).length,
   };
 
   const doSignOut = (s: LoginSession) => {
-    const removed = sec.signOut(s.id);
     setConfirm(null);
+    if (isSherErp) {
+      void revokeSherErpTrustedDevice(s.id).then(res => {
+        if (res.ok) {
+          setLiveDevices(list => list.filter(d => d.id !== s.id));
+          toast.success(`Revoked trusted device: ${s.device}`);
+        } else {
+          toast.error(res.message || 'Could not revoke trusted device.');
+        }
+      });
+      return;
+    }
+    const removed = sec.signOut(s.id);
     if (removed) previewToast(`${name(s.personId)} signed out of ${s.device}`, { action: { label: 'Undo', onClick: () => sec.restoreSession(removed) } });
   };
 
@@ -68,7 +105,9 @@ export function SessionsPage({ canManage }: { canManage: boolean }) {
 
   return (
     <div className="min-w-0 max-w-full space-y-4 overflow-x-hidden" data-settings-magic-sessions>
-      <p role="note" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-800">UI preview · Sample sign-in records from 3 November 2026. These are not live sessions. All actions are local demonstrations and reset on reload.</p>
+      {!isSherErp && (
+        <p role="note" className="rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-800">UI preview · Sample sign-in records from 3 November 2026. These are not live sessions. All actions are local demonstrations and reset on reload.</p>
+      )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatTile label="Online now" value={stats.online} tone="success" hint="Active in the last 30 min" />
         <StatTile label="Signed-in devices" value={stats.total} />
@@ -85,7 +124,7 @@ export function SessionsPage({ canManage }: { canManage: boolean }) {
           <div className="min-w-0 max-w-full overflow-x-auto"><Segmented label="Filter devices" value={filter} onChange={setFilter} options={[{ id: 'all', label: 'All' }, { id: 'online', label: 'Online now' }, { id: 'new', label: 'New' }, { id: 'unusual', label: 'Unusual' }]} /></div>
           <Button kind="danger" disabled={stats.total <= 1} onClick={() => setAllOut(true)}><LogOut className="size-4" />Sign out everyone except me</Button>
         </div>
-        <p className="px-4 pt-3 text-xs text-ink-500">Showing {rows.length} of {sec.sessions.length} devices</p>
+        <p className="px-4 pt-3 text-xs text-ink-500">Showing {rows.length} of {activeSessions.length} devices</p>
         <div className="max-w-full overflow-x-auto" style={{ contain: 'layout paint' }}>
           <table data-erp-table data-settings-sessions-table className="w-full min-w-[760px] text-[13px]">
             <thead>

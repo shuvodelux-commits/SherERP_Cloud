@@ -14,6 +14,9 @@ export function resolveEffectivePermissions(
   if (mode === 'connected') {
     return snapshot.status === 'authenticated' ? snapshot.permissions : [];
   }
+  if (mode === 'shererp' && snapshot.status === 'authenticated' && snapshot.features.includes('staff-rbac')) {
+    return snapshot.permissions;
+  }
   return previewPermissions;
 }
 
@@ -46,12 +49,12 @@ export const CONNECTED_NAV_PERMISSION_MAP: Record<string, readonly string[]> = {
     'party.vendor.view',
     'party.vendor.manage',
   ],
-  expenses: ['expense.record.view', 'expense.record.create'],
-  finance: ['cash.account.view', 'cash.daily.view', 'bank.account.view', 'money.movement.create'],
+  expenses: ['expense.record.view', 'expense.record.create', 'expense.view', 'expense.create'],
+  finance: ['cash.account.view', 'cash.daily.view', 'bank.account.view', 'money.movement.create', 'finance.view'],
   accounts: ['money.account.manage', 'audit.event.view'],
-  daybook: ['cash.daily.view', 'audit.event.view', 'money.movement.create'],
-  warranty: ['sale.invoice.view'],
-  reports: ['audit.event.view', 'settings.setting.view'],
+  daybook: ['cash.daily.view', 'audit.event.view', 'money.movement.create', 'daybook.view'],
+  warranty: ['sale.invoice.view', 'warranty.view'],
+  reports: ['audit.event.view', 'settings.setting.view', 'report.view'],
   settings: ['settings.setting.view', 'user.account.view', 'user.role.view'],
 };
 

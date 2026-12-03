@@ -22,6 +22,21 @@ import {
   type ServerRole,
 } from '../../integration/settings-team.ts';
 import { ApiError } from '../../integration/errors.ts';
+import {
+  createSherErpRole,
+  deleteSherErpRole,
+  deleteSherErpStaffUser,
+  getHydratedSherErpSettings,
+  inviteSherErpStaff,
+  reissueSherErpStaffInvite,
+  resetSherErpStaffPassword,
+  setSherErpRoleStatus,
+  setSherErpStaffUserStatus,
+  updateSherErpRole,
+  updateSherErpStaffUser,
+  type SherErpHydratedRole,
+  type SherErpHydratedUser,
+} from '../../integration/shererp-live-store.ts';
 
 /** Phase 1 design data is local-only. Server-side authorization remains unchanged. */
 type Staff = { id: string; name: string; role: string; active: boolean };
@@ -344,7 +359,399 @@ type LiveRoleDraft = {
   origPerDayMinor: number | null;
 };
 
+const SHERERP_ROLE_MODULES = [
+  { key: 'pos', label: 'POS / Billing' },
+  { key: 'sales', label: 'Sales & Void' },
+  { key: 'purchases', label: 'Purchases & Supplier Pay' },
+  { key: 'products', label: 'Products & Stock' },
+  { key: 'parties', label: 'Parties & Ledgers' },
+  { key: 'expenses', label: 'Expenses' },
+  { key: 'finance', label: 'Cash & Bank' },
+  { key: 'warranty', label: 'Warranty & Serials' },
+  { key: 'reports', label: 'Reports & Daybook' },
+  { key: 'audit', label: 'Audit & Recycle Bin' },
+  { key: 'settings', label: 'Shop Settings' },
+] as const;
+
+function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
+  const { snapshot } = useSession();
+  const isStaff = snapshot.status === 'authenticated' && snapshot.features.includes('staff-rbac');
+  const ownerEditable = canEdit && !isStaff;
+  const hydrated = getHydratedSherErpSettings();
+
+  const [users, setUsers] = useState<SherErpHydratedUser[]>(() => [...(hydrated?.users ?? [])]);
+  const [roles, setRoles] = useState<SherErpHydratedRole[]>(() => [...(hydrated?.roles ?? [])]);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteName, setInviteName] = useState('');
+  const [inviteMobile, setInviteMobile] = useState('');
+  const [inviteRole, setInviteRole] = useState(() => hydrated?.roles[0]?.name || 'Cashier');
+  const [issuedCode, setIssuedCode] = useState<{ label: string; token: string; shopId: string } | null>(null);
+
+  const [editUser, setEditUser] = useState<{ id: string; name: string; mobile: string; role: string; active: boolean; newPassword: string } | null>(null);
+  const [roleEditor, setRoleEditor] = useState<{ id: string | null; name: string; modules: string[] } | null>(null);
+
+  const assignableRoleNames = useMemo(() => {
+    const names = roles.filter(r => r.status === 'Active' && r.name !== 'Administrator').map(r => r.name);
+    return names.length > 0 ? names : ['Cashier', 'Manager'];
+  }, [roles]);
+
+  const handleInviteSubmit = async () => {
+    if (!inviteName.trim() || !inviteMobile.trim()) {
+      setErrorMsg('Enter staff name and BD mobile number.');
+      return;
+    }
+    setBusy(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    const res = await inviteSherErpStaff({
+      fullName: inviteName.trim(),
+      mobile: inviteMobile.trim(),
+      roleName: inviteRole || assignableRoleNames[0],
+    });
+    setBusy(false);
+    if (!res.ok || !res.data) {
+      setErrorMsg(res.message || 'Could not invite staff member.');
+      return;
+    }
+    setUsers(prev => [
+      ...prev,
+      {
+        id: res.data!.userId,
+        name: inviteName.trim(),
+        email: '',
+        phone: res.data!.mobile,
+        roleId: res.data!.roleName,
+        roleName: res.data!.roleName,
+        disabled: true,
+      },
+    ]);
+    setIssuedCode({ label: inviteName.trim(), token: res.data.activationToken, shopId: res.data.shopId });
+    setInviteOpen(false);
+    setInviteName('');
+    setInviteMobile('');
+    setStatusMsg('Staff invitation created (15-minute single-use code ready below).');
+  };
+
+  const handleReissueInvite = async (u: SherErpHydratedUser) => {
+    setBusy(true);
+    setErrorMsg('');
+    const res = await reissueSherErpStaffInvite(u.id);
+    setBusy(false);
+    if (!res.ok || !res.data) {
+      setErrorMsg(res.message || 'Could not reissue activation code.');
+      return;
+    }
+    setIssuedCode({ label: u.name, token: res.data.activationToken, shopId: res.data.shopId });
+    setStatusMsg(`Rotated 15-minute activation code for ${u.name}.`);
+  };
+
+  const handleSaveUser = async () => {
+    if (!editUser) return;
+    setBusy(true);
+    setErrorMsg('');
+    const upd = await updateSherErpStaffUser(editUser.id, {
+      name: editUser.name.trim(),
+      mobile: editUser.mobile.trim(),
+      role: editUser.role,
+    });
+    if (!upd.ok) {
+      setBusy(false);
+      setErrorMsg(upd.message || 'Could not update staff member.');
+      return;
+    }
+    const existing = users.find(u => u.id === editUser.id);
+    if (existing && existing.disabled === editUser.active) {
+      await setSherErpStaffUserStatus(editUser.id, editUser.active ? 'Active' : 'Inactive');
+    }
+    if (editUser.newPassword.trim().length >= 8) {
+      await resetSherErpStaffPassword(editUser.id, editUser.newPassword.trim());
+    }
+    setUsers(prev =>
+      prev.map(u =>
+        u.id === editUser.id
+          ? { ...u, name: editUser.name.trim(), phone: editUser.mobile.trim(), roleName: editUser.role, roleId: editUser.role, disabled: !editUser.active }
+          : u,
+      ),
+    );
+    setBusy(false);
+    setEditUser(null);
+    setStatusMsg('Staff account updated.');
+  };
+
+  const handleDeleteUser = async (u: SherErpHydratedUser) => {
+    setBusy(true);
+    setErrorMsg('');
+    const res = await deleteSherErpStaffUser(u.id);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.message || 'Could not delete staff member.');
+      return;
+    }
+    setUsers(prev => prev.filter(item => item.id !== u.id));
+    setEditUser(null);
+    setStatusMsg(`Removed ${u.name}.`);
+  };
+
+  const handleSaveRole = async () => {
+    if (!roleEditor || !roleEditor.name.trim()) {
+      setErrorMsg('Enter a role name.');
+      return;
+    }
+    const permissions: Record<string, { view: boolean; add: boolean; edit: boolean; delete: string }> = {};
+    for (const mod of roleEditor.modules) {
+      permissions[mod] = { view: true, add: true, edit: true, delete: 'disabled' };
+    }
+    setBusy(true);
+    setErrorMsg('');
+    if (!roleEditor.id) {
+      const res = await createSherErpRole({ name: roleEditor.name.trim(), permissions });
+      setBusy(false);
+      if (!res.ok || !res.data) {
+        setErrorMsg(res.message || 'Could not create role.');
+        return;
+      }
+      setRoles(prev => [...prev, { id: res.data!.id, name: roleEditor.name.trim(), status: 'Active', permissions, userCount: 0 }]);
+      setStatusMsg(`Created role ${roleEditor.name.trim()}.`);
+    } else {
+      const res = await updateSherErpRole(roleEditor.id, { name: roleEditor.name.trim(), permissions });
+      setBusy(false);
+      if (!res.ok) {
+        setErrorMsg(res.message || 'Could not update role.');
+        return;
+      }
+      setRoles(prev => prev.map(r => (r.id === roleEditor.id ? { ...r, name: roleEditor.name.trim(), permissions } : r)));
+      setStatusMsg(`Updated role ${roleEditor.name.trim()}.`);
+    }
+    setRoleEditor(null);
+  };
+
+  const handleToggleRoleStatus = async (r: SherErpHydratedRole) => {
+    const nextStatus = r.status === 'Active' ? 'Inactive' : 'Active';
+    setBusy(true);
+    const res = await setSherErpRoleStatus(r.id, nextStatus);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.message || 'Could not change role status.');
+      return;
+    }
+    setRoles(prev => prev.map(item => (item.id === r.id ? { ...item, status: nextStatus } : item)));
+    setStatusMsg(`Role ${r.name} marked ${nextStatus}.`);
+  };
+
+  const handleDeleteRole = async (r: SherErpHydratedRole) => {
+    setBusy(true);
+    const res = await deleteSherErpRole(r.id);
+    setBusy(false);
+    if (!res.ok) {
+      setErrorMsg(res.message || 'Could not delete role.');
+      return;
+    }
+    setRoles(prev => prev.filter(item => item.id !== r.id));
+    setStatusMsg(`Deleted role ${r.name}.`);
+  };
+
+  return (
+    <div className="min-w-0 max-w-full space-y-3 overflow-x-hidden" data-settings-shererp-team="">
+      <SettingCard
+        title="Users & roles"
+        titleBn="ব্যবহারকারী ও ভূমিকা"
+        description={ownerEditable ? 'Live Shop Staff & RBAC · সার্ভার-সংরক্ষিত কর্মী ও অনুমতি' : 'Live team directory (Owner required for edits)'}
+        bodyClassName=""
+        actions={
+          ownerEditable ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button kind="outline" disabled={busy} onClick={() => { setErrorMsg(''); setRoleEditor({ id: null, name: '', modules: ['pos', 'sales', 'products'] }); }}>
+                <Plus className="size-4" />
+                Create role
+              </Button>
+              <Button kind="primary" disabled={busy} onClick={() => { setErrorMsg(''); setInviteRole(assignableRoleNames[0] || 'Cashier'); setInviteOpen(true); }}>
+                <Plus className="size-4" />
+                Invite staff
+              </Button>
+            </div>
+          ) : undefined
+        }
+      >
+        {statusMsg && <p role="status" className="mx-4 mt-3 text-xs text-teal-700">{statusMsg}</p>}
+        {errorMsg && <p role="alert" className="mx-4 mt-3 text-xs text-danger">{errorMsg}</p>}
+        {issuedCode && (
+          <div className="mx-4 mt-3 rounded-lg border border-teal-200 bg-teal-50 p-3 text-xs text-teal-900" data-shererp-activation-code="">
+            <p className="font-semibold">15-minute activation code for {issuedCode.label}</p>
+            <p className="mt-1 break-all font-mono text-[11px]">{issuedCode.token}</p>
+            <p className="mt-1 text-[11px] text-teal-700">Shop ID: {issuedCode.shopId}</p>
+          </div>
+        )}
+        <div className="min-w-0 max-w-full w-full overflow-x-auto" style={{ contain: 'layout paint' }}>
+          <table data-erp-table data-settings-team-table className="w-full min-w-[520px] text-[13px]">
+            <thead>
+              <tr className="border-b border-ink-100">
+                <th className={th}>Team member</th>
+                <th className={th}>Mobile</th>
+                <th className={th}>Role</th>
+                <th className={th}>Status</th>
+                <th className={`${th} text-right`}><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map(u => (
+                <tr key={u.id} className="border-b border-ink-100 last:border-0">
+                  <td className="px-4 py-2 font-medium text-ink">{u.name}</td>
+                  <td className="px-4 py-2 text-ink-600">{u.phone || '—'}</td>
+                  <td className="px-4 py-2 text-ink-600">{u.roleName}</td>
+                  <td className="px-4 py-2"><Tag color={!u.disabled ? 'success' : 'neutral'}>{!u.disabled ? 'Active' : 'Inactive'}</Tag></td>
+                  <td className="px-4 py-2 text-right">
+                    {ownerEditable && (
+                      <div className="inline-flex items-center gap-1">
+                        <Button kind="ghost" disabled={busy} onClick={() => void handleReissueInvite(u)}>Code</Button>
+                        <Button kind="ghost" disabled={busy} onClick={() => { setErrorMsg(''); setEditUser({ id: u.id, name: u.name, mobile: u.phone, role: u.roleName, active: !u.disabled, newPassword: '' }); }}>Edit</Button>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {users.length === 0 && (
+                <tr><td colSpan={5} className="px-4 py-6 text-center text-xs text-ink-500">No staff invited yet. Click Invite staff to create a Cashier or Manager.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="border-t border-ink-100 px-4 py-3">
+          <h3 className="text-xs font-medium text-ink-500">Shop roles</h3>
+          <dl className="mt-2 grid gap-x-6 gap-y-2 text-[13px] sm:grid-cols-2">
+            {roles.map(r => (
+              <div key={r.id} className="flex items-start justify-between gap-2 rounded-md border border-ink-100 p-2.5">
+                <div className="min-w-0">
+                  <dt className="font-medium text-ink">{r.name} <span className="text-[11px] font-normal text-ink-500">({r.status})</span></dt>
+                  <dd className="text-xs text-ink-500">{Object.keys(r.permissions).join(', ') || 'No modules'}</dd>
+                </div>
+                {ownerEditable && r.name !== 'Administrator' && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button kind="ghost" disabled={busy} onClick={() => setRoleEditor({ id: r.id, name: r.name, modules: Object.keys(r.permissions) })}>Edit</Button>
+                    <Button kind="ghost" disabled={busy} onClick={() => void handleToggleRoleStatus(r)}>{r.status === 'Active' ? 'Pause' : 'Enable'}</Button>
+                    <Button kind="ghost" disabled={busy} onClick={() => void handleDeleteRole(r)}>Delete</Button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </dl>
+        </div>
+      </SettingCard>
+
+      {inviteOpen && (
+        <Modal
+          title="Invite staff member"
+          onClose={() => !busy && setInviteOpen(false)}
+          footer={
+            <>
+              <Button onClick={() => setInviteOpen(false)} disabled={busy}>Cancel</Button>
+              <Button kind="primary" onClick={() => void handleInviteSubmit()} disabled={busy}>{busy ? 'Issuing…' : 'Create invite code'}</Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <Field label="Full name"><Input value={inviteName} onChange={setInviteName} placeholder="e.g. Anis Cashier" /></Field>
+            <Field label="Mobile number (BD)"><Input type="tel" value={inviteMobile} onChange={setInviteMobile} placeholder="017XXXXXXXX" /></Field>
+            <div className="text-[12px] font-medium text-ink-700">
+              <span className="block">Role</span>
+              <span className="mt-1 block font-normal">
+                <Select value={inviteRole} onChange={setInviteRole} options={assignableRoleNames} />
+              </span>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {editUser && (
+        <Modal
+          title={`Edit ${editUser.name}`}
+          onClose={() => !busy && setEditUser(null)}
+          footer={
+            <>
+              <Button onClick={() => void handleDeleteUser({ id: editUser.id, name: editUser.name, email: '', phone: editUser.mobile, roleId: editUser.role, roleName: editUser.role, disabled: !editUser.active })} disabled={busy}>Delete</Button>
+              <Button onClick={() => setEditUser(null)} disabled={busy}>Cancel</Button>
+              <Button kind="primary" onClick={() => void handleSaveUser()} disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <Field label="Name"><Input value={editUser.name} onChange={name => setEditUser({ ...editUser, name })} /></Field>
+            <Field label="Mobile"><Input type="tel" value={editUser.mobile} onChange={mobile => setEditUser({ ...editUser, mobile })} /></Field>
+            <div className="text-[12px] font-medium text-ink-700">
+              <span className="block">Role</span>
+              <span className="mt-1 block font-normal">
+                <Select value={editUser.role} onChange={role => setEditUser({ ...editUser, role })} options={assignableRoleNames} />
+              </span>
+            </div>
+            <Field label="Reset password (optional, min 8 chars)">
+              <Input type="password" value={editUser.newPassword} onChange={newPassword => setEditUser({ ...editUser, newPassword })} placeholder="Leave blank to keep current" />
+            </Field>
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] font-medium text-ink">Active</span>
+              <SettingsToggle checked={editUser.active} aria-label="Active" onCheckedChange={active => setEditUser({ ...editUser, active })} />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {roleEditor && (
+        <Modal
+          title={roleEditor.id ? `Edit role: ${roleEditor.name}` : 'Create custom role'}
+          onClose={() => !busy && setRoleEditor(null)}
+          footer={
+            <>
+              <Button onClick={() => setRoleEditor(null)} disabled={busy}>Cancel</Button>
+              <Button kind="primary" onClick={() => void handleSaveRole()} disabled={busy}>{busy ? 'Saving…' : 'Save role'}</Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <Field label="Role name"><Input value={roleEditor.name} onChange={name => setRoleEditor({ ...roleEditor, name })} placeholder="e.g. Cashier" /></Field>
+            <div className="space-y-1.5">
+              <p className="text-[12px] font-medium text-ink-700">Permitted modules</p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {SHERERP_ROLE_MODULES.map(m => {
+                  const checked = roleEditor.modules.includes(m.key);
+                  return (
+                    <label key={m.key} className="flex cursor-pointer items-center gap-2 rounded border border-ink-100 px-2 py-1.5 text-xs text-ink-700">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setRoleEditor({
+                            ...roleEditor,
+                            modules: checked
+                              ? roleEditor.modules.filter(x => x !== m.key)
+                              : [...roleEditor.modules, m.key],
+                          })
+                        }
+                      />
+                      <span>{m.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 export function TeamSettings({ canEdit, onDirtyChange }: { canEdit: boolean; onDirtyChange: (dirty: boolean) => void }) {
+  const { mode } = useSession();
+  if (mode === 'shererp') {
+    return <SherErpTeamManagementPanel canEdit={canEdit} />;
+  }
+  return <TeamSettingsLegacyAndConnected canEdit={canEdit} onDirtyChange={onDirtyChange} />;
+}
+
+function TeamSettingsLegacyAndConnected({ canEdit, onDirtyChange }: { canEdit: boolean; onDirtyChange: (dirty: boolean) => void }) {
   const { state, actorId } = useTenantSettings();
   const live = useVerifiedTeamReads();
   const source = state.sections.team;

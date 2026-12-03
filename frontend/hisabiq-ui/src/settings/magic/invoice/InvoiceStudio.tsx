@@ -24,6 +24,12 @@ import {
 import { ApiError } from '../../../integration/errors.ts';
 import { ConnectedInvoiceLogo } from './ConnectedInvoiceLogo';
 import { ConnectedInvoiceLogoActions } from './ConnectedInvoiceLogoActions';
+import {
+  getHydratedSherErpSettings,
+  persistSherErpSettingsSection,
+  removeSherErpInvoiceLogo,
+  uploadSherErpInvoiceLogo,
+} from '../../../integration/shererp-live-store.ts';
 
 type Props = { canEdit: boolean; connectedReadOnly?: boolean; onDirtyChange: (dirty: boolean) => void };
 
@@ -379,6 +385,8 @@ function ConnectedInvoiceEditor({
 
 /** Invoices & printing → Invoice design: gallery, paper, language, color, content and a sticky live preview. */
 export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = false, onDirtyChange }: Props) {
+  const { mode } = useSession();
+  const isSherErp = mode === 'shererp';
   const verified = useVerifiedInvoiceRead();
   const connected = verified.connected;
   const canEdit = !connected && previewCanEdit;
@@ -392,6 +400,8 @@ export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = fal
   const [locked, setLocked] = useState<InvoiceDesignId | 'pad' | 'color' | null>(null);
   const [compare, setCompare] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [shererpLogo, setShererpLogo] = useState(() => getHydratedSherErpSettings()?.invoiceLogo || '');
+  const [shererpLogoBusy, setShererpLogoBusy] = useState(false);
 
   const changes = useMemo(() => {
     const list: string[] = [];
@@ -422,7 +432,62 @@ export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = fal
     set({ paper: p });
   };
   const doSave = () => {
+    if (isSherErp) {
+      persistSherErpSettingsSection('invoices', {
+        paper: draft.paper === '80mm' ? '80 mm' : draft.paper === '58mm' ? '58 mm' : 'A4',
+        footer: draft.footer,
+        showLogo: draft.content.logo,
+        showBangla: draft.lang !== 'en',
+        design: draft,
+      });
+      setFeedback('Invoice design saved to your shop.');
+      return;
+    }
     setFeedback('UI preview only. Invoice design has NOT been saved to your business. Persistence and the production print engine will be connected in Phase 2.');
+  };
+
+  const handleSherErpLogoSelect = (file: File | null) => {
+    if (!file || !isSherErp) return;
+    const reader = new FileReader();
+    setShererpLogoBusy(true);
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const m = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(result);
+      if (!m) {
+        setShererpLogoBusy(false);
+        setFeedback('Choose a valid PNG, JPG, WebP or GIF logo image.');
+        return;
+      }
+      const mime = m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase();
+      void uploadSherErpInvoiceLogo(m[2], mime).then(res => {
+        setShererpLogoBusy(false);
+        if (res.ok) {
+          setShererpLogo(res.data?.dataUri || result);
+          setFeedback('Invoice logo uploaded to your shop.');
+        } else {
+          setFeedback(res.message || 'Logo upload failed.');
+        }
+      });
+    };
+    reader.onerror = () => {
+      setShererpLogoBusy(false);
+      setFeedback('Could not read the selected logo file.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSherErpLogoRemove = () => {
+    if (!isSherErp) return;
+    setShererpLogoBusy(true);
+    void removeSherErpInvoiceLogo().then(res => {
+      setShererpLogoBusy(false);
+      if (res.ok) {
+        setShererpLogo('');
+        setFeedback('Invoice logo removed.');
+      } else {
+        setFeedback(res.message || 'Could not remove logo.');
+      }
+    });
   };
 
   const shown = compare ? saved : draft;
@@ -586,6 +651,34 @@ export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = fal
               />
               <span className="ref-helper mt-1 block font-normal">Printed at the bottom. Leave empty to use the default in the chosen language.</span>
             </label>
+            {isSherErp && (
+              <div className="mt-3 space-y-2 rounded-lg border border-ink-100 bg-ink-50/40 p-3" data-shererp-invoice-logo-controls="">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-ink-700">
+                    Invoice logo <span className="font-bn font-normal text-ink-400">চালানের লোগো</span>
+                  </span>
+                  {shererpLogo && (
+                    <Button kind="ghost" disabled={!canEdit || shererpLogoBusy} onClick={handleSherErpLogoRemove}>
+                      Remove logo
+                    </Button>
+                  )}
+                </div>
+                {shererpLogo && (
+                  <img src={shererpLogo} alt="Shop invoice logo" className="h-12 w-auto rounded border border-ink-100 bg-white p-1" />
+                )}
+                <input
+                  type="file"
+                  aria-label="Upload invoice logo"
+                  accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                  disabled={!canEdit || shererpLogoBusy}
+                  onChange={e => {
+                    handleSherErpLogoSelect(e.target.files?.[0] ?? null);
+                    e.target.value = '';
+                  }}
+                  className="block w-full min-w-0 text-[12px] file:mr-2 file:h-8 file:rounded-md file:border file:border-ink-200 file:bg-card file:px-3 file:text-ink-700 disabled:opacity-50"
+                />
+              </div>
+            )}
           </SettingCard>
         </div>
 
