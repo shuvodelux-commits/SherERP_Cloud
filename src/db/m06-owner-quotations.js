@@ -1,0 +1,520 @@
+/**
+ * M06 Owner Quotations & Estimates D1 Adapter (with 1-click Convert to V2 Sale).
+ *
+ * Enforces SQL-time `shop_identity` + (`shop_owner_write_grant` or active Staff
+ * session) authority, exact integer paisa / micro-unit arithmetic, and immutable
+ * audit logging. Quotations never reserve stock or post ledger entries until
+ * explicitly converted into a V2 Sale via `convertOwnerQuotationToSaleV2`.
+ */
+import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { postOwnerFullSaleV2 } from './m03-owner-full-transactions-v2.js';
+
+const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
+  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
+  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
+    AND g.enabled=1 AND g.token_hash=?
+    AND g.expires_at_ms > ${NOW_SQL})`;
+const STAFF_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
+  JOIN owner_staff_sessions s ON s.shop_id=i.shop_id
+  JOIN owner_staff_users u ON u.user_id=s.user_id
+  LEFT JOIN owner_staff_roles r ON r.role_name=u.role_name
+  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
+    AND s.token_hash=? AND s.revoked_at_ms IS NULL
+    AND s.expires_at_ms > ${NOW_SQL}
+    AND u.status='Active' AND u.auth_version=s.user_auth_version
+    AND u.role_name=s.role_name
+    AND (u.role_name='Administrator' OR r.status='Active'))`;
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const MAX_PAISA = 1_000_000_000_000;
+const MAX_MICRO = 1_000_000_000_000;
+
+const ALLOWED_TRANSITIONS = Object.freeze({
+  Draft: new Set(['Sent', 'Deleted']),
+  Sent: new Set(['Accepted', 'Declined', 'Draft']),
+  Accepted: new Set(['Draft', 'Converted']),
+  Declined: new Set([]),
+  Converted: new Set([]),
+  Deleted: new Set([]),
+});
+
+function clean(value, maxLen) {
+  if (value === undefined || value === null) return '';
+  if (typeof value !== 'string') return null;
+  const t = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  return t.length <= maxLen ? t : t.slice(0, maxLen);
+}
+
+function toPaisa(value, { allowZero = false } = {}) {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : Number(value);
+  if (!Number.isFinite(n)) return null;
+  const p = Math.round(n * 100);
+  if (!Number.isSafeInteger(p) || p > MAX_PAISA) return null;
+  if (allowZero ? p < 0 : p <= 0) return null;
+  return p;
+}
+
+function toMicro(value) {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const m = Math.round(n * 1_000_000);
+  if (!Number.isSafeInteger(m) || m <= 0 || m > MAX_MICRO) return null;
+  return m;
+}
+
+const paisaToTk = p => Math.round(Number(p || 0)) / 100;
+const microToQty = m => Math.round(Number(m || 0)) / 1_000_000;
+
+function formatActorId(ownerSubject, isStaff) {
+  const s = String(ownerSubject || (isStaff ? 'staff' : 'owner'));
+  if (s.startsWith('staff:') || s.startsWith('google:')) return s;
+  return (isStaff ? 'staff:' : 'google:') + s;
+}
+
+async function hasTable(db, name) {
+  const row = await db.prepare(
+    "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+  ).bind(name).first().catch(() => null);
+  return row?.ok === 1;
+}
+
+async function authContext(scope, token, isStaff = false) {
+  if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
+  const tokenHash = await hashOpaqueSessionToken(token);
+  if (!tokenHash) return null;
+  return {
+    db: scope.shopDb,
+    sql: isStaff ? STAFF_AUTH : OWNER_AUTH,
+    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
+  };
+}
+
+export async function readOwnerQuotations(db, { limit = 200 } = {}) {
+  if (!db || typeof db.prepare !== 'function') return [];
+  if (!await hasTable(db, 'owner_quotations')) return [];
+  const cap = Math.max(1, Math.min(500, Number(limit) || 200));
+  const quotesRes = await db.prepare(`
+    SELECT sequence, quote_id, quote_number, quote_date, valid_until, party_id,
+           customer_name, customer_phone, subtotal_paisa, discount_paisa, total_paisa,
+           notes_text, status, converted_invoice_id, actor_id, created_at_ms, updated_at_ms
+    FROM owner_quotations
+    WHERE status <> 'Deleted'
+    ORDER BY quote_date DESC, sequence DESC
+    LIMIT ?
+  `).bind(cap).all();
+  const rows = quotesRes?.results || [];
+  if (rows.length === 0) return [];
+
+  const linesRes = await db.prepare(`
+    SELECT quote_sequence, line_number, product_id, product_name, unit_name,
+           quantity_micro, unit_price_paisa, line_total_paisa
+    FROM owner_quotation_lines
+    ORDER BY quote_sequence ASC, line_number ASC
+  `).all();
+  const linesBySeq = new Map();
+  for (const l of linesRes?.results || []) {
+    const arr = linesBySeq.get(l.quote_sequence) || [];
+    arr.push({
+      id: `ql-${l.quote_sequence}-${l.line_number}`,
+      lineNumber: l.line_number,
+      productId: l.product_id,
+      name: l.product_name,
+      unit: l.unit_name,
+      quantity: microToQty(l.quantity_micro),
+      price: paisaToTk(l.unit_price_paisa),
+      lineTotal: paisaToTk(l.line_total_paisa),
+    });
+    linesBySeq.set(l.quote_sequence, arr);
+  }
+
+  return rows.map(r => ({
+    id: r.quote_id,
+    quoteId: r.quote_id,
+    number: r.quote_number,
+    date: r.quote_date,
+    validUntil: r.valid_until,
+    partyId: r.party_id || undefined,
+    customerName: r.customer_name,
+    customerPhone: r.customer_phone || '',
+    subtotal: paisaToTk(r.subtotal_paisa),
+    discount: paisaToTk(r.discount_paisa),
+    total: paisaToTk(r.total_paisa),
+    note: r.notes_text,
+    status: r.status,
+    convertedInvoiceId: r.converted_invoice_id || undefined,
+    actorId: r.actor_id,
+    updatedAt: new Date(r.updated_at_ms).toISOString().slice(0, 10),
+    lines: linesBySeq.get(r.sequence) || [],
+  }));
+}
+
+export async function saveOwnerQuotation(
+  scope,
+  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
+) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { status: 'invalid', message: 'Valid quotation JSON payload is required.' };
+  }
+  const rawLines = Array.isArray(payload.lines) ? payload.lines : Array.isArray(payload.items) ? payload.items : [];
+  if (rawLines.length < 1 || rawLines.length > 100) {
+    return { status: 'invalid', message: 'Quotation must include 1–100 line items.' };
+  }
+
+  const today = dhakaTodayIso(nowMs);
+  const quoteDate = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : today;
+  const validUntil = typeof payload.validUntil === 'string' && DATE_RE.test(payload.validUntil)
+    ? payload.validUntil
+    : quoteDate;
+  if (validUntil < quoteDate) {
+    return { status: 'invalid', message: 'Valid-until date must be on or after the issue date.' };
+  }
+
+  const customerName = clean(payload.customerName ?? '', 180);
+  const customerPhone = clean(payload.customerPhone ?? '', 32);
+  const partyId = clean(payload.partyId ?? '', 64);
+  const notes = clean(payload.note ?? payload.notes ?? '', 600);
+  if (!customerName || customerPhone === null || partyId === null || notes === null) {
+    return { status: 'invalid', message: 'Customer name and valid text fields are required.' };
+  }
+
+  const parsedLines = [];
+  let subtotalPaisa = 0;
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (!line || typeof line !== 'object') return { status: 'invalid', message: 'Invalid quotation line.' };
+    const productId = clean(line.productId ?? '', 64);
+    const productName = clean(line.name ?? line.productName ?? '', 180);
+    const unitName = clean(line.unit ?? 'pcs', 40) || 'pcs';
+    const qtyMicro = toMicro(line.quantity ?? line.qty);
+    const pricePaisa = toPaisa(line.price ?? line.rate ?? 0, { allowZero: true });
+    if (!productName || productId === null || qtyMicro === null || pricePaisa === null) {
+      return { status: 'invalid', message: `Invalid line item #${i + 1}.` };
+    }
+    const lineTotalPaisa = Math.round((qtyMicro / 1_000_000) * pricePaisa);
+    if (!Number.isSafeInteger(lineTotalPaisa) || lineTotalPaisa < 0 || lineTotalPaisa > MAX_PAISA) {
+      return { status: 'invalid', message: `Line total out of range on item #${i + 1}.` };
+    }
+    subtotalPaisa += lineTotalPaisa;
+    parsedLines.push({
+      lineNumber: i + 1,
+      productId,
+      productName,
+      unitName,
+      qtyMicro,
+      pricePaisa,
+      lineTotalPaisa,
+    });
+  }
+
+  const discountPaisa = toPaisa(payload.discount ?? 0, { allowZero: true });
+  if (discountPaisa === null || discountPaisa > subtotalPaisa) {
+    return { status: 'invalid', message: 'Discount must be between 0 and subtotal.' };
+  }
+  const totalPaisa = subtotalPaisa - discountPaisa;
+
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+  const actorId = formatActorId(ownerSubject, isStaff);
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+
+  const requestedId = clean(payload.quoteId ?? payload.id ?? '', 64);
+  if (requestedId && ID_RE.test(requestedId)) {
+    const existing = await auth.db.prepare(
+      'SELECT sequence, quote_id, quote_number, status FROM owner_quotations WHERE quote_id = ? LIMIT 1',
+    ).bind(requestedId).first();
+    if (existing) {
+      if (existing.status === 'Declined' || existing.status === 'Converted' || existing.status === 'Deleted') {
+        return { status: 'conflict', message: `Cannot edit a ${existing.status.toLowerCase()} quotation.` };
+      }
+      const stmts = [
+        auth.db.prepare(`
+          UPDATE owner_quotations
+          SET quote_date=?, valid_until=?, party_id=?, customer_name=?, customer_phone=?,
+              subtotal_paisa=?, discount_paisa=?, total_paisa=?, notes_text=?,
+              status='Draft', updated_at_ms=?
+          WHERE sequence=? AND ${auth.sql}
+          RETURNING quote_id
+        `).bind(
+          quoteDate, validUntil, partyId, customerName, customerPhone,
+          subtotalPaisa, discountPaisa, totalPaisa, notes, nowMs,
+          existing.sequence, ...auth.bindings,
+        ),
+        auth.db.prepare(`
+          DELETE FROM owner_quotation_lines
+          WHERE quote_sequence=? AND ${auth.sql}
+        `).bind(existing.sequence, ...auth.bindings),
+      ];
+      for (const l of parsedLines) {
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_quotation_lines(
+              quote_sequence, line_number, product_id, product_name, unit_name,
+              quantity_micro, unit_price_paisa, line_total_paisa
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${auth.sql}
+          `).bind(
+            existing.sequence, l.lineNumber, l.productId, l.productName, l.unitName,
+            l.qtyMicro, l.pricePaisa, l.lineTotalPaisa, ...auth.bindings,
+          ),
+        );
+      }
+      stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+      const res = await auth.db.batch(stmts);
+      if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+      return {
+        status: 'updated',
+        quoteId: existing.quote_id,
+        number: existing.quote_number,
+        total: paisaToTk(totalPaisa),
+      };
+    }
+  }
+
+  const quoteId = (requestedId && ID_RE.test(requestedId)) ? requestedId : nextOwnerRecordId('QT-', nowMs);
+  const requestedNum = clean(payload.number ?? '', 48);
+  const quoteNumber = (requestedNum && ID_RE.test(requestedNum)) ? requestedNum : quoteId;
+
+  const stmts = [
+    auth.db.prepare(`
+      INSERT INTO owner_quotations(
+        quote_id, quote_number, quote_date, valid_until, party_id, customer_name,
+        customer_phone, subtotal_paisa, discount_paisa, total_paisa, notes_text,
+        status, converted_invoice_id, actor_id, created_at_ms, updated_at_ms
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', '', ?, ?, ?
+      WHERE ${auth.sql}
+      RETURNING sequence, quote_id
+    `).bind(
+      quoteId, quoteNumber, quoteDate, validUntil, partyId, customerName,
+      customerPhone, subtotalPaisa, discountPaisa, totalPaisa, notes,
+      actorId, nowMs, nowMs, ...auth.bindings,
+    ),
+  ];
+
+  for (const l of parsedLines) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_quotation_lines(
+          quote_sequence, line_number, product_id, product_name, unit_name,
+          quantity_micro, unit_price_paisa, line_total_paisa
+        )
+        SELECT q.sequence, ?, ?, ?, ?, ?, ?, ?
+        FROM owner_quotations q
+        WHERE q.quote_id = ? AND ${auth.sql}
+      `).bind(
+        l.lineNumber, l.productId, l.productName, l.unitName,
+        l.qtyMicro, l.pricePaisa, l.lineTotalPaisa, quoteId, ...auth.bindings,
+      ),
+    );
+  }
+
+  if (hasAudit) {
+    const audId = nextOwnerRecordId('AUD-QT-', nowMs);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'quotations', 'CREATE_QUOTATION', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(
+        audId, quoteNumber, actorId,
+        `Quotation ${quoteNumber} for ${customerName} (${paisaToTk(totalPaisa)} Tk)`,
+        JSON.stringify({ quoteId, total: paisaToTk(totalPaisa), lineCount: parsedLines.length }),
+        nowMs, ...auth.bindings,
+      ),
+    );
+  }
+
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+  const res = await auth.db.batch(stmts);
+  if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  return {
+    status: 'created',
+    quoteId,
+    number: quoteNumber,
+    subtotal: paisaToTk(subtotalPaisa),
+    discount: paisaToTk(discountPaisa),
+    total: paisaToTk(totalPaisa),
+    lineCount: parsedLines.length,
+  };
+}
+
+export async function transitionOwnerQuotationStatus(
+  scope,
+  { token, ownerSubject, isStaff = false, quoteId, status, nowMs = Date.now() } = {},
+) {
+  const cleanId = clean(quoteId ?? '', 64);
+  const nextStatus = clean(status ?? '', 32);
+  if (!cleanId || !ID_RE.test(cleanId) || !nextStatus) {
+    return { status: 'invalid', message: 'Valid quoteId and target status are required.' };
+  }
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+
+  const existing = await auth.db.prepare(
+    'SELECT sequence, quote_id, quote_number, valid_until, status FROM owner_quotations WHERE quote_id = ? LIMIT 1',
+  ).bind(cleanId).first();
+  if (!existing) return { status: 'not-found', message: 'Quotation not found.' };
+
+  const allowed = ALLOWED_TRANSITIONS[existing.status];
+  if (!allowed || !allowed.has(nextStatus)) {
+    return { status: 'conflict', message: `Cannot transition quotation from ${existing.status} to ${nextStatus}.` };
+  }
+  if (nextStatus === 'Accepted' && existing.valid_until < dhakaTodayIso(nowMs)) {
+    return { status: 'conflict', message: 'Expired quotation cannot be accepted; revise expiry date first.' };
+  }
+
+  const actorId = formatActorId(ownerSubject, isStaff);
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE owner_quotations SET status = ?, updated_at_ms = ?
+      WHERE sequence = ? AND status = ? AND ${auth.sql}
+      RETURNING quote_id
+    `).bind(nextStatus, nowMs, existing.sequence, existing.status, ...auth.bindings),
+  ];
+  if (hasAudit) {
+    const audId = nextOwnerRecordId('AUD-QS-', nowMs);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'quotations', 'UPDATE_STATUS', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(
+        audId, existing.quote_number, actorId,
+        `Quotation ${existing.quote_number} marked ${nextStatus}`,
+        JSON.stringify({ quoteId: existing.quote_id, from: existing.status, to: nextStatus }),
+        nowMs, ...auth.bindings,
+      ),
+    );
+  }
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+  const res = await auth.db.batch(stmts);
+  if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  return { status: 'updated', quoteId: existing.quote_id, quoteStatus: nextStatus };
+}
+
+/**
+ * 1-click Convert Quotation -> POS V2 Sale.
+ * Posts the V2 Sale (FIFO COGS, stock deduction, payment/due) and atomically
+ * marks the quotation `Converted` with `converted_invoice_id`.
+ */
+export async function convertOwnerQuotationToSaleV2(
+  scope,
+  { token, ownerSubject, isStaff = false, quoteId, payload = {}, nowMs = Date.now() } = {},
+) {
+  const cleanId = clean(quoteId ?? '', 64);
+  if (!cleanId || !ID_RE.test(cleanId)) {
+    return { status: 'invalid', message: 'Valid quoteId is required.' };
+  }
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+
+  const quote = await auth.db.prepare(`
+    SELECT sequence, quote_id, quote_number, party_id, customer_name, customer_phone,
+           discount_paisa, total_paisa, notes_text, status, converted_invoice_id
+    FROM owner_quotations
+    WHERE quote_id = ? LIMIT 1
+  `).bind(cleanId).first();
+  if (!quote) return { status: 'not-found', message: 'Quotation not found.' };
+  if (quote.status === 'Converted') {
+    return {
+      status: 'replayed',
+      quoteId: quote.quote_id,
+      invoiceId: quote.converted_invoice_id,
+      total: paisaToTk(quote.total_paisa),
+    };
+  }
+  if (quote.status === 'Declined' || quote.status === 'Deleted') {
+    return { status: 'conflict', message: `Cannot convert a ${quote.status.toLowerCase()} quotation.` };
+  }
+
+  const linesRes = await auth.db.prepare(`
+    SELECT product_id, product_name, unit_name, quantity_micro, unit_price_paisa
+    FROM owner_quotation_lines
+    WHERE quote_sequence = ?
+    ORDER BY line_number ASC
+  `).bind(quote.sequence).all();
+  const lines = linesRes?.results || [];
+  if (lines.length === 0) {
+    return { status: 'invalid', message: 'Quotation has no line items to convert.' };
+  }
+
+  const saleRes = await postOwnerFullSaleV2(scope, {
+    token,
+    ownerSubject,
+    isStaff,
+    nowMs,
+    payload: {
+      operationId: clean(payload.operationId ?? '', 64) || `qt-conv-${quote.quote_id}`,
+      date: typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : dhakaTodayIso(nowMs),
+      customerId: quote.party_id || '',
+      customerName: quote.customer_name,
+      customerPhone: quote.customer_phone || '',
+      discount: paisaToTk(quote.discount_paisa),
+      paid: payload.paid !== undefined ? payload.paid : paisaToTk(quote.total_paisa),
+      paymentMethod: payload.paymentMethod || 'Cash',
+      payments: Array.isArray(payload.payments) ? payload.payments : [],
+      notes: clean(payload.notes ?? '', 300) || `Converted from ${quote.quote_number}`,
+      items: lines.map(l => ({
+        productId: l.product_id,
+        name: l.product_name,
+        qty: microToQty(l.quantity_micro),
+        unit: l.unit_name,
+        rate: paisaToTk(l.unit_price_paisa),
+      })),
+    },
+  });
+
+  if (saleRes.status !== 'created' && saleRes.status !== 'replayed') {
+    return saleRes;
+  }
+
+  const actorId = formatActorId(ownerSubject, isStaff);
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE owner_quotations
+      SET status = 'Converted', converted_invoice_id = ?, updated_at_ms = ?
+      WHERE sequence = ? AND ${auth.sql}
+      RETURNING quote_id
+    `).bind(saleRes.invoiceId, nowMs, quote.sequence, ...auth.bindings),
+  ];
+  if (hasAudit) {
+    const audId = nextOwnerRecordId('AUD-QC-', nowMs);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'quotations', 'CONVERT_TO_SALE', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(
+        audId, quote.quote_number, actorId,
+        `Converted ${quote.quote_number} -> Sale ${saleRes.invoiceId}`,
+        JSON.stringify({ quoteId: quote.quote_id, invoiceId: saleRes.invoiceId, total: saleRes.total }),
+        nowMs, ...auth.bindings,
+      ),
+    );
+  }
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+  const res = await auth.db.batch(stmts);
+  if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+
+  return {
+    status: 'converted',
+    quoteId: quote.quote_id,
+    quoteNumber: quote.quote_number,
+    invoiceId: saleRes.invoiceId,
+    total: saleRes.total,
+    paid: saleRes.paid,
+    due: saleRes.due,
+  };
+}

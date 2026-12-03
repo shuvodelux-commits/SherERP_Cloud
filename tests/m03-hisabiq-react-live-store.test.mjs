@@ -29,8 +29,10 @@ const {
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-session-bridge.ts');
 const { resolveConnectedNavAccess } = await import('../frontend/hisabiq-ui/src/integration/usePermissions.ts');
 const {
+  convertSherErpQuotationToSaleV2,
   correctSherErpLotCost,
   correctSherErpLotCosts,
+  createSherErpCheque,
   createSherErpExpenseCategory,
   createSherErpExpensePayee,
   createSherErpProductCategory,
@@ -66,6 +68,7 @@ const {
   resetSherErpStaffPassword,
   revokeSherErpTrustedDevice,
   saveSherErpCashReconciliationExplanation,
+  saveSherErpQuotation,
   searchSherErpPartyMatches,
   setSherErpExpenseCategoryStatus,
   setSherErpExpensePayeeStatus,
@@ -74,6 +77,9 @@ const {
   setSherErpProductUnitStatus,
   setSherErpRoleStatus,
   setSherErpStaffUserStatus,
+  transitionSherErpChequeStatus,
+  transitionSherErpQuotationStatus,
+  updateSherErpCheque,
   updateSherErpExpenseCategory,
   updateSherErpExpensePayee,
   updateSherErpProductCategory,
@@ -82,6 +88,8 @@ const {
   updateSherErpStaffUser,
   uploadSherErpInvoiceLogo,
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
+const { cheques } = await import('../frontend/hisabiq-ui/src/data/cheques.ts');
+const { changeQuoteStatus, getQuoteSnapshot, saveQuote } = await import('../frontend/hisabiq-ui/src/quotations/quotePreviewStore.ts');
 const { metrics: dashboardMetrics, duesToCollect, notifications: dashboardNotifications, salesTrend } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
 const { commitProductImportPreview, getProductImportPreviewSnapshot, upsertProductPreview } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
 const { consumePurchaseDraft, getPurchaseDrafts, savePurchaseDraft } = await import('../frontend/hisabiq-ui/src/data/purchaseDraftsPreviewStore.ts');
@@ -954,6 +962,147 @@ test('Tier 2 UI Gaps: Products edit/status/categories/units/unpriced-lots, Vendo
     '/api/owner/parties/PTY-V1/notes/update',
     '/api/owner/parties/PTY-V1/notes/delete',
     '/api/owner/parties/PTY-V1/delete',
+  ]) {
+    assert.ok(seen.some(s => s.url === expectedUrl), `Expected call to ${expectedUrl}`);
+  }
+});
+
+test('P1 Quotations & Cheque Register UI live-store hydration, write hooks, 1-click convert to V2 sale, and cheque lifecycle helpers', async () => {
+  const db = createMemoryOfflineDb();
+  const seen = [];
+  const fetchImpl = async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    seen.push({ url, method, body });
+
+    if (url === '/api/owner/dashboard') return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    if (url === '/api/owner/catalog') {
+      return new Response(JSON.stringify({
+        data: [{ productId: 'PRD-Q1', name: 'Teak Door', sku: 'TD-1', category: 'Timber', unit: 'Pcs', listedPrice: '650', savedPurchasePrice: '450', stock: 10, status: 'Active' }],
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/quotations' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          quotes: [
+            {
+              quoteId: 'QT-LIVE-1',
+              number: 'QT-000101',
+              date: '2026-12-03',
+              validUntil: '2026-12-20',
+              partyId: 'CUS-1',
+              customerName: 'Rahman Builders',
+              customerPhone: '01711000222',
+              discount: 50,
+              note: 'Valid 15 days',
+              status: 'Sent',
+              updatedAt: '2026-12-03',
+              lines: [{ id: 'ql-1', productId: 'PRD-Q1', name: 'Teak Door', unit: 'Pcs', quantity: 2, price: 650 }],
+            },
+          ],
+        },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/cheques' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          cheques: [
+            {
+              chequeId: 'CHQ-LIVE-1',
+              direction: 'Received',
+              chequeNumber: '458923',
+              bank: 'Islami Bank',
+              branch: 'Nawabpur',
+              amount: 15000,
+              party: 'Rahman Builders',
+              partyId: 'CUS-1',
+              receivedOrIssuedDate: '2026-12-03',
+              chequeDate: '2026-12-10',
+              depositAccountId: 'BNK-1',
+              depositAccount: 'DBBL Main',
+              status: 'Received',
+            },
+          ],
+        },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/quotations/convert' && method === 'POST') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { quoteId: body?.quoteId, invoiceId: 'INV-V2-9001', total: 1250, paid: 1250, due: 0 },
+      }), { status: 201 });
+    }
+    if (url === '/api/owner/cheques' && method === 'POST') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { chequeId: body?.chequeId || 'CHQ-NEW-1', chequeStatus: 'Issued', amount: body?.amount || 5000 },
+      }), { status: 201 });
+    }
+    if (url === '/api/owner/cheques/status' && method === 'POST') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { chequeId: body?.chequeId, chequeStatus: body?.nextStatus, bankEntryId: 'BNK-CHQ-1' },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, data: { ok: true } }), { status: 200 });
+  };
+
+  // 1. Live hydration populates Quotations store and Cheques array
+  const hydrated = await hydrateSherErpLiveStores({ db, fetchImpl, isOnline: () => true });
+  assert.equal(hydrated.status, 'ok');
+  assert.equal(getQuoteSnapshot().quotes.length, 1);
+  assert.equal(getQuoteSnapshot().quotes[0].id, 'QT-LIVE-1');
+  assert.equal(cheques.length, 1);
+  assert.equal(cheques[0].id, 'CHQ-LIVE-1');
+
+  // 2. Saving a new quotation and changing status trigger live /api/owner/quotations* hooks
+  const createdQuote = saveQuote({
+    date: '2026-12-03',
+    validUntil: '2026-12-15',
+    customerName: 'Karim Steel',
+    customerPhone: '01712345678',
+    discount: 0,
+    note: 'Urgent',
+    status: 'Draft',
+    lines: [{ id: 'l-1', productId: 'PRD-Q1', name: 'Teak Door', unit: 'Pcs', quantity: 1, price: 650 }],
+  });
+  changeQuoteStatus(createdQuote.id, 'Sent');
+
+  // Direct API helpers + 1-click Convert to Sale V2 marks convertedInvoiceId in store
+  assert.equal((await saveSherErpQuotation({ customerName: 'Direct', lines: [{ productId: 'PRD-Q1', name: 'Teak Door', unit: 'Pcs', quantity: 1, price: 650 }] })).ok, true);
+  assert.equal((await transitionSherErpQuotationStatus('QT-LIVE-1', 'Accepted')).ok, true);
+  const converted = await convertSherErpQuotationToSaleV2({ quoteId: 'QT-LIVE-1', paymentMethod: 'Cash' });
+  assert.equal(converted.ok, true);
+  assert.equal(converted.data?.invoiceId, 'INV-V2-9001');
+  assert.equal(getQuoteSnapshot().quotes.find(q => q.id === 'QT-LIVE-1')?.convertedInvoiceId, 'INV-V2-9001');
+
+  // 3. Cheque create, update, and status lifecycle helpers
+  assert.equal((await createSherErpCheque({
+    direction: 'Issued',
+    chequeNumber: '091144',
+    bank: 'DBBL',
+    amount: 5000,
+    party: 'Karim Traders',
+    chequeDate: '2026-12-08',
+    depositAccountId: 'BNK-1',
+  })).ok, true);
+  assert.equal((await updateSherErpCheque('CHQ-LIVE-1', { chequeNumber: '458923-B', bank: 'Islami Bank', amount: 15000, party: 'Rahman Builders', chequeDate: '2026-12-10' })).ok, true);
+  const cleared = await transitionSherErpChequeStatus({ chequeId: 'CHQ-LIVE-1', nextStatus: 'Cleared', depositAccountId: 'BNK-1' });
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.data?.bankEntryId, 'BNK-CHQ-1');
+
+  await new Promise(r => setTimeout(r, 25));
+
+  for (const expectedUrl of [
+    '/api/owner/quotations',
+    '/api/owner/quotations/status',
+    '/api/owner/quotations/convert',
+    '/api/owner/cheques',
+    '/api/owner/cheques/update',
+    '/api/owner/cheques/status',
   ]) {
     assert.ok(seen.some(s => s.url === expectedUrl), `Expected call to ${expectedUrl}`);
   }

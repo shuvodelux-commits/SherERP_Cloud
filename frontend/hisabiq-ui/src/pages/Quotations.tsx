@@ -30,6 +30,10 @@ import {getQuoteSnapshot,subscribeQuotes,saveQuote,duplicateQuote,changeQuoteSta
 import {useUiCopy} from '../i18n/useUiCopy';
 import {quotationLabel} from '../i18n/quotationCopy';
 import {captureBundleHandoff,inspectBundleHandoffs,reviewBundleHandoffs} from '../bundles/bundleHandoff';
+import {
+  convertSherErpQuotationToSaleV2,
+  isSherErpLiveModeActive,
+} from '../integration/shererp-live-store.ts';
 
 const statusTone={Draft:'neutral',Sent:'info',Accepted:'success',Declined:'danger',Expired:'warning'} as const;
 const freshDraft=():QuoteDraft=>({date:businessToday(),validUntil:addDays(businessToday(),7),
@@ -144,9 +148,11 @@ function QuotationEditor({open,original,onClose}:{
   </DialogContent>
  </Dialog>;
 }
-function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete,onCreateOrder}:{
+function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete,onCreateOrder,onConvertToSale,converting}:{
  quote:Quotation|null;onClose:()=>void;onEdit:(q:Quotation)=>void;
  onCreateOrder:(q:Quotation)=>void;
+ onConvertToSale?:(q:Quotation)=>void;
+ converting?:boolean;
  onDuplicate:(q:Quotation)=>void;onTransition:(q:Quotation,status:QuoteStatus)=>void;
  onDelete:(q:Quotation)=>void;
 }){
@@ -193,6 +199,16 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
       <Button size="sm" disabled={status==='Expired'} onClick={()=>onTransition(quote,'Accepted')}><Check className="size-4"/> {ql("Accepted")}</Button>
      </>}
     {quote.status==='Accepted'&&<Button size="sm" onClick={()=>onCreateOrder(quote)}>{ql("Create online order")}</Button>}
+    {onConvertToSale && !quote.convertedInvoiceId && (quote.status==='Accepted'||quote.status==='Sent') && (
+      <Button size="sm" disabled={converting} data-quotation-convert-sale={quote.id} onClick={()=>onConvertToSale(quote)}>
+        {converting ? 'Converting…' : 'Convert to Sale (V2)'}
+      </Button>
+    )}
+    {quote.convertedInvoiceId && (
+      <span className="inline-flex items-center rounded-md bg-teal-50 px-2.5 py-1 text-xs font-medium text-teal-800">
+        Converted: {quote.convertedInvoiceId}
+      </span>
+    )}
     <RowActionMenu label={ql('Actions')+' '+quote.number}>{close=><SourceDeleteAction module="sales" onReview={quote.status==='Draft'?()=>{close();onDelete(quote);}:undefined} reason="Published or accepted quotations retain their lifecycle history. Only drafts can move to Recycle Bin."/>}</RowActionMenu>
    </div>
   </DialogContent>
@@ -219,6 +235,21 @@ export function Quotations(){
  const duplicate=(q:Quotation)=>{try{const copy=duplicateQuote(q.id);setDetailId(copy.id);toast.success(ql('Quotation duplicated as draft'));}catch(e){toast.error(String(e));}};
  const transition=(q:Quotation,to:QuoteStatus)=>{try{changeQuoteStatus(q.id,to);toast.success(ql('Quotation marked')+' '+ql(to)+' · '+ql('UI preview only'));}catch(e){toast.error(e instanceof Error?e.message:String(e));}};
  const [deleteError,setDeleteError]=useState('');
+ const [converting,setConverting]=useState(false);
+ const convertToSale=(q:Quotation)=>{
+   if(!isSherErpLiveModeActive() || converting) return;
+   setConverting(true);
+   void convertSherErpQuotationToSaleV2({ quoteId: q.id, paymentMethod: 'Cash' }).then(res=>{
+     setConverting(false);
+     if(res.ok && res.data?.invoiceId){
+       toast.success(`Converted ${q.number} → Sale ${res.data.invoiceId}`);
+       setDetailId(null);
+       navigate('/app/sales');
+     } else {
+       toast.error(res.message || 'Could not convert quotation to sale.');
+     }
+   });
+ };
  const remove=()=>{if(!deleteTarget)return;try{deleteDraftQuote(deleteTarget.id,recoveryContext,JSON.stringify(deleteTarget));setDetailId(null);toast.success(ql('Moved to Recycle Bin · 30-day session recovery'));setDeleteTarget(null);}catch(e){setDeleteError(String(e));}};
  const totalValue=quotes.reduce((sum,q)=>sum+quoteTotal(q),0);
  const openCount=quotes.filter(q=>['Draft','Sent'].includes(quoteDisplayStatus(q))).length;
@@ -272,7 +303,7 @@ export function Quotations(){
    <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-ink-500"><span>{ql("Showing")} {filtered.length} {ql("of")} {quotes.length}</span><span>{ql("Prices only · no financial posting")}</span></div>
   </div>
   {editorOpen&&<QuotationEditor key={editing?.id??'new'} open original={editing} onClose={()=>{setEditorOpen(false);setEditing(null);}}/>}
-  <QuotationDetail quote={detail} onClose={()=>setDetailId(null)} onEdit={edit} onDuplicate={duplicate} onTransition={transition} onDelete={setDeleteTarget} onCreateOrder={q=>navigate('/app/online-sales?quote='+encodeURIComponent(q.id))}/>
+  <QuotationDetail quote={detail} onClose={()=>setDetailId(null)} onEdit={edit} onDuplicate={duplicate} onTransition={transition} onDelete={setDeleteTarget} onCreateOrder={q=>navigate('/app/online-sales?quote='+encodeURIComponent(q.id))} onConvertToSale={isSherErpLiveModeActive() ? convertToSale : undefined} converting={converting}/>
   <Dialog open={Boolean(deleteTarget)} onOpenChange={value=>!value&&setDeleteTarget(null)}>
    <DialogContent role="dialog" aria-label={ql("Confirm delete quotation")} className="sales-mobile-dialog sm:max-w-md">
     <DialogHeader><DialogTitle>{ql("Delete draft quotation?")}</DialogTitle><DialogDescription>{deleteTarget?.number} {ql("will move to Recycle Bin for 30-day recovery in this session. Reloading resets preview stores.")}</DialogDescription></DialogHeader>

@@ -112,6 +112,21 @@ export function resolveStaffRouteRequirement(method, pathname) {
     return { ownerOnly: false, module: 'sales', action: isRead ? 'view' : 'edit' };
   }
 
+  // Quotations & Estimates
+  if (path === '/api/owner/quotations' || path.startsWith('/api/owner/quotations/')) {
+    if (path === '/api/owner/quotations/convert') return { ownerOnly: false, module: 'pos', action: 'add' };
+    if (path === '/api/owner/quotations/status') return { ownerOnly: false, module: 'sales', action: 'edit' };
+    return { ownerOnly: false, module: 'sales', action: isRead ? 'view' : 'add' };
+  }
+
+  // Cheque Register
+  if (path === '/api/owner/cheques' || path.startsWith('/api/owner/cheques/')) {
+    if (path.endsWith('/update') || path.endsWith('/status')) {
+      return { ownerOnly: false, module: 'finance', action: 'edit' };
+    }
+    return { ownerOnly: false, module: 'finance', action: isRead ? 'view' : 'add' };
+  }
+
   // Returns
   if (path.startsWith('/api/owner/returns') || path.startsWith('/api/owner/purchase-returns')) {
     const mod = path.startsWith('/api/owner/purchase-returns') ? 'purchases' : 'returns';
