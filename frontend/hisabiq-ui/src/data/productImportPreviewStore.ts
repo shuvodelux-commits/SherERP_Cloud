@@ -28,6 +28,10 @@ let productWriteHook: ((kind: 'upsert' | 'inventory', product: Product) => void)
 export function setProductWriteHook(hook: ((kind: 'upsert' | 'inventory', product: Product) => void) | null): void {
  productWriteHook = hook;
 }
+let productImportWriteHook: ((plan: ProductImportPlan) => void) | null = null;
+export function setProductImportWriteHook(hook: ((plan: ProductImportPlan) => void) | null): void {
+ productImportWriteHook = hook;
+}
 export function hydrateProductImportStore(
  products: readonly Product[],
  lots: readonly StockLot[] = [],
@@ -124,6 +128,7 @@ export function commitProductImportPreview(plan:ProductImportPlan):ImportResult 
   skipped:plan.skipped,rejected:0,errors:[]};
  publish({revision:snapshot.revision+1,appliedSessionIds:[...snapshot.appliedSessionIds,plan.sessionId],products,lots,movements,bundleVersions:snapshot.bundleVersions,bundleSaleReferences:snapshot.bundleSaleReferences});
  results.set(plan.sessionId,result);
+ productImportWriteHook?.(plan);
  return result;
 }
 /**

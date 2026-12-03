@@ -33,6 +33,15 @@ export type PurchaseDraft = PurchaseDraftInput & {
 
 let drafts: readonly PurchaseDraft[] = [];
 const subscribers = new Set<() => void>();
+let purchaseDraftWriteHook: ((action: 'save' | 'consume', draft: PurchaseDraft) => void) | null = null;
+export function setPurchaseDraftWriteHook(
+  hook: ((action: 'save' | 'consume', draft: PurchaseDraft) => void) | null,
+): void {
+  purchaseDraftWriteHook = hook;
+}
+export function hydratePurchaseDraftsStore(nextDrafts: readonly PurchaseDraft[]): void {
+  publish(nextDrafts.map(item => structuredClone(item)));
+}
 export const getPurchaseDrafts = () => drafts;
 export function subscribePurchaseDrafts(callback: () => void) {
   subscribers.add(callback);
@@ -58,11 +67,14 @@ export function savePurchaseDraft(input: PurchaseDraftInput, currentId?: string 
   publish(currentId
     ? drafts.map(item => item.id === currentId ? draft : item)
     : [draft, ...drafts]);
+  purchaseDraftWriteHook?.('save', structuredClone(draft));
   return structuredClone(draft);
 }
 export function consumePurchaseDraft(id: string) {
-  if (!drafts.some(item => item.id === id)) return;
+  const existing = drafts.find(item => item.id === id);
+  if (!existing) return;
   publish(drafts.filter(item => item.id !== id));
+  purchaseDraftWriteHook?.('consume', structuredClone(existing));
 }
 
 export function deletePurchaseDraft(id:string,ctx:RecoveryContext){return recoveryStore.delete('purchase-draft',id,ctx);}

@@ -34,6 +34,10 @@ import { parties } from '../data/parties';
 import { products } from '../data/products';
 import { salesInvoices } from '../data/sales';
 import { warrantyCases as seedCases } from '../data/warranty';
+import {
+  persistSherErpWarrantyCaseCreate,
+  persistSherErpWarrantyCaseStatus,
+} from '../integration/shererp-live-store';
 import type { WarrantyCase, WarrantyRoute, WarrantyStatus } from '../types/erp';
 
 import { printReport, downloadReport, type Report } from '../utils/reportOutput';
@@ -726,6 +730,7 @@ export function Warranty() {
         ? [...item.events, { id: `we-${Date.now()}`, date: '06 Oct, 09:25 PM', title: eventTitle, ...(eventNote ? { note: eventNote } : {}) }]
         : item.events
     } : item);
+    persistSherErpWarrantyCaseStatus(id, patch, eventNote || eventTitle || '');
   };
 
   const advance = (item: WarrantyCase) => {
@@ -1009,6 +1014,7 @@ export function Warranty() {
         }}
         onSave={(item) => {
           setCases((items) => [item, ...items]);
+          persistSherErpWarrantyCaseCreate(item);
           setTab('cases');
           toast.success(`${item.id} · ${wl('Warranty received')}`, { description: `${item.customer} · ${item.product}` });
         }}

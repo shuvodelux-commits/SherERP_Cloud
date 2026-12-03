@@ -28,11 +28,20 @@ const {
   hydrateSherErpLiveStores,
   LIVE_SNAPSHOT_KEY,
   notifySherErpSaleCompleted,
+  persistSherErpAlertAcknowledge,
   persistSherErpCashSessionClose,
   persistSherErpCashSessionStart,
+  persistSherErpSerialRegister,
+  persistSherErpSerialStatus,
+  persistSherErpWarrantyCaseCreate,
+  persistSherErpWarrantyCaseStatus,
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
-const { metrics: dashboardMetrics, duesToCollect, salesTrend } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
-const { getProductImportPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
+const { metrics: dashboardMetrics, duesToCollect, notifications: dashboardNotifications, salesTrend } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
+const { commitProductImportPreview, getProductImportPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
+const { consumePurchaseDraft, getPurchaseDrafts, savePurchaseDraft } = await import('../frontend/hisabiq-ui/src/data/purchaseDraftsPreviewStore.ts');
+const { warrantyCases } = await import('../frontend/hisabiq-ui/src/data/warranty.ts');
+const { auditSourceRecords } = await import('../frontend/hisabiq-ui/src/data/auditLedger.ts');
+const { recoveryStore } = await import('../frontend/hisabiq-ui/src/recovery/store.ts');
 const { getPartyPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/partyPreviewStore.ts');
 const { getSalesPreviewSnapshot, updateSalesPreview } = await import('../frontend/hisabiq-ui/src/data/salesPreviewStore.ts');
 const { availablePurchases } = await import('../frontend/hisabiq-ui/src/data/erpDemoStore.ts');
@@ -212,6 +221,97 @@ function makeOwnerFetch(state) {
         ],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
+    if (url === '/api/owner/warranty/bootstrap' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          cases: [
+            {
+              id: 'WRN-000101',
+              receivedAtMs: Date.UTC(2026, 11, 2, 10, 0, 0),
+              customer: 'Rahim Traders',
+              phone: '01711000000',
+              invoice: 'INV-000101',
+              productId: 'PRD-000001',
+              product: 'BSRM MS Rod 12mm',
+              serial: 'SN-ROD-001',
+              issue: 'Bent coil batch',
+              status: 'Diagnosing',
+              route: 'Supplier Warranty',
+              supplier: 'BSRM Steels Ltd',
+              expectedDate: '2026-12-08',
+            },
+          ],
+          serials: [
+            { id: 'SRL-1', productId: 'PRD-000001', serialNumber: 'SN-ROD-001', status: 'Under Warranty' },
+          ],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/purchase-drafts' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          drafts: [
+            {
+              draftId: 'PDR-000101',
+              supplierId: 'PTY-000014',
+              supplierName: 'Rahim Traders',
+              purchaseDate: '2026-12-02',
+              discount: 50,
+              notes: 'Pending truck',
+              updatedAtMs: Date.UTC(2026, 11, 2, 11, 0, 0),
+              items: [{ productId: 'PRD-000001', name: 'BSRM MS Rod 12mm', qty: 10, unit: 'Kg', unitPrice: 88 }],
+            },
+          ],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/audit/ledger' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          events: [
+            {
+              id: 'AUD-000101',
+              source: 'warranty',
+              action: 'CREATE_CASE',
+              reference: 'WRN-000101',
+              actor: 'google:owner',
+              summary: 'WRN-000101 created for Rahim Traders',
+              createdAtMs: Date.UTC(2026, 11, 2, 10, 5, 0),
+            },
+          ],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/recycle-bin' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          items: [
+            {
+              kind: 'product',
+              recordId: 'PRD-000099',
+              title: 'Deleted Sample Valve',
+              restorable: true,
+              deletedAtMs: Date.UTC(2026, 11, 2, 9, 0, 0),
+            },
+          ],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === '/api/owner/alerts' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          alerts: [
+            { alertKey: 'low_stock:PRD-000001', severity: 'critical', title: 'Low stock: BSRM MS Rod 12mm', message: 'Below minimum', acknowledged: false },
+            { alertKey: 'warranty_overdue:WRN-000001', severity: 'warning', title: 'Snoozed alert', message: 'Ignored', acknowledged: true },
+          ],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
     if (url === '/api/owner/pos/sales' && method === 'POST') {
       state.postedSales.push(JSON.parse(String(init?.body || '{}')));
       return new Response(JSON.stringify({ success: true, invoiceId: 'INV-000102' }), {
@@ -294,6 +394,93 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   assert.ok(state.writes.some(w => w.url === '/api/owner/returns/batch' && w.body.returnId === 'RTN-1'));
   assert.ok(state.writes.some(w => w.url === '/api/owner/cash-session/start' && w.body.operationId === 'op-cs-start'));
   assert.ok(state.writes.some(w => w.url === '/api/owner/cash-session/close' && w.body.operationId === 'op-cs-close'));
+
+  // 1c. Verify Warranty/Serials, Bulk Import/Purchase Drafts, and Audit/Recycle Bin/Alerts hydration & writes
+  assert.equal(warrantyCases.length, 1);
+  assert.equal(warrantyCases[0].id, 'WRN-000101');
+  assert.equal(warrantyCases[0].status, 'Checking');
+  assert.equal(warrantyCases[0].route, 'Supplier');
+  assert.equal(getPurchaseDrafts().length, 1);
+  assert.equal(getPurchaseDrafts()[0].id, 'PDR-000101');
+  assert.equal(auditSourceRecords.length, 1);
+  assert.equal(auditSourceRecords[0].reference, 'WRN-000101');
+  assert.equal(recoveryStore.snapshot().length, 1);
+  assert.equal(recoveryStore.snapshot()[0].sourceId, 'PRD-000099');
+  assert.equal(dashboardNotifications.length, 1);
+  assert.equal(dashboardNotifications[0].id, 'low_stock:PRD-000001');
+  assert.equal(dashboardNotifications[0].tone, 'danger');
+
+  persistSherErpWarrantyCaseCreate({
+    id: 'WRN-LOCAL-1',
+    receivedAt: '02 Dec 2026',
+    customer: 'Rahim Traders',
+    phone: '01711000000',
+    invoice: 'INV-000101',
+    productId: 'PRD-000001',
+    product: 'BSRM MS Rod 12mm',
+    serial: 'SN-ROD-002',
+    issue: 'Bent',
+    status: 'Received',
+    route: 'Supplier',
+    supplier: 'BSRM Steels Ltd',
+    events: [],
+  });
+  persistSherErpWarrantyCaseStatus('WRN-000101', { status: 'Resolved', route: 'Manufacturer' }, 'Replaced unit');
+  persistSherErpSerialRegister({ productId: 'PRD-000001', entries: [{ serialNumber: 'SN-ROD-002' }] });
+  persistSherErpSerialStatus({ serialNumber: 'SN-ROD-002', status: 'Sold' });
+  persistSherErpAlertAcknowledge('low_stock:PRD-000001', 60);
+
+  const savedDraft = savePurchaseDraft({
+    tenantId: 't1',
+    supplierId: 'PTY-000014',
+    supplierName: 'Rahim Traders',
+    date: '2026-12-02',
+    backdateReason: '',
+    referenceNo: 'REF-1',
+    notes: 'Live draft save',
+    lines: [{ id: 'l-1', product: prodSnap.products[0], quantity: '5', unit: 'Kg', unitCost: '88', sellingPrice: '96.5', total: 440 }],
+    payments: [],
+    discount: '0',
+    discountMode: 'fixed',
+    photos: [],
+    total: 440,
+  });
+  consumePurchaseDraft(savedDraft.id);
+
+  commitProductImportPreview({
+    sessionId: '11111111-1111-4111-8111-111111111111',
+    baseRevision: getProductImportPreviewSnapshot().revision,
+    issues: [],
+    skipped: 0,
+    updates: [],
+    creates: [
+      {
+        sourceRow: 2,
+        product: {
+          id: 'PRD-IMP-1',
+          name: 'Imported PVC Elbow',
+          sku: 'PVC-ELB-1',
+          category: 'Plumbing',
+          unit: 'Pcs',
+          stock: 0,
+          minStock: 5,
+          sellPrice: 45,
+          purchasePrice: 30,
+          active: true,
+        },
+      },
+    ],
+  });
+
+  await new Promise(r => setTimeout(r, 20));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/warranty/cases' && w.body.serial === 'SN-ROD-002'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/warranty/cases/status' && w.body.caseId === 'WRN-000101' && w.body.status === 'Delivered' && w.body.route === 'Direct Replacement'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/serials/register' && w.body.productId === 'PRD-000001'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/serials/status' && w.body.serialNumber === 'SN-ROD-002'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/alerts/acknowledge' && w.body.alertKey === 'low_stock:PRD-000001' && w.body.snoozeMinutes === 60));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/purchase-drafts' && w.body.draftId === savedDraft.id));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/purchase-drafts/status' && w.body.draftId === savedDraft.id && w.body.nextStatus === 'Deleted'));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/import/commit' && w.body.importKind === 'products' && w.body.rows[0].name === 'Imported PVC Elbow'));
 
   const salesSnap = getSalesPreviewSnapshot();
   assert.equal(salesSnap.invoices.length, 1);

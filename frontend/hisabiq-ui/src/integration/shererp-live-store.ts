@@ -59,11 +59,20 @@ import { cheques } from '../data/cheques.ts';
 import { warrantyCases } from '../data/warranty.ts';
 import { accountingSources } from '../data/accounting.ts';
 import { auditSourceRecords } from '../data/auditLedger.ts';
+import { recoveryStore } from '../recovery/store.ts';
+import type { RecoveryRecord } from '../recovery/model.ts';
+import type { AuditSourceRecord } from '../types/audit.ts';
 import type { CashSession } from '../finance/cashSession.ts';
 import {
   hydrateProductImportStore,
+  setProductImportWriteHook,
   setProductWriteHook,
 } from '../data/productImportPreviewStore.ts';
+import {
+  hydratePurchaseDraftsStore,
+  setPurchaseDraftWriteHook,
+  type PurchaseDraft,
+} from '../data/purchaseDraftsPreviewStore.ts';
 import {
   hydratePartyStore,
   setPartyWriteHook,
@@ -97,6 +106,9 @@ import type {
   SalesInvoice,
   SalesReturn,
   StockLot,
+  WarrantyCase,
+  WarrantyRoute,
+  WarrantyStatus,
 } from '../types/erp.ts';
 import type { UnifiedTransaction } from '../types/transactions.ts';
 
@@ -262,6 +274,7 @@ interface RawBundle {
   drafts: unknown[];
   returns: unknown[];
   purchases: unknown[];
+  purchaseDrafts: unknown[];
   purchaseReturns: unknown[];
   bankAccounts: unknown[];
   bankTransfers: unknown[];
@@ -272,6 +285,11 @@ interface RawBundle {
   cashSession: Record<string, unknown>;
   users: unknown[];
   roles: unknown[];
+  warrantyCases: unknown[];
+  warrantySerials: unknown[];
+  auditEvents: unknown[];
+  recycleBin: unknown[];
+  alerts: unknown[];
 }
 
 const EMPTY_BUNDLE: RawBundle = {
@@ -284,6 +302,7 @@ const EMPTY_BUNDLE: RawBundle = {
   drafts: [],
   returns: [],
   purchases: [],
+  purchaseDrafts: [],
   purchaseReturns: [],
   bankAccounts: [],
   bankTransfers: [],
@@ -294,6 +313,11 @@ const EMPTY_BUNDLE: RawBundle = {
   cashSession: {},
   users: [],
   roles: [],
+  warrantyCases: [],
+  warrantySerials: [],
+  auditEvents: [],
+  recycleBin: [],
+  alerts: [],
 };
 
 function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
@@ -842,7 +866,24 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     duesToCollect,
     dueRows.sort((a, b) => b.amount - a.amount).slice(0, 8),
   );
-  replaceArray(dashboardNotifications, []);
+  const liveAlerts = (bundle.alerts || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r || r.acknowledged === true) return null;
+      const id = asString(r.alertKey ?? r.id);
+      const title = asString(r.title);
+      if (!id || !title) return null;
+      const sev = asString(r.severity).toLowerCase();
+      return {
+        id,
+        title,
+        body: asString(r.message ?? r.body),
+        time: 'Live',
+        tone: (sev === 'critical' ? 'danger' : sev === 'warning' ? 'warning' : 'info') as 'warning' | 'success' | 'danger' | 'info',
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+  replaceArray(dashboardNotifications, liveAlerts);
 
   // 7. Daybook & Unbuilt Modules (clean empty states — no hardcoded sample rows)
   const liveDaybook: UnifiedTransaction[] = [
@@ -911,9 +952,173 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   ];
   replaceArray(daybookTransactions, liveDaybook);
   replaceArray(cheques, []);
-  replaceArray(warrantyCases, []);
+
+  // Hydrate live Warranty cases from /api/owner/warranty/bootstrap
+  const mapBackendWarrantyStatus = (raw: string): WarrantyStatus => {
+    switch (raw) {
+      case 'Diagnosing': return 'Checking';
+      case 'Sent to Supplier': return 'Sent to supplier';
+      case 'Ready for Pickup': return 'Ready for customer';
+      case 'Delivered': return 'Resolved';
+      case 'Rejected': return 'Rejected';
+      default: return 'Received';
+    }
+  };
+  const mapBackendWarrantyRoute = (raw: string): WarrantyRoute => {
+    if (raw === 'Supplier Warranty') return 'Supplier';
+    if (raw === 'Direct Replacement') return 'Manufacturer';
+    return 'In-house';
+  };
+  const mappedWarranty: WarrantyCase[] = (bundle.warrantyCases || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.id ?? r.caseId);
+      const customer = asString(r.customer ?? r.customerName);
+      const product = asString(r.product ?? r.productName);
+      if (!id || !customer || !product) return null;
+      const receivedIso = typeof r.receivedAtMs === 'number' && r.receivedAtMs > 0
+        ? new Date(r.receivedAtMs).toISOString()
+        : asString(r.receivedAt);
+      return {
+        id,
+        receivedAt: formatDisplayDate(receivedIso),
+        customer,
+        phone: asString(r.phone ?? r.customerPhone) || undefined,
+        invoice: asString(r.invoice ?? r.invoiceId),
+        productId: asString(r.productId) || undefined,
+        product,
+        serial: asString(r.serial ?? r.serialNumber) || undefined,
+        issue: asString(r.issue ?? r.issueText),
+        status: mapBackendWarrantyStatus(asString(r.status)),
+        route: mapBackendWarrantyRoute(asString(r.route)),
+        supplier: asString(r.supplier ?? r.supplierName) || undefined,
+        supplierRef: asString(r.supplierRef) || undefined,
+        expectedDate: asString(r.expectedDate) ? formatDisplayDate(r.expectedDate) : undefined,
+        note: asString(r.resolutionNotes) || undefined,
+        events: [],
+      } as WarrantyCase;
+    })
+    .filter((x): x is WarrantyCase => x !== null);
+  replaceArray(warrantyCases, mappedWarranty);
+
+  // Hydrate persistent Purchase Drafts from /api/owner/purchase-drafts
+  const mappedPurchaseDrafts: PurchaseDraft[] = (bundle.purchaseDrafts || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.draftId ?? r.id);
+      if (!id) return null;
+      const rawItems = Array.isArray(r.items) ? r.items : [];
+      const lines = rawItems
+        .map((it, idx) => {
+          const l = asRecord(it);
+          if (!l) return null;
+          const pid = asString(l.productId ?? l.id) || `item-${idx + 1}`;
+          const existingProd = mappedProducts.find(p => p.id === pid);
+          const qty = num(l.qty ?? l.quantity, 1);
+          const price = num(l.unitPrice ?? l.price, existingProd?.purchasePrice ?? 0);
+          return {
+            id: `${id}-l${idx + 1}`,
+            product: existingProd ?? {
+              id: pid,
+              name: asString(l.name ?? l.productName) || pid,
+              sku: pid,
+              category: 'General',
+              unit: asString(l.unit) || 'Pcs',
+              stock: 0,
+              minStock: 0,
+              sellPrice: price,
+              purchasePrice: price,
+              active: true,
+            },
+            quantity: String(qty),
+            unit: asString(l.unit) || existingProd?.unit || 'Pcs',
+            unitCost: String(price),
+            sellingPrice: String(existingProd?.sellPrice ?? price),
+            total: Math.round(qty * price * 100) / 100,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      const total = lines.reduce((sum, l) => sum + l.total, 0);
+      return {
+        id,
+        tenantId: 't1',
+        supplierId: asString(r.supplierId),
+        supplierName: asString(r.supplierName) || 'Supplier',
+        date: toIso(r.purchaseDate),
+        backdateReason: '',
+        referenceNo: id,
+        notes: asString(r.notes),
+        lines: lines as unknown as PurchaseDraft['lines'],
+        payments: [],
+        discount: String(num(r.discount, 0)),
+        discountMode: 'fixed' as const,
+        photos: [],
+        total,
+        savedAt: typeof r.updatedAtMs === 'number' && r.updatedAtMs > 0
+          ? new Date(r.updatedAtMs).toISOString()
+          : new Date().toISOString(),
+      };
+    })
+    .filter((x): x is PurchaseDraft => x !== null);
+  hydratePurchaseDraftsStore(mappedPurchaseDrafts);
+
+  // Hydrate Unified Audit Ledger from /api/owner/audit/ledger
+  const mappedAudit: AuditSourceRecord[] = (bundle.auditEvents || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.id);
+      if (!id) return null;
+      const createdIso = typeof r.createdAtMs === 'number' && r.createdAtMs > 0
+        ? new Date(r.createdAtMs).toISOString()
+        : new Date().toISOString();
+      return {
+        id,
+        source: 'adjustment',
+        reference: asString(r.reference) || id,
+        transactionDate: createdIso.slice(0, 10),
+        createdAt: createdIso,
+        postedBy: asString(r.actor) || fallbackOwner,
+        amount: 0,
+        paid: 0,
+        due: 0,
+        description: asString(r.summary) || `${asString(r.source)} · ${asString(r.action)}`,
+        status: 'Posted',
+      } as AuditSourceRecord;
+    })
+    .filter((x): x is AuditSourceRecord => x !== null);
   replaceArray(accountingSources, []);
-  replaceArray(auditSourceRecords, []);
+  replaceArray(auditSourceRecords, mappedAudit);
+
+  // Hydrate Recycle Bin from /api/owner/recycle-bin
+  const mappedRecovery: RecoveryRecord[] = (bundle.recycleBin || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const recordId = asString(r.recordId);
+      const rawKind = asString(r.kind);
+      if (!recordId || !rawKind) return null;
+      const deletedMs = typeof r.deletedAtMs === 'number' && r.deletedAtMs > 0 ? r.deletedAtMs : Date.now();
+      const uiKind = rawKind === 'purchase_draft' ? 'purchase-draft' : rawKind;
+      const uiModule = rawKind === 'product' ? 'products' : rawKind === 'purchase_draft' ? 'purchases' : asString(r.moduleKey) || 'audit';
+      return {
+        deletionId: asString(r.deleteId) || `${rawKind}:${recordId}`,
+        kind: uiKind,
+        module: uiModule,
+        sourceId: recordId,
+        label: asString(r.title) || recordId,
+        tenantId: 't1',
+        deletedBy: fallbackOwner,
+        deletedAt: new Date(deletedMs).toISOString(),
+        expiresAt: new Date(deletedMs + 30 * 86400000).toISOString(),
+        revision: String(deletedMs),
+        state: 'deleted',
+      } as RecoveryRecord;
+    })
+    .filter((x): x is RecoveryRecord => x !== null);
+  recoveryStore.hydrate(mappedRecovery);
 
   // Hydrate Reports data (`data/finance.ts`) from live sales, purchases, expenses & dues
   const totalRevenue = mappedSales.reduce((s, x) => s + x.total, 0);
@@ -1300,6 +1505,131 @@ function installWriteHooks(): void {
       },
     );
   });
+
+  setPurchaseDraftWriteHook((action, draft) => {
+    if (action === 'save') {
+      sendOwnerWrite('/api/owner/purchase-drafts', {
+        draftId: draft.id,
+        supplierId: draft.supplierId || '',
+        supplierName: draft.supplierName || '',
+        purchaseDate: draft.date ? toIso(draft.date) : '',
+        discount: num(draft.discount, 0),
+        paidAmount: (draft.payments || []).reduce((s, p) => s + num(p.amount, 0), 0),
+        paymentMethod: 'Credit',
+        notes: draft.notes || '',
+        items: (draft.lines || []).map(l => ({
+          productId: l.product?.id || l.id,
+          name: l.product?.name || '',
+          qty: num(l.quantity, 1),
+          unit: l.unit || l.product?.unit || 'Pcs',
+          unitPrice: num(l.unitCost, 0),
+        })),
+      });
+    } else if (action === 'consume') {
+      sendOwnerWrite('/api/owner/purchase-drafts/status', {
+        draftId: draft.id,
+        nextStatus: 'Deleted',
+      });
+    }
+  });
+
+  setProductImportWriteHook(plan => {
+    if (!plan.creates.length) return;
+    sendOwnerWrite('/api/owner/import/commit', {
+      importKind: 'products',
+      operationId: /^[a-f0-9-]{36}$/i.test(plan.sessionId) ? plan.sessionId : crypto.randomUUID(),
+      fileName: 'hisabiq-products-import.csv',
+      rows: plan.creates.map(entry => ({
+        name: entry.product.name,
+        unit: entry.product.unit || 'pcs',
+        category: entry.product.category || 'General',
+        brand: entry.product.brand || '',
+        barcode: entry.product.sku || '',
+        purchasePrice: String(entry.product.purchasePrice ?? 0),
+        sellingPrice: String(entry.product.sellPrice ?? 0),
+        minStock: String(entry.product.minStock ?? 0),
+      })),
+    });
+  });
+
+  recoveryStore.setRestoreHook(record => {
+    const backendKind = record.kind === 'purchase-draft' ? 'purchase_draft' : record.kind;
+    if (backendKind !== 'product' && backendKind !== 'purchase_draft') return;
+    sendOwnerWrite('/api/owner/recycle-bin/restore', {
+      kind: backendKind,
+      recordId: record.sourceId,
+    });
+  });
+}
+
+function toBackendWarrantyStatus(status?: WarrantyStatus): string | undefined {
+  if (!status) return undefined;
+  switch (status) {
+    case 'Checking': return 'Diagnosing';
+    case 'Sent to supplier':
+    case 'Waiting supplier':
+    case 'Received from supplier': return 'Sent to Supplier';
+    case 'Ready for customer': return 'Ready for Pickup';
+    case 'Resolved': return 'Delivered';
+    case 'Rejected': return 'Rejected';
+    default: return 'Received';
+  }
+}
+
+function toBackendWarrantyRoute(route?: WarrantyRoute): string | undefined {
+  if (!route) return undefined;
+  if (route === 'Supplier') return 'Supplier Warranty';
+  if (route === 'Manufacturer') return 'Direct Replacement';
+  return 'In-House Repair';
+}
+
+export function persistSherErpWarrantyCaseCreate(item: WarrantyCase): void {
+  sendOwnerWrite('/api/owner/warranty/cases', {
+    customer: item.customer,
+    phone: item.phone || '',
+    invoice: item.invoice || '',
+    productId: item.productId || '',
+    product: item.product,
+    serial: item.serial || '',
+    issue: item.issue,
+    route: toBackendWarrantyRoute(item.route) || 'In-House Repair',
+    supplier: item.supplier || '',
+    supplierRef: item.supplierRef || '',
+    expectedDate: item.expectedDate ? toIso(item.expectedDate) : '',
+  });
+}
+
+export function persistSherErpWarrantyCaseStatus(
+  caseId: string,
+  patch: Partial<WarrantyCase>,
+  notes = '',
+): void {
+  const status = toBackendWarrantyStatus(patch.status);
+  if (!status) return;
+  sendOwnerWrite('/api/owner/warranty/cases/status', {
+    caseId,
+    status,
+    ...(patch.route ? { route: toBackendWarrantyRoute(patch.route) } : {}),
+    ...(patch.supplier !== undefined ? { supplier: patch.supplier || '' } : {}),
+    ...(patch.supplierRef !== undefined ? { supplierRef: patch.supplierRef || '' } : {}),
+    ...(patch.expectedDate ? { expectedDate: toIso(patch.expectedDate) } : {}),
+    resolutionNotes: notes || patch.note || '',
+  });
+}
+
+export function persistSherErpSerialRegister(payload: Record<string, unknown>): void {
+  sendOwnerWrite('/api/owner/serials/register', payload);
+}
+
+export function persistSherErpSerialStatus(payload: Record<string, unknown>): void {
+  sendOwnerWrite('/api/owner/serials/status', payload);
+}
+
+export function persistSherErpAlertAcknowledge(alertKey: string, snoozeMinutes = 0): void {
+  sendOwnerWrite('/api/owner/alerts/acknowledge', {
+    alertKey,
+    snoozeMinutes,
+  });
 }
 
 export function notifySherErpSaleCompleted(sale: {
@@ -1463,6 +1793,11 @@ export async function hydrateSherErpLiveStores(
     cashRes,
     usersRes,
     rolesRes,
+    warrantyRes,
+    purchaseDraftsRes,
+    auditRes,
+    recycleRes,
+    alertsRes,
   ] = await Promise.all([
     safeGetJson(fetchImpl, '/api/owner/dashboard'),
     safeGetJson(fetchImpl, '/api/owner/catalog'),
@@ -1483,6 +1818,11 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/cash-session'),
     safeGetJson(fetchImpl, '/api/owner/users'),
     safeGetJson(fetchImpl, '/api/owner/roles'),
+    safeGetJson(fetchImpl, '/api/owner/warranty/bootstrap'),
+    safeGetJson(fetchImpl, '/api/owner/purchase-drafts'),
+    safeGetJson(fetchImpl, '/api/owner/audit/ledger'),
+    safeGetJson(fetchImpl, '/api/owner/recycle-bin'),
+    safeGetJson(fetchImpl, '/api/owner/alerts'),
   ]);
 
   // Fail closed if any core endpoint returns 401/403
@@ -1507,6 +1847,7 @@ export async function hydrateSherErpLiveStores(
     drafts: extractArray(draftsRes.body, 'drafts'),
     returns: extractArray(returnsRes.body, 'returns'),
     purchases: extractArray(purchasesRes.body, 'purchases'),
+    purchaseDrafts: extractArray(purchaseDraftsRes.body, 'drafts'),
     purchaseReturns: extractArray(purchaseReturnsRes.body, 'returns', 'purchaseReturns'),
     bankAccounts: extractArray(bankRes.body, 'accounts'),
     bankTransfers: extractArray(transfersRes.body, 'transfers'),
@@ -1517,6 +1858,11 @@ export async function hydrateSherErpLiveStores(
     cashSession: asRecord(asRecord(cashRes.body)?.data) ?? {},
     users: extractArray(usersRes.body, 'users'),
     roles: extractArray(rolesRes.body, 'roles'),
+    warrantyCases: extractArray(warrantyRes.body, 'cases'),
+    warrantySerials: extractArray(warrantyRes.body, 'serials'),
+    auditEvents: extractArray(auditRes.body, 'events'),
+    recycleBin: extractArray(recycleRes.body, 'items'),
+    alerts: extractArray(alertsRes.body, 'alerts'),
   };
 
   await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);
