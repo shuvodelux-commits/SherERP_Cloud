@@ -32,6 +32,7 @@ import { registerOwnerAuditRecycleAlertsRoutes } from './m09-owner-audit-recycle
 import { registerOwnerFullTransactionsV2Routes } from './m06-owner-full-transactions-v2-routes.js';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
+export const STAFF_SHOP_COOKIE = '__Host-shererp-staff-shop';
 const STAFF_COOKIE_OPTS = Object.freeze({
   path: '/',
   secure: true,
@@ -176,6 +177,10 @@ export function registerOwnerStaffAuthRoutes(
         ...STAFF_COOKIE_OPTS,
         maxAge: STAFF_SESSION_MAX_AGE_SECONDS,
       });
+      setCookie(c, STAFF_SHOP_COOKIE, res.shopId, {
+        ...STAFF_COOKIE_OPTS,
+        maxAge: STAFF_SESSION_MAX_AGE_SECONDS,
+      });
       return c.json({
         success: true,
         data: {
@@ -208,6 +213,7 @@ export function registerOwnerStaffAuthRoutes(
       });
       if (res.authenticated !== true) {
         setCookie(c, STAFF_SESSION_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
+        setCookie(c, STAFF_SHOP_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
         return c.json({ authenticated: false, message: 'Staff session required.' }, 401);
       }
       return c.json({
@@ -236,6 +242,7 @@ export function registerOwnerStaffAuthRoutes(
       }
     }
     setCookie(c, STAFF_SESSION_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
+    setCookie(c, STAFF_SHOP_COOKIE, '', { ...STAFF_COOKIE_OPTS, maxAge: 0 });
     return c.json({ signedOut: true }, 200);
   });
 

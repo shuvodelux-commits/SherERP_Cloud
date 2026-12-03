@@ -66,6 +66,7 @@ export function registerOwnerFullTransactionsV2Routes(
       const res = await postOwnerFullSaleV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         payload: body,
       });
       if (res.status === 'created' || res.status === 'replayed') {
@@ -90,6 +91,7 @@ export function registerOwnerFullTransactionsV2Routes(
       const res = await voidOwnerSaleV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         invoiceId: body.invoiceId,
         reason: typeof body.reason === 'string' ? body.reason : '',
       });
@@ -127,6 +129,7 @@ export function registerOwnerFullTransactionsV2Routes(
       const res = await postOwnerFullPurchaseV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         payload: body,
       });
       if (res.status === 'created' || res.status === 'replayed') {
@@ -164,6 +167,7 @@ export function registerOwnerFullTransactionsV2Routes(
       const res = await postOwnerSupplierPaymentV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         payload: body,
       });
       if (res.status === 'created' || res.status === 'replayed') {

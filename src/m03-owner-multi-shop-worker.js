@@ -30,6 +30,9 @@ import { OWNER_SESSION_MAX_AGE_SECONDS } from './auth/platform-owner-session-dea
 
 const LOGIN_COOKIE = '__Host-shererp-owner-login';
 const SESSION_COOKIE = '__Host-shererp-owner-session';
+const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
+const STAFF_SHOP_COOKIE = '__Host-shererp-staff-shop';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const GOOGLE_CLIENT_RE = /^[a-zA-Z0-9-]{1,218}\.apps\.googleusercontent\.com$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const CHALLENGE_PREFIX = 'google-owner:';
@@ -146,6 +149,24 @@ async function resolveSessionScopedEnv(env, sessionToken) {
     WHERE s.token_hash = ?
     LIMIT 1
   `).bind(tokenHash).first().catch(() => null);
+  if (!row) return null;
+  const shopDb = resolveBoundShopDb(env, row);
+  if (!shopDb) return null;
+  return withScopedShop(env, row, shopDb);
+}
+
+async function resolveStaffShopScopedEnv(env, shopId) {
+  if (typeof shopId !== 'string' || !UUID_RE.test(shopId) || typeof env?.CONTROL_DB?.prepare !== 'function') {
+    return null;
+  }
+  const row = await env.CONTROL_DB.prepare(`
+    SELECT b.shop_id, b.database_id, b.database_marker, p.binding_key
+    FROM platform_shop_bindings b
+    LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
+    LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
+    WHERE b.shop_id = ? AND (a.enabled IS NULL OR a.enabled = 1)
+    LIMIT 1
+  `).bind(shopId).first().catch(() => null);
   if (!row) return null;
   const shopDb = resolveBoundShopDb(env, row);
   if (!shopDb) return null;
@@ -439,7 +460,41 @@ export default {
 
     // Scope every Owner-authenticated request to the session's exact bound Shop D1
     const sessionToken = readCookieValue(request, SESSION_COOKIE);
-    const scopedEnv = sessionToken ? await resolveSessionScopedEnv(env, sessionToken) : null;
+    let scopedEnv = sessionToken ? await resolveSessionScopedEnv(env, sessionToken) : null;
+
+    // Multi-shop Staff routing: bind Staff login/activate/session/API requests to their exact Shop D1
+    if (!scopedEnv && env?.OWNER_STAFF_LOGIN_ENABLED === 'true') {
+      if (
+        request.method === 'POST' &&
+        (pathname === '/api/owner/staff/login' || pathname === '/api/owner/staff/activate')
+      ) {
+        const cloned = request.clone();
+        const body = await cloned.json().catch(() => null);
+        const rawShopId = body?.selectedShopId ?? body?.shopId;
+        const bodyShopId = typeof rawShopId === 'string' ? rawShopId.trim() : '';
+        if (UUID_RE.test(bodyShopId)) {
+          scopedEnv = await resolveStaffShopScopedEnv(env, bodyShopId);
+          if (!scopedEnv) {
+            return jsonReply({ success: false, message: 'Staff sign-in denied.' }, 401);
+          }
+        }
+      } else {
+        const staffToken = readCookieValue(request, STAFF_SESSION_COOKIE);
+        const staffShopId = readCookieValue(request, STAFF_SHOP_COOKIE);
+        if (staffToken && staffShopId) {
+          scopedEnv = await resolveStaffShopScopedEnv(env, staffShopId);
+          if (!scopedEnv) {
+            return jsonReply({ success: false, message: 'Staff session required.' }, 401, {
+              'Set-Cookie': [
+                buildCookie(STAFF_SESSION_COOKIE, '', 0),
+                buildCookie(STAFF_SHOP_COOKIE, '', 0),
+              ],
+            });
+          }
+        }
+      }
+    }
+
     const response = await ownerRedemptionWorker.fetch(request, scopedEnv || env, ctx);
 
     // Quick-PIN login: publish Shop D1 write grant for the newly minted Owner session

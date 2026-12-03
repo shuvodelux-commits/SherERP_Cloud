@@ -18,11 +18,27 @@ import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
+const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
   JOIN shop_owner_write_grant g ON g.singleton=i.singleton
   WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
     AND g.enabled=1 AND g.token_hash=?
     AND g.expires_at_ms > ${NOW_SQL})`;
+const STAFF_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
+  JOIN owner_staff_sessions s ON s.shop_id=i.shop_id
+  JOIN owner_staff_users u ON u.user_id=s.user_id
+  LEFT JOIN owner_staff_roles r ON r.role_name=u.role_name
+  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
+    AND s.token_hash=? AND s.revoked_at_ms IS NULL
+    AND s.expires_at_ms > ${NOW_SQL}
+    AND u.status='Active' AND u.auth_version=s.user_auth_version
+    AND u.role_name=s.role_name
+    AND (u.role_name='Administrator' OR r.status='Active'))`;
+
+function formatActorId(ownerSubject, isStaff) {
+  const s = String(ownerSubject || (isStaff ? 'staff' : 'owner'));
+  if (s.startsWith('staff:') || s.startsWith('google:')) return s;
+  return (isStaff ? 'staff:' : 'google:') + s;
+}
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const OP_RE = /^[A-Za-z0-9_-]{8,64}$/;
@@ -77,12 +93,13 @@ async function hasTable(db, name) {
   return row?.ok === 1;
 }
 
-async function authContext(scope, token) {
+async function authContext(scope, token, isStaff = false) {
   if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
   const tokenHash = await hashOpaqueSessionToken(token);
   if (!tokenHash) return null;
   return {
     db: scope.shopDb,
+    sql: isStaff ? STAFF_AUTH : OWNER_AUTH,
     bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
   };
 }
@@ -157,7 +174,7 @@ async function getOpenCashSessionSeq(db) {
  */
 export async function postOwnerFullSaleV2(
   scope,
-  { token, ownerSubject, payload, nowMs = Date.now() } = {},
+  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
 ) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Valid sale JSON payload is required.' };
@@ -246,7 +263,7 @@ export async function postOwnerFullSaleV2(
     ? 'Multiple'
     : (rawLegs[0]?.method || (duePaisa > 0 ? 'Credit' : clean(String(payload.paymentMethod || 'Cash'), 40) || 'Cash'));
 
-  const auth = await authContext(scope, token);
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
 
   // Idempotent replay check
@@ -341,7 +358,7 @@ export async function postOwnerFullSaleV2(
 
   const invoiceId = offlineNo || nextOwnerRecordId('INV-V2-', nowMs);
   const originMode = offlineNo ? 'OFFLINE' : 'ONLINE';
-  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const actorId = formatActorId(ownerSubject, isStaff);
 
   const stmts = [
     auth.db.prepare(`
@@ -352,7 +369,7 @@ export async function postOwnerFullSaleV2(
         origin_mode, status, actor_id, created_at_ms, updated_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING sequence, invoice_id
     `).bind(
       invoiceId, operationId, saleDate, resolvedCustomerId, customerName, customerPhone,
@@ -371,7 +388,7 @@ export async function postOwnerFullSaleV2(
         )
         SELECT s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
         FROM owner_v2_sales s
-        WHERE s.invoice_id = ? AND ${AUTH}
+        WHERE s.invoice_id = ? AND ${auth.sql}
       `).bind(
         line.lineNumber, line.productId, line.productName, line.unitName,
         line.qtyMicro, line.unitPricePaisa, line.unitCostPaisa, line.lineTotalPaisa,
@@ -384,7 +401,7 @@ export async function postOwnerFullSaleV2(
           UPDATE owner_product_serials
           SET status = 'Sold', sale_invoice_id = ?, customer_name = ?, customer_phone = ?,
               actor_id = ?, updated_at_ms = ?
-          WHERE serial_number = ? AND ${AUTH}
+          WHERE serial_number = ? AND ${auth.sql}
         `).bind(invoiceId, customerName, customerPhone, actorId, nowMs, line.serialNumber, ...auth.bindings),
       );
     }
@@ -395,7 +412,7 @@ export async function postOwnerFullSaleV2(
       auth.db.prepare(`
         UPDATE owner_mvp_stock_lots
         SET qty_micro = MAX(0, qty_micro - ?)
-        WHERE sequence = ? AND ${AUTH}
+        WHERE sequence = ? AND ${auth.sql}
       `).bind(draw.takeMicro, draw.lotSequence, ...auth.bindings),
     );
   }
@@ -406,7 +423,7 @@ export async function postOwnerFullSaleV2(
         auth.db.prepare(`
           UPDATE owner_mvp_product_stock
           SET quantity_micro = MAX(0, quantity_micro - ?)
-          WHERE product_id = ? AND ${AUTH}
+          WHERE product_id = ? AND ${auth.sql}
         `).bind(qtyMicro, prodId, ...auth.bindings),
       );
     }
@@ -421,7 +438,7 @@ export async function postOwnerFullSaleV2(
           debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, 0, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         cashEntryId, `sale:${operationId}`, openCashSeq, saleDate, invoiceId,
         cashPaidPaisa, `POS V2 Sale ${invoiceId} (${customerName})`, notes, actorId, nowMs,
@@ -442,7 +459,7 @@ export async function postOwnerFullSaleV2(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Sale Receipt', 0, ?, ?, ?, ?, ?, ?
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
         `).bind(
           bankEntryId, leg.bankAccountId, saleDate, leg.amountPaisa, invoiceId,
           `POS V2 Sale ${invoiceId} (${leg.method})`, notes, actorId, nowMs, ...auth.bindings,
@@ -450,7 +467,7 @@ export async function postOwnerFullSaleV2(
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa + ?
-          WHERE account_id = ? AND ${AUTH}
+          WHERE account_id = ? AND ${auth.sql}
         `).bind(leg.amountPaisa, leg.bankAccountId, ...auth.bindings),
       );
     }
@@ -468,7 +485,7 @@ export async function postOwnerFullSaleV2(
           status, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'Sale', ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         ledId, resolvedCustomerId, saleDate, totalPaisa, paidPaisa, discountPaisa,
         ledMethod, firstBankId, invoiceId, notes, actorId, nowMs, ...auth.bindings,
@@ -484,7 +501,7 @@ export async function postOwnerFullSaleV2(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'pos_v2', 'CREATE_SALE', ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         audId, invoiceId, actorId,
         `POS V2 Sale ${invoiceId}: ${customerName} · ৳${formatPaisaText(totalPaisa)} (Paid ৳${formatPaisaText(paidPaisa)}, Due ৳${formatPaisaText(duePaisa)})`,
@@ -494,7 +511,7 @@ export async function postOwnerFullSaleV2(
     );
   }
 
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -521,7 +538,7 @@ export async function postOwnerFullSaleV2(
  */
 export async function postOwnerFullPurchaseV2(
   scope,
-  { token, ownerSubject, payload, nowMs = Date.now() } = {},
+  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
 ) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Valid purchase JSON payload is required.' };
@@ -601,7 +618,7 @@ export async function postOwnerFullPurchaseV2(
     ? 'Multiple'
     : (rawLegs[0]?.method || (duePaisa > 0 ? 'Credit' : 'Cash'));
 
-  const auth = await authContext(scope, token);
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
 
   const existing = await auth.db.prepare(
@@ -653,7 +670,7 @@ export async function postOwnerFullPurchaseV2(
   }
 
   const purchaseId = nextOwnerRecordId('PUR-V2-', nowMs);
-  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const actorId = formatActorId(ownerSubject, isStaff);
 
   const stmts = [
     auth.db.prepare(`
@@ -664,7 +681,7 @@ export async function postOwnerFullPurchaseV2(
         status, actor_id, created_at_ms, updated_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING sequence, purchase_id
     `).bind(
       purchaseId, operationId, purchaseDate, resolvedSupplierId, supplierName, supplierBillRef,
@@ -683,7 +700,7 @@ export async function postOwnerFullPurchaseV2(
         )
         SELECT p.sequence, ?, ?, ?, ?, ?, ?, ?, ?
         FROM owner_v2_purchases p
-        WHERE p.purchase_id = ? AND ${AUTH}
+        WHERE p.purchase_id = ? AND ${auth.sql}
       `).bind(
         line.lineNumber, line.productId, line.productName, line.unitName,
         line.qtyMicro, line.unitCostPaisa, line.unitSellPaisa, line.lineTotalPaisa,
@@ -694,7 +711,7 @@ export async function postOwnerFullPurchaseV2(
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-          SELECT ?, ? WHERE ${AUTH}
+          SELECT ?, ? WHERE ${auth.sql}
           ON CONFLICT(product_id) DO UPDATE SET
             quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
         `).bind(line.productId, line.qtyMicro, ...auth.bindings),
@@ -704,7 +721,7 @@ export async function postOwnerFullPurchaseV2(
           auth.db.prepare(`
             UPDATE products
             SET purchase_price_text = ?, selling_price_text = ?
-            WHERE product_id = ? AND ${AUTH}
+            WHERE product_id = ? AND ${auth.sql}
           `).bind(formatPaisaText(line.unitCostPaisa), formatPaisaText(line.unitSellPaisa), line.productId, ...auth.bindings),
         );
       }
@@ -716,7 +733,7 @@ export async function postOwnerFullPurchaseV2(
       auth.db.prepare(`
         UPDATE owner_supplier_master
         SET current_due_paisa = current_due_paisa + ?
-        WHERE supplier_id = ? AND ${AUTH}
+        WHERE supplier_id = ? AND ${auth.sql}
       `).bind(duePaisa, resolvedSupplierId, ...auth.bindings),
     );
   }
@@ -730,7 +747,7 @@ export async function postOwnerFullPurchaseV2(
           debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, ?, 0, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         cashEntryId, `pur:${operationId}`, openCashSeq, purchaseDate, purchaseId,
         cashPaidPaisa, `Purchase V2 ${purchaseId} (${supplierName})`, notes, actorId, nowMs,
@@ -751,7 +768,7 @@ export async function postOwnerFullPurchaseV2(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Purchase Payment', ?, 0, ?, ?, ?, ?, ?
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
         `).bind(
           bankEntryId, leg.bankAccountId, purchaseDate, leg.amountPaisa, purchaseId,
           `Purchase V2 ${purchaseId} (${leg.method})`, notes, actorId, nowMs, ...auth.bindings,
@@ -759,7 +776,7 @@ export async function postOwnerFullPurchaseV2(
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa - ?
-          WHERE account_id = ? AND ${AUTH}
+          WHERE account_id = ? AND ${auth.sql}
         `).bind(leg.amountPaisa, leg.bankAccountId, ...auth.bindings),
       );
     }
@@ -773,7 +790,7 @@ export async function postOwnerFullPurchaseV2(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'purchases_v2', 'CREATE_PURCHASE', ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         audId, purchaseId, actorId,
         `Purchase V2 ${purchaseId}: ${supplierName} · ৳${formatPaisaText(totalPaisa)} (Paid ৳${formatPaisaText(paidPaisa)}, Due ৳${formatPaisaText(duePaisa)})`,
@@ -783,7 +800,7 @@ export async function postOwnerFullPurchaseV2(
     );
   }
 
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
     const results = await auth.db.batch(stmts);
@@ -814,7 +831,7 @@ export async function postOwnerFullPurchaseV2(
  */
 export async function postOwnerSupplierPaymentV2(
   scope,
-  { token, ownerSubject, payload, nowMs = Date.now() } = {},
+  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
 ) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Valid supplier payment payload is required.' };
@@ -842,7 +859,7 @@ export async function postOwnerSupplierPaymentV2(
     return { status: 'invalid', message: 'Valid payment method breakdown is required.' };
   }
 
-  const auth = await authContext(scope, token);
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
 
   const existing = await auth.db.prepare(
@@ -892,7 +909,7 @@ export async function postOwnerSupplierPaymentV2(
   const paymentMethod = rawLegs.length > 1 ? 'Split' : (rawLegs[0]?.method || 'Cash');
   const primaryBankId = bankLegs.find(l => l.bankAccountId)?.bankAccountId || '';
   const paymentId = nextOwnerRecordId('SPV-', nowMs);
-  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const actorId = formatActorId(ownerSubject, isStaff);
 
   const stmts = [
     auth.db.prepare(`
@@ -902,7 +919,7 @@ export async function postOwnerSupplierPaymentV2(
         reference_text, notes_text, status, actor_id, created_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Posted', ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING payment_id
     `).bind(
       paymentId, operationId, resolvedSupplierId, supplierName, paidDate,
@@ -912,7 +929,7 @@ export async function postOwnerSupplierPaymentV2(
     auth.db.prepare(`
       UPDATE owner_supplier_master
       SET current_due_paisa = MAX(0, current_due_paisa - ?)
-      WHERE supplier_id = ? AND ${AUTH}
+      WHERE supplier_id = ? AND ${auth.sql}
     `).bind(amountPaisa + discountPaisa, resolvedSupplierId, ...auth.bindings),
   ];
 
@@ -925,7 +942,7 @@ export async function postOwnerSupplierPaymentV2(
           debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, ?, 0, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         cashEntryId, `spay:${operationId}`, openCashSeq, paidDate, paymentId,
         cashPaidPaisa, `Supplier Payment ${paymentId} (${supplierName})`, notes, actorId, nowMs,
@@ -946,7 +963,7 @@ export async function postOwnerSupplierPaymentV2(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Supplier Payment', ?, 0, ?, ?, ?, ?, ?
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
         `).bind(
           bankEntryId, leg.bankAccountId, paidDate, leg.amountPaisa, paymentId,
           `Supplier Payment ${paymentId} (${supplierName} · ${leg.method})`, notes, actorId, nowMs,
@@ -955,7 +972,7 @@ export async function postOwnerSupplierPaymentV2(
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa - ?
-          WHERE account_id = ? AND ${AUTH}
+          WHERE account_id = ? AND ${auth.sql}
         `).bind(leg.amountPaisa, leg.bankAccountId, ...auth.bindings),
       );
     }
@@ -969,7 +986,7 @@ export async function postOwnerSupplierPaymentV2(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'supplier_payment_v2', 'PAY_SUPPLIER', ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         audId, paymentId, actorId,
         `Supplier Payment ${paymentId}: ${supplierName} · ৳${formatPaisaText(amountPaisa)} (${paymentMethod})`,
@@ -979,7 +996,7 @@ export async function postOwnerSupplierPaymentV2(
     );
   }
 
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
     const results = await auth.db.batch(stmts);
@@ -1003,11 +1020,11 @@ export async function postOwnerSupplierPaymentV2(
 }
 
 /** Voids a posted V2 Sale and safely reverses stock, customer due & audit trail. */
-export async function voidOwnerSaleV2(scope, { token, ownerSubject, invoiceId, reason = '', nowMs = Date.now() } = {}) {
+export async function voidOwnerSaleV2(scope, { token, ownerSubject, isStaff = false, invoiceId, reason = '', nowMs = Date.now() } = {}) {
   const cleanId = clean(invoiceId, 48);
   const cleanReason = clean(reason, 250);
   if (!cleanId || cleanReason === null) return { status: 'invalid', message: 'Valid invoiceId is required.' };
-  const auth = await authContext(scope, token);
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
 
   const sale = await auth.db.prepare(
@@ -1022,12 +1039,12 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, invoiceId, r
   const hasStock = await hasTable(auth.db, 'owner_mvp_product_stock');
   const hasCustomerLedger = await hasTable(auth.db, 'owner_customer_ledger');
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
-  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const actorId = formatActorId(ownerSubject, isStaff);
 
   const stmts = [
     auth.db.prepare(`
       UPDATE owner_v2_sales SET status = 'Voided', updated_at_ms = ?
-      WHERE sequence = ? AND status = 'Posted' AND ${AUTH}
+      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql}
       RETURNING invoice_id
     `).bind(nowMs, sale.sequence, ...auth.bindings),
   ];
@@ -1039,7 +1056,7 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, invoiceId, r
         auth.db.prepare(`
           UPDATE owner_mvp_product_stock
           SET quantity_micro = quantity_micro + ?
-          WHERE product_id = ? AND ${AUTH}
+          WHERE product_id = ? AND ${auth.sql}
         `).bind(l.quantity_micro, l.product_id, ...auth.bindings),
       );
     }
@@ -1049,7 +1066,7 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, invoiceId, r
       auth.db.prepare(`
         UPDATE owner_customer_ledger
         SET status = 'Cancelled'
-        WHERE customer_id = ? AND invoice_id = ? AND entry_type = 'Sale' AND status = 'Active' AND ${AUTH}
+        WHERE customer_id = ? AND invoice_id = ? AND entry_type = 'Sale' AND status = 'Active' AND ${auth.sql}
       `).bind(sale.customer_id, cleanId, ...auth.bindings),
     );
   }
@@ -1061,7 +1078,7 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, invoiceId, r
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'pos_v2', 'VOID_SALE', ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
       `).bind(
         audId, cleanId, actorId,
         `Voided POS V2 Sale ${cleanId}${cleanReason ? ` — ${cleanReason}` : ''}`,
@@ -1069,7 +1086,7 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, invoiceId, r
       ),
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
