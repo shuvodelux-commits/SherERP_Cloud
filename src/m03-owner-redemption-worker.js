@@ -42,6 +42,8 @@ import {registerOwnerReturnsEditsRoutes} from './modules/m07-owner-returns-edits
 import {registerOwnerStaffVendorsRoutes} from './modules/m04-owner-staff-vendors-routes.js';
 import {registerOwnerDeleteEngineRoutes} from './modules/m08-owner-delete-engine-routes.js';
 import {registerOwnerPartiesRoutes} from './modules/m03-owner-parties-routes.js';
+import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.js';
+import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from './auth/m04-staff-rbac-policy.js';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -123,6 +125,45 @@ app.post('/api/owner/setup',protect('OWNER_REDEMPTION_ENABLED'),limitBody,async 
 
 const protectLogin=protect('OWNER_LOGIN_ENABLED');
 const cleanProductsEnabled=env=>env.OWNER_CLEAN_PRODUCTS_ENABLED==='true'&&env.OWNER_WRITE_GRANTS_ENABLED==='true';
+const staffRbacEnabled=env=>env?.OWNER_STAFF_RBAC_ENABLED==='true'&&env?.OWNER_STAFF_LOGIN_ENABLED==='true';
+
+// Server-enforced Staff RBAC middleware across /api/owner/* (fail-closed).
+// Owner sessions (__Host-shererp-owner-session) pass through unchanged.
+app.use('/api/owner/*',async(c,next)=>{
+  if(!staffRbacEnabled(c.env))return next();
+  if(getCookie(c,SESSION_COOKIE))return next();
+  const pathname=new URL(c.req.url).pathname;
+  if(pathname.startsWith('/api/owner/staff/'))return next();
+  const staffToken=getCookie(c,STAFF_SESSION_COOKIE);
+  if(!staffToken)return next();
+  const scope=pilotShopConfiguration(c.env);
+  if(!scope||!await pilotShopIdentityMatches(scope)){
+    return c.json({success:false,message:'Staff session unavailable.'},401);
+  }
+  const staffSession=await validateOwnerStaffSession(scope,{
+    selectedShopId:scope.shopId,
+    token:staffToken,
+  }).catch(()=>({authenticated:false}));
+  if(staffSession?.authenticated!==true){
+    setCookie(c,STAFF_SESSION_COOKIE,'',{...COOKIE,maxAge:0});
+    setCookie(c,STAFF_SHOP_COOKIE,'',{...COOKIE,maxAge:0});
+    return c.json({success:false,message:'Staff session required.'},401);
+  }
+  const decision=evaluateStaffRouteAccess(c.req.method,pathname,staffSession);
+  if(!decision.allowed){
+    return c.json({
+      success:false,
+      code:decision.reason==='owner-only'?'OWNER_SESSION_REQUIRED':'STAFF_PERMISSION_DENIED',
+      message:decision.reason==='owner-only'
+        ?'Owner session required for this action.'
+        :'Staff role does not have permission for this module.',
+    },403);
+  }
+  c.set('verifiedStaffSession',staffSession);
+  c.set('verifiedStaffScope',scope);
+  c.set('verifiedStaffToken',staffToken);
+  return next();
+});
 
 /**
  * Explicitly disabled by default. No hosted profile enables this route,
@@ -142,7 +183,8 @@ app.get('/api/owner/support/audit',protectLogin,async c=>{
 app.get('/api/owner/catalog',protectLogin,async c=>{
   if(c.env.OWNER_CATALOG_ENABLED!=='true')return c.notFound();
   const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE));
-  if(!session)return denied(c);
+  const staffSession=!session?c.get('verifiedStaffSession'):null;
+  if(!session&&!staffSession)return denied(c);
   try{
     return c.json(cleanProductsEnabled(c.env)
       ?await readCleanOwnerCatalog(c.env.PLATFORM_PILOT_DB,{withMvpStock:ownerPurchaseEnabled(c.env)})
@@ -380,11 +422,27 @@ app.post('/api/owner/suppliers/:supplierId/cash-pay',protectLogin,limitBody,asyn
 
 async function verifiedOwnerPurchaseContext(c,subject=false,dashboard=false){
   const token=getCookie(c,SESSION_COOKIE);
-  const session=await validateOwnerSession(c.env,token,{includeOwnerSubject:subject,dashboard});
-  const scope=pilotShopConfiguration(c.env);
-  if(!session||!scope||session.shopId!==scope.shopId||
-     !await pilotShopIdentityMatches(scope))return null;
-  return {token,ownerSubject:session.ownerSubject,shopName:session.dashboard?.displayName,scope};
+  if(token){
+    const session=await validateOwnerSession(c.env,token,{includeOwnerSubject:subject,dashboard});
+    const scope=pilotShopConfiguration(c.env);
+    if(!session||!scope||session.shopId!==scope.shopId||
+       !await pilotShopIdentityMatches(scope))return null;
+    return {token,isStaff:false,ownerSubject:session.ownerSubject,shopName:session.dashboard?.displayName,scope};
+  }
+  const staffSession=c.get('verifiedStaffSession');
+  const staffScope=c.get('verifiedStaffScope');
+  const staffToken=c.get('verifiedStaffToken');
+  if(staffSession?.authenticated===true&&staffScope&&staffToken){
+    return {
+      token:staffToken,
+      isStaff:true,
+      staffSession,
+      ownerSubject:`staff:${staffSession.user.id}`,
+      shopName:staffSession.shopId,
+      scope:staffScope,
+    };
+  }
+  return null;
 }
 
 // M03 sole shared Worker integrator. The installed M09 routes are flag-OFF by
@@ -854,10 +912,24 @@ app.get('/app',protectLogin,async c=>{
   return c.body(await reply.text(),200,{'Content-Type':'text/html; charset=utf-8'});
 });
 
+async function hasOwnerOrStaffUiSession(c){
+  const ownerSession=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
+  if(ownerSession)return true;
+  if(!staffRbacEnabled(c.env))return false;
+  const staffToken=getCookie(c,STAFF_SESSION_COOKIE);
+  if(!staffToken)return false;
+  const scope=pilotShopConfiguration(c.env);
+  if(!scope||!await pilotShopIdentityMatches(scope))return false;
+  const staffSession=await validateOwnerStaffSession(scope,{
+    selectedShopId:scope.shopId,
+    token:staffToken,
+  }).catch(()=>({authenticated:false}));
+  return staffSession?.authenticated===true;
+}
+
 const serveHisabiqShell=async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
-  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
-  if(!session)return c.redirect('/',302);
+  if(!await hasOwnerOrStaffUiSession(c))return c.redirect('/',302);
   const assets=c.env.ASSETS;
   if(typeof assets?.fetch!=='function')return unavailable(c);
   const reply=await assets.fetch(new Request(new URL('/hisabiq/index.html',c.req.url)));
@@ -874,8 +946,7 @@ app.get('/hisabiq/',protectLogin,serveHisabiqShell);
 
 app.get('/hisabiq/manifest.webmanifest',protectHisabiqAsset,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
-  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
-  if(!session)return denied(c);
+  if(!await hasOwnerOrStaffUiSession(c))return denied(c);
   const assets=c.env.ASSETS;
   if(typeof assets?.fetch!=='function')return unavailable(c);
   const reply=await assets.fetch(new Request(new URL('/hisabiq/manifest.webmanifest',c.req.url)));
@@ -887,8 +958,7 @@ app.get('/hisabiq/manifest.webmanifest',protectHisabiqAsset,async c=>{
 
 app.get('/hisabiq/sw.js',protectHisabiqAsset,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
-  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
-  if(!session)return denied(c);
+  if(!await hasOwnerOrStaffUiSession(c))return denied(c);
   const assets=c.env.ASSETS;
   if(typeof assets?.fetch!=='function')return unavailable(c);
   const reply=await assets.fetch(new Request(new URL('/hisabiq/sw.js',c.req.url)));
@@ -903,8 +973,7 @@ app.get('/hisabiq/assets/:file',protectHisabiqAsset,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
   const filename=c.req.param('file')||'';
   if(!HISABIQ_ASSET_RE.test(filename)||filename.includes('..'))return c.notFound();
-  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
-  if(!session)return denied(c);
+  if(!await hasOwnerOrStaffUiSession(c))return denied(c);
   const assets=c.env.ASSETS;
   if(typeof assets?.fetch!=='function')return unavailable(c);
   const reply=await assets.fetch(new Request(new URL(`/hisabiq/assets/${filename}`,c.req.url)));
