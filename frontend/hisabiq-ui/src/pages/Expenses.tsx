@@ -43,6 +43,15 @@ import { Eye, Pencil, Ban } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../components/Dialog';
 import { printReport, downloadReport } from '../utils/reportOutput';
 import { availableParties, expenseCategoryRecords, createPreviewExpenseCategory, renamePreviewExpenseCategory, setPreviewExpenseCategoryActive } from '../data/erpDemoStore';
+import {
+  createSherErpExpenseCategory,
+  createSherErpExpensePayee,
+  getHydratedSherErpExpenseSettings,
+  isSherErpLiveModeActive,
+  setSherErpExpenseCategoryStatus,
+  updateSherErpExpenseCategory,
+  updateSherErpExpensePayee,
+} from '../integration/shererp-live-store.ts';
 import type { Expense, Party } from '../types/erp';
 import { taka } from '../utils/currency';
 
@@ -382,7 +391,18 @@ export function Expenses() {
                           {close => <ActionMenuList>
                             <ActionMenuItem icon={Pencil} onClick={() => { close(); setCategoryEditor({previous: category, name: category}); setActionError(''); }}>{text("Edit","সম্পাদনা")}</ActionMenuItem>
                             <ActionMenuDivider />
-                            <ActionMenuItem icon={active ? Ban : CheckCircle2} tone={active ? 'destructive' : 'neutral'} onClick={() => { close(); setPreviewExpenseCategoryActive(category, !active); refreshCategories(n => n + 1); }}>{text(active ? 'Deactivate' : 'Activate',active ? 'বন্ধ করুন' : 'চালু করুন')}</ActionMenuItem><SourceDeleteAction kind="setup"/>
+                            <ActionMenuItem icon={active ? Ban : CheckCircle2} tone={active ? 'destructive' : 'neutral'} onClick={() => {
+                              close();
+                              const nextActive = !active;
+                              setPreviewExpenseCategoryActive(category, nextActive);
+                              if (isSherErpLiveModeActive()) {
+                                const match = getHydratedSherErpExpenseSettings().categories.find(c => c.name.toLowerCase() === category.toLowerCase());
+                                if (match) {
+                                  void setSherErpExpenseCategoryStatus(match.id, nextActive ? 'Active' : 'Inactive');
+                                }
+                              }
+                              refreshCategories(n => n + 1);
+                            }}>{text(active ? 'Deactivate' : 'Activate',active ? 'বন্ধ করুন' : 'চালু করুন')}</ActionMenuItem><SourceDeleteAction kind="setup"/>
                           </ActionMenuList>}
                         </FloatingPanel>
                       </TableCell>
@@ -550,7 +570,29 @@ export function Expenses() {
       <Dialog open={!!categoryEditor} onOpenChange={open => !open && setCategoryEditor(null)}>
         <DialogContent role="dialog" aria-label={text("Expense category editor","খরচের ধরন বদলান")} className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{categoryEditor?.previous ? text('Edit category','ধরন বদলান') : text('Add category','ধরন যোগ করুন')}</DialogTitle><DialogDescription>{text('Choose a short name · খরচের ধরন','সহজ ছোট নাম দিন।')}</DialogDescription></DialogHeader>
-          <form onSubmit={event => { event.preventDefault(); if (!categoryEditor) return; try { if (categoryEditor.previous) renamePreviewExpenseCategory(categoryEditor.previous, categoryEditor.name); else createPreviewExpenseCategory(categoryEditor.name); refreshCategories(n => n + 1); setCategoryEditor(null); } catch(e) { setActionError(e instanceof Error ? e.message : text('Could not save category.','খরচের ধরন রাখা যায়নি।')); } }} className="space-y-3">
+          <form onSubmit={event => {
+            event.preventDefault();
+            if (!categoryEditor) return;
+            try {
+              const nextName = categoryEditor.name.trim();
+              if (categoryEditor.previous) {
+                renamePreviewExpenseCategory(categoryEditor.previous, nextName);
+                if (isSherErpLiveModeActive()) {
+                  const match = getHydratedSherErpExpenseSettings().categories.find(c => c.name.toLowerCase() === categoryEditor.previous!.toLowerCase());
+                  if (match) void updateSherErpExpenseCategory(match.id, { name: nextName });
+                }
+              } else {
+                createPreviewExpenseCategory(nextName);
+                if (isSherErpLiveModeActive()) {
+                  void createSherErpExpenseCategory({ name: nextName });
+                }
+              }
+              refreshCategories(n => n + 1);
+              setCategoryEditor(null);
+            } catch(e) {
+              setActionError(e instanceof Error ? e.message : text('Could not save category.','খরচের ধরন রাখা যায়নি।'));
+            }
+          }} className="space-y-3">
             <label className="block space-y-1 text-xs font-medium text-ink">{text('Category name','ধরনের নাম')}<Input autoFocus aria-label={text("Category name","খরচের ধরনের নাম")} value={categoryEditor?.name ?? ''} onChange={event => setCategoryEditor(current => current ? {...current, name: event.target.value} : null)} /></label>
             {actionError && <p role="alert" className="text-xs text-danger">{actionError}</p>}
             <DialogFooter><Button type="button" variant="outline" onClick={() => setCategoryEditor(null)}>{text('Cancel','বাতিল')}</Button><Button type="submit">{text('Save category','ধরন সংরক্ষণ')}</Button></DialogFooter>
@@ -560,7 +602,18 @@ export function Expenses() {
       {recoveryDelete.dialog}
       <PartyEditorDialog open={!!payeeEditor} party={payeeEditor?.party} defaultRole="Payee" onClose={() => setPayeeEditor(null)} onSave={(party, openings) => {
         if (!party.roles.includes('Payee') && !party.roles.includes('Vendor')) throw new Error(text('Keep the Payee or Vendor relationship for expense entries.','খরচের জন্য প্রাপক বা ভেন্ডর পরিচয় রাখুন।'));
-        if (payeeEditor?.party) dispatchPartyPreview({type: 'update-party', id: payeeEditor.party.id, patch: party, openings}); else dispatchPartyPreview({type: 'create-party', party, openings});
+        if (payeeEditor?.party) {
+          dispatchPartyPreview({type: 'update-party', id: payeeEditor.party.id, patch: party, openings});
+          if (isSherErpLiveModeActive()) {
+            const match = getHydratedSherErpExpenseSettings().payees.find(p => p.id === payeeEditor.party!.id || p.name.toLowerCase() === payeeEditor.party!.name.toLowerCase());
+            if (match) void updateSherErpExpensePayee(match.id, { name: party.name, phone: party.phone });
+          }
+        } else {
+          dispatchPartyPreview({type: 'create-party', party, openings});
+          if (isSherErpLiveModeActive()) {
+            void createSherErpExpensePayee({ name: party.name, phone: party.phone });
+          }
+        }
       }} />
       <Dialog open={!!cancelling} onOpenChange={open => !open && setCancelling(null)}>
         <DialogContent role="dialog" aria-label={text("Cancel expense preview","খরচের প্রিভিউ বাতিল")} className="max-h-[92dvh] overflow-y-auto sm:max-w-md">

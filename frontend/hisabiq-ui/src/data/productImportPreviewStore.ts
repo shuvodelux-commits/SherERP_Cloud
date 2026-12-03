@@ -24,8 +24,8 @@ export const getProductImportPreviewSnapshot=():ProductImportPreviewSnapshot=>sn
 export function subscribeProductImportPreview(listener:()=>void):()=>void {
  listeners.add(listener);return ()=>{listeners.delete(listener);};
 }
-let productWriteHook: ((kind: 'upsert' | 'inventory', product: Product) => void) | null = null;
-export function setProductWriteHook(hook: ((kind: 'upsert' | 'inventory', product: Product) => void) | null): void {
+let productWriteHook: ((kind: 'upsert' | 'update' | 'inventory', product: Product) => void) | null = null;
+export function setProductWriteHook(hook: ((kind: 'upsert' | 'update' | 'inventory', product: Product) => void) | null): void {
  productWriteHook = hook;
 }
 let productImportWriteHook: ((plan: ProductImportPlan) => void) | null = null;
@@ -241,6 +241,7 @@ export function upsertBundlePreview(
 export function upsertProductPreview(product:Product,lot?:StockLot,movement?:StockMovement):void {
  if(product.kind==='Bundle'||snapshot.products.some(item=>item.id===product.id&&item.kind==='Bundle'))
   throw new Error('Bundle products must be edited through the versioned Bundle editor.');
+ const existed=snapshot.products.some(p=>p.id===product.id);
  const products=snapshot.products.filter(p=>p.id!==product.id);
  if(products.some(p=>skuKey(p.sku)===skuKey(product.sku)))throw new Error('Product SKU already exists.');
  if(Boolean(lot)!==Boolean(movement))throw new Error('Opening lot and movement must be paired.');
@@ -248,7 +249,7 @@ export function upsertProductPreview(product:Product,lot?:StockLot,movement?:Sto
  publish({revision:snapshot.revision+1,appliedSessionIds:snapshot.appliedSessionIds,
   products:[{...product},...products],lots:lot?[{...lot},...snapshot.lots]:snapshot.lots,
   movements:movement?[{...movement},...snapshot.movements]:snapshot.movements,bundleVersions:snapshot.bundleVersions,bundleSaleReferences:snapshot.bundleSaleReferences});
- productWriteHook?.('upsert', product);
+ productWriteHook?.(existed ? 'update' : 'upsert', product);
 }
 /** Keep stock corrections and manually received lots visible after Product-page navigation. */
 export function updateProductInventoryPreview(product:Product,lots:readonly StockLot[],movements:readonly StockMovement[]):void {

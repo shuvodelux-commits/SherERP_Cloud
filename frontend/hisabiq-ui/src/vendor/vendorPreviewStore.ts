@@ -35,6 +35,14 @@ export function subscribeVendorPreview(listener:()=>void):()=>void {
  return ()=>{listeners.delete(listener);};
 }
 const notify=()=>{for(const f of listeners)f();};
+let vendorWriteHook:((command:VendorPreviewCommand)=>void)|null=null;
+export function setVendorWriteHook(hook:((command:VendorPreviewCommand)=>void)|null):void {
+ vendorWriteHook=hook;
+}
+export function hydrateVendorInventory(inventory:Record<string,number>):void {
+ state={...state,inventory:{...inventory},revision:state.revision+1};
+ notify();
+}
 export function dispatchVendorPreview(command:VendorPreviewCommand):VendorPreviewState {
  // Use current identity membership; Quick Add role changes remain visible.
  const parties=identities();
@@ -43,6 +51,7 @@ export function dispatchVendorPreview(command:VendorPreviewCommand):VendorPrevie
  if(state.operations.includes(command.operationId))return state;
  state=next;
  notify();
+ vendorWriteHook?.(command);
  return state;
 }
 export function resetVendorPreviewForTest():void {

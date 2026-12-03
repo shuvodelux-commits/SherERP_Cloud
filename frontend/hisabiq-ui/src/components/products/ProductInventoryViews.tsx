@@ -1,9 +1,11 @@
 import {RowActionMenu} from '../layout/RowActionMenu';
 import {SourceDeleteAction} from '../../deletion/SourceDeleteAction';
 import { AppSelect } from '../AppSelect';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Button } from '../Button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
+import { Input } from '../Input';
 import { StatusBadge, type StatusTone } from '../StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../Table';
 import type { Product, StockLot, StockMovement, StockMovementType } from '../../types/erp';
@@ -40,16 +42,21 @@ export function StockLotsView({
   lots,
   productFilter,
   onProductFilter,
-  onAdjust
+  onAdjust,
+  onCorrectLotCost
 }: {
   products: Product[];
   lots: StockLot[];
   productFilter: string;
   onProductFilter: (productId: string) => void;
   onAdjust: (product: Product) => void;
+  onCorrectLotCost?: (lot: StockLot, unitCost: number, reason: string) => void;
 }) {
   const {language}=useUiCopy();
   const pl=(english:string)=>productInventoryLabel(language,english);
+  const [costTarget, setCostTarget] = useState<StockLot | null>(null);
+  const [costValue, setCostValue] = useState('');
+  const [costReason, setCostReason] = useState('');
   const filtered = useMemo(
     () => lots.filter((lot) => !productFilter || lot.productId === productFilter),
     [lots, productFilter]
@@ -128,7 +135,19 @@ export function StockLotsView({
                   <TableCell className="py-2 text-ink-600">{lot.receivedAt}</TableCell>
                   <TableCell className="py-2 text-right text-ink-600">{formatStock({ ...product, stock: lot.quantity })}</TableCell>
                   <TableCell className="py-2 text-right font-medium text-ink">{formatStock({ ...product, stock: lot.available })}</TableCell>
-                  <TableCell className="py-2 text-right text-ink-600">{taka(lot.unitCost, lot.unitCost % 1 ? 2 : 0)}/{product.unit}</TableCell>
+                  <TableCell className="py-2 text-right text-ink-600">
+                    <span>{taka(lot.unitCost, lot.unitCost % 1 ? 2 : 0)}/{product.unit}</span>
+                    {onCorrectLotCost && (
+                      <button
+                        type="button"
+                        data-lot-correct-cost={lot.id}
+                        onClick={() => { setCostTarget(lot); setCostValue(String(lot.unitCost || '')); setCostReason(''); }}
+                        className="ml-2 text-[11px] font-medium text-teal-700 hover:underline"
+                      >
+                        {lot.unitCost <= 0 ? pl('Set cost') : pl('Edit')}
+                      </button>
+                    )}
+                  </TableCell>
                   <TableCell className="py-2 text-right text-ink-600">
                     <span>{taka(sellingPriceForStockLot(product,lot,product.unit))}/{product.unit}</span>
                     {(product.useDefaultPriceForAllLots || lot.source === 'Opening' || lot.sellingPrice === undefined) &&
@@ -153,6 +172,51 @@ export function StockLotsView({
 
         {filtered.length === 0 && <p className="px-4 py-10 text-center text-sm text-ink-500">{pl("No stock lots match this product.")}</p>}
       </div>
+
+      <Dialog open={Boolean(costTarget)} onOpenChange={open => { if (!open) setCostTarget(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{pl('Correct lot unit cost')} · {costTarget?.label}</DialogTitle>
+            <DialogDescription>{pl('Updates FIFO lot cost and recalculates historical COGS.')}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <label className="block text-xs font-medium text-ink-700">
+              {pl('Unit cost (৳)')}
+              <Input
+                className="mt-1 text-right"
+                inputMode="decimal"
+                value={costValue}
+                onChange={e => setCostValue(e.target.value.replace(/[^\d.]/g, ''))}
+                placeholder="0.00"
+              />
+            </label>
+            <label className="block text-xs font-medium text-ink-700">
+              {pl('Reason (optional)')}
+              <Input
+                className="mt-1"
+                value={costReason}
+                onChange={e => setCostReason(e.target.value)}
+                placeholder={pl('Supplier invoice cost confirmed')}
+              />
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCostTarget(null)}>{pl('Cancel')}</Button>
+            <Button
+              disabled={!(Number(costValue) > 0)}
+              onClick={() => {
+                if (!costTarget || !onCorrectLotCost) return;
+                const parsed = Number(costValue);
+                if (!(parsed > 0)) return;
+                onCorrectLotCost(costTarget, parsed, costReason.trim());
+                setCostTarget(null);
+              }}
+            >
+              {pl('Save cost')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

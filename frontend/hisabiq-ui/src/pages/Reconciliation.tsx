@@ -5,8 +5,13 @@ import {useSearchParams} from 'react-router-dom';
 import {AppDatePicker} from '../components/AppDateRangePicker';
 import {expenseDateIso,formatDay} from '../utils/dateRange';
 import {reconciliationMatchError,canCompleteReconciliation,reconciliationCsv} from '../utils/reconciliation';
+import {
+  fetchSherErpCashReconciliationRows,
+  isSherErpLiveModeActive,
+  saveSherErpCashReconciliationExplanation,
+} from '../integration/shererp-live-store.ts';
 import { AppSelect } from '../components/AppSelect';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownToLine,
   CheckCircle2,
@@ -173,6 +178,36 @@ export function Reconciliation() {
   const [accountId, setAccountId] = useState(()=>reconciliationAccounts.find(item=>item.id===params.get('accountId')||item.name===params.get('account'))?.id??reconciliationAccounts[0].id);
   const [history,setHistory]=useState(reconciliationHistory);
   const [historyItem,setHistoryItem]=useState<(typeof reconciliationHistory)[number]|null>(null);
+  const [liveCashRows, setLiveCashRows] = useState<Array<{ sessionId: string; date: string; variance: number; status: string }>>([]);
+
+  useEffect(() => {
+    if (!isSherErpLiveModeActive()) return;
+    let active = true;
+    void fetchSherErpCashReconciliationRows().then(res => {
+      if (!active || !res.ok || !res.data) return;
+      const raw = Array.isArray(res.data)
+        ? res.data
+        : Array.isArray((res.data as Record<string, unknown>).rows)
+          ? ((res.data as Record<string, unknown>).rows as unknown[])
+          : [];
+      const mapped = raw
+        .map(item => {
+          if (!item || typeof item !== 'object') return null;
+          const r = item as Record<string, unknown>;
+          const sessionId = String(r.sessionId ?? r.session_id ?? r.id ?? '');
+          if (!sessionId) return null;
+          return {
+            sessionId,
+            date: String(r.businessDate ?? r.date ?? ''),
+            variance: Number(r.variance ?? r.difference ?? 0) || 0,
+            status: String(r.status ?? 'Pending'),
+          };
+        })
+        .filter((x): x is { sessionId: string; date: string; variance: number; status: string } => x !== null);
+      setLiveCashRows(mapped);
+    });
+    return () => { active = false; };
+  }, []);
   const [completed,setCompleted]=useState<Record<string,boolean>>({});
   const [showRows,setShowRows]=useState(false);
   const [statement, setStatement] = useState<StatementTransaction[]>(seedStatement);
@@ -393,6 +428,14 @@ export function Reconciliation() {
                 disabled={!canFinish} title={canFinish?'Save this sample review':'Match every statement row and resolve the balance difference first'}
                 onClick={() => {
                   if(!canFinish)return;
+                  if (isSherErpLiveModeActive() && liveCashRows[0]) {
+                    const matchedEntryIds = statement.filter(s => s.accountId === accountId && s.status === 'Matched').map(s => s.id);
+                    void saveSherErpCashReconciliationExplanation({
+                      sessionId: liveCashRows[0].sessionId,
+                      phase: 'closing',
+                      entryIds: matchedEntryIds,
+                    });
+                  }
                   setHistory(items=>[{id:'PREVIEW-'+Date.now(),accountId,accountName:account.name,period:'Sample statement review',statementFile:statementFile[accountId]??'Sample',statementClosing,erpClosing,matched:matchedCount,review:0,status:'Completed'},...items]);
                   setCompleted(current=>({...current,[accountId]:true}));setTab('history');toast.success(text('Review saved in this preview','নমুনা যাচাই সংরক্ষিত হয়েছে'));
                 }}>

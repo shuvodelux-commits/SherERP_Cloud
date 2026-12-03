@@ -26,7 +26,12 @@ import { ProductSettings } from '../components/products/ProductSettings';
 import { availableProducts, availableProductCategories, availableStockLots, availableStockMovements } from '../data/erpDemoStore';
 import {planProductImport,resolveProductDecisions} from '../import/productImport.ts';
 import {commitProductImportPreview,getProductImportPreviewSnapshot,upsertProductPreview,upsertBundlePreview,getBundleVersion,deleteBundlePreview,subscribeProductImportPreview} from '../data/productImportPreviewStore.ts';
-import { persistSherErpSerialRegister } from '../integration/shererp-live-store.ts';
+import {
+  correctSherErpLotCost,
+  isSherErpLiveModeActive,
+  persistSherErpSerialRegister,
+  setSherErpProductStatus,
+} from '../integration/shererp-live-store.ts';
 import {getBundleProjection,bundleInventoryValue} from '../bundles/bundleProjection';
 import { productOffers as seedOffers } from '../data/productOffers';
 import { salesInvoices } from '../data/sales';
@@ -678,7 +683,13 @@ export function Products() {
                         }else setList((items) => [copy, ...items]);
                         toast.success(`${p.name} ${pl('duplicated')}`, { description: pl('Product settings copied with zero opening stock.') });
                       }}
-                      onToggle={() => setList((items) => items.map((item) => item.id === p.id ? { ...item, active: !item.active } : item))}
+                      onToggle={() => {
+                        const nextActive = !p.active;
+                        setList((items) => items.map((item) => item.id === p.id ? { ...item, active: nextActive } : item));
+                        if (isSherErpLiveModeActive()) {
+                          void setSherErpProductStatus(p.id, nextActive ? 'Active' : 'Inactive');
+                        }
+                      }}
                       onDelete={()=>recoveryDelete.request({kind:'product',id:p.id,label:p.name,revision:JSON.stringify({id:p.id,product:getProductImportPreviewSnapshot().products.find(item=>item.id===p.id),versions:getProductImportPreviewSnapshot().bundleVersions.filter(v=>v.bundleProductId===p.id)}),onDeleted:()=>setList(availableProducts())})}
                     />
                   </TableCell>
@@ -725,6 +736,17 @@ export function Products() {
           productFilter={inventoryProductFilter}
           onProductFilter={setInventoryProductFilter}
           onAdjust={setAdjustProduct}
+          onCorrectLotCost={(lot, unitCost, reason) => {
+            setLots(current => current.map(item => (item.id === lot.id ? { ...item, unitCost } : item)));
+            if (isSherErpLiveModeActive()) {
+              void correctSherErpLotCost({ lotId: lot.id, unitCost, reason }).then(res => {
+                if (res.ok) toast.success(pl('Lot cost updated'));
+                else toast.error(res.message || pl('Could not update lot cost'));
+              });
+            } else {
+              toast.success(pl('Lot cost updated'));
+            }
+          }}
         />
       )}
 
