@@ -1665,12 +1665,31 @@ function installWriteHooks(): void {
   });
 
   setSalesWriteHook((key, snap, prev) => {
-    if (key === 'drafts' && snap.drafts[0]) {
-      sendOwnerWrite(
-        '/api/owner/pos/drafts',
-        { ...snap.drafts[0] },
-        true,
-      );
+    if (key === 'drafts') {
+      if (snap.drafts.length > prev.drafts.length) {
+        const added = snap.drafts.find(d => !prev.drafts.some(p => p.id === d.id)) ?? snap.drafts[0];
+        if (added) sendOwnerWrite('/api/owner/pos/drafts', { ...added }, true);
+      } else if (snap.drafts.length < prev.drafts.length) {
+        const removed = prev.drafts.find(p => !snap.drafts.some(d => d.id === p.id));
+        if (removed) {
+          sendOwnerWrite('/api/owner/pos/drafts/delete', {
+            draftId: removed.id,
+            reason: 'Deleted from POS drafts',
+          });
+        }
+      } else {
+        const prevById = new Map(prev.drafts.map(d => [d.id, d]));
+        const changed = snap.drafts.find(d => {
+          const old = prevById.get(d.id);
+          return old && JSON.stringify(old) !== JSON.stringify(d);
+        });
+        if (changed) {
+          sendOwnerWrite('/api/owner/pos/drafts/update', {
+            draftId: changed.id,
+            payload: { ...changed },
+          });
+        }
+      }
     } else if (key === 'invoices') {
       const prevById = new Map(prev.invoices.map(inv => [inv.id, inv]));
       const changed = snap.invoices.find(inv => {
@@ -1928,6 +1947,33 @@ function installWriteHooks(): void {
     sendOwnerWrite('/api/owner/recycle-bin/restore', {
       kind: backendKind,
       recordId: record.sourceId,
+    });
+  });
+
+  recoveryStore.setDeleteHook(record => {
+    const kindToDeleteModule: Record<string, string> = {
+      product: 'product',
+      sale: 'sale',
+      purchase: 'purchase',
+      expense: 'expense',
+      supplier: 'supplier',
+      customer: 'customers',
+      vendor: 'vendor',
+      bank: 'bank',
+      finance: 'finance',
+    };
+    if (record.kind === 'sales-draft') {
+      sendOwnerWrite('/api/owner/pos/drafts/delete', {
+        draftId: record.sourceId,
+        reason: 'Moved to Recycle Bin',
+      });
+      return;
+    }
+    const moduleKey = kindToDeleteModule[record.kind];
+    if (!moduleKey) return;
+    sendOwnerWrite(`/api/owner/delete-engine/${encodeURIComponent(moduleKey)}`, {
+      recordId: record.sourceId,
+      reason: 'Deleted via HisabIQ UI',
     });
   });
 
@@ -2307,6 +2353,37 @@ async function sendOwnerJsonRequest<T = Record<string, unknown>>(
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(payload),
+    });
+    const body = asRecord(await res.json().catch(() => null)) ?? {};
+    const ok = res.ok && body.success !== false;
+    return {
+      ok,
+      status: res.status,
+      data: (body.data ?? body) as T,
+      message: asString(body.message ?? body.error) || undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      message: err instanceof Error ? err.message : 'Network error',
+    };
+  }
+}
+
+async function sendOwnerGetJsonRequest<T = Record<string, unknown>>(
+  endpoint: string,
+): Promise<SherErpApiResult<T>> {
+  if (!liveModeActive) return { ok: false, status: 0, message: 'Live mode is not active.' };
+  const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!fetchImpl || !activeIsOnline()) {
+    return { ok: false, status: 0, message: 'This action requires an active online connection.' };
+  }
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
     });
     const body = asRecord(await res.json().catch(() => null)) ?? {};
     const ok = res.ok && body.success !== false;
@@ -2726,6 +2803,158 @@ export function transitionSherErpChequeStatus(payload: {
   reason?: string;
 }): Promise<SherErpApiResult<{ chequeId: string; chequeStatus: string; bankEntryId?: string }>> {
   return sendOwnerJsonRequest('/api/owner/cheques/status', payload);
+}
+
+// --- Tier 3: Authoritative D1 Reports, Daybook, Delete/Edit Engines, POS Drafts & Import ---
+
+export function fetchSherErpReportsBootstrap(): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerGetJsonRequest('/api/owner/reports/bootstrap');
+}
+
+export function fetchSherErpSalesReport(filters: {
+  from?: string;
+  to?: string;
+  search?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/reports/sales', filters);
+}
+
+export function fetchSherErpPurchaseReport(filters: {
+  from?: string;
+  to?: string;
+  search?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/reports/purchase', filters);
+}
+
+export function fetchSherErpProfitReport(filters: {
+  from?: string;
+  to?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/reports/profit', filters);
+}
+
+export function fetchSherErpStockReport(): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerGetJsonRequest('/api/owner/reports/stock');
+}
+
+export function fetchSherErpCashBankReport(filters: {
+  from?: string;
+  to?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/reports/cash-bank', filters);
+}
+
+export function fetchSherErpBalanceSheetReport(filters: {
+  asOf?: string;
+} = {}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/reports/balance-sheet', filters);
+}
+
+export function fetchSherErpDaybookBootstrap(): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerGetJsonRequest('/api/owner/daybook/bootstrap');
+}
+
+export function fetchSherErpDaybookTransactions(filters: {
+  from?: string;
+  to?: string;
+  module?: string;
+  search?: string;
+  showDeleted?: boolean;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/daybook/transactions', filters);
+}
+
+export function fetchSherErpDeleteEngineModules(): Promise<SherErpApiResult<unknown>> {
+  return sendOwnerGetJsonRequest('/api/owner/delete-engine/modules');
+}
+
+export function fetchSherErpDeletedRecords(moduleKey = ''): Promise<SherErpApiResult<unknown>> {
+  return moduleKey
+    ? sendOwnerJsonRequest('/api/owner/delete-engine/deleted/query', { module: moduleKey })
+    : sendOwnerGetJsonRequest('/api/owner/delete-engine/deleted');
+}
+
+export function deleteSherErpRecordByModule(payload: {
+  moduleKey: string;
+  recordId: string;
+  reason?: string;
+  clearStock?: boolean;
+}): Promise<SherErpApiResult<{ deleteId: string; recordId: string; moduleKey: string; deleted: boolean }>> {
+  return sendOwnerJsonRequest(`/api/owner/delete-engine/${encodeURIComponent(payload.moduleKey)}`, {
+    recordId: payload.recordId,
+    reason: payload.reason || '',
+    clearStock: payload.clearStock === true,
+  });
+}
+
+export function deleteSherErpDaybookRecord(payload: {
+  moduleKey: string;
+  recordId: string;
+  reason?: string;
+}): Promise<SherErpApiResult<{ deleteId: string; recordId: string; moduleKey: string; deleted: boolean }>> {
+  return sendOwnerJsonRequest('/api/owner/delete-engine/daybook', {
+    moduleKey: payload.moduleKey,
+    recordId: payload.recordId,
+    reason: payload.reason || '',
+  });
+}
+
+export function fetchSherErpEditableRecord(
+  kind: string,
+  recordId: string,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerGetJsonRequest(`/api/owner/edit-engine/${encodeURIComponent(kind)}/${encodeURIComponent(recordId)}`);
+}
+
+export function updateSherErpEditableRecord(payload: {
+  kind: string;
+  recordId: string;
+  payload: Record<string, unknown>;
+}): Promise<SherErpApiResult<{ kind: string; recordId: string; auditId?: string }>> {
+  return sendOwnerJsonRequest(`/api/owner/edit-engine/${encodeURIComponent(payload.kind)}/update`, {
+    recordId: payload.recordId,
+    payload: payload.payload,
+  });
+}
+
+export function updateSherErpPosDraft(payload: {
+  draftId: string;
+  version?: number;
+  payload: Record<string, unknown>;
+}): Promise<SherErpApiResult<{ draftId: string; draftNo?: string; version?: number }>> {
+  return sendOwnerJsonRequest('/api/owner/pos/drafts/update', payload);
+}
+
+export function deleteSherErpPosDraft(payload: {
+  draftId: string;
+  version?: number;
+  reason?: string;
+}): Promise<SherErpApiResult<{ draftId: string; deleted: boolean }>> {
+  return sendOwnerJsonRequest('/api/owner/pos/drafts/delete', payload);
+}
+
+export function fetchSherErpPosPhoneHistory(payload: {
+  phone?: string;
+  customerId?: string;
+}): Promise<SherErpApiResult<unknown>> {
+  return sendOwnerJsonRequest('/api/owner/pos/phone-history', payload);
+}
+
+export function fetchSherErpPosProfitPreview(
+  payload: Record<string, unknown>,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/pos/profit-preview', payload);
+}
+
+export function previewSherErpImport(
+  payload: Record<string, unknown>,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/import/preview', payload);
+}
+
+export function fetchSherErpImportBatches(): Promise<SherErpApiResult<unknown>> {
+  return sendOwnerGetJsonRequest('/api/owner/import/batches');
 }
 
 export async function hydrateSherErpLiveStores(

@@ -38,12 +38,30 @@ const {
   createSherErpProductCategory,
   createSherErpProductUnit,
   createSherErpRole,
+  deleteSherErpDaybookRecord,
+  deleteSherErpPosDraft,
   deleteSherErpProductCategory,
   deleteSherErpProductUnit,
+  deleteSherErpRecordByModule,
   deleteSherErpRole,
   deleteSherErpStaffUser,
+  fetchSherErpBalanceSheetReport,
+  fetchSherErpCashBankReport,
   fetchSherErpCashReconciliationCandidates,
   fetchSherErpCashReconciliationRows,
+  fetchSherErpDaybookBootstrap,
+  fetchSherErpDaybookTransactions,
+  fetchSherErpDeleteEngineModules,
+  fetchSherErpDeletedRecords,
+  fetchSherErpEditableRecord,
+  fetchSherErpImportBatches,
+  fetchSherErpPosPhoneHistory,
+  fetchSherErpPosProfitPreview,
+  fetchSherErpProfitReport,
+  fetchSherErpPurchaseReport,
+  fetchSherErpReportsBootstrap,
+  fetchSherErpSalesReport,
+  fetchSherErpStockReport,
   getHydratedSherErpCashSession,
   getHydratedSherErpExpenseSettings,
   getHydratedSherErpNextCashOpening,
@@ -62,6 +80,7 @@ const {
   persistSherErpSerialStatus,
   persistSherErpWarrantyCaseCreate,
   persistSherErpWarrantyCaseStatus,
+  previewSherErpImport,
   refundSherErpCustomerAdvance,
   reissueSherErpStaffInvite,
   removeSherErpInvoiceLogo,
@@ -80,8 +99,10 @@ const {
   transitionSherErpChequeStatus,
   transitionSherErpQuotationStatus,
   updateSherErpCheque,
+  updateSherErpEditableRecord,
   updateSherErpExpenseCategory,
   updateSherErpExpensePayee,
+  updateSherErpPosDraft,
   updateSherErpProductCategory,
   updateSherErpProductUnit,
   updateSherErpRole,
@@ -1103,6 +1124,93 @@ test('P1 Quotations & Cheque Register UI live-store hydration, write hooks, 1-cl
     '/api/owner/cheques',
     '/api/owner/cheques/update',
     '/api/owner/cheques/status',
+  ]) {
+    assert.ok(seen.some(s => s.url === expectedUrl), `Expected call to ${expectedUrl}`);
+  }
+});
+
+test('Tier 3 UI Gaps & Reports 7-tab redesign: Authoritative D1 Reports, Daybook, Delete/Edit Engines, POS Drafts update/delete, Import helpers, and single 7-tab Reports UI', async () => {
+  const { readFileSync } = await import('node:fs');
+  const reportsSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Reports.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(reportsSrc, /\bReportsNav\b/, 'Reports.tsx must not render the legacy dual-row ReportsNav');
+  assert.doesNotMatch(reportsSrc, /\bSalesProfitExperiment\b/, 'Reports.tsx must not render Sales experiment tab');
+  assert.match(reportsSrc, /data-reports-main-tabs=/);
+  assert.match(reportsSrc, /data-d1-profit-loss=/);
+  assert.match(reportsSrc, /data-d1-balance-sheet=/);
+
+  const db = createMemoryOfflineDb();
+  const seen = [];
+  const fetchImpl = async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    seen.push({ url, method, body });
+    if (url === '/api/owner/dashboard') return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    if (url === '/api/owner/catalog') return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    return new Response(JSON.stringify({ success: true, data: { ok: true, rows: [], totals: { grossSales: 5000, netProfit: 1200 } } }), { status: 200 });
+  };
+
+  const hydrated = await hydrateSherErpLiveStores({ db, fetchImpl, isOnline: () => true });
+  assert.equal(hydrated.status, 'ok');
+
+  // Authoritative D1 Reports
+  assert.equal((await fetchSherErpReportsBootstrap()).ok, true);
+  assert.equal((await fetchSherErpSalesReport({ from: '2026-12-01', to: '2026-12-03' })).ok, true);
+  assert.equal((await fetchSherErpPurchaseReport({ from: '2026-12-01', to: '2026-12-03' })).ok, true);
+  assert.equal((await fetchSherErpProfitReport({ from: '2026-12-01', to: '2026-12-03' })).ok, true);
+  assert.equal((await fetchSherErpStockReport()).ok, true);
+  assert.equal((await fetchSherErpCashBankReport({ from: '2026-12-01', to: '2026-12-03' })).ok, true);
+  assert.equal((await fetchSherErpBalanceSheetReport({ asOf: '2026-12-03' })).ok, true);
+
+  // Authoritative D1 Daybook
+  assert.equal((await fetchSherErpDaybookBootstrap()).ok, true);
+  assert.equal((await fetchSherErpDaybookTransactions({ from: '2026-12-03', to: '2026-12-03' })).ok, true);
+
+  // Audited Delete & Edit Engines
+  assert.equal((await fetchSherErpDeleteEngineModules()).ok, true);
+  assert.equal((await fetchSherErpDeletedRecords()).ok, true);
+  assert.equal((await fetchSherErpDeletedRecords('sales')).ok, true);
+  assert.equal((await deleteSherErpRecordByModule({ moduleKey: 'expense', recordId: 'EXP-1', reason: 'Duplicate' })).ok, true);
+  assert.equal((await deleteSherErpDaybookRecord({ moduleKey: 'sales', recordId: 'INV-1', reason: 'Entered twice' })).ok, true);
+  assert.equal((await fetchSherErpEditableRecord('customer-payment', 'CP-1')).ok, true);
+  assert.equal((await updateSherErpEditableRecord({ kind: 'customer-payment', recordId: 'CP-1', payload: { amount: 500 } })).ok, true);
+
+  // POS Drafts update/delete (both direct helpers and sales store hook), phone history, profit preview & import helpers
+  updateSalesPreview('drafts', () => [{ id: 'DRF-1', label: 'Draft 1', savedAt: '03 Dec 2026', items: 1, total: 500, lines: [] }]);
+  updateSalesPreview('drafts', items => items.map(d => ({ ...d, total: 650 })));
+  updateSalesPreview('drafts', () => []);
+  assert.equal((await updateSherErpPosDraft({ draftId: 'DRF-1', version: 1, payload: { total: 650 } })).ok, true);
+  assert.equal((await deleteSherErpPosDraft({ draftId: 'DRF-1', version: 2, reason: 'Cancelled' })).ok, true);
+  assert.equal((await fetchSherErpPosPhoneHistory({ phone: '01711000222' })).ok, true);
+  assert.equal((await fetchSherErpPosProfitPreview({ items: [{ productId: 'PRD-1', qty: 1, rate: 500 }] })).ok, true);
+  assert.equal((await previewSherErpImport({ importKind: 'products', rows: [] })).ok, true);
+  assert.equal((await fetchSherErpImportBatches()).ok, true);
+
+  await new Promise(r => setTimeout(r, 25));
+
+  for (const expectedUrl of [
+    '/api/owner/reports/bootstrap',
+    '/api/owner/reports/sales',
+    '/api/owner/reports/purchase',
+    '/api/owner/reports/profit',
+    '/api/owner/reports/stock',
+    '/api/owner/reports/cash-bank',
+    '/api/owner/reports/balance-sheet',
+    '/api/owner/daybook/bootstrap',
+    '/api/owner/daybook/transactions',
+    '/api/owner/delete-engine/modules',
+    '/api/owner/delete-engine/deleted',
+    '/api/owner/delete-engine/deleted/query',
+    '/api/owner/delete-engine/expense',
+    '/api/owner/delete-engine/daybook',
+    '/api/owner/edit-engine/customer-payment/CP-1',
+    '/api/owner/edit-engine/customer-payment/update',
+    '/api/owner/pos/drafts/update',
+    '/api/owner/pos/drafts/delete',
+    '/api/owner/pos/phone-history',
+    '/api/owner/pos/profit-preview',
+    '/api/owner/import/preview',
+    '/api/owner/import/batches',
   ]) {
     assert.ok(seen.some(s => s.url === expectedUrl), `Expected call to ${expectedUrl}`);
   }
