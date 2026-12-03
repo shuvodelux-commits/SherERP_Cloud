@@ -29,12 +29,25 @@ const {
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-session-bridge.ts');
 const { resolveConnectedNavAccess } = await import('../frontend/hisabiq-ui/src/integration/usePermissions.ts');
 const {
+  correctSherErpLotCost,
+  correctSherErpLotCosts,
+  createSherErpExpenseCategory,
+  createSherErpExpensePayee,
+  createSherErpProductCategory,
+  createSherErpProductUnit,
   createSherErpRole,
+  deleteSherErpProductCategory,
+  deleteSherErpProductUnit,
   deleteSherErpRole,
   deleteSherErpStaffUser,
+  fetchSherErpCashReconciliationCandidates,
+  fetchSherErpCashReconciliationRows,
   getHydratedSherErpCashSession,
+  getHydratedSherErpExpenseSettings,
+  getHydratedSherErpNextCashOpening,
   getHydratedSherErpSettings,
   getHydratedSherErpTrustedDevices,
+  getHydratedSherErpUnpricedLots,
   hydrateSherErpLiveStores,
   inviteSherErpStaff,
   LIVE_SNAPSHOT_KEY,
@@ -47,23 +60,37 @@ const {
   persistSherErpSerialStatus,
   persistSherErpWarrantyCaseCreate,
   persistSherErpWarrantyCaseStatus,
+  refundSherErpCustomerAdvance,
   reissueSherErpStaffInvite,
   removeSherErpInvoiceLogo,
   resetSherErpStaffPassword,
   revokeSherErpTrustedDevice,
+  saveSherErpCashReconciliationExplanation,
+  searchSherErpPartyMatches,
+  setSherErpExpenseCategoryStatus,
+  setSherErpExpensePayeeStatus,
+  setSherErpProductCategoryStatus,
+  setSherErpProductStatus,
+  setSherErpProductUnitStatus,
   setSherErpRoleStatus,
   setSherErpStaffUserStatus,
+  updateSherErpExpenseCategory,
+  updateSherErpExpensePayee,
+  updateSherErpProductCategory,
+  updateSherErpProductUnit,
   updateSherErpRole,
   updateSherErpStaffUser,
   uploadSherErpInvoiceLogo,
 } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
 const { metrics: dashboardMetrics, duesToCollect, notifications: dashboardNotifications, salesTrend } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
-const { commitProductImportPreview, getProductImportPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
+const { commitProductImportPreview, getProductImportPreviewSnapshot, upsertProductPreview } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
 const { consumePurchaseDraft, getPurchaseDrafts, savePurchaseDraft } = await import('../frontend/hisabiq-ui/src/data/purchaseDraftsPreviewStore.ts');
 const { warrantyCases } = await import('../frontend/hisabiq-ui/src/data/warranty.ts');
 const { auditSourceRecords } = await import('../frontend/hisabiq-ui/src/data/auditLedger.ts');
 const { recoveryStore } = await import('../frontend/hisabiq-ui/src/recovery/store.ts');
-const { getPartyPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/partyPreviewStore.ts');
+const { dispatchPartyPreview, getPartyPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/partyPreviewStore.ts');
+const { dispatchVendorPreview } = await import('../frontend/hisabiq-ui/src/vendor/vendorPreviewStore.ts');
+const { getBankEntryBootstrap, getBankEntryLedger, recordBankEntry } = await import('../frontend/hisabiq-ui/src/services/bankEntryApi.ts');
 const { getSalesPreviewSnapshot, updateSalesPreview } = await import('../frontend/hisabiq-ui/src/data/salesPreviewStore.ts');
 const { availablePurchases } = await import('../frontend/hisabiq-ui/src/data/erpDemoStore.ts');
 const { getExpensePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/expensePreviewStore.ts');
@@ -716,4 +743,218 @@ test('Tier 1 UI Gaps: Staff session fallback + permission-filtered nav, Team/Rol
   });
   await new Promise(r => setTimeout(r, 20));
   assert.ok(seen.some(s => s.url === '/api/owner/serials/status' && s.body?.serialNumber === 'SN-PLY-001' && s.body?.status === 'Sold'));
+});
+
+test('Tier 2 UI Gaps: Products edit/status/categories/units/unpriced-lots, Vendor consignment, Manual Bank & Cash Reconciliation, Expense masters, and Party advance refund/notes/delete', async () => {
+  const db = createMemoryOfflineDb();
+  const seen = [];
+  const fetchImpl = async (input, init) => {
+    const url = typeof input === 'string' ? input : String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    seen.push({ url, method, body });
+
+    if (url === '/api/owner/dashboard') return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 });
+    if (url === '/api/owner/catalog') {
+      return new Response(JSON.stringify({
+        data: [{ productId: 'PRD-T2-1', name: 'Teak Plank', sku: 'TK-1', category: 'Timber', unit: 'cft', listedPrice: '1500', savedPurchasePrice: '1200', stock: 12, status: 'Active' }],
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/parties' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          parties: [
+            { partyId: 'PTY-V1', displayName: 'Timber Vendor', phone: '01710000001', roles: ['Vendor', 'Customer'] },
+          ],
+        },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/products/history') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { movements: [{ movementId: 'MOV-1', productId: 'PRD-T2-1', type: 'Purchase', delta: 12, balance: 12, date: '2026-12-03', reference: 'PUR-1' }] },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/products/lots/unpriced') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { lots: [{ lotId: 'LOT-UNP-1', productId: 'PRD-T2-1', productName: 'Teak Plank', receivedQty: 5, remainingQty: 5, purchaseId: 'PUR-1', date: '2026-12-03' }] },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/expenses/settings') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { categories: [{ categoryId: 'ECAT-1', name: 'Shop Rent', status: 'Active' }] },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/expenses/payees' && method === 'GET') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { payees: [{ payeeId: 'EPAY-1', name: 'Landlord', phone: '01711000111', status: 'Active' }] },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/cash-session/next-opening') {
+      return new Response(JSON.stringify({ success: true, data: { suggestedOpening: 4500 } }), { status: 200 });
+    }
+    if (url === '/api/owner/bank/ledger/bootstrap') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { accounts: [{ id: 'BNK-1', name: 'DBBL', bankName: 'DBBL', currentBalance: 50000, type: 'Bank' }], entryTypes: [] },
+      }), { status: 200 });
+    }
+    if (url === '/api/owner/bank/ledger' && method === 'POST') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { entries: [{ entryId: 'BE-1', date: '2026-12-03', type: 'Bank Charge', reference: 'CHG-1', description: 'SMS fee', debit: 150, credit: 0, balance: 49850 }] },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ success: true, data: { id: 'ID-1', ok: true } }), { status: 200 });
+  };
+
+  const hydrated = await hydrateSherErpLiveStores({ db, fetchImpl, isOnline: () => true });
+  assert.equal(hydrated.status, 'ok');
+  assert.equal(getProductImportPreviewSnapshot().movements.length, 1);
+  assert.equal(getHydratedSherErpUnpricedLots().length, 1);
+  assert.equal(getHydratedSherErpExpenseSettings().categories[0].name, 'Shop Rent');
+  assert.equal(getHydratedSherErpExpenseSettings().payees[0].name, 'Landlord');
+  assert.equal(getHydratedSherErpNextCashOpening(), 4500);
+
+  // 1. Products update, status, categories, units, and lot cost correction
+  const existingProd = getProductImportPreviewSnapshot().products[0];
+  upsertProductPreview({ ...existingProd, sellPrice: 1650 });
+  assert.equal((await setSherErpProductStatus('PRD-T2-1', 'Inactive')).ok, true);
+  assert.equal((await createSherErpProductCategory({ name: 'Hardware', nameBn: 'হার্ডওয়্যার' })).ok, true);
+  assert.equal((await updateSherErpProductCategory({ categoryId: 'PCAT-1', name: 'Heavy Hardware' })).ok, true);
+  assert.equal((await setSherErpProductCategoryStatus('PCAT-1', 'Inactive')).ok, true);
+  assert.equal((await deleteSherErpProductCategory('PCAT-1')).ok, true);
+  assert.equal((await createSherErpProductUnit({ name: 'Cubic Feet', shortName: 'cft' })).ok, true);
+  assert.equal((await updateSherErpProductUnit({ unitId: 'PUNT-1', name: 'CFT', shortName: 'cft' })).ok, true);
+  assert.equal((await setSherErpProductUnitStatus('PUNT-1', 'Inactive')).ok, true);
+  assert.equal((await deleteSherErpProductUnit('PUNT-1')).ok, true);
+  assert.equal((await correctSherErpLotCost({ lotId: 'LOT-UNP-1', unitCost: 1180, reason: 'Confirmed' })).ok, true);
+  assert.equal(getHydratedSherErpUnpricedLots().length, 0);
+  assert.equal((await correctSherErpLotCosts([{ lotId: 'LOT-2', unitCost: 900 }])).ok, true);
+
+  // 2. Vendor consignment entries (receive, give, pay, return, receive-payment)
+  dispatchVendorPreview({
+    type: 'record-sourcing',
+    operationId: 'v-op-1',
+    vendorPartyId: 'PTY-V1',
+    source: { id: 'vs-1', productId: 'PRD-T2-1', baseQty: 4, date: '2026-12-03', unitCostBasePaisa: 120000, reference: 'V-REF-1' },
+  });
+  dispatchVendorPreview({
+    type: 'issue-goods',
+    operationId: 'v-op-2',
+    vendorPartyId: 'PTY-V1',
+    source: { id: 'vs-2', productId: 'PRD-T2-1', baseQty: 2, date: '2026-12-03', unitCostBasePaisa: 140000, reference: 'V-ISS-1' },
+  });
+  dispatchVendorPreview({
+    type: 'settle-source',
+    operationId: 'v-op-3',
+    vendorPartyId: 'PTY-V1',
+    side: 'payable',
+    kind: 'pay',
+    date: '2026-12-03',
+    amountPaisa: 100000,
+    allocations: [{ sourceId: 'vs-1', amountPaisa: 100000 }],
+    paymentSplits: [{ id: 'ps-1', method: 'Cash', accountId: 'CASH_DRAWER', amountPaisa: 100000 }],
+    reason: 'Partial settlement',
+  });
+  dispatchVendorPreview({
+    type: 'settle-source',
+    operationId: 'v-op-4',
+    vendorPartyId: 'PTY-V1',
+    side: 'receivable',
+    kind: 'receive-money',
+    date: '2026-12-03',
+    amountPaisa: 50000,
+    allocations: [{ sourceId: 'vs-2', amountPaisa: 50000 }],
+    paymentSplits: [{ id: 'ps-2', method: 'Cash', accountId: 'CASH_DRAWER', amountPaisa: 50000 }],
+    reason: 'Vendor receipt',
+  });
+
+  // 3. Bank entry API (using global fetch mock) & Cash Reconciliation
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = fetchImpl;
+  try {
+    const bankBoot = await getBankEntryBootstrap();
+    assert.equal(bankBoot.accounts.length, 1);
+    const bankLed = await getBankEntryLedger('BNK-1');
+    assert.equal(bankLed.entries.length, 1);
+    const bankRec = await recordBankEntry({
+      bankAccountId: 'BNK-1',
+      entryType: 'Bank Charge',
+      amount: 150,
+      date: '2026-12-03',
+      direction: 'debit',
+      reference: 'CHG-1',
+      description: 'SMS fee',
+      notes: '',
+    });
+    assert.equal(bankRec.ok, true);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.equal((await fetchSherErpCashReconciliationRows()).ok, true);
+  assert.equal((await fetchSherErpCashReconciliationCandidates({ sessionId: 'CS-1', phase: 'closing' })).ok, true);
+  assert.equal((await saveSherErpCashReconciliationExplanation({ sessionId: 'CS-1', phase: 'closing', entryIds: ['E-1'] })).ok, true);
+
+  // 4. Expense Categories & Payees CRUD
+  assert.equal((await createSherErpExpenseCategory({ name: 'Utilities' })).ok, true);
+  assert.equal((await updateSherErpExpenseCategory('ECAT-1', { name: 'Main Shop Rent' })).ok, true);
+  assert.equal((await setSherErpExpenseCategoryStatus('ECAT-1', 'Inactive')).ok, true);
+  assert.equal((await createSherErpExpensePayee({ name: 'DESCO', phone: '01700000000' })).ok, true);
+  assert.equal((await updateSherErpExpensePayee('EPAY-1', { name: 'House Owner' })).ok, true);
+  assert.equal((await setSherErpExpensePayeeStatus('EPAY-1', 'Inactive')).ok, true);
+
+  // 5. Party advance refund, note edit/delete, party deactivate, and duplicate match search
+  assert.equal((await refundSherErpCustomerAdvance({ customerId: 'PTY-V1', amount: 250, method: 'Cash', date: '2026-12-03' })).ok, true);
+  assert.equal((await searchSherErpPartyMatches({ name: 'Timber', phone: '01710000001' })).ok, true);
+  dispatchPartyPreview({ type: 'add-note', partyId: 'PTY-V1', text: 'Call before delivery', relationship: 'Customer' });
+  const addedNote = getPartyPreviewSnapshot().sources.find(s => s.partyId === 'PTY-V1' && s.kind === 'note');
+  assert.ok(addedNote);
+  dispatchPartyPreview({ type: 'edit-note', sourceId: addedNote.id, text: 'Updated note' });
+  dispatchPartyPreview({ type: 'delete-note', sourceId: addedNote.id });
+  dispatchPartyPreview({ type: 'deactivate-party', id: 'PTY-V1' });
+
+  await new Promise(r => setTimeout(r, 25));
+
+  for (const expectedUrl of [
+    '/api/owner/products/update',
+    '/api/owner/products/status',
+    '/api/owner/products/categories',
+    '/api/owner/products/categories/update',
+    '/api/owner/products/categories/status',
+    '/api/owner/products/categories/delete',
+    '/api/owner/products/units',
+    '/api/owner/products/units/update',
+    '/api/owner/products/units/status',
+    '/api/owner/products/units/delete',
+    '/api/owner/products/lots/correct-cost',
+    '/api/owner/products/lots/correct-costs',
+    '/api/owner/vendors/receive-products',
+    '/api/owner/vendors/give-products',
+    '/api/owner/vendors/pay',
+    '/api/owner/vendors/receive-payment',
+    '/api/owner/bank/ledger/bootstrap',
+    '/api/owner/bank/ledger/manual',
+    '/api/owner/bank/ledger',
+    '/api/owner/cash-reconciliation/rows',
+    '/api/owner/cash-reconciliation/candidates',
+    '/api/owner/cash-reconciliation/explain',
+    '/api/owner/expenses/categories',
+    '/api/owner/expenses/categories/update',
+    '/api/owner/expenses/categories/status',
+    '/api/owner/expenses/payees',
+    '/api/owner/expenses/payees/update',
+    '/api/owner/expenses/payees/status',
+    '/api/owner/customers/refund-advance',
+    '/api/owner/parties/matches',
+    '/api/owner/parties/PTY-V1/notes/update',
+    '/api/owner/parties/PTY-V1/notes/delete',
+    '/api/owner/parties/PTY-V1/delete',
+  ]) {
+    assert.ok(seen.some(s => s.url === expectedUrl), `Expected call to ${expectedUrl}`);
+  }
 });

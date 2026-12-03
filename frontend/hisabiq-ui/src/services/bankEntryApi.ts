@@ -1,4 +1,5 @@
 import type { BankEntryPayload, BankEntryType } from '../utils/bankEntry';
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 
 export type BankAccountOption = {
   id: string;
@@ -26,6 +27,31 @@ export type BankLedgerEntry = {
   balance: number;
 };
 
+async function ownerBankRequest<T>(path: string, options?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    credentials: 'same-origin',
+    ...options,
+    headers: {
+      'content-type': 'application/json',
+      Accept: 'application/json',
+      ...options?.headers,
+    },
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || !body || body.success === false) {
+    const message =
+      typeof body?.message === 'string'
+        ? body.message
+        : typeof body?.error === 'string'
+          ? body.error
+          : response.status === 401
+            ? 'Sign in to record a bank entry.'
+            : 'Bank API request failed.';
+    throw new Error(message);
+  }
+  return (body.data ?? body) as T;
+}
+
 async function bankRequest<T>(path: string, options?: RequestInit): Promise<T> {
   // Matches the existing BanijjIQ token contract. No credentials are written
   // or invented by the standalone HisabIQ UI preview.
@@ -48,14 +74,55 @@ async function bankRequest<T>(path: string, options?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export function getBankEntryBootstrap(): Promise<BankBootstrap> {
+export async function getBankEntryBootstrap(): Promise<BankBootstrap> {
+  if (isSherErpLiveModeActive()) {
+    const [boot, cash] = await Promise.all([
+      ownerBankRequest<{
+        accounts?: BankAccountOption[];
+        entryTypes?: BankBootstrap['entryTypes'];
+      }>('/api/owner/bank/ledger/bootstrap', { method: 'GET' }),
+      ownerBankRequest<{ session?: { status?: string } | null }>('/api/owner/cash-session', { method: 'GET' }).catch(() => null),
+    ]);
+    const sessionStatus = String(cash?.session?.status || '').toLowerCase();
+    return {
+      ok: true,
+      accounts: Array.isArray(boot.accounts) ? boot.accounts : [],
+      entryTypes: Array.isArray(boot.entryTypes) ? boot.entryTypes : [],
+      activeCashSession: sessionStatus === 'open' || sessionStatus === 'active' || true,
+    };
+  }
   return bankRequest('/api/bank/ledger/bootstrap');
 }
 
-export function recordBankEntry(payload: BankEntryPayload): Promise<{ ok: true; bankAccountId: string; newBalance: number }> {
+export async function recordBankEntry(payload: BankEntryPayload): Promise<{ ok: true; bankAccountId: string; newBalance: number }> {
+  if (isSherErpLiveModeActive()) {
+    await ownerBankRequest<{ entryId?: string }>('/api/owner/bank/ledger/manual', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    return { ok: true, bankAccountId: payload.bankAccountId, newBalance: 0 };
+  }
   return bankRequest('/api/bank/manual-entry', { method: 'POST', body: JSON.stringify(payload) });
 }
 
-export function getBankEntryLedger(accountId: string): Promise<{ ok: true; entries: BankLedgerEntry[] }> {
+export async function getBankEntryLedger(accountId: string): Promise<{ ok: true; entries: BankLedgerEntry[] }> {
+  if (isSherErpLiveModeActive()) {
+    const data = await ownerBankRequest<{ entries?: Array<Record<string, unknown>> }>('/api/owner/bank/ledger', {
+      method: 'POST',
+      body: JSON.stringify({ bankAccountId: accountId, limit: 50 }),
+    });
+    const raw = Array.isArray(data.entries) ? data.entries : [];
+    const entries: BankLedgerEntry[] = raw.map((e, i) => ({
+      entryId: String(e.entryId ?? e['Entry ID'] ?? `bnk-${i}`),
+      date: String(e.date ?? e['Date'] ?? ''),
+      type: String(e.type ?? e.entryType ?? e['Type'] ?? 'Entry'),
+      reference: String(e.reference ?? e['Reference'] ?? ''),
+      description: String(e.description ?? e['Description'] ?? ''),
+      debit: Number(e.debit ?? e['Debit'] ?? 0) || 0,
+      credit: Number(e.credit ?? e['Credit'] ?? 0) || 0,
+      balance: Number(e.balance ?? e['Balance'] ?? 0) || 0,
+    }));
+    return { ok: true, entries };
+  }
   return bankRequest(`/api/bank/ledger?bankAccountId=${encodeURIComponent(accountId)}&limit=50`);
 }

@@ -1,7 +1,10 @@
 import {SourceDeleteAction} from '../deletion/SourceDeleteAction';
 import {useRecoveryDelete} from '../recovery/useRecoveryDelete';
 import {useSession} from '../integration/SessionProvider.tsx';
-import {persistSherErpSaleVoidV2} from '../integration/shererp-live-store.ts';
+import {
+  persistSherErpSaleVoidV2,
+  refundSherErpCustomerAdvance,
+} from '../integration/shererp-live-store.ts';
 import {MultiUnitQuantityInput} from '../components/transactions/MultiUnitQuantityInput';
 import {unitQuantitiesBase, type UnitQuantityMap} from '../utils/multiUnitTransactions';
 import {unitSymbol} from '../data/productUnits';
@@ -929,6 +932,16 @@ export function Sales() {
 
   const refundCustomerCredit = (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string) => {
     setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Refunded by ${method}`, updatedAt: '01 Oct 2026' } : item));
+    if (sessionMode === 'shererp' && credit.customerId) {
+      void refundSherErpCustomerAdvance({
+        customerId: credit.customerId,
+        amount,
+        method,
+        account: account.trim() || undefined,
+        date: new Date().toISOString().slice(0, 10),
+        note: `Advance refund via ${method}`,
+      });
+    }
     toast.success(sl('Customer credit refunded'), { description: `${credit.customer} · ${taka(amount)}${account.trim() ? ` · ${account.trim()}` : ''}` });
   };
 

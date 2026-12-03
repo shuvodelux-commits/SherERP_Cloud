@@ -21,6 +21,17 @@ import { ActionMenuList, ActionMenuItem, ActionMenuDivider } from '../layout/Act
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {productFormLabel} from '../../i18n/productFormsCopy';
 import {unitSymbol, unitBanglaName, validUnitSymbol} from '../../data/productUnits';
+import {
+  createSherErpProductCategory,
+  createSherErpProductUnit,
+  deleteSherErpProductCategory,
+  deleteSherErpProductUnit,
+  isSherErpLiveModeActive,
+  setSherErpProductCategoryStatus,
+  setSherErpProductUnitStatus,
+  updateSherErpProductCategory,
+  updateSherErpProductUnit,
+} from '../../integration/shererp-live-store.ts';
 
 type SettingsTab = 'categories' | 'units' | 'brands' | 'defaults';
 
@@ -68,11 +79,13 @@ function SettingActions({
   active,
   onToggle,
   onEdit,
+  onDelete,
 }: {
   label: string;
   active: boolean;
   onToggle: () => void;
   onEdit: () => void;
+  onDelete?: () => void;
 }) {
   const {language}=useUiCopy();
   const pl=(english:string)=>productFormLabel(language,english);
@@ -96,7 +109,13 @@ function SettingActions({
           <ActionMenuItem icon={Power} tone={active ? 'destructive' : 'neutral'} onClick={() => { close(); onToggle(); }}>
             {pl(active ? 'Deactivate' : 'Activate')}
           </ActionMenuItem>
-          <SourceDeleteAction kind="setup"/>
+          {onDelete ? (
+            <ActionMenuItem icon={Power} tone="destructive" onClick={() => { close(); onDelete(); }}>
+              {pl('Delete')}
+            </ActionMenuItem>
+          ) : (
+            <SourceDeleteAction kind="setup"/>
+          )}
         </ActionMenuList>
       )}
     </FloatingPanel>
@@ -142,9 +161,19 @@ export function ProductSettings() {
       editPreviewProductSetting(editing.kind,editing.item.name,changes);
       const saved=getEditedProductSetting(editing.kind,editing.item.name);
       if(!saved)throw new Error('Could not save changes.');
-      if(editing.kind==='categories')setCategories(items=>items.map(item=>item.id===editing.item.id?{...item,...saved}:item));
-      else if(editing.kind==='brands')setBrands(items=>items.map(item=>item.id===editing.item.id?{...item,...saved}:item));
-      else setUnits(items=>items.map(item=>item.id===editing.item.id?{...item,...saved,symbol:saved.symbol??item.symbol}:item));
+      if(editing.kind==='categories'){
+        setCategories(items=>items.map(item=>item.id===editing.item.id?{...item,...saved}:item));
+        if(isSherErpLiveModeActive()){
+          void updateSherErpProductCategory({ categoryId: editing.item.id, name: editName.trim(), nameBn: editBn.trim() });
+        }
+      } else if(editing.kind==='brands'){
+        setBrands(items=>items.map(item=>item.id===editing.item.id?{...item,...saved}:item));
+      } else {
+        setUnits(items=>items.map(item=>item.id===editing.item.id?{...item,...saved,symbol:saved.symbol??item.symbol}:item));
+        if(isSherErpLiveModeActive()){
+          void updateSherErpProductUnit({ unitId: editing.item.id, name: editName.trim(), nameBn: editBn.trim(), shortName: editSymbol.trim() });
+        }
+      }
       setEditing(null);
     }catch(error){setEditError(pl(error instanceof Error?error.message:'Could not save changes.'));}
   };
@@ -163,14 +192,24 @@ export function ProductSettings() {
   const addNamed = () => {
     if (!newName.trim()) return;
     if (tab === 'categories') {
-      createPreviewProductCategory(newName.trim());
+      const catName = newName.trim();
+      const catBn = newBn.trim();
+      createPreviewProductCategory(catName);
+      const tempId = `cat-${Date.now()}`;
       setCategories((items) => [...items, {
-        id: `cat-${Date.now()}`,
-        name: newName.trim(),
-        ...(newBn.trim() ? { nameBn: newBn.trim() } : {}),
+        id: tempId,
+        name: catName,
+        ...(catBn ? { nameBn: catBn } : {}),
         usage: 0,
         active: true
       }]);
+      if (isSherErpLiveModeActive()) {
+        void createSherErpProductCategory({ name: catName, nameBn: catBn }).then(res => {
+          if (res.ok && res.data?.id) {
+            setCategories(items => items.map(it => (it.id === tempId ? { ...it, id: res.data!.id } : it)));
+          }
+        });
+      }
     } else if (tab === 'brands') {
       createPreviewProductBrand(newName.trim());
       setBrands((items) => [...items, {
@@ -186,20 +225,31 @@ export function ProductSettings() {
         document.getElementById('new-unit-symbol')?.focus();
         return;
       }
-      try { createPreviewProductUnit(newName.trim(), newSymbol.trim(), newBn.trim()); }
+      const unitName = newName.trim();
+      const unitSym = newSymbol.trim();
+      const unitBn = newBn.trim();
+      try { createPreviewProductUnit(unitName, unitSym, unitBn); }
       catch (cause) {
         setUnitError(pl(cause instanceof Error ? cause.message : 'Could not create this item.'));
         return;
       }
+      const tempId = `u-${Date.now()}`;
       setUnits((items) => [...items, {
-        id: `u-${Date.now()}`,
-        name: newName.trim(),
-        nameBn: newBn.trim() || undefined,
-        symbol: newSymbol.trim(),
+        id: tempId,
+        name: unitName,
+        nameBn: unitBn || undefined,
+        symbol: unitSym,
         kind: 'Compound-ready',
         usage: 0,
         active: true
       }]);
+      if (isSherErpLiveModeActive()) {
+        void createSherErpProductUnit({ name: unitName, nameBn: unitBn, shortName: unitSym }).then(res => {
+          if (res.ok && res.data?.id) {
+            setUnits(items => items.map(it => (it.id === tempId ? { ...it, id: res.data!.id } : it)));
+          }
+        });
+      }
     }
     toast.success(`${newName.trim()} ${pl('Add')}`);
     clearNew();
@@ -279,7 +329,19 @@ export function ProductSettings() {
                     label={item.name}
                     active={item.active}
                     onEdit={() => openEdit('categories',item)}
-                    onToggle={() => setCategories((items) => items.map((value) => value.id === item.id ? { ...value, active: !value.active } : value))}
+                    onToggle={() => {
+                      const nextActive = !item.active;
+                      setCategories((items) => items.map((value) => value.id === item.id ? { ...value, active: nextActive } : value));
+                      if (isSherErpLiveModeActive()) {
+                        void setSherErpProductCategoryStatus(item.id, nextActive ? 'Active' : 'Inactive');
+                      }
+                    }}
+                    onDelete={isSherErpLiveModeActive() ? () => {
+                      void deleteSherErpProductCategory(item.id).then(res => {
+                        if (res.ok) setCategories(items => items.filter(value => value.id !== item.id));
+                        else toast.error(res.message || pl('Could not delete category'));
+                      });
+                    } : undefined}
                   />
                 </TableCell>
               </TableRow>
@@ -315,7 +377,19 @@ export function ProductSettings() {
                     label={item.name}
                     active={item.active}
                     onEdit={() => openEdit('units',item)}
-                    onToggle={() => setUnits((items) => items.map((value) => value.id === item.id ? { ...value, active: !value.active } : value))}
+                    onToggle={() => {
+                      const nextActive = !item.active;
+                      setUnits((items) => items.map((value) => value.id === item.id ? { ...value, active: nextActive } : value));
+                      if (isSherErpLiveModeActive()) {
+                        void setSherErpProductUnitStatus(item.id, nextActive ? 'Active' : 'Inactive');
+                      }
+                    }}
+                    onDelete={isSherErpLiveModeActive() ? () => {
+                      void deleteSherErpProductUnit(item.id).then(res => {
+                        if (res.ok) setUnits(items => items.filter(value => value.id !== item.id));
+                        else toast.error(res.message || pl('Could not delete unit'));
+                      });
+                    } : undefined}
                   />
                 </TableCell>
               </TableRow>

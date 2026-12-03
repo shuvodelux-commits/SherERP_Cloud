@@ -90,6 +90,8 @@ import {
   hydrateExpenseStore,
   setExpenseWriteHook,
 } from '../data/expensePreviewStore.ts';
+import { hydrateVendorInventory, setVendorWriteHook } from '../vendor/vendorPreviewStore.ts';
+import type { VendorPreviewCommand } from '../vendor/vendorTypes.ts';
 import {
   hydratePurchasesStore,
   setPurchaseMutateHook,
@@ -173,9 +175,36 @@ export interface HydrateSherErpResult {
   readonly settings: SherErpHydratedSettings;
 }
 
+export interface SherErpHydratedExpenseCategory {
+  readonly id: string;
+  readonly name: string;
+  readonly active: boolean;
+}
+
+export interface SherErpHydratedExpensePayee {
+  readonly id: string;
+  readonly name: string;
+  readonly phone: string;
+  readonly active: boolean;
+}
+
+export interface SherErpHydratedUnpricedLot {
+  readonly lotId: string;
+  readonly productId: string;
+  readonly productName: string;
+  readonly receivedQty: number;
+  readonly remainingQty: number;
+  readonly purchaseId: string;
+  readonly date: string;
+}
+
 let hydratedSettings: SherErpHydratedSettings | null = null;
 let hydratedCashSession: CashSession | null = null;
 let hydratedTrustedDevices: SherErpHydratedTrustedDevice[] = [];
+let hydratedUnpricedLots: SherErpHydratedUnpricedLot[] = [];
+let hydratedExpenseCategories: SherErpHydratedExpenseCategory[] = [];
+let hydratedExpensePayees: SherErpHydratedExpensePayee[] = [];
+let hydratedNextCashOpening: number | null = null;
 let activeSyncEngine: SherErpOfflineSyncEngine | null = null;
 let activeFetchImpl: typeof fetch | null = null;
 let activeIsOnline: () => boolean = () =>
@@ -188,6 +217,21 @@ export function getHydratedSherErpSettings(): SherErpHydratedSettings | null {
 
 export function getHydratedSherErpTrustedDevices(): readonly SherErpHydratedTrustedDevice[] {
   return hydratedTrustedDevices;
+}
+
+export function getHydratedSherErpUnpricedLots(): readonly SherErpHydratedUnpricedLot[] {
+  return hydratedUnpricedLots;
+}
+
+export function getHydratedSherErpExpenseSettings(): {
+  readonly categories: readonly SherErpHydratedExpenseCategory[];
+  readonly payees: readonly SherErpHydratedExpensePayee[];
+} {
+  return { categories: hydratedExpenseCategories, payees: hydratedExpensePayees };
+}
+
+export function getHydratedSherErpNextCashOpening(): number | null {
+  return hydratedNextCashOpening;
 }
 
 export function getHydratedSherErpCashSession(): CashSession | null {
@@ -316,6 +360,11 @@ interface RawBundle {
   recycleBin: unknown[];
   alerts: unknown[];
   trustedDevices: unknown[];
+  stockHistory?: unknown[];
+  unpricedLots?: unknown[];
+  expenseSettings?: Record<string, unknown>;
+  expensePayees?: unknown[];
+  nextCashOpening?: Record<string, unknown>;
 }
 
 const EMPTY_BUNDLE: RawBundle = {
@@ -345,6 +394,11 @@ const EMPTY_BUNDLE: RawBundle = {
   recycleBin: [],
   alerts: [],
   trustedDevices: [],
+  stockHistory: [],
+  unpricedLots: [],
+  expenseSettings: {},
+  expensePayees: [],
+  nextCashOpening: {},
 };
 
 function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
@@ -398,12 +452,90 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     });
   }
 
+  const mappedMovements: StockMovement[] = [];
+  for (const entry of bundle.stockHistory || []) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const productId = asString(r.productId ?? r.product_id);
+    if (!productId) continue;
+    const rawType = asString(r.type ?? r.movementType ?? r.movement_type).toLowerCase();
+    const type: StockMovement['type'] =
+      rawType.includes('sale') ? 'Sale'
+        : rawType.includes('purchase') ? 'Purchase'
+          : rawType.includes('return') ? 'Return'
+            : rawType.includes('open') ? 'Opening'
+              : 'Adjustment';
+    mappedMovements.push({
+      id: asString(r.movementId ?? r.id ?? r.referenceId) || `mov-${productId}-${mappedMovements.length}`,
+      productId,
+      date: toIso(r.date ?? r.createdAt ?? r.created_at),
+      type,
+      quantity: num(r.delta ?? r.quantity ?? r.qty, 0),
+      balance: num(r.balance ?? r.afterStock ?? r.runningBalance, 0),
+      reference: asString(r.reference ?? r.referenceId) || undefined,
+      note: asString(r.note ?? r.reason) || undefined,
+    });
+  }
+
+  const mappedUnpriced: SherErpHydratedUnpricedLot[] = [];
+  for (const entry of bundle.unpricedLots || []) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const lotId = asString(r.lotId ?? r.lot_id ?? r.id);
+    const productId = asString(r.productId ?? r.product_id);
+    if (!lotId || !productId) continue;
+    mappedUnpriced.push({
+      lotId,
+      productId,
+      productName: asString(r.productName ?? r.name) || productId,
+      receivedQty: num(r.receivedQty ?? r.received_qty, 0),
+      remainingQty: num(r.remainingQty ?? r.remaining_qty, 0),
+      purchaseId: asString(r.purchaseId ?? r.purchase_id),
+      date: toIso(r.purchasedOn ?? r.purchased_on ?? r.date),
+    });
+  }
+  hydratedUnpricedLots = mappedUnpriced;
+
+  const expSettingsObj = asRecord(bundle.expenseSettings) ?? {};
+  const rawExpCats = Array.isArray(expSettingsObj.categories) ? expSettingsObj.categories : [];
+  hydratedExpenseCategories = rawExpCats
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.categoryId ?? r.id);
+      const name = asString(r.name ?? r.categoryName);
+      if (!id || !name) return null;
+      return { id, name, active: asString(r.status).toLowerCase() !== 'inactive' };
+    })
+    .filter((x): x is SherErpHydratedExpenseCategory => x !== null);
+  hydratedExpensePayees = (bundle.expensePayees || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.payeeId ?? r.id);
+      const name = asString(r.name ?? r.payeeName);
+      if (!id || !name) return null;
+      return { id, name, phone: asString(r.phone), active: asString(r.status).toLowerCase() !== 'inactive' };
+    })
+    .filter((x): x is SherErpHydratedExpensePayee => x !== null);
+
+  const nextOpeningObj = asRecord(bundle.nextCashOpening) ?? {};
+  hydratedNextCashOpening =
+    nextOpeningObj.suggestedOpening !== undefined
+      ? num(nextOpeningObj.suggestedOpening, 0)
+      : nextOpeningObj.suggestedOpeningPaisa !== undefined
+        ? num(nextOpeningObj.suggestedOpeningPaisa, 0) / 100
+        : null;
+
   replaceArray(productCategories, Array.from(catSet));
   replaceArray(seedProducts, mappedProducts);
   replaceArray(stockLots, mappedLots);
-  replaceArray(stockMovements, []);
+  replaceArray(stockMovements, mappedMovements);
   replaceArray(productOffers, []);
-  hydrateProductImportStore(mappedProducts, mappedLots, []);
+  hydrateProductImportStore(mappedProducts, mappedLots, mappedMovements);
+  hydrateVendorInventory(
+    Object.fromEntries(mappedProducts.map(p => [p.id, Math.max(0, p.stock)])),
+  );
 
   // 2. Parties (multi-role, non-netting summary preserved)
   const VALID_ROLES = new Set<PartyRole>(['Customer', 'Supplier', 'Vendor', 'Lender', 'Borrower', 'Payee', 'Owner']);
@@ -1339,6 +1471,21 @@ function installWriteHooks(): void {
         minStock: product.minStock,
         openingStock: product.stock,
       });
+    } else if (kind === 'update') {
+      sendOwnerWrite('/api/owner/products/update', {
+        productId: product.id,
+        payload: {
+          name: product.name,
+          nameBn: product.nameBn || '',
+          sku: product.sku,
+          category: product.category,
+          brand: product.brand || '',
+          unit: product.unit,
+          sellingPrice: product.sellPrice,
+          purchasePrice: product.purchasePrice,
+          minStock: product.minStock,
+        },
+      });
     } else if (kind === 'inventory') {
       sendOwnerWrite('/api/owner/products/adjust-stock', {
         productId: product.id,
@@ -1347,7 +1494,7 @@ function installWriteHooks(): void {
     }
   });
 
-  setPartyWriteHook((command: PartyPreviewCommand) => {
+  setPartyWriteHook((command: PartyPreviewCommand, nextState) => {
     if (command.type === 'create-party') {
       sendOwnerWrite('/api/owner/parties', {
         displayName: command.party.name,
@@ -1363,11 +1510,31 @@ function installWriteHooks(): void {
         address: command.patch.area,
         roles: command.patch.roles,
       });
+    } else if (command.type === 'deactivate-party') {
+      sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.id)}/delete`, {
+        reason: 'Deactivated from Party directory',
+      });
     } else if (command.type === 'add-note') {
       sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.partyId)}/notes`, {
+        text: command.text,
         note: command.text,
         role: command.relationship,
       });
+    } else if (command.type === 'edit-note') {
+      const target = nextState.sources.find(s => s.id === command.sourceId);
+      if (target?.partyId) {
+        sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(target.partyId)}/notes/update`, {
+          noteId: command.sourceId,
+          text: command.text,
+        });
+      }
+    } else if (command.type === 'delete-note') {
+      const target = nextState.sources.find(s => s.id === command.sourceId);
+      if (target?.partyId) {
+        sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(target.partyId)}/notes/delete`, {
+          noteId: command.sourceId,
+        });
+      }
     } else if (command.type === 'set-opening') {
       sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.payload.partyId)}/opening`, {
         role: command.payload.relationship,
@@ -1383,6 +1550,17 @@ function installWriteHooks(): void {
         date: command.payload.date,
         payments: command.payload.payments,
         note: command.payload.note,
+      });
+    } else if (command.type === 'refund-credit') {
+      const p = command.payload;
+      sendOwnerWrite('/api/owner/customers/refund-advance', {
+        customerId: p.partyId,
+        partyId: p.partyId,
+        amount: p.amount,
+        method: p.method,
+        account: p.account || '',
+        date: p.date,
+        note: p.note || '',
       });
     }
   });
@@ -1551,16 +1729,24 @@ function installWriteHooks(): void {
           return old && JSON.stringify(old) !== JSON.stringify(p);
         });
         if (changed) {
-          sendOwnerWrite('/api/owner/finance/persons/update', {
-            personId: changed.id,
-            payload: {
-              name: changed.name,
-              phone: changed.phone || '',
-              description: changed.description || '',
-              roles: changed.roles,
+          const old = prevById.get(changed.id);
+          if (old && old.status !== changed.status) {
+            sendOwnerWrite('/api/owner/finance/persons/status', {
+              personId: changed.id,
               status: changed.status,
-            },
-          });
+            });
+          } else {
+            sendOwnerWrite('/api/owner/finance/persons/update', {
+              personId: changed.id,
+              payload: {
+                name: changed.name,
+                phone: changed.phone || '',
+                description: changed.description || '',
+                roles: changed.roles,
+                status: changed.status,
+              },
+            });
+          }
         }
       }
     } else if (key === 'transactions') {
@@ -1644,6 +1830,127 @@ function installWriteHooks(): void {
       kind: backendKind,
       recordId: record.sourceId,
     });
+  });
+
+  setVendorWriteHook((command: VendorPreviewCommand) => {
+    if (command.type === 'record-sourcing') {
+      sendOwnerWrite('/api/owner/vendors/receive-products', {
+        vendorId: command.vendorPartyId,
+        entryDate: command.source.date,
+        note: command.source.reference || '',
+        items: [{
+          productId: command.source.productId,
+          qty: command.source.baseQty,
+          unitPrice: command.source.unitCostBasePaisa !== null ? command.source.unitCostBasePaisa / 100 : 0,
+        }],
+      });
+    } else if (command.type === 'record-sourcing-memo') {
+      sendOwnerWrite('/api/owner/vendors/receive-products', {
+        vendorId: command.vendorPartyId,
+        entryDate: command.date,
+        note: command.reference || '',
+        items: command.sources.map(s => ({
+          productId: s.productId,
+          qty: s.baseQty,
+          unitPrice: s.unitCostBasePaisa !== null ? s.unitCostBasePaisa / 100 : 0,
+        })),
+      });
+    } else if (command.type === 'issue-goods') {
+      sendOwnerWrite('/api/owner/vendors/give-products', {
+        vendorId: command.vendorPartyId,
+        entryDate: command.source.date,
+        note: command.source.reference || '',
+        items: [{
+          productId: command.source.productId,
+          qty: command.source.baseQty,
+          unitPrice: command.source.unitCostBasePaisa !== null ? command.source.unitCostBasePaisa / 100 : 0,
+        }],
+      });
+    } else if (command.type === 'issue-goods-memo') {
+      sendOwnerWrite('/api/owner/vendors/give-products', {
+        vendorId: command.vendorPartyId,
+        entryDate: command.date,
+        note: command.reference || '',
+        items: command.sources.map(s => ({
+          productId: s.productId,
+          qty: s.baseQty,
+          unitPrice: s.unitCostBasePaisa !== null ? s.unitCostBasePaisa / 100 : 0,
+        })),
+      });
+    } else if (command.type === 'settle-source') {
+      const firstSplit = command.paymentSplits?.[0];
+      const method = firstSplit?.method === 'Bank' || firstSplit?.method === 'Mobile Banking' ? 'Bank' : 'Cash';
+      const bankAccountId = method === 'Bank' ? (firstSplit?.accountId || '') : '';
+      const amountTk = command.amountPaisa !== null ? command.amountPaisa / 100 : 0;
+      if ((command.kind === 'pay' || command.kind === 'pay-and-return') && amountTk > 0) {
+        sendOwnerWrite('/api/owner/vendors/pay', {
+          vendorId: command.vendorPartyId,
+          amount: amountTk,
+          method,
+          bankAccountId,
+          entryDate: command.date,
+          note: command.reason || '',
+        });
+      }
+      if (command.kind === 'return-to-vendor' || command.kind === 'pay-and-return') {
+        const retItems = command.allocations
+          .filter(a => (a.baseQty ?? 0) > 0)
+          .map(a => ({ productId: a.sourceId, qty: a.baseQty ?? 1, unitPrice: a.amountPaisa ? a.amountPaisa / 100 : 0 }));
+        if (retItems.length > 0) {
+          sendOwnerWrite('/api/owner/vendors/return-products', {
+            vendorId: command.vendorPartyId,
+            entryDate: command.date,
+            note: command.reason || '',
+            items: retItems,
+          });
+        }
+      }
+      if (command.kind === 'receive-money' && amountTk > 0) {
+        sendOwnerWrite('/api/owner/vendors/receive-payment', {
+          vendorId: command.vendorPartyId,
+          amount: amountTk,
+          method,
+          bankAccountId,
+          entryDate: command.date,
+          note: command.reason || '',
+        });
+      }
+      if (command.kind === 'receive-goods') {
+        const recItems = command.allocations
+          .filter(a => (a.baseQty ?? 0) > 0)
+          .map(a => ({ productId: a.sourceId, qty: a.baseQty ?? 1, unitPrice: a.amountPaisa ? a.amountPaisa / 100 : 0 }));
+        if (recItems.length > 0) {
+          sendOwnerWrite('/api/owner/vendors/receive-products', {
+            vendorId: command.vendorPartyId,
+            entryDate: command.date,
+            note: command.reason || '',
+            items: recItems,
+          });
+        }
+      }
+    } else if (command.type === 'clear-source-due') {
+      const firstSplit = command.paymentSplits?.[0];
+      const method = firstSplit?.method === 'Bank' || firstSplit?.method === 'Mobile Banking' ? 'Bank' : 'Cash';
+      const bankAccountId = method === 'Bank' ? (firstSplit?.accountId || '') : '';
+      if (command.cashPaisa > 0) {
+        sendOwnerWrite('/api/owner/vendors/pay', {
+          vendorId: command.vendorPartyId,
+          amount: command.cashPaisa / 100,
+          method,
+          bankAccountId,
+          entryDate: command.date,
+          note: command.reason || '',
+        });
+      }
+      if (command.returnBaseQty > 0) {
+        sendOwnerWrite('/api/owner/vendors/return-products', {
+          vendorId: command.vendorPartyId,
+          entryDate: command.date,
+          note: command.reason || '',
+          items: [{ productId: command.sourceId, qty: command.returnBaseQty, unitPrice: 0 }],
+        });
+      }
+    }
   });
 }
 
@@ -2023,6 +2330,186 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
   }
 }
 
+// --- Tier 2: Products Master Status, Categories, Units & Lot Cost Correction ---
+
+export function setSherErpProductStatus(
+  productId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult<{ productId: string; status: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/status', { productId, status });
+}
+
+export function createSherErpProductCategory(payload: {
+  name: string;
+  nameBn?: string;
+}): Promise<SherErpApiResult<{ id: string; name: string; nameBn: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/categories', payload);
+}
+
+export function updateSherErpProductCategory(payload: {
+  categoryId: string;
+  name: string;
+  nameBn?: string;
+}): Promise<SherErpApiResult<{ id: string; name: string; nameBn: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/categories/update', payload);
+}
+
+export function setSherErpProductCategoryStatus(
+  categoryId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult<{ id: string; status: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/categories/status', { categoryId, status });
+}
+
+export function deleteSherErpProductCategory(
+  categoryId: string,
+): Promise<SherErpApiResult<{ id: string; deleted: boolean }>> {
+  return sendOwnerJsonRequest('/api/owner/products/categories/delete', { categoryId });
+}
+
+export function createSherErpProductUnit(payload: {
+  name: string;
+  nameBn?: string;
+  shortName: string;
+}): Promise<SherErpApiResult<{ id: string; name: string; nameBn: string; shortName: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/units', payload);
+}
+
+export function updateSherErpProductUnit(payload: {
+  unitId: string;
+  name: string;
+  nameBn?: string;
+  shortName: string;
+}): Promise<SherErpApiResult<{ id: string; name: string; nameBn: string; shortName: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/units/update', payload);
+}
+
+export function setSherErpProductUnitStatus(
+  unitId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult<{ id: string; status: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/units/status', { unitId, status });
+}
+
+export function deleteSherErpProductUnit(
+  unitId: string,
+): Promise<SherErpApiResult<{ id: string; deleted: boolean }>> {
+  return sendOwnerJsonRequest('/api/owner/products/units/delete', { unitId });
+}
+
+export async function correctSherErpLotCost(payload: {
+  lotId: string;
+  unitCost: number;
+  reason?: string;
+}): Promise<SherErpApiResult<{ correctedCount: number; historicalCogsDelta: number }>> {
+  const res = await sendOwnerJsonRequest<{ correctedCount: number; historicalCogsDelta: number }>(
+    '/api/owner/products/lots/correct-cost',
+    payload,
+  );
+  if (res.ok) {
+    hydratedUnpricedLots = hydratedUnpricedLots.filter(l => l.lotId !== payload.lotId);
+  }
+  return res;
+}
+
+export async function correctSherErpLotCosts(
+  entries: Array<{ lotId: string; unitCost: number; reason?: string }>,
+): Promise<SherErpApiResult<{ correctedCount: number; historicalCogsDelta: number }>> {
+  const res = await sendOwnerJsonRequest<{ correctedCount: number; historicalCogsDelta: number }>(
+    '/api/owner/products/lots/correct-costs',
+    { entries },
+  );
+  if (res.ok) {
+    const ids = new Set(entries.map(e => e.lotId));
+    hydratedUnpricedLots = hydratedUnpricedLots.filter(l => !ids.has(l.lotId));
+  }
+  return res;
+}
+
+// --- Tier 2: Cash Reconciliation ---
+
+export function fetchSherErpCashReconciliationRows(): Promise<SherErpApiResult<unknown>> {
+  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/rows', {});
+}
+
+export function fetchSherErpCashReconciliationCandidates(payload: {
+  sessionId: string;
+  phase: 'opening' | 'closing';
+}): Promise<SherErpApiResult<unknown>> {
+  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/candidates', payload);
+}
+
+export function saveSherErpCashReconciliationExplanation(payload: {
+  sessionId: string;
+  phase: 'opening' | 'closing';
+  entryIds: string[];
+}): Promise<SherErpApiResult<{ sessionId: string; phase: string }>> {
+  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/explain', payload);
+}
+
+// --- Tier 2: Expense Categories & Payees CRUD ---
+
+export function createSherErpExpenseCategory(payload: {
+  name: string;
+}): Promise<SherErpApiResult<{ id: string; name: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/categories', payload);
+}
+
+export function updateSherErpExpenseCategory(
+  categoryId: string,
+  payload: { name: string },
+): Promise<SherErpApiResult<{ id: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/categories/update', { categoryId, payload });
+}
+
+export function setSherErpExpenseCategoryStatus(
+  categoryId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult<{ id: string; status: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/categories/status', { categoryId, status });
+}
+
+export function createSherErpExpensePayee(payload: {
+  name: string;
+  phone?: string;
+}): Promise<SherErpApiResult<{ id: string; name: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/payees', payload);
+}
+
+export function updateSherErpExpensePayee(
+  payeeId: string,
+  payload: { name: string; phone?: string },
+): Promise<SherErpApiResult<{ id: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/payees/update', { payeeId, payload });
+}
+
+export function setSherErpExpensePayeeStatus(
+  payeeId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult<{ id: string; status: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/payees/status', { payeeId, status });
+}
+
+// --- Tier 2: Party Advance Refund & Duplicate Match Search ---
+
+export function refundSherErpCustomerAdvance(payload: {
+  customerId: string;
+  amount: number;
+  method: string;
+  account?: string;
+  date?: string;
+  note?: string;
+}): Promise<SherErpApiResult<{ entryId: string; amount: number }>> {
+  return sendOwnerJsonRequest('/api/owner/customers/refund-advance', payload);
+}
+
+export function searchSherErpPartyMatches(payload: {
+  name?: string;
+  phone?: string;
+}): Promise<SherErpApiResult<unknown>> {
+  return sendOwnerJsonRequest('/api/owner/parties/matches', payload);
+}
+
 export async function hydrateSherErpLiveStores(
   options: HydrateSherErpOptions = {},
 ): Promise<HydrateSherErpResult> {
@@ -2074,6 +2561,11 @@ export async function hydrateSherErpLiveStores(
     v2SalesRes,
     v2PurchasesRes,
     trustedDevicesRes,
+    stockHistoryRes,
+    unpricedLotsRes,
+    expenseSettingsRes,
+    expensePayeesRes,
+    nextCashOpeningRes,
   ] = await Promise.all([
     safeGetJson(fetchImpl, '/api/owner/dashboard'),
     safeGetJson(fetchImpl, '/api/owner/catalog'),
@@ -2104,6 +2596,11 @@ export async function hydrateSherErpLiveStores(
     options.isStaffSession
       ? Promise.resolve({ status: 403, body: null })
       : safeGetJson(fetchImpl, '/api/owner/trusted-devices'),
+    safeGetJson(fetchImpl, '/api/owner/products/history'),
+    safeGetJson(fetchImpl, '/api/owner/products/lots/unpriced'),
+    safeGetJson(fetchImpl, '/api/owner/expenses/settings'),
+    safeGetJson(fetchImpl, '/api/owner/expenses/payees'),
+    safeGetJson(fetchImpl, '/api/owner/cash-session/next-opening'),
   ]);
 
   // Fail closed on 401 (and 403 for Owner sessions; Staff sessions may legitimately get 403 on restricted modules)
@@ -2172,6 +2669,11 @@ export async function hydrateSherErpLiveStores(
     recycleBin: extractArray(recycleRes.body, 'items'),
     alerts: extractArray(alertsRes.body, 'alerts'),
     trustedDevices: extractArray(trustedDevicesRes.body, 'devices'),
+    stockHistory: extractArray(stockHistoryRes.body, 'movements', 'history', 'rows'),
+    unpricedLots: extractArray(unpricedLotsRes.body, 'lots', 'items'),
+    expenseSettings: asRecord(asRecord(expenseSettingsRes.body)?.data) ?? {},
+    expensePayees: extractArray(expensePayeesRes.body, 'payees', 'items'),
+    nextCashOpening: asRecord(asRecord(nextCashOpeningRes.body)?.data) ?? {},
   };
 
   await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);
