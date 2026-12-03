@@ -1215,3 +1215,19 @@ test('Tier 3 UI Gaps & Reports 7-tab redesign: Authoritative D1 Reports, Daybook
     assert.ok(seen.some(s => s.url === expectedUrl), `Expected call to ${expectedUrl}`);
   }
 });
+
+test('Online Sales & Installments UI stay hidden across navigation, routes, POS, Quotations, and Reports', async () => {
+  const { readFileSync } = await import('node:fs');
+  const navSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/navigation/erpNavigation.ts', import.meta.url), 'utf8');
+  const appSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/App.tsx', import.meta.url), 'utf8');
+  const posSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Pos.tsx', import.meta.url), 'utf8');
+  const quotesSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Quotations.tsx', import.meta.url), 'utf8');
+  const reportsSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Reports.tsx', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(navSrc, /'online-sales'/, 'Online Sales must not appear in erpNavigation');
+  assert.match(appSrc, /path="online-sales" element=\{<Navigate to="\/app\/sales" replace \/>\}/, '/app/online-sales must redirect to /app/sales');
+  assert.doesNotMatch(quotesSrc, /Create online order/, 'Quotations must not render Create online order button');
+  assert.match(reportsSrc, /r\.id !== 'installments'/, 'Reports library must hide Installment ageing');
+  assert.doesNotMatch(posSrc, /installment=\{!editing/, 'POS CheckoutPanel must not expose Installment sale toggle');
+  assert.doesNotMatch(posSrc, /setInstallmentHistoryOpen\(true\)/, 'POS toolbar must not trigger Installment previews dialog');
+});

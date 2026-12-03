@@ -16,8 +16,7 @@ export const erpNavigation:readonly ErpNavGroup[]=[
   {id:'sales-return-history',label:'Return history',bn:'ফেরতের ইতিহাস',path:'/app/sales?tab=returns'},
   {id:'sales-credits',label:'Customer credit',bn:'ক্রেতার অগ্রিম',path:'/app/sales?tab=credits'},
   {id:'sales-drafts',label:'Drafts & templates',bn:'খসড়া ও নমুনা',path:'/app/sales?tab=drafts'},
-  {id:'quotations',label:'Quotations & Estimates',bn:'মূল্য প্রস্তাব',path:'/app/quotations',feature:'quotations'},
-  {id:'online-sales',label:'Online Sales & Orders',bn:'অনলাইন অর্ডার',path:'/app/online-sales',feature:'online-sales'}
+  {id:'quotations',label:'Quotations & Estimates',bn:'মূল্য প্রস্তাব',path:'/app/quotations',feature:'quotations'}
  ]},
  {id:'purchases',label:'Purchases',bn:'ক্রয়',icon:ReceiptText,landingPath:'/app/purchases',children:[
   {id:'purchase-bills',label:'Purchase Bills',bn:'ক্রয় বিল',path:'/app/purchases'},
@@ -80,7 +79,7 @@ export const erpNavigation:readonly ErpNavGroup[]=[
 ];
 /** Verified in App.tsx of the source branch. Query-driven children share these same route paths. */
 export const erpRoutePaths=new Set([
- '/app/dashboard','/app/pos','/app/counter','/app/sales','/app/quotations','/app/online-sales',
+ '/app/dashboard','/app/pos','/app/counter','/app/sales','/app/quotations',
  '/app/purchases','/app/purchases/new','/app/vendors','/app/vendors-v2','/app/products','/app/parties','/app/expenses',
  '/app/finance','/app/accounts','/app/daybook','/app/reconciliation','/app/audit-ledger',
  '/app/warranty','/app/reports','/app/settings/business','/app/settings/team',
@@ -88,4 +87,4 @@ export const erpRoutePaths=new Set([
  ...Object.keys(sectionNames).map(section=>`/app/settings/${section}`),
  '/app/recycle-bin','/app/support'
 ]);
-export const erpFeatureIds=new Set(['quotations','online-sales','notifications']);
+export const erpFeatureIds=new Set(['quotations','notifications']);

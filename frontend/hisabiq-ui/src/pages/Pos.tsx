@@ -810,11 +810,6 @@ export function Pos() {
             onSave={holdCurrent}
             onResume={resume}
             onDelete={(id) => setDrafts((ds) => ds.filter((d) => d.id !== id))} />
-          {listInstallmentPreviews().length>0 && <Button size="sm" variant="outline"
-            onClick={()=>{setInstallmentHistoryOpen(true);setHistorySelected(null);}}>
-            {uiText(personal.language,'Installment previews','কিস্তির প্রিভিউ')}
-          </Button>}
-          
         </div>
       </div>
 
@@ -972,49 +967,6 @@ export function Pos() {
           onClear={()=>{cart.reset();setInstallmentMode('Regular');setInstallmentRows([]);}}
           paidRef={paidRef}
           completeRef={completeRef}
-          installment={!editing?{
-            mode:installmentMode,onModeChange:setInstallmentMode,
-            count:installmentCount,onCountChange:(count:number)=>{
-              if(scheduleHasManualEdits){
-                toast.info(text('Open the installment breakdown to change a custom schedule.','আলাদা কিস্তির হিসাব বদলাতে কিস্তির তালিকা খুলুন।'));
-                setInstallmentBreakdownOpen(true);
-              }else setInstallmentCount(count);
-            },
-            firstDueDate:firstInstallmentDue,onFirstDueDateChange:(date:string)=>{
-              if(scheduleHasManualEdits){
-                toast.info(text('Change the dates in the custom installment breakdown.','আলাদা কিস্তির তালিকায় তারিখ বদলান।'));
-                setInstallmentBreakdownOpen(true);
-              }else setFirstInstallmentDue(date);
-            },
-            schedule:installmentRows,onEditSchedule:()=>setInstallmentBreakdownOpen(true),
-            onPriceAdjustment:cart.lines.length===1?(mode:'amount'|'percent',value:string)=>{
-              const line=cart.lines[0];
-              const factor=productUnitFactor(line.product,line.unit)||1;
-              const quantity=line.unitQuantities ? Number(line.unitQuantities[line.unit]||0)
-                : (Number(line.qty)||0)+(factor>1?(Number(line.secondaryQty)||0)/factor:0);
-              if(!Number.isFinite(quantity)||quantity<=0){
-                toast.error(text('Enter a valid product quantity before adjusting the selling price.','দাম বদলানোর আগে পণ্যের সঠিক পরিমাণ দিন।'));
-                return false;
-              }
-              try{
-                const currentPaisa=Math.round(saleLineTotal(line)*100);
-                const targetPaisa=negotiateInstallmentTotal(currentPaisa,{mode,value});
-                const fixedAmount=line.unitQuantities?saleLineTotal({...line,price:'0'}):0;
-                const unitPrice=Math.round(((targetPaisa/100-fixedAmount)/quantity)*100)/100;
-                if(!Number.isFinite(unitPrice)||unitPrice<0||
-                  Math.round((line.unitQuantities?saleLineTotal({...line,price:String(unitPrice)}):
-                    compoundLineTotal(line.qty,line.secondaryQty,factor,unitPrice))*100)!==targetPaisa){
-                  toast.error(text('This amount cannot be allocated exactly at the selected quantity. Edit the cart unit price instead.','এই পরিমাণে টাকা ঠিকভাবে ভাগ হয় না। কার্টে এককের দাম বদলান।'));
-                  return false;
-                }
-                cart.updateLine(line.key,{price:String(unitPrice)});
-                return true;
-              }catch(error){
-                toast.error(error instanceof Error?error.message:text('Enter a valid price adjustment.','দাম বদলের সঠিক টাকা দিন।'));
-                return false;
-              }
-            }:undefined
-          }:undefined}
           completeLabel={editing ? uiText(personal.language,'Preview sale update','বিক্রি সংশোধন দেখুন') : uiText(personal.language,'Preview sale','বিক্রির হিসাব দেখুন')} />
         
       </div>
