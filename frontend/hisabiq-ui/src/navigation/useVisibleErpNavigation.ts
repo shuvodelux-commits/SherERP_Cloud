@@ -12,13 +12,18 @@ export function useVisibleErpNavigation() {
   const { mode, snapshot } = useSession();
   const location = useLocation();
   const connectedPermissions = resolveEffectivePermissions(mode, snapshot, []);
+  const isStaffScoped =
+    mode === 'shererp' &&
+    snapshot.status === 'authenticated' &&
+    snapshot.features.includes('staff-rbac');
+  const enforceServerPermissions = mode === 'connected' || isStaffScoped;
   const visible = getVisibleNavigation(erpNavigation, {
     availablePaths: erpRoutePaths,
     enabledFeatures: mode === 'connected' && snapshot.status === 'authenticated'
       ? new Set([...erpFeatureIds, ...snapshot.features])
       : erpFeatureIds,
     canAccess: (permission) => {
-      if (mode === 'connected') {
+      if (enforceServerPermissions) {
         if (connectedPermissions.length === 0) return false;
         return resolveConnectedNavAccess(snapshot, permission);
       }
@@ -27,7 +32,7 @@ export function useVisibleErpNavigation() {
         : canManage(state, actorId, permission as SettingsPermission);
     },
   });
-  const nav = mode === 'connected'
+  const nav = enforceServerPermissions
     ? visible.filter((group) =>
         group.id === 'dashboard' || resolveConnectedNavAccess(snapshot, group.permission ?? group.id),
       )

@@ -124,6 +124,24 @@ export interface SherErpHydratedUser {
   readonly disabled: boolean;
 }
 
+export interface SherErpHydratedRole {
+  readonly id: string;
+  readonly name: string;
+  readonly status: 'Active' | 'Inactive';
+  readonly permissions: Record<string, unknown>;
+  readonly userCount: number;
+}
+
+export interface SherErpHydratedTrustedDevice {
+  readonly deviceId: string;
+  readonly deviceLabel: string;
+  readonly mobileKey: string;
+  readonly createdAtMs: number;
+  readonly lastUsedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly status: string;
+}
+
 export interface SherErpHydratedSettings {
   readonly shopName: string;
   readonly shopNameBn: string;
@@ -136,6 +154,7 @@ export interface SherErpHydratedSettings {
   readonly invoiceLogo: string;
   readonly showBangla: boolean;
   readonly users: readonly SherErpHydratedUser[];
+  readonly roles: readonly SherErpHydratedRole[];
 }
 
 export interface HydrateSherErpOptions {
@@ -145,6 +164,7 @@ export interface HydrateSherErpOptions {
   readonly syncEngine?: SherErpOfflineSyncEngine | null;
   readonly businessName?: string;
   readonly displayName?: string;
+  readonly isStaffSession?: boolean;
 }
 
 export interface HydrateSherErpResult {
@@ -155,6 +175,7 @@ export interface HydrateSherErpResult {
 
 let hydratedSettings: SherErpHydratedSettings | null = null;
 let hydratedCashSession: CashSession | null = null;
+let hydratedTrustedDevices: SherErpHydratedTrustedDevice[] = [];
 let activeSyncEngine: SherErpOfflineSyncEngine | null = null;
 let activeFetchImpl: typeof fetch | null = null;
 let activeIsOnline: () => boolean = () =>
@@ -163,6 +184,10 @@ let liveModeActive = false;
 
 export function getHydratedSherErpSettings(): SherErpHydratedSettings | null {
   return hydratedSettings;
+}
+
+export function getHydratedSherErpTrustedDevices(): readonly SherErpHydratedTrustedDevice[] {
+  return hydratedTrustedDevices;
 }
 
 export function getHydratedSherErpCashSession(): CashSession | null {
@@ -290,6 +315,7 @@ interface RawBundle {
   auditEvents: unknown[];
   recycleBin: unknown[];
   alerts: unknown[];
+  trustedDevices: unknown[];
 }
 
 const EMPTY_BUNDLE: RawBundle = {
@@ -318,6 +344,7 @@ const EMPTY_BUNDLE: RawBundle = {
   auditEvents: [],
   recycleBin: [],
   alerts: [],
+  trustedDevices: [],
 };
 
 function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
@@ -1161,24 +1188,69 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     })),
   );
 
-  // 8. Shop, Team & Invoice Settings
+  // 8. Shop, Team, Roles, Trusted Devices & Invoice Settings
   const mappedUsers: SherErpHydratedUser[] = [];
   for (const entry of bundle.users || []) {
     const r = asRecord(entry);
     if (!r) continue;
     const id = asString(r.userId ?? r.id);
-    const name = asString(r.displayName ?? r.name ?? r.username);
+    const name = asString(r.displayName ?? r.name ?? r.fullName ?? r.username);
     if (!id || !name) continue;
     mappedUsers.push({
       id,
       name,
       email: asString(r.email),
-      phone: asString(r.phone),
-      roleId: asString(r.roleId) || 'cashier',
+      phone: asString(r.phone ?? r.mobile),
+      roleId: asString(r.roleId) || asString(r.roleName ?? r.role) || 'cashier',
       roleName: asString(r.roleName ?? r.role) || 'Staff',
-      disabled: Boolean(r.disabled),
+      disabled: Boolean(r.disabled) || asString(r.status).toLowerCase() === 'inactive',
     });
   }
+
+  const mappedRoles: SherErpHydratedRole[] = [];
+  for (const entry of bundle.roles || []) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const id = asString(r.roleId ?? r.id);
+    const name = asString(r.name ?? r.roleName);
+    if (!id || !name) continue;
+    let permissions: Record<string, unknown> = {};
+    if (r.permissions && typeof r.permissions === 'object' && !Array.isArray(r.permissions)) {
+      permissions = r.permissions as Record<string, unknown>;
+    } else if (typeof r.permissionsJson === 'string') {
+      try {
+        const parsed = JSON.parse(r.permissionsJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) permissions = parsed;
+      } catch {
+        permissions = {};
+      }
+    }
+    mappedRoles.push({
+      id,
+      name,
+      status: asString(r.status).toLowerCase() === 'inactive' ? 'Inactive' : 'Active',
+      permissions,
+      userCount: num(r.userCount, mappedUsers.filter(u => u.roleName.toLowerCase() === name.toLowerCase()).length),
+    });
+  }
+
+  const mappedDevices: SherErpHydratedTrustedDevice[] = [];
+  for (const entry of bundle.trustedDevices || []) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const deviceId = asString(r.deviceId ?? r.device_id ?? r.id);
+    if (!deviceId) continue;
+    mappedDevices.push({
+      deviceId,
+      deviceLabel: asString(r.deviceLabel ?? r.device_label) || 'Trusted Browser',
+      mobileKey: asString(r.mobileKey ?? r.mobile_key),
+      createdAtMs: num(r.createdAtMs ?? r.created_at_ms, Date.now()),
+      lastUsedAtMs: num(r.lastUsedAtMs ?? r.last_used_at_ms, num(r.createdAtMs ?? r.created_at_ms, Date.now())),
+      expiresAtMs: num(r.expiresAtMs ?? r.expires_at_ms, 0),
+      status: asString(r.status) || 'Active',
+    });
+  }
+  hydratedTrustedDevices = mappedDevices;
 
   const sMap = asRecord(bundle.settings.settings) ?? bundle.settings;
   const dOuter = bundle.invoiceDesign;
@@ -1203,6 +1275,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     invoiceLogo: asString(dOuter.logoDataUri) || '',
     showBangla: asString(dMap['Invoice Language']).toLowerCase() !== 'en',
     users: mappedUsers,
+    roles: mappedRoles,
   };
   hydratedSettings = nextSettings;
   return nextSettings;
@@ -1656,7 +1729,15 @@ export function notifySherErpSaleCompleted(sale: {
   due: number;
   method: string;
   payments?: Array<{ method: string; account?: string; amount: number }>;
-  lines: Array<{ productId: string; name: string; soldBaseQuantity: number; unit: string; price: number; total: number }>;
+  lines: Array<{
+    productId: string;
+    name: string;
+    soldBaseQuantity: number;
+    unit: string;
+    price: number;
+    total: number;
+    serials?: readonly string[];
+  }>;
 }): void {
   if (!liveModeActive) return;
   const isoDate = new Date().toISOString().slice(0, 10);
@@ -1735,10 +1816,26 @@ export function notifySherErpSaleCompleted(sale: {
         unit: l.unit,
         rate: l.price,
         lineTotal: l.total,
+        ...(l.serials && l.serials.length > 0 ? { serialNumber: l.serials[0] } : {}),
       })),
     },
     true,
   );
+
+  for (const line of sale.lines) {
+    if (!line.serials?.length) continue;
+    for (const serialNumber of line.serials) {
+      if (!serialNumber?.trim()) continue;
+      persistSherErpSerialStatus({
+        serialNumber: serialNumber.trim(),
+        status: 'Sold',
+        saleInvoiceId: sale.invoice,
+        customerName: sale.customer || 'Walk-in customer',
+        customerPhone: sale.customerPhone || '',
+        saleDate: isoDate,
+      });
+    }
+  }
 }
 
 export function persistSherErpSaleVoidV2(invoiceId: string, reason = ''): void {
@@ -1746,6 +1843,153 @@ export function persistSherErpSaleVoidV2(invoiceId: string, reason = ''): void {
     invoiceId,
     reason,
   });
+}
+
+export interface SherErpApiResult<T = Record<string, unknown>> {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly data?: T;
+  readonly message?: string;
+}
+
+async function sendOwnerJsonRequest<T = Record<string, unknown>>(
+  endpoint: string,
+  payload: Record<string, unknown>,
+): Promise<SherErpApiResult<T>> {
+  if (!liveModeActive) return { ok: false, status: 0, message: 'Live mode is not active.' };
+  const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  if (!fetchImpl || !activeIsOnline()) {
+    return { ok: false, status: 0, message: 'This action requires an active online connection.' };
+  }
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const body = asRecord(await res.json().catch(() => null)) ?? {};
+    const ok = res.ok && body.success !== false;
+    return {
+      ok,
+      status: res.status,
+      data: (body.data ?? body) as T,
+      message: asString(body.message ?? body.error) || undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      message: err instanceof Error ? err.message : 'Network error',
+    };
+  }
+}
+
+// --- Team / Staff Invites & Roles CRUD ---
+
+export function inviteSherErpStaff(payload: {
+  fullName: string;
+  mobile: string;
+  roleName: string;
+}): Promise<SherErpApiResult<{
+  shopId: string;
+  userId: string;
+  mobile: string;
+  roleName: string;
+  activationToken: string;
+  expiresAtMs: number;
+}>> {
+  return sendOwnerJsonRequest('/api/owner/users/invite', payload);
+}
+
+export function reissueSherErpStaffInvite(userId: string): Promise<SherErpApiResult<{
+  shopId: string;
+  userId: string;
+  activationToken: string;
+  expiresAtMs: number;
+}>> {
+  return sendOwnerJsonRequest('/api/owner/users/reissue-invite', { userId });
+}
+
+export function updateSherErpStaffUser(
+  userId: string,
+  payload: { name: string; mobile: string; role: string },
+): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/users/update', { userId, payload });
+}
+
+export function setSherErpStaffUserStatus(
+  userId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/users/status', { userId, status });
+}
+
+export function deleteSherErpStaffUser(userId: string): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/users/delete', { userId });
+}
+
+export function resetSherErpStaffPassword(userId: string, password: string): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/users/reset-password', { userId, password });
+}
+
+export function createSherErpRole(payload: {
+  name: string;
+  permissions: Record<string, unknown>;
+}): Promise<SherErpApiResult<{ id: string; name: string }>> {
+  return sendOwnerJsonRequest('/api/owner/roles', payload);
+}
+
+export function updateSherErpRole(
+  roleId: string,
+  payload: { name: string; permissions: Record<string, unknown> },
+): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/roles/update', { roleId, payload });
+}
+
+export function setSherErpRoleStatus(
+  roleId: string,
+  status: 'Active' | 'Inactive',
+): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/roles/status', { roleId, status });
+}
+
+export function deleteSherErpRole(roleId: string): Promise<SherErpApiResult> {
+  return sendOwnerJsonRequest('/api/owner/roles/delete', { roleId });
+}
+
+// --- Trusted Devices (Quick-PIN) ---
+
+export async function revokeSherErpTrustedDevice(deviceId: string): Promise<SherErpApiResult> {
+  const res = await sendOwnerJsonRequest('/api/owner/trusted-device/revoke', { deviceId });
+  if (res.ok) {
+    hydratedTrustedDevices = hydratedTrustedDevices.filter(d => d.deviceId !== deviceId);
+  }
+  return res;
+}
+
+// --- Invoice Logo Upload & Remove ---
+
+export async function uploadSherErpInvoiceLogo(
+  base64: string,
+  mimeType: string,
+): Promise<SherErpApiResult<{ dataUri: string }>> {
+  const res = await sendOwnerJsonRequest<{ dataUri: string }>('/api/owner/settings/invoice-logo', {
+    base64,
+    mimeType,
+  });
+  if (res.ok && hydratedSettings) {
+    hydratedSettings = { ...hydratedSettings, invoiceLogo: res.data?.dataUri || `data:${mimeType};base64,${base64}` };
+  }
+  return res;
+}
+
+export async function removeSherErpInvoiceLogo(): Promise<SherErpApiResult<{ removed: boolean }>> {
+  const res = await sendOwnerJsonRequest<{ removed: boolean }>('/api/owner/settings/invoice-logo/remove', {});
+  if (res.ok && hydratedSettings) {
+    hydratedSettings = { ...hydratedSettings, invoiceLogo: '' };
+  }
+  return res;
 }
 
 export function persistSherErpSettingsSection(section: string, value: Record<string, unknown>): void {
@@ -1759,6 +2003,14 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
         'Shop Address': asString(value.address),
       },
     });
+    const nextLogo = asString(value.logo);
+    const prevLogo = hydratedSettings?.invoiceLogo || '';
+    const dataUriMatch = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(nextLogo);
+    if (dataUriMatch && nextLogo !== prevLogo) {
+      void uploadSherErpInvoiceLogo(dataUriMatch[2], dataUriMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUriMatch[1].toLowerCase());
+    } else if (!nextLogo && prevLogo) {
+      void removeSherErpInvoiceLogo();
+    }
   } else if (section === 'invoices') {
     const design = asRecord(value.design);
     sendOwnerWrite('/api/owner/invoice-profile', {
@@ -1821,6 +2073,7 @@ export async function hydrateSherErpLiveStores(
     alertsRes,
     v2SalesRes,
     v2PurchasesRes,
+    trustedDevicesRes,
   ] = await Promise.all([
     safeGetJson(fetchImpl, '/api/owner/dashboard'),
     safeGetJson(fetchImpl, '/api/owner/catalog'),
@@ -1848,12 +2101,16 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/alerts'),
     safeGetJson(fetchImpl, '/api/owner/v2/sales'),
     safeGetJson(fetchImpl, '/api/owner/v2/purchases'),
+    options.isStaffSession
+      ? Promise.resolve({ status: 403, body: null })
+      : safeGetJson(fetchImpl, '/api/owner/trusted-devices'),
   ]);
 
-  // Fail closed if any core endpoint returns 401/403
+  // Fail closed on 401 (and 403 for Owner sessions; Staff sessions may legitimately get 403 on restricted modules)
+  const isStaff = options.isStaffSession === true;
   if (
-    dashRes.status === 401 || dashRes.status === 403 ||
-    catRes.status === 401 || catRes.status === 403
+    dashRes.status === 401 || catRes.status === 401 ||
+    (!isStaff && (dashRes.status === 403 || catRes.status === 403))
   ) {
     return {
       status: 'unauthorized',
@@ -1914,6 +2171,7 @@ export async function hydrateSherErpLiveStores(
     auditEvents: extractArray(auditRes.body, 'events'),
     recycleBin: extractArray(recycleRes.body, 'items'),
     alerts: extractArray(alertsRes.body, 'alerts'),
+    trustedDevices: extractArray(trustedDevicesRes.body, 'devices'),
   };
 
   await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);

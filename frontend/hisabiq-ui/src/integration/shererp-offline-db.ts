@@ -15,6 +15,7 @@ export interface VerifiedOfflineSession {
   readonly currencySymbol: string;
   readonly permissions: readonly string[];
   readonly features: readonly string[];
+  readonly isStaffSession?: boolean;
   readonly verifiedAtMs: number;
 }
 

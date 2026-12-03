@@ -27,6 +27,7 @@ export function SherErpSessionGate({ children }: { children: ReactNode }) {
       syncEngine,
       businessName: snapshot.businessName,
       displayName: snapshot.displayName,
+      isStaffSession: snapshot.features.includes('staff-rbac'),
     }).then(result => {
       if (!active) return;
       if (result.status === 'unauthorized') {

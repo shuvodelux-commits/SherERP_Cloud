@@ -1,5 +1,7 @@
 import {SourceDeleteAction} from '../deletion/SourceDeleteAction';
 import {useRecoveryDelete} from '../recovery/useRecoveryDelete';
+import {useSession} from '../integration/SessionProvider.tsx';
+import {persistSherErpSaleVoidV2} from '../integration/shererp-live-store.ts';
 import {MultiUnitQuantityInput} from '../components/transactions/MultiUnitQuantityInput';
 import {unitQuantitiesBase, type UnitQuantityMap} from '../utils/multiUnitTransactions';
 import {unitSymbol} from '../data/productUnits';
@@ -209,12 +211,14 @@ function InvoiceActions({
   invoice,
   onView,
   onPayment,
-  onReturn
+  onReturn,
+  onVoid
 }: {
   invoice: SalesInvoice;
   onView: () => void;
   onPayment: () => void;
   onReturn: () => void;
+  onVoid?: () => void;
 }) {
   const navigate = useNavigate();
   const {language}=useUiCopy();
@@ -244,7 +248,13 @@ function InvoiceActions({
           {invoice.partyId && <ActionMenuItem icon={UserRound} onClick={() => { close(); navigate(`/app/parties?id=${invoice.partyId}`); }}>{sl('Customer ledger')}</ActionMenuItem>}
           <ActionMenuDivider />
           <ActionMenuItem icon={Printer} onClick={() => { close(); printInvoice(invoice,language); }}>{sl('Print')}</ActionMenuItem>
-          <SourceDeleteAction reason="Sale reversal is not connected to this invoice store. Keep the invoice; use Return items for eligible quantities." reasonBn="এই বিলের মূল স্টোরে উল্টো করার নির্দেশ সংযুক্ত নয়। বিল রাখুন; যোগ্য পণ্যের জন্য ফেরত ব্যবহার করুন।"/>
+          {onVoid ? (
+            <ActionMenuItem icon={Trash2} destructive onClick={() => { close(); onVoid(); }}>
+              {language === 'bn' ? 'বিল বাতিল (Void)' : 'Void invoice'}
+            </ActionMenuItem>
+          ) : (
+            <SourceDeleteAction reason="Sale reversal is not connected to this invoice store. Keep the invoice; use Return items for eligible quantities." reasonBn="এই বিলের মূল স্টোরে উল্টো করার নির্দেশ সংযুক্ত নয়। বিল রাখুন; যোগ্য পণ্যের জন্য ফেরত ব্যবহার করুন।"/>
+          )}
         </ActionMenuList>
       )}
     </FloatingPanel>
@@ -682,6 +692,13 @@ function CreditActionDialog({
 
 export function Sales() {
  const recoveryDelete=useRecoveryDelete();
+  const { mode: sessionMode, snapshot: sessionSnapshot } = useSession();
+  const canVoidLiveSale =
+    sessionMode === 'shererp' &&
+    sessionSnapshot.status === 'authenticated' &&
+    (!sessionSnapshot.features.includes('staff-rbac') || sessionSnapshot.permissions.includes('sale.invoice.void'));
+  const [voidTarget, setVoidTarget] = useState<SalesInvoice | null>(null);
+  const [voidReason, setVoidReason] = useState('');
   const isMobile = useMediaQuery('(max-width: 767px)');
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1279px)');
   const {text,language,showHelper}=useUiCopy();
@@ -1186,7 +1203,7 @@ export function Sales() {
                   {visibleSalesColumns.payment && <p>{text('Payment','মাধ্যম')}: {invoice.payments.length > 1 ? text('Multiple','একাধিক মাধ্যম') : text(invoice.method,invoice.method==='Cash'?'ক্যাশ':invoice.method==='Bank'?'ব্যাংক':invoice.method)}</p>}
                   {visibleSalesColumns.invoice && <p>{text('Date','তারিখ')}: {invoice.date} · {invoice.time}</p>}
                 </>}
-                actions={<InvoiceActions invoice={invoice} onView={() => setDetail(invoice)} onPayment={() => setPaymentTarget(invoice)} onReturn={() => openReturn(invoice)} />} />)}
+                actions={<InvoiceActions invoice={invoice} onView={() => setDetail(invoice)} onPayment={() => setPaymentTarget(invoice)} onReturn={() => openReturn(invoice)} onVoid={canVoidLiveSale ? () => { setVoidReason(''); setVoidTarget(invoice); } : undefined} />} />)}
             </div> : (<Table scrollRegionLabel={text('Sales invoice table','বিক্রির বিলের তালিকা')}>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -1240,6 +1257,7 @@ export function Sales() {
                         onView={() => setDetail(invoice)}
                         onPayment={() => setPaymentTarget(invoice)}
                         onReturn={() => openReturn(invoice)}
+                        onVoid={canVoidLiveSale ? () => { setVoidReason(''); setVoidTarget(invoice); } : undefined}
                       />
                     </TableCell>
                   </TableRow>
@@ -1800,6 +1818,45 @@ export function Sales() {
           <DialogHeader><DialogTitle>{returnDetail?.id}</DialogTitle><DialogDescription>{sl('Return source preview · no new refund or stock movement.')}</DialogDescription></DialogHeader>
           {returnDetail && <dl className="space-y-2 text-sm">{returnDocument(returnDetail,language).rows.map(([label,value]) => <div key={String(label)} className="flex flex-wrap justify-between gap-2"><dt className="text-ink-500">{label}</dt><dd className="max-w-full break-words text-ink">{value}</dd></div>)}</dl>}
           <DialogFooter><Button variant="outline" onClick={() => setReturnDetail(null)}>{sl('Close')}</Button><Button onClick={() => returnDetail && printReturn(returnDetail,language)}>{sl('Print return')}</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!voidTarget} onOpenChange={open => !open && setVoidTarget(null)}>
+        <DialogContent role="dialog" aria-label={text('Void invoice', 'বিল বাতিল')} className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Void invoice', 'বিল বাতিল করুন')} · {voidTarget?.invoice}</DialogTitle>
+            <DialogDescription>
+              {text('Reverses stock and customer due for this V2 invoice and records an audit event.', 'এই বিলের স্টক ও ক্রেতার বকেয়া উল্টে দেওয়া হবে এবং অডিট লগে সংরক্ষিত হবে।')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-ink-700" htmlFor="sales-void-reason">
+              {text('Reason (optional)', 'কারণ (ঐচ্ছিক)')}
+            </label>
+            <Input
+              id="sales-void-reason"
+              value={voidReason}
+              onChange={e => setVoidReason(e.target.value)}
+              placeholder={text('e.g. Customer cancelled order', 'যেমন: ক্রেতা অর্ডার বাতিল করেছে')}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setVoidTarget(null)}>{text('Cancel', 'বাতিল')}</Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (!voidTarget) return;
+                const invNo = voidTarget.invoice;
+                persistSherErpSaleVoidV2(invNo, voidReason.trim());
+                setInvoices(items => items.filter(item => item.invoice !== invNo));
+                setVoidTarget(null);
+                setVoidReason('');
+                toast.success(text(`Voided ${invNo}`, `${invNo} বাতিল হয়েছে`));
+              }}
+            >
+              {text('Confirm void', 'বাতিল নিশ্চিত করুন')}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

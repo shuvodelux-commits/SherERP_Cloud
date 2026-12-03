@@ -26,6 +26,7 @@ import { ProductSettings } from '../components/products/ProductSettings';
 import { availableProducts, availableProductCategories, availableStockLots, availableStockMovements } from '../data/erpDemoStore';
 import {planProductImport,resolveProductDecisions} from '../import/productImport.ts';
 import {commitProductImportPreview,getProductImportPreviewSnapshot,upsertProductPreview,upsertBundlePreview,getBundleVersion,deleteBundlePreview,subscribeProductImportPreview} from '../data/productImportPreviewStore.ts';
+import { persistSherErpSerialRegister } from '../integration/shererp-live-store.ts';
 import {getBundleProjection,bundleInventoryValue} from '../bundles/bundleProjection';
 import { productOffers as seedOffers } from '../data/productOffers';
 import { salesInvoices } from '../data/sales';
@@ -320,6 +321,14 @@ export function Products() {
       reference: lot.reference,
       note: lot.expiryDate ? `Lot ${lot.batchNumber ?? '—'} · expiry ${lot.expiryDate}` : 'Stock lot received'
     }, ...current]);
+    if (lot.serials && lot.serials.length > 0) {
+      persistSherErpSerialRegister({
+        productId: product.id,
+        purchaseRef: lot.reference || '',
+        warrantyMonths: product.warranty?.enabled ? (product.warranty.duration ?? 0) : 0,
+        entries: lot.serials.map(serialNumber => ({ serialNumber })),
+      });
+    }
     setLotProduct(null);
     toast.success(pl('Stock lot added'), { description: `${product.name} · +${formatStock({ ...product, stock: lot.quantity })}` });
   };

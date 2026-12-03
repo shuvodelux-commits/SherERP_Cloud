@@ -32,6 +32,7 @@ import { LogoMark } from '../brand/Logo';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { useOptionalCashSession } from '../../contexts/CashSessionContext';
 import { notifications } from '../../data/dashboard';
+import { persistSherErpAlertAcknowledge } from '../../integration/shererp-live-store.ts';
 import { taka } from '../../utils/currency';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { lockBodyScroll } from '../../utils/bodyScrollLock';
@@ -77,15 +78,24 @@ export function TopBar() {
     Boolean(cashSession.dayStatus.canReopenToday);
   const { state,actorId } = useTenantSettings();
   const activeEmployee=state.sections.team.employees.find(employee=>employee.id===actorId&&employee.active);
+  const shererpAuth = mode === 'shererp' && snapshot.status === 'authenticated' ? snapshot : null;
   const userName = connectedAuth
     ? connectedAuth.displayName.trim() || connectedAuth.username
-    : activeEmployee?.name.trim() || text('User','ব্যবহারকারী');
+    : shererpAuth && shererpAuth.features.includes('staff-rbac')
+      ? shererpAuth.displayName.trim() || shererpAuth.username
+      : activeEmployee?.name.trim() || text('User','ব্যবহারকারী');
   const initials = (userName.split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()) || 'U';
   const firstRole=activeEmployee?.roleIds[0];
   const roleName = connectedAuth
     ? connectedAuth.roleName
-    : firstRole==='owner'?text('Owner','মালিক')
-      :state.sections.team.roles.find(role=>role.id===firstRole)?.name??text('Staff','কর্মী');
+    : shererpAuth && shererpAuth.features.includes('staff-rbac')
+      ? shererpAuth.roleName
+      : firstRole==='owner'?text('Owner','মালিক')
+        :state.sections.team.roles.find(role=>role.id===firstRole)?.name??text('Staff','কর্মী');
+  const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
+  const visibleNotifications = mode === 'shererp'
+    ? notifications.filter(n => !dismissedAlertIds.includes(n.id))
+    : notifications;
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const headerRef = useRef<HTMLElement>(null);
@@ -408,6 +418,40 @@ export function TopBar() {
                       {text('Operational alerts appear here as modules connect.', 'মডিউল সংযুক্ত হলে লাইভ অ্যালার্ট এখানে দেখা যাবে।')}
                     </p>
                   </div>
+                ) : mode === 'shererp' ? (
+                  visibleNotifications.length === 0 ? (
+                    <div className="px-4 py-6 text-center" data-shererp-notifications-empty="">
+                      <p className="text-[13px] font-medium text-ink">
+                        {text('All caught up', 'কোনো বকেয়া অ্যালার্ট নেই')}
+                      </p>
+                      <p className="mt-1 text-xs text-ink-500">
+                        {text('Live low-stock and warranty alerts appear here.', 'স্টক কম ও ওয়ারেন্টি অ্যালার্ট এখানে দেখা যাবে।')}
+                      </p>
+                    </div>
+                  ) : (
+                    <ul className="max-h-80 divide-y divide-border overflow-auto" data-shererp-notifications-list="">
+                      {visibleNotifications.map((n) => (
+                        <li key={n.id} className="flex items-start gap-3 px-4 py-3 hover:bg-ink-50">
+                          <span className={`mt-1.5 size-2 shrink-0 rounded-full ${toneDot[n.tone]}`} aria-hidden="true" />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-medium text-ink">{text(n.title, notificationBangla[n.id]?.title ?? n.title)}</p>
+                            <p className="text-xs text-ink-500">{text(n.body, notificationBangla[n.id]?.body ?? n.body)}</p>
+                          </div>
+                          <button
+                            type="button"
+                            data-shererp-alert-ack={n.id}
+                            onClick={() => {
+                              setDismissedAlertIds(prev => [...prev, n.id]);
+                              persistSherErpAlertAcknowledge(n.id, 1440);
+                            }}
+                            className="shrink-0 rounded px-2 py-0.5 text-[11px] font-medium text-teal-700 hover:bg-teal-50"
+                          >
+                            {text('Dismiss', 'বুঝেছি')}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )
                 ) : (
                   <>
                     <p className="px-4 py-1.5 text-[11px] text-ink-500">{text("Sample notifications · UI preview only","নমুনা নোটিফিকেশন · শুধু UI প্রিভিউ")}</p>
