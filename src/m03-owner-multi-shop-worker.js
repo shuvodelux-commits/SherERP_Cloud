@@ -39,12 +39,68 @@ const CHALLENGE_PREFIX = 'google-owner:';
 const CHALLENGE_TTL_MS = 120_000;
 const MAX_LOGIN_BODY_BYTES = 10_240;
 
+const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 const SECURITY_HEADERS = Object.freeze({
   'Cache-Control': 'no-store',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
   'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
   'X-Content-Type-Options': 'nosniff',
 });
+
+function readClientIpKey(request) {
+  const raw = request.headers.get('CF-Connecting-IP') ?? '';
+  return CLIENT_IP_RE.test(raw) ? raw.toLowerCase() : 'unidentified';
+}
+
+async function readBoundedJson(request, maxBytes) {
+  const declaredLen = Number(request.headers.get('Content-Length') || '0');
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    return { status: 'too-large', body: null, rawBytes: null };
+  }
+  if (!request.body || typeof request.body.getReader !== 'function') {
+    const text = await request.text();
+    const rawBytes = new TextEncoder().encode(text);
+    if (rawBytes.byteLength > maxBytes) {
+      return { status: 'too-large', body: null, rawBytes: null };
+    }
+    try {
+      return { status: 'ok', body: JSON.parse(text), rawBytes };
+    } catch {
+      return { status: 'invalid', body: null, rawBytes };
+    }
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { status: 'too-large', body: null, rawBytes: null };
+        }
+        chunks.push(value);
+      }
+    }
+  } catch {
+    return { status: 'invalid', body: null, rawBytes: null };
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return { status: 'ok', body: JSON.parse(new TextDecoder().decode(combined)), rawBytes: combined };
+  } catch {
+    return { status: 'invalid', body: null, rawBytes: combined };
+  }
+}
 
 function jsonReply(body, status, extraHeaders = {}) {
   const headers = new Headers(SECURITY_HEADERS);
@@ -200,7 +256,7 @@ async function enforceLoginBoundary(request, env, pathname) {
   if (url.search) {
     return jsonReply({ error: 'Query parameters are unsupported' }, 400);
   }
-  const verdict = await limiter.limit({ key: pathname }).catch(() => ({ success: false }));
+  const verdict = await limiter.limit({ key: `ip:${readClientIpKey(request)}:${pathname}` }).catch(() => ({ success: false }));
   if (verdict?.success !== true) {
     return jsonReply({ error: 'Try again later' }, 429);
   }
@@ -461,6 +517,7 @@ export default {
     // Scope every Owner-authenticated request to the session's exact bound Shop D1
     const sessionToken = readCookieValue(request, SESSION_COOKIE);
     let scopedEnv = sessionToken ? await resolveSessionScopedEnv(env, sessionToken) : null;
+    let forwardRequest = request;
 
     // Multi-shop Staff routing: bind Staff login/activate/session/API requests to their exact Shop D1
     if (!scopedEnv && env?.OWNER_STAFF_LOGIN_ENABLED === 'true') {
@@ -468,8 +525,22 @@ export default {
         request.method === 'POST' &&
         (pathname === '/api/owner/staff/login' || pathname === '/api/owner/staff/activate')
       ) {
-        const cloned = request.clone();
-        const body = await cloned.json().catch(() => null);
+        const ownerOrigin = env?.OWNER_AUTH_ORIGIN;
+        const reqOrigin = request.headers.get('Origin');
+        if (isHttpsOrigin(ownerOrigin) && reqOrigin !== ownerOrigin) {
+          return jsonReply({ error: 'Origin forbidden' }, 403);
+        }
+        const ct = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+        if (ct !== 'application/json') {
+          return jsonReply({ success: false, message: 'Invalid JSON.' }, 400);
+        }
+        const parsed = await readBoundedJson(request, MAX_LOGIN_BODY_BYTES);
+        if (parsed.status === 'too-large') {
+          return jsonReply({ error: 'Request too large' }, 413);
+        }
+        const body = parsed.status === 'ok' && parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
+          ? parsed.body
+          : null;
         const rawShopId = body?.selectedShopId ?? body?.shopId;
         const bodyShopId = typeof rawShopId === 'string' ? rawShopId.trim() : '';
         if (UUID_RE.test(bodyShopId)) {
@@ -478,11 +549,16 @@ export default {
             return jsonReply({ success: false, message: 'Staff sign-in denied.' }, 401);
           }
         }
+        forwardRequest = new Request(request.url, {
+          method: request.method,
+          headers: request.headers,
+          body: parsed.rawBytes ?? new Uint8Array(0),
+        });
       } else {
         const staffToken = readCookieValue(request, STAFF_SESSION_COOKIE);
         const staffShopId = readCookieValue(request, STAFF_SHOP_COOKIE);
-        if (staffToken && staffShopId) {
-          scopedEnv = await resolveStaffShopScopedEnv(env, staffShopId);
+        if (staffToken && pathname !== '/api/owner/staff/logout') {
+          scopedEnv = staffShopId ? await resolveStaffShopScopedEnv(env, staffShopId) : null;
           if (!scopedEnv) {
             return jsonReply({ success: false, message: 'Staff session required.' }, 401, {
               'Set-Cookie': [
@@ -491,13 +567,15 @@ export default {
               ],
             });
           }
+        } else if (staffToken && staffShopId && pathname === '/api/owner/staff/logout') {
+          scopedEnv = await resolveStaffShopScopedEnv(env, staffShopId);
         }
       }
     }
 
-    const response = await ownerRedemptionWorker.fetch(request, scopedEnv || env, ctx);
+    const response = await ownerRedemptionWorker.fetch(forwardRequest, scopedEnv || env, ctx);
 
-    // Quick-PIN login: publish Shop D1 write grant for the newly minted Owner session
+    // Quick-PIN login: atomically publish Shop D1 write grant (fail closed if unavailable)
     if (
       request.method === 'POST' &&
       pathname === '/api/owner/quick-login' &&
@@ -505,11 +583,18 @@ export default {
       env?.OWNER_WRITE_GRANTS_ENABLED === 'true'
     ) {
       const newSessionToken = extractSetCookieValue(response, SESSION_COOKIE);
-      if (newSessionToken) {
-        const quickScopedEnv = await resolveSessionScopedEnv(env, newSessionToken);
-        if (quickScopedEnv) {
-          await finishOwnerLogin(quickScopedEnv, newSessionToken).catch(() => {});
-        }
+      const quickScopedEnv = newSessionToken
+        ? await resolveSessionScopedEnv(env, newSessionToken)
+        : null;
+      const grantIssued = quickScopedEnv
+        ? await finishOwnerLogin(quickScopedEnv, newSessionToken).catch(() => null)
+        : null;
+      if (!grantIssued) {
+        return jsonReply(
+          { success: false, message: 'Quick login write grant unavailable. Sign in with Google.' },
+          503,
+          { 'Set-Cookie': buildCookie(SESSION_COOKIE, '', 0) },
+        );
       }
     }
 
