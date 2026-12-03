@@ -252,7 +252,6 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
       <Button variant="outline" size="sm" onClick={()=>onTransition(quote,'Declined')}><X className="size-4"/> {ql("Declined")}</Button>
       <Button size="sm" disabled={status==='Expired'} onClick={()=>onTransition(quote,'Accepted')}><Check className="size-4"/> {ql("Accepted")}</Button>
      </>}
-    {quote.status==='Accepted'&&<Button size="sm" onClick={()=>onCreateOrder(quote)}>{ql("Create online order")}</Button>}
     {onConvertToSale && !quote.convertedInvoiceId && (quote.status==='Accepted'||quote.status==='Sent') && (
       <Button size="sm" disabled={converting} data-quotation-convert-sale={quote.id} onClick={()=>onConvertToSale(quote)}>
         {converting ? 'Converting…' : 'Convert to Sale (V2)'}

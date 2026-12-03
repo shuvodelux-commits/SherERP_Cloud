@@ -130,7 +130,7 @@ export function App() {
           <Route path="recycle-bin" element={<RecycleBin />} />
               <Route path="sales" element={<Sales />} />
           <Route path="quotations" element={<Quotations />} />
-          <Route path="online-sales" element={<OnlineSales />} />
+          <Route path="online-sales" element={<Navigate to="/app/sales" replace />} />
           <Route path="notifications" element={<ErpNotifications />} />
           <Route path="warranty" element={<Warranty />} />
           <Route path="reconciliation" element={<Reconciliation />} />

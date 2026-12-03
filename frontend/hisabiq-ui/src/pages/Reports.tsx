@@ -44,7 +44,7 @@ const MAIN_REPORT_TABS: readonly { id: MainReportTabId; en: string; bn: string }
   ...reportGroups.filter((g): g is { id: Exclude<ReportGroup, 'overview'>; en: string; bn: string } => g.id !== 'overview'),
 ];
 
-const LIBRARY_REPORTS = reportCatalog.filter(r => r.group !== 'overview');
+const LIBRARY_REPORTS = reportCatalog.filter(r => r.group !== 'overview' && r.id !== 'installments');
 
 const LEGACY_SCREEN_TO_REPORT: Record<string, ReportKey> = {
   sales: 'sales-register',

@@ -405,7 +405,7 @@ test('Exact HisabIQ_ui Playwright (1440px & 390px): mounts untouched AppShell + 
     });
     assert.equal(swActive, true, 'Service Worker must activate for /hisabiq');
 
-    // 2. Exact HisabIQ_ui POS (/app/pos — with Quick items, Regular sale, Installment sale, In words)
+    // 2. Exact HisabIQ_ui POS (/app/pos — with Quick items, In words, and Installment sale hidden)
     await page.evaluate(() => { window.location.hash = '#/app/pos'; });
     await page.waitForFunction(
       () => document.querySelector('#erp-main')?.textContent?.includes('Quick items') &&
@@ -414,8 +414,7 @@ test('Exact HisabIQ_ui Playwright (1440px & 390px): mounts untouched AppShell + 
       { timeout: 15_000 },
     );
     const posText = await page.locator('#erp-main').innerText();
-    assert.match(posText, /Regular sale/);
-    assert.match(posText, /Installment sale/);
+    assert.doesNotMatch(posText, /Installment sale/, 'Installment sale toggle must stay hidden');
     assert.match(posText, /Quick items/);
     assert.match(posText, /BSRM MS Rod 12mm/);
     assert.doesNotMatch(posText, /PVC Pipe 1"/, 'Sample PVC Pipe must not appear');
