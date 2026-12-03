@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowDownLeft, ArrowDownToLine, ArrowUpRight, CalendarClock, Printer, WalletCards } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
+import { Input } from '../components/Input';
 import {downloadReport,printReport} from '../utils/reportOutput';
 import { PageHeader } from '../components/PageHeader';
 import {useUiCopy} from '../i18n/useUiCopy';
@@ -20,8 +21,14 @@ import { useUserPreferences } from '../contexts/UserPreferencesContext';
 import { daybookTransactions } from '../data/daybook';
 import type { UnifiedTransaction } from '../types/transactions';
 import { taka } from '../utils/currency';
+import { businessToday } from '../utils/dateRange';
 import { cashflowSummary, filterDaybookTransactions } from '../utils/daybook';
 import { dateForView } from '../utils/transactionDates';
+import {
+  deleteSherErpDaybookRecord,
+  fetchSherErpDaybookTransactions,
+  isSherErpLiveModeActive,
+} from '../integration/shererp-live-store.ts';
 
 function statusTone(status: UnifiedTransaction['status']) {
   if (status === 'Posted') return 'success' as const;
@@ -74,20 +81,104 @@ function paramsFromFilters(current: URLSearchParams, filters: DaybookFilterState
   return next;
 }
 
+function toDaybookDeleteModuleKey(source: UnifiedTransaction['source']): string {
+  switch (source) {
+    case 'sale': return 'sales';
+    case 'purchase': return 'purchase';
+    case 'expense': return 'expense';
+    case 'customer-payment': return 'customer-payment';
+    case 'supplier-payment': return 'supplier-payment';
+    case 'finance': return 'finance';
+    case 'transfer': return 'bank';
+    default: return source;
+  }
+}
+
 export function Daybook() {
   const {text,language,showHelper}=useUiCopy();
   const moduleSettingsAction = useModuleSettingsAction();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { entryDateView, setEntryDateView } = useUserPreferences();
-  const [transactions] = useState<UnifiedTransaction[]>(daybookTransactions);
+  const liveMode = isSherErpLiveModeActive();
+  const [transactions, setTransactions] = useState<UnifiedTransaction[]>(daybookTransactions);
   const [detail, setDetail] = useState<UnifiedTransaction | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UnifiedTransaction | null>(null);
-  const [filters, setFilters] = useState<DaybookFilterState>(() => filtersFromParams(searchParams));
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [filters, setFilters] = useState<DaybookFilterState>(() => {
+    const parsed = filtersFromParams(searchParams);
+    if (liveMode && !searchParams.has('from') && !searchParams.has('to')) {
+      const today = businessToday();
+      return { ...parsed, from: today, to: today };
+    }
+    return parsed;
+  });
   const updateFilters = (next: DaybookFilterState) => {
     setFilters(next);
     setSearchParams(paramsFromFilters(searchParams, next), { replace: true });
   };
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    void fetchSherErpDaybookTransactions({
+      from: filters.from || undefined,
+      to: filters.to || undefined,
+      search: filters.search || undefined,
+    }).then(res => {
+      if (!active || !res.ok || !res.data) return;
+      const rawRows = Array.isArray(res.data.rows)
+        ? res.data.rows
+        : Array.isArray(res.data.transactions)
+          ? res.data.transactions
+          : [];
+      if (rawRows.length === 0) return;
+      const mapped: UnifiedTransaction[] = rawRows
+        .map((item, idx) => {
+          if (!item || typeof item !== 'object') return null;
+          const r = item as Record<string, unknown>;
+          const id = String(r.id ?? r.recordId ?? r.reference ?? `db-${idx}`);
+          const ref = String(r.reference ?? r.ref ?? id);
+          const mod = String(r.module ?? r.type ?? 'Entry');
+          const modLower = mod.toLowerCase();
+          const source: UnifiedTransaction['source'] =
+            modLower.includes('sale') ? 'sale'
+              : modLower.includes('purchase') ? 'purchase'
+                : modLower.includes('expense') ? 'expense'
+                  : modLower.includes('customer') ? 'customer-payment'
+                    : modLower.includes('supplier') ? 'supplier-payment'
+                      : modLower.includes('transfer') || modLower.includes('bank') ? 'transfer'
+                        : 'finance';
+          const txDate = String(r.date ?? r.transactionDate ?? businessToday()).slice(0, 10);
+          const moneyIn = Number(r.cashIn ?? r.moneyIn ?? r.in ?? 0) || 0;
+          const moneyOut = Number(r.cashOut ?? r.moneyOut ?? r.out ?? 0) || 0;
+          const amount = Number(r.amount ?? Math.max(moneyIn, moneyOut)) || 0;
+          const accountLabel = String(r.account ?? r.paymentMethod ?? '');
+          return {
+            id,
+            source,
+            sourceId: String(r.recordId ?? id),
+            reference: ref,
+            type: mod,
+            party: String(r.party ?? r.partyName ?? '') || undefined,
+            details: String(r.details ?? r.description ?? r.note ?? '') || undefined,
+            transactionDate: txDate,
+            createdAt: String(r.createdAt ?? `${txDate}T12:00:00+06:00`),
+            postedBy: String(r.postedBy ?? r.user ?? 'Owner'),
+            amount,
+            moneyIn,
+            moneyOut,
+            accounts: accountLabel ? [accountLabel] : [],
+            status: String(r.status ?? 'Posted').toLowerCase() === 'deleted' ? 'Deleted' : 'Posted',
+            countsTowardCashflow: !modLower.includes('transfer'),
+          } as UnifiedTransaction;
+        })
+        .filter((x): x is UnifiedTransaction => x !== null);
+      if (mapped.length > 0) setTransactions(mapped);
+    });
+    return () => { active = false; };
+  }, [liveMode, filters.from, filters.to, filters.search]);
 
   const filtered = useMemo(() => filterDaybookTransactions(transactions, {
     ...filters,
@@ -258,19 +349,65 @@ export function Daybook() {
         onDuplicate={duplicateTransaction}
       />
 
-      <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open && !deleteBusy) { setDeleteTarget(null); setDeleteReason(''); } }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>{text('Review source reversal · লেনদেন যাচাই','মূল লেনদেন যাচাই করুন')}</DialogTitle>
+            <DialogTitle>{liveMode ? text('Delete via audited Delete Engine · লেনদেন বাতিল','অডিটসহ লেনদেন মুছুন') : text('Review source reversal · লেনদেন যাচাই','মূল লেনদেন যাচাই করুন')}</DialogTitle>
           </DialogHeader>
           <div className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5">
             <p className="text-[13px] font-medium text-danger">{deleteTarget?.type} · {deleteTarget?.reference}</p>
-            <p className="mt-1 font-bn text-[11px] text-ink-500">দৈনিক খাতা থেকে আলাদা করে লেনদেন মুছবেন না। মূল লেনদেন ও তার প্রভাব যাচাই করুন।</p>
+            <p className="mt-1 font-bn text-[11px] text-ink-500">
+              {liveMode
+                ? 'অডিট লগে কারণসহ সংরক্ষিত হয়ে মূল লেনদেন ও জের সমন্বয় করা হবে।'
+                : 'দৈনিক খাতা থেকে আলাদা করে লেনদেন মুছবেন না। মূল লেনদেন ও তার প্রভাব যাচাই করুন।'}
+            </p>
           </div>
-          <p className="text-sm text-ink-600">{text('Day Book is a transaction view. No verified original source reversal is connected. A matching display reference in the sample Audit Ledger does not identify this source.','দৈনিক খাতা শুধু লেনদেন দেখায়। টাকা, বাকি ও স্টকের প্রভাব দেখতে মূল অডিট খুলুন। এখান থেকে লাইন মুছলে আসল লেনদেন বাতিল হবে না।')}</p>
+          {liveMode ? (
+            <div className="space-y-2">
+              <label htmlFor="daybook-delete-reason" className="block text-xs font-medium text-ink-700">
+                {text('Reason for deletion','মুছে ফেলার কারণ')}
+              </label>
+              <Input
+                id="daybook-delete-reason"
+                value={deleteReason}
+                onChange={e => setDeleteReason(e.target.value)}
+                placeholder={text('e.g. Duplicate entry','যেমন: ডুপ্লিকেট এন্ট্রি')}
+              />
+            </div>
+          ) : (
+            <p className="text-sm text-ink-600">{text('Day Book is a transaction view. No verified original source reversal is connected. A matching display reference in the sample Audit Ledger does not identify this source.','দৈনিক খাতা শুধু লেনদেন দেখায়। টাকা, বাকি ও স্টকের প্রভাব দেখতে মূল অডিট খুলুন। এখান থেকে লাইন মুছলে আসল লেনদেন বাতিল হবে না।')}</p>
+          )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDeleteTarget(null)}>{text('Cancel','বাতিল')}</Button>
-            <Button disabled title={text('No verified original source command is connected.','যাচাইকৃত মূল লেনদেনের নির্দেশ সংযুক্ত নয়।')}>{text('Source reversal unavailable','মূল লেনদেন উল্টো করা অনুপলব্ধ')}</Button>
+            <Button variant="outline" disabled={deleteBusy} onClick={() => { setDeleteTarget(null); setDeleteReason(''); }}>{text('Cancel','বাতিল')}</Button>
+            {liveMode ? (
+              <Button
+                variant="destructive"
+                disabled={deleteBusy}
+                onClick={() => {
+                  if (!deleteTarget) return;
+                  setDeleteBusy(true);
+                  void deleteSherErpDaybookRecord({
+                    moduleKey: toDaybookDeleteModuleKey(deleteTarget.source),
+                    recordId: deleteTarget.sourceId || deleteTarget.reference,
+                    reason: deleteReason.trim() || 'Deleted from Daybook',
+                  }).then(res => {
+                    setDeleteBusy(false);
+                    if (res.ok) {
+                      setTransactions(prev => prev.map(row => (row.id === deleteTarget.id ? { ...row, status: 'Deleted' } : row)));
+                      toast.success(text(`Deleted ${deleteTarget.reference}`, `${deleteTarget.reference} মুছে ফেলা হয়েছে`));
+                      setDeleteTarget(null);
+                      setDeleteReason('');
+                    } else {
+                      toast.error(res.message || text('Could not delete record.', 'লেনদেন মুছা যায়নি।'));
+                    }
+                  });
+                }}
+              >
+                {deleteBusy ? text('Deleting…','মুছা হচ্ছে…') : text('Confirm delete','মুছে ফেলা নিশ্চিত করুন')}
+              </Button>
+            ) : (
+              <Button disabled title={text('No verified original source command is connected.','যাচাইকৃত মূল লেনদেনের নির্দেশ সংযুক্ত নয়।')}>{text('Source reversal unavailable','মূল লেনদেন উল্টো করা অনুপলব্ধ')}</Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
