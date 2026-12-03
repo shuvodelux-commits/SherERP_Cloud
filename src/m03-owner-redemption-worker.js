@@ -69,12 +69,30 @@ function isHttpsOrigin(value){
   }
 }
 
+const CLIENT_IP_RE=/^[0-9a-fA-F:.]{3,45}$/;
+const HSTS_HEADER='max-age=31536000; includeSubDomains';
+
+function ownerRateLimitKey(c){
+  const rawIp=c.req.header('CF-Connecting-IP')??'';
+  const ip=CLIENT_IP_RE.test(rawIp)?rawIp.toLowerCase():'unidentified';
+  const path=c.req.path;
+  const hasAuth=Boolean(getCookie(c,SESSION_COOKIE)||getCookie(c,STAFF_SESSION_COOKIE));
+  if(hasAuth&&!path.startsWith('/api/owner/auth/')&&!path.startsWith('/api/owner/setup')&&
+     !path.startsWith('/api/owner/signup')&&!path.startsWith('/api/owner/staff/')){
+    const shopId=typeof c.env?.PLATFORM_PILOT_SHOP_ID==='string'&&c.env.PLATFORM_PILOT_SHOP_ID
+      ?c.env.PLATFORM_PILOT_SHOP_ID:'shop';
+    return `shop:${shopId}:${ip}:${path}`;
+  }
+  return `ip:${ip}:${path}`;
+}
+
 app.onError((_error,c)=>unavailable(c));
 
 const protect=(flag,rateLimit=true)=>async(c,next)=>{
   c.header('Cache-Control','no-store');
   c.header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   c.header('Referrer-Policy','no-referrer');
+  c.header('Strict-Transport-Security',HSTS_HEADER);
   c.header('X-Content-Type-Options','nosniff');
   const env=c.env??{};
   if(env[flag]!=='true'||(flag==='OWNER_REDEMPTION_ENABLED'&&env.OWNER_GMAIL_SIGNUP_ENABLED==='true'))return c.notFound();
@@ -87,7 +105,7 @@ const protect=(flag,rateLimit=true)=>async(c,next)=>{
   const requestOrigin=c.req.header('Origin');
   if(url.origin!==ownerOrigin||((c.req.method==='POST'||requestOrigin!==undefined)&&requestOrigin!==ownerOrigin))return c.json({error:'Origin forbidden'},403);
   if(url.search)return c.json({error:'Query parameters are unsupported'},400);
-  if(rateLimit&&(await limiter.limit({key:c.req.path}))?.success!==true)return c.json({error:'Try again later'},429);
+  if(rateLimit&&(await limiter.limit({key:ownerRateLimitKey(c)}))?.success!==true)return c.json({error:'Try again later'},429);
   await next();
 };
 

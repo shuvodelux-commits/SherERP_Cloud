@@ -473,7 +473,7 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
       {
         name: 'OWNER_INGRESS',
         namespace_id: cfg.rateLimits.ownerNamespaceId,
-        simple: { limit: 20, period: 60 },
+        simple: { limit: 120, period: 60 },
       },
     ],
     vars,

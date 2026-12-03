@@ -454,7 +454,7 @@ test('operator ticket setup and MFA login use separate browser cookies and real 
   assert.deepEqual(await (await ownerAuth('session',{method:'GET',browserCookie:ownerSessionCookie})).json(),ownerScope);
   assert.equal((await ownerAuth('session',{method:'GET',browserCookie:session})).status,401);
   const loginThrottled={...ownerBindings,OWNER_LOGIN_ENABLED:'true',OWNER_INGRESS:{
-    limit:async({key})=>({success:key!=='/api/owner/auth/challenge'}),
+    limit:async({key})=>({success:!key.endsWith(':/api/owner/auth/challenge')}),
   }};
   assert.equal((await ownerAuth('challenge',{bindings:loginThrottled})).status,429);
   assert.equal((await ownerAuth('logout',{browserCookie:ownerSessionCookie,bindings:loginThrottled})).status,200);

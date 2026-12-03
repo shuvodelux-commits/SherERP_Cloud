@@ -42,11 +42,15 @@ const denied=c=>c.json({error:'Authentication denied'},401);
 const unavailable=c=>c.json({error:'Platform authentication unavailable'},503);
 const limited=c=>c.json({error:'Try again in a minute'},429);
 
+const CLIENT_IP_RE=/^[0-9a-fA-F:.]{3,45}$/;
+const HSTS_HEADER='max-age=31536000; includeSubDomains';
+
 app.onError((_error,c)=>unavailable(c));
 app.use('*',async(c,next)=>{
   c.header('Cache-Control','no-store');
   c.header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
   c.header('Referrer-Policy','no-referrer');
+  c.header('Strict-Transport-Security',HSTS_HEADER);
   c.header('X-Content-Type-Options','nosniff');
   const url=new URL(c.req.url);
   const requestOrigin=c.req.header('Origin');
@@ -94,7 +98,9 @@ for(const [route,asset,type] of [
 }
 
 async function limitIngress(c,next){
-  const result=await c.env.PLATFORM_INGRESS.limit({key:'platform-browser-auth'});
+  const rawIp=c.req.header('CF-Connecting-IP')??'';
+  const ip=CLIENT_IP_RE.test(rawIp)?rawIp.toLowerCase():'unidentified';
+  const result=await c.env.PLATFORM_INGRESS.limit({key:`platform-browser-auth:${ip}`});
   if(result?.success!==true)return limited(c);
   await next();
 }

@@ -48,6 +48,9 @@ function isHttpsOrigin(value) {
   }
 }
 
+const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
+const HSTS_HEADER = 'max-age=31536000; includeSubDomains';
+
 const controlApp = new Hono();
 
 controlApp.onError((_err, c) => c.json({ error: 'Platform Control Center unavailable' }, 503));
@@ -56,6 +59,7 @@ controlApp.use('*', async (c, next) => {
   const isControlPage = c.req.path === '/control';
   c.header('Cache-Control', 'no-store');
   c.header('Referrer-Policy', 'no-referrer');
+  c.header('Strict-Transport-Security', HSTS_HEADER);
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('X-Frame-Options', 'DENY');
   c.header('Content-Security-Policy', isControlPage ? CONTROL_PAGE_CSP : API_CSP);
@@ -82,7 +86,9 @@ controlApp.use('*', async (c, next) => {
 const limitIngress = async (c, next) => {
   const limiter = c.env?.PLATFORM_INGRESS;
   if (typeof limiter?.limit === 'function') {
-    const verdict = await limiter.limit({ key: c.req.path }).catch(() => ({ success: false }));
+    const rawIp = c.req.header('CF-Connecting-IP') ?? '';
+    const ip = CLIENT_IP_RE.test(rawIp) ? rawIp.toLowerCase() : 'unidentified';
+    const verdict = await limiter.limit({ key: `ip:${ip}:${c.req.path}` }).catch(() => ({ success: false }));
     if (verdict?.success !== true) {
       return c.json({ error: 'Try again later' }, 429);
     }

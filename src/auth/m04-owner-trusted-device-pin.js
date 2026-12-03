@@ -231,7 +231,7 @@ export async function quickLoginOwnerWithPinAndDevice(
   if (!row) return deny();
   if (row.device_status !== 'Active' || row.device_expires_at_ms <= nowMs) return deny();
   if (row.pin_status !== 'Active') return deny();
-  if (row.access_enabled !== null && row.access_enabled !== 1) return deny({ frozen: true });
+  if (row.access_enabled !== 1) return deny({ frozen: row.access_enabled === 0 });
 
   // Verify live security_epoch against active identities so recovery/freeze immediately invalidates
   const liveEpoch = await currentShopSecurityEpoch(controlDb, row.shop_id);
