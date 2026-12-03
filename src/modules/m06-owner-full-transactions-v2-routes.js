@@ -1,0 +1,181 @@
+/**
+ * M05/M06/M08 Owner Full Daily Transaction Engine (V2) HTTP routes.
+ * Flag-gated fail-closed (404 when off); zero URL query string parsing.
+ */
+import {
+  postOwnerFullPurchaseV2,
+  postOwnerFullSaleV2,
+  postOwnerSupplierPaymentV2,
+  readOwnerFullPurchasesV2,
+  readOwnerFullSalesV2,
+  readOwnerSupplierPaymentsV2,
+  voidOwnerSaleV2,
+} from '../db/m03-owner-full-transactions-v2.js';
+
+export function registerOwnerFullTransactionsV2Routes(
+  app,
+  { protectLogin, limitBody, currentOwnerContext } = {},
+) {
+  if (typeof app?.get !== 'function' || typeof app?.post !== 'function' ||
+      typeof protectLogin !== 'function' || typeof limitBody !== 'function' ||
+      typeof currentOwnerContext !== 'function') {
+    throw new TypeError('Trusted M03 Full Transactions V2 route integration required');
+  }
+
+  const enabled = c =>
+    (c.env?.OWNER_FULL_TRANSACTIONS_V2_ENABLED === 'true' ||
+      c.env?.OWNER_POS_DRAFTS_ENABLED === 'true') &&
+    c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
+
+  const unauth = c => c.json({ success: false, message: 'Owner session required.' }, 401);
+  const denied = c => c.json({ success: false, message: 'Transaction access denied.' }, 403);
+  const unavailable = (c, msg) => c.json({ success: false, message: msg }, 503);
+
+  async function readJson(c) {
+    if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return null;
+    }
+    try {
+      const body = await c.req.json();
+      return body && typeof body === 'object' && !Array.isArray(body) ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // --- Full Multi-Item POS Sales V2 ---
+  app.get('/api/owner/v2/sales', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const sales = await readOwnerFullSalesV2(ctx.scope.shopDb);
+      return c.json({ success: true, data: { sales } }, 200);
+    } catch {
+      return unavailable(c, 'Sales V2 history unavailable.');
+    }
+  });
+
+  app.post('/api/owner/v2/sales', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await postOwnerFullSaleV2(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        payload: body,
+      });
+      if (res.status === 'created' || res.status === 'replayed') {
+        return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'insufficient-stock') return c.json({ success: false, message: res.message }, 409);
+      return unavailable(c, 'Could not complete V2 sale.');
+    } catch {
+      return unavailable(c, 'Could not complete V2 sale.');
+    }
+  });
+
+  app.post('/api/owner/v2/sales/void', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await voidOwnerSaleV2(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        invoiceId: body.invoiceId,
+        reason: typeof body.reason === 'string' ? body.reason : '',
+      });
+      if (res.status === 'voided') return c.json({ success: true, data: { invoiceId: res.invoiceId, voided: true } }, 200);
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
+      return unavailable(c, 'Could not void V2 sale.');
+    } catch {
+      return unavailable(c, 'Could not void V2 sale.');
+    }
+  });
+
+  // --- Full Multi-Item Purchases V2 ---
+  app.get('/api/owner/v2/purchases', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const purchases = await readOwnerFullPurchasesV2(ctx.scope.shopDb);
+      return c.json({ success: true, data: { purchases } }, 200);
+    } catch {
+      return unavailable(c, 'Purchases V2 history unavailable.');
+    }
+  });
+
+  app.post('/api/owner/v2/purchases', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await postOwnerFullPurchaseV2(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        payload: body,
+      });
+      if (res.status === 'created' || res.status === 'replayed') {
+        return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'insufficient-cash') return c.json({ success: false, message: res.message }, 409);
+      return unavailable(c, 'Could not post V2 purchase.');
+    } catch {
+      return unavailable(c, 'Could not post V2 purchase.');
+    }
+  });
+
+  // --- Multi-Method Supplier Payments V2 ---
+  app.get('/api/owner/v2/supplier-payments', protectLogin, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx) return unauth(c);
+    try {
+      const payments = await readOwnerSupplierPaymentsV2(ctx.scope.shopDb);
+      return c.json({ success: true, data: { payments } }, 200);
+    } catch {
+      return unavailable(c, 'Supplier payments V2 unavailable.');
+    }
+  });
+
+  app.post('/api/owner/v2/supplier-payments', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await postOwnerSupplierPaymentV2(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        payload: body,
+      });
+      if (res.status === 'created' || res.status === 'replayed') {
+        return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      if (res.status === 'insufficient-cash') return c.json({ success: false, message: res.message }, 409);
+      return unavailable(c, 'Could not post supplier payment.');
+    } catch {
+      return unavailable(c, 'Could not post supplier payment.');
+    }
+  });
+}

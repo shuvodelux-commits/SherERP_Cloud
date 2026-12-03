@@ -29,6 +29,7 @@ import { registerOwnerQuickPinRoutes } from './m04-owner-quick-pin-routes.js';
 import { registerOwnerWarrantyRoutes } from './m05-owner-warranty-routes.js';
 import { registerOwnerImportDraftsRoutes } from './m05-owner-import-drafts-routes.js';
 import { registerOwnerAuditRecycleAlertsRoutes } from './m09-owner-audit-recycle-alerts-routes.js';
+import { registerOwnerFullTransactionsV2Routes } from './m06-owner-full-transactions-v2-routes.js';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
 const STAFF_COOKIE_OPTS = Object.freeze({
@@ -248,4 +249,7 @@ export function registerOwnerStaffAuthRoutes(
   registerOwnerWarrantyRoutes(app, { protectLogin, limitBody, currentOwnerContext });
   registerOwnerImportDraftsRoutes(app, { protectLogin, limitBody, currentOwnerContext });
   registerOwnerAuditRecycleAlertsRoutes(app, { protectLogin, limitBody, currentOwnerContext });
+
+  // Full Daily Transaction Engine V2 (Multi-item POS Sales, Full Purchases & Multi-Method Supplier Payments)
+  registerOwnerFullTransactionsV2Routes(app, { protectLogin, limitBody, currentOwnerContext });
 }

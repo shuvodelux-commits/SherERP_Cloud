@@ -1361,14 +1361,23 @@ function installWriteHooks(): void {
   });
 
   setPurchaseWriteHook(purchase => {
-    sendOwnerWrite('/api/owner/purchases', {
+    sendOwnerWrite('/api/owner/v2/purchases', {
+      operationId: crypto.randomUUID(),
       purchaseId: purchase.id,
       date: purchase.transactionDate || toIso(purchase.date),
-      supplierId: purchase.supplierId,
+      supplierId: purchase.supplierId || '',
       supplierName: purchase.supplier,
+      discount: 0,
       total: purchase.total,
       paid: purchase.paid,
-      items: purchase.inventoryLines || [],
+      items: (purchase.inventoryLines || []).map(l => ({
+        productId: l.productId,
+        name: l.name,
+        qty: l.quantity,
+        unit: l.unit,
+        unitCost: l.unitCost,
+        sellingPrice: l.sellingPrice ?? 0,
+      })),
     });
   });
 
@@ -1386,8 +1395,11 @@ function installWriteHooks(): void {
         },
       });
     } else if (event.kind === 'payment' && next.supplierId) {
-      sendOwnerWrite(`/api/owner/suppliers/${encodeURIComponent(next.supplierId)}/cash-pay`, {
-        purchaseId: next.ref || next.id,
+      sendOwnerWrite('/api/owner/v2/supplier-payments', {
+        operationId: crypto.randomUUID(),
+        supplierId: next.supplierId,
+        supplierName: next.supplier,
+        reference: next.ref || next.id,
         amount: event.amount,
         date: event.date,
         notes: event.reason,
@@ -1700,13 +1712,15 @@ export function notifySherErpSaleCompleted(sale: {
   });
 
   sendOwnerWrite(
-    '/api/owner/pos/sales',
+    '/api/owner/v2/sales',
     {
+      operationId: crypto.randomUUID(),
       offlineInvoiceNumber: !activeIsOnline() ? sale.invoice : undefined,
       allowNegativeStockReconcile: !activeIsOnline() ? true : undefined,
       date: isoDate,
       customerName: sale.customer || 'Walk-in customer',
       customerPhone: sale.customerPhone || '',
+      customerAddress: sale.customerAddress || '',
       subtotal: sale.subtotal,
       discount: sale.discount,
       total: sale.total,
@@ -1725,6 +1739,13 @@ export function notifySherErpSaleCompleted(sale: {
     },
     true,
   );
+}
+
+export function persistSherErpSaleVoidV2(invoiceId: string, reason = ''): void {
+  sendOwnerWrite('/api/owner/v2/sales/void', {
+    invoiceId,
+    reason,
+  });
 }
 
 export function persistSherErpSettingsSection(section: string, value: Record<string, unknown>): void {
@@ -1798,6 +1819,8 @@ export async function hydrateSherErpLiveStores(
     auditRes,
     recycleRes,
     alertsRes,
+    v2SalesRes,
+    v2PurchasesRes,
   ] = await Promise.all([
     safeGetJson(fetchImpl, '/api/owner/dashboard'),
     safeGetJson(fetchImpl, '/api/owner/catalog'),
@@ -1823,6 +1846,8 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/audit/ledger'),
     safeGetJson(fetchImpl, '/api/owner/recycle-bin'),
     safeGetJson(fetchImpl, '/api/owner/alerts'),
+    safeGetJson(fetchImpl, '/api/owner/v2/sales'),
+    safeGetJson(fetchImpl, '/api/owner/v2/purchases'),
   ]);
 
   // Fail closed if any core endpoint returns 401/403
@@ -1837,16 +1862,42 @@ export async function hydrateSherErpLiveStores(
     };
   }
 
+  const mergeByKey = (primary: unknown[], secondary: unknown[], ...keys: string[]): unknown[] => {
+    const seen = new Set<string>();
+    const out: unknown[] = [];
+    for (const item of [...primary, ...secondary]) {
+      const rec = asRecord(item);
+      if (!rec) continue;
+      let id = '';
+      for (const k of keys) {
+        const val = asString(rec[k]);
+        if (val) { id = val; break; }
+      }
+      if (id && seen.has(id)) continue;
+      if (id) seen.add(id);
+      out.push(item);
+    }
+    return out;
+  };
+
   const bundle: RawBundle = {
     dashboard: asRecord(asRecord(dashRes.body)?.data) ?? asRecord(dashRes.body) ?? {},
     catalog: extractArray(catRes.body, 'products', 'items'),
     lots: extractArray(lotsRes.body, 'lots'),
     parties: extractArray(partiesRes.body, 'parties'),
     vendors: extractArray(vendorsRes.body, 'vendors', 'items'),
-    sales: extractArray(salesRes.body, 'sales', 'invoices'),
+    sales: mergeByKey(
+      extractArray(v2SalesRes.body, 'sales', 'invoices'),
+      extractArray(salesRes.body, 'sales', 'invoices'),
+      'invoiceId', 'invoice_id', 'invoice', 'id',
+    ),
     drafts: extractArray(draftsRes.body, 'drafts'),
     returns: extractArray(returnsRes.body, 'returns'),
-    purchases: extractArray(purchasesRes.body, 'purchases'),
+    purchases: mergeByKey(
+      extractArray(v2PurchasesRes.body, 'purchases'),
+      extractArray(purchasesRes.body, 'purchases'),
+      'purchaseId', 'purchase_id', 'id',
+    ),
     purchaseDrafts: extractArray(purchaseDraftsRes.body, 'drafts'),
     purchaseReturns: extractArray(purchaseReturnsRes.body, 'returns', 'purchaseReturns'),
     bankAccounts: extractArray(bankRes.body, 'accounts'),
