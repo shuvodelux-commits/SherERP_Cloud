@@ -31,6 +31,7 @@ const {
   persistSherErpAlertAcknowledge,
   persistSherErpCashSessionClose,
   persistSherErpCashSessionStart,
+  persistSherErpSaleVoidV2,
   persistSherErpSerialRegister,
   persistSherErpSerialStatus,
   persistSherErpWarrantyCaseCreate,
@@ -312,7 +313,7 @@ function makeOwnerFetch(state) {
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
-    if (url === '/api/owner/pos/sales' && method === 'POST') {
+    if ((url === '/api/owner/pos/sales' || url === '/api/owner/v2/sales') && method === 'POST') {
       state.postedSales.push(JSON.parse(String(init?.body || '{}')));
       return new Response(JSON.stringify({ success: true, invoiceId: 'INV-000102' }), {
         status: 201,
@@ -429,6 +430,7 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   persistSherErpSerialRegister({ productId: 'PRD-000001', entries: [{ serialNumber: 'SN-ROD-002' }] });
   persistSherErpSerialStatus({ serialNumber: 'SN-ROD-002', status: 'Sold' });
   persistSherErpAlertAcknowledge('low_stock:PRD-000001', 60);
+  persistSherErpSaleVoidV2('INV-V2-001', 'Customer cancelled');
 
   const savedDraft = savePurchaseDraft({
     tenantId: 't1',
@@ -478,6 +480,7 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   assert.ok(state.writes.some(w => w.url === '/api/owner/serials/register' && w.body.productId === 'PRD-000001'));
   assert.ok(state.writes.some(w => w.url === '/api/owner/serials/status' && w.body.serialNumber === 'SN-ROD-002'));
   assert.ok(state.writes.some(w => w.url === '/api/owner/alerts/acknowledge' && w.body.alertKey === 'low_stock:PRD-000001' && w.body.snoozeMinutes === 60));
+  assert.ok(state.writes.some(w => w.url === '/api/owner/v2/sales/void' && w.body.invoiceId === 'INV-V2-001'));
   assert.ok(state.writes.some(w => w.url === '/api/owner/purchase-drafts' && w.body.draftId === savedDraft.id));
   assert.ok(state.writes.some(w => w.url === '/api/owner/purchase-drafts/status' && w.body.draftId === savedDraft.id && w.body.nextStatus === 'Deleted'));
   assert.ok(state.writes.some(w => w.url === '/api/owner/import/commit' && w.body.importKind === 'products' && w.body.rows[0].name === 'Imported PVC Elbow'));

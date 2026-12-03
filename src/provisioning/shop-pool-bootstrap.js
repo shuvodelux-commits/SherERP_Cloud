@@ -231,9 +231,9 @@ export async function bootstrapPoolShopDatabase({
     batches += res.batches;
   } else if (Array.isArray(upgradeSql) && upgradeSql.length > 0) {
     const extCheck = await shopDb.prepare(
-      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events')",
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events', 'owner_v2_sales')",
     ).first();
-    if (Number(extCheck?.n ?? 0) < 3) {
+    if (Number(extCheck?.n ?? 0) < 4) {
       const res = await runChunkedShopMigrations(shopDb, upgradeSql, { chunkSize });
       executedStatements += res.executed;
       batches += res.batches;
