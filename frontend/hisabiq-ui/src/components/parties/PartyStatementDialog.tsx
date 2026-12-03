@@ -1,5 +1,7 @@
 import {useTenantSettings} from '../../settings/TenantSettingsProvider';
 import {outputProfileDefaults} from '../../documents/outputProfile';
+import {sanitizePrintLogoUri} from '../../documents/previewSettings';
+import {isSherErpLiveModeActive} from '../../integration/shererp-live-store.ts';
 import {useFinancialDisplay} from '../../financial-display/useFinancialDisplay';
 import {financialContexts,type FinancialContext} from '../../financial-display/model';
 import { PartyClosingBalance } from './PartyClosingBalance';
@@ -19,6 +21,9 @@ type Props={open:boolean;onClose:()=>void;party:Party;statement:LedgerStatement}
 export function PartyStatementDialog({open,onClose,party,statement}:Props){
   const {text}=useUiCopy();
   const {state}=useTenantSettings();
+  const liveMode=isSherErpLiveModeActive();
+  const biz=state.sections.business;
+  const safeLogo=sanitizePrintLogoUri(biz.logo);
   const profile=state.sections.invoices.profiles?.ledger??outputProfileDefaults("ledger");
   const language=profile.language;
   const docText=(en:string,bn:string)=>language==="Bangla"?bn:en;
@@ -27,7 +32,7 @@ export function PartyStatementDialog({open,onClose,party,statement}:Props){
     ? statement.from+' — '+statement.to
     : text('All time (through ','শুরু থেকে (')+businessToday()+')';
   const download=()=>{
-    const csv=serializePartyStatementCsv(statement,{business:'HisabIQ · Business preview',party:party.name});
+    const csv=serializePartyStatementCsv(statement,{business:liveMode ? biz.name : 'HisabIQ · Business preview',party:party.name});
     const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
     const a=document.createElement('a');a.href=url;
     a.download='party-ledger-'+party.id+'-'+(statement.from||'all')+'-'+(statement.to||businessToday())+'.csv';
@@ -59,13 +64,24 @@ export function PartyStatementDialog({open,onClose,party,statement}:Props){
       }`}</style>
       <DialogHeader>
         <DialogTitle>{text('Party ledger statement','পক্ষের হিসাবের বিবরণ')}</DialogTitle>
-        <DialogDescription>{text('Clean dated statement. Print using your browser or Save as PDF; no backend posting.','তারিখ অনুযায়ী হিসাব। প্রিন্ট বা পিডিএফ সেভ করুন। আসল সার্ভারের খাতায় কোনো লেখা হবে না।')}</DialogDescription>
+        <DialogDescription>{liveMode?text('Dated ledger statement ready to print or Save as PDF.','তারিখ অনুযায়ী হিসাব বিবরণী। প্রিন্ট বা পিডিএফ সেভ করুন।'):text('Clean dated statement. Print using your browser or Save as PDF; no backend posting.','তারিখ অনুযায়ী হিসাব। প্রিন্ট বা পিডিএফ সেভ করুন। আসল সার্ভারের খাতায় কোনো লেখা হবে না।')}</DialogDescription>
       </DialogHeader>
       <div id="party-statement-print" className="party-statement-print min-w-0 max-w-full space-y-4 rounded-lg border border-border bg-card p-4 text-ink">
         <div className="min-w-0 break-words border-b border-border pb-3">
           <style>{`@page{size:A4 ${profile.orientation.toLowerCase()};margin:${profile.margin}mm}`}</style>
-          <h2 hidden={!profile.showBusiness} className="text-lg font-semibold">{language==="Bangla"?(state.sections.business.nameBn||state.sections.business.name):state.sections.business.name}</h2>
-          <p className="text-xs text-ink-500">{docText('Unverified demo business identity — configure your tenant before sharing a statement.','এটি যাচাই না করা নমুনা ব্যবসার পরিচয়। বিবরণ শেয়ার করার আগে ব্যবসার তথ্য ঠিক করুন।')}</p>
+          {profile.showBusiness && (
+            <div className="flex items-start gap-3">
+              {state.sections.invoices.showLogo && safeLogo && (
+                <img src={safeLogo} alt="Business logo" className="size-10 shrink-0 object-contain" />
+              )}
+              <div className="min-w-0">
+                <h2 className="text-lg font-semibold">{language==="Bangla"?(biz.nameBn||biz.name):biz.name}</h2>
+                {language==="English + Bangla" && biz.nameBn && <p className="font-bn text-xs text-ink-600">{biz.nameBn}</p>}
+                {liveMode && (biz.address || biz.phone) && <p className="text-xs text-ink-500">{[biz.address, biz.phone].filter(Boolean).join(' · ')}</p>}
+              </div>
+            </div>
+          )}
+          {!liveMode && <p className="text-xs text-ink-500">{docText('Unverified demo business identity — configure your tenant before sharing a statement.','এটি যাচাই না করা নমুনা ব্যবসার পরিচয়। বিবরণ শেয়ার করার আগে ব্যবসার তথ্য ঠিক করুন।')}</p>}
           <div className="mt-2 flex flex-wrap justify-between gap-2">
             <div><strong>{party.name}</strong>{party.nameBn&&<span className="ml-2 font-bn">{party.nameBn}</span>}
               <p className="text-xs text-ink-500">{party.phone} · {party.area}</p>

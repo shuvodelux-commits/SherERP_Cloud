@@ -1,8 +1,10 @@
-import {publishPreviewSettings} from '../documents/previewSettings';
+import {publishPreviewSettings, sanitizePrintLogoUri} from '../documents/previewSettings';
 import { useSession } from '../integration/SessionProvider.tsx';
 import {
   getHydratedSherErpSettings,
   persistSherErpSettingsSection,
+  subscribeSherErpSettings,
+  type SherErpHydratedSettings,
 } from '../integration/shererp-live-store.ts';
 import { watchConnectedAuthority } from './connectedAuthorityWatch.ts';
 import {
@@ -101,6 +103,72 @@ function connectedStorage(): Storage | null {
     return null;
   }
 }
+function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSettings): TenantSettings {
+  const next = structuredClone(base);
+  const safeLogo = sanitizePrintLogoUri(live.invoiceLogo);
+  const templateLower = (live.invoiceTemplate || '').trim().toLowerCase();
+  const designTemplate =
+    templateLower === 'classic' ? 'Classic'
+      : templateLower === 'compact' ? 'Compact'
+        : 'Standard';
+  const designLang = live.showBangla ? 'English + Bangla' : 'English';
+  const footer = live.invoiceFooter || next.sections.invoices.design.footer;
+
+  next.sections.business.name = live.shopName;
+  next.sections.business.nameBn = live.shopNameBn;
+  next.sections.business.phone = live.phone;
+  next.sections.business.address = live.address;
+  next.sections.business.logo = safeLogo;
+
+  next.sections.invoices.paper = live.invoicePaper;
+  next.sections.invoices.footer = footer;
+  next.sections.invoices.showBangla = live.showBangla;
+  next.sections.invoices.showLogo = Boolean(safeLogo);
+  next.sections.invoices.design = {
+    ...next.sections.invoices.design,
+    template: designTemplate,
+    language: designLang,
+    paper: live.invoicePaper,
+    showLogo: Boolean(safeLogo),
+    footer,
+  };
+  if (next.sections.invoices.profiles) {
+    next.sections.invoices.profiles = {
+      report: {
+        ...next.sections.invoices.profiles.report,
+        language: designLang,
+        footer,
+      },
+      ledger: {
+        ...next.sections.invoices.profiles.ledger,
+        language: designLang,
+        footer,
+      },
+    };
+  }
+
+  if (live.users.length > 0) {
+    const ownerBase = next.sections.team.employees[0];
+    next.sections.team.employees = live.users.map((u, idx) => ({
+      id: idx === 0 ? (ownerBase?.id ?? u.id) : u.id,
+      name: u.name,
+      email: u.email,
+      phone: u.phone,
+      roleIds: idx === 0 ? ['owner'] : [u.roleId || 'cashier'],
+      active: !u.disabled,
+      permissions: idx === 0 ? (ownerBase?.permissions ?? []) : [],
+    }));
+  } else if (next.sections.team.employees.length > 0) {
+    next.sections.team.employees[0] = {
+      ...next.sections.team.employees[0],
+      name: live.ownerName,
+      email: '',
+      phone: live.phone,
+    };
+  }
+  return next;
+}
+
 export function TenantSettingsProvider({
   children,
   pollAuthority = true,
@@ -131,42 +199,22 @@ export function TenantSettingsProvider({
     if (mode === 'shererp') {
       const live = getHydratedSherErpSettings();
       if (live) {
-        const next = structuredClone(base.state);
-        next.sections.business.name = live.shopName;
-        next.sections.business.nameBn = live.shopNameBn;
-        next.sections.business.phone = live.phone;
-        next.sections.business.address = live.address;
-        next.sections.business.logo = live.invoiceLogo;
-        next.sections.invoices.paper = live.invoicePaper;
-        next.sections.invoices.footer = live.invoiceFooter;
-        next.sections.invoices.showBangla = live.showBangla;
-        next.sections.invoices.showLogo = Boolean(live.invoiceLogo);
-        if (live.users.length > 0) {
-          const ownerBase = next.sections.team.employees[0];
-          next.sections.team.employees = live.users.map((u, idx) => ({
-            id: idx === 0 ? (ownerBase?.id ?? u.id) : u.id,
-            name: u.name,
-            email: u.email,
-            phone: u.phone,
-            roleIds: idx === 0 ? ['owner'] : [u.roleId || 'cashier'],
-            active: !u.disabled,
-            permissions: idx === 0 ? (ownerBase?.permissions ?? []) : [],
-          }));
-        } else if (next.sections.team.employees.length > 0) {
-          next.sections.team.employees[0] = {
-            ...next.sections.team.employees[0],
-            name: live.ownerName,
-            email: '',
-            phone: live.phone,
-          };
-        }
-        return { ...base, state: next };
+        return { ...base, state: applyHydratedLiveSettings(base.state, live) };
       }
     }
     return base;
   });
   const [state, setState] = useState(initial.state);
   const ref = useRef(state);
+  useEffect(() => {
+    if (mode !== 'shererp') return;
+    return subscribeSherErpSettings(live => {
+      if (!live) return;
+      const merged = applyHydratedLiveSettings(ref.current, live);
+      ref.current = merged;
+      setState(merged);
+    });
+  }, [mode]);
   useLayoutEffect(() => {
     if (!connected) publishPreviewSettings(state);
   }, [state, connected]);

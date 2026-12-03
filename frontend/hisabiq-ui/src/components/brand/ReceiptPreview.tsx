@@ -1,5 +1,7 @@
 import {InvoiceDocument} from '../../documents/InvoiceDocument';
 import type {InvoiceDesign} from '../../documents/profile';
+import {resolveLivePrintBranding, sanitizePrintLogoUri} from '../../documents/previewSettings';
+import {isSherErpLiveModeActive} from '../../integration/shererp-live-store.ts';
 import { LogoMark } from './Logo';
 import { formatNumber } from '../../utils/currency';
 import { AmountInWordsDisplay } from '../AmountInWordsDisplay';
@@ -17,6 +19,7 @@ export type ReceiptPreviewProps = {
   /** Explicit prop works in both app and standalone server-side print markup. */
   language?: UiLanguage;
   reconstructed?: boolean;
+  documentTitle?: { en: string; bn: string };
   invoice: string;
   customer?: string;
   customerPhone?: string;
@@ -39,16 +42,31 @@ export type ReceiptPreviewProps = {
 const n = (v: number) => formatNumber(v, v % 1 ? 2 : 0);
 
 export function ReceiptPreview(p: ReceiptPreviewProps) {
-  if(p.branding?.design)return <InvoiceDocument {...p}/>;
-  const language=p.language??'English + Bangla';
-  const label=(english:string)=>documentLabel(language,english);
+  const liveMode = isSherErpLiveModeActive();
+  const effectiveBranding = p.branding
+    ? resolveLivePrintBranding(p.branding)
+    : liveMode
+      ? resolveLivePrintBranding(undefined)
+      : undefined;
+  const resolvedProps = effectiveBranding ? { ...p, branding: effectiveBranding } : p;
+  if (resolvedProps.branding?.design) return <InvoiceDocument {...resolvedProps} />;
+  const language = resolvedProps.language ?? 'English + Bangla';
+  const label = (english: string) => documentLabel(language, english);
+  const safeLogo = sanitizePrintLogoUri(resolvedProps.branding?.logo);
+  const businessAddressPhone = resolvedProps.branding
+    ? [resolvedProps.branding.address, resolvedProps.branding.phone].filter(Boolean).join(' · ')
+    : liveMode
+      ? ''
+      : '142 Nawabpur Road, Dhaka 1100 · 01711-000245';
   return (
     <div className="theme-light mx-auto w-[288px] bg-white px-5 py-5 text-[11.5px] leading-relaxed text-ink shadow-pop ring-1 ring-ink-100">
       <div className="flex flex-col items-center text-center">
-        {p.branding ? p.branding.showLogo && p.branding.logo && <img src={p.branding.logo} alt="Business logo" className="size-8 object-contain" /> : <LogoMark size={28} tone="mono-ink" />}
-        <p className="mt-2 text-[13px] font-semibold">{p.branding?.name ?? 'Nawabpur Hardware House'}</p>
-        <p className="font-bn text-[11px] text-ink-600">{p.branding?.nameBn ?? 'নবাবপুর হার্ডওয়্যার হাউস'}</p>
-        <p className="text-[10.5px] text-ink-500">{p.branding ? `${p.branding.address} · ${p.branding.phone}` : '142 Nawabpur Road, Dhaka 1100 · 01711-000245'}</p>
+        {resolvedProps.branding ? resolvedProps.branding.showLogo && safeLogo && <img src={safeLogo} alt="Business logo" className="size-8 object-contain" /> : <LogoMark size={28} tone="mono-ink" />}
+        <p className="mt-2 text-[13px] font-semibold">{resolvedProps.branding?.name || (liveMode ? 'My Business' : 'Nawabpur Hardware House')}</p>
+        {(resolvedProps.branding?.nameBn || !liveMode) && (
+          <p className="font-bn text-[11px] text-ink-600">{resolvedProps.branding ? resolvedProps.branding.nameBn : 'নবাবপুর হার্ডওয়্যার হাউস'}</p>
+        )}
+        {businessAddressPhone && <p className="text-[10.5px] text-ink-500">{businessAddressPhone}</p>}
       </div>
       <div className="my-3 border-t border-dashed border-ink-300" />
       <div className="flex justify-between"><span>{p.invoice}</span><span>{p.dateTime ?? '01 Oct 2026, 11:58 AM'}</span></div>
