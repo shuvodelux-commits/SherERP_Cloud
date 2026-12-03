@@ -29,6 +29,8 @@ import {getQuoteSnapshot,subscribeQuotes,saveQuote,duplicateQuote,changeQuoteSta
 } from '../quotations/quotePreviewStore';
 import {useUiCopy} from '../i18n/useUiCopy';
 import {quotationLabel} from '../i18n/quotationCopy';
+import {useTenantSettings} from '../settings/TenantSettingsProvider';
+import {sanitizePrintLogoUri} from '../documents/previewSettings';
 import {captureBundleHandoff,inspectBundleHandoffs,reviewBundleHandoffs} from '../bundles/bundleHandoff';
 import {
   convertSherErpQuotationToSaleV2,
@@ -157,19 +159,71 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
  onDelete:(q:Quotation)=>void;
 }){
  const {language,showHelper}=useUiCopy();
+ const {state:tenantState}=useTenantSettings();
+ const liveMode=isSherErpLiveModeActive();
+ const biz=tenantState.sections.business;
+ const safeLogo=sanitizePrintLogoUri(biz.logo);
  const ql=(label:string)=>quotationLabel(language,label);
  if(!quote)return null;
  const status=quoteDisplayStatus(quote);
+ const printQuotationDocument=(paperOverride:'A4'|'80 mm'|'58 mm'='A4')=>{
+  const view=window.open('','_blank');
+  if(!view){toast.error(ql('Allow the print popup and try again.'));return;}
+  view.opener=null;
+  const sub=quoteSubtotal(quote);
+  const tot=quoteTotal(quote);
+  void import('../components/brand/printReceipt').then(({printReceipt})=>printReceipt({
+   language,
+   documentTitle:{en:'Quotation',bn:'মূল্য প্রস্তাব'},
+   invoice:quote.number,
+   dateTime:`${quote.date} · Valid: ${quote.validUntil}`,
+   customer:quote.customerName,
+   customerPhone:quote.customerPhone,
+   lines:quote.lines.map(l=>({name:l.name,qty:`${l.quantity} ${l.unit}`,price:l.price,total:quoteLineTotal(l)})),
+   subtotal:sub,
+   discount:quote.discount,
+   rounding:0,
+   total:tot,
+   paid:0,
+   due:tot,
+   method:'Quotation',
+   branding:{
+    name:biz.name,
+    nameBn:biz.nameBn,
+    address:biz.address,
+    phone:biz.phone,
+    logo:safeLogo,
+    showLogo:tenantState.sections.invoices.showLogo && Boolean(safeLogo),
+    footer:quote.note || tenantState.sections.invoices.footer,
+    design:{
+     ...structuredClone(tenantState.sections.invoices.design),
+     paper:paperOverride,
+     showLogo:tenantState.sections.invoices.showLogo && Boolean(safeLogo),
+     showPayments:false,
+     showDue:false,
+     note:quote.note,
+    },
+   },
+  },view,{liveMode,paperOverride})).catch(()=>{view.close();toast.error(ql('Could not open the print document. Try again.'));});
+ };
  return <Dialog open={true} onOpenChange={value=>!value&&onClose()}>
   <DialogContent role="dialog" aria-label={'Quotation '+quote.number} className="sales-mobile-dialog max-h-[94vh] w-[calc(100vw-1rem)] overflow-y-auto sm:max-w-3xl">
    <style>{'@media print { body * { visibility:hidden !important } #quotation-print, #quotation-print * {visibility:visible !important} #quotation-print {position:absolute !important;inset:0; width:100%;background:white;color:black;padding:24px} }'}</style>
    <DialogHeader>
     <DialogTitle>{quote.number} <StatusBadge tone={statusTone[status]}>{ql(status)}</StatusBadge></DialogTitle>
-    <DialogDescription>{ql('Quotation preview only — not an invoice or payment request.')}</DialogDescription>
+    <DialogDescription>{liveMode?ql('Price estimate — does not reserve stock or post to ledger until converted.'):ql('Quotation preview only — not an invoice or payment request.')}</DialogDescription>
    </DialogHeader>
    <div id="quotation-print" className="space-y-4 rounded-xl border border-border bg-card p-4 text-sm text-ink">
     <div className="flex items-start justify-between gap-4">
-     <div><strong className="text-lg">HisabIQ</strong><p className="text-xs text-ink-500">{ql("Quotation")}{showHelper&&" · মূল্য প্রস্তাব"}</p></div>
+     <div className="flex items-start gap-3">
+      {tenantState.sections.invoices.showLogo && safeLogo && <img src={safeLogo} alt="Business logo" className="size-10 object-contain" />}
+      <div>
+       <strong className="text-lg">{liveMode ? biz.name : 'HisabIQ'}</strong>
+       {liveMode && biz.nameBn && <p className="font-bn text-xs text-ink-600">{biz.nameBn}</p>}
+       {liveMode && (biz.address || biz.phone) && <p className="text-[11px] text-ink-500">{[biz.address, biz.phone].filter(Boolean).join(' · ')}</p>}
+       <p className="text-xs text-ink-500">{ql("Quotation")}{showHelper&&" · মূল্য প্রস্তাব"}</p>
+      </div>
+     </div>
      <div className="text-right"><strong>{quote.number}</strong><p className="text-xs">{ql('Issue:')} {quote.date}</p><p className="text-xs">{ql('Valid until:')} {quote.validUntil}</p></div>
     </div>
     <div className="border-t border-border pt-3"><span className="text-xs text-ink-500">{ql("Prepared for")}</span>
@@ -189,7 +243,7 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
     <p className="text-[11px] text-ink-500">{ql("Quotation only. No stock reservation or financial posting.")}</p>
    </div>
    <div className="flex flex-wrap gap-2">
-    <Button variant="outline" size="sm" onClick={()=>window.print()}><Printer className="size-4"/> {ql("Print")}</Button>
+    <Button variant="outline" size="sm" onClick={()=>liveMode?printQuotationDocument('A4'):window.print()}><Printer className="size-4"/> {ql("Print")}</Button>
     <Button variant="outline" size="sm" onClick={()=>onDuplicate(quote)}><Copy className="size-4"/> {ql("Duplicate")}</Button>
     {quote.status!=='Declined'&&<Button variant="outline" size="sm" onClick={()=>onEdit(quote)}><Pencil className="size-4"/> {ql("Revise")}</Button>}
     {quote.status==='Draft'&&<Button size="sm" onClick={()=>onTransition(quote,'Sent')}><Send className="size-4"/> {ql("Mark sent")}</Button>}

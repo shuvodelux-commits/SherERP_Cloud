@@ -4,6 +4,9 @@ import {Button} from '../Button';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '../Dialog';
 import {taka} from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import {useTenantSettings} from '../../settings/TenantSettingsProvider';
+import {sanitizePrintLogoUri} from '../../documents/previewSettings';
+import {isSherErpLiveModeActive} from '../../integration/shererp-live-store.ts';
 import type {Party} from '../../types/erp';
 import type {IsoRange} from '../../utils/dateRange';
 import type {VendorPreviewState,VendorSide} from '../../vendor/vendorTypes';
@@ -11,6 +14,10 @@ import {projectVendorStatement,serializeVendorStatementCsv} from '../../vendor/v
 type Props={open:boolean;onClose:()=>void;party:Party;state:VendorPreviewState;range:IsoRange};
 export function VendorStatementDialog({open,onClose,party,state,range}:Props){
  const {text,showHelper}=useUiCopy();
+ const {state:tenantState}=useTenantSettings();
+ const liveMode=isSherErpLiveModeActive();
+ const biz=tenantState.sections.business;
+ const safeLogo=sanitizePrintLogoUri(biz.logo);
  const [side,setSide]=useState<VendorSide>('payable');
  const statement=projectVendorStatement(state,party.id,side,range);
  const download=()=>{
@@ -25,7 +32,7 @@ export function VendorStatementDialog({open,onClose,party,state,range}:Props){
     className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
    <DialogHeader>
     <DialogTitle>{text("Vendor ledger statement","ভেন্ডরের হিসাবের বিবরণ")} {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">· ভেন্ডর খাতা</span>}</DialogTitle>
-    <DialogDescription>{text("Demo preview — not accounting records. Payable and receivable are always separate.","শুধু নমুনা — আসল হিসাব নয়। দেনা ও পাওনা আলাদা দেখানো হয়।")}</DialogDescription>
+    <DialogDescription>{liveMode?text("Authoritative vendor statement. Payable and receivable are kept strictly separate.","ভেন্ডরের প্রকৃত হিসাব বিবরণী। দেনা ও পাওনা আলাদাভাবে দেখানো হয়।"):text("Demo preview — not accounting records. Payable and receivable are always separate.","শুধু নমুনা — আসল হিসাব নয়। দেনা ও পাওনা আলাদা দেখানো হয়।")}</DialogDescription>
    </DialogHeader>
    <div className="flex flex-wrap gap-2" role="tablist" aria-label={text("Vendor statement side","ভেন্ডরের দেনা-পাওনা")}>
     {(['payable','receivable'] as const).map(value=><Button key={value}
@@ -34,9 +41,19 @@ export function VendorStatementDialog({open,onClose,party,state,range}:Props){
       {value==='payable'?text('You owe Vendor','ভেন্ডরকে দিতে হবে'):text('Vendor owes you','ভেন্ডরের কাছে পাবেন')}</Button>)}
    </div>
    <div className="space-y-4 rounded-lg border border-border bg-card p-3 text-ink" id="vendor-statement-print">
+    {liveMode && (
+      <div className="flex items-center gap-3 border-b border-border pb-3">
+        {safeLogo && <img src={safeLogo} alt="Business logo" className="size-10 object-contain" />}
+        <div>
+          <strong className="text-base text-ink">{biz.name}</strong>
+          {biz.nameBn && <p className="font-bn text-xs text-ink-600">{biz.nameBn}</p>}
+          {(biz.address || biz.phone) && <p className="text-xs text-ink-500">{[biz.address, biz.phone].filter(Boolean).join(' · ')}</p>}
+        </div>
+      </div>
+    )}
     <div className="flex flex-wrap justify-between gap-3 border-b border-border pb-3">
      <div><strong>{party.name}</strong><p className="text-xs text-ink-500">{party.phone} · {party.area}</p></div>
-     <div className="text-xs text-ink-500">{text("HisabIQ · Demo preview","HisabIQ · শুধু নমুনা")}
+     <div className="text-xs text-ink-500">{liveMode ? biz.name : text("HisabIQ · Demo preview","HisabIQ · শুধু নমুনা")}
       <p>{range.from||text('All time','শুরু থেকে')} — {range.to||text('Today','আজ')}</p>
       <p>{text('Account:','হিসাব:')} {side==='payable'?text('Taken products payable','নেওয়া পণ্যের দেনা'):text('Given products receivable','দেওয়া পণ্যের পাওনা')}</p>
      </div>

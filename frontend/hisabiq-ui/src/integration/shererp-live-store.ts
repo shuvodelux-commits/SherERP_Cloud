@@ -217,6 +217,20 @@ let activeFetchImpl: typeof fetch | null = null;
 let activeIsOnline: () => boolean = () =>
   typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 let liveModeActive = false;
+const settingsSubscribers = new Set<(settings: SherErpHydratedSettings | null) => void>();
+
+function notifySettingsSubscribers(): void {
+  for (const fn of settingsSubscribers) {
+    try { fn(hydratedSettings); } catch { /* isolate listener */ }
+  }
+}
+
+export function subscribeSherErpSettings(
+  listener: (settings: SherErpHydratedSettings | null) => void,
+): () => void {
+  settingsSubscribers.add(listener);
+  return () => { settingsSubscribers.delete(listener); };
+}
 
 export function getHydratedSherErpSettings(): SherErpHydratedSettings | null {
   return hydratedSettings;
@@ -1509,6 +1523,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     roles: mappedRoles,
   };
   hydratedSettings = nextSettings;
+  notifySettingsSubscribers();
   return nextSettings;
 }
 
@@ -2497,6 +2512,7 @@ export async function uploadSherErpInvoiceLogo(
   });
   if (res.ok && hydratedSettings) {
     hydratedSettings = { ...hydratedSettings, invoiceLogo: res.data?.dataUri || `data:${mimeType};base64,${base64}` };
+    notifySettingsSubscribers();
   }
   return res;
 }
@@ -2505,6 +2521,7 @@ export async function removeSherErpInvoiceLogo(): Promise<SherErpApiResult<{ rem
   const res = await sendOwnerJsonRequest<{ removed: boolean }>('/api/owner/settings/invoice-logo/remove', {});
   if (res.ok && hydratedSettings) {
     hydratedSettings = { ...hydratedSettings, invoiceLogo: '' };
+    notifySettingsSubscribers();
   }
   return res;
 }
@@ -2512,16 +2529,31 @@ export async function removeSherErpInvoiceLogo(): Promise<SherErpApiResult<{ rem
 export function persistSherErpSettingsSection(section: string, value: Record<string, unknown>): void {
   if (!liveModeActive) return;
   if (section === 'business') {
+    const nextName = asString(value.name);
+    const nextNameBn = asString(value.nameBn);
+    const nextPhone = asString(value.phone);
+    const nextAddress = asString(value.address);
+    const nextLogo = asString(value.logo);
     sendOwnerWrite('/api/owner/settings', {
       settings: {
-        'Shop Name': asString(value.name),
-        'Shop Name (Bangla)': asString(value.nameBn),
-        'Shop Phone': asString(value.phone),
-        'Shop Address': asString(value.address),
+        'Shop Name': nextName,
+        'Shop Name (Bangla)': nextNameBn,
+        'Shop Phone': nextPhone,
+        'Shop Address': nextAddress,
       },
     });
-    const nextLogo = asString(value.logo);
     const prevLogo = hydratedSettings?.invoiceLogo || '';
+    if (hydratedSettings) {
+      hydratedSettings = {
+        ...hydratedSettings,
+        shopName: nextName || hydratedSettings.shopName,
+        shopNameBn: nextNameBn,
+        phone: nextPhone,
+        address: nextAddress,
+        invoiceLogo: nextLogo,
+      };
+      notifySettingsSubscribers();
+    }
     const dataUriMatch = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(nextLogo);
     if (dataUriMatch && nextLogo !== prevLogo) {
       void uploadSherErpInvoiceLogo(dataUriMatch[2], dataUriMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataUriMatch[1].toLowerCase());
@@ -2530,11 +2562,33 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     }
   } else if (section === 'invoices') {
     const design = asRecord(value.design);
+    const rawPaper = asString(design?.paper ?? value.paper);
+    const nextPaper: 'A4' | '80 mm' | '58 mm' =
+      rawPaper === '58 mm' || rawPaper === '58mm'
+        ? '58 mm'
+        : rawPaper === '80 mm' || rawPaper === '80mm'
+          ? '80 mm'
+          : 'A4';
+    const nextFooter = asString(design?.footer ?? value.footer);
+    const nextShowBangla = design?.language !== undefined
+      ? asString(design.language) !== 'English'
+      : Boolean(value.showBangla);
+    const nextTemplate = asString(design?.template) || hydratedSettings?.invoiceTemplate || 'Standard';
+    if (hydratedSettings) {
+      hydratedSettings = {
+        ...hydratedSettings,
+        invoicePaper: nextPaper,
+        invoiceFooter: nextFooter,
+        showBangla: nextShowBangla,
+        invoiceTemplate: nextTemplate,
+      };
+      notifySettingsSubscribers();
+    }
     sendOwnerWrite('/api/owner/invoice-profile', {
-      paper: asString(value.paper),
-      footer: asString(value.footer),
-      showLogo: Boolean(value.showLogo),
-      showBangla: Boolean(value.showBangla),
+      paper: rawPaper || nextPaper,
+      footer: nextFooter,
+      showLogo: Boolean(design?.showLogo ?? value.showLogo),
+      showBangla: nextShowBangla,
       design: design ?? undefined,
     });
   }

@@ -61,7 +61,7 @@ import {planComponentFulfillment,componentSourceKey} from '../bundles/bundleFulf
 import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
-import {notifySherErpSaleCompleted} from '../integration/shererp-live-store';
+import { isSherErpLiveModeActive, notifySherErpSaleCompleted } from '../integration/shererp-live-store';
 import type { SaleLine, SaleTemplate, SalesInvoice } from '../types/erp';
 import type { PartyWorkspaceContext } from '../utils/partyNavigation';
 
@@ -626,6 +626,23 @@ export function Pos() {
     setCompleted(completedPayload);
   };
 
+  const liveMode = isSherErpLiveModeActive();
+  const printCompletedReceipt = (paperOverride?: 'A4' | '80 mm' | '58 mm') => {
+    if (!completed) return;
+    const view = window.open('', '_blank');
+    if (!view) {
+      toast.error(text('Allow the print popup and try again.', 'প্রিন্টের উইন্ডো খুলতে দিন, তারপর আবার চেষ্টা করুন।'));
+      return;
+    }
+    view.opener = null;
+    void import('../components/brand/printReceipt')
+      .then(({ printReceipt }) => printReceipt({ ...completed, language: personal.language }, view, { liveMode, paperOverride }))
+      .catch(() => {
+        view.close();
+        toast.error(text('Could not open the print document. Try again.', 'প্রিন্ট ডকুমেন্ট খোলা যায়নি। আবার চেষ্টা করুন।'));
+      });
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -1056,11 +1073,15 @@ export function Pos() {
         <DialogContent closeLabel={text('Close','বন্ধ করুন')} className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <CheckCircle2 className="size-5 text-teal-600" /> {editing ? text('Sale update preview','বিক্রির সংশোধন প্রিভিউ') : text('Sale preview · Not posted','বিক্রির প্রিভিউ · খাতায় যোগ হয়নি')}
+              <CheckCircle2 className="size-5 text-teal-600" /> {liveMode
+                ? (editing ? text('Sale updated','বিক্রি সংশোধিত হয়েছে') : text('Sale completed','বিক্রি সম্পন্ন হয়েছে'))
+                : (editing ? text('Sale update preview','বিক্রির সংশোধন প্রিভিউ') : text('Sale preview · Not posted','বিক্রির প্রিভিউ · খাতায় যোগ হয়নি'))}
             </DialogTitle>
             <DialogDescription>
               {completed?.invoice} · {taka(completed?.total ?? 0)}
-              {completed && completed.due > 0 ? text(` · Due ${taka(completed.due)} (not posted to ledger)`,` · বাকি ${taka(completed.due)} (খাতায় যোগ হয়নি)`) : text(' · fully paid in preview',' · প্রিভিউতে পুরো টাকা জমা')}
+              {liveMode
+                ? (completed && completed.due > 0 ? text(` · Due ${taka(completed.due)}`,` · বাকি ${taka(completed.due)}`) : text(' · Paid in full',' · পুরো টাকা জমা'))
+                : (completed && completed.due > 0 ? text(` · Due ${taka(completed.due)} (not posted to ledger)`,` · বাকি ${taka(completed.due)} (খাতায় যোগ হয়নি)`) : text(' · fully paid in preview',' · প্রিভিউতে পুরো টাকা জমা'))}
             </DialogDescription>
           </DialogHeader>
           <div role="region" aria-label={text('Sale receipt preview','বিক্রির রসিদের প্রিভিউ')} tabIndex={0} className="max-h-[52vh] overflow-auto rounded-lg bg-ink-50 py-4 scrollbar-thin">
@@ -1073,7 +1094,7 @@ export function Pos() {
              onReturn={()=>setAdjustmentMode('Return')}
              onSettle={()=>setAdjustmentMode('Settlement')}
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
-          <DialogFooter>
+          <DialogFooter className="flex-wrap gap-1.5">
             {completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
               <Button variant="outline" onClick={simulateVendorSources}
                 disabled={!!demoVendorInvoice||editing}
@@ -1081,8 +1102,17 @@ export function Pos() {
                   demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace; no backend posting','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন; সার্ভারে যোগ হবে না')}>
                 {demoVendorInvoice?text('Vendor source in demo','ডেমোতে ভেন্ডরের উৎস'):text('Simulate Vendor source','ভেন্ডরের উৎসের ডেমো দেখুন')}
               </Button>}
-            <Button variant="outline" onClick={() => window.print()}>
+            <Button variant="outline" onClick={() => printCompletedReceipt()}>
               <Printer className="size-4" /> {text('Print receipt','রসিদ প্রিন্ট')}
+            </Button>
+            <Button variant="outline" size="sm" data-pos-print-paper="A4" onClick={() => printCompletedReceipt('A4')}>
+              A4
+            </Button>
+            <Button variant="outline" size="sm" data-pos-print-paper="80 mm" onClick={() => printCompletedReceipt('80 mm')}>
+              80mm
+            </Button>
+            <Button variant="outline" size="sm" data-pos-print-paper="58 mm" onClick={() => printCompletedReceipt('58 mm')}>
+              58mm
             </Button>
             <Button onClick={closeCompletedSale}>
               {editing||partyContext ? <ArrowLeft className="size-4" /> : <Plus className="size-4" />}

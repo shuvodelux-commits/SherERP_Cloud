@@ -63,11 +63,16 @@ import {positiveSalesAmount, salesPaymentRemainder, salesPaymentTotal} from '../
 import { invoiceReceipt, invoiceQuantity, returnDocument } from '../utils/salesDocuments';
 import {planBundleReturn,type BundleReturnSelection} from '../bundles/bundleReturn';
 import { downloadReport, printReport } from '../utils/reportOutput';
-const printInvoice = (invoice: SalesInvoice,language:UiLanguage='English + Bangla') => {
+const printInvoice = (
+  invoice: SalesInvoice,
+  language: UiLanguage = 'English + Bangla',
+  paperOverride?: 'A4' | '80 mm' | '58 mm',
+) => {
   const view = window.open('', '_blank');
   if (!view) { toast.error(salesLabel(language,'Allow the print popup and try again.')); return; }
   view.opener = null;
-  void import('../components/brand/printReceipt').then(({printReceipt}) => printReceipt(invoiceReceipt(invoice,language), view))
+  void import('../components/brand/printReceipt')
+    .then(({ printReceipt }) => printReceipt(invoiceReceipt(invoice, language, paperOverride), view, { paperOverride }))
     .catch(() => { view.close(); toast.error(salesLabel(language,'Could not open the print document. Try again.')); });
 };
 const printReturn = (item: SalesReturn,language:UiLanguage='English + Bangla') => { if (!printReport(returnDocument(item,language))) toast.error(salesLabel(language,'Allow the print popup and try again.')); };
@@ -376,6 +381,15 @@ function InvoiceDialog({
               )}
               <Button variant="outline" onClick={() => printInvoice(invoice,language)}>
                 <Printer className="size-4" /> {text('Print','প্রিন্ট')}
+              </Button>
+              <Button variant="outline" size="sm" data-print-paper="A4" onClick={() => printInvoice(invoice, language, 'A4')}>
+                A4
+              </Button>
+              <Button variant="outline" size="sm" data-print-paper="80 mm" onClick={() => printInvoice(invoice, language, '80 mm')}>
+                80mm
+              </Button>
+              <Button variant="outline" size="sm" data-print-paper="58 mm" onClick={() => printInvoice(invoice, language, '58 mm')}>
+                58mm
               </Button>
               <Button variant="outline" onClick={() => navigate(`/app/pos?mode=duplicate&invoice=${invoice.invoice}`)}>
                 <Copy className="size-4" /> {text('Duplicate','নকল বিল')}

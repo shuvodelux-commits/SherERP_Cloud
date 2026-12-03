@@ -1,5 +1,6 @@
 import { bundleContentsForReceipt } from "../bundles/bundleDocuments";
 import type { ReceiptPreviewProps } from "../components/brand/ReceiptPreview";
+import { sanitizePrintLogoUri } from "./previewSettings";
 import { invoiceDesignDefaults } from "./profile";
 import { documentLabel, documentMethod } from "../i18n/documentCopy";
 import { formatNumber } from "../utils/currency";
@@ -16,6 +17,9 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
   };
   const n = (v: number) => formatNumber(v, v % 1 ? 2 : 0);
   const thermal = d.paper === "80 mm" || d.paper === "58 mm";
+  const safeLogo = sanitizePrintLogoUri(p.branding?.logo);
+  const docHeadingEn = p.documentTitle?.en || "Sales invoice";
+  const docHeadingBn = p.documentTitle?.bn || "বিক্রয় চালান";
   const sections = {
     header:
       d.showBusiness && d.paper !== "Business Pad" ? (
@@ -27,29 +31,29 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
               : undefined
           }
         >
-          {d.showLogo && p.branding?.logo && (
+          {d.showLogo && safeLogo && (
             <img
-              src={p.branding.logo}
+              src={safeLogo}
               alt="Business logo"
-              className="mx-auto mb-2 size-12 object-contain"
+              className={thermal ? "mx-auto mb-1.5 size-9 object-contain" : "mx-auto mb-2 size-12 object-contain"}
             />
           )}
-          <h2 className="text-lg font-semibold">
+          <h2 className={thermal ? "text-sm font-semibold" : "text-lg font-semibold"}>
             {bn
               ? p.branding?.nameBn || p.branding?.name
               : p.branding?.name || "HisabIQ"}
           </h2>
           {language === "English + Bangla" && p.branding?.nameBn && (
-            <p>{p.branding.nameBn}</p>
+            <p className="font-bn text-xs text-slate-600">{p.branding.nameBn}</p>
           )}
-          <p className="text-xs">{p.branding?.address}</p>
-          <p className="text-xs">{p.branding?.phone}</p>
+          {p.branding?.address && <p className="text-xs">{p.branding.address}</p>}
+          {p.branding?.phone && <p className="text-xs">{p.branding.phone}</p>}
         </header>
       ) : null,
     customer: (
       <section className="space-y-1 text-xs">
-        <h3 className="mb-3 text-base font-semibold">
-          {label("Sales invoice", "বিক্রয় চালান")}
+        <h3 className={thermal ? "mb-2 text-sm font-semibold" : "mb-3 text-base font-semibold"}>
+          {label(docHeadingEn, docHeadingBn)}
         </h3>
         <div className="flex justify-between gap-2">
           <span>
