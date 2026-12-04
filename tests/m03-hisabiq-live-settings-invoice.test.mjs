@@ -112,3 +112,29 @@ test('PR #996 hides unbuilt demo settings tabs (notifications, support, subscrip
   assert.match(pageSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);
   assert.match(pageSrc, /Live business settings synced with your SherERP cloud database/);
 });
+
+test('PR #997 TenantSettingsPage imports isSherErpLiveModeActive and TopBar/Provider preserve live Owner identity', () => {
+  const pageSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/settings/TenantSettingsPage.tsx', import.meta.url),
+    'utf8',
+  );
+  const topBarSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/layout/TopBar.tsx', import.meta.url),
+    'utf8',
+  );
+  const provSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/settings/TenantSettingsProvider.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // Must explicitly import isSherErpLiveModeActive so Settings never throws ReferenceError at runtime
+  assert.match(pageSrc, /import\s*\{[^}]*\bisSherErpLiveModeActive\b[^}]*\}\s*from\s*['"]\.\.\/integration\/shererp-live-store(?:\.ts)?['"]/);
+
+  // TopBar must resolve authenticated shererp Owner/Staff name, role, and business subtitle without requiring staff-rbac
+  assert.doesNotMatch(topBarSrc, /shererpAuth && shererpAuth\.features\.includes\('staff-rbac'\)/);
+  assert.match(topBarSrc, /shererpAuth\.businessName \|\| shererpAuth\.username/);
+
+  // TenantSettingsProvider must preserve active Owner slot at employees[0] when staff users are hydrated
+  assert.match(provSrc, /const ownerEntry = \{/);
+  assert.match(provSrc, /next\.sections\.team\.employees = \[ownerEntry, \.\.\.staffEntries\]/);
+});

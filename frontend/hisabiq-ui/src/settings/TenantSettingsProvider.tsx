@@ -160,24 +160,33 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
     };
   }
 
+  const ownerBase = next.sections.team.employees[0];
+  const ownerEntry = {
+    id: ownerBase?.id ?? 'emp-owner',
+    name: live.ownerName || ownerBase?.name || 'Owner',
+    email: live.email || ownerBase?.email || '',
+    phone: live.phone || ownerBase?.phone || '',
+    roleIds: ['owner'],
+    active: true,
+    permissions: ownerBase?.permissions ?? [],
+  };
   if (live.users.length > 0) {
-    const ownerBase = next.sections.team.employees[0];
-    next.sections.team.employees = live.users.map((u, idx) => ({
-      id: idx === 0 ? (ownerBase?.id ?? u.id) : u.id,
-      name: u.name,
-      email: u.email,
-      phone: u.phone,
-      roleIds: idx === 0 ? ['owner'] : [u.roleId || 'cashier'],
-      active: !u.disabled,
-      permissions: idx === 0 ? (ownerBase?.permissions ?? []) : [],
-    }));
+    const staffEntries = live.users
+      .filter((u) => u.id !== ownerEntry.id)
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        phone: u.phone,
+        roleIds: [u.roleId || 'cashier'],
+        active: !u.disabled,
+        permissions: [],
+      }));
+    next.sections.team.employees = [ownerEntry, ...staffEntries];
   } else if (next.sections.team.employees.length > 0) {
-    next.sections.team.employees[0] = {
-      ...next.sections.team.employees[0],
-      name: live.ownerName,
-      email: '',
-      phone: live.phone,
-    };
+    next.sections.team.employees[0] = ownerEntry;
+  } else {
+    next.sections.team.employees = [ownerEntry];
   }
   return next;
 }

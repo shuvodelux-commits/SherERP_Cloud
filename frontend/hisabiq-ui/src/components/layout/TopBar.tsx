@@ -81,15 +81,15 @@ export function TopBar() {
   const shererpAuth = mode === 'shererp' && snapshot.status === 'authenticated' ? snapshot : null;
   const userName = connectedAuth
     ? connectedAuth.displayName.trim() || connectedAuth.username
-    : shererpAuth && shererpAuth.features.includes('staff-rbac')
-      ? shererpAuth.displayName.trim() || shererpAuth.username
+    : shererpAuth
+      ? shererpAuth.displayName.trim() || shererpAuth.username || activeEmployee?.name.trim() || text('Owner','মালিক')
       : activeEmployee?.name.trim() || text('User','ব্যবহারকারী');
   const initials = (userName.split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()) || 'U';
   const firstRole=activeEmployee?.roleIds[0];
   const roleName = connectedAuth
     ? connectedAuth.roleName
-    : shererpAuth && shererpAuth.features.includes('staff-rbac')
-      ? shererpAuth.roleName
+    : shererpAuth
+      ? shererpAuth.roleName || text('Owner','মালিক')
       : firstRole==='owner'?text('Owner','মালিক')
         :state.sections.team.roles.find(role=>role.id===firstRole)?.name??text('Staff','কর্মী');
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
@@ -610,7 +610,11 @@ export function TopBar() {
             <div className="p-1.5 text-[13px]">
                 <div className="px-2.5 py-2">
                   <p className="font-medium text-ink">{userName}</p>
-                  <p className="text-xs text-ink-500">{activeEmployee?.email||text('Preview account','নমুনা অ্যাকাউন্ট')}</p>
+                  <p className="text-xs text-ink-500">
+                    {shererpAuth
+                      ? (shererpAuth.businessName || shererpAuth.username || activeEmployee?.email || roleName)
+                      : (activeEmployee?.email || text('Preview account','নমুনা অ্যাকাউন্ট'))}
+                  </p>
                 </div>
                 <div className="my-1 h-px bg-ink-100" />
                 {[
