@@ -6,6 +6,10 @@ import {
   subscribeSherErpSettings,
   type SherErpHydratedSettings,
 } from '../integration/shererp-live-store.ts';
+import {
+  extractHydratedInvoiceStudioDesign,
+  extractHydratedSectionJson,
+} from '../integration/shererp-settings-bridge.ts';
 import { watchConnectedAuthority } from './connectedAuthorityWatch.ts';
 import {
   connectedPersonalScope, personalStorageKey,
@@ -64,7 +68,7 @@ function readInitial() {
       ...loaded,
       personal,
       warning: loaded.recovered
-        ? "Saved business settings were invalid. Example defaults have been restored."
+        ? "Saved business settings were invalid. Defaults have been restored."
         : "",
     };
   } catch {
@@ -103,48 +107,96 @@ function connectedStorage(): Storage | null {
     return null;
   }
 }
+function mergePlainObject<T extends Record<string, unknown>>(target: T, patch: Record<string, unknown> | null): T {
+  if (!patch) return target;
+  const out = { ...target };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v !== undefined && k in target) {
+      (out as Record<string, unknown>)[k] = v;
+    }
+  }
+  return out;
+}
+
 function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSettings): TenantSettings {
   const next = structuredClone(base);
   const safeLogo = sanitizePrintLogoUri(live.invoiceLogo);
-  const templateLower = (live.invoiceTemplate || '').trim().toLowerCase();
+  const studioDesign = extractHydratedInvoiceStudioDesign();
+  const businessExtra = extractHydratedSectionJson('business');
+  const templateLower = (studioDesign.design || live.invoiceTemplate || '').trim().toLowerCase();
   const designTemplate =
     templateLower === 'classic' ? 'Classic'
       : templateLower === 'compact' ? 'Compact'
         : 'Standard';
-  const designLang = live.showBangla ? 'English + Bangla' : 'English';
-  const footer = live.invoiceFooter || next.sections.invoices.design.footer;
+  const designLang =
+    studioDesign.language === 'bn' ? 'Bangla'
+      : studioDesign.language === 'en' ? 'English'
+        : live.showBangla ? 'English + Bangla' : 'English';
+  const paper: 'A4' | '80 mm' | '58 mm' =
+    studioDesign.paper === '58 mm' ? '58 mm'
+      : studioDesign.paper === '80 mm' ? '80 mm'
+        : live.invoicePaper;
+  const footer = studioDesign.footer ?? live.invoiceFooter ?? next.sections.invoices.design.footer;
+  const showLogo = studioDesign.showLogo !== undefined ? studioDesign.showLogo && Boolean(safeLogo) : Boolean(safeLogo);
 
+  next.sections.business = mergePlainObject(
+    next.sections.business as unknown as Record<string, unknown>,
+    businessExtra,
+  ) as unknown as SettingsSections['business'];
   next.sections.business.name = live.shopName;
   next.sections.business.nameBn = live.shopNameBn;
   next.sections.business.phone = live.phone;
   next.sections.business.address = live.address;
   next.sections.business.logo = safeLogo;
 
-  next.sections.invoices.paper = live.invoicePaper;
+  next.sections.invoices.paper = paper;
   next.sections.invoices.footer = footer;
-  next.sections.invoices.showBangla = live.showBangla;
-  next.sections.invoices.showLogo = Boolean(safeLogo);
+  next.sections.invoices.showBangla = studioDesign.language ? studioDesign.language !== 'en' : live.showBangla;
+  next.sections.invoices.showLogo = showLogo;
+  if (studioDesign.prefix) {
+    next.sections.invoices.prefix = studioDesign.prefix;
+  }
+  if (studioDesign.copies) {
+    next.sections.invoices.copies = studioDesign.copies;
+  }
+  const numberingExtra = extractHydratedSectionJson('numbering');
+  if (numberingExtra) {
+    next.sections.invoices.numbering = {
+      ...next.sections.invoices.numbering,
+      ...(numberingExtra as unknown as Partial<SettingsSections['invoices']['numbering']>),
+    };
+  }
   next.sections.invoices.design = {
     ...next.sections.invoices.design,
     template: designTemplate,
-    language: designLang,
-    paper: live.invoicePaper,
-    showLogo: Boolean(safeLogo),
+    language: designLang === 'Bangla' ? 'English + Bangla' : designLang,
+    paper,
+    showLogo,
     footer,
   };
   if (next.sections.invoices.profiles) {
     next.sections.invoices.profiles = {
       report: {
         ...next.sections.invoices.profiles.report,
-        language: designLang,
+        language: designLang === 'Bangla' ? 'English + Bangla' : designLang,
         footer,
       },
       ledger: {
         ...next.sections.invoices.profiles.ledger,
-        language: designLang,
+        language: designLang === 'Bangla' ? 'English + Bangla' : designLang,
         footer,
       },
     };
+  }
+
+  for (const secKey of ['sales', 'products', 'purchases', 'money', 'notifications', 'terminology', 'interface'] as const) {
+    const extra = extractHydratedSectionJson(secKey);
+    if (extra) {
+      (next.sections as Record<string, unknown>)[secKey] = mergePlainObject(
+        next.sections[secKey] as unknown as Record<string, unknown>,
+        extra,
+      );
+    }
   }
 
   if (live.users.length > 0) {
@@ -186,9 +238,6 @@ export function TenantSettingsProvider({
     }
     return watchConnectedAuthority(store, setConnectedAuthorizationPending, { document, window });
   }, [connected, pollAuthority, store]);
-  // Never load legacy demo business or global personal keys in connected mode.
-  // Business fixture state remains structurally required by legacy components;
-  // the connected AppShell stays gated until a separate safe-route task.
   const [initial] = useState(() => {
     if (connected) {
       return { ...parseSettings(null, currentBusinessId), personal: { ...personalDefaults }, warning: '' };
@@ -231,8 +280,6 @@ export function TenantSettingsProvider({
   const connectedRecordRef = useRef(connectedRecord);
   const identityRef = useRef(scopeIdentity);
   identityRef.current = scopeIdentity;
-  // Previous tenant/user values disappear synchronously on a new render,
-  // before a read effect or the previous request's cleanup can execute.
   const personal = connected
     ? connectedRecord?.identity === scopeIdentity && scopeIdentity !== null
       ? connectedRecord.value : { ...personalDefaults }
@@ -263,7 +310,7 @@ export function TenantSettingsProvider({
     actorRef.current=id;changeActorId(id);
   };
   const currentAuthority=()=>{
-    if(connected || !authorityActive.current) throw Error('Preview authority is unavailable in a connected session.');
+    if(connected || !authorityActive.current) throw Error('Authority is unavailable in a connected session.');
     return {state:ref.current,actorId:actorRef.current};
   };
   useEffect(() => {
@@ -322,8 +369,6 @@ export function TenantSettingsProvider({
   };
   function updatePersonal(patch: Partial<PersonalSettings>) {
     if (connected) {
-      // Locked, signed out and unverified sessions have no personal storage
-      // authority; never derive a key from the preview actor or old scope.
       if (scope === null || scopeIdentity === null || identityRef.current !== scopeIdentity) return;
       const source = connectedRecordRef.current?.identity === scopeIdentity
         ? connectedRecordRef.current.value : readConnectedPersonal(connectedStorage(), scope);
@@ -338,7 +383,6 @@ export function TenantSettingsProvider({
         'Personal preferences are in memory only because browser storage is unavailable or full.');
       return;
     }
-    // Preserve the original Magic preview keys and migration fallback.
     const next = { ...personalRef.current, ...patch };
     if (!validPersonal(next)) return;
     personalRef.current = next;
