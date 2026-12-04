@@ -5,7 +5,8 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowRight, CheckCircle2, Clock, Search, Wand2 } from 'lucide-react';
 import { SetupWizard } from './SetupWizard';
 import { useMagicSettingsState } from './settingsBridge';
-import { settingsSections, type SettingsSectionId } from './settingsSections';
+import { LIVE_HIDDEN_SETTINGS_SECTIONS, settingsSections, type SettingsSectionId } from './settingsSections';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import { popularSearches, settingsSearchIndex, setupTasks, type SetupTaskId } from './settingsTasks';
 
 type Props = { urlFor: (id: SettingsSectionId) => string };
@@ -29,14 +30,16 @@ export function SettingsHome({ urlFor }: Props) {
     sms: s.smsEnabled,
     offline: !!sec.offline.deviceId,
   };
-  const count = setupTasks.filter((t) => done[t.id]).length;
-  const pct = count / setupTasks.length;
-  const ordered = [...setupTasks].sort((a, b) => Number(done[a.id]) - Number(done[b.id]));
+  const liveMode = isSherErpLiveModeActive();
+  const activeTasks = liveMode ? setupTasks.filter((t) => !LIVE_HIDDEN_SETTINGS_SECTIONS.has(t.section)) : setupTasks;
+  const count = activeTasks.filter((t) => done[t.id]).length;
+  const pct = activeTasks.length ? count / activeTasks.length : 1;
+  const ordered = [...activeTasks].sort((a, b) => Number(done[a.id]) - Number(done[b.id]));
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    return settingsSearchIndex.filter((e) => e.label.toLowerCase().includes(q) || e.keywords.toLowerCase().includes(q)).slice(0, 8);
+    return settingsSearchIndex.filter((e) => (!liveMode || !LIVE_HIDDEN_SETTINGS_SECTIONS.has(e.section)) && (e.label.toLowerCase().includes(q) || e.keywords.toLowerCase().includes(q))).slice(0, 8);
   }, [query]);
 
   const sectionName = (id: SettingsSectionId) => settingsSections.find((x) => x.id === id)?.label ?? '';
@@ -59,7 +62,7 @@ export function SettingsHome({ urlFor }: Props) {
       )}
       {wizard && <SetupWizard onClose={() => setWizard(false)} />}
       <section className="flex flex-wrap items-center gap-4 rounded-xl border border-ink-100 bg-card p-4 shadow-card">
-        <svg viewBox="0 0 64 64" className="size-16 shrink-0 -rotate-90" role="img" aria-label={`${count} of ${setupTasks.length} setup steps done`}>
+        <svg viewBox="0 0 64 64" className="size-16 shrink-0 -rotate-90" role="img" aria-label={`${count} of ${activeTasks.length} setup steps done`}>
           <circle cx="32" cy="32" r={R} fill="none" strokeWidth="7" className="stroke-ink-100" />
           <motion.circle
             cx="32" cy="32" r={R} fill="none" strokeWidth="7" strokeLinecap="round" className="stroke-teal-600"
@@ -70,10 +73,10 @@ export function SettingsHome({ urlFor }: Props) {
           />
         </svg>
         <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold text-ink">Your shop is {count} of {setupTasks.length} steps ready</h2>
+          <h2 className="text-[15px] font-semibold text-ink">Your shop is {count} of {activeTasks.length} steps ready</h2>
           <p className="text-xs text-ink-500">
-            <span className="font-bn">{count === setupTasks.length ? 'সব সেটআপ সম্পূর্ণ' : 'আপনার দোকান প্রায় তৈরি'}</span> ·{' '}
-            {count === setupTasks.length ? 'Everything is set. You can still change anything below.' : `Finish ${setupTasks.length - count} more to get the most out of HisabIQ.`}
+            <span className="font-bn">{count === activeTasks.length ? 'সব সেটআপ সম্পূর্ণ' : 'আপনার দোকান প্রায় তৈরি'}</span> ·{' '}
+            {count === activeTasks.length ? 'Everything is set. You can still change anything below.' : `Finish ${activeTasks.length - count} more to get the most out of HisabIQ.`}
           </p>
         </div>
         {ordered[0] && !done[ordered[0].id] && (
@@ -114,7 +117,7 @@ export function SettingsHome({ urlFor }: Props) {
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <span className="text-xs text-ink-500">Popular:</span>
             {popularSearches.map((p) => {
-              const e = settingsSearchIndex.find((x) => x.label === p);
+              const e = settingsSearchIndex.find((x) => x.label === p && (!liveMode || !LIVE_HIDDEN_SETTINGS_SECTIONS.has(x.section)));
               return e ? (
                 <Link key={p} to={urlFor(e.section)} className="rounded-full border border-ink-200 px-2.5 py-1 text-xs text-ink-700 hover:border-teal-600 hover:text-teal-700">{p}</Link>
               ) : null;

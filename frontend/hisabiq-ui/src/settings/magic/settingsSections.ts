@@ -77,3 +77,9 @@ export const settingsSections: SettingsSection[] = [
   { id: 'security', label: 'Account & security', bn: 'অ্যাকাউন্ট ও নিরাপত্তা', icon: ShieldCheck, desc: 'Screen lock, trusted devices and PIN option.', group: 'You', scope: 'business' },
 ];
 
+
+export const LIVE_HIDDEN_SETTINGS_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
+  'notifications',
+  'support',
+  'subscription',
+]);

@@ -117,8 +117,21 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   next.sections.business.name = live.shopName;
   next.sections.business.nameBn = live.shopNameBn;
   next.sections.business.phone = live.phone;
+  if (live.email !== undefined) next.sections.business.email = live.email;
   next.sections.business.address = live.address;
   next.sections.business.logo = safeLogo;
+  if (typeof live.taxPercent === 'number' && Number.isFinite(live.taxPercent) && next.sections.business.tax) {
+    next.sections.business.tax.rate = live.taxPercent;
+  }
+  if (typeof live.defaultDiscount === 'number' && Number.isFinite(live.defaultDiscount)) {
+    next.sections.sales.discountLimit = live.defaultDiscount;
+  }
+  if (typeof live.lowStockThreshold === 'number' && Number.isFinite(live.lowStockThreshold)) {
+    next.sections.products.lowStock = live.lowStockThreshold > 0;
+  }
+  if (live.defaultBankAccount) {
+    next.sections.money.defaultBank = live.defaultBankAccount;
+  }
 
   next.sections.invoices.paper = live.invoicePaper;
   next.sections.invoices.footer = footer;
