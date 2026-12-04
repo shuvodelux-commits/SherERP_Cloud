@@ -2492,10 +2492,37 @@ export function deleteSherErpRole(roleId: string): Promise<SherErpApiResult> {
 
 // --- Trusted Devices (Quick-PIN) ---
 
+export async function setupSherErpTrustedDevicePin(input: {
+  mobile: string;
+  pin: string;
+  deviceLabel?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  const res = await sendOwnerJsonRequest<Record<string, unknown>>('/api/owner/trusted-device/setup', {
+    mobile: input.mobile,
+    pin: input.pin,
+    deviceLabel: input.deviceLabel || 'Trusted Browser',
+  });
+  if (res.ok && res.data && typeof res.data.deviceId === 'string') {
+    const entry = {
+      deviceId: res.data.deviceId,
+      deviceLabel: String(res.data.deviceLabel || input.deviceLabel || 'Trusted Browser'),
+      mobileKey: String(res.data.mobileKey || ''),
+      expiresAtMs: Number(res.data.expiresAtMs || 0),
+    };
+    hydratedTrustedDevices = [
+      ...hydratedTrustedDevices.filter(d => d.deviceId !== entry.deviceId),
+      entry,
+    ];
+    notifySettingsSubscribers();
+  }
+  return res;
+}
+
 export async function revokeSherErpTrustedDevice(deviceId: string): Promise<SherErpApiResult> {
   const res = await sendOwnerJsonRequest('/api/owner/trusted-device/revoke', { deviceId });
   if (res.ok) {
     hydratedTrustedDevices = hydratedTrustedDevices.filter(d => d.deviceId !== deviceId);
+    notifySettingsSubscribers();
   }
   return res;
 }
@@ -2534,14 +2561,17 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     const nextPhone = asString(value.phone);
     const nextAddress = asString(value.address);
     const nextLogo = asString(value.logo);
-    sendOwnerWrite('/api/owner/settings', {
-      settings: {
-        'Shop Name': nextName,
-        'Shop Name (Bangla)': nextNameBn,
-        'Shop Phone': nextPhone,
-        'Shop Address': nextAddress,
-      },
-    });
+
+    const flatPatch: Record<string, string> = {};
+    if (nextName) flatPatch['Shop Name'] = nextName;
+    if (value.nameBn !== undefined) flatPatch['Shop Name Bangla'] = nextNameBn;
+    if (value.phone !== undefined) flatPatch['Phone 1'] = nextPhone;
+    if (value.address !== undefined) flatPatch['Address'] = nextAddress;
+
+    if (Object.keys(flatPatch).length > 0) {
+      sendOwnerWrite('/api/owner/settings', flatPatch);
+    }
+
     const prevLogo = hydratedSettings?.invoiceLogo || '';
     if (hydratedSettings) {
       hydratedSettings = {
@@ -2584,13 +2614,12 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       };
       notifySettingsSubscribers();
     }
-    sendOwnerWrite('/api/owner/invoice-profile', {
-      paper: rawPaper || nextPaper,
-      footer: nextFooter,
-      showLogo: Boolean(design?.showLogo ?? value.showLogo),
-      showBangla: nextShowBangla,
-      design: design ?? undefined,
-    });
+    const receiptSize = nextPaper === '58 mm' ? '58mm' : nextPaper === '80 mm' ? '80mm' : 'A4';
+    const invoiceFlatPatch: Record<string, string> = { 'Receipt Size': receiptSize };
+    if (design?.footer !== undefined || value.footer !== undefined) {
+      invoiceFlatPatch['Invoice Footer'] = nextFooter;
+    }
+    sendOwnerWrite('/api/owner/settings', invoiceFlatPatch);
   }
 }
 

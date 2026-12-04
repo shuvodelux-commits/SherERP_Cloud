@@ -608,7 +608,7 @@ export function SettingsPageContent({
           <p className="mt-1 text-[13px] text-ink-500">{section === 'team'
             ? 'Manage who can access this business and what they can do.'
             : info.description}</p>
-          <p className="mt-1 text-[11px] text-helper">Settings · {state.sections.business.name} · UI preview</p>
+          <p className="mt-1 text-[11px] text-helper">{isSherErpLiveModeActive() ? `Settings · ${state.sections.business.name}` : `Settings · ${state.sections.business.name} · UI preview`}</p>
         </div>
         <div className="flex w-full min-w-0 flex-wrap items-end gap-3 md:w-auto">
           <div
@@ -1305,7 +1305,7 @@ export function SettingsPageContent({
                     </>
                   )}
                   {section === "notifications" && (
-                    <SettingCard title="Notification preview">
+                    <SettingCard title={isSherErpLiveModeActive() ? "Notification configuration" : "Notification preview"}>
                       <p className="text-sm text-ink-600">
                         {
                           (draft as SettingsSections["notifications"])
@@ -1340,7 +1340,7 @@ export function SettingsPageContent({
                     </SettingCard>
                   )}
                   {section === "sales" && (
-                    <SettingCard title="POS setup preview">
+                    <SettingCard title={isSherErpLiveModeActive() ? "POS counter setup" : "POS setup preview"}>
                       <p className="text-sm text-ink-600">
                         First payment:{" "}
                         {(draft as SettingsSections["sales"]).defaultPayment} ·
@@ -1694,7 +1694,7 @@ export function TenantSettingsPage() {
       </div>
       <SettingsDialog
         title="Leave without saving?"
-        description="These are UI preview changes. No production settings have been changed."
+        description={isSherErpLiveModeActive() ? "Unsaved changes will be discarded. No changes have been saved yet." : "These are UI preview changes. No production settings have been changed."}
         open={pendingMagicUrl !== null}
         onClose={() => setPendingMagicUrl(null)}
       >

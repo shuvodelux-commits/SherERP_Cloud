@@ -2,6 +2,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, KeyRound, LockKeyhole, Mail, MonitorSmartphone, Phone, Users, Clock3, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { uiText, showBanglaHelper, type UiLanguage } from '../i18n/uiCopy';
+import { isSherErpLiveModeActive, setupSherErpTrustedDevicePin, revokeSherErpTrustedDevice, getHydratedSherErpTrustedDevices } from '../integration/shererp-live-store';
 import { Button, Input, Switch, SettingCard, SettingsDialog, SettingsField } from './ui';
 
 type SecurityAction = 'mobile' | 'gmail' | 'password' | 'devices' | null;
@@ -19,7 +20,13 @@ export function AccountSecuritySettings({ language }: Props) {
   const [confirmPin, setConfirmPin] = useState('');
   const [pinVisible, setPinVisible] = useState(false);
   const [pinError, setPinError] = useState('');
+  const liveMode = isSherErpLiveModeActive();
   const [pinReviewed, setPinReviewed] = useState(false);
+  const [pinStatusMessage, setPinStatusMessage] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinMobileDraft, setPinMobileDraft] = useState('');
+  const [deviceLabelDraft, setDeviceLabelDraft] = useState('Shop Counter Browser');
+  const [devices, setDevices] = useState(() => getHydratedSherErpTrustedDevices());
   const [activeAction, setActiveAction] = useState<SecurityAction>(null);
   const [phoneDraft, setPhoneDraft] = useState('');
   const [phoneError, setPhoneError] = useState('');
@@ -38,6 +45,30 @@ export function AccountSecuritySettings({ language }: Props) {
     if (!/^\d{6}$/.test(pin)) return setPinError(t('Enter exactly 6 digits.', 'ঠিক ৬টি সংখ্যা লিখুন।'));
     if (pin !== confirmPin) return setPinError(t('The PINs do not match.', 'দুটি পিন মিলছে না।'));
     // Never save a real PIN or create a trusted device without full authentication.
+    if (liveMode) {
+      const normalizedMobile = normalizeDigits(pinMobileDraft).replace(/[\s-]/g, '').replace(/^\+?880/, '0');
+      if (!/^01[3-9]\d{8}$/.test(normalizedMobile)) {
+        return setPinError(t('Enter a valid Bangladesh mobile number (01XXXXXXXXX).', 'বাংলাদেশের সঠিক মোবাইল নম্বর দিন।'));
+      }
+      setPinBusy(true);
+      void setupSherErpTrustedDevicePin({
+        mobile: normalizedMobile,
+        pin,
+        deviceLabel: deviceLabelDraft.trim() || 'Shop Counter Browser',
+      }).then(res => {
+        setPinBusy(false);
+        if (res.ok) {
+          clearPin();
+          setPinMobileDraft('');
+          setDevices([...getHydratedSherErpTrustedDevices()]);
+          setPinReviewed(true);
+          setPinStatusMessage(t('6-digit Quick-PIN enabled and trusted device registered.', '৬ সংখ্যার কুইক-পিন চালু ও বিশ্বস্ত ডিভাইস যুক্ত হয়েছে।'));
+        } else {
+          setPinError(res.message || t('Could not register trusted device PIN.', 'পিন বা বিশ্বস্ত ডিভাইস যুক্ত করা যায়নি।'));
+        }
+      });
+      return;
+    }
     clearPin();
     setPinReviewed(true);
   };
@@ -85,8 +116,8 @@ export function AccountSecuritySettings({ language }: Props) {
     <SettingCard title={t('PIN & screen lock', 'পিন ও স্ক্রিন লক')}>
       <SecurityRow icon={LockKeyhole} title={t('Quick unlock with 6-digit PIN', '৬ সংখ্যার পিন দিয়ে দ্রুত খুলুন')}
         description={t('Optional after full sign-in on a trusted device. A PIN is separate for each account on this browser.', 'বিশ্বস্ত ডিভাইসে পূর্ণ লগইনের পর ঐচ্ছিক পিন। প্রতিটি অ্যাকাউন্টের আলাদা পিন থাকবে।')}
-        action={<Button variant="outline" size="sm" onClick={() => { setPinReviewed(false); clearPin(); setPinOpen(true); }}>{t('Preview setup', 'পিন সেটআপ দেখুন')}</Button>} />
-      {pinReviewed && <p role="status" className="flex items-center gap-2 text-xs text-success"><CheckCircle2 size={15} aria-hidden="true"/>{t('PIN setup walkthrough complete — PIN not saved or enabled.', 'পিন সেটআপ প্রিভিউ সম্পন্ন — পিন সংরক্ষণ বা চালু হয়নি।')}</p>}
+        action={<Button variant="outline" size="sm" onClick={() => { setPinReviewed(false); setPinStatusMessage(''); clearPin(); setPinOpen(true); }}>{liveMode ? t('Set 6-digit PIN', '৬ সংখ্যার পিন সেট করুন') : t('Preview setup', 'পিন সেটআপ দেখুন')}</Button>} />
+      {pinReviewed && <p role="status" className="flex items-center gap-2 text-xs text-success"><CheckCircle2 size={15} aria-hidden="true"/>{liveMode ? (pinStatusMessage || t('6-digit Quick-PIN enabled.', '৬ সংখ্যার কুইক-পিন চালু হয়েছে।')) : t('PIN setup walkthrough complete — PIN not saved or enabled.', 'পিন সেটআপ প্রিভিউ সম্পন্ন — পিন সংরক্ষণ বা চালু হয়নি।')}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-medium text-ink">{t('Auto-lock after 30 minutes', '৩০ মিনিট পর স্বয়ংক্রিয় লক')}</p>
@@ -98,9 +129,9 @@ export function AccountSecuritySettings({ language }: Props) {
       </div>
       <div role="status" className="flex items-center gap-2 rounded-md bg-ink-50 px-3 py-2 text-xs text-ink-600">
         <Clock3 size={15} className="shrink-0" aria-hidden="true"/>
-        {lockPreview
-          ? t('Preview: On · Locks after 30 minutes of inactivity.', 'প্রিভিউ: চালু · ৩০ মিনিট কাজ না করলে লক।')
-          : t('Preview: Off · No automatic screen lock.', 'প্রিভিউ: বন্ধ · নিজে থেকে লক হবে না।')}
+        liveMode
+          ? (lockPreview ? t('On · Locks after 30 minutes of inactivity.', 'চালু · ৩০ মিনিট কাজ না করলে লক।') : t('Off · No automatic screen lock.', 'বন্ধ · নিজে থেকে লক হবে না।'))
+          : (lockPreview ? t('Preview: On · Locks after 30 minutes of inactivity.', 'প্রিভিউ: চালু · ৩০ মিনিট কাজ না করলে লক।') : t('Preview: Off · No automatic screen lock.', 'প্রিভিউ: বন্ধ · নিজে থেকে লক হবে না।'))
       </div>
       <Link to="/login/pin" className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline">{t('View quick PIN login', 'কুইক পিন লগইন দেখুন')} <ArrowRight size={13} aria-hidden="true" /></Link>
     </SettingCard>
@@ -118,11 +149,11 @@ export function AccountSecuritySettings({ language }: Props) {
           <Users className="size-4" aria-hidden="true" />{t('Account picker', 'অ্যাকাউন্ট বাছুন')}
         </Link>
       </div>
-      <p className="text-xs leading-relaxed text-ink-500">{t('The trusted-device list, removal, logout of other sessions and business-switch confirmation require the backend session API. No devices are registered by this preview.', 'বিশ্বস্ত ডিভাইসের তালিকা, ডিভাইস সরানো, অন্য সেশন লগআউট ও ব্যবসা বদলের নিশ্চিতকরণ ব্যাকএন্ড যুক্ত হলে কাজ করবে। এই প্রিভিউতে কোনো ডিভাইস নিবন্ধিত হয় না।')}</p>
+      {!liveMode && <p className="text-xs leading-relaxed text-ink-500">{t('The trusted-device list, removal, logout of other sessions and business-switch confirmation require the backend session API. No devices are registered by this preview.', 'বিশ্বস্ত ডিভাইসের তালিকা, ডিভাইস সরানো, অন্য সেশন লগআউট ও ব্যবসা বদলের নিশ্চিতকরণ ব্যাকএন্ড যুক্ত হলে কাজ করবে। এই প্রিভিউতে কোনো ডিভাইস নিবন্ধিত হয় না।')}</p>}
     </SettingCard>
 
-    <SettingsDialog title={t('Set a 6-digit PIN (preview)', '৬ সংখ্যার পিন (প্রিভিউ)')}
-      description={t('Enter a sample PIN twice to review the form. It will not be saved or enable unlock.', 'পিন সেটআপ দেখতে দুইবার নমুনা পিন দিন। এটি সেভ হবে না বা লক খুলবে না।')}
+    <SettingsDialog title={liveMode ? t('Set 6-digit Quick-PIN & trust device', '৬ সংখ্যার কুইক-পিন ও বিশ্বস্ত ডিভাইস') : t('Set a 6-digit PIN (preview)', '৬ সংখ্যার পিন (প্রিভিউ)')}
+      description={liveMode ? t('Bind a 6-digit Quick-PIN to this trusted browser for fast sign-in.', 'দ্রুত লগইনের জন্য এই বিশ্বস্ত ব্রাউজারে ৬ সংখ্যার পিন যুক্ত করুন।') : t('Enter a sample PIN twice to review the form. It will not be saved or enable unlock.', 'পিন সেটআপ দেখতে দুইবার নমুনা পিন দিন। এটি সেভ হবে না বা লক খুলবে না।')}
       open={pinOpen} onClose={clearPin}>
       <form onSubmit={reviewPin} className="space-y-4" data-testid="pin-setup-preview">
         <div className="flex justify-end">
@@ -131,6 +162,14 @@ export function AccountSecuritySettings({ language }: Props) {
             {pinVisible ? t('Hide PIN', 'পিন লুকান') : t('Show PIN', 'পিন দেখুন')}
           </Button>
         </div>
+        {liveMode && <>
+          <SettingsField label="Account mobile number" bn="অ্যাকাউন্ট মোবাইল নম্বর" language={language}>
+            {(id) => <Input id={id} type="tel" inputMode="tel" autoComplete="tel" placeholder="01XXXXXXXXX" value={pinMobileDraft} onChange={e => { setPinMobileDraft(e.target.value); setPinError(''); }} />}
+          </SettingsField>
+          <SettingsField label="Device label" bn="ডিভাইসের নাম" language={language}>
+            {(id) => <Input id={id} type="text" autoComplete="off" value={deviceLabelDraft} onChange={e => setDeviceLabelDraft(e.target.value)} />}
+          </SettingsField>
+        </>}
         <SettingsField label="New 6-digit PIN" bn="নতুন ৬ সংখ্যার পিন" language={language} hint={t('Digits only. Not stored.', 'শুধু সংখ্যা। সংরক্ষণ হবে না।')}>
           {(id, describedBy) => <Input id={id} type={pinVisible ? 'text' : 'password'} inputMode="numeric" autoComplete="off" maxLength={6} pattern="[0-9]{6}"
             value={pin} aria-describedby={describedBy} onChange={e => {setPin(normalizeDigits(e.target.value).replace(/\D/g,'').slice(0,6));setPinError('');}} />}
@@ -142,7 +181,7 @@ export function AccountSecuritySettings({ language }: Props) {
         {pinError && <p role="alert" className="text-xs text-danger">{pinError}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button variant="outline" onClick={clearPin}>{t('Cancel', 'বাতিল')}</Button>
-          <Button type="submit">{t('Complete preview', 'প্রিভিউ সম্পন্ন')}</Button>
+          <Button type="submit" disabled={pinBusy}>{liveMode ? (pinBusy ? t('Saving...', 'সংরক্ষণ হচ্ছে...') : t('Save PIN & trust device', 'পিন ও ডিভাইস সেভ করুন')) : t('Complete preview', 'প্রিভিউ সম্পন্ন')}</Button>
         </div>
       </form>
     </SettingsDialog>
@@ -163,7 +202,29 @@ export function AccountSecuritySettings({ language }: Props) {
       </form> : <div className="space-y-3 text-sm text-ink-600">
         {activeAction === 'gmail' && <p>{t('Google linking needs Google authorization and phone confirmation. No account is linked here.', 'Google যুক্ত করতে Google অনুমোদন ও ফোন যাচাই লাগবে। এখানে কোনো অ্যাকাউন্ট যুক্ত হবে না।')}</p>}
         {activeAction === 'password' && <p>{t('Password changes require the current authentication session and full reauthentication. The recovery screen can be reviewed separately.', 'পাসওয়ার্ড বদলাতে বর্তমান সেশন ও পূর্ণ লগইন লাগবে। আলাদা পুনরুদ্ধার প্রিভিউ দেখতে পারেন।')}</p>}
-        {activeAction === 'devices' && <p>{t('Trusted devices are displayed from real session records, not from this browser demonstration. None can be removed or authorized here.', 'বিশ্বস্ত ডিভাইসের তালিকা আসল সেশন থেকে আসবে। এখানে কোনো ডিভাইস যোগ বা মুছে ফেলা যাবে না।')}</p>}
+        {activeAction === 'devices' && (liveMode ? (
+          devices.length > 0 ? (
+            <div className="space-y-2">
+              {devices.map(d => (
+                <div key={d.deviceId} className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-xs">
+                  <div>
+                    <p className="font-medium text-ink">{d.deviceLabel || d.deviceId}</p>
+                    {d.mobileKey && <p className="text-ink-500">{d.mobileKey}</p>}
+                  </div>
+                  <Button variant="outline" size="sm" onClick={() => {
+                    void revokeSherErpTrustedDevice(d.deviceId).then(r => {
+                      if (r.ok) setDevices([...getHydratedSherErpTrustedDevices()]);
+                    });
+                  }}>{t('Revoke', 'বাতিল করুন')}</Button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p>{t('No active trusted devices registered yet.', 'এখনও কোনো বিশ্বস্ত ডিভাইস যুক্ত নেই।')}</p>
+          )
+        ) : (
+          <p>{t('Trusted devices are displayed from real session records, not from this browser demonstration. None can be removed or authorized here.', 'বিশ্বস্ত ডিভাইসের তালিকা আসল সেশন থেকে আসবে। এখানে কোনো ডিভাইস যোগ বা মুছে ফেলা যাবে না।')}</p>
+        ))}
         {activeAction === 'password' && <Link className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline" to="/recovery" onClick={closeAction}>{t('Open recovery preview', 'পুনরুদ্ধার প্রিভিউ দেখুন')} <ArrowRight size={14} /></Link>}
         {activeAction === 'gmail' && <Link className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline" to="/login" onClick={closeAction}>{t('Open sign-in preview', 'লগইন প্রিভিউ দেখুন')} <ArrowRight size={14} /></Link>}
         <div className="flex justify-end"><Button variant="outline" onClick={closeAction}>{t('Close', 'বন্ধ করুন')}</Button></div>
