@@ -151,15 +151,46 @@ export interface SherErpHydratedTrustedDevice {
   readonly status: string;
 }
 
+export interface SherErpHydratedAuditEvent {
+  readonly id: string;
+  readonly source: string;
+  readonly action: string;
+  readonly actor: string;
+  readonly reference: string;
+  readonly summary: string;
+  readonly createdAtMs: number;
+  readonly before?: string;
+  readonly after?: string;
+  readonly device?: string;
+}
+
 export interface SherErpHydratedSettings {
   readonly shopName: string;
   readonly shopNameBn: string;
   readonly phone: string;
+  readonly phone2?: string;
+  readonly email?: string;
+  readonly shopDescription?: string;
   readonly address: string;
   readonly ownerName: string;
+  readonly currencySymbol?: string;
+  readonly currencyCode?: string;
+  readonly timezone?: string;
+  readonly taxPercent?: number;
+  readonly defaultDiscount?: number;
+  readonly posShowPurchasePrice?: boolean;
+  readonly lowStockThreshold?: number;
+  readonly defaultBankAccount?: string;
+  readonly dayBookEditableDays?: number;
   readonly invoiceTemplate: string;
   readonly invoicePaper: 'A4' | '80 mm' | '58 mm';
   readonly invoiceFooter: string;
+  readonly invoiceTitle?: string;
+  readonly invoiceTerms?: string;
+  readonly invoicePaymentTermsText?: string;
+  readonly invoiceShowBismillah?: boolean;
+  readonly invoiceShowSignature?: boolean;
+  readonly invoiceProprietorName?: string;
   readonly invoiceLogo: string;
   readonly showBangla: boolean;
   readonly users: readonly SherErpHydratedUser[];
@@ -208,6 +239,7 @@ export interface SherErpHydratedUnpricedLot {
 let hydratedSettings: SherErpHydratedSettings | null = null;
 let hydratedCashSession: CashSession | null = null;
 let hydratedTrustedDevices: SherErpHydratedTrustedDevice[] = [];
+let hydratedAuditEvents: SherErpHydratedAuditEvent[] = [];
 let hydratedUnpricedLots: SherErpHydratedUnpricedLot[] = [];
 let hydratedExpenseCategories: SherErpHydratedExpenseCategory[] = [];
 let hydratedExpensePayees: SherErpHydratedExpensePayee[] = [];
@@ -234,6 +266,75 @@ export function subscribeSherErpSettings(
 
 export function getHydratedSherErpSettings(): SherErpHydratedSettings | null {
   return hydratedSettings;
+}
+
+export function getHydratedSherErpAuditEvents(): readonly SherErpHydratedAuditEvent[] {
+  return hydratedAuditEvents;
+}
+
+export function getSherErpOfflineSyncEngine(): SherErpOfflineSyncEngine | null {
+  return activeSyncEngine;
+}
+
+export async function fetchSherErpAuditLedger(opts?: {
+  sourceFilter?: string;
+  limit?: number;
+}): Promise<SherErpApiResult<SherErpHydratedAuditEvent[]>> {
+  const res = opts
+    ? await sendOwnerJsonRequest<unknown>('/api/owner/audit/list', {
+        sourceFilter: opts.sourceFilter || 'ALL',
+        limit: opts.limit ?? 150,
+      })
+    : await (async (): Promise<SherErpApiResult<unknown>> => {
+        try {
+          const r = await fetch('/api/owner/audit/ledger', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+          });
+          const body = await r.json().catch(() => null) as Record<string, unknown> | null;
+          if (!r.ok || body?.success === false) {
+            return { ok: false, status: r.status, message: asString(body?.message) || 'Audit ledger unavailable.' };
+          }
+          return { ok: true, status: r.status, data: body?.data ?? body };
+        } catch (err) {
+          return { ok: false, status: 0, message: err instanceof Error ? err.message : 'Network error' };
+        }
+      })();
+
+  if (!res.ok) return { ok: false, status: res.status, message: res.message };
+  const rawObj = asRecord(res.data);
+  const rawList = Array.isArray(res.data)
+    ? res.data
+    : Array.isArray(rawObj?.events)
+      ? rawObj.events
+      : Array.isArray(rawObj?.rows)
+        ? rawObj.rows
+        : Array.isArray(rawObj?.entries)
+          ? rawObj.entries
+          : [];
+  const mapped: SherErpHydratedAuditEvent[] = rawList
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.id);
+      if (!id) return null;
+      return {
+        id,
+        source: asString(r.source) || 'SYSTEM',
+        action: asString(r.action) || 'EVENT',
+        actor: asString(r.actor) || hydratedSettings?.ownerName || 'Owner',
+        reference: asString(r.reference) || id,
+        summary: asString(r.summary) || `${asString(r.source)} · ${asString(r.action)}`,
+        createdAtMs: num(r.createdAtMs ?? r.created_at_ms, Date.now()),
+        before: asString(r.before) || undefined,
+        after: asString(r.after) || undefined,
+        device: asString(r.device) || undefined,
+      } as SherErpHydratedAuditEvent;
+    })
+    .filter((x): x is SherErpHydratedAuditEvent => x !== null);
+  hydratedAuditEvents = mapped;
+  return { ok: true, status: res.status, data: mapped };
 }
 
 export function getHydratedSherErpTrustedDevices(): readonly SherErpHydratedTrustedDevice[] {
@@ -1363,6 +1464,26 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     .filter((x): x is AuditSourceRecord => x !== null);
   replaceArray(accountingSources, []);
   replaceArray(auditSourceRecords, mappedAudit);
+  hydratedAuditEvents = (bundle.auditEvents || [])
+    .map(entry => {
+      const r = asRecord(entry);
+      if (!r) return null;
+      const id = asString(r.id);
+      if (!id) return null;
+      return {
+        id,
+        source: asString(r.source) || 'SYSTEM',
+        action: asString(r.action) || 'EVENT',
+        actor: asString(r.actor) || fallbackOwner,
+        reference: asString(r.reference) || id,
+        summary: asString(r.summary) || `${asString(r.source)} · ${asString(r.action)}`,
+        createdAtMs: num(r.createdAtMs ?? r.created_at_ms, Date.now()),
+        before: asString(r.before) || undefined,
+        after: asString(r.after) || undefined,
+        device: asString(r.device) || undefined,
+      } as SherErpHydratedAuditEvent;
+    })
+    .filter((x): x is SherErpHydratedAuditEvent => x !== null);
 
   // Hydrate Recycle Bin from /api/owner/recycle-bin
   const mappedRecovery: RecoveryRecord[] = (bundle.recycleBin || [])
@@ -1500,7 +1621,14 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   const sMap = asRecord(bundle.settings.settings) ?? bundle.settings;
   const dOuter = bundle.invoiceDesign;
   const dMap = asRecord(dOuter.settings) ?? {};
-  const rawPaper = asString(dMap['Invoice Paper Size']).toLowerCase();
+  const parseBool = (val: unknown, fallback: boolean): boolean => {
+    if (typeof val === 'boolean') return val;
+    const s = asString(val).trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes') return true;
+    if (s === 'false' || s === '0' || s === 'no') return false;
+    return fallback;
+  };
+  const rawPaper = asString(sMap['Receipt Size'] ?? dMap['Receipt Size'] ?? dMap['Invoice Paper Size']).toLowerCase();
   const invoicePaper: 'A4' | '80 mm' | '58 mm' =
     rawPaper === '58mm' || rawPaper === '58 mm'
       ? '58 mm'
@@ -1510,13 +1638,31 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
   const nextSettings: SherErpHydratedSettings = {
     shopName: asString(sMap['Shop Name']) || fallbackBusiness || 'My Business',
-    shopNameBn: asString(sMap['Shop Name (Bangla)']) || '',
-    phone: asString(sMap['Shop Phone']) || '',
-    address: asString(sMap['Shop Address']) || '',
+    shopNameBn: asString(sMap['Shop Name Bangla'] ?? sMap['Shop Name (Bangla)']) || '',
+    phone: asString(sMap['Phone 1'] ?? sMap['Shop Phone']) || '',
+    phone2: asString(sMap['Phone 2']) || '',
+    email: asString(sMap['Email']) || '',
+    shopDescription: asString(sMap['Shop Description']) || '',
+    address: asString(sMap['Address'] ?? sMap['Shop Address']) || '',
     ownerName: fallbackOwner || 'Owner',
+    currencySymbol: asString(sMap['Currency Symbol']) || '৳',
+    currencyCode: asString(sMap['Currency Code']) || 'BDT',
+    timezone: asString(sMap['Timezone']) || 'Asia/Dhaka',
+    taxPercent: num(sMap['Tax Percent'], 0),
+    defaultDiscount: num(sMap['Default Discount'], 0),
+    posShowPurchasePrice: parseBool(sMap['POS Show Purchase Price'], false),
+    lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
+    defaultBankAccount: asString(sMap['Default Bank Account']) || '',
+    dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
     invoiceTemplate: asString(dMap['Invoice Template']) || 'standard',
     invoicePaper,
-    invoiceFooter: asString(dMap['Invoice Footer']) || '',
+    invoiceFooter: asString(sMap['Invoice Footer'] ?? dMap['Invoice Footer']) || '',
+    invoiceTitle: asString(sMap['Invoice Title'] ?? dMap['Invoice Title']) || '',
+    invoiceTerms: asString(sMap['Invoice Terms'] ?? dMap['Invoice Terms']) || '',
+    invoicePaymentTermsText: asString(sMap['Invoice Payment Terms Text'] ?? dMap['Invoice Payment Terms Text']) || '',
+    invoiceShowBismillah: parseBool(sMap['Invoice Show Bismillah'] ?? dMap['Invoice Show Bismillah'], false),
+    invoiceShowSignature: parseBool(sMap['Invoice Show Signature'] ?? dMap['Invoice Show Signature'], true),
+    invoiceProprietorName: asString(sMap['Invoice Proprietor Name'] ?? dMap['Invoice Proprietor Name']) || '',
     invoiceLogo: asString(dOuter.logoDataUri) || '',
     showBangla: asString(dMap['Invoice Language']).toLowerCase() !== 'en',
     users: mappedUsers,
@@ -2559,14 +2705,30 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     const nextName = asString(value.name);
     const nextNameBn = asString(value.nameBn);
     const nextPhone = asString(value.phone);
+    const nextPhone2 = asString(value.phone2);
+    const nextEmail = asString(value.email);
+    const nextDescription = asString(value.description ?? value.shopDescription);
     const nextAddress = asString(value.address);
     const nextLogo = asString(value.logo);
+    const regional = asRecord(value.regional);
+    const tax = asRecord(value.tax);
 
-    const flatPatch: Record<string, string> = {};
+    const flatPatch: Record<string, string | number | boolean> = {};
     if (nextName) flatPatch['Shop Name'] = nextName;
     if (value.nameBn !== undefined) flatPatch['Shop Name Bangla'] = nextNameBn;
     if (value.phone !== undefined) flatPatch['Phone 1'] = nextPhone;
+    if (value.phone2 !== undefined) flatPatch['Phone 2'] = nextPhone2;
+    if (value.email !== undefined) flatPatch['Email'] = nextEmail;
+    if (value.description !== undefined || value.shopDescription !== undefined) {
+      flatPatch['Shop Description'] = nextDescription;
+    }
     if (value.address !== undefined) flatPatch['Address'] = nextAddress;
+    if (regional?.currencySymbol !== undefined) flatPatch['Currency Symbol'] = asString(regional.currencySymbol);
+    if (regional?.currencyCode !== undefined) flatPatch['Currency Code'] = asString(regional.currencyCode);
+    if (regional?.timezone !== undefined) flatPatch['Timezone'] = asString(regional.timezone);
+    if (tax && typeof tax.rate === 'number' && Number.isFinite(tax.rate)) {
+      flatPatch['Tax Percent'] = tax.rate;
+    }
 
     if (Object.keys(flatPatch).length > 0) {
       sendOwnerWrite('/api/owner/settings', flatPatch);
@@ -2579,7 +2741,16 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
         shopName: nextName || hydratedSettings.shopName,
         shopNameBn: nextNameBn,
         phone: nextPhone,
+        phone2: value.phone2 !== undefined ? nextPhone2 : hydratedSettings.phone2,
+        email: value.email !== undefined ? nextEmail : hydratedSettings.email,
+        shopDescription: (value.description !== undefined || value.shopDescription !== undefined)
+          ? nextDescription
+          : hydratedSettings.shopDescription,
         address: nextAddress,
+        currencySymbol: regional?.currencySymbol !== undefined ? asString(regional.currencySymbol) : hydratedSettings.currencySymbol,
+        currencyCode: regional?.currencyCode !== undefined ? asString(regional.currencyCode) : hydratedSettings.currencyCode,
+        timezone: regional?.timezone !== undefined ? asString(regional.timezone) : hydratedSettings.timezone,
+        taxPercent: tax && typeof tax.rate === 'number' ? tax.rate : hydratedSettings.taxPercent,
         invoiceLogo: nextLogo,
       };
       notifySettingsSubscribers();
@@ -2592,6 +2763,7 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     }
   } else if (section === 'invoices') {
     const design = asRecord(value.design);
+    const content = asRecord(design?.content);
     const rawPaper = asString(design?.paper ?? value.paper);
     const nextPaper: 'A4' | '80 mm' | '58 mm' =
       rawPaper === '58 mm' || rawPaper === '58mm'
@@ -2602,8 +2774,19 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     const nextFooter = asString(design?.footer ?? value.footer);
     const nextShowBangla = design?.language !== undefined
       ? asString(design.language) !== 'English'
-      : Boolean(value.showBangla);
-    const nextTemplate = asString(design?.template) || hydratedSettings?.invoiceTemplate || 'Standard';
+      : design?.lang !== undefined
+        ? asString(design.lang) !== 'en'
+        : Boolean(value.showBangla);
+    const nextTemplate = asString(design?.template ?? design?.design) || hydratedSettings?.invoiceTemplate || 'Standard';
+    const nextTitle = asString(design?.title ?? value.title);
+    const nextTerms = asString(design?.terms ?? value.terms);
+    const nextPaymentTermsText = asString(design?.paymentTermsText ?? value.paymentTermsText);
+    const nextProprietorName = asString(design?.proprietorName ?? value.proprietorName);
+    const hasBismillah = design?.showBismillah !== undefined || content?.bismillah !== undefined || value.showBismillah !== undefined;
+    const nextShowBismillah = Boolean(design?.showBismillah ?? content?.bismillah ?? value.showBismillah);
+    const hasSignature = design?.showSignature !== undefined || content?.signature !== undefined || value.showSignature !== undefined;
+    const nextShowSignature = Boolean(design?.showSignature ?? content?.signature ?? value.showSignature);
+
     if (hydratedSettings) {
       hydratedSettings = {
         ...hydratedSettings,
@@ -2611,15 +2794,98 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
         invoiceFooter: nextFooter,
         showBangla: nextShowBangla,
         invoiceTemplate: nextTemplate,
+        invoiceTitle: nextTitle || hydratedSettings.invoiceTitle,
+        invoiceTerms: (design?.terms !== undefined || value.terms !== undefined) ? nextTerms : hydratedSettings.invoiceTerms,
+        invoicePaymentTermsText: (design?.paymentTermsText !== undefined || value.paymentTermsText !== undefined)
+          ? nextPaymentTermsText
+          : hydratedSettings.invoicePaymentTermsText,
+        invoiceProprietorName: (design?.proprietorName !== undefined || value.proprietorName !== undefined)
+          ? nextProprietorName
+          : hydratedSettings.invoiceProprietorName,
+        invoiceShowBismillah: hasBismillah ? nextShowBismillah : hydratedSettings.invoiceShowBismillah,
+        invoiceShowSignature: hasSignature ? nextShowSignature : hydratedSettings.invoiceShowSignature,
       };
       notifySettingsSubscribers();
     }
     const receiptSize = nextPaper === '58 mm' ? '58mm' : nextPaper === '80 mm' ? '80mm' : 'A4';
-    const invoiceFlatPatch: Record<string, string> = { 'Receipt Size': receiptSize };
-    if (design?.footer !== undefined || value.footer !== undefined) {
-      invoiceFlatPatch['Invoice Footer'] = nextFooter;
+    const invoiceFlatPatch: Record<string, string | boolean> = { 'Receipt Size': receiptSize };
+    if (design?.footer !== undefined || value.footer !== undefined) invoiceFlatPatch['Invoice Footer'] = nextFooter;
+    if (design?.title !== undefined || value.title !== undefined) invoiceFlatPatch['Invoice Title'] = nextTitle;
+    if (design?.terms !== undefined || value.terms !== undefined) invoiceFlatPatch['Invoice Terms'] = nextTerms;
+    if (design?.paymentTermsText !== undefined || value.paymentTermsText !== undefined) {
+      invoiceFlatPatch['Invoice Payment Terms Text'] = nextPaymentTermsText;
     }
+    if (design?.proprietorName !== undefined || value.proprietorName !== undefined) {
+      invoiceFlatPatch['Invoice Proprietor Name'] = nextProprietorName;
+    }
+    if (hasBismillah) invoiceFlatPatch['Invoice Show Bismillah'] = nextShowBismillah;
+    if (hasSignature) invoiceFlatPatch['Invoice Show Signature'] = nextShowSignature;
     sendOwnerWrite('/api/owner/settings', invoiceFlatPatch);
+  } else if (section === 'sales') {
+    const salesPatch: Record<string, number | boolean> = {};
+    if (typeof value.discountLimit === 'number' && Number.isFinite(value.discountLimit)) {
+      salesPatch['Default Discount'] = Math.max(0, Math.min(100, value.discountLimit));
+    }
+    if (typeof value.posShowPurchasePrice === 'boolean') {
+      salesPatch['POS Show Purchase Price'] = value.posShowPurchasePrice;
+    }
+    if (Object.keys(salesPatch).length > 0) {
+      sendOwnerWrite('/api/owner/settings', salesPatch);
+      if (hydratedSettings) {
+        hydratedSettings = {
+          ...hydratedSettings,
+          defaultDiscount: typeof salesPatch['Default Discount'] === 'number'
+            ? salesPatch['Default Discount']
+            : hydratedSettings.defaultDiscount,
+          posShowPurchasePrice: typeof salesPatch['POS Show Purchase Price'] === 'boolean'
+            ? salesPatch['POS Show Purchase Price']
+            : hydratedSettings.posShowPurchasePrice,
+        };
+        notifySettingsSubscribers();
+      }
+    }
+  } else if (section === 'products') {
+    const productsPatch: Record<string, number> = {};
+    if (typeof value.lowStockThreshold === 'number' && Number.isFinite(value.lowStockThreshold)) {
+      productsPatch['Low Stock Threshold'] = Math.max(0, Math.round(value.lowStockThreshold));
+    } else if (typeof value.lowStock === 'boolean') {
+      productsPatch['Low Stock Threshold'] = value.lowStock
+        ? Math.max(1, hydratedSettings?.lowStockThreshold || 5)
+        : 0;
+    }
+    if (Object.keys(productsPatch).length > 0) {
+      sendOwnerWrite('/api/owner/settings', productsPatch);
+      if (hydratedSettings) {
+        hydratedSettings = {
+          ...hydratedSettings,
+          lowStockThreshold: productsPatch['Low Stock Threshold'],
+        };
+        notifySettingsSubscribers();
+      }
+    }
+  } else if (section === 'money') {
+    const moneyPatch: Record<string, string | number> = {};
+    if (typeof value.defaultBank === 'string' && value.defaultBank.trim()) {
+      moneyPatch['Default Bank Account'] = value.defaultBank.trim();
+    }
+    if (typeof value.dayBookEditableDays === 'number' && Number.isFinite(value.dayBookEditableDays)) {
+      moneyPatch['Day Book Editable Days'] = Math.max(0, Math.round(value.dayBookEditableDays));
+    }
+    if (Object.keys(moneyPatch).length > 0) {
+      sendOwnerWrite('/api/owner/settings', moneyPatch);
+      if (hydratedSettings) {
+        hydratedSettings = {
+          ...hydratedSettings,
+          defaultBankAccount: typeof moneyPatch['Default Bank Account'] === 'string'
+            ? moneyPatch['Default Bank Account']
+            : hydratedSettings.defaultBankAccount,
+          dayBookEditableDays: typeof moneyPatch['Day Book Editable Days'] === 'number'
+            ? moneyPatch['Day Book Editable Days']
+            : hydratedSettings.dayBookEditableDays,
+        };
+        notifySettingsSubscribers();
+      }
+    }
   }
 }
 

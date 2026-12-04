@@ -12,6 +12,203 @@ import { PinConfirmDialog } from './PinConfirmDialog';
 import { ago, dhakaTime } from './sessionPreview';
 import { useOfflinePreview } from './offlinePreview';
 import { lakhGroup } from './activityPreview';
+import {
+  getSherErpOfflineSyncEngine,
+  isSherErpLiveModeActive,
+} from '../../../integration/shererp-live-store';
+import { getBrowserOfflineDb } from '../../../integration/shererp-offline-db';
+import type { OfflineSyncSnapshot } from '../../../integration/shererp-offline-sync';
+import { products as liveProducts } from '../../../data/products';
+
+const OFFLINE_ENABLED_STORAGE_KEY = 'shererp-offline-selling-enabled-v1';
+
+function readLiveOfflineEnabled(): boolean {
+  try {
+    return localStorage.getItem(OFFLINE_ENABLED_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function LiveOfflinePage({ canManage }: { canManage: boolean }) {
+  const engine = getSherErpOfflineSyncEngine();
+  const [enabled, setEnabled] = useState<boolean>(() => readLiveOfflineEnabled());
+  const [snap, setSnap] = useState<OfflineSyncSnapshot>(() =>
+    engine
+      ? engine.getSnapshot()
+      : {
+          isOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+          syncing: false,
+          pausedForAuth: false,
+          pendingCount: 0,
+          conflictCount: 0,
+          lastSyncedAtMs: null,
+          lastError: null,
+          items: [],
+        },
+  );
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!engine) {
+      const onOnline = () => setSnap((prev) => ({ ...prev, isOnline: true }));
+      const onOffline = () => setSnap((prev) => ({ ...prev, isOnline: false }));
+      window.addEventListener('online', onOnline);
+      window.addEventListener('offline', onOffline);
+      return () => {
+        window.removeEventListener('online', onOnline);
+        window.removeEventListener('offline', onOffline);
+      };
+    }
+    void engine.refreshFromDb().then(setSnap);
+    return engine.subscribe(() => setSnap(engine.getSnapshot()));
+  }, [engine]);
+
+  const toggleEnabled = (next: boolean) => {
+    setEnabled(next);
+    try {
+      localStorage.setItem(OFFLINE_ENABLED_STORAGE_KEY, next ? 'true' : 'false');
+    } catch {
+      // ignore storage quota error
+    }
+    toast.success(
+      next ? 'Offline selling enabled on this browser' : 'Offline selling paused on this browser',
+      {
+        description: next
+          ? 'POS sales and receipts will queue in local IndexedDB if internet drops and sync FIFO on reconnect.'
+          : 'This browser will require an active internet connection for new POS writes.',
+      },
+    );
+  };
+
+  const handleSyncNow = async () => {
+    if (!engine) {
+      toast.success('Everything is up to date');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await engine.syncNow();
+      setSnap(engine.getSnapshot());
+      if (res.pausedForAuth) {
+        toast.error('Session expired — please sign in again to resume syncing.');
+      } else if (res.conflictCount > 0) {
+        toast.error(`${res.conflictCount} queued operation(s) need review below.`);
+      } else if (res.syncedCount > 0) {
+        toast.success(`${res.syncedCount} offline operation(s) synced to SherERP D1.`);
+      } else {
+        toast.success('All offline records are up to date.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearCache = async () => {
+    if (snap.pendingCount > 0) {
+      toast.error('Sync pending offline sales before clearing local cache.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await getBrowserOfflineDb().clearAllOfflineData();
+      if (engine) await engine.refreshFromDb();
+      toast.success('Local offline snapshot cleared.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const conflicts = snap.items.filter((i) => i.status === 'conflict');
+  const queued = snap.items.filter((i) => i.status !== 'conflict');
+
+  return (
+    <div className="min-w-0 max-w-full space-y-4 overflow-x-hidden" data-settings-live-offline>
+      <section className="min-w-0 max-w-full rounded-xl border border-ink-100 bg-card p-4 shadow-card">
+        <div className="flex flex-wrap items-center gap-4">
+          <span className={`flex size-11 shrink-0 items-center justify-center rounded-lg ${enabled ? 'bg-teal-50 text-teal-700' : 'bg-ink-50 text-ink-500'}`}>
+            {enabled ? <Monitor className="size-5" aria-hidden="true" /> : <CloudOff className="size-5" aria-hidden="true" />}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[15px] font-semibold text-ink">
+              {enabled ? 'Offline selling is ready on this browser' : 'Offline selling is paused'}
+            </p>
+            <p className="text-xs text-ink-500">
+              {snap.isOnline ? 'Connected to SherERP Cloud' : 'Offline mode active — queueing safe POS & payment writes locally'}
+              {snap.lastSyncedAtMs ? ` · Last synced ${dhakaTime(new Date(snap.lastSyncedAtMs).toISOString())}` : ''}
+            </p>
+          </div>
+          <Tag color={snap.isOnline ? 'success' : 'warning'}>
+            {snap.isOnline ? '● Online' : 'Offline · queueing'}
+          </Tag>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => void handleSyncNow()} disabled={busy || snap.syncing || !snap.isOnline}>
+              <RefreshCw className={`size-4 ${snap.syncing ? 'animate-spin' : ''}`} />
+              {snap.syncing ? 'Syncing…' : 'Sync now'}
+            </Button>
+            {canManage && (
+              <Button kind="ghost" onClick={() => toggleEnabled(!enabled)}>
+                {enabled ? 'Pause offline mode' : 'Enable offline mode'}
+              </Button>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <StatTile label="Waiting to sync" value={snap.pendingCount} tone={snap.pendingCount ? 'warning' : 'neutral'} hint={snap.pendingCount ? 'Replays FIFO on reconnect' : 'All changes uploaded'} />
+        <StatTile label="Products cached" value={lakhGroup(liveProducts.length, 0)} hint="Available for offline POS" />
+        <StatTile label="Conflicts" value={snap.conflictCount} tone={snap.conflictCount ? 'danger' : 'success'} hint={snap.conflictCount ? 'Needs owner decision' : 'No sync conflicts'} />
+        <StatTile label="Connection" value={snap.isOnline ? 'Online' : 'Offline'} tone={snap.isOnline ? 'success' : 'warning'} hint={snap.pausedForAuth ? 'Sign-in required' : 'IndexedDB outbox active'} />
+      </div>
+
+      {conflicts.length > 0 && (
+        <SettingCard title="Sync conflicts needing review" titleBn="সিঙ্ক সমস্যা সমাধান করুন">
+          <div className="space-y-2">
+            {conflicts.map((item) => (
+              <div key={item.operationId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-bg/30 px-3 py-2 text-xs">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-ink">{item.endpoint} · {item.operationId}</p>
+                  <p className="text-ink-600">{item.lastError || 'Server rejected this queued change.'}</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button onClick={() => engine && void engine.retryConflict(item.operationId)}>Retry</Button>
+                  <Button kind="ghost" onClick={() => engine && void engine.dismissConflict(item.operationId)}>Dismiss</Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </SettingCard>
+      )}
+
+      <SettingCard title="Pending offline outbox" titleBn="অপেক্ষমাণ অফলাইন তালিকা">
+        {queued.length === 0 ? (
+          <p className="text-xs text-ink-500">No pending offline writes. Safe POS sales and payments made while offline will appear here and sync automatically when internet returns.</p>
+        ) : (
+          <ul className="divide-y divide-ink-100 text-xs">
+            {queued.map((item) => (
+              <li key={item.operationId} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div>
+                  <p className="font-medium text-ink">{item.endpoint}</p>
+                  <p className="text-ink-500">{item.operationId} · {dhakaTime(new Date(item.createdAtMs).toISOString())}</p>
+                </div>
+                <Tag color={item.status === 'failed' ? 'danger' : 'warning'}>{item.status}</Tag>
+              </li>
+            ))}
+          </ul>
+        )}
+        {canManage && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-ink-100 pt-3">
+            <p className="text-[11px] text-ink-500">Destructive actions (Delete Engine, Cash Session close, Roles, Settings) always require an online connection.</p>
+            <Button kind="ghost" onClick={() => void handleClearCache()} disabled={busy || snap.pendingCount > 0}>
+              Clear local snapshot
+            </Button>
+          </div>
+        )}
+      </SettingCard>
+    </div>
+  );
+}
 
 /** Original Magic Patterns Offline selling screen, pinned artifact 238f01b4.
  * Phase 1 preview: no real offline POS authorization, sync, sales or stock writes.
@@ -34,6 +231,9 @@ const numInput = 'ref-control mt-1.5 block h-9 w-full rounded-md border border-i
 
 /** Owner tool: exactly one approved device may keep selling when the internet drops. */
 export function OfflinePage({ canManage }: { canManage: boolean }) {
+  if (isSherErpLiveModeActive()) {
+    return <LiveOfflinePage canManage={canManage} />;
+  }
   const sec = useOfflinePreview();
   const reduced = useReducedMotion();
   const o = sec.offline;

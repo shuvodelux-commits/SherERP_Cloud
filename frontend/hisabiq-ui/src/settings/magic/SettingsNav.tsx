@@ -2,7 +2,8 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Input } from '../../components/Input';
 import { Search } from 'lucide-react';
-import { settingsGroups, settingsSections, type SettingsSectionId } from './settingsSections';
+import { LIVE_HIDDEN_SETTINGS_SECTIONS, settingsGroups, settingsSections, type SettingsSectionId } from './settingsSections';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 
 type SettingsNavProps = {
   /** null when the Settings home is open. */
@@ -16,7 +17,9 @@ export function SettingsNav({ activeId, urlFor, onNavigate }: SettingsNavProps) 
   const [query, setQuery] = useState('');
   const directoryRef = useRef<HTMLElement | null>(null);
   const q = query.trim().toLowerCase();
-  const list = settingsSections.filter((s) => !q || `${s.label} ${s.bn} ${s.desc}`.toLowerCase().includes(q));
+  const liveMode = isSherErpLiveModeActive();
+  const visibleSections = liveMode ? settingsSections.filter((s) => !LIVE_HIDDEN_SETTINGS_SECTIONS.has(s.id)) : settingsSections;
+  const list = visibleSections.filter((s) => !q || `${s.label} ${s.bn} ${s.desc}`.toLowerCase().includes(q));
 
   // The Magic source uses a horizontal navigation strip below lg. A direct
   // link to a later section otherwise leaves its selected item out of view.

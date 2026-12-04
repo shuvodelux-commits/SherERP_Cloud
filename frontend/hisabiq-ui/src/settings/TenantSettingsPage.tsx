@@ -13,7 +13,7 @@ import { SessionsPage as MagicSessionsPage } from './magic/security/SessionsPage
 import { ActivityPage as MagicActivityPage } from './magic/security/ActivityPage';
 import { OfflinePage as MagicOfflinePage } from './magic/security/OfflinePage';
 import { SaveBar } from './magic/SaveBar';
-import { settingsSections, type SettingsSectionId } from './magic/settingsSections';
+import { LIVE_HIDDEN_SETTINGS_SECTIONS, settingsSections, type SettingsSectionId } from './magic/settingsSections';
 import { download as downloadSettings } from './ui';
 import { SettingsDirectory } from "./SettingsDirectory";
 import { settingsSubsections, businessFieldGroup } from "./subsections";
@@ -1561,7 +1561,8 @@ export function TenantSettingsPage() {
     section === 'financialTerminology' ? 'names' :
     section === 'money' ? 'finance' :
     settingsSections.some(item => item.id === section) ? section as SettingsSectionId : null;
-  const isHome = !section;
+  const liveMode = isSherErpLiveModeActive();
+  const isHome = !section || (liveMode && activeId !== null && LIVE_HIDDEN_SETTINGS_SECTIONS.has(activeId));
   const user = state.sections.team.employees.find(employee => employee.id === actorId);
   const urlFor = (id: SettingsSectionId) => {
     if (id === 'names') return '/app/settings/financialTerminology';
@@ -1593,7 +1594,7 @@ export function TenantSettingsPage() {
             Settings <span className="font-bn text-sm font-normal text-ink-500">সেটিংস</span>
           </h1>
           <p className="text-[13px] text-ink-500">
-            {user?.name ?? 'HisabIQ user'} · Settings are stored for this business in the browser. Sign-in, PIN, SMS and billing require the HisabIQ server.
+            {isSherErpLiveModeActive() ? `${user?.name ?? 'Owner'} · Live business settings synced with your SherERP cloud database.` : `${user?.name ?? 'HisabIQ user'} · Settings are stored for this business in the browser. Sign-in, PIN, SMS and billing require the HisabIQ server.`}
           </p>
         </div>
         {canManage(state, actorId, 'export') && (
