@@ -3,7 +3,7 @@
  * Reuses M09 source-faithful projections and update preflight, guarded by
  * SQL-time shop_identity + shop_owner_write_grant authority.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import {
   projectSettingsBootstrap,
   projectInvoiceDesignBootstrap,
@@ -16,12 +16,6 @@ const ALLOWED_LOGO_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'ima
 const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const MAX_LOGO_BYTES = 1.5 * 1024 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
 
 async function readSettingsMap(db) {
   const res = await db.prepare('SELECT key, value FROM settings ORDER BY row_id ASC LIMIT ?')
@@ -62,21 +56,19 @@ export async function readOwnerInvoiceDesignBootstrap(db) {
 }
 
 async function applySettingsWrites(scope, token, writes) {
-  if (typeof scope?.shopDb?.batch !== 'function') return { status: 'denied' };
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return { status: 'denied' };
-  const { shopDb: db, shopId, databaseId, databaseMarker } = scope;
-  const authBindings = [shopId, databaseId, databaseMarker, digest];
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token);
+  if (!auth) return { status: 'denied' };
+  const { db, sql, bindings: authBindings } = auth;
 
   const statements = writes.map(({ key, value }) =>
     db.prepare(
       `INSERT INTO settings(key, value)
-       SELECT ?, ? WHERE ${AUTH}
-       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ${AUTH}`
+       SELECT ?, ? WHERE ${sql}
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ${sql}`
     ).bind(key, String(value), ...authBindings, ...authBindings)
   );
   statements.push(
-    db.prepare(`SELECT ${AUTH} AS allowed`).bind(...authBindings)
+    db.prepare(`SELECT ${sql} AS allowed`).bind(...authBindings)
   );
 
   const results = await db.batch(statements);

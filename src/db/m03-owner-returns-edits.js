@@ -2,7 +2,7 @@
  * M03/M07 Owner Purchase Returns, Sales/Purchase Edits & Full Sales Returns D1 adapter.
  * Enforces SQL-time shop_identity + shop_owner_write_grant authority and exact paisa math.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const PUR_ID = /^PUR-([0-9]{6,})$/;
@@ -80,11 +80,6 @@ function parseReturnItems(items, priceKeys) {
   return { items: normalized, totalPaisa };
 }
 
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
 
 function cleanText(value, max = 250) {
   if (value === undefined || value === null) return '';
@@ -100,13 +95,7 @@ async function hasTable(db, name) {
 }
 
 async function authContext(scope, token) {
-  if (typeof scope?.shopDb?.batch !== 'function') return null;
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 // --- Purchase Edits (2) ---
@@ -153,7 +142,7 @@ export async function updateOwnerPurchase(scope, { token, ownerSubject, purchase
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   if (hasImmutableFinancialMutation(payload)) {
-    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
     if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     return {
       status: 'conflict',
@@ -169,10 +158,10 @@ export async function updateOwnerPurchase(scope, { token, ownerSubject, purchase
     auth.db.prepare(`
       INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
       SELECT ?, 'Purchase', ?, 'UPDATED', ?, ?, ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_mvp_purchase_receipts WHERE sequence=?)
+      WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_mvp_purchase_receipts WHERE sequence=?)
       RETURNING log_id
     `).bind(logId, purchaseId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Purchase update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -274,7 +263,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
       )
       SELECT ?, r.sequence, r.supplier_id, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
       FROM owner_mvp_purchase_receipts r
-      WHERE r.sequence=? AND ${extraConds.join(' AND ')} AND ${AUTH}
+      WHERE r.sequence=? AND ${extraConds.join(' AND ')} AND ${auth.sql}
       RETURNING return_id
     `).bind(returnId, returnDate, refundMethod, totalPaisa, itemsJson, reason, notes, actorId, now, seq, ...extraBinds, ...auth.bindings),
   ];
@@ -285,7 +274,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
         UPDATE owner_mvp_product_stock
         SET quantity_micro = quantity_micro - ?
         WHERE product_id=? AND quantity_micro >= ?
-          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+          AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
       `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, returnId)
     );
   }
@@ -296,7 +285,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
         UPDATE owner_supplier_master
         SET current_due_paisa = current_due_paisa - ?
         WHERE supplier_id=(SELECT supplier_id FROM owner_purchase_returns WHERE return_id=?)
-          AND current_due_paisa >= ? AND ${AUTH}
+          AND current_due_paisa >= ? AND ${auth.sql}
       `).bind(totalPaisa, returnId, totalPaisa, ...auth.bindings)
     );
   } else if (refundMethod === 'Cash') {
@@ -309,7 +298,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
         )
         SELECT ?, NULL, s.sequence, ?, 'Purchase Return', ?, 0, ?, ?, ?, ?, ?
         FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${AUTH}
+        WHERE s.status='Open' AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
         ORDER BY s.sequence DESC LIMIT 1
       `).bind(cashEntryId, returnDate, returnId, totalPaisa, 'Purchase return ' + payload.purchaseId, notes, actorId, now, ...auth.bindings, returnId)
@@ -323,12 +312,12 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
           reference_text, description_text, notes_text, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'Purchase Return', 0, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
       `).bind(bankEntryId, bankAccountId, returnDate, totalPaisa, returnId, 'Purchase return ' + payload.purchaseId, notes, actorId, now, ...auth.bindings, returnId),
       auth.db.prepare(`
         UPDATE owner_bank_accounts
         SET current_balance_paisa = current_balance_paisa + ?
-        WHERE account_id=? AND status='Active' AND ${AUTH}
+        WHERE account_id=? AND status='Active' AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
       `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
     );
@@ -336,7 +325,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
 
   stmts.push(
     auth.db.prepare(`
-      SELECT ${AUTH} AS allowed,
+      SELECT ${auth.sql} AS allowed,
         EXISTS(SELECT 1 FROM owner_mvp_purchase_receipts WHERE sequence=?) AS purchase_ok,
         EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
         EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
@@ -448,7 +437,7 @@ export async function updateOwnerSale(scope, { token, ownerSubject, invoiceId, p
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   if (hasImmutableFinancialMutation(payload)) {
-    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
     if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     return {
       status: 'conflict',
@@ -464,10 +453,10 @@ export async function updateOwnerSale(scope, { token, ownerSubject, invoiceId, p
     auth.db.prepare(`
       INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
       SELECT ?, 'Sale', ?, 'UPDATED', ?, ?, ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE sequence=?)
+      WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE sequence=?)
       RETURNING log_id
     `).bind(logId, invoiceId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Sale update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -595,7 +584,7 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
       INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
       SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
       FROM owner_mvp_sale_receipts r
-      WHERE r.sequence=? AND ${extraConds.join(' AND ')} AND ${AUTH}
+      WHERE r.sequence=? AND ${extraConds.join(' AND ')} AND ${auth.sql}
       RETURNING batch_id
     `).bind(batchId, payload.invoiceId, returnDate, refundMethod, totalPaisa, itemsJson, reason, actorId, now, seq, ...extraBinds, ...auth.bindings),
   ];
@@ -605,7 +594,7 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
       auth.db.prepare(`
         INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
         SELECT ?, ?
-        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
         ON CONFLICT(product_id) DO UPDATE
           SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
       `).bind(it.productId, it.qtyMicro, ...auth.bindings, batchId)
@@ -622,7 +611,7 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
         )
         SELECT ?, NULL, s.sequence, ?, 'Sales Return Batch', ?, ?, 0, ?, ?, ?, ?
         FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${AUTH}
+        WHERE s.status='Open' AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
         ORDER BY s.sequence DESC LIMIT 1
       `).bind(cashEntryId, returnDate, batchId, totalPaisa, 'Sales return ' + payload.invoiceId, reason, actorId, now, ...auth.bindings, batchId)
@@ -636,12 +625,12 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
           reference_text, description_text, notes_text, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'Sales Return Batch', ?, 0, ?, ?, ?, ?, ?
-        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
       `).bind(bankEntryId, bankAccountId, returnDate, totalPaisa, batchId, 'Sales return ' + payload.invoiceId, reason, actorId, now, ...auth.bindings, batchId),
       auth.db.prepare(`
         UPDATE owner_bank_accounts
         SET current_balance_paisa = current_balance_paisa - ?
-        WHERE account_id=? AND status='Active' AND ${AUTH}
+        WHERE account_id=? AND status='Active' AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
       `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
     );
@@ -656,14 +645,14 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
           status, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'Return', 0, ?, 0, 'Store Credit', '', ?, ?, 'Active', ?, ?
-        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
       `).bind(cusEntryId, customerId, returnDate, totalPaisa, payload.invoiceId, scNotes, actorId, now, ...auth.bindings, batchId)
     );
   }
 
   stmts.push(
     auth.db.prepare(`
-      SELECT ${AUTH} AS allowed,
+      SELECT ${auth.sql} AS allowed,
         EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE sequence=?) AS sale_ok,
         EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
         EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
@@ -789,7 +778,7 @@ export async function updateOwnerSalesReturn(scope, { token, ownerSubject, paylo
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   if (hasImmutableFinancialMutation(payload)) {
-    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
     if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     return {
       status: 'conflict',
@@ -806,20 +795,20 @@ export async function updateOwnerSalesReturn(scope, { token, ownerSubject, paylo
       auth.db.prepare(`
         INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
         SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
         RETURNING log_id
       `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, returnId),
       auth.db.prepare(`
         UPDATE owner_return_batches SET reason_text=?
-        WHERE batch_id=? AND status='Active' AND ${AUTH}
+        WHERE batch_id=? AND status='Active' AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)
       `).bind(reason, returnId, ...auth.bindings, logId)
     );
   } else {
     const rm = returnId.match(/^RET-([0-9]{6,})$/);
     if (!rm) {
-      const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+      const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
       return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const seq = Number(rm[1]);
@@ -827,13 +816,13 @@ export async function updateOwnerSalesReturn(scope, { token, ownerSubject, paylo
       auth.db.prepare(`
         INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
         SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_mvp_sale_return_receipts WHERE sequence=?)
         RETURNING log_id
       `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq)
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Sales return update unavailable');
@@ -855,7 +844,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   const today = dhakaTodayIso(now);
 
   if (!returnId.startsWith('SRB-')) {
-    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Immutable MVP sales return receipts cannot be deleted.' };
   }
@@ -865,12 +854,12 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
     FROM owner_return_batches WHERE batch_id=? LIMIT 1
   `).bind(returnId).first();
   if (!batch) {
-    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'not-found' };
   }
   if (batch.status !== 'Active') {
-    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Sales return batch was already deleted.' };
   }
@@ -894,7 +883,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
     }
   } catch { itemsValid = false; }
   if (!itemsValid) {
-    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Corrupt or empty return batch items; stock reversal aborted.' };
   }
@@ -905,13 +894,13 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   const isStoreCredit = batch.refund_method === 'Store Credit';
   const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
   if (isCash && totalPaisa > 0 && !hasCashBook) {
-    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Cash Book table is required to reverse a Cash sales return.' };
   }
   const hasCustomerLedger = isStoreCredit ? await hasTable(auth.db, 'owner_customer_ledger') : false;
   if (isStoreCredit && totalPaisa > 0 && !hasCustomerLedger) {
-    const allowedRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Customer Ledger table is required to reverse a Store Credit return.' };
   }
@@ -931,7 +920,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   if (isCash) {
     updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   }
-  updConds.push(AUTH);
+  updConds.push(auth.sql);
   updBinds.push(...auth.bindings);
 
   const stmts = [
@@ -943,7 +932,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
     auth.db.prepare(`
       INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
       SELECT ?, 'SalesReturn', ?, 'DELETED', ?, '{}', ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Deleted')
         AND NOT EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE entity_type='SalesReturn' AND entity_id=? AND action='DELETED')
       RETURNING log_id
@@ -956,7 +945,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
       auth.db.prepare(`
         UPDATE owner_mvp_product_stock
         SET quantity_micro = quantity_micro - ?
-        WHERE product_id=? AND quantity_micro >= ? AND ${AUTH} AND ${logGuard}
+        WHERE product_id=? AND quantity_micro >= ? AND ${auth.sql} AND ${logGuard}
       `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, logId)
     );
   }
@@ -971,7 +960,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
         )
         SELECT ?, NULL, s.sequence, ?, 'Return Reversal', ?, 0, ?, ?, ?, ?, ?
         FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${AUTH} AND ${logGuard}
+        WHERE s.status='Open' AND ${auth.sql} AND ${logGuard}
         ORDER BY s.sequence DESC LIMIT 1
       `).bind(cashEntryId, today, returnId, totalPaisa, 'Sales return delete ' + returnId, cleanReason, actorId, now, ...auth.bindings, logId)
     );
@@ -980,7 +969,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
     stmts.push(
       auth.db.prepare(`
         UPDATE owner_bank_book SET is_reversed=1
-        WHERE entry_id=? AND is_reversed=0 AND ${AUTH} AND ${logGuard}
+        WHERE entry_id=? AND is_reversed=0 AND ${auth.sql} AND ${logGuard}
       `).bind(origBank.entry_id, ...auth.bindings, logId),
       auth.db.prepare(`
         INSERT INTO owner_bank_book(
@@ -988,12 +977,12 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
           reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'Return Reversal', 0, ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH} AND ${logGuard}
+        WHERE ${auth.sql} AND ${logGuard}
       `).bind(revId, origBank.bank_account_id, today, totalPaisa, returnId, 'Sales return delete ' + returnId, cleanReason, origBank.entry_id, actorId, now, ...auth.bindings, logId),
       auth.db.prepare(`
         UPDATE owner_bank_accounts
         SET current_balance_paisa = current_balance_paisa + ?
-        WHERE account_id=? AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
       `).bind(totalPaisa, origBank.bank_account_id, ...auth.bindings, revId)
     );
   } else if (isStoreCredit && totalPaisa > 0) {
@@ -1007,7 +996,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
             AND invoice_id=? AND credit_paisa=? AND status='Active'
             AND (notes_text LIKE ? OR created_at_ms=?)
           ORDER BY sequence ASC LIMIT 1
-        ) AND status='Active' AND ${AUTH} AND ${logGuard}
+        ) AND status='Active' AND ${auth.sql} AND ${logGuard}
       `).bind(batch.invoice_id, totalPaisa, `[${returnId}]%`, batch.created_at_ms, ...auth.bindings, logId)
     );
   }
@@ -1021,14 +1010,14 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
           reason_text, snapshot_json, actor_id, created_at_ms
         )
         SELECT ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH} AND ${logGuard}
+        WHERE ${auth.sql} AND ${logGuard}
       `).bind(delId, returnId, batch.return_date || today, totalPaisa, batch.invoice_id || returnId, cleanReason, JSON.stringify(batch), actorId, now, ...auth.bindings, logId)
     );
   }
 
   stmts.push(
     auth.db.prepare(`
-      SELECT ${AUTH} AS allowed,
+      SELECT ${auth.sql} AS allowed,
         EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
     `).bind(...auth.bindings)
   );

@@ -3,7 +3,7 @@
  * Categories/Units, Stock Lots & Chronological Stock History D1 adapter.
  * All mutations enforce SQL-time shop_identity + shop_owner_write_grant authority.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { createOwnerProduct } from './m03-owner-product-create.js';
 import {
@@ -31,11 +31,6 @@ function toStockMicro(value) {
   return Number.isSafeInteger(micro) && micro >= 0 ? micro : null;
 }
 
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
 
 function cleanText(value, max = 120) {
   if (typeof value !== 'string') return null;
@@ -56,13 +51,7 @@ function toPaisa(value) {
 }
 
 async function authContext(scope, token) {
-  if (typeof scope?.shopDb?.batch !== 'function') return null;
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 async function existingTables(db, names) {
@@ -169,7 +158,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_product_metadata(product_id, name_bn, unit_config_json, updated_at_ms)
-          SELECT ?, ?, ?, ? WHERE ${AUTH}
+          SELECT ?, ?, ?, ? WHERE ${auth.sql}
             AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
           ON CONFLICT(product_id) DO NOTHING
         `).bind(created.id, nameBn, unitConfigJson, nowMs, ...auth.bindings, created.id)
@@ -185,7 +174,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-          SELECT ?, ? WHERE ${AUTH}
+          SELECT ?, ? WHERE ${auth.sql}
             AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
             AND NOT EXISTS(SELECT 1 FROM owner_mvp_product_stock WHERE product_id=?)
             ${notAppliedSql}
@@ -203,7 +192,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
               unit_cost_paisa, reference_id, reason_text, notes_text, actor_id, created_at_ms
             )
             SELECT ?, ?, 'Opening', ?, ?, ?, ?, 'Opening Stock', 'Opening stock on product creation', ?, ?
-            WHERE ${AUTH}
+            WHERE ${auth.sql}
               AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
               AND EXISTS(SELECT 1 FROM owner_mvp_product_stock WHERE product_id=? AND quantity_micro=?)
               AND NOT EXISTS(SELECT 1 FROM owner_stock_movements WHERE product_id=? AND movement_type='Opening' AND reference_id=?)
@@ -219,7 +208,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
       : `0`;
     const stockReadBinds = tables.has('owner_mvp_product_stock') ? [created.id] : [];
     stmts.push(
-      auth.db.prepare(`SELECT ${AUTH} AS allowed, ${stockReadSql} AS stock_micro`)
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed, ${stockReadSql} AS stock_micro`)
         .bind(...auth.bindings, ...stockReadBinds)
     );
     const results = await auth.db.batch(stmts);
@@ -318,11 +307,11 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
       WHERE product_id=? AND is_deleted=0
         AND (? IS NULL OR base_unit_name=?)
         ${stockCasSql}
-        AND ${AUTH}
+        AND ${auth.sql}
       RETURNING product_id
     `).bind(name, brand, category, barcode, purchasePrice, sellingPrice, minStock, productId, requestedUnit, requestedUnit, ...stockCasBinds, ...auth.bindings),
     auth.db.prepare(`SELECT base_unit_name${existingStockCol} FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`).bind(productId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ];
 
   if (tables.has('owner_product_metadata') && (hasNameBn || hasUnitConfig)) {
@@ -333,14 +322,14 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
       auth.db.prepare(`
         INSERT INTO owner_product_metadata(product_id, name_bn, unit_config_json, updated_at_ms)
         SELECT ?, COALESCE(?, ''), COALESCE(?, ''), ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0 AND (? IS NULL OR base_unit_name=?))
           ${stockCasSql}
         ON CONFLICT(product_id) DO UPDATE
           SET name_bn = COALESCE(?, owner_product_metadata.name_bn),
               unit_config_json = COALESCE(?, owner_product_metadata.unit_config_json),
               updated_at_ms = excluded.updated_at_ms
-          WHERE ${AUTH} ${stockCasSql}
+          WHERE ${auth.sql} ${stockCasSql}
       `).bind(
         productId, nextBn, nextCfgJson, nowMs,
         ...auth.bindings, productId, requestedUnit, requestedUnit, ...stockCasBinds,
@@ -363,7 +352,7 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
             unit_cost_paisa, reference_id, reason_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, 'Adjustment', ?, ?, ?, ?, 'Product Edit', 'Stock updated via Edit Product', ?, ?
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
             AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0 AND (? IS NULL OR base_unit_name=?))
             ${stockCasSql}
         `).bind(
@@ -376,12 +365,12 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
       auth.db.prepare(`
         INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
         SELECT ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0 AND (? IS NULL OR base_unit_name=?))
           ${stockCasSql}
         ON CONFLICT(product_id) DO UPDATE
           SET quantity_micro = excluded.quantity_micro
-          WHERE ${AUTH} AND owner_mvp_product_stock.quantity_micro = ?
+          WHERE ${auth.sql} AND owner_mvp_product_stock.quantity_micro = ?
       `).bind(
         productId, targetStockMicro,
         ...auth.bindings, productId, requestedUnit, requestedUnit, ...stockCasBinds,
@@ -422,10 +411,10 @@ export async function setOwnerProductStatus(scope, { token, productId, status } 
   const [upd, gate] = await auth.db.batch([
     auth.db.prepare(`
       UPDATE products SET status=?, record_version=record_version+1
-      WHERE product_id=? AND is_deleted=0 AND ${AUTH}
+      WHERE product_id=? AND is_deleted=0 AND ${auth.sql}
       RETURNING product_id
     `).bind(status, productId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Product status update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -461,7 +450,7 @@ export async function adjustOwnerProductStock(
           : `SELECT base_unit_name, '' AS unit_config_json FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
       ).bind(productId).first();
       if (!prodRow) {
-        const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+        const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
         return gate?.results?.[0]?.allowed === 1
           ? { status: 'conflict', message: 'Product missing or deleted.' }
           : { status: 'denied' };
@@ -490,11 +479,11 @@ export async function adjustOwnerProductStock(
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-        SELECT ?, ? WHERE ${AUTH}
+        SELECT ?, ? WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
         ON CONFLICT(product_id) DO UPDATE
           SET quantity_micro = quantity_micro + excluded.quantity_micro
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
         RETURNING quantity_micro
       `).bind(productId, deltaMicro, ...auth.bindings, productId, ...auth.bindings)
     );
@@ -509,7 +498,7 @@ export async function adjustOwnerProductStock(
           FROM owner_mvp_product_stock s
           WHERE s.product_id=?
             AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
-            AND ${AUTH}
+            AND ${auth.sql}
         `).bind(moveDate, safeMoveType, deltaMicro, refId, cleanReason, cleanNote, actorId, nowMs, productId, productId, ...auth.bindings)
       );
     }
@@ -525,7 +514,7 @@ export async function adjustOwnerProductStock(
         WHERE s.product_id=?
           AND s.quantity_micro + ? >= 0
           AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
-          AND ${AUTH}
+          AND ${auth.sql}
       `).bind(moveDate, safeMoveType, deltaMicro, deltaMicro, refId, cleanReason, cleanNote, actorId, nowMs, productId, deltaMicro, productId, ...auth.bindings)
     );
     updIndex = 1;
@@ -537,7 +526,7 @@ export async function adjustOwnerProductStock(
           AND quantity_micro + ? >= 0
           AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
           AND EXISTS(SELECT 1 FROM owner_stock_movements WHERE reference_id=?)
-          AND ${AUTH}
+          AND ${auth.sql}
         RETURNING quantity_micro
       `).bind(productId, deltaMicro, productId, deltaMicro, productId, refId, ...auth.bindings)
     );
@@ -549,12 +538,12 @@ export async function adjustOwnerProductStock(
         WHERE product_id=?
           AND quantity_micro + ? >= 0
           AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
-          AND ${AUTH}
+          AND ${auth.sql}
         RETURNING quantity_micro
       `).bind(productId, deltaMicro, productId, deltaMicro, productId, ...auth.bindings)
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.some(r => !r?.success)) throw new Error('Stock adjustment unavailable');
@@ -580,17 +569,17 @@ export async function addOwnerProductCategory(scope, { token, name, nameBn = '' 
   const stmts = [
     auth.db.prepare(`
       INSERT INTO product_categories(category_id, category_name, status, created_at)
-      SELECT ?, ?, 'Active', ? WHERE ${AUTH}
+      SELECT ?, ?, 'Active', ? WHERE ${auth.sql}
         AND NOT EXISTS(SELECT 1 FROM product_categories WHERE lower(category_name)=lower(?))
       RETURNING category_id
     `).bind(id, cleanName, now, ...auth.bindings, cleanName),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ];
   if (tables.has('owner_category_metadata') && cleanBn) {
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_category_metadata(category_id, name_bn, updated_at_ms)
-        SELECT ?, ?, ? WHERE ${AUTH}
+        SELECT ?, ?, ? WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM product_categories WHERE category_id=?)
       `).bind(id, cleanBn, Date.now(), ...auth.bindings, id)
     );
@@ -622,17 +611,17 @@ export async function updateOwnerProductCategory(scope, { token, categoryId, nam
   const stmts = [
     auth.db.prepare(`
       UPDATE product_categories SET category_name=?
-      WHERE category_id=? AND ${AUTH}
+      WHERE category_id=? AND ${auth.sql}
         AND NOT EXISTS(SELECT 1 FROM product_categories WHERE lower(category_name)=lower(?) AND category_id<>?)
       RETURNING category_id
     `).bind(cleanName, categoryId, ...auth.bindings, cleanName, categoryId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ];
   if (oldName && oldName !== cleanName) {
     stmts.push(
       auth.db.prepare(`
         UPDATE products SET category_name=?
-        WHERE category_name=? AND is_deleted=0 AND ${AUTH}
+        WHERE category_name=? AND is_deleted=0 AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM product_categories WHERE category_id=? AND category_name=?)
       `).bind(cleanName, oldName, ...auth.bindings, categoryId, cleanName)
     );
@@ -641,11 +630,11 @@ export async function updateOwnerProductCategory(scope, { token, categoryId, nam
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_category_metadata(category_id, name_bn, updated_at_ms)
-        SELECT ?, ?, ? WHERE ${AUTH}
+        SELECT ?, ?, ? WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM product_categories WHERE category_id=?)
         ON CONFLICT(category_id) DO UPDATE
           SET name_bn = excluded.name_bn, updated_at_ms = excluded.updated_at_ms
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
       `).bind(categoryId, cleanBn, Date.now(), ...auth.bindings, categoryId, ...auth.bindings)
     );
   }
@@ -667,9 +656,9 @@ export async function setOwnerProductCategoryStatus(scope, { token, categoryId, 
   if (!auth) return { status: 'denied' };
 
   const [upd, gate] = await auth.db.batch([
-    auth.db.prepare(`UPDATE product_categories SET status=? WHERE category_id=? AND ${AUTH} RETURNING category_id`)
+    auth.db.prepare(`UPDATE product_categories SET status=? WHERE category_id=? AND ${auth.sql} RETURNING category_id`)
       .bind(status, categoryId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Category status update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -688,15 +677,15 @@ export async function deleteOwnerProductCategory(scope, { token, categoryId } = 
   const stmts = [];
   if (tables.has('owner_category_metadata')) {
     stmts.push(
-      auth.db.prepare(`DELETE FROM owner_category_metadata WHERE category_id=? AND ${AUTH}`)
+      auth.db.prepare(`DELETE FROM owner_category_metadata WHERE category_id=? AND ${auth.sql}`)
         .bind(categoryId, ...auth.bindings)
     );
   }
   const delIndex = stmts.length;
   stmts.push(
-    auth.db.prepare(`DELETE FROM product_categories WHERE category_id=? AND ${AUTH} RETURNING category_id`)
+    auth.db.prepare(`DELETE FROM product_categories WHERE category_id=? AND ${auth.sql} RETURNING category_id`)
       .bind(categoryId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)
   );
   const results = await auth.db.batch(stmts);
   const del = results[delIndex];
@@ -723,17 +712,17 @@ export async function addOwnerProductUnit(scope, { token, name, nameBn = '', sho
   const stmts = [
     auth.db.prepare(`
       INSERT INTO product_units(unit_id, unit_name, status, created_at)
-      SELECT ?, ?, 'Active', ? WHERE ${AUTH}
+      SELECT ?, ?, 'Active', ? WHERE ${auth.sql}
         AND NOT EXISTS(SELECT 1 FROM product_units WHERE lower(unit_name)=lower(?))
       RETURNING unit_id
     `).bind(id, cleanName, now, ...auth.bindings, cleanName),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ];
   if (tables.has('owner_unit_metadata') && (cleanBn || cleanShort)) {
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_unit_metadata(unit_id, name_bn, short_name, updated_at_ms)
-        SELECT ?, ?, ?, ? WHERE ${AUTH}
+        SELECT ?, ?, ?, ? WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM product_units WHERE unit_id=?)
       `).bind(id, cleanBn, cleanShort, Date.now(), ...auth.bindings, id)
     );
@@ -774,11 +763,11 @@ export async function updateOwnerProductUnit(scope, { token, unitId, name, nameB
   const stmts = [
     auth.db.prepare(`
       UPDATE product_units SET unit_name=?
-      WHERE unit_id=? AND ${AUTH}
+      WHERE unit_id=? AND ${auth.sql}
         AND NOT EXISTS(SELECT 1 FROM product_units WHERE lower(unit_name)=lower(?) AND unit_id<>?)
       RETURNING unit_id
     `).bind(cleanName, unitId, ...auth.bindings, cleanName, unitId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ];
   // Note: products.base_unit_name is sealed by trg_products_catalog_source_sealed;
   // product_units intentionally has no FK to products (see 0001_core_catalog.sql).
@@ -786,13 +775,13 @@ export async function updateOwnerProductUnit(scope, { token, unitId, name, nameB
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_unit_metadata(unit_id, name_bn, short_name, updated_at_ms)
-        SELECT ?, ?, ?, ? WHERE ${AUTH}
+        SELECT ?, ?, ?, ? WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM product_units WHERE unit_id=?)
         ON CONFLICT(unit_id) DO UPDATE
           SET name_bn = excluded.name_bn,
               short_name = excluded.short_name,
               updated_at_ms = excluded.updated_at_ms
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
       `).bind(unitId, cleanBn, cleanShort, Date.now(), ...auth.bindings, unitId, ...auth.bindings)
     );
   }
@@ -821,9 +810,9 @@ export async function setOwnerProductUnitStatus(scope, { token, unitId, status }
   if (!auth) return { status: 'denied' };
 
   const [upd, gate] = await auth.db.batch([
-    auth.db.prepare(`UPDATE product_units SET status=? WHERE unit_id=? AND ${AUTH} RETURNING unit_id`)
+    auth.db.prepare(`UPDATE product_units SET status=? WHERE unit_id=? AND ${auth.sql} RETURNING unit_id`)
       .bind(status, unitId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Unit status update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -842,15 +831,15 @@ export async function deleteOwnerProductUnit(scope, { token, unitId } = {}) {
   const stmts = [];
   if (tables.has('owner_unit_metadata')) {
     stmts.push(
-      auth.db.prepare(`DELETE FROM owner_unit_metadata WHERE unit_id=? AND ${AUTH}`)
+      auth.db.prepare(`DELETE FROM owner_unit_metadata WHERE unit_id=? AND ${auth.sql}`)
         .bind(unitId, ...auth.bindings)
     );
   }
   const delIndex = stmts.length;
   stmts.push(
-    auth.db.prepare(`DELETE FROM product_units WHERE unit_id=? AND ${AUTH} RETURNING unit_id`)
+    auth.db.prepare(`DELETE FROM product_units WHERE unit_id=? AND ${auth.sql} RETURNING unit_id`)
       .bind(unitId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)
   );
   const results = await auth.db.batch(stmts);
   const del = results[delIndex];
@@ -1307,11 +1296,11 @@ export async function correctOwnerStockLotCosts(scope, { token, ownerSubject, en
       )
       SELECT l.sequence, ${EFFECTIVE_LOT_COST_SQL}, ?, ?, ?, ?
       FROM owner_mvp_stock_lots l
-      WHERE l.sequence=? AND ${AUTH}
+      WHERE l.sequence=? AND ${auth.sql}
       RETURNING sequence
     `).bind(paisa, reason, actorId, now, seq, ...auth.bindings)
   );
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Stock lot cost correction unavailable');

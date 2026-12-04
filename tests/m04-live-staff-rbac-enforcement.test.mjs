@@ -507,3 +507,185 @@ test('Live Multi-Shop Staff RBAC E2E: Cashier/Manager execute permitted V2 trans
   );
   assert.equal(afterOutRes.status, 401);
 });
+
+test('PR #994 Staff RBAC SQL parity: Staff reads (/sales, /customers, /suppliers) and dual-auth writes across D1 adapters succeed while Owner-only SQL stays blocked', async t => {
+  const fx = await setupTwoShopRbacFixture();
+  t.after(() => fx.close());
+
+  // Seed an Operations Lead role with broad module permissions (non-Owner)
+  assert.equal((await addOwnerRole(fx.shopB.scope, {
+    token: fx.shopB.ownerToken,
+    payload: {
+      name: 'OpsLead',
+      permissions: {
+        pos: { view: true, add: true, edit: true, delete: 'disabled' },
+        sales: { view: true, add: true, edit: true, delete: 'disabled' },
+        customers: { view: true, add: true, edit: true, delete: 'disabled' },
+        suppliers: { view: true, add: true, edit: true, delete: 'disabled' },
+        products: { view: true, add: true, edit: true, delete: 'disabled' },
+        expenses: { view: true, add: true, edit: true, delete: 'disabled' },
+        bank: { view: true, add: true, edit: true, delete: 'disabled' },
+        vendors: { view: true, add: true, edit: true, delete: 'disabled' },
+        settings: { view: true, add: false, edit: true, delete: 'disabled' },
+      },
+    },
+  })).status, 'created');
+
+  const opsInvite = await issueOwnerStaffInvite(fx.shopB.scope, {
+    token: fx.shopB.ownerToken,
+    ownerSubject: 'owner-b',
+    payload: { fullName: 'Nadia Ops', mobile: '01720000009', roleName: 'OpsLead' },
+  });
+  assert.equal(opsInvite.status, 'created');
+
+  const env = {
+    CONTROL_DB: fx.controlDb,
+    PLATFORM_PILOT_DB: fx.shopA.db,
+    PLATFORM_PILOT_SHOP_ID: fx.shopA.shopId,
+    PLATFORM_PILOT_D1_ID: fx.shopA.dbId,
+    PLATFORM_PILOT_MARKER: fx.shopA.marker,
+    SHOP_POOL_01: fx.shopB.db,
+    OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
+    PLATFORM_AUTH_ORIGIN: ADMIN_ORIGIN,
+    PLATFORM_OWNER_CLIENT_ID: OWNER_CLIENT_ID,
+    OWNER_INGRESS: { limit: async () => ({ success: true }) },
+    OWNER_LOGIN_ENABLED: 'true',
+    OWNER_DASHBOARD_BOOTSTRAP_ENABLED: 'true',
+    OWNER_CATALOG_ENABLED: 'true',
+    OWNER_CLEAN_PRODUCTS_ENABLED: 'true',
+    OWNER_WRITE_GRANTS_ENABLED: 'true',
+    OWNER_MVP_PURCHASE_ENABLED: 'true',
+    OWNER_MVP_POS_CASH_ENABLED: 'true',
+    OWNER_CUSTOMERS_ENABLED: 'true',
+    OWNER_POS_DRAFTS_ENABLED: 'true',
+    OWNER_PRODUCTS_MASTER_ENABLED: 'true',
+    OWNER_EXPENSE_FINANCE_ENABLED: 'true',
+    OWNER_BANK_ENABLED: 'true',
+    OWNER_STAFF_VENDORS_ENABLED: 'true',
+    OWNER_STAFF_LOGIN_ENABLED: 'true',
+    OWNER_STAFF_RBAC_ENABLED: 'true',
+    OWNER_SETTINGS_ENABLED: 'true',
+    OWNER_FULL_TRANSACTIONS_V2_ENABLED: 'true',
+  };
+
+  assert.equal((await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/staff/activate', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selectedShopId: fx.shopB.shopId,
+        activationToken: opsInvite.activationToken,
+        password: 'OpsLead-Live-2026!',
+      }),
+    }),
+    env,
+  )).status, 200);
+
+  const loginRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/staff/login', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        selectedShopId: fx.shopB.shopId,
+        mobile: '01720000009',
+        password: 'OpsLead-Live-2026!',
+      }),
+    }),
+    env,
+  );
+  assert.equal(loginRes.status, 200);
+  const sessCookie = extractCookie(loginRes, STAFF_SESSION_COOKIE);
+  const shopCookie = extractCookie(loginRes, STAFF_SHOP_COOKIE);
+  const staffToken = sessCookie.split('=')[1];
+  const opsCookies = `${sessCookie}; ${shopCookie}`;
+
+  // 1. Staff read parity on previously Owner-cookie-only endpoints
+  for (const path of ['/api/owner/sales', '/api/owner/customers', '/api/owner/suppliers']) {
+    const res = await multiShopOwnerWorker.fetch(
+      new Request(OWNER_ORIGIN + path, { method: 'GET', headers: { Cookie: opsCookies } }),
+      env,
+    );
+    assert.equal(res.status, 200, `GET ${path} should succeed for permitted Staff`);
+  }
+
+  // 2. Dual-auth SQL write parity across POS drafts, Expenses, Bank, Products Master, Vendors, Settings
+  const draftRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/pos/drafts', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({
+        customerName: 'Draft Walk-In',
+        items: [{ productId: fx.prodBId, name: 'Shop B Plywood 18mm', qty: 1, rate: 1500 }],
+      }),
+    }),
+    env,
+  );
+  assert.equal(draftRes.status, 201, 'Staff POS draft write must succeed via dual SQL auth');
+
+  const expCatRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/expenses/categories', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({ name: 'Workshop Electricity', description: 'Monthly utility' }),
+    }),
+    env,
+  );
+  assert.equal(expCatRes.status, 201, 'Staff Expense category write must succeed via dual SQL auth');
+
+  const bankRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/bank/accounts', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({ accountName: 'bKash Counter', accountType: 'MFS', accountNumber: '01700001111' }),
+    }),
+    env,
+  );
+  assert.equal(bankRes.status, 201, 'Staff Bank account write must succeed via dual SQL auth');
+
+  const prodCatRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/products/categories', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({ name: 'CNC Hardware' }),
+    }),
+    env,
+  );
+  assert.equal(prodCatRes.status, 201, 'Staff Product category write must succeed via dual SQL auth');
+
+  const vendorRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/vendors', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({ name: 'Chattogram Timber Co', phone: '01811223344' }),
+    }),
+    env,
+  );
+  assert.equal(vendorRes.status, 201, 'Staff Vendor write must succeed via dual SQL auth');
+
+  const settingsRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/settings', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({ 'Shop Name': 'Pool Shop B Updated' }),
+    }),
+    env,
+  );
+  assert.equal(settingsRes.status, 200, 'Staff Settings update must succeed via dual SQL auth');
+
+  // 3. Role/User management stays strictly Owner-only at both HTTP (403) and SQL (denied) layers
+  const roleHttpRes = await multiShopOwnerWorker.fetch(
+    new Request(OWNER_ORIGIN + '/api/owner/roles', {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json', Cookie: opsCookies },
+      body: JSON.stringify({ name: 'RogueRole', permissions: { all: true } }),
+    }),
+    env,
+  );
+  assert.equal(roleHttpRes.status, 403);
+
+  const roleSqlRes = await addOwnerRole({ ...fx.shopB.scope, isStaff: true }, {
+    token: staffToken,
+    payload: { name: 'RogueSqlRole', permissions: { all: true } },
+  });
+  assert.equal(roleSqlRes.status, 'denied', 'Role mutations must reject Staff tokens at SQL layer');
+});

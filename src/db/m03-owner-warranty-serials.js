@@ -2,15 +2,10 @@
  * M03/M05/M07: Owner Warranty Cases & Serial/IMEI Unit Tracking D1 Adapter.
  * All mutations enforce SQL-time `shop_identity` + `shop_owner_write_grant` authority.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms > ${NOW_SQL})`;
 
 const SERIAL_STATUSES = new Set(['In Stock', 'Sold', 'Under Warranty', 'Replaced', 'Returned', 'Defective']);
 const WARRANTY_STATUSES = new Set(['Received', 'Diagnosing', 'Sent to Supplier', 'Ready for Pickup', 'Delivered', 'Rejected']);
@@ -26,13 +21,7 @@ function clean(value, maxLen) {
 }
 
 async function authContext(scope, token) {
-  if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
-  const tokenHash = await hashOpaqueSessionToken(token);
-  if (!tokenHash) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 function addMonthsToDate(isoDate, months) {
@@ -168,14 +157,14 @@ export async function registerOwnerProductSerials(scope, { token, ownerSubject, 
       )
       SELECT ?, p.product_id, ?, ?, 'In Stock', ?, ?, ?, ?, ?, ?
       FROM products p
-      WHERE p.product_id = ? AND p.is_deleted = 0 AND ${AUTH}
+      WHERE p.product_id = ? AND p.is_deleted = 0 AND ${auth.sql}
       RETURNING serial_id, serial_number
     `).bind(
       serialId, entry.serialNumber, entry.imeiNumber, purchaseRef,
       warrantyMonths, notes, actorId, nowMs, nowMs, productId, ...auth.bindings,
     );
   });
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
     const results = await auth.db.batch(stmts);
@@ -236,7 +225,7 @@ export async function updateOwnerSerialStatus(scope, { token, ownerSubject, payl
           notes_text = CASE WHEN ? <> '' THEN ? ELSE notes_text END,
           actor_id = ?,
           updated_at_ms = ?
-      WHERE serial_number = ? AND ${AUTH}
+      WHERE serial_number = ? AND ${auth.sql}
       RETURNING serial_id, status, warranty_expires_on
     `).bind(
       status,
@@ -248,7 +237,7 @@ export async function updateOwnerSerialStatus(scope, { token, ownerSubject, payl
       actorId, nowMs,
       serialNumber, ...auth.bindings,
     ),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
 
   if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -290,7 +279,7 @@ export async function createOwnerWarrantyCase(scope, { token, ownerSubject, payl
         supplier_name, supplier_ref, expected_date, resolution_notes, actor_id, updated_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Received', ?, ?, ?, ?, '', ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING case_id
     `).bind(
       caseId, nowMs, customerName, customerPhone, invoiceId,
@@ -301,7 +290,7 @@ export async function createOwnerWarrantyCase(scope, { token, ownerSubject, payl
     auth.db.prepare(`
       INSERT INTO owner_warranty_events(case_id, action, from_status, to_status, notes_text, actor_id, created_at_ms)
       SELECT ?, 'CREATE_CASE', '', 'Received', ?, ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_warranty_cases WHERE case_id = ?)
+      WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_warranty_cases WHERE case_id = ?)
     `).bind(caseId, issue, actorId, nowMs, ...auth.bindings, caseId),
   ];
 
@@ -310,11 +299,11 @@ export async function createOwnerWarrantyCase(scope, { token, ownerSubject, payl
       auth.db.prepare(`
         UPDATE owner_product_serials
         SET status = 'Under Warranty', actor_id = ?, updated_at_ms = ?
-        WHERE serial_number = ? AND ${AUTH}
+        WHERE serial_number = ? AND ${auth.sql}
       `).bind(actorId, nowMs, serialNumber, ...auth.bindings),
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -358,7 +347,7 @@ export async function updateOwnerWarrantyCaseStatus(scope, { token, ownerSubject
           resolution_notes = CASE WHEN ? <> '' THEN ? ELSE resolution_notes END,
           actor_id = ?,
           updated_at_ms = ?
-      WHERE case_id = ? AND ${AUTH}
+      WHERE case_id = ? AND ${auth.sql}
       RETURNING case_id, status
     `).bind(
       nextStatus, route, supplierName, supplierRef, expectedDate,
@@ -367,7 +356,7 @@ export async function updateOwnerWarrantyCaseStatus(scope, { token, ownerSubject
     auth.db.prepare(`
       INSERT INTO owner_warranty_events(case_id, action, from_status, to_status, notes_text, actor_id, created_at_ms)
       SELECT ?, 'STATUS_CHANGE', ?, ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
     `).bind(caseId, existing.status, nextStatus, resolutionNotes, actorId, nowMs, ...auth.bindings),
   ];
 
@@ -377,11 +366,11 @@ export async function updateOwnerWarrantyCaseStatus(scope, { token, ownerSubject
       auth.db.prepare(`
         UPDATE owner_product_serials
         SET status = ?, actor_id = ?, updated_at_ms = ?
-        WHERE serial_number = ? AND ${AUTH}
+        WHERE serial_number = ? AND ${auth.sql}
       `).bind(serialNext, actorId, nowMs, existing.serial_number, ...auth.bindings),
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
