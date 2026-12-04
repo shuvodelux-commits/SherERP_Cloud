@@ -1,4 +1,5 @@
 import { SettingsTabs } from "./SettingsTabs";
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store';
 import { TenantSupport, TenantSubscription } from '../saas/TenantPortal';
 import { SettingsNav } from './magic/SettingsNav';
 import { SettingsHome } from './magic/SettingsHome';
