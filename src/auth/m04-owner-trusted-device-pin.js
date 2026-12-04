@@ -315,6 +315,49 @@ export async function listOwnerTrustedDevices(controlDb, { shopId } = {}) {
   return { status: 'ok', devices: res?.results || [] };
 }
 
+/** Reads non-secret Quick-PIN configuration status for a shop (never returns pin_hash). */
+export async function readOwnerQuickPinStatus(controlDb, { shopId } = {}) {
+  if (typeof controlDb?.prepare !== 'function' || typeof shopId !== 'string' || !UUID_RE.test(shopId)) {
+    return { status: 'invalid', configured: false, mobileKey: null, updatedAtMs: null, lockedUntilMs: 0 };
+  }
+  const row = await controlDb.prepare(`
+    SELECT mobile_key AS mobileKey, status, updated_at_ms AS updatedAtMs, locked_until_ms AS lockedUntilMs
+    FROM platform_owner_quick_pins
+    WHERE shop_id = ?
+    LIMIT 1
+  `).bind(shopId).first().catch(() => null);
+  const active = row?.status === 'Active';
+  return {
+    status: 'ok',
+    configured: active,
+    mobileKey: active && typeof row?.mobileKey === 'string' ? row.mobileKey : null,
+    updatedAtMs: active && Number.isFinite(Number(row?.updatedAtMs)) ? Number(row.updatedAtMs) : null,
+    lockedUntilMs: active && Number.isFinite(Number(row?.lockedUntilMs)) ? Number(row.lockedUntilMs) : 0,
+  };
+}
+
+/** Disables Quick-PIN and revokes all active trusted devices for a shop. */
+export async function disableOwnerQuickPin(controlDb, { shopId, nowMs = Date.now() } = {}) {
+  if (typeof controlDb?.prepare !== 'function' || typeof controlDb?.batch !== 'function' ||
+      typeof shopId !== 'string' || !UUID_RE.test(shopId) ||
+      !Number.isSafeInteger(nowMs) || nowMs <= 0) {
+    return { status: 'invalid' };
+  }
+  await controlDb.batch([
+    controlDb.prepare(`
+      UPDATE platform_owner_quick_pins
+      SET status = 'Disabled', failed_attempts = 0, locked_until_ms = 0, updated_at_ms = ?
+      WHERE shop_id = ? AND status = 'Active'
+    `).bind(nowMs, shopId),
+    controlDb.prepare(`
+      UPDATE platform_shop_trusted_devices
+      SET status = 'Revoked', revoked_at_ms = ?
+      WHERE shop_id = ? AND status = 'Active'
+    `).bind(nowMs, shopId),
+  ]);
+  return { status: 'disabled', shopId };
+}
+
 /** Revokes a single trusted device for a shop. */
 export async function revokeOwnerTrustedDevice(controlDb, { shopId, deviceId, nowMs = Date.now() } = {}) {
   if (typeof controlDb?.prepare !== 'function' ||
