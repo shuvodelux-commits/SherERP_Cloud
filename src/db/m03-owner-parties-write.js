@@ -4,7 +4,7 @@
  * Preserves immutable party_id and source IDs, SQL-time shop_identity + shop_owner_write_grant
  * checks, idempotent operation_id receipts, and zero changes to party_legacy_links.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { PARTY_ROLES, readOwnerPartyDetail } from './m03-owner-parties-read.js';
@@ -31,11 +31,6 @@ function toPaisa(raw) {
   return Number.isSafeInteger(p) && p >= 0 ? p : null;
 }
 
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
 
 function cleanText(value, max = 180) {
   if (value === undefined || value === null) return '';
@@ -63,13 +58,7 @@ async function hasTable(db, name) {
 }
 
 async function authContext(scope, token) {
-  if (typeof scope?.shopDb?.batch !== 'function') return null;
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 const RANGE_ID_QUERIES = Object.freeze({
@@ -187,7 +176,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
     FROM owner_party_create_receipts WHERE operation_id=? LIMIT 1
   `).bind(operationId).first();
   if (existingReceipt) {
-    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (gate?.allowed !== 1) return { status: 'denied' };
     if (existingReceipt.actor_id !== actorId || existingReceipt.intent_hash !== intentHash) {
       return { status: 'conflict', message: 'Operation ID was already used with different Party details.' };
@@ -247,7 +236,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
           operation_id, actor_id, intent_hash, party_id, source_ids_json, created_at_ms
         )
         SELECT ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND NOT EXISTS(SELECT 1 FROM owner_party_create_receipts WHERE operation_id=?)
           AND NOT EXISTS(SELECT 1 FROM parties WHERE party_id=?)
           ${cusIdGuard}
@@ -261,12 +250,12 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
       auth.db.prepare(`
         INSERT INTO parties(party_id, display_name, party_kind, phone, address, status, created_at, updated_at)
         SELECT ?, ?, 'UNKNOWN', ?, ?, 'ACTIVE', ?, ?
-        WHERE ${AUTH} AND ${receiptGuard}
+        WHERE ${auth.sql} AND ${receiptGuard}
       `).bind(partyId, displayName, phone, address, nowIso, nowIso, ...auth.bindings, operationId, partyId),
       auth.db.prepare(`
         INSERT INTO owner_party_profiles(party_id, name_bn, notes, updated_at_ms)
         SELECT ?, ?, ?, ?
-        WHERE ${AUTH} AND ${receiptGuard}
+        WHERE ${auth.sql} AND ${receiptGuard}
       `).bind(partyId, nameBn, notes, now, ...auth.bindings, operationId, partyId),
     ];
 
@@ -275,7 +264,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
         auth.db.prepare(`
           INSERT INTO party_roles(party_id, role, status, created_at)
           SELECT ?, ?, 'ACTIVE', ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(partyId, role, nowIso, ...auth.bindings, operationId, partyId)
       );
     }
@@ -288,7 +277,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
             opening_paisa, current_due_paisa, status, created_at_ms
           )
           SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(sourceIds.Customer, partyId, fatherName, relationType, notes, now, ...auth.bindings, operationId, partyId)
       );
     }
@@ -300,7 +289,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
             supplier_id, party_id, name_key, notes, opening_paisa, current_due_paisa, status, created_at_ms
           )
           SELECT ?, ?, ?, ?, 0, 0, 'Active', ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(sourceIds.Supplier, partyId, supNameKey, notes, now, ...auth.bindings, operationId, partyId)
       );
     }
@@ -312,12 +301,12 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
             vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms
           )
           SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(sourceIds.Vendor, displayName, phone, address, notes, now, ...auth.bindings, operationId, partyId),
         auth.db.prepare(`
           INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
           SELECT ?, 'Vendor', ?, ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(partyId, sourceIds.Vendor, now, ...auth.bindings, operationId, partyId)
       );
     }
@@ -329,7 +318,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
             person_id, person_name, roles_json, phone, description, status, created_at_ms
           )
           SELECT ?, ?, ?, ?, ?, 'Active', ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(financePersonId, displayName, JSON.stringify(requestedFinanceRoles), phone, notes, now, ...auth.bindings, operationId, partyId)
       );
       for (const r of requestedFinanceRoles) {
@@ -337,7 +326,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
           auth.db.prepare(`
             INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
             SELECT ?, ?, ?, ?
-            WHERE ${AUTH} AND ${receiptGuard}
+            WHERE ${auth.sql} AND ${receiptGuard}
           `).bind(partyId, r, financePersonId, now, ...auth.bindings, operationId, partyId)
         );
       }
@@ -350,12 +339,12 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
             payee_id, payee_name, phone, description, status, created_at_ms
           )
           SELECT ?, ?, ?, ?, 'Active', ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(sourceIds.Payee, displayName, phone, notes, now, ...auth.bindings, operationId, partyId),
         auth.db.prepare(`
           INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
           SELECT ?, 'Payee', ?, ?
-          WHERE ${AUTH} AND ${receiptGuard}
+          WHERE ${auth.sql} AND ${receiptGuard}
         `).bind(partyId, sourceIds.Payee, now, ...auth.bindings, operationId, partyId)
       );
     }
@@ -373,7 +362,7 @@ export async function createOwnerParty(scope, { token, ownerSubject, input } = {
 
     stmts.push(
       auth.db.prepare(`
-        SELECT ${AUTH} AS allowed,
+        SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM parties WHERE party_id=?) AS party_taken,
           ${cusTakenExpr} AS cus_taken,
           ${supTakenExpr} AS sup_taken,
@@ -433,12 +422,12 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
 
   const existing = await readOwnerPartyDetail(auth.db, partyId);
   if (!existing) {
-    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
   const partyExists = await auth.db.prepare(`SELECT 1 AS ok FROM parties WHERE party_id=? AND status='ACTIVE' LIMIT 1`).bind(partyId).first();
   if (partyExists?.ok !== 1) {
-    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gate?.allowed === 1
       ? { status: 'conflict', message: 'Standalone legacy record must be migrated before multi-role editing.' }
       : { status: 'denied' };
@@ -485,7 +474,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       WHERE name_key=? AND status='Active' AND party_id != ? LIMIT 1
     `).bind(supNameKey, partyId).first();
     if (dup) {
-      const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gate?.allowed === 1
         ? { status: 'conflict', message: 'Another active Supplier already uses this name.' }
         : { status: 'denied' };
@@ -525,7 +514,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
     const stmts = [
       auth.db.prepare(`
         UPDATE parties SET display_name=?, phone=?, address=?, updated_at=?
-        WHERE party_id=? AND status='ACTIVE' AND ${AUTH}
+        WHERE party_id=? AND status='ACTIVE' AND ${auth.sql}
         RETURNING party_id
       `).bind(displayName, phone, address, nowIso, partyId, ...auth.bindings),
     ];
@@ -534,7 +523,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_party_profiles(party_id, name_bn, notes, updated_at_ms)
-          SELECT ?, ?, ?, ? WHERE ${AUTH}
+          SELECT ?, ?, ?, ? WHERE ${auth.sql}
           ON CONFLICT(party_id) DO UPDATE SET
             name_bn=excluded.name_bn, notes=excluded.notes, updated_at_ms=excluded.updated_at_ms
         `).bind(partyId, nameBn, notes, now, ...auth.bindings)
@@ -545,7 +534,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_customer_master SET father_name=?, relation_type=?, notes=?
-          WHERE customer_id=? AND party_id=? AND ${AUTH}
+          WHERE customer_id=? AND party_id=? AND ${auth.sql}
         `).bind(fatherName, relationType, notes, existing.sourceIds.Customer, partyId, ...auth.bindings)
       );
     }
@@ -553,7 +542,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_supplier_master SET name_key=?, notes=?
-          WHERE supplier_id=? AND party_id=? AND ${AUTH}
+          WHERE supplier_id=? AND party_id=? AND ${auth.sql}
         `).bind(supNameKey, notes, existing.sourceIds.Supplier, partyId, ...auth.bindings)
       );
     }
@@ -561,7 +550,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_vendors SET vendor_name=?, phone=?, address=?, notes=?
-          WHERE vendor_id=? AND ${AUTH}
+          WHERE vendor_id=? AND ${auth.sql}
         `).bind(displayName, phone, address, notes, existing.sourceIds.Vendor, ...auth.bindings)
       );
     }
@@ -572,7 +561,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_finance_persons SET person_name=?, phone=?, description=?, roles_json=?
-          WHERE person_id=? AND ${AUTH}
+          WHERE person_id=? AND ${auth.sql}
         `).bind(displayName, phone, notes, JSON.stringify(mergedFinRoles), existingFinPersonId, ...auth.bindings)
       );
     }
@@ -580,7 +569,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_expense_payees SET payee_name=?, phone=?, description=?
-          WHERE payee_id=? AND ${AUTH}
+          WHERE payee_id=? AND ${auth.sql}
         `).bind(displayName, phone, notes, existing.sourceIds.Payee, ...auth.bindings)
       );
     }
@@ -589,7 +578,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
       stmts.push(
         auth.db.prepare(`
           INSERT INTO party_roles(party_id, role, status, created_at)
-          SELECT ?, ?, 'ACTIVE', ? WHERE ${AUTH}
+          SELECT ?, ?, 'ACTIVE', ? WHERE ${auth.sql}
           ON CONFLICT(party_id, role) DO UPDATE SET status='ACTIVE'
         `).bind(partyId, role, nowIso, ...auth.bindings)
       );
@@ -602,7 +591,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
             customer_id, party_id, father_name, relation_type, notes,
             opening_paisa, current_due_paisa, status, created_at_ms
           )
-          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${auth.sql}
         `).bind(nextSourceIds.Customer, partyId, fatherName, relationType, notes, now, ...auth.bindings)
       );
     }
@@ -612,7 +601,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
           INSERT INTO owner_supplier_master(
             supplier_id, party_id, name_key, notes, opening_paisa, current_due_paisa, status, created_at_ms
           )
-          SELECT ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+          SELECT ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${auth.sql}
         `).bind(nextSourceIds.Supplier, partyId, supNameKey, notes, now, ...auth.bindings)
       );
     }
@@ -622,11 +611,11 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
           INSERT INTO owner_vendors(
             vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms
           )
-          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+          SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${auth.sql}
         `).bind(nextSourceIds.Vendor, displayName, phone, address, notes, now, ...auth.bindings),
         auth.db.prepare(`
           INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-          SELECT ?, 'Vendor', ?, ? WHERE ${AUTH}
+          SELECT ?, 'Vendor', ?, ? WHERE ${auth.sql}
         `).bind(partyId, nextSourceIds.Vendor, now, ...auth.bindings)
       );
     }
@@ -638,7 +627,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
             INSERT INTO owner_finance_persons(
               person_id, person_name, roles_json, phone, description, status, created_at_ms
             )
-            SELECT ?, ?, ?, ?, ?, 'Active', ? WHERE ${AUTH}
+            SELECT ?, ?, ?, ?, ?, 'Active', ? WHERE ${auth.sql}
           `).bind(newFinPersonId, displayName, JSON.stringify(attachFinRoles), phone, notes, now, ...auth.bindings)
         );
       }
@@ -646,7 +635,7 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
         stmts.push(
           auth.db.prepare(`
             INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-            SELECT ?, ?, ?, ? WHERE ${AUTH}
+            SELECT ?, ?, ?, ? WHERE ${auth.sql}
           `).bind(partyId, r, finId, now, ...auth.bindings)
         );
       }
@@ -657,16 +646,16 @@ export async function updateOwnerParty(scope, { token, ownerSubject, partyId, pa
           INSERT INTO owner_expense_payees(
             payee_id, payee_name, phone, description, status, created_at_ms
           )
-          SELECT ?, ?, ?, ?, 'Active', ? WHERE ${AUTH}
+          SELECT ?, ?, ?, ?, 'Active', ? WHERE ${auth.sql}
         `).bind(nextSourceIds.Payee, displayName, phone, notes, now, ...auth.bindings),
         auth.db.prepare(`
           INSERT INTO owner_party_role_links(party_id, role, source_id, created_at_ms)
-          SELECT ?, 'Payee', ?, ? WHERE ${AUTH}
+          SELECT ?, 'Payee', ?, ? WHERE ${auth.sql}
         `).bind(partyId, nextSourceIds.Payee, now, ...auth.bindings)
       );
     }
 
-    stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+    stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
     let results;
     try {
@@ -716,7 +705,7 @@ export async function addOwnerPartyNote(scope, { token, ownerSubject, partyId, r
 
   const party = await readOwnerPartyDetail(auth.db, partyId);
   if (!party) {
-    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
 
@@ -727,10 +716,10 @@ export async function addOwnerPartyNote(scope, { token, ownerSubject, partyId, r
       INSERT INTO owner_party_notes(
         note_id, party_id, role_scope, note_text, note_date, actor_id, created_at_ms, updated_at_ms, is_deleted
       )
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0 WHERE ${AUTH}
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0 WHERE ${auth.sql}
       RETURNING note_id
     `).bind(noteId, partyId, cleanRole, noteText, noteDate, actorId, now, now, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Party note save unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -776,10 +765,10 @@ export async function updateOwnerPartyNote(scope, { token, partyId, noteId, text
     auth.db.prepare(`
       UPDATE owner_party_notes
       SET note_text=?, updated_at_ms=?
-      WHERE note_id=? AND party_id=? AND is_deleted=0 AND ${AUTH}
+      WHERE note_id=? AND party_id=? AND is_deleted=0 AND ${auth.sql}
       RETURNING note_id, role_scope, note_date, created_at_ms, updated_at_ms
     `).bind(noteText, now, noteId, partyId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Party note update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -822,10 +811,10 @@ export async function deleteOwnerPartyNote(scope, { token, partyId, noteId } = {
     auth.db.prepare(`
       UPDATE owner_party_notes
       SET is_deleted=1, updated_at_ms=?
-      WHERE note_id=? AND party_id=? AND is_deleted=0 AND ${AUTH}
+      WHERE note_id=? AND party_id=? AND is_deleted=0 AND ${auth.sql}
       RETURNING note_id
     `).bind(now, noteId, partyId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!del?.success || !gate?.success) throw new Error('Party note delete unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -862,7 +851,7 @@ export async function setOwnerPartyOpening(scope, { token, ownerSubject, partyId
   if (!auth) return { status: 'denied' };
   const party = await readOwnerPartyDetail(auth.db, partyId);
   if (!party || !party.roles.includes(role)) {
-    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
   const sourceId = party.sourceIds[role] || '';
@@ -927,7 +916,7 @@ export async function setOwnerPartyOpening(scope, { token, ownerSubject, partyId
       auth.db.prepare(`
         INSERT INTO owner_customer_openings(customer_id, signed_opening_paisa, as_of_date, notes_text, actor_id, updated_at_ms)
         SELECT ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=?)
         ON CONFLICT(customer_id) DO UPDATE
           SET signed_opening_paisa = excluded.signed_opening_paisa,
@@ -935,10 +924,10 @@ export async function setOwnerPartyOpening(scope, { token, ownerSubject, partyId
               notes_text = excluded.notes_text,
               actor_id = excluded.actor_id,
               updated_at_ms = excluded.updated_at_ms
-          WHERE ${AUTH}
+          WHERE ${auth.sql}
         RETURNING customer_id
       `).bind(sourceId, signedPaisa, date, notes, actorId, now, ...auth.bindings, sourceId, ...auth.bindings),
-      auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
     ]);
     if (!upd?.success || !gate?.success) throw new Error('Customer opening update unavailable');
     if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -950,9 +939,9 @@ export async function setOwnerPartyOpening(scope, { token, ownerSubject, partyId
   const col = side === 'receivable' ? 'receivable_paisa' : 'payable_paisa';
   const [upd, gate] = await auth.db.batch([
     auth.db.prepare(`
-      UPDATE owner_vendors SET ${col}=? WHERE vendor_id=? AND ${AUTH} RETURNING vendor_id
+      UPDATE owner_vendors SET ${col}=? WHERE vendor_id=? AND ${auth.sql} RETURNING vendor_id
     `).bind(paisa, sourceId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Vendor opening update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -976,7 +965,7 @@ export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, re
 
   const party = await readOwnerPartyDetail(auth.db, partyId);
   if (!party) {
-    const gate = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
 
@@ -1045,7 +1034,7 @@ export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, re
           delete_id, module_key, record_id, record_date, amount_paisa, display_name,
           reason_text, snapshot_json, actor_id, created_at_ms
         )
-        SELECT ?, 'parties', ?, ?, 0, ?, ?, ?, ?, ? WHERE ${AUTH}
+        SELECT ?, 'parties', ?, ?, 0, ?, ?, ?, ?, ? WHERE ${auth.sql}
       `).bind(
         nextOwnerRecordId('DEL-'), partyId, today, party.displayName,
         cleanReason, JSON.stringify({ partyId, roles: party.roles, sourceIds: party.sourceIds }),
@@ -1060,50 +1049,50 @@ export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, re
   ).bind(partyId).first();
   if (hasMasterRow?.ok === 1) {
     stmts.push(
-      auth.db.prepare(`UPDATE parties SET status='INACTIVE', updated_at=? WHERE party_id=? AND ${AUTH}`)
+      auth.db.prepare(`UPDATE parties SET status='INACTIVE', updated_at=? WHERE party_id=? AND ${auth.sql}`)
         .bind(nowIso, partyId, ...auth.bindings)
     );
   }
   if (party.sourceIds.Customer) {
     stmts.push(
-      auth.db.prepare(`UPDATE owner_customer_master SET status='Inactive' WHERE customer_id=? AND ${AUTH}`)
+      auth.db.prepare(`UPDATE owner_customer_master SET status='Inactive' WHERE customer_id=? AND ${auth.sql}`)
         .bind(party.sourceIds.Customer, ...auth.bindings)
     );
   }
   if (party.sourceIds.Supplier) {
     stmts.push(
-      auth.db.prepare(`UPDATE owner_supplier_master SET status='Inactive' WHERE supplier_id=? AND ${AUTH}`)
+      auth.db.prepare(`UPDATE owner_supplier_master SET status='Inactive' WHERE supplier_id=? AND ${auth.sql}`)
         .bind(party.sourceIds.Supplier, ...auth.bindings)
     );
   }
   if (party.sourceIds.Vendor) {
     stmts.push(
       hasMasterRow?.ok === 1
-        ? auth.db.prepare(`UPDATE owner_vendors SET status='Inactive' WHERE vendor_id=? AND ${AUTH}`).bind(party.sourceIds.Vendor, ...auth.bindings)
-        : auth.db.prepare(`DELETE FROM owner_vendors WHERE vendor_id=? AND ${AUTH}`).bind(party.sourceIds.Vendor, ...auth.bindings)
+        ? auth.db.prepare(`UPDATE owner_vendors SET status='Inactive' WHERE vendor_id=? AND ${auth.sql}`).bind(party.sourceIds.Vendor, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_vendors WHERE vendor_id=? AND ${auth.sql}`).bind(party.sourceIds.Vendor, ...auth.bindings)
     );
   }
   if (finId) {
     stmts.push(
       hasMasterRow?.ok === 1
-        ? auth.db.prepare(`UPDATE owner_finance_persons SET status='Inactive' WHERE person_id=? AND ${AUTH}`).bind(finId, ...auth.bindings)
-        : auth.db.prepare(`DELETE FROM owner_finance_persons WHERE person_id=? AND ${AUTH}`).bind(finId, ...auth.bindings)
+        ? auth.db.prepare(`UPDATE owner_finance_persons SET status='Inactive' WHERE person_id=? AND ${auth.sql}`).bind(finId, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_finance_persons WHERE person_id=? AND ${auth.sql}`).bind(finId, ...auth.bindings)
     );
   }
   if (party.sourceIds.Payee) {
     stmts.push(
       hasMasterRow?.ok === 1
-        ? auth.db.prepare(`UPDATE owner_expense_payees SET status='Inactive' WHERE payee_id=? AND ${AUTH}`).bind(party.sourceIds.Payee, ...auth.bindings)
-        : auth.db.prepare(`DELETE FROM owner_expense_payees WHERE payee_id=? AND ${AUTH}`).bind(party.sourceIds.Payee, ...auth.bindings)
+        ? auth.db.prepare(`UPDATE owner_expense_payees SET status='Inactive' WHERE payee_id=? AND ${auth.sql}`).bind(party.sourceIds.Payee, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_expense_payees WHERE payee_id=? AND ${auth.sql}`).bind(party.sourceIds.Payee, ...auth.bindings)
     );
   }
   if (hasNotes) {
     stmts.push(
-      auth.db.prepare(`UPDATE owner_party_notes SET is_deleted=1, updated_at_ms=? WHERE party_id=? AND is_deleted=0 AND ${AUTH}`)
+      auth.db.prepare(`UPDATE owner_party_notes SET is_deleted=1, updated_at_ms=? WHERE party_id=? AND is_deleted=0 AND ${auth.sql}`)
         .bind(now, partyId, ...auth.bindings)
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Party delete unavailable');

@@ -239,12 +239,9 @@ const supplierApiEnabled=cleanProductsEnabled;
 const ownerCustomerEnabled=env=>cleanProductsEnabled(env)&&env.OWNER_CUSTOMERS_ENABLED==='true';
 app.get('/api/owner/customers',protectLogin,async c=>{
   if(!ownerCustomerEnabled(c.env))return c.notFound();
-  const token=getCookie(c,SESSION_COOKIE);
-  const session=await validateOwnerSession(c.env,token);
-  const scope=pilotShopConfiguration(c.env);
-  if(!session||!scope||session.shopId!==scope.shopId||
-     !await pilotShopIdentityMatches(scope))return denied(c);
-  try{return c.json({success:true,data:await readOwnerCustomerBootstrap(scope.shopDb)});}
+  const ctx=await verifiedOwnerPurchaseContext(c);
+  if(!ctx)return denied(c);
+  try{return c.json({success:true,data:await readOwnerCustomerBootstrap(ctx.scope.shopDb)});}
   catch{return c.json({success:false,message:'Customer directory unavailable'},503);}
 });
 app.post('/api/owner/customers',protectLogin,limitBody,async c=>{
@@ -283,10 +280,17 @@ app.get('/api/owner/parties',protectLogin,async c=>{
 // Actual private clean-Shop Supplier master; no financial balances are posted.
 app.get('/api/owner/suppliers',protectLogin,async c=>{
   if(!supplierApiEnabled(c.env))return c.notFound();
-  const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE));
-  const scope=pilotShopConfiguration(c.env);
-  if(!session||!scope||session.shopId!==scope.shopId)return denied(c);
-  try{return c.json(await readOwnerSupplierBootstrap(scope.shopDb));}
+  const token=getCookie(c,SESSION_COOKIE);
+  if(token){
+    const session=await validateOwnerSession(c.env,token);
+    const scope=pilotShopConfiguration(c.env);
+    if(!session||!scope||session.shopId!==scope.shopId)return denied(c);
+    try{return c.json(await readOwnerSupplierBootstrap(scope.shopDb));}
+    catch{return c.json({error:'Supplier list unavailable'},503);}
+  }
+  const ctx=await verifiedOwnerPurchaseContext(c);
+  if(!ctx)return denied(c);
+  try{return c.json(await readOwnerSupplierBootstrap(ctx.scope.shopDb));}
   catch{return c.json({error:'Supplier list unavailable'},503);}
 });
 
@@ -457,7 +461,7 @@ async function verifiedOwnerPurchaseContext(c,subject=false,dashboard=false){
       staffSession,
       ownerSubject:`staff:${staffSession.user.id}`,
       shopName:staffSession.shopId,
-      scope:staffScope,
+      scope:{...staffScope,isStaff:true},
     };
   }
   return null;
@@ -650,21 +654,32 @@ const salesError=(c,status,code,message)=>c.json({success:false,code,message},st
 
 const protectOwnerSales=async(c,next)=>{
   try{
-    const hash=await hashOpaqueSessionToken(getCookie(c,SESSION_COOKIE));
-    const owner=hash&&await prepareCurrentOwnerPlacement(c.env.CONTROL_DB,hash).first();
-    if(!owner)
-      return salesError(c,401,'OWNER_SESSION_REQUIRED','Sign in again to view Sales invoices.');
-    const scope=pilotShopConfiguration(c.env);
-    if(!scope)
-      return salesError(c,503,'SHOP_CONFIGURATION_UNAVAILABLE','Shop storage is unavailable. Contact your administrator.');
-    if(owner.shopId!==scope.shopId)
-      return salesError(c,401,'OWNER_SESSION_REQUIRED','Sign in again to view Sales invoices.');
-    if(owner.databaseId!==scope.databaseId||owner.databaseMarker!==scope.databaseMarker||
-       !await readPilotShopIdentityMatch(scope))
-      return salesError(c,403,'SHOP_ACCESS_DENIED','This Shop storage could not be verified. Contact your administrator.');
-    if(!ownerCashPosEnabled(c.env))
-      return salesError(c,404,'SALES_UNAVAILABLE','Sales history is unavailable in this release.');
-    c.set('salesDb',scope.shopDb);
+    const ownerCookie=getCookie(c,SESSION_COOKIE);
+    if(ownerCookie){
+      const hash=await hashOpaqueSessionToken(ownerCookie);
+      const owner=hash&&await prepareCurrentOwnerPlacement(c.env.CONTROL_DB,hash).first();
+      if(!owner)
+        return salesError(c,401,'OWNER_SESSION_REQUIRED','Sign in again to view Sales invoices.');
+      const scope=pilotShopConfiguration(c.env);
+      if(!scope)
+        return salesError(c,503,'SHOP_CONFIGURATION_UNAVAILABLE','Shop storage is unavailable. Contact your administrator.');
+      if(owner.shopId!==scope.shopId)
+        return salesError(c,401,'OWNER_SESSION_REQUIRED','Sign in again to view Sales invoices.');
+      if(owner.databaseId!==scope.databaseId||owner.databaseMarker!==scope.databaseMarker||
+         !await readPilotShopIdentityMatch(scope))
+        return salesError(c,403,'SHOP_ACCESS_DENIED','This Shop storage could not be verified. Contact your administrator.');
+      if(!ownerCashPosEnabled(c.env))
+        return salesError(c,404,'SALES_UNAVAILABLE','Sales history is unavailable in this release.');
+      c.set('salesDb',scope.shopDb);
+    }else{
+      const staffSession=c.get('verifiedStaffSession');
+      const staffScope=c.get('verifiedStaffScope');
+      if(staffSession?.authenticated!==true||!staffScope)
+        return salesError(c,401,'OWNER_SESSION_REQUIRED','Sign in again to view Sales invoices.');
+      if(!ownerCashPosEnabled(c.env))
+        return salesError(c,404,'SALES_UNAVAILABLE','Sales history is unavailable in this release.');
+      c.set('salesDb',staffScope.shopDb);
+    }
   }catch{
     return salesError(c,503,'SHOP_VERIFICATION_UNAVAILABLE','Shop access could not be verified. Retry or contact your administrator.');
   }

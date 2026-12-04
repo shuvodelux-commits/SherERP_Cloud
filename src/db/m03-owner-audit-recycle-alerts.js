@@ -2,15 +2,10 @@
  * M03/M09: Unified Audit Ledger, Recycle Bin (with Safe Restore) & Live Operational Alerts Engine.
  * All writes enforce SQL-time `shop_identity` + `shop_owner_write_grant` authority.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms > ${NOW_SQL})`;
 
 function clean(value, maxLen) {
   if (value === undefined || value === null) return '';
@@ -28,13 +23,7 @@ async function hasTable(db, name) {
 }
 
 async function authContext(scope, token) {
-  if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
-  const tokenHash = await hashOpaqueSessionToken(token);
-  if (!tokenHash) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 /** Appends an immutable business audit event into `owner_audit_events`. */
@@ -60,10 +49,10 @@ export async function recordOwnerAuditEvent(
         event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING event_id
     `).bind(eventId, mod, act, ref, actorId, summary, JSON.stringify(payload || {}), nowMs, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
 
   if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -236,12 +225,12 @@ export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, k
   const restoreStmt = kind === 'product'
     ? auth.db.prepare(`
         UPDATE products SET is_deleted = 0, status = 'Active', record_version = record_version + 1
-        WHERE product_id = ? AND is_deleted = 1 AND ${AUTH}
+        WHERE product_id = ? AND is_deleted = 1 AND ${auth.sql}
         RETURNING product_id
       `).bind(cleanId, ...auth.bindings)
     : auth.db.prepare(`
         UPDATE owner_purchase_drafts SET status = 'Draft', actor_id = ?, updated_at_ms = ?
-        WHERE draft_id = ? AND status = 'Deleted' AND ${AUTH}
+        WHERE draft_id = ? AND status = 'Deleted' AND ${auth.sql}
         RETURNING draft_id
       `).bind(actorId, nowMs, cleanId, ...auth.bindings);
 
@@ -252,12 +241,12 @@ export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, k
         event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
       )
       SELECT ?, 'recycle_bin', 'RESTORE', ?, ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
     `).bind(
       eventId, cleanId, actorId, `Restored ${kind} ${cleanId} from Recycle Bin`,
       JSON.stringify({ kind, recordId: cleanId }), nowMs, ...auth.bindings,
     ),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
 
   if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -383,14 +372,14 @@ export async function acknowledgeOwnerAlert(
     auth.db.prepare(`
       INSERT INTO owner_alert_dismissals(alert_key, dismissed_by, dismissed_at_ms, snooze_until_ms)
       SELECT ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       ON CONFLICT(alert_key) DO UPDATE SET
         dismissed_by = excluded.dismissed_by,
         dismissed_at_ms = excluded.dismissed_at_ms,
         snooze_until_ms = excluded.snooze_until_ms
       RETURNING alert_key
     `).bind(key, actorId, nowMs, snoozeUntilMs, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
 
   if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };

@@ -2,18 +2,13 @@
  * M03/M06 Owner POS Drafts, Phone Sales History & FIFO Profit Preview D1 adapter.
  * Drafts are non-financial and guarded by SQL-time shop_identity + shop_owner_write_grant.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordSuffix } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const DRAFT_ID = /^DRF-[0-9]{6,}$/;
 const MICRO = 1_000_000;
 
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
 
 async function hasTable(db, name) {
   const row = await db.prepare(
@@ -23,13 +18,7 @@ async function hasTable(db, name) {
 }
 
 async function authContext(scope, token) {
-  if (typeof scope?.shopDb?.batch !== 'function') return null;
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 function summarizeDraftPayload(payload) {
@@ -147,14 +136,14 @@ export async function saveOwnerSalesDraft(scope, { token, ownerSubject, payload 
         item_count, grand_total_paisa, payload_json, status, created_at_ms, updated_at_ms
       )
       SELECT ?, ?, 1, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING draft_id, draft_no, version
     `).bind(
       draftId, draftNo, actorId, summary.customerName, summary.customerPhone,
       summary.itemCount, summary.grandTotalPaisa, summary.payloadJson, now, now,
       ...auth.bindings
     ),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Draft save unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -178,13 +167,13 @@ export async function updateOwnerSalesDraft(scope, { token, draftId, expectedVer
       UPDATE owner_sales_drafts
       SET version = version + 1, customer_name = ?, customer_phone = ?,
           item_count = ?, grand_total_paisa = ?, payload_json = ?, updated_at_ms = ?
-      WHERE draft_id = ? AND version = ? AND status = 'Active' AND ${AUTH}
+      WHERE draft_id = ? AND version = ? AND status = 'Active' AND ${auth.sql}
       RETURNING draft_id, draft_no, version
     `).bind(
       summary.customerName, summary.customerPhone, summary.itemCount,
       summary.grandTotalPaisa, summary.payloadJson, now, draftId, ver, ...auth.bindings
     ),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Draft update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -206,10 +195,10 @@ export async function deleteOwnerSalesDraft(scope, { token, draftId, expectedVer
     auth.db.prepare(`
       UPDATE owner_sales_drafts
       SET status = 'Deleted', deleted_reason = ?, updated_at_ms = ?
-      WHERE draft_id = ? AND version = ? AND status = 'Active' AND ${AUTH}
+      WHERE draft_id = ? AND version = ? AND status = 'Active' AND ${auth.sql}
       RETURNING draft_id
     `).bind(cleanReason, now, draftId, ver, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!del?.success || !gate?.success) throw new Error('Draft delete unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };

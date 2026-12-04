@@ -3,18 +3,13 @@
  * Reuses `createOwnerProduct`, `createOwnerCustomer`, and `createOwnerSupplier` so
  * all bulk imports obey every canonical ID, SQL trigger, and `shop_owner_write_grant` guard.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { createOwnerProduct } from './m03-owner-product-create.js';
 import { createOwnerCustomer } from './m03-owner-customer.js';
 import { createOwnerSupplier } from './m03-owner-supplier-create.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms > ${NOW_SQL})`;
 
 const OP_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const PRICE_RE = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/;
@@ -31,13 +26,7 @@ function clean(value, maxLen) {
 }
 
 async function authContext(scope, token) {
-  if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
-  const tokenHash = await hashOpaqueSessionToken(token);
-  if (!tokenHash) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 function normalizeProductRow(raw, idx) {
@@ -177,7 +166,7 @@ export async function commitOwnerBulkImport(scope, { token, ownerSubject, payloa
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const gateCheck = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+  const gateCheck = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
   if (gateCheck?.allowed !== 1) return { status: 'denied' };
 
   const existingBatch = await auth.db.prepare(
@@ -271,7 +260,7 @@ export async function commitOwnerBulkImport(scope, { token, ownerSubject, payloa
       imported_rows, skipped_rows, error_rows, summary_json, actor_id, created_at_ms
     )
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-    WHERE ${AUTH}
+    WHERE ${auth.sql}
   `).bind(
     batchId, operationId, importKind, fileName, rows.length,
     importedRows, skippedRows, errorRows, JSON.stringify(summary), actorId, nowMs,
@@ -358,7 +347,7 @@ export async function saveOwnerPurchaseDraft(scope, { token, ownerSubject, paylo
         notes_text, status, actor_id, created_at_ms, updated_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Draft', ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       ON CONFLICT(draft_id) DO UPDATE SET
         supplier_id = excluded.supplier_id,
         supplier_name = excluded.supplier_name,
@@ -378,7 +367,7 @@ export async function saveOwnerPurchaseDraft(scope, { token, ownerSubject, paylo
       discountPaisa, paidPaisa, paymentMethod, bankAccountId,
       notes, actorId, nowMs, nowMs, ...auth.bindings,
     ),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
 
   if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -407,10 +396,10 @@ export async function setOwnerPurchaseDraftStatus(
           converted_purchase_ref = CASE WHEN ? <> '' THEN ? ELSE converted_purchase_ref END,
           actor_id = ?,
           updated_at_ms = ?
-      WHERE draft_id = ? AND ${AUTH}
+      WHERE draft_id = ? AND ${auth.sql}
       RETURNING draft_id, status
     `).bind(nextStatus, cleanRef, cleanRef, actorId, nowMs, cleanId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
 
   if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };

@@ -2,7 +2,7 @@
  * M03/M08 Owner Bank Accounts, Bank Transfers, Bank Ledger & Cash Reconciliation D1 adapter.
  * Exact integer paisa accounting with SQL-time shop_identity + shop_owner_write_grant checks.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId, nextOwnerRecordSuffix } from './m03-owner-record-id.js';
 
 const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
@@ -29,11 +29,6 @@ function dhakaTodayIso(ms = Date.now()) {
   return new Date(ms + 21_600_000).toISOString().slice(0, 10);
 }
 
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
 
 function cleanText(value, max = 160) {
   if (value === undefined || value === null) return '';
@@ -63,13 +58,7 @@ async function hasTable(db, name) {
 }
 
 async function authContext(scope, token) {
-  if (typeof scope?.shopDb?.batch !== 'function') return null;
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 function mapBankAccountRow(r) {
@@ -154,10 +143,10 @@ export async function addOwnerBankAccount(scope, { token, payload } = {}) {
         opening_paisa, current_balance_paisa, status, notes, created_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
       RETURNING account_id
     `).bind(id, name, bankName, accountType, accountNumber, openingPaisa, openingPaisa, notes, now, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Bank account create unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -183,10 +172,10 @@ export async function updateOwnerBankAccount(scope, { token, bankAccountId, payl
     auth.db.prepare(`
       UPDATE owner_bank_accounts
       SET account_name=?, bank_name=?, account_type=?, account_number=?, notes=?
-      WHERE account_id=? AND ${AUTH}
+      WHERE account_id=? AND ${auth.sql}
       RETURNING account_id
     `).bind(name, bankName, accountType, accountNumber, notes, bankAccountId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Bank account update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -202,9 +191,9 @@ export async function setOwnerBankAccountStatus(scope, { token, bankAccountId, s
   if (!auth) return { status: 'denied' };
 
   const [upd, gate] = await auth.db.batch([
-    auth.db.prepare(`UPDATE owner_bank_accounts SET status=? WHERE account_id=? AND ${AUTH} RETURNING account_id`)
+    auth.db.prepare(`UPDATE owner_bank_accounts SET status=? WHERE account_id=? AND ${auth.sql} RETURNING account_id`)
       .bind(status, bankAccountId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Bank status update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -277,7 +266,7 @@ export async function transferOwnerBankAccounts(scope, { token, ownerSubject, pa
     auth.db.prepare(`
       INSERT INTO owner_bank_transfers(transfer_id, from_account_id, to_account_id, amount_paisa, transfer_date, reference_text, notes_text, actor_id, created_at_ms)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
         AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
       RETURNING transfer_id
@@ -285,24 +274,24 @@ export async function transferOwnerBankAccounts(scope, { token, ownerSubject, pa
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
       SELECT ?, ?, ?, 'Transfer Out', ?, 0, ?, ?, ?, ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
+      WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
     `).bind(outEntryId, fromId, date, amountPaisa, reference, 'Transfer to ' + toId, notes, actorId, now, ...auth.bindings, transferId),
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
       SELECT ?, ?, ?, 'Transfer In', 0, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
+      WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
     `).bind(inEntryId, toId, date, amountPaisa, reference, 'Transfer from ' + fromId, notes, actorId, now, ...auth.bindings, transferId),
     auth.db.prepare(`
       UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa - ?
-      WHERE account_id=? AND status='Active' AND ${AUTH}
+      WHERE account_id=? AND status='Active' AND ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
     `).bind(amountPaisa, fromId, ...auth.bindings, transferId),
     auth.db.prepare(`
       UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ?
-      WHERE account_id=? AND status='Active' AND ${AUTH}
+      WHERE account_id=? AND status='Active' AND ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_bank_transfers WHERE transfer_id=?)
     `).bind(amountPaisa, toId, ...auth.bindings, transferId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (results.some(r => r?.success !== true)) throw new Error('Bank transfer unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -427,15 +416,15 @@ export async function addOwnerBankManualEntry(scope, { token, ownerSubject, payl
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, actor_id, created_at_ms)
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
+      WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
       RETURNING entry_id
     `).bind(entryId, bankAccountId, date, entryType, debitPaisa, creditPaisa, reference, description, notes, actorId, now, ...auth.bindings, bankAccountId),
     auth.db.prepare(`
       UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ?
-      WHERE account_id=? AND status='Active' AND ${AUTH}
+      WHERE account_id=? AND status='Active' AND ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
     `).bind(deltaPaisa, bankAccountId, ...auth.bindings, entryId),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (results.some(r => r?.success !== true)) throw new Error('Bank manual entry unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -455,11 +444,11 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
     FROM owner_bank_book WHERE entry_id=? LIMIT 1
   `).bind(entryId).first();
   if (!orig) {
-    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
     return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
   if (orig.reversal_of || orig.is_reversed === 1) {
-    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
     if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     return orig.reversal_of
       ? { status: 'conflict', message: 'Reversal entries cannot be reversed.' }
@@ -480,19 +469,19 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
   const stmts = [
     auth.db.prepare(`
       UPDATE owner_bank_book SET is_reversed=1
-      WHERE entry_id=? AND is_reversed=0 AND reversal_of='' AND ${AUTH}
+      WHERE entry_id=? AND is_reversed=0 AND reversal_of='' AND ${auth.sql}
       RETURNING entry_id
     `).bind(entryId, ...auth.bindings),
     auth.db.prepare(`
       INSERT INTO owner_bank_book(entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa, reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms)
       SELECT ?, ?, ?, 'Reversal', ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=? AND is_reversed=1 AND reversal_of='')
         AND NOT EXISTS(SELECT 1 FROM owner_bank_book WHERE reversal_of=?)
     `).bind(revId, orig.bank_account_id, today, orig.credit_paisa, orig.debit_paisa, entryId, 'Reversal of ' + entryId, cleanReason, entryId, actorId, now, ...auth.bindings, entryId, entryId),
     auth.db.prepare(`
       UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ?
-      WHERE account_id=? AND ${AUTH}
+      WHERE account_id=? AND ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
     `).bind(deltaPaisa, orig.bank_account_id, ...auth.bindings, revId),
   ];
@@ -506,7 +495,7 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
           reason_text, snapshot_json, actor_id, created_at_ms
         )
         SELECT ?, 'bank', ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
       `).bind(
         deleteLog.deleteId, entryId, orig.entry_date || today, amt,
         orig.description_text || entryId, cleanReason,
@@ -515,7 +504,7 @@ export async function reverseOwnerBankEntry(scope, { token, ownerSubject, entryI
       )
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   const results = await auth.db.batch(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Bank reversal unavailable');
@@ -574,12 +563,12 @@ export async function saveOwnerCashReconciliationExplanation(scope, { token, own
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_cash_reconciliation_explanations(session_id, phase, entry_ids_json, actor_id, updated_at_ms)
-      SELECT ?, ?, ?, ?, ? WHERE ${AUTH}
+      SELECT ?, ?, ?, ?, ? WHERE ${auth.sql}
       ON CONFLICT(session_id, phase) DO UPDATE
         SET entry_ids_json=excluded.entry_ids_json, actor_id=excluded.actor_id, updated_at_ms=excluded.updated_at_ms
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
     `).bind(sessionId, phase, JSON.stringify(cleanIds), actorId, now, ...auth.bindings, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Cash reconciliation explanation unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -631,7 +620,7 @@ export async function postOwnerCashBookEntry(scope, {
   const debitPaisa = direction === 'out' ? amountPaisa : 0;
   const creditPaisa = direction === 'in' ? amountPaisa : 0;
 
-  const authCheck = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+  const authCheck = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
   if (authCheck?.allowed !== 1) return { status: 'denied' };
 
   const lookupReplay = async () => {
@@ -663,7 +652,7 @@ export async function postOwnerCashBookEntry(scope, {
         )
         SELECT ?, ?, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
         FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${AUTH}
+        WHERE s.status='Open' AND ${auth.sql}
           AND (? IS NULL OR NOT EXISTS(SELECT 1 FROM owner_cash_book WHERE operation_id=?))
         ORDER BY s.sequence DESC LIMIT 1
         RETURNING entry_id, cash_sequence
@@ -673,7 +662,7 @@ export async function postOwnerCashBookEntry(scope, {
         ...auth.bindings, opId, opId
       ),
       auth.db.prepare(`
-        SELECT ${AUTH} AS allowed,
+        SELECT ${auth.sql} AS allowed,
           (SELECT sequence FROM owner_mvp_cash_sessions WHERE status='Open' ORDER BY sequence DESC LIMIT 1) AS open_seq
       `).bind(...auth.bindings),
     ]);

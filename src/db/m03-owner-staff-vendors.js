@@ -5,6 +5,7 @@
  * preserves strictly gross Vendor payable/receivable balances.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
@@ -455,17 +456,17 @@ export async function addOwnerVendor(scope, { token, payload } = {}) {
   if (!name || phone === null || address === null || notes === null) {
     return { status: 'invalid', message: 'Vendor name is required.' };
   }
-  const auth = await authContext(scope, token);
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
   const id = nextOwnerRecordId('VND-', now);
   const [ins, gate] = await auth.db.batch([
     auth.db.prepare(`
       INSERT INTO owner_vendors(vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status, created_at_ms)
-      SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${AUTH}
+      SELECT ?, ?, ?, ?, ?, 0, 0, 'Active', ? WHERE ${auth.sql}
       RETURNING vendor_id
     `).bind(id, name, phone, address, notes, now, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!ins?.success || !gate?.success) throw new Error('Vendor create unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -479,12 +480,12 @@ export async function updateOwnerVendor(scope, { token, vendorId, payload } = {}
   const address = cleanText(payload?.address ?? '', 250);
   const notes = cleanText(payload?.notes ?? '', 500);
   if (!name || phone === null || address === null || notes === null) return { status: 'invalid', message: 'Valid Vendor details required.' };
-  const auth = await authContext(scope, token);
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
   const [upd, gate] = await auth.db.batch([
-    auth.db.prepare(`UPDATE owner_vendors SET vendor_name=?, phone=?, address=?, notes=? WHERE vendor_id=? AND ${AUTH} RETURNING vendor_id`)
+    auth.db.prepare(`UPDATE owner_vendors SET vendor_name=?, phone=?, address=?, notes=? WHERE vendor_id=? AND ${auth.sql} RETURNING vendor_id`)
       .bind(name, phone, address, notes, vendorId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Vendor update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -496,12 +497,12 @@ export async function setOwnerVendorStatus(scope, { token, vendorId, status } = 
   if (typeof vendorId !== 'string' || !ID_RE.test(vendorId) || !['Active', 'Inactive'].includes(status)) {
     return { status: 'invalid', message: 'Invalid Vendor ID or status.' };
   }
-  const auth = await authContext(scope, token);
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
   const [upd, gate] = await auth.db.batch([
-    auth.db.prepare(`UPDATE owner_vendors SET status=? WHERE vendor_id=? AND ${AUTH} RETURNING vendor_id`)
+    auth.db.prepare(`UPDATE owner_vendors SET status=? WHERE vendor_id=? AND ${auth.sql} RETURNING vendor_id`)
       .bind(status, vendorId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
   if (!upd?.success || !gate?.success) throw new Error('Vendor status unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -552,7 +553,7 @@ export async function recordOwnerVendorEntry(scope, {
   if (cleanNote === null) return { status: 'invalid', message: 'Invalid note.' };
 
   const isMoneyEntry = entryType === 'Vendor Pay' || entryType === 'Vendor Receipt';
-  const auth = await authContext(scope, token);
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
   const entryId = nextOwnerRecordId('VLE-', now);
@@ -585,7 +586,7 @@ export async function recordOwnerVendorEntry(scope, {
           WHERE v.vendor_id=? AND v.status='Active'
             AND v.${balanceCol} >= ?
             AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
-            AND ${AUTH}
+            AND ${auth.sql}
           RETURNING entry_id
         `).bind(
           entryId, date, entryType, amountPaisa, cleanNote, actorId, now,
@@ -595,7 +596,7 @@ export async function recordOwnerVendorEntry(scope, {
           UPDATE owner_vendors
           SET ${balanceCol} = ${balanceCol} - ?
           WHERE vendor_id=? AND status='Active' AND ${balanceCol} >= ?
-            AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+            AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
         `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId)
       );
       if (hasCashBook) {
@@ -610,7 +611,7 @@ export async function recordOwnerVendorEntry(scope, {
             )
             SELECT ?, NULL, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
             FROM owner_mvp_cash_sessions s
-            WHERE s.status='Open' AND ${AUTH}
+            WHERE s.status='Open' AND ${auth.sql}
               AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
             ORDER BY s.sequence DESC LIMIT 1
           `).bind(
@@ -636,7 +637,7 @@ export async function recordOwnerVendorEntry(scope, {
           WHERE v.vendor_id=? AND v.status='Active'
             AND v.${balanceCol} >= ?
             AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
-            AND ${AUTH}
+            AND ${auth.sql}
           RETURNING entry_id
         `).bind(
           entryId, date, entryType, amountPaisa, cleanBank, cleanNote, actorId, now,
@@ -646,7 +647,7 @@ export async function recordOwnerVendorEntry(scope, {
           UPDATE owner_vendors
           SET ${balanceCol} = ${balanceCol} - ?
           WHERE vendor_id=? AND status='Active' AND ${balanceCol} >= ?
-            AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+            AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
         `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId),
         auth.db.prepare(`
           INSERT INTO owner_bank_book(
@@ -654,7 +655,7 @@ export async function recordOwnerVendorEntry(scope, {
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+          WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
         `).bind(
           bankEntryId, cleanBank, date, entryType, debitPaisa, creditPaisa, entryId,
           entryType + ' ' + vendorId, cleanNote, actorId, now,
@@ -663,7 +664,7 @@ export async function recordOwnerVendorEntry(scope, {
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa + ?
-          WHERE account_id=? AND status='Active' AND ${AUTH}
+          WHERE account_id=? AND status='Active' AND ${auth.sql}
             AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
         `).bind(balDelta, cleanBank, ...auth.bindings, bankEntryId)
       );
@@ -671,7 +672,7 @@ export async function recordOwnerVendorEntry(scope, {
 
     stmts.push(
       auth.db.prepare(`
-        SELECT ${AUTH} AS allowed,
+        SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_vendors WHERE vendor_id=? AND status='Active') AS vendor_ok,
           EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
           EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
@@ -762,7 +763,7 @@ export async function recordOwnerVendorEntry(scope, {
       auth.db.prepare(`
         UPDATE owner_vendors SET payable_paisa = payable_paisa - ?
         WHERE vendor_id=? AND status='Active' AND payable_paisa >= ?
-          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+          AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
       `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId)
     );
   } else if (entryType === 'Vendor Issue') {
@@ -770,7 +771,7 @@ export async function recordOwnerVendorEntry(scope, {
       auth.db.prepare(`
         UPDATE owner_vendors SET receivable_paisa = receivable_paisa + ?
         WHERE vendor_id=? AND status='Active'
-          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+          AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
       `).bind(amountPaisa, vendorId, ...auth.bindings, entryId)
     );
   } else {
@@ -778,7 +779,7 @@ export async function recordOwnerVendorEntry(scope, {
       auth.db.prepare(`
         UPDATE owner_vendors SET receivable_paisa = receivable_paisa - ?
         WHERE vendor_id=? AND status='Active' AND receivable_paisa >= ?
-          AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+          AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
       `).bind(amountPaisa, vendorId, amountPaisa, ...auth.bindings, entryId)
     );
   }
@@ -790,7 +791,7 @@ export async function recordOwnerVendorEntry(scope, {
           UPDATE owner_mvp_product_stock
           SET quantity_micro = quantity_micro - ?
           WHERE product_id=? AND quantity_micro >= ?
-            AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+            AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
         `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, entryId)
       );
     } else {
@@ -798,7 +799,7 @@ export async function recordOwnerVendorEntry(scope, {
         auth.db.prepare(`
           INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
           SELECT ?, ?
-          WHERE ${AUTH} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
+          WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=?)
           ON CONFLICT(product_id) DO UPDATE
             SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
         `).bind(it.productId, it.qtyMicro, ...auth.bindings, entryId)
@@ -808,7 +809,7 @@ export async function recordOwnerVendorEntry(scope, {
 
   stmts.push(
     auth.db.prepare(`
-      SELECT ${AUTH} AS allowed,
+      SELECT ${auth.sql} AS allowed,
         EXISTS(SELECT 1 FROM owner_vendors WHERE vendor_id=? AND status='Active') AS vendor_ok
     `).bind(...auth.bindings, vendorId)
   );
