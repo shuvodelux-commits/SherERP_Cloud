@@ -186,7 +186,7 @@ export function Expenses() {
         }
       />
 
-      <p className="text-xs text-ink-500">{text('UI preview · changes stay in this browser session. Cash and ledger posting require backend integration.','শুধু প্রিভিউ। এই ব্রাউজারেই পরিবর্তন থাকবে; আসল ক্যাশ ও খাতায় লেনদেনের জন্য সার্ভার সংযোগ দরকার।')}</p>
+      {!isSherErpLiveModeActive() && <p className="text-xs text-ink-500">{text('UI preview · changes stay in this browser session. Cash and ledger posting require backend integration.','শুধু প্রিভিউ। এই ব্রাউজারেই পরিবর্তন থাকবে; আসল ক্যাশ ও খাতায় লেনদেনের জন্য সার্ভার সংযোগ দরকার।')}</p>}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {summary.map((item) => (
           <div key={item.label} className="rounded-xl border border-border bg-card px-4 py-3 shadow-card">

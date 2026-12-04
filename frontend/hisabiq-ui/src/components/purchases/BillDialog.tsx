@@ -54,8 +54,6 @@ type PaymentRow = {
   amount: string;
 };
 
-const suppliers = parties.filter((p) => p.roles.some((r) => r === 'Supplier' || r === 'Vendor'));
-const payees = parties.filter((p) => p.roles.some((r) => r === 'Payee' || r === 'Vendor'));
 const methods: StandardPaymentMethod[] = ['Cash', 'bKash', 'Nagad', 'Bank', 'Card'];
 const accountsByMethod: Record<StandardPaymentMethod, string[]> = {
   Cash: ['Cash counter'],
@@ -65,17 +63,21 @@ const accountsByMethod: Record<StandardPaymentMethod, string[]> = {
   Nagad: ['Nagad Merchant · 01819•••771'],
   'Mobile Banking': []
 };
-const stockProducts = products.filter((product) => product.kind !== 'Service');
 
-function productFor(line: PurchaseLine): Product {
-  return stockProducts.find((product) => product.id === line.productId) ?? stockProducts[0];
+function currentStockProducts(): Product[] {
+  return products.filter((product) => product.kind !== 'Service');
+}
+
+function productFor(line: PurchaseLine): Product | undefined {
+  const stock = currentStockProducts();
+  return stock.find((product) => product.id === line.productId) ?? stock[0];
 }
 
 function lineBaseQty(line: PurchaseLine): number {
   const product = productFor(line);
   const big = parseFloat(line.bigQty) || 0;
   const small = parseFloat(line.smallQty) || 0;
-  return product.altUnit ? big * product.altUnit.factor + small : small;
+  return product?.altUnit ? big * product.altUnit.factor + small : small;
 }
 
 function lineTotal(line: PurchaseLine): number {
@@ -84,13 +86,14 @@ function lineTotal(line: PurchaseLine): number {
 
 function quantityLabel(line: PurchaseLine): string {
   const product = productFor(line);
+  const unit = product?.unit ?? 'Pcs';
   const big = parseFloat(line.bigQty) || 0;
   const small = parseFloat(line.smallQty) || 0;
-  if (!product.altUnit) return `${small || 0} ${product.unit}`;
+  if (!product?.altUnit) return `${small || 0} ${unit}`;
   const parts: string[] = [];
   if (big) parts.push(`${big} ${product.altUnit.unit}`);
-  if (small) parts.push(`${small} ${product.unit}`);
-  return parts.length ? parts.join(' ') : `0 ${product.unit}`;
+  if (small) parts.push(`${small} ${unit}`);
+  return parts.length ? parts.join(' ') : `0 ${unit}`;
 }
 
 function newPaymentRow(seedIndex = 0, method: StandardPaymentMethod = 'Cash'): PaymentRow {
@@ -103,13 +106,14 @@ function newPaymentRow(seedIndex = 0, method: StandardPaymentMethod = 'Cash'): P
 }
 
 function newLine(seedIndex = 1): PurchaseLine {
-  const product = stockProducts[seedIndex % stockProducts.length];
+  const stock = currentStockProducts();
+  const product = stock.length > 0 ? stock[seedIndex % stock.length] : undefined;
   return {
     id: `line-${Date.now()}-${seedIndex}`,
-    productId: product.id,
-    bigQty: product.altUnit ? '1' : '',
-    smallQty: product.altUnit ? '0' : '1',
-    unitCost: String(product.purchasePrice),
+    productId: product?.id ?? '',
+    bigQty: product?.altUnit ? '1' : '',
+    smallQty: product?.altUnit ? '0' : '1',
+    unitCost: String(product?.purchasePrice ?? 0),
     serialText: '',
     batchNumber: '',
     manufactureDate: '',
@@ -120,10 +124,16 @@ function newLine(seedIndex = 1): PurchaseLine {
 export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, onSaveExpense, expense, onSaveCorrection }: BillDialogProps) {
   const {text,word,showHelper}=useUiCopy();
   const today = businessToday();
-  const [party, setParty] = useState(mode === 'purchase' ? suppliers[0].name : payees[0].name);
   const [partyOptions, setPartyOptions] = useState<Party[]>(() => availableParties().filter((item) => item.roles.some((role) => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor')));
+  const [party, setParty] = useState(() => {
+    const initialList = availableParties().filter((item) => item.roles.some((role) => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor'));
+    return initialList[0]?.name ?? '';
+  });
   const [categoryOptions, setCategoryOptions] = useState(availableExpenseCategories);
-  const [category, setCategory] = useState(expenseCategories[2]);
+  const [category, setCategory] = useState(() => {
+    const cats = availableExpenseCategories();
+    return cats[2] ?? cats[0] ?? expenseCategories[0] ?? '';
+  });
   const [date, setDate] = useState(today);
   const [backdateReason, setBackdateReason] = useState('');
   const [description, setDescription] = useState('');
@@ -193,7 +203,9 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   };
 
   const changeLineProduct = (id: string, name: string) => {
-    const product = stockProducts.find((item) => item.name === name) ?? stockProducts[0];
+    const stock = currentStockProducts();
+    const product = stock.find((item) => item.name === name) ?? stock[0];
+    if (!product) return;
     setLines((current) =>
       current.map((line) =>
         line.id === id
@@ -263,6 +275,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
       const enteredAcrossLines: string[] = [];
       for (const line of lines.filter((item) => lineBaseQty(item) > 0)) {
         const product = productFor(line);
+        if (!product) continue;
         const serials = normalizeSerials(line.serialText);
         const duplicate = duplicateSerials(serials, [...existingSerials, ...enteredAcrossLines]);
         if (duplicate.length) {
@@ -290,7 +303,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
       }
       const items = lines
         .filter((line) => lineBaseQty(line) > 0)
-        .map((line) => `${productFor(line).name} · ${quantityLabel(line)}`)
+        .map((line) => `${productFor(line)?.name ?? 'Item'} · ${quantityLabel(line)}`)
         .join(', ');
 
       onSavePurchase({
@@ -404,6 +417,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
             <div className="divide-y divide-border">
               {lines.map((line, index) => {
                 const product = productFor(line);
+                if (!product) return null;
                 const total = lineTotal(line);
                 return (
                   <div key={line.id} className="grid gap-2 p-3 lg:grid-cols-[1.7fr_1.25fr_120px_120px_32px] lg:items-end">
@@ -413,7 +427,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
                         className="mt-1"
                         value={product.name}
                         onChange={(event) => changeLineProduct(line.id, event.target.value)}
-                        options={stockProducts.filter((item) => item.active).map((item) => item.name)}
+                        options={currentStockProducts().filter((item) => item.active).map((item) => item.name)}
                       />
                     </label>
 
