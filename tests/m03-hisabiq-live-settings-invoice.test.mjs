@@ -138,3 +138,31 @@ test('PR #997 TenantSettingsPage imports isSherErpLiveModeActive and TopBar/Prov
   assert.match(provSrc, /const ownerEntry = \{/);
   assert.match(provSrc, /next\.sections\.team\.employees = \[ownerEntry, \.\.\.staffEntries\]/);
 });
+
+test('PR #998 BillDialog handles empty live parties/products safely, Expenses gates preview copy, and Settings matches ERP 1440px layout', () => {
+  const billSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/purchases/BillDialog.tsx', import.meta.url),
+    'utf8',
+  );
+  const expSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/pages/Expenses.tsx', import.meta.url),
+    'utf8',
+  );
+  const setPageSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/settings/TenantSettingsPage.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // BillDialog must never throw TypeError on empty live parties or products
+  assert.doesNotMatch(billSrc, /suppliers\[0\]\.name/);
+  assert.doesNotMatch(billSrc, /payees\[0\]\.name/);
+  assert.match(billSrc, /function currentStockProducts/);
+
+  // Expenses gates preview banner in live mode
+  assert.match(expSrc, /!isSherErpLiveModeActive\(\) && <p className="text-xs text-ink-500">/);
+
+  // Settings uses standard 1440px ERP container, PageHeader compact, and consistent grid gap/sidebar width
+  assert.match(setPageSrc, /max-w-\[1440px\] space-y-3 sm:space-y-4/);
+  assert.match(setPageSrc, /<PageHeader/);
+  assert.match(setPageSrc, /gap-3 sm:gap-4 lg:grid-cols-\[260px_minmax\(0,1fr\)\] xl:grid-cols-\[280px_minmax\(0,1fr\)\]/);
+});

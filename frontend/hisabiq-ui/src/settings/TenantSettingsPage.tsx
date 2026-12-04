@@ -24,6 +24,7 @@ import type { ModuleViews } from "./moduleViews";
 import { OutputDesignSettings } from "./OutputDesignSettings";
 import { matchesSearch as fuzzyMatch } from "../utils/fuzzySearch";
 import { AppSelect } from "../components/AppSelect";
+import { PageHeader } from "../components/PageHeader";
 import {
   useEffect,
   useLayoutEffect,
@@ -1588,23 +1589,20 @@ export function TenantSettingsPage() {
     setPendingMagicUrl(url);
   };
   return (
-    <div className={`erp-settings mx-auto min-w-0 max-w-[1280px] space-y-5 ${['team','sessions','activity','offline'].includes(activeId ?? '') ? 'overflow-x-hidden' : ''}`} data-settings-magic-patterns="t6q3mxi6nhuak3qjvx8cwn">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold text-ink">
-            Settings <span className="font-bn text-sm font-normal text-ink-500">সেটিংস</span>
-          </h1>
-          <p className="text-[13px] text-ink-500">
-            {isSherErpLiveModeActive() ? `${user?.name ?? 'Owner'} · Live business settings synced with your SherERP cloud database.` : `${user?.name ?? 'HisabIQ user'} · Settings are stored for this business in the browser. Sign-in, PIN, SMS and billing require the HisabIQ server.`}
-          </p>
-        </div>
-        {canManage(state, actorId, 'export') && (
+    <div className={`erp-settings mx-auto min-w-0 max-w-[1440px] space-y-3 sm:space-y-4 ${['team','sessions','activity','offline'].includes(activeId ?? '') ? 'overflow-x-hidden' : ''}`} data-settings-magic-patterns="t6q3mxi6nhuak3qjvx8cwn">
+      <PageHeader
+        compact
+        showModuleSettings={false}
+        title="Settings"
+        titleBn="সেটিংস"
+        description={isSherErpLiveModeActive() ? `${user?.name ?? 'Owner'} · Live business settings synced with your SherERP cloud database.` : `${user?.name ?? 'HisabIQ user'} · Settings are stored for this business in the browser. Sign-in, PIN, SMS and billing require the HisabIQ server.`}
+        actions={canManage(state, actorId, 'export') ? (
           <Button onClick={() => downloadSettings('hisabiq-settings.json', JSON.stringify(state, null, 2))} title="Download settings JSON only; not a full ERP data backup">
             <Save className="size-4" /> Settings backup
           </Button>
-        )}
-      </div>
-      <div className="grid min-w-0 gap-5 lg:grid-cols-[210px_minmax(0,1fr)]">
+        ) : undefined}
+      />
+      <div className="grid min-w-0 gap-3 sm:gap-4 lg:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[280px_minmax(0,1fr)]">
         <SettingsNav activeId={isHome ? null : activeId} urlFor={urlFor} onNavigate={onMagicNavigate} />
         <div className="min-w-0">
           {isHome ? (
