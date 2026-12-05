@@ -29,6 +29,9 @@ function normalizeTemplate(raw?: string): InvoiceDesign["template"] {
   const lower = (raw || "").trim().toLowerCase();
   if (lower === "classic") return "Classic";
   if (lower === "compact") return "Compact";
+  if (lower === "modern") return "Modern";
+  if (lower === "elegant") return "Elegant";
+  if (lower === "bold") return "Bold";
   return "Standard";
 }
 
@@ -36,7 +39,7 @@ function normalizePaper(raw?: string): InvoiceDesign["paper"] {
   const lower = (raw || "").trim().toLowerCase();
   if (lower === "58 mm" || lower === "58mm") return "58 mm";
   if (lower === "80 mm" || lower === "80mm") return "80 mm";
-  if (lower === "business pad") return "Business Pad";
+  if (lower === "business pad" || lower === "pad") return "Business Pad";
   return "A4";
 }
 
@@ -46,25 +49,50 @@ export function buildBrandingFromHydratedSettings(
 ): ReceiptBranding {
   const defaults = invoiceDesignDefaults();
   const safeLogo = sanitizePrintLogoUri(live.invoiceLogo);
-  const paper = paperOverride ?? normalizePaper(live.invoicePaper);
-  const language: InvoiceDesign["language"] = live.showBangla
-    ? "English + Bangla"
-    : "English";
-  const footer = live.invoiceFooter || defaults.footer;
+  const v2 = live.invoiceStudioDesign;
+  const paper = paperOverride ?? normalizePaper(v2?.paper ?? live.invoicePaper);
+  const language: InvoiceDesign["language"] =
+    v2?.lang === "bn" || live.invoiceLanguage === "Bangla"
+      ? "Bangla"
+      : v2?.lang === "en" || live.invoiceLanguage === "English"
+        ? "English"
+        : live.showBangla
+          ? "English + Bangla"
+          : "English";
+  const footer = (v2?.footer ?? live.invoiceFooter) || defaults.footer;
+  const c = v2?.content;
   return {
     name: live.shopName || "My Business",
     nameBn: live.shopNameBn || "",
     address: live.address || "",
     phone: live.phone || "",
     logo: safeLogo,
-    showLogo: Boolean(safeLogo),
+    showLogo: c ? Boolean(c.logo) : Boolean(safeLogo),
     footer,
     design: {
       ...defaults,
-      template: normalizeTemplate(live.invoiceTemplate),
+      template: normalizeTemplate(v2?.design ?? live.invoiceTemplate),
+      accent: v2?.accent || "#0d7c74",
+      topOffset: typeof v2?.padOffset === "number" ? v2.padOffset : defaults.topOffset,
       language,
       paper,
-      showLogo: Boolean(safeLogo),
+      showLogo: c ? Boolean(c.logo) : Boolean(safeLogo),
+      ...(c ? {
+        showBusiness: Boolean(c.businessInfo),
+        showCustomer: Boolean(c.customer),
+        showPhone: Boolean(c.phone),
+        showAddress: Boolean(c.address),
+        showSku: Boolean(c.sku),
+        showDiscount: Boolean(c.discount),
+        showPayments: Boolean(c.payments),
+        showDue: Boolean(c.due),
+        showWords: Boolean(c.amountWords),
+        showSignatures: Boolean(c.signatures),
+        showSerial: Boolean(c.serial),
+        showWarranty: Boolean(c.warranty),
+        showServedBy: Boolean(c.servedBy),
+        showTerms: Boolean(c.terms),
+      } : {}),
       footer,
     },
   };

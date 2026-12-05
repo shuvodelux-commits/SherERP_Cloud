@@ -13,7 +13,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ChevronDown, Download, Printer, RefreshCw, RotateCcw, Search } from 'lucide-react';
-import { Button } from '../MagicUi';
+import { Button } from '../invoice/Ui';
 import { Select, Tag } from './SessionsUi';
 import { Input } from '../../../components/Input';
 import { SettingCard } from '../../ui';

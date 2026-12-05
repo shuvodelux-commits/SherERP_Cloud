@@ -4,7 +4,7 @@ import { SettingsToggle } from './SettingsToggle';
 import { AppSelect } from '../../components/AppSelect';
 import { Input, SettingCard, SettingsField } from '../ui';
 import { SaveBar } from './SaveBar';
-import { Button, Modal } from './MagicUi';
+import { Button, Modal } from './invoice/Ui';
 import { sourceSettingsFields, type SettingField } from './sourceFields';
 import {useTenantSettings} from '../TenantSettingsProvider';
 import {canManage} from '../model';

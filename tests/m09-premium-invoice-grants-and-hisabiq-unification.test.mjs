@@ -18,7 +18,26 @@ import {
 import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.js';
 import { registerOwnerInvoiceProfileRoutes } from '../src/modules/m09-owner-invoice-profile-routes.js';
 import { defaultInvoiceProfile } from '../src/modules/m09-owner-invoice-profile.js';
+import { INVOICE_DESIGN_V2_KEY } from '../src/db/m03-owner-settings.js';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
+
+const BASE_V2_CONTENT = {
+  logo: true,
+  businessInfo: true,
+  customer: true,
+  phone: true,
+  address: false,
+  sku: false,
+  discount: true,
+  payments: true,
+  due: true,
+  amountWords: true,
+  signatures: true,
+  serial: false,
+  warranty: true,
+  servedBy: true,
+  terms: true,
+};
 
 async function openControlDbWithShop() {
   const sqlite = new DatabaseSync(':memory:');
@@ -40,7 +59,6 @@ async function openControlDbWithShop() {
   for (const file of files) {
     sqlite.exec(readFileSync(file, 'utf8'));
   }
-  // Idempotent re-apply of 0015
   sqlite.exec(readFileSync('staging-migrations/platform-onboarding/0015_platform_shop_feature_grants.sql', 'utf8'));
 
   const now = Date.now();
@@ -77,27 +95,23 @@ test('Control D1 0015: Super Admin grant/revoke invoices.premium, expiry enforce
   const h = await openControlDbWithShop();
   try {
     const now = Date.now();
-
-    // Default fail-closed: locked before grant
     const initial = await readShopEntitlementsFromControlDb(h.controlDb, h.shopId, { nowMs: now });
     assert.equal(initial.tableReady, true);
     assert.equal(initial.premiumInvoiceUnlocked, false);
 
-    // Unauthorized token denied
     const denied = await setPlatformShopFeatureGrant(h.controlDb, 'bad-token', {
       shopId: h.shopId,
       enabled: true,
     });
     assert.equal(denied.status, 'denied');
 
-    // Grant 30-day TRIAL
     const granted = await setPlatformShopFeatureGrant(h.controlDb, h.adminToken, {
       shopId: h.shopId,
       featureKey: PREMIUM_INVOICE_FEATURE,
       enabled: true,
       grantType: 'TRIAL',
       days: 30,
-      reason: 'Customer requested Classic invoice trial',
+      reason: 'Customer requested Modern & Bold invoice trial',
       nowMs: now,
     });
     assert.equal(granted.status, 'granted');
@@ -105,16 +119,13 @@ test('Control D1 0015: Super Admin grant/revoke invoices.premium, expiry enforce
     assert.equal(granted.businessName, 'Kathmahal Tiles');
     assert.ok(granted.expiresAtMs > now);
 
-    // Active before expiry
     const active = await readShopEntitlementsFromControlDb(h.controlDb, h.shopId, { nowMs: now + 1000 });
     assert.equal(active.premiumInvoiceUnlocked, true);
     assert.equal(active.grantType, 'TRIAL');
 
-    // Automatically locked after expiry
     const expired = await readShopEntitlementsFromControlDb(h.controlDb, h.shopId, { nowMs: granted.expiresAtMs + 1 });
     assert.equal(expired.premiumInvoiceUnlocked, false);
 
-    // Upgrade to lifetime GRANT
     const lifetime = await setPlatformShopFeatureGrant(h.controlDb, h.adminToken, {
       shopId: h.shopId,
       enabled: true,
@@ -127,7 +138,6 @@ test('Control D1 0015: Super Admin grant/revoke invoices.premium, expiry enforce
     assert.equal(lifetime.expiresAtMs, null);
     assert.equal((await readShopEntitlementsFromControlDb(h.controlDb, h.shopId, { nowMs: now + 999_999_999 })).premiumInvoiceUnlocked, true);
 
-    // Revoke grant
     const revoked = await setPlatformShopFeatureGrant(h.controlDb, h.adminToken, {
       shopId: h.shopId,
       enabled: false,
@@ -137,14 +147,12 @@ test('Control D1 0015: Super Admin grant/revoke invoices.premium, expiry enforce
     assert.equal(revoked.status, 'revoked');
     assert.equal((await readShopEntitlementsFromControlDb(h.controlDb, h.shopId, { nowMs: now + 4000 })).premiumInvoiceUnlocked, false);
 
-    // List grants + audit trail (3 immutable events: GRANT, GRANT, REVOKE)
     const listed = await listPlatformShopFeatureGrants(h.controlDb, h.adminToken, { shopId: h.shopId });
     assert.equal(listed.status, 'ok');
     assert.equal(listed.grants.length, 1);
     assert.equal(listed.grants[0].active, false);
     assert.equal(listed.events.length, 3);
 
-    // Audit log is immutable (triggers reject UPDATE and DELETE)
     assert.throws(() => h.sqlite.exec("UPDATE platform_shop_feature_grant_events SET reason='tampered'"), /immutable/i);
     assert.throws(() => h.sqlite.exec('DELETE FROM platform_shop_feature_grant_events'), /immutable/i);
   } finally {
@@ -152,11 +160,10 @@ test('Control D1 0015: Super Admin grant/revoke invoices.premium, expiry enforce
   }
 });
 
-test('Control Center HTTP routes & Owner invoice routes enforce Premium Invoice permission grant end-to-end', async () => {
+test('Control Center HTTP routes & Owner 6-design invoice routes enforce Premium Invoice permission grant end-to-end', async () => {
   const control = await openControlDbWithShop();
   const shop = await openRealOwnerShopDb();
   try {
-    // Re-point control shop reservation to match shop.scope.shopId
     control.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
       .run(shop.scope.shopId, crypto.randomUUID(), 'Kathmahal Shop', 'super-admin-p6', Date.now() - 1000);
 
@@ -168,17 +175,14 @@ test('Control Center HTTP routes & Owner invoice routes enforce Premium Invoice 
       PLATFORM_OWNER_RECOVERY_ENABLED: 'true',
     };
 
-    // 1. /control HTML includes Premium Invoice Unlock panel
     const htmlRes = await adminApp.request('https://admin.example.test/control', {
       headers: { Cookie: `${PLATFORM_SESSION_COOKIE}=${control.adminToken}` },
     }, adminEnv);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /Premium Invoice Unlock \(Permission Grant\)/);
-    assert.match(html, /grant-premium-invoice-btn/);
-    assert.match(html, /revoke-premium-invoice-btn/);
+    assert.match(html, /Modern, Elegant, Bold/);
 
-    // 2. Owner routes before grant: GET invoice-design reports locked, POST Classic returns 403, POST Standard succeeds
     const ownerApp = new Hono();
     const ownerEnv = {
       CONTROL_DB: control.controlDb,
@@ -199,12 +203,59 @@ test('Control Center HTTP routes & Owner invoice routes enforce Premium Invoice 
       currentOwnerContext: ownerCtx,
     });
 
-    const beforeDesign = await ownerApp.request('https://owner.example.test/api/owner/settings/invoice-design', {}, ownerEnv);
-    assert.equal(beforeDesign.status, 200);
-    const beforeBody = await beforeDesign.json();
-    assert.equal(beforeBody.data.entitlements.premiumInvoiceUnlocked, false);
+    // Before grant: Standard + teal + 80mm succeeds (200), Modern / custom color / Business Pad return 403
+    const freeSave = await ownerApp.request('https://owner.example.test/api/owner/settings/invoice-design', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        design: {
+          design: 'standard',
+          paper: '80mm',
+          lang: 'bn',
+          accent: '#0d7c74',
+          padOffset: 30,
+          footer: 'ধন্যবাদ',
+          content: BASE_V2_CONTENT,
+        },
+      }),
+    }, ownerEnv);
+    assert.equal(freeSave.status, 200);
 
-    const lockedSave = await ownerApp.request('https://owner.example.test/api/owner/invoice-profile', {
+    const lockedModern = await ownerApp.request('https://owner.example.test/api/owner/settings/invoice-design', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        design: {
+          design: 'modern',
+          paper: 'a4',
+          lang: 'mixed',
+          accent: '#0d7c74',
+          padOffset: 30,
+          footer: '',
+          content: BASE_V2_CONTENT,
+        },
+      }),
+    }, ownerEnv);
+    assert.equal(lockedModern.status, 403);
+
+    const lockedColor = await ownerApp.request('https://owner.example.test/api/owner/settings/invoice-design', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        design: {
+          design: 'standard',
+          paper: 'a4',
+          lang: 'mixed',
+          accent: '#1d4ed8',
+          padOffset: 30,
+          footer: '',
+          content: BASE_V2_CONTENT,
+        },
+      }),
+    }, ownerEnv);
+    assert.equal(lockedColor.status, 403);
+
+    const lockedV1Classic = await ownerApp.request('https://owner.example.test/api/owner/invoice-profile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -212,19 +263,9 @@ test('Control Center HTTP routes & Owner invoice routes enforce Premium Invoice 
         profile: { ...defaultInvoiceProfile(), template: 'Classic' },
       }),
     }, ownerEnv);
-    assert.equal(lockedSave.status, 403);
+    assert.equal(lockedV1Classic.status, 403);
 
-    const lockedPadSave = await ownerApp.request('https://owner.example.test/api/owner/invoice-profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        expectedRevision: null,
-        profile: { ...defaultInvoiceProfile(), paper: 'Business Pad' },
-      }),
-    }, ownerEnv);
-    assert.equal(lockedPadSave.status, 403);
-
-    // 3. Super Admin unlocks invoices.premium via Control Center API
+    // Super Admin unlocks invoices.premium via Control Center API
     const grantRes = await adminApp.request('https://admin.example.test/api/platform/shops/feature-grants/set', {
       method: 'POST',
       headers: {
@@ -236,72 +277,87 @@ test('Control Center HTTP routes & Owner invoice routes enforce Premium Invoice 
         featureKey: 'invoices.premium',
         enabled: true,
         grantType: 'GRANT',
-        reason: 'Approved by owner',
+        reason: 'Approved 6-design HisabIQ invoice unlock',
       }),
     }, adminEnv);
     assert.equal(grantRes.status, 200);
 
-    // 4. Owner routes after grant: GET invoice-design reports unlocked, POST Classic + Business Pad succeeds (200)
+    // After grant: Bold + Royal Blue + Business Pad saves (200) and hydrates back via GET /api/owner/settings/invoice-design
+    const unlockedSave = await ownerApp.request('https://owner.example.test/api/owner/settings/invoice-design', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        design: {
+          design: 'bold',
+          paper: 'pad',
+          lang: 'mixed',
+          accent: '#1d4ed8',
+          padOffset: 45,
+          footer: 'কাঠমহল — ধন্যবাদ',
+          content: BASE_V2_CONTENT,
+        },
+      }),
+    }, ownerEnv);
+    assert.equal(unlockedSave.status, 200);
+
     const afterDesign = await ownerApp.request('https://owner.example.test/api/owner/settings/invoice-design', {}, ownerEnv);
     assert.equal(afterDesign.status, 200);
     const afterBody = await afterDesign.json();
     assert.equal(afterBody.data.entitlements.premiumInvoiceUnlocked, true);
-
-    const unlockedSave = await ownerApp.request('https://owner.example.test/api/owner/invoice-profile', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        expectedRevision: null,
-        profile: { ...defaultInvoiceProfile(), template: 'Classic', paper: 'Business Pad' },
-      }),
-    }, ownerEnv);
-    assert.equal(unlockedSave.status, 200);
-    const unlockedBody = await unlockedSave.json();
-    assert.equal(unlockedBody.data.profile.template, 'Classic');
-    assert.equal(unlockedBody.data.profile.paper, 'Business Pad');
+    const storedV2 = JSON.parse(afterBody.data.settings[INVOICE_DESIGN_V2_KEY]);
+    assert.equal(storedV2.design, 'bold');
+    assert.equal(storedV2.paper, 'pad');
+    assert.equal(storedV2.accent, '#1d4ed8');
+    assert.equal(storedV2.padOffset, 45);
   } finally {
     control.close();
     shop.close();
   }
 });
 
-test('hisabiq_ui Invoice Unification: duplicate magic/invoice removed and Settings renders only hisabiq_ui DocumentDesignSettings', () => {
+test('Unified 6-design hisabiq_ui Invoice System: plain legacy DocumentDesignSettings removed, all surfaces use 6-design InvoiceDocument', () => {
   assert.equal(
-    existsSync(new URL('../frontend/hisabiq-ui/src/settings/magic/invoice', import.meta.url)),
+    existsSync(new URL('../frontend/hisabiq-ui/src/settings/DocumentDesignSettings.tsx', import.meta.url)),
     false,
-    'Duplicate settings/magic/invoice directory must be removed',
+    'Plain legacy DocumentDesignSettings.tsx must be removed',
+  );
+  assert.equal(
+    existsSync(new URL('../frontend/hisabiq-ui/src/settings/magic/invoice/InvoiceStudio.tsx', import.meta.url)),
+    true,
+    '6-design hisabiq_ui InvoiceStudio must exist',
   );
 
   const settingsPage = readFileSync(
     new URL('../frontend/hisabiq-ui/src/settings/TenantSettingsPage.tsx', import.meta.url),
     'utf8',
   );
-  const connectedSettings = readFileSync(
-    new URL('../frontend/hisabiq-ui/src/integration/ConnectedSettingsWorkspace.tsx', import.meta.url),
+  const adapterDoc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/documents/InvoiceDocument.tsx', import.meta.url),
     'utf8',
   );
-  const docDesign = readFileSync(
-    new URL('../frontend/hisabiq-ui/src/settings/DocumentDesignSettings.tsx', import.meta.url),
+  const sixDesignDoc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/settings/magic/invoice/InvoiceDocument.tsx', import.meta.url),
     'utf8',
   );
-  const saasSeeds = readFileSync(
-    new URL('../frontend/hisabiq-ui/src/magic-saas/data/saasSeeds.ts', import.meta.url),
+  const studio = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/settings/magic/invoice/InvoiceStudio.tsx', import.meta.url),
+    'utf8',
+  );
+  const designs = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/settings/magic/invoice/invoiceDesigns.ts', import.meta.url),
     'utf8',
   );
 
-  assert.doesNotMatch(settingsPage, /magic\/invoice\/InvoiceStudio/);
-  assert.doesNotMatch(connectedSettings, /magic\/invoice\/InvoiceStudio/);
-  assert.match(settingsPage, /data-settings-hisabiq-invoices-page/);
-
-  // Only HisabIQ's 3 real templates exist; no Modern/Elegant/Bold Magic Patterns stubs
-  assert.match(docDesign, /template:\s*"Standard"/);
-  assert.match(docDesign, /template:\s*"Classic"/);
-  assert.match(docDesign, /template:\s*"Compact"/);
-  assert.doesNotMatch(docDesign, /Magic Patterns design/);
-  assert.match(docDesign, /uploadSherErpInvoiceLogo/);
-  assert.match(docDesign, /removeSherErpInvoiceLogo/);
-  assert.match(docDesign, /premiumInvoiceUnlocked/);
-
-  // SaaS Control Center catalog includes invoices.premium
-  assert.match(saasSeeds, /key:\s*'invoices\.premium'/);
+  assert.doesNotMatch(settingsPage, /DocumentDesignSettings/);
+  assert.match(settingsPage, /HisabiqInvoiceStudio/);
+  assert.match(adapterDoc, /settings\/magic\/invoice\/InvoiceDocument/);
+  assert.match(sixDesignDoc, /data-invoice-tile-spec/);
+  assert.match(sixDesignDoc, /data-invoice-tile-qty/);
+  assert.match(sixDesignDoc, /sanitizePrintLogoUri/);
+  assert.match(studio, /saveSherErpInvoiceDesignV2/);
+  assert.match(studio, /premiumInvoiceUnlocked/);
+  assert.match(studio, /printReceipt/);
+  for (const id of ['standard', 'classic', 'compact', 'modern', 'elegant', 'bold']) {
+    assert.ok(designs.includes(`id: '${id}'`), `Expected 6-design template '${id}'`);
+  }
 });
