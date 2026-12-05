@@ -188,8 +188,7 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
       stock:stockVal,
       stockDisplay,
       unitConfig,
-      tileSpec,
-      tileStock,
+      ...(tileSpec?{tileSpec,tileStock}:{}),
     };
   });
 
