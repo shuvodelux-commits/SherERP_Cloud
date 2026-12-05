@@ -1,5 +1,6 @@
 import {CLEAN_PRODUCT_SOURCE} from './m03-owner-product-create.js';
 import {formatCompoundStock, resolveUnitDisplayMeta} from '../modules/m05-product-unit-display.js';
+import {formatTileSpecRow, projectOwnerTileStock} from '../modules/m05-owner-tile-calculator.js';
 
 const MAX_PRODUCTS=1000;
 
@@ -13,16 +14,17 @@ function savedDecimal(value,{signed=false}={}){
 async function detectMetadataTables(DB){
   try{
     const res=await DB.prepare(
-      `SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_product_metadata','owner_category_metadata','owner_unit_metadata')`
+      `SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_product_metadata','owner_category_metadata','owner_unit_metadata','owner_product_tile_specs')`
     ).all();
     const names=new Set((res?.results||[]).map(r=>r?.name).filter(Boolean));
     return {
       productMeta:names.has('owner_product_metadata'),
       categoryMeta:names.has('owner_category_metadata'),
       unitMeta:names.has('owner_unit_metadata'),
+      tileSpecs:names.has('owner_product_tile_specs'),
     };
   }catch{
-    return {productMeta:false,categoryMeta:false,unitMeta:false};
+    return {productMeta:false,categoryMeta:false,unitMeta:false,tileSpecs:false};
   }
 }
 
@@ -88,7 +90,7 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
     : `SELECT category_id AS id, category_name AS name, '' AS nameBn, status
        FROM product_categories ORDER BY category_name COLLATE NOCASE, category_id`;
 
-  const [scope,products,units,categories]=await DB.batch([
+  const batchStmts=[
     DB.prepare(`SELECT (${CLEAN_PRODUCT_SOURCE}) AS clean, EXISTS(SELECT 1 FROM owner_product_create_receipts) AS hasReceipts`),
     DB.prepare(`SELECT products.product_id AS productId,products.product_name AS name,products.brand_text AS brand,
       products.category_name AS category,products.base_unit_name AS unit,products.barcode_text AS barcode,
@@ -98,9 +100,27 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
       WHERE products.is_deleted=0 ORDER BY products.product_name COLLATE NOCASE,products.product_id`),
     DB.prepare(unitsSql),
     DB.prepare(categoriesSql),
-  ]);
+  ];
+  if(meta.tileSpecs){
+    batchStmts.push(
+      DB.prepare(`SELECT product_id, enabled, length_text, width_text, dimension_unit,
+        pieces_per_box, box_unit_name, coverage_policy, manufacturer_sqft_per_box_text,
+        default_fulfillment, selling_pricing_unit, purchase_pricing_unit,
+        selling_sqft_price_paisa, purchase_sqft_price_paisa
+        FROM owner_product_tile_specs WHERE enabled=1`)
+    );
+  }
+  const batchRes=await DB.batch(batchStmts);
+  const [scope,products,units,categories,tileSpecRes]=batchRes;
   if(![scope,products,units,categories].every(result=>result.success)||scope.results[0]?.clean!==1)
     throw new Error('Operational catalog unavailable');
+  const tileSpecMap=new Map();
+  if(tileSpecRes?.success){
+    for(const tRow of tileSpecRes.results||[]){
+      const formatted=formatTileSpecRow(tRow);
+      if(formatted)tileSpecMap.set(tRow.product_id,formatted);
+    }
+  }
 
   const rawProducts=products.results||[];
   const categoryUsage=new Map();
@@ -156,6 +176,9 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
     const unitInfo=resolveUnitDisplayMeta(row.unit,unitMetaMap);
     const catInfo=categoryMetaMap.get(String(row.category||'').trim().toLowerCase());
     const stockDisplay=formatCompoundStock(stockVal,{baseUnit:row.unit,unitConfig,unitMetaMap});
+    const tileSpec=tileSpecMap.get(row.productId)||null;
+    const stockMicroNum=withMvpStock?Number(stockMicro||0):Math.round(Number(stockVal||0)*1_000_000);
+    const tileStock=tileSpec?projectOwnerTileStock(row.productId,tileSpec,stockMicroNum):null;
     return {
       ...row,
       nameBn:row.nameBn||'',
@@ -165,6 +188,7 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
       stock:stockVal,
       stockDisplay,
       unitConfig,
+      ...(tileSpec?{tileSpec,tileStock}:{}),
     };
   });
 

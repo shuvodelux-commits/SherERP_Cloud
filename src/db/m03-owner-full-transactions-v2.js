@@ -16,6 +16,7 @@
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.js';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
@@ -208,7 +209,7 @@ export async function postOwnerFullSaleV2(
   }
 
   const parsedLines = [];
-  let subtotalPaisa = 0;
+  let hasAnyTileRequest = false;
   for (let i = 0; i < rawItems.length; i += 1) {
     const it = rawItems[i];
     if (!it || typeof it !== 'object') return { status: 'invalid', message: `Invalid line item at index ${i}.` };
@@ -216,27 +217,101 @@ export async function postOwnerFullSaleV2(
     const productName = clean(String(it.name ?? it.productName ?? ''), 180) || productId;
     const unitName = clean(String(it.unit ?? it.unitName ?? 'pcs'), 32) || 'pcs';
     const serialNumber = clean(String(it.serialNumber ?? it.serial ?? ''), 120);
-    const qtyMicro = toMicro(it.qty ?? it.quantity);
-    const unitPricePaisa = toPaisa(it.rate ?? it.unitPrice ?? it.price, { allowZero: true });
-    if (productId === null || !productName || serialNumber === null || qtyMicro === null || unitPricePaisa === null) {
-      return { status: 'invalid', message: `Invalid product, quantity, or price at line ${i + 1}.` };
+    const tileRequest = it.tileRequest && typeof it.tileRequest === 'object' && !Array.isArray(it.tileRequest)
+      ? it.tileRequest
+      : null;
+    const tileSnapshot = it.tileSnapshot && typeof it.tileSnapshot === 'object' && !Array.isArray(it.tileSnapshot)
+      ? it.tileSnapshot
+      : null;
+
+    if (productId === null || !productName || serialNumber === null) {
+      return { status: 'invalid', message: `Invalid product or serial at line ${i + 1}.` };
     }
-    const computedLine = Math.round((qtyMicro / 1_000_000) * unitPricePaisa);
-    const lineTotalPaisa = it.lineTotal !== undefined ? toPaisa(it.lineTotal, { allowZero: true }) : computedLine;
-    if (lineTotalPaisa === null) return { status: 'invalid', message: `Invalid lineTotal at line ${i + 1}.` };
-    subtotalPaisa += lineTotalPaisa;
-    parsedLines.push({
-      lineNumber: i + 1,
-      productId,
-      productName,
-      unitName,
-      qtyMicro,
-      unitPricePaisa,
-      lineTotalPaisa,
-      serialNumber,
-    });
+
+    if (tileRequest) {
+      if (!productId) {
+        return { status: 'invalid', message: `Tile line #${i + 1} requires a valid productId.` };
+      }
+      hasAnyTileRequest = true;
+      const fallbackRate = it.rate !== undefined || it.unitPrice !== undefined || it.price !== undefined
+        ? toPaisa(it.rate ?? it.unitPrice ?? it.price, { allowZero: true })
+        : null;
+      if (fallbackRate === null && (it.rate !== undefined || it.unitPrice !== undefined || it.price !== undefined)) {
+        return { status: 'invalid', message: `Invalid rate at tile line ${i + 1}.` };
+      }
+      parsedLines.push({
+        lineNumber: i + 1,
+        productId,
+        productName,
+        unitName: 'Pcs',
+        qtyMicro: 0,
+        unitPricePaisa: 0,
+        lineTotalPaisa: 0,
+        serialNumber,
+        tileRequest,
+        fallbackRate,
+        tileSnapshot: null,
+      });
+    } else {
+      const qtyMicro = toMicro(it.qty ?? it.quantity);
+      const unitPricePaisa = toPaisa(it.rate ?? it.unitPrice ?? it.price, { allowZero: true });
+      if (qtyMicro === null || unitPricePaisa === null) {
+        return { status: 'invalid', message: `Invalid product, quantity, or price at line ${i + 1}.` };
+      }
+      const computedLine = Math.round((qtyMicro / 1_000_000) * unitPricePaisa);
+      const lineTotalPaisa = it.lineTotal !== undefined ? toPaisa(it.lineTotal, { allowZero: true }) : computedLine;
+      if (lineTotalPaisa === null) return { status: 'invalid', message: `Invalid lineTotal at line ${i + 1}.` };
+      parsedLines.push({
+        lineNumber: i + 1,
+        productId,
+        productName,
+        unitName,
+        qtyMicro,
+        unitPricePaisa,
+        lineTotalPaisa,
+        serialNumber,
+        tileRequest: null,
+        fallbackRate: null,
+        tileSnapshot,
+      });
+    }
   }
 
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+
+  if (hasAnyTileRequest) {
+    const hasTileSpecs = await hasTable(auth.db, 'owner_product_tile_specs');
+    if (!hasTileSpecs) {
+      return { status: 'invalid', message: 'Tile measurement specs table is not enabled on this shop.' };
+    }
+    for (const line of parsedLines) {
+      if (!line.tileRequest) continue;
+      const specRow = await auth.db.prepare(
+        `SELECT product_id, enabled, length_text, width_text, dimension_unit,
+                pieces_per_box, box_unit_name, coverage_policy, manufacturer_sqft_per_box_text,
+                default_fulfillment, selling_pricing_unit, purchase_pricing_unit,
+                selling_sqft_price_paisa, purchase_sqft_price_paisa
+         FROM owner_product_tile_specs WHERE product_id = ? AND enabled = 1 LIMIT 1`,
+      ).bind(line.productId).first();
+      const spec = formatTileSpecRow(specRow);
+      if (!spec) {
+        return { status: 'invalid', message: `Tile specification not found for ${line.productName}.` };
+      }
+      try {
+        const calc = computeOwnerTileLine(line.productId, spec, line.tileRequest, line.fallbackRate);
+        line.qtyMicro = calc.qtyMicro;
+        line.unitName = 'Pcs';
+        line.unitPricePaisa = calc.effectiveUnitPricePerPiecePaisa;
+        line.lineTotalPaisa = calc.lineTotalPaisa;
+        line.tileSnapshot = calc.snapshot;
+      } catch (err) {
+        return { status: 'invalid', message: err instanceof Error ? err.message : `Invalid tile calculation at line ${line.lineNumber}.` };
+      }
+    }
+  }
+
+  const subtotalPaisa = parsedLines.reduce((sum, l) => sum + l.lineTotalPaisa, 0);
   const discountPaisa = toPaisa(payload.discount ?? 0, { allowZero: true });
   if (discountPaisa === null || discountPaisa > subtotalPaisa) {
     return { status: 'invalid', message: 'Discount cannot exceed subtotal.' };
@@ -263,9 +338,6 @@ export async function postOwnerFullSaleV2(
     ? 'Multiple'
     : (rawLegs[0]?.method || (duePaisa > 0 ? 'Credit' : clean(String(payload.paymentMethod || 'Cash'), 40) || 'Cash'));
 
-  const auth = await authContext(scope, token, isStaff);
-  if (!auth) return { status: 'denied' };
-
   // Idempotent replay check
   const existing = await auth.db.prepare(
     'SELECT invoice_id, total_paisa, paid_paisa, due_paisa, cogs_paisa FROM owner_v2_sales WHERE operation_id = ? LIMIT 1',
@@ -289,6 +361,7 @@ export async function postOwnerFullSaleV2(
   const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
   const hasCustomerLedger = await hasTable(auth.db, 'owner_customer_ledger');
   const hasSerials = await hasTable(auth.db, 'owner_product_serials');
+  const hasSaleLineTiles = await hasTable(auth.db, 'owner_v2_sale_line_tiles');
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
 
   const lotDraws = [];
@@ -395,6 +468,16 @@ export async function postOwnerFullSaleV2(
         line.serialNumber, invoiceId, ...auth.bindings,
       ),
     );
+    if (line.tileSnapshot && hasSaleLineTiles) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_v2_sale_line_tiles(sale_sequence, line_number, tile_snapshot_json)
+          SELECT s.sequence, ?, ?
+          FROM owner_v2_sales s
+          WHERE s.invoice_id = ? AND ${auth.sql}
+        `).bind(line.lineNumber, JSON.stringify(line.tileSnapshot), invoiceId, ...auth.bindings),
+      );
+    }
     if (line.serialNumber && hasSerials) {
       stmts.push(
         auth.db.prepare(`
@@ -1115,15 +1198,30 @@ export async function readOwnerFullSalesV2(db, { limit = 200, includeVoided = fa
   const salesRows = salesRes?.results || [];
   if (salesRows.length === 0) return [];
 
-  const linesRes = await db.prepare(`
-    SELECT sale_sequence, line_number, product_id, product_name, unit_name,
-           quantity_micro, unit_price_paisa, unit_cost_paisa, line_total_paisa, serial_number
-    FROM owner_v2_sale_lines
-    ORDER BY sale_sequence DESC, line_number ASC LIMIT 2000
-  `).all();
+  const hasSaleLineTiles = await hasTable(db, 'owner_v2_sale_line_tiles');
+  const linesRes = hasSaleLineTiles
+    ? await db.prepare(`
+        SELECT l.sale_sequence, l.line_number, l.product_id, l.product_name, l.unit_name,
+               l.quantity_micro, l.unit_price_paisa, l.unit_cost_paisa, l.line_total_paisa, l.serial_number,
+               t.tile_snapshot_json
+        FROM owner_v2_sale_lines l
+        LEFT JOIN owner_v2_sale_line_tiles t
+          ON t.sale_sequence = l.sale_sequence AND t.line_number = l.line_number
+        ORDER BY l.sale_sequence DESC, l.line_number ASC LIMIT 2000
+      `).all()
+    : await db.prepare(`
+        SELECT sale_sequence, line_number, product_id, product_name, unit_name,
+               quantity_micro, unit_price_paisa, unit_cost_paisa, line_total_paisa, serial_number
+        FROM owner_v2_sale_lines
+        ORDER BY sale_sequence DESC, line_number ASC LIMIT 2000
+      `).all();
 
   const linesBySale = new Map();
   for (const l of linesRes?.results || []) {
+    let tileSnapshot = null;
+    if (typeof l.tile_snapshot_json === 'string' && l.tile_snapshot_json) {
+      try { tileSnapshot = JSON.parse(l.tile_snapshot_json); } catch { tileSnapshot = null; }
+    }
     const arr = linesBySale.get(l.sale_sequence) || [];
     arr.push({
       productId: l.product_id,
@@ -1134,6 +1232,7 @@ export async function readOwnerFullSalesV2(db, { limit = 200, includeVoided = fa
       unitCost: paisaToTk(l.unit_cost_paisa),
       lineTotal: paisaToTk(l.line_total_paisa),
       serialNumber: l.serial_number,
+      ...(tileSnapshot ? { tileSnapshot } : {}),
     });
     linesBySale.set(l.sale_sequence, arr);
   }

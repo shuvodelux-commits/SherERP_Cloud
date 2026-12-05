@@ -6,6 +6,7 @@
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { createOwnerProduct } from './m03-owner-product-create.js';
+import { normalizeOwnerTileSpec } from '../modules/m05-owner-tile-calculator.js';
 import {
   normalizeUnitConfig,
   validateUnitShortName,
@@ -116,6 +117,15 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
     return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid unit configuration.' };
   }
 
+  let normalizedTileSpec = null;
+  if (Object.hasOwn(input, 'tileSpec') && input.tileSpec !== null && input.tileSpec !== undefined) {
+    try {
+      normalizedTileSpec = normalizeOwnerTileSpec(input.tileSpec, input.unit ?? 'Pcs');
+    } catch (err) {
+      return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid tile specification.' };
+    }
+  }
+
   const rawOpeningStock = input.stock !== undefined && input.stock !== null && String(input.stock).trim() !== ''
     ? String(input.stock).trim()
     : '0';
@@ -144,11 +154,12 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
     return created;
   }
 
-  const tables = await existingTables(scope.shopDb, ['owner_product_metadata', 'owner_mvp_product_stock', 'owner_stock_movements']);
+  const tables = await existingTables(scope.shopDb, ['owner_product_metadata', 'owner_mvp_product_stock', 'owner_stock_movements', 'owner_product_tile_specs']);
   const needMeta = tables.has('owner_product_metadata') && Boolean(nameBn || normalizedConfig);
+  const needTileSpec = tables.has('owner_product_tile_specs') && Boolean(normalizedTileSpec);
   const needOpeningStock = openingMicro > 0 && tables.has('owner_mvp_product_stock');
   let persistedStockMicro = 0;
-  if (needMeta || needOpeningStock) {
+  if (needMeta || needTileSpec || needOpeningStock) {
     const auth = await authContext(scope, token);
     if (!auth) return { status: 'denied' };
     const nowMs = Date.now();
@@ -162,6 +173,39 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
             AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
           ON CONFLICT(product_id) DO NOTHING
         `).bind(created.id, nameBn, unitConfigJson, nowMs, ...auth.bindings, created.id)
+      );
+    }
+    if (needTileSpec) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_product_tile_specs(
+            product_id, enabled, length_text, width_text, dimension_unit,
+            pieces_per_box, box_unit_name, coverage_policy, manufacturer_sqft_per_box_text,
+            default_fulfillment, selling_pricing_unit, purchase_pricing_unit,
+            selling_sqft_price_paisa, purchase_sqft_price_paisa, updated_at_ms
+          )
+          SELECT ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql}
+            AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
+          ON CONFLICT(product_id) DO NOTHING
+        `).bind(
+          created.id,
+          normalizedTileSpec.length,
+          normalizedTileSpec.width,
+          normalizedTileSpec.dimensionUnit,
+          normalizedTileSpec.piecesPerBox,
+          normalizedTileSpec.boxUnitName,
+          normalizedTileSpec.coveragePolicy,
+          normalizedTileSpec.manufacturerSqftPerBox || '',
+          normalizedTileSpec.defaultFulfillment,
+          normalizedTileSpec.sellingPricingUnit,
+          normalizedTileSpec.purchasePricingUnit,
+          normalizedTileSpec.sellingSqftPricePaisa,
+          normalizedTileSpec.purchaseSqftPricePaisa,
+          nowMs,
+          ...auth.bindings,
+          created.id,
+        )
       );
     }
     if (needOpeningStock) {
@@ -223,6 +267,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
     id: created.id,
     nameBn,
     unitConfig: normalizedConfig,
+    tileSpec: normalizedTileSpec,
     stock: persistedStockMicro / MICRO,
   };
 }
@@ -258,10 +303,11 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
   }
 
   const hasUnitConfig = Object.hasOwn(payload, 'unitConfig');
+  const hasTileSpec = Object.hasOwn(payload, 'tileSpec');
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const tables = await existingTables(auth.db, ['owner_product_metadata', 'owner_mvp_product_stock', 'owner_stock_movements']);
+  const tables = await existingTables(auth.db, ['owner_product_metadata', 'owner_mvp_product_stock', 'owner_stock_movements', 'owner_product_tile_specs']);
   let normalizedConfig = null;
   if (hasUnitConfig && payload.unitConfig !== null) {
     let baseForValidation = requestedUnit;
@@ -275,6 +321,22 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
       normalizedConfig = normalizeUnitConfig(payload.unitConfig, baseForValidation);
     } catch (err) {
       return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid unit configuration.' };
+    }
+  }
+
+  let normalizedTileSpec = null;
+  if (hasTileSpec && payload.tileSpec !== null && payload.tileSpec !== undefined) {
+    let baseForTile = requestedUnit;
+    if (!baseForTile) {
+      const existingRow = await auth.db.prepare(
+        `SELECT base_unit_name FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
+      ).bind(productId).first().catch(() => null);
+      baseForTile = existingRow?.base_unit_name || 'pcs';
+    }
+    try {
+      normalizedTileSpec = normalizeOwnerTileSpec(payload.tileSpec, baseForTile);
+    } catch (err) {
+      return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid tile specification.' };
     }
   }
 
@@ -313,6 +375,66 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
     auth.db.prepare(`SELECT base_unit_name${existingStockCol} FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`).bind(productId),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ];
+
+  if (tables.has('owner_product_tile_specs') && hasTileSpec) {
+    const nowMs = Date.now();
+    if (normalizedTileSpec) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_product_tile_specs(
+            product_id, enabled, length_text, width_text, dimension_unit,
+            pieces_per_box, box_unit_name, coverage_policy, manufacturer_sqft_per_box_text,
+            default_fulfillment, selling_pricing_unit, purchase_pricing_unit,
+            selling_sqft_price_paisa, purchase_sqft_price_paisa, updated_at_ms
+          )
+          SELECT ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql}
+            AND EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0 AND (? IS NULL OR base_unit_name=?))
+            ${stockCasSql}
+          ON CONFLICT(product_id) DO UPDATE SET
+            enabled = 1,
+            length_text = excluded.length_text,
+            width_text = excluded.width_text,
+            dimension_unit = excluded.dimension_unit,
+            pieces_per_box = excluded.pieces_per_box,
+            box_unit_name = excluded.box_unit_name,
+            coverage_policy = excluded.coverage_policy,
+            manufacturer_sqft_per_box_text = excluded.manufacturer_sqft_per_box_text,
+            default_fulfillment = excluded.default_fulfillment,
+            selling_pricing_unit = excluded.selling_pricing_unit,
+            purchase_pricing_unit = excluded.purchase_pricing_unit,
+            selling_sqft_price_paisa = excluded.selling_sqft_price_paisa,
+            purchase_sqft_price_paisa = excluded.purchase_sqft_price_paisa,
+            updated_at_ms = excluded.updated_at_ms
+          WHERE ${auth.sql} ${stockCasSql}
+        `).bind(
+          productId,
+          normalizedTileSpec.length,
+          normalizedTileSpec.width,
+          normalizedTileSpec.dimensionUnit,
+          normalizedTileSpec.piecesPerBox,
+          normalizedTileSpec.boxUnitName,
+          normalizedTileSpec.coveragePolicy,
+          normalizedTileSpec.manufacturerSqftPerBox || '',
+          normalizedTileSpec.defaultFulfillment,
+          normalizedTileSpec.sellingPricingUnit,
+          normalizedTileSpec.purchasePricingUnit,
+          normalizedTileSpec.sellingSqftPricePaisa,
+          normalizedTileSpec.purchaseSqftPricePaisa,
+          nowMs,
+          ...auth.bindings, productId, requestedUnit, requestedUnit, ...stockCasBinds,
+          ...auth.bindings, ...stockCasBinds,
+        )
+      );
+    } else {
+      stmts.push(
+        auth.db.prepare(`
+          DELETE FROM owner_product_tile_specs
+          WHERE product_id=? AND ${auth.sql} ${stockCasSql}
+        `).bind(productId, ...auth.bindings, ...stockCasBinds)
+      );
+    }
+  }
 
   if (tables.has('owner_product_metadata') && (hasNameBn || hasUnitConfig)) {
     const nowMs = Date.now();
