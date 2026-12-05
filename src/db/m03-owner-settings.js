@@ -195,3 +195,50 @@ export async function saveOwnerInvoiceDesignV2(scope, { token, design } = {}) {
   if (res.status !== 'saved') return res;
   return { status: 'saved', design: val };
 }
+
+export const DASHBOARD_LAYOUT_V1_KEY = 'HisabIQ Dashboard Layout v1';
+const DASHBOARD_WIDGET_IDS = new Set([
+  'today-sales',
+  'receivable',
+  'payable',
+  'cash',
+  'gross-profit',
+  'low-stock',
+  'sales-trend',
+  'cashflow',
+  'recent-sales',
+  'dues',
+]);
+
+export function normalizeHisabiqDashboardLayoutV1(input) {
+  if (!Array.isArray(input) || input.length === 0 || input.length > DASHBOARD_WIDGET_IDS.size) {
+    return { ok: false, message: 'Dashboard layout must be a non-empty widget array.' };
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { ok: false, message: 'Invalid dashboard widget entry.' };
+    }
+    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (!DASHBOARD_WIDGET_IDS.has(id) || seen.has(id)) {
+      return { ok: false, message: `Invalid or duplicate dashboard widget: ${id || 'unknown'}.` };
+    }
+    if (typeof item.visible !== 'boolean') {
+      return { ok: false, message: `Invalid visibility flag for widget: ${id}.` };
+    }
+    seen.add(id);
+    normalized.push({ id, visible: item.visible });
+  }
+  return { ok: true, value: normalized };
+}
+
+export async function saveOwnerDashboardLayoutV1(scope, { token, layout } = {}) {
+  const checked = normalizeHisabiqDashboardLayoutV1(layout);
+  if (!checked.ok) return { status: 'invalid', message: checked.message };
+  const res = await applySettingsWrites(scope, token, [
+    { key: DASHBOARD_LAYOUT_V1_KEY, value: JSON.stringify(checked.value) },
+  ]);
+  if (res.status !== 'saved') return res;
+  return { status: 'saved', layout: checked.value };
+}
