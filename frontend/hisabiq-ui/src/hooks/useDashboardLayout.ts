@@ -19,19 +19,21 @@ function serialize(widgets: readonly DashboardWidget[]): SavedItem[] {
 
 function loadFromStorage(storageKey: string): DashboardWidget[] {
   try {
+    if (typeof localStorage === 'undefined') return [...defaultWidgets];
     const raw = localStorage.getItem(storageKey);
-    if (!raw) return defaultWidgets;
+    if (!raw) return [...defaultWidgets];
     return mergeDashboardLayout(defaultWidgets, JSON.parse(raw) as SherErpDashboardLayoutItem[]);
   } catch {
-    return defaultWidgets;
+    return [...defaultWidgets];
   }
 }
 
 function writeStorage(storageKey: string, items: readonly SavedItem[]): void {
   try {
+    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(storageKey, JSON.stringify(items));
   } catch {
-    // ignore storage quota errors
+    // ignore storage quota or security-mode errors
   }
 }
 
@@ -61,14 +63,18 @@ export function useDashboardLayout() {
     if (!liveMode || snapshot.status !== 'authenticated') return;
     let active = true;
     const mutationStart = localMutationCountRef.current;
-    void fetchSherErpDashboardLayout().then((res) => {
-      if (!active || localMutationCountRef.current !== mutationStart) return;
-      if ((res.source === 'live' || res.source === 'offline-cache') && res.layout) {
-        const merged = mergeDashboardLayout(defaultWidgets, res.layout);
-        setWidgets(merged);
-        writeStorage(storageKey, serialize(merged));
-      }
-    });
+    void fetchSherErpDashboardLayout()
+      .then((res) => {
+        if (!active || localMutationCountRef.current !== mutationStart) return;
+        if ((res.source === 'live' || res.source === 'offline-cache') && res.layout) {
+          const merged = mergeDashboardLayout(defaultWidgets, res.layout);
+          setWidgets(merged);
+          writeStorage(storageKey, serialize(merged));
+        }
+      })
+      .catch(() => {
+        // fail closed without throwing in synthetic/offline browser fixtures
+      });
     return () => {
       active = false;
     };
@@ -80,7 +86,9 @@ export function useDashboardLayout() {
     const payload = serialize(next);
     writeStorage(storageKey, payload);
     if (liveMode) {
-      void saveSherErpDashboardLayout(payload);
+      void saveSherErpDashboardLayout(payload).catch(() => {
+        // fail closed without throwing in synthetic/offline browser fixtures
+      });
     }
   };
 
@@ -107,7 +115,7 @@ export function useDashboardLayout() {
     setGroup(w.kind, reordered);
   };
 
-  const reset = () => commit(defaultWidgets);
+  const reset = () => commit([...defaultWidgets]);
 
   return { widgets, metrics, panels, setGroup, toggle, move, reset };
 }
