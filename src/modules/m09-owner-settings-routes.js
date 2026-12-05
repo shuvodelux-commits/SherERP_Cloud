@@ -13,6 +13,7 @@ import {
   normalizeHisabiqInvoiceDesignV2,
   isPremiumHisabiqInvoiceDesign,
   saveOwnerInvoiceDesignV2,
+  saveOwnerDashboardLayoutV1,
 } from '../db/m03-owner-settings.js';
 
 export function registerOwnerSettingsRoutes(
@@ -103,6 +104,24 @@ export function registerOwnerSettingsRoutes(
       if (result.status === 'denied') return denied(c);
       return unavailable(c, 'Invoice design save unavailable.');
     } catch { return unavailable(c, 'Invoice design save unavailable.'); }
+  });
+
+  app.post('/api/owner/settings/dashboard-layout', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const input = await readJsonBody(c);
+    if (!input) return c.json({ success: false, message: 'Invalid dashboard layout JSON.' }, 400);
+    try {
+      const result = await saveOwnerDashboardLayoutV1(ctx.scope, {
+        token: ctx.token,
+        layout: input.layout,
+      });
+      if (result.status === 'saved') return c.json({ success: true, data: { layout: result.layout } });
+      if (result.status === 'invalid') return c.json({ success: false, message: result.message }, 400);
+      if (result.status === 'denied') return denied(c);
+      return unavailable(c, 'Dashboard layout save unavailable.');
+    } catch { return unavailable(c, 'Dashboard layout save unavailable.'); }
   });
 
   app.post('/api/owner/settings/invoice-logo', protectLogin, limitLogoBody, async c => {

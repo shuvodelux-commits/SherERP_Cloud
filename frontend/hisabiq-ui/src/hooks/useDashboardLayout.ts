@@ -1,57 +1,113 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { defaultWidgets } from '../data/dashboard';
+import { useSession } from '../integration/SessionProvider';
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store';
+import {
+  dashboardLayoutStorageKey,
+  fetchSherErpDashboardLayout,
+  mergeDashboardLayout,
+  saveSherErpDashboardLayout,
+  type SherErpDashboardLayoutItem,
+} from '../integration/shererp-dashboard-layout';
 import type { DashboardWidget, DashboardWidgetId } from '../types/erp';
 
-const KEY = 'hisabiq.dashboard.layout.v1';
+type SavedItem = { id: DashboardWidgetId; visible: boolean };
 
-function load(): DashboardWidget[] {
+function serialize(widgets: readonly DashboardWidget[]): SavedItem[] {
+  return widgets.map(({ id, visible }) => ({ id, visible }));
+}
+
+function loadFromStorage(storageKey: string): DashboardWidget[] {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return defaultWidgets;
-    const saved = JSON.parse(raw) as {id: DashboardWidgetId;visible: boolean;}[];
-    const byId = new Map(defaultWidgets.map((w) => [w.id, w]));
-    const restored = saved.
-    filter((s) => byId.has(s.id)).
-    map((s) => ({ ...(byId.get(s.id) as DashboardWidget), visible: s.visible }));
-    const missing = defaultWidgets.filter((w) => !saved.some((s) => s.id === w.id));
-    return [...restored, ...missing];
+    return mergeDashboardLayout(defaultWidgets, JSON.parse(raw) as SherErpDashboardLayoutItem[]);
   } catch {
     return defaultWidgets;
   }
 }
 
-export function useDashboardLayout() {
-  const [widgets, setWidgets] = useState<DashboardWidget[]>(load);
+function writeStorage(storageKey: string, items: readonly SavedItem[]): void {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(items));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
+export function useDashboardLayout() {
+  const { mode, snapshot } = useSession();
+  const liveMode = mode === 'shererp' || isSherErpLiveModeActive();
+  const storageKey =
+    snapshot.status === 'authenticated'
+      ? dashboardLayoutStorageKey(snapshot.tenantId, snapshot.userId)
+      : dashboardLayoutStorageKey();
+
+  const [widgets, setWidgets] = useState<DashboardWidget[]>(() => loadFromStorage(storageKey));
+  const lastStorageKeyRef = useRef(storageKey);
+  const localMutationCountRef = useRef(0);
+
+  // Isolate cached layout when tenant/user identity changes
   useEffect(() => {
-    localStorage.setItem(KEY, JSON.stringify(widgets.map(({ id, visible }) => ({ id, visible }))));
-  }, [widgets]);
+    if (lastStorageKeyRef.current !== storageKey) {
+      lastStorageKeyRef.current = storageKey;
+      localMutationCountRef.current = 0;
+      setWidgets(loadFromStorage(storageKey));
+    }
+  }, [storageKey]);
+
+  // Hydrate saved dashboard widget layout from D1 settings in live SherERP mode
+  useEffect(() => {
+    if (!liveMode || snapshot.status !== 'authenticated') return;
+    let active = true;
+    const mutationStart = localMutationCountRef.current;
+    void fetchSherErpDashboardLayout().then((res) => {
+      if (!active || localMutationCountRef.current !== mutationStart) return;
+      if ((res.source === 'live' || res.source === 'offline-cache') && res.layout) {
+        const merged = mergeDashboardLayout(defaultWidgets, res.layout);
+        setWidgets(merged);
+        writeStorage(storageKey, serialize(merged));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [liveMode, snapshot.status, storageKey]);
+
+  const commit = (next: DashboardWidget[]) => {
+    localMutationCountRef.current += 1;
+    setWidgets(next);
+    const payload = serialize(next);
+    writeStorage(storageKey, payload);
+    if (liveMode) {
+      void saveSherErpDashboardLayout(payload);
+    }
+  };
 
   const metrics = widgets.filter((w) => w.kind === 'metric');
   const panels = widgets.filter((w) => w.kind === 'panel');
 
   const setGroup = (kind: 'metric' | 'panel', next: DashboardWidget[]) => {
-    setWidgets(kind === 'metric' ? [...next, ...panels] : [...metrics, ...next]);
+    commit(kind === 'metric' ? [...next, ...panels] : [...metrics, ...next]);
   };
 
-  const toggle = (id: DashboardWidgetId) =>
-  setWidgets((ws) => ws.map((w) => w.id === id ? { ...w, visible: !w.visible } : w));
+  const toggle = (id: DashboardWidgetId) => {
+    commit(widgets.map((w) => (w.id === id ? { ...w, visible: !w.visible } : w)));
+  };
 
   const move = (id: DashboardWidgetId, dir: -1 | 1) => {
     const w = widgets.find((x) => x.id === id);
     if (!w) return;
-    const group = w.kind === 'metric' ? [...metrics] : [...panels];
-    const visible = group.filter((g) => g.visible);
-    const vi = visible.findIndex((g) => g.id === id);
-    const target = visible[vi + dir];
-    if (!target) return;
-    const a = group.findIndex((g) => g.id === id);
-    const b = group.findIndex((g) => g.id === target.id);
-    [group[a], group[b]] = [group[b], group[a]];
-    setGroup(w.kind, group);
+    const group = widgets.filter((x) => x.kind === w.kind);
+    const idx = group.findIndex((x) => x.id === id);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= group.length) return;
+    const reordered = [...group];
+    [reordered[idx], reordered[target]] = [reordered[target], reordered[idx]];
+    setGroup(w.kind, reordered);
   };
 
-  const reset = () => setWidgets(defaultWidgets);
+  const reset = () => commit(defaultWidgets);
 
   return { widgets, metrics, panels, setGroup, toggle, move, reset };
 }
