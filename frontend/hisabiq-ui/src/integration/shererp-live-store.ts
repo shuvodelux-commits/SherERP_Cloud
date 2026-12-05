@@ -64,6 +64,7 @@ import {
   type QuoteStatus,
 } from '../quotations/quotePreviewStore.ts';
 import type { ProductTileSpec, TileLineSnapshot, TileStockProjection } from '../utils/tileMath.ts';
+import type { InvoiceDesignSettings } from '../settings/magic/invoice/invoiceState.ts';
 import { warrantyCases } from '../data/warranty.ts';
 import { accountingSources } from '../data/accounting.ts';
 import { auditSourceRecords } from '../data/auditLedger.ts';
@@ -188,6 +189,7 @@ export interface SherErpHydratedSettings {
   readonly invoiceLanguage?: 'English' | 'English + Bangla' | 'Bangla';
   readonly invoiceProfileRevision?: string | null;
   readonly invoiceProfileChecks?: Record<string, boolean>;
+  readonly invoiceStudioDesign?: InvoiceDesignSettings;
   readonly premiumInvoiceUnlocked?: boolean;
   readonly premiumInvoiceExpiresAtMs?: number | null;
   readonly invoiceFooter: string;
@@ -1638,6 +1640,18 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     if (s === 'false' || s === '0' || s === 'no') return false;
     return fallback;
   };
+  const rawV2Json = typeof dMap['HisabIQ Invoice Design v2'] === 'string' && dMap['HisabIQ Invoice Design v2'].trim()
+    ? dMap['HisabIQ Invoice Design v2']
+    : null;
+  let parsedV2Design: InvoiceDesignSettings | undefined;
+  if (rawV2Json) {
+    try {
+      const v2 = JSON.parse(rawV2Json);
+      if (v2 && typeof v2 === 'object' && !Array.isArray(v2) && typeof v2.design === 'string' && v2.content && typeof v2.content === 'object') {
+        parsedV2Design = v2 as InvoiceDesignSettings;
+      }
+    } catch { parsedV2Design = undefined; }
+  }
   const rawProfileJson = typeof dMap['HisabIQ Invoice Studio v1'] === 'string' && dMap['HisabIQ Invoice Studio v1'].trim()
     ? dMap['HisabIQ Invoice Studio v1']
     : null;
@@ -1654,16 +1668,16 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   const premiumInvoiceUnlocked = entObj ? Boolean(entObj.premiumInvoiceUnlocked) : false;
   const premiumInvoiceExpiresAtMs = entObj && typeof entObj.expiresAtMs === 'number' ? entObj.expiresAtMs : null;
 
-  const rawPaper = asString(parsedProfile?.paper ?? sMap['Receipt Size'] ?? dMap['Receipt Size'] ?? dMap['Invoice Paper Size']).toLowerCase();
+  const rawPaper = asString(parsedV2Design?.paper ?? parsedProfile?.paper ?? sMap['Receipt Size'] ?? dMap['Receipt Size'] ?? dMap['Invoice Paper Size']).toLowerCase();
   const invoicePaper: 'A4' | '80 mm' | '58 mm' | 'Business Pad' =
-    rawPaper === 'business pad'
+    rawPaper === 'business pad' || rawPaper === 'pad'
       ? 'Business Pad'
       : rawPaper === '58mm' || rawPaper === '58 mm'
         ? '58 mm'
         : rawPaper === '80mm' || rawPaper === '80 mm'
           ? '80 mm'
           : 'A4';
-  const rawLang = asString(parsedProfile?.language ?? dMap['Invoice Language']).trim();
+  const rawLang = asString(parsedV2Design?.lang ?? parsedProfile?.language ?? dMap['Invoice Language']).trim();
   const invoiceLanguage: 'English' | 'English + Bangla' | 'Bangla' =
     rawLang === 'English' || rawLang.toLowerCase() === 'en'
       ? 'English'
@@ -1689,11 +1703,12 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
     defaultBankAccount: asString(sMap['Default Bank Account']) || '',
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
-    invoiceTemplate: asString(parsedProfile?.template ?? dMap['Invoice Template']) || 'Standard',
+    invoiceTemplate: asString(parsedV2Design?.design ?? parsedProfile?.template ?? dMap['Invoice Template']) || 'Standard',
     invoicePaper,
     invoiceLanguage,
     invoiceProfileRevision: rawProfileJson,
     invoiceProfileChecks: parsedProfile?.checks,
+    invoiceStudioDesign: parsedV2Design,
     premiumInvoiceUnlocked,
     premiumInvoiceExpiresAtMs,
     invoiceFooter: asString(sMap['Invoice Footer'] ?? dMap['Invoice Footer']) || '',
@@ -2730,6 +2745,35 @@ export async function uploadSherErpInvoiceLogo(
   });
   if (res.ok && hydratedSettings) {
     hydratedSettings = { ...hydratedSettings, invoiceLogo: res.data?.dataUri || `data:${mimeType};base64,${base64}` };
+    notifySettingsSubscribers();
+  }
+  return res;
+}
+
+export async function saveSherErpInvoiceDesignV2(
+  design: InvoiceDesignSettings,
+): Promise<SherErpApiResult<{ design: InvoiceDesignSettings }>> {
+  const res = await sendOwnerJsonRequest<{ design: InvoiceDesignSettings }>('/api/owner/settings/invoice-design', {
+    design,
+  });
+  if (res.ok && hydratedSettings) {
+    const saved = res.data?.design ?? design;
+    const nextPaper: 'A4' | '80 mm' | '58 mm' | 'Business Pad' =
+      saved.paper === 'pad' ? 'Business Pad'
+        : saved.paper === '58mm' ? '58 mm'
+          : saved.paper === '80mm' ? '80 mm'
+            : 'A4';
+    const nextLanguage: 'English' | 'English + Bangla' | 'Bangla' =
+      saved.lang === 'en' ? 'English' : saved.lang === 'bn' ? 'Bangla' : 'English + Bangla';
+    hydratedSettings = {
+      ...hydratedSettings,
+      invoiceStudioDesign: saved,
+      invoiceTemplate: saved.design,
+      invoicePaper: nextPaper,
+      invoiceLanguage: nextLanguage,
+      invoiceFooter: saved.footer,
+      showBangla: saved.lang !== 'en',
+    };
     notifySettingsSubscribers();
   }
   return res;

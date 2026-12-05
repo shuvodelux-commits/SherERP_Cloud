@@ -10,6 +10,9 @@ import {
   updateOwnerSettings,
   uploadOwnerInvoiceLogo,
   removeOwnerInvoiceLogo,
+  normalizeHisabiqInvoiceDesignV2,
+  isPremiumHisabiqInvoiceDesign,
+  saveOwnerInvoiceDesignV2,
 } from '../db/m03-owner-settings.js';
 
 export function registerOwnerSettingsRoutes(
@@ -74,6 +77,32 @@ export function registerOwnerSettingsRoutes(
         : data;
       return c.json({ success: true, data: payload });
     } catch { return unavailable(c, 'Invoice design unavailable.'); }
+  });
+
+  app.post('/api/owner/settings/invoice-design', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const input = await readJsonBody(c);
+    if (!input) return c.json({ success: false, message: 'Invalid invoice design JSON.' }, 400);
+    const checked = normalizeHisabiqInvoiceDesignV2(input.design ?? input);
+    if (!checked.ok) return c.json({ success: false, message: checked.message }, 400);
+    if (isPremiumHisabiqInvoiceDesign(checked.value) && c.env?.CONTROL_DB) {
+      const ent = await readShopEntitlementsFromControlDb(c.env.CONTROL_DB, ctx.scope?.shopId);
+      if (ent.tableReady && !ent.premiumInvoiceUnlocked) {
+        return c.json({
+          success: false,
+          message: 'Premium invoice designs, custom colors, and Business Pad require a permission grant from SaaS Control Center.',
+        }, 403);
+      }
+    }
+    try {
+      const result = await saveOwnerInvoiceDesignV2(ctx.scope, { token: ctx.token, design: checked.value });
+      if (result.status === 'saved') return c.json({ success: true, data: { design: result.design } });
+      if (result.status === 'invalid') return c.json({ success: false, message: result.message }, 400);
+      if (result.status === 'denied') return denied(c);
+      return unavailable(c, 'Invoice design save unavailable.');
+    } catch { return unavailable(c, 'Invoice design save unavailable.'); }
   });
 
   app.post('/api/owner/settings/invoice-logo', protectLogin, limitLogoBody, async c => {

@@ -106,11 +106,15 @@ function connectedStorage(): Storage | null {
 function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSettings): TenantSettings {
   const next = structuredClone(base);
   const safeLogo = sanitizePrintLogoUri(live.invoiceLogo);
-  const templateLower = (live.invoiceTemplate || '').trim().toLowerCase();
+  const v2 = live.invoiceStudioDesign;
+  const templateLower = (v2?.design || live.invoiceTemplate || '').trim().toLowerCase();
   const designTemplate =
     templateLower === 'classic' ? 'Classic'
       : templateLower === 'compact' ? 'Compact'
-        : 'Standard';
+        : templateLower === 'modern' ? 'Modern'
+          : templateLower === 'elegant' ? 'Elegant'
+            : templateLower === 'bold' ? 'Bold'
+              : 'Standard';
   const designLang = live.invoiceLanguage ?? (live.showBangla ? 'English + Bangla' : 'English');
   const footer = live.invoiceFooter || next.sections.invoices.design.footer;
   const checks = live.invoiceProfileChecks;
@@ -138,12 +142,31 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   next.sections.invoices.footer = footer;
   next.sections.invoices.showBangla = designLang !== 'English';
   next.sections.invoices.showLogo = Boolean(safeLogo);
+  const c = v2?.content;
   next.sections.invoices.design = {
     ...next.sections.invoices.design,
     template: designTemplate,
+    accent: v2?.accent || '#0d7c74',
+    topOffset: typeof v2?.padOffset === 'number' ? v2.padOffset : next.sections.invoices.design.topOffset,
     language: designLang,
     paper: live.invoicePaper,
-    showLogo: Boolean(safeLogo),
+    showLogo: c ? Boolean(c.logo) : Boolean(safeLogo),
+    ...(c ? {
+      showBusiness: Boolean(c.businessInfo),
+      showCustomer: Boolean(c.customer),
+      showPhone: Boolean(c.phone),
+      showAddress: Boolean(c.address),
+      showSku: Boolean(c.sku),
+      showDiscount: Boolean(c.discount),
+      showPayments: Boolean(c.payments),
+      showDue: Boolean(c.due),
+      showWords: Boolean(c.amountWords),
+      showSignatures: Boolean(c.signatures),
+      showSerial: Boolean(c.serial),
+      showWarranty: Boolean(c.warranty),
+      showServedBy: Boolean(c.servedBy),
+      showTerms: Boolean(c.terms),
+    } : {}),
     ...(checks ? {
       showBusiness: Boolean(checks.business),
       showCustomer: Boolean(checks.customer),

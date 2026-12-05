@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { Lock, Plus } from 'lucide-react';
 import { AppSelect } from '../../components/AppSelect';
 import { SettingCard } from '../ui';
-import { Button, Modal } from './MagicUi';
+import { Button, Modal } from './invoice/Ui';
 import { useTenantSettings } from '../TenantSettingsProvider';
 import { SettingsToggle } from './SettingsToggle';
 import { useSession } from '../../integration/SessionProvider.tsx';

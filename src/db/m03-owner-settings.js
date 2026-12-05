@@ -110,3 +110,88 @@ export async function removeOwnerInvoiceLogo(scope, { token } = {}) {
   if (res.status !== 'saved') return res;
   return { status: 'removed' };
 }
+
+export const INVOICE_DESIGN_V2_KEY = 'HisabIQ Invoice Design v2';
+const DESIGN_V2_IDS = new Set(['standard', 'classic', 'compact', 'modern', 'elegant', 'bold']);
+const DESIGN_V2_PAPERS = new Set(['a4', '80mm', '58mm', 'pad']);
+const DESIGN_V2_LANGS = new Set(['en', 'mixed', 'bn']);
+const DESIGN_V2_HEX_RE = /^#[0-9a-f]{6}$/i;
+const DESIGN_V2_CONTENT_KEYS = [
+  'logo', 'businessInfo', 'customer', 'phone', 'address', 'sku', 'discount',
+  'payments', 'due', 'amountWords', 'signatures', 'serial', 'warranty', 'servedBy', 'terms',
+];
+const DEFAULT_ACCENT = '#0d7c74';
+
+export function normalizeHisabiqInvoiceDesignV2(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, message: 'Invalid invoice design payload.' };
+  }
+  const design = typeof input.design === 'string' ? input.design.trim().toLowerCase() : '';
+  const paper = typeof input.paper === 'string' ? input.paper.trim().toLowerCase() : '';
+  const lang = typeof input.lang === 'string' ? input.lang.trim().toLowerCase() : '';
+  const accent = typeof input.accent === 'string' && DESIGN_V2_HEX_RE.test(input.accent.trim())
+    ? input.accent.trim().toLowerCase()
+    : '';
+  const padOffset = Number(input.padOffset ?? 30);
+  const footer = typeof input.footer === 'string' ? input.footer.trim() : '';
+
+  if (!DESIGN_V2_IDS.has(design)) {
+    return { ok: false, message: 'Unsupported invoice design.' };
+  }
+  if (!DESIGN_V2_PAPERS.has(paper)) {
+    return { ok: false, message: 'Unsupported invoice paper size.' };
+  }
+  if (!DESIGN_V2_LANGS.has(lang)) {
+    return { ok: false, message: 'Unsupported invoice language.' };
+  }
+  if (!accent) {
+    return { ok: false, message: 'Brand color must be a valid hex color (#rrggbb).' };
+  }
+  if (!Number.isSafeInteger(padOffset) || padOffset < 0 || padOffset > 100) {
+    return { ok: false, message: 'Business Pad offset must be between 0 and 100 mm.' };
+  }
+  if (footer.length > 2000) {
+    return { ok: false, message: 'Invoice footer cannot exceed 2000 characters.' };
+  }
+  if (!input.content || typeof input.content !== 'object' || Array.isArray(input.content)) {
+    return { ok: false, message: 'Invoice content toggles are required.' };
+  }
+  const content = {};
+  for (const key of DESIGN_V2_CONTENT_KEYS) {
+    if (typeof input.content[key] !== 'boolean') {
+      return { ok: false, message: `Invalid invoice toggle: ${key}.` };
+    }
+    content[key] = input.content[key];
+  }
+
+  return {
+    ok: true,
+    value: { design, paper, lang, accent, padOffset, footer, content },
+  };
+}
+
+export function isPremiumHisabiqInvoiceDesign(normalized) {
+  return (
+    normalized.design !== 'standard' ||
+    normalized.paper === 'pad' ||
+    normalized.accent.toLowerCase() !== DEFAULT_ACCENT
+  );
+}
+
+export async function saveOwnerInvoiceDesignV2(scope, { token, design } = {}) {
+  const checked = normalizeHisabiqInvoiceDesignV2(design);
+  if (!checked.ok) return { status: 'invalid', message: checked.message };
+  const val = checked.value;
+  const receiptSize = val.paper === '58mm' ? '58mm' : val.paper === '80mm' ? '80mm' : 'A4';
+  const legacyTemplate = val.design.charAt(0).toUpperCase() + val.design.slice(1);
+  const writes = [
+    { key: INVOICE_DESIGN_V2_KEY, value: JSON.stringify(val) },
+    { key: 'Invoice Template', value: legacyTemplate },
+    { key: 'Receipt Size', value: receiptSize },
+    { key: 'Invoice Language', value: val.lang },
+    { key: 'Invoice Footer', value: val.footer },
+  ];
+  const res = await applySettingsWrites(scope, token, writes);
+  if (res.status !== 'saved') return res;
+  return { status: 'saved', design: val };
+}

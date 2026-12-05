@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import { Button, Modal } from '../MagicUi';
+import { Button, Modal } from '../invoice/Ui';
 
 type Props = { title: string; message: React.ReactNode; confirmLabel: string; danger?: boolean; onConfirm: () => void; onClose: () => void };
 

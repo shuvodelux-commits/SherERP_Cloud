@@ -10,7 +10,10 @@ export const invoiceSections = [
 export type InvoiceSection = (typeof invoiceSections)[number];
 export interface InvoiceDesign {
   version: 1;
-  template: "Standard" | "Classic" | "Compact";
+  template: "Standard" | "Classic" | "Compact" | "Modern" | "Elegant" | "Bold";
+  accent?: string;
+  showServedBy?: boolean;
+  showTerms?: boolean;
   language: "English" | "English + Bangla" | "Bangla";
   paper: "A4" | "80 mm" | "58 mm" | "Business Pad";
   orientation: "Portrait" | "Landscape";
@@ -73,14 +76,15 @@ export function validateInvoiceDesign(value: unknown): string | null {
     return "Invalid invoice design.";
   const d = value as InvoiceDesign,
     defaults = invoiceDesignDefaults();
-  if (Object.keys(d).some((k) => !(k in defaults)))
+  const optionalKeys = new Set(["accent", "showServedBy", "showTerms"]);
+  if (Object.keys(d).some((k) => !(k in defaults) && !optionalKeys.has(k)))
     return "Unknown invoice design field.";
   for (const [k, v] of Object.entries(defaults)) {
     if (typeof d[k as keyof InvoiceDesign] !== typeof v) return `Invalid ${k}.`;
   }
   if (
     d.version !== 1 ||
-    !["Standard", "Classic", "Compact"].includes(d.template) ||
+    !["Standard", "Classic", "Compact", "Modern", "Elegant", "Bold"].includes(d.template) ||
     !["English", "English + Bangla", "Bangla"].includes(d.language) ||
     !["A4", "80 mm", "58 mm", "Business Pad"].includes(d.paper) ||
     !["Portrait", "Landscape"].includes(d.orientation)

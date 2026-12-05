@@ -104,7 +104,8 @@ test('PR #1001 UI wiring: Product Tile Editor, Stock Display, POS Calculator, Li
   const unitsTs = readFileSync(new URL('../frontend/hisabiq-ui/src/utils/units.ts', import.meta.url), 'utf8');
   const cartTable = readFileSync(new URL('../frontend/hisabiq-ui/src/components/pos/CartTable.tsx', import.meta.url), 'utf8');
   const liveStore = readFileSync(new URL('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts', import.meta.url), 'utf8');
-  const invoiceDoc = readFileSync(new URL('../frontend/hisabiq-ui/src/documents/InvoiceDocument.tsx', import.meta.url), 'utf8');
+  const invoiceAdapter = readFileSync(new URL('../frontend/hisabiq-ui/src/documents/InvoiceDocument.tsx', import.meta.url), 'utf8');
+  const invoiceDoc = readFileSync(new URL('../frontend/hisabiq-ui/src/settings/magic/invoice/InvoiceDocument.tsx', import.meta.url), 'utf8');
   const receiptPreview = readFileSync(new URL('../frontend/hisabiq-ui/src/components/brand/ReceiptPreview.tsx', import.meta.url), 'utf8');
 
   assert.match(otherOptions, /TileSettings/);
@@ -114,6 +115,7 @@ test('PR #1001 UI wiring: Product Tile Editor, Stock Display, POS Calculator, Li
   assert.match(liveStore, /tileSpec/);
   assert.match(liveStore, /tileRequest/);
   assert.match(liveStore, /tileSnapshot/);
+  assert.match(invoiceAdapter, /settings\/magic\/invoice\/InvoiceDocument/);
   assert.match(invoiceDoc, /data-invoice-tile-spec/);
   assert.match(invoiceDoc, /data-invoice-tile-qty/);
   assert.match(receiptPreview, /l\.tileSnapshot/);

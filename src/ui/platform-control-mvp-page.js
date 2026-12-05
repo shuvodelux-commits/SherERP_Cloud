@@ -123,7 +123,7 @@ export function renderPlatformControlMvpHtml({
 
       <div class="panel">
         <h2>Premium Invoice Unlock (Permission Grant)</h2>
-        <p class="meta">Grant or revoke HisabIQ Premium Invoice templates (Classic, Compact &amp; Business Pad) for the Shop ID entered above. Leave duration at 0 for lifetime access.</p>
+        <p class="meta">Grant or revoke HisabIQ Premium Invoice designs (Classic, Compact, Modern, Elegant, Bold, custom brand colors &amp; Business Pad) for the Shop ID entered above. Leave duration at 0 for lifetime access.</p>
         <div class="row" style="margin-top:8px">
           <div>
             <label for="grant-days">Duration (Days · 0 = Lifetime)</label>

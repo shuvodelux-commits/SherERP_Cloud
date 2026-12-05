@@ -6,6 +6,7 @@ import { SettingsHome } from './magic/SettingsHome';
 import { GeneralSettingsSection as MagicGeneralSettingsSection } from './magic/GeneralSettingsSection';
 import { LiveSettingsSection, type LiveSection } from './magic/LiveSettingsSection';
 import { KhataPreview as MagicKhataPreview } from './magic/KhataPreview';
+import { InvoiceStudio as HisabiqInvoiceStudio } from './magic/invoice/InvoiceStudio';
 import { InterfaceSettings as MagicInterfaceSettings } from './magic/interface/InterfaceSettings';
 import { TeamSettings as MagicTeamSettings } from './magic/TeamSettings';
 import { DataSettings as MagicDataSettings } from './magic/DataSettings';
@@ -74,7 +75,6 @@ import {
 import { TeamSettings } from "./TeamSettings";
 import { DataSettings } from "./DataSettings";
 import { FinancialTerminologySettings } from "./FinancialTerminologySettings";
-import { DocumentDesignSettings } from "./DocumentDesignSettings";
 import type { FinancialDisplay } from "../financial-display/model";
 import { AccountSecuritySettings } from "./AccountSecuritySettings";
 import { RegionalCurrencySettings, TaxVatSettings, DocumentNumberingSettings } from "./CommerceSettingsPanels";
@@ -1280,12 +1280,9 @@ export function SettingsPageContent({
                   {section === "invoices" && (
                     <>
                       <div hidden={activeSubsection !== "invoice"}>
-                        <DocumentDesignSettings
-                          value={draft as SettingsSections["invoices"]}
-                          saved={state.sections.invoices}
-                          business={state.sections.business}
-                          disabled={!editable}
-                          onChange={setDraft}
+                        <HisabiqInvoiceStudio
+                          canEdit={editable}
+                          onDirtyChange={() => {}}
                         />
                       </div>
                       <div hidden={activeSubsection !== "numbering"}>
@@ -1552,6 +1549,8 @@ export function TenantSettingsPage() {
   const navigate = useNavigate();
   const { state, actorId } = useTenantSettings();
   const [magicDirty, setMagicDirty] = useState(false);
+  const [invoiceStudioDirty, setInvoiceStudioDirty] = useState(false);
+  const [showNumberingAndReports, setShowNumberingAndReports] = useState(false);
   const [interfaceMagicDirty, setInterfaceMagicDirty] = useState(false);
   const [teamMagicDirty, setTeamMagicDirty] = useState(false);
   const [pendingMagicUrl, setPendingMagicUrl] = useState<string | null>(null);
@@ -1580,7 +1579,7 @@ export function TenantSettingsPage() {
   const sourceCanEdit = activeId === 'personal' || activeId === 'security' ||
     (sourceSectionKey !== null && canManage(state, actorId, sourceSectionKey as BusinessSection));
   const onMagicNavigate = (url: string, event: React.MouseEvent) => {
-    if (!magicDirty && !interfaceMagicDirty && !teamMagicDirty) return;
+    if (!magicDirty && !invoiceStudioDirty && !interfaceMagicDirty && !teamMagicDirty) return;
     event.preventDefault();
     setPendingMagicUrl(url);
   };
@@ -1634,8 +1633,30 @@ export function TenantSettingsPage() {
               </section>
             </div>
           ) : activeId === 'invoices' ? (
-            <div className="min-w-0" data-settings-hisabiq-invoices-page>
-              <SettingsPageContent key="invoices" sectionOverride="invoices" embedded hideHeader />
+            <div className="space-y-6" data-settings-hisabiq-invoices-page>
+              <HisabiqInvoiceStudio
+                canEdit={canManage(state, actorId, 'invoices')}
+                onDirtyChange={setInvoiceStudioDirty}
+              />
+              <section className="rounded-xl border border-border bg-card p-3">
+                <button
+                  type="button"
+                  aria-expanded={showNumberingAndReports}
+                  onClick={() => setShowNumberingAndReports(value => !value)}
+                  className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-2 text-left text-[13px] font-semibold text-ink hover:bg-ink-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
+                >
+                  <span>
+                    Document numbering, ledger &amp; report designs
+                    <span lang="bn" className="ml-2 font-bn text-[11px] font-normal text-ink-500">নম্বর, খাতা ও রিপোর্ট</span>
+                  </span>
+                  <span className="shrink-0 text-xs font-medium text-teal-700">{showNumberingAndReports ? 'Hide' : 'Edit'}</span>
+                </button>
+                {showNumberingAndReports && (
+                  <div className="border-t border-border pt-3" data-settings-live-document-controls>
+                    <SettingsPageContent key="invoices-numbering" sectionOverride="invoices" embedded hideHeader />
+                  </div>
+                )}
+              </section>
             </div>
           ) : activeId === 'team' ? (
             <MagicTeamSettings
@@ -1675,6 +1696,7 @@ export function TenantSettingsPage() {
             const target = pendingMagicUrl;
             setPendingMagicUrl(null);
             setMagicDirty(false);
+            setInvoiceStudioDirty(false);
             setInterfaceMagicDirty(false);
             setTeamMagicDirty(false);
             if (target) navigate(target);
