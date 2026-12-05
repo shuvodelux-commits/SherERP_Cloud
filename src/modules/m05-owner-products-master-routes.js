@@ -75,7 +75,7 @@ export function registerOwnerProductsMasterRoutes(
       return mapWriteResult(
         c,
         res,
-        { id: res.id, nameBn: res.nameBn || '', unitConfig: res.unitConfig || null, stock: res.stock ?? 0 },
+        { id: res.id, nameBn: res.nameBn || '', unitConfig: res.unitConfig || null, tileSpec: res.tileSpec || null, stock: res.stock ?? 0 },
         'Product create unavailable.'
       );
     } catch { return unavailable(c, 'Product create unavailable.'); }

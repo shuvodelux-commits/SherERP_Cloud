@@ -10,6 +10,7 @@ import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 import { postOwnerFullSaleV2 } from './m03-owner-full-transactions-v2.js';
+import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.js';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
@@ -109,14 +110,28 @@ export async function readOwnerQuotations(db, { limit = 200 } = {}) {
   const rows = quotesRes?.results || [];
   if (rows.length === 0) return [];
 
-  const linesRes = await db.prepare(`
-    SELECT quote_sequence, line_number, product_id, product_name, unit_name,
-           quantity_micro, unit_price_paisa, line_total_paisa
-    FROM owner_quotation_lines
-    ORDER BY quote_sequence ASC, line_number ASC
-  `).all();
+  const hasQuoteLineTiles = await hasTable(db, 'owner_quotation_line_tiles');
+  const linesRes = hasQuoteLineTiles
+    ? await db.prepare(`
+        SELECT l.quote_sequence, l.line_number, l.product_id, l.product_name, l.unit_name,
+               l.quantity_micro, l.unit_price_paisa, l.line_total_paisa, t.tile_snapshot_json
+        FROM owner_quotation_lines l
+        LEFT JOIN owner_quotation_line_tiles t
+          ON t.quote_sequence = l.quote_sequence AND t.line_number = l.line_number
+        ORDER BY l.quote_sequence ASC, l.line_number ASC
+      `).all()
+    : await db.prepare(`
+        SELECT quote_sequence, line_number, product_id, product_name, unit_name,
+               quantity_micro, unit_price_paisa, line_total_paisa
+        FROM owner_quotation_lines
+        ORDER BY quote_sequence ASC, line_number ASC
+      `).all();
   const linesBySeq = new Map();
   for (const l of linesRes?.results || []) {
+    let tileSnapshot = null;
+    if (typeof l.tile_snapshot_json === 'string' && l.tile_snapshot_json) {
+      try { tileSnapshot = JSON.parse(l.tile_snapshot_json); } catch { tileSnapshot = null; }
+    }
     const arr = linesBySeq.get(l.quote_sequence) || [];
     arr.push({
       id: `ql-${l.quote_sequence}-${l.line_number}`,
@@ -127,6 +142,7 @@ export async function readOwnerQuotations(db, { limit = 200 } = {}) {
       quantity: microToQty(l.quantity_micro),
       price: paisaToTk(l.unit_price_paisa),
       lineTotal: paisaToTk(l.line_total_paisa),
+      ...(tileSnapshot ? { tileSnapshot } : {}),
     });
     linesBySeq.set(l.quote_sequence, arr);
   }
@@ -182,44 +198,109 @@ export async function saveOwnerQuotation(
   }
 
   const parsedLines = [];
-  let subtotalPaisa = 0;
+  let hasAnyTileRequest = false;
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
     if (!line || typeof line !== 'object') return { status: 'invalid', message: 'Invalid quotation line.' };
     const productId = clean(line.productId ?? '', 64);
     const productName = clean(line.name ?? line.productName ?? '', 180);
     const unitName = clean(line.unit ?? 'pcs', 40) || 'pcs';
-    const qtyMicro = toMicro(line.quantity ?? line.qty);
-    const pricePaisa = toPaisa(line.price ?? line.rate ?? 0, { allowZero: true });
-    if (!productName || productId === null || qtyMicro === null || pricePaisa === null) {
+    const tileRequest = line.tileRequest && typeof line.tileRequest === 'object' && !Array.isArray(line.tileRequest)
+      ? line.tileRequest
+      : null;
+    if (!productName || productId === null) {
       return { status: 'invalid', message: `Invalid line item #${i + 1}.` };
     }
-    const lineTotalPaisa = Math.round((qtyMicro / 1_000_000) * pricePaisa);
-    if (!Number.isSafeInteger(lineTotalPaisa) || lineTotalPaisa < 0 || lineTotalPaisa > MAX_PAISA) {
-      return { status: 'invalid', message: `Line total out of range on item #${i + 1}.` };
+    if (tileRequest) {
+      if (!productId) return { status: 'invalid', message: `Tile quotation line #${i + 1} requires productId.` };
+      hasAnyTileRequest = true;
+      const fallbackRate = line.price !== undefined || line.rate !== undefined
+        ? toPaisa(line.price ?? line.rate, { allowZero: true })
+        : null;
+      if (fallbackRate === null && (line.price !== undefined || line.rate !== undefined)) {
+        return { status: 'invalid', message: `Invalid rate on tile line #${i + 1}.` };
+      }
+      parsedLines.push({
+        lineNumber: i + 1,
+        productId,
+        productName,
+        unitName: 'Pcs',
+        qtyMicro: 0,
+        pricePaisa: 0,
+        lineTotalPaisa: 0,
+        tileRequest,
+        fallbackRate,
+        tileSnapshot: null,
+      });
+    } else {
+      const qtyMicro = toMicro(line.quantity ?? line.qty);
+      const pricePaisa = toPaisa(line.price ?? line.rate ?? 0, { allowZero: true });
+      if (qtyMicro === null || pricePaisa === null) {
+        return { status: 'invalid', message: `Invalid line item #${i + 1}.` };
+      }
+      const lineTotalPaisa = Math.round((qtyMicro / 1_000_000) * pricePaisa);
+      if (!Number.isSafeInteger(lineTotalPaisa) || lineTotalPaisa < 0 || lineTotalPaisa > MAX_PAISA) {
+        return { status: 'invalid', message: `Line total out of range on item #${i + 1}.` };
+      }
+      parsedLines.push({
+        lineNumber: i + 1,
+        productId,
+        productName,
+        unitName,
+        qtyMicro,
+        pricePaisa,
+        lineTotalPaisa,
+        tileRequest: null,
+        fallbackRate: null,
+        tileSnapshot: null,
+      });
     }
-    subtotalPaisa += lineTotalPaisa;
-    parsedLines.push({
-      lineNumber: i + 1,
-      productId,
-      productName,
-      unitName,
-      qtyMicro,
-      pricePaisa,
-      lineTotalPaisa,
-    });
   }
 
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+
+  if (hasAnyTileRequest) {
+    const hasTileSpecs = await hasTable(auth.db, 'owner_product_tile_specs');
+    if (!hasTileSpecs) {
+      return { status: 'invalid', message: 'Tile measurement specs table is not enabled on this shop.' };
+    }
+    for (const l of parsedLines) {
+      if (!l.tileRequest) continue;
+      const specRow = await auth.db.prepare(
+        `SELECT product_id, enabled, length_text, width_text, dimension_unit,
+                pieces_per_box, box_unit_name, coverage_policy, manufacturer_sqft_per_box_text,
+                default_fulfillment, selling_pricing_unit, purchase_pricing_unit,
+                selling_sqft_price_paisa, purchase_sqft_price_paisa
+         FROM owner_product_tile_specs WHERE product_id = ? AND enabled = 1 LIMIT 1`,
+      ).bind(l.productId).first();
+      const spec = formatTileSpecRow(specRow);
+      if (!spec) {
+        return { status: 'invalid', message: `Tile specification not found for ${l.productName}.` };
+      }
+      try {
+        const calc = computeOwnerTileLine(l.productId, spec, l.tileRequest, l.fallbackRate);
+        l.qtyMicro = calc.qtyMicro;
+        l.unitName = 'Pcs';
+        l.pricePaisa = calc.effectiveUnitPricePerPiecePaisa;
+        l.lineTotalPaisa = calc.lineTotalPaisa;
+        l.tileSnapshot = calc.snapshot;
+      } catch (err) {
+        return { status: 'invalid', message: err instanceof Error ? err.message : `Invalid tile calculation on line #${l.lineNumber}.` };
+      }
+    }
+  }
+
+  const subtotalPaisa = parsedLines.reduce((sum, l) => sum + l.lineTotalPaisa, 0);
   const discountPaisa = toPaisa(payload.discount ?? 0, { allowZero: true });
   if (discountPaisa === null || discountPaisa > subtotalPaisa) {
     return { status: 'invalid', message: 'Discount must be between 0 and subtotal.' };
   }
   const totalPaisa = subtotalPaisa - discountPaisa;
 
-  const auth = await authContext(scope, token, isStaff);
-  if (!auth) return { status: 'denied' };
   const actorId = formatActorId(ownerSubject, isStaff);
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const hasQuoteLineTiles = await hasTable(auth.db, 'owner_quotation_line_tiles');
 
   const requestedId = clean(payload.quoteId ?? payload.id ?? '', 64);
   if (requestedId && ID_RE.test(requestedId)) {
@@ -261,6 +342,14 @@ export async function saveOwnerQuotation(
             l.qtyMicro, l.pricePaisa, l.lineTotalPaisa, ...auth.bindings,
           ),
         );
+        if (l.tileSnapshot && hasQuoteLineTiles) {
+          stmts.push(
+            auth.db.prepare(`
+              INSERT INTO owner_quotation_line_tiles(quote_sequence, line_number, tile_snapshot_json)
+              SELECT ?, ?, ? WHERE ${auth.sql}
+            `).bind(existing.sequence, l.lineNumber, JSON.stringify(l.tileSnapshot), ...auth.bindings),
+          );
+        }
       }
       stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
       const res = await auth.db.batch(stmts);
@@ -310,6 +399,16 @@ export async function saveOwnerQuotation(
         l.qtyMicro, l.pricePaisa, l.lineTotalPaisa, quoteId, ...auth.bindings,
       ),
     );
+    if (l.tileSnapshot && hasQuoteLineTiles) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_quotation_line_tiles(quote_sequence, line_number, tile_snapshot_json)
+          SELECT q.sequence, ?, ?
+          FROM owner_quotations q
+          WHERE q.quote_id = ? AND ${auth.sql}
+        `).bind(l.lineNumber, JSON.stringify(l.tileSnapshot), quoteId, ...auth.bindings),
+      );
+    }
   }
 
   if (hasAudit) {
@@ -436,12 +535,22 @@ export async function convertOwnerQuotationToSaleV2(
     return { status: 'conflict', message: `Cannot convert a ${quote.status.toLowerCase()} quotation.` };
   }
 
-  const linesRes = await auth.db.prepare(`
-    SELECT product_id, product_name, unit_name, quantity_micro, unit_price_paisa
-    FROM owner_quotation_lines
-    WHERE quote_sequence = ?
-    ORDER BY line_number ASC
-  `).bind(quote.sequence).all();
+  const hasQuoteLineTiles = await hasTable(auth.db, 'owner_quotation_line_tiles');
+  const linesRes = hasQuoteLineTiles
+    ? await auth.db.prepare(`
+        SELECT l.product_id, l.product_name, l.unit_name, l.quantity_micro, l.unit_price_paisa, l.line_total_paisa, t.tile_snapshot_json
+        FROM owner_quotation_lines l
+        LEFT JOIN owner_quotation_line_tiles t
+          ON t.quote_sequence = l.quote_sequence AND t.line_number = l.line_number
+        WHERE l.quote_sequence = ?
+        ORDER BY l.line_number ASC
+      `).bind(quote.sequence).all()
+    : await auth.db.prepare(`
+        SELECT product_id, product_name, unit_name, quantity_micro, unit_price_paisa, line_total_paisa
+        FROM owner_quotation_lines
+        WHERE quote_sequence = ?
+        ORDER BY line_number ASC
+      `).bind(quote.sequence).all();
   const lines = linesRes?.results || [];
   if (lines.length === 0) {
     return { status: 'invalid', message: 'Quotation has no line items to convert.' };
@@ -463,13 +572,21 @@ export async function convertOwnerQuotationToSaleV2(
       paymentMethod: payload.paymentMethod || 'Cash',
       payments: Array.isArray(payload.payments) ? payload.payments : [],
       notes: clean(payload.notes ?? '', 300) || `Converted from ${quote.quote_number}`,
-      items: lines.map(l => ({
-        productId: l.product_id,
-        name: l.product_name,
-        qty: microToQty(l.quantity_micro),
-        unit: l.unit_name,
-        rate: paisaToTk(l.unit_price_paisa),
-      })),
+      items: lines.map(l => {
+        let tileSnapshot = null;
+        if (typeof l.tile_snapshot_json === 'string' && l.tile_snapshot_json) {
+          try { tileSnapshot = JSON.parse(l.tile_snapshot_json); } catch { tileSnapshot = null; }
+        }
+        return {
+          productId: l.product_id,
+          name: l.product_name,
+          qty: microToQty(l.quantity_micro),
+          unit: l.unit_name,
+          rate: paisaToTk(l.unit_price_paisa),
+          lineTotal: paisaToTk(l.line_total_paisa),
+          ...(tileSnapshot ? { tileSnapshot } : {}),
+        };
+      }),
     },
   });
 
