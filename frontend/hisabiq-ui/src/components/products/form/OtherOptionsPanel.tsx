@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import {
-  BarcodeIcon, CalendarClockIcon, ImagesIcon, Layers3Icon,
+  BarcodeIcon, CalendarClockIcon, Grid2x2Icon, ImagesIcon, Layers3Icon,
   ScanLineIcon, ShieldCheckIcon, BadgeDollarSignIcon
 } from 'lucide-react';
 import { Input } from '../../Input';
@@ -16,6 +16,8 @@ import { UnitPricesPanel } from './UnitPricesPanel';
 import { ExpirySettings } from './ExpirySettings';
 import { SerialSettings } from './SerialSettings';
 import { WarrantySettings } from './WarrantySettings';
+import { TileSettings } from './TileSettings';
+import { isTileBaseUnit } from '../../../utils/tileMath';
 import type { AddProductForm, ProductSettingKey } from './useAddProductForm';
 
 /** All feature configuration is directly accessible; no nested Advanced/Other disclosure. */
@@ -39,6 +41,11 @@ export function OtherOptionsPanel({ form }: { form: AddProductForm }) {
     set('warrantyEnabled', on);
     setOpenSetting(on ? 'warranty' : (openSetting === 'warranty' ? null : openSetting));
   };
+  const turnTiles = (on: boolean) => {
+    if (on && !isTileBaseUnit(draft.unit)) return;
+    set('tileEnabled', on);
+    setOpenSetting(on ? 'tiles' : (openSetting === 'tiles' ? null : openSetting));
+  };
   const customPrices = Boolean(draft.basePrice?.trim() || draft.basePurchasePrice?.trim() ||
     draft.unitLevels.some((level) => level.price?.trim() || level.purchasePrice?.trim()));
   const priceError = form.errorList.filter((key) => form.fieldSetting(key) === 'prices').length;
@@ -53,7 +60,11 @@ export function OtherOptionsPanel({ form }: { form: AddProductForm }) {
           ? (unitCount > 1 ? t(`${unitCount} units`, `${unitCount}টি একক`) : t('Add unit', 'একক দিন'))
           : undefined },
       ...(draft.multiUnit ? [{ id: 'prices' as const, en: 'Unit prices', bn: 'একক অনুযায়ী দাম', icon: BadgeDollarSignIcon,
-        status: customPrices ? t('Custom', 'আলাদা') : t('Auto', 'স্বয়ংক্রিয়') }] : [])
+        status: customPrices ? t('Custom', 'আলাদা') : t('Auto', 'স্বয়ংক্রিয়') }] : []),
+      { id: 'tiles' as const, en: 'Tile / Sqft measurements', bn: 'টাইলস / স্কয়ার ফুট', icon: Grid2x2Icon,
+        status: draft.tileEnabled && isTileBaseUnit(draft.unit)
+          ? `${draft.tileLength || '?'}×${draft.tileWidth || '?'}${draft.tileDimensionUnit === 'in' ? '"' : draft.tileDimensionUnit} · ${draft.tilePiecesPerBox || '?'} pcs/box`
+          : undefined }
     ] : []),
     { id: 'warranty' as const, en: 'Warranty', bn: 'ওয়ারেন্টি', icon: ShieldCheckIcon,
       status: draft.warrantyEnabled ? duration : undefined },
@@ -73,6 +84,7 @@ export function OtherOptionsPanel({ form }: { form: AddProductForm }) {
   const contents: Record<ProductSettingKey, ReactNode> = {
     units: <AdvancedStockPanel form={form} />,
     prices: <UnitPricesPanel form={form} />,
+    tiles: <TileSettings form={form} />,
     warranty: <WarrantySettings form={form} />,
     serial: <SerialSettings form={form} />,
     expiry: <ExpirySettings form={form} />,
@@ -108,6 +120,9 @@ export function OtherOptionsPanel({ form }: { form: AddProductForm }) {
             ) : section.id === 'expiry' ? (
               <Switch id="pf-expiry-toggle" checked={draft.expiryEnabled} onCheckedChange={turnExpiry}
                 aria-label={t('Enable expiry tracking', 'মেয়াদ ট্র্যাকিং চালু করুন')} />
+            ) : section.id === 'tiles' ? (
+              <Switch id="pf-tile-toggle" checked={draft.tileEnabled && isTileBaseUnit(draft.unit)} disabled={!isTileBaseUnit(draft.unit)} onCheckedChange={turnTiles}
+                aria-label={t('Enable tile Sqft mode', 'টাইলস স্কয়ার ফুট চালু করুন')} />
             ) : section.id === 'warranty' ? (
               <Switch id="pf-warranty-toggle" checked={draft.warrantyEnabled} onCheckedChange={turnWarranty}
                 aria-label={t('Enable warranty', 'ওয়ারেন্টি চালু করুন')} />

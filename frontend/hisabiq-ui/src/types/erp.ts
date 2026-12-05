@@ -1,3 +1,4 @@
+import type { ProductTileSpec, TileLineRequest, TileLineSnapshot, TileStockProjection } from '../utils/tileMath';
 export type ProductKind = 'Stock' | 'Service' | 'Bundle';
 export type WarrantyDurationUnit = 'Days' | 'Months' | 'Years';
 export type WarrantyType = 'Seller' | 'Manufacturer' | 'Service' | 'Replacement';
@@ -87,6 +88,8 @@ export type Product = {
   warranty?: ProductWarranty;
   serialTracking?: SerialTrackingMode;
   expiry?: ProductExpirySettings;
+  tileSpec?: ProductTileSpec;
+  tileStock?: TileStockProjection;
   active: boolean;
 };
 
@@ -266,6 +269,8 @@ export type SaleLine = {
   warranty?: WarrantySnapshot;
   lotAllocations?: Array<{ lotId: string; quantity: number }>;
   bundleSnapshot?:BundleSaleSnapshot;
+  tileRequest?: TileLineRequest;
+  tileSnapshot?: TileLineSnapshot;
   /** Frozen net revenue allocated to this parent after invoice discounts/rounding. */
   netSaleTotal?:number;
   /** How quantity beyond own sellable stock was fulfilled. Vendor unitCost is per base unit. */

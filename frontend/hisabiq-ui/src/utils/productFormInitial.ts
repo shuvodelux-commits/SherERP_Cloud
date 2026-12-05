@@ -35,6 +35,17 @@ const blankDraft: ProductDraft = {
   batchNumber: '',
   manufactureDate: '',
   expiryDate: '',
+  tileEnabled: false,
+  tileLength: '24',
+  tileWidth: '24',
+  tileDimensionUnit: 'in',
+  tilePiecesPerBox: '4',
+  tileBoxUnitName: 'Box',
+  tileCoveragePolicy: 'nominal',
+  tileManufacturerSqftPerBox: '',
+  tileDefaultFulfillment: 'loose',
+  tileSellingPricingUnit: 'Sqft',
+  tileSellingSqftPrice: '',
   barcode: '',
   photos: []
 };
@@ -67,6 +78,17 @@ export function initialProductDraft(defaults: ProductSettings, product?: Product
     warrantyDurationUnit: product.warranty?.durationUnit ?? 'Months', warrantyType: product.warranty?.type ?? 'Seller', warrantyTerms: product.warranty?.terms ?? '',
     serialTracking: product.serialTracking ?? 'Off', expiryEnabled: Boolean(product.expiry?.enabled),
     expiryDateRequired: product.expiry?.dateRequired ?? false, expiryWarningDays: String(product.expiry?.warningDays ?? 30), allocationMethod: product.expiry?.allocationMethod ?? 'FIFO',
+    tileEnabled: Boolean(product.tileSpec?.enabled),
+    tileLength: product.tileSpec?.length ?? '24',
+    tileWidth: product.tileSpec?.width ?? '24',
+    tileDimensionUnit: product.tileSpec?.dimensionUnit ?? 'in',
+    tilePiecesPerBox: product.tileSpec ? String(product.tileSpec.piecesPerBox) : '4',
+    tileBoxUnitName: product.tileSpec?.boxUnitName ?? 'Box',
+    tileCoveragePolicy: product.tileSpec?.coveragePolicy ?? 'nominal',
+    tileManufacturerSqftPerBox: product.tileSpec?.manufacturerSqftPerBox ?? '',
+    tileDefaultFulfillment: product.tileSpec?.defaultFulfillment ?? 'loose',
+    tileSellingPricingUnit: product.tileSpec?.sellingPricingUnit ?? 'Sqft',
+    tileSellingSqftPrice: product.tileSpec?.sellingSqftPrice !== null && product.tileSpec?.sellingSqftPrice !== undefined ? String(product.tileSpec.sellingSqftPrice) : '',
     barcode: product.sku, photos: product.images?.length ? [...product.images] : product.image ? [product.image] : []
   };
 }

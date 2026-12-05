@@ -6,6 +6,7 @@ import { documentLabel, documentMethod } from "../i18n/documentCopy";
 import { formatNumber } from "../utils/currency";
 import { AmountInWordsDisplay } from "../components/AmountInWordsDisplay";
 import { formatPrintQuantity } from "../utils/printUnitQuantity";
+import { formatTilePackLabel } from "../utils/tileMath";
 export function InvoiceDocument(p: ReceiptPreviewProps) {
   const d = { ...invoiceDesignDefaults(), ...p.branding?.design };
   const language = d.language;
@@ -110,6 +111,12 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
                 <td className="p-2 align-top">
                   <span>{bn ? line.nameBn || line.name : line.name}</span>
                   {language === "English + Bangla" && line.nameBn && <span data-document-helper="" lang="bn" data-table-helper className="mt-0.5 block font-bn text-[11px] text-ink-600">{line.nameBn}</span>}
+                  {line.tileSnapshot && (
+                    <p className="mt-0.5 text-[10px] text-ink-600" data-invoice-tile-spec>
+                      {line.tileSnapshot.length}×{line.tileSnapshot.width}{line.tileSnapshot.dimensionUnit === 'in' ? '"' : ' ' + line.tileSnapshot.dimensionUnit} · {line.tileSnapshot.piecesPerBox} Pcs/{line.tileSnapshot.boxUnitName}
+                      {line.tileSnapshot.wastagePct > 0 ? ` · +${line.tileSnapshot.wastagePct}% wastage` : ''}
+                    </p>
+                  )}
                   {d.showSerial && line.serials?.length ? (
                     <p className="mt-1 text-[10px]">
                       {label("Serial")}: {line.serials.join(", ")}
@@ -143,13 +150,26 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
                   <td className="p-2">{line.barcode || "—"}</td>
                 )}
                 <td className="p-2 text-right align-top">
-                  <span lang={bn ? 'bn' : undefined}>{formatPrintQuantity(line.qty,language,line.unitNamesBn)}</span>
-                  {language === 'English + Bangla' && !thermal && formatPrintQuantity(line.qty,'Bangla',line.unitNamesBn)!==line.qty &&
-                    <span data-document-helper="" lang="bn" className="font-bn mt-0.5 block text-[11px] text-ink-600">
-                      {formatPrintQuantity(line.qty,'Bangla',line.unitNamesBn)}
-                    </span>}
+                  {line.tileSnapshot ? (
+                    <div data-invoice-tile-qty>
+                      <span className="font-medium">{line.tileSnapshot.displaySqft} Sqft</span>
+                      <span className="mt-0.5 block text-[10px] text-ink-600">
+                        {formatTilePackLabel(line.tileSnapshot.boxes, line.tileSnapshot.extraPieces, line.tileSnapshot.boxUnitName)} ({line.tileSnapshot.pieces} Pcs)
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <span lang={bn ? 'bn' : undefined}>{formatPrintQuantity(line.qty,language,line.unitNamesBn)}</span>
+                      {language === 'English + Bangla' && !thermal && formatPrintQuantity(line.qty,'Bangla',line.unitNamesBn)!==line.qty &&
+                        <span data-document-helper="" lang="bn" className="font-bn mt-0.5 block text-[11px] text-ink-600">
+                          {formatPrintQuantity(line.qty,'Bangla',line.unitNamesBn)}
+                        </span>}
+                    </>
+                  )}
                 </td>
-                <td className="p-2 text-right align-top">{n(line.price)}</td>
+                <td className="p-2 text-right align-top">
+                  {line.tileSnapshot ? `${n(line.tileSnapshot.unitRate)}/${line.tileSnapshot.pricingUnit}` : n(line.price)}
+                </td>
                 <td className="p-2 text-right align-top">{n(line.total)}</td>
               </tr>
             ))}

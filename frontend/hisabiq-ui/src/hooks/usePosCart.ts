@@ -1,3 +1,4 @@
+import { computeTileLine, type TileLineRequest, type TileLineSnapshot, type TilePricingUnit } from '../utils/tileMath';
 import { useMemo, useState } from 'react';
 import { products } from '../data/products';
 import { productOffers } from '../data/productOffers';
@@ -36,6 +37,8 @@ export type CartLine = {
   bundleSources?: Record<string, SaleStockSource>;
   /** Serial selections are scoped to the actual component inside this cart line. */
   bundleSerials?: Record<string,string[]>;
+  tileRequest?: TileLineRequest;
+  tileSnapshot?: TileLineSnapshot;
 };
 
 export type DiscountMode = 'amount' | 'percent';
@@ -78,6 +81,38 @@ export function makePosPaymentRow(seedIndex = 0, method: PosPaymentMethod = 'Cas
 }
 
 function line(product: Product, qty: number, unit?: string, secondaryQty = ''): CartLine {
+  if (product.tileSpec?.enabled) {
+    const spec = product.tileSpec;
+    const pricingUnit: TilePricingUnit = spec.sellingPricingUnit || 'Sqft';
+    const initialPrice = pricingUnit === 'Sqft' && spec.sellingSqftPrice !== null && spec.sellingSqftPrice !== undefined
+      ? spec.sellingSqftPrice
+      : product.sellPrice;
+    const initialReq: TileLineRequest = {
+      mode: 'pack',
+      boxes: Math.max(1, Math.trunc(qty) || 1),
+      extraPieces: 0,
+      fulfillment: spec.defaultFulfillment,
+      pricingUnit,
+      unitRate: initialPrice,
+    };
+    const snap = computeTileLine(spec, initialReq, initialPrice) ?? undefined;
+    return {
+      key: nextKey(),
+      product,
+      qty: String(snap?.pieces ?? spec.piecesPerBox),
+      secondaryQty: '',
+      unit: pricingUnit,
+      price: String(initialPrice),
+      serials: [],
+      tileRequest: {
+        ...initialReq,
+        mode: 'area',
+        requestedSqft: snap?.displaySqft ?? '16',
+        wastagePct: '0',
+      },
+      tileSnapshot: snap,
+    };
+  }
   const candidate = unit ?? product.stockViewUnit ?? product.altUnit?.unit ?? product.unit;
   const u = unitsFor(product).includes(candidate) ? candidate : product.unit;
   return {
@@ -162,12 +197,26 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
     setLastAdded(l.key);
   };
 
-  const updateLine = (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials'>>) => {
+  const updateLine = (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials' | 'tileRequest' | 'tileSnapshot'>>) => {
     setLines((ls) =>
       ls.map((l) => {
         if (l.key !== key) return l;
-        const quantityChanged = patch.qty !== undefined || patch.secondaryQty !== undefined || patch.unit !== undefined || patch.unitQuantities !== undefined;
+        const quantityChanged = patch.qty !== undefined || patch.secondaryQty !== undefined || patch.unit !== undefined || patch.unitQuantities !== undefined || patch.tileRequest !== undefined;
         const next = { ...l, ...patch };
+        if (l.product.tileSpec?.enabled && (patch.tileRequest !== undefined || patch.price !== undefined || patch.unit !== undefined)) {
+          const spec = l.product.tileSpec;
+          const nextPricingUnit: TilePricingUnit = (next.unit === 'Box' || next.unit === 'Pcs' || next.unit === 'Sqft') ? next.unit : (spec.sellingPricingUnit || 'Sqft');
+          const rateNum = Number(next.price);
+          const nextReq: TileLineRequest = {
+            ...(next.tileRequest ?? { mode: 'pack', boxes: 1, extraPieces: 0 }),
+            pricingUnit: nextPricingUnit,
+            ...(Number.isFinite(rateNum) && rateNum >= 0 ? { unitRate: rateNum } : {}),
+          };
+          const snap = computeTileLine(spec, nextReq, Number.isFinite(rateNum) && rateNum >= 0 ? rateNum : undefined) ?? undefined;
+          next.tileRequest = nextReq;
+          next.tileSnapshot = snap;
+          if (snap) next.qty = String(snap.pieces);
+        }
         if (quantityChanged && patch.stockSource === undefined) next.stockSource = undefined;
         if (quantityChanged && l.product.kind==='Bundle') {
           next.bundleSources=undefined;

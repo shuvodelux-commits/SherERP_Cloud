@@ -1,10 +1,21 @@
 import {unitSymbol} from '../data/productUnits.ts';
 import type { Product } from '../types/erp';
 import { productUnits, productUnitFactor, resolveUnitChain } from './unitChain.ts';
+import { formatTilePackLabel, projectTileStock } from './tileMath.ts';
 
 /** "34 Box 2 Pcs" for multi-unit products, "86 Pcs" otherwise */
 export function formatStock(product: Product): string {
   const { stock, unit, altUnit } = product;
+  if (product.tileSpec?.enabled) {
+    const proj = projectTileStock(product.tileSpec, stock);
+    if (proj) {
+      const neg = proj.pieces < 0;
+      const packText = proj.pieces === 0
+        ? `0 ${proj.boxUnitName}`
+        : `${neg ? '-' : ''}${formatTilePackLabel(Math.abs(proj.boxes), Math.abs(proj.extraPieces), proj.boxUnitName)}`;
+      return `${packText} · ${proj.displaySqft} Sqft`;
+    }
+  }
   const sign = stock < 0 ? '-' : '';
   const absolute = Math.abs(stock);
   if (product.unitRelations?.length) {

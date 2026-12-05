@@ -63,6 +63,7 @@ import {
   type Quotation,
   type QuoteStatus,
 } from '../quotations/quotePreviewStore.ts';
+import type { ProductTileSpec, TileLineSnapshot, TileStockProjection } from '../utils/tileMath.ts';
 import { warrantyCases } from '../data/warranty.ts';
 import { accountingSources } from '../data/accounting.ts';
 import { auditSourceRecords } from '../data/auditLedger.ts';
@@ -557,6 +558,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       minStock: num(r.minStock ?? r.minStockQty, 0),
       sellPrice: num(r.listedPrice ?? r.sellPrice ?? r.sellingPrice, 0),
       purchasePrice: num(r.savedPurchasePrice ?? r.purchasePrice ?? r.costPrice, 0),
+      tileSpec: r.tileSpec && typeof r.tileSpec === 'object' ? (r.tileSpec as ProductTileSpec) : undefined,
+      tileStock: r.tileStock && typeof r.tileStock === 'object' ? (r.tileStock as TileStockProjection) : undefined,
       active,
     });
   }
@@ -786,6 +789,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
           soldBaseQuantity: qtyNum,
           price,
           total: lineTotal,
+          ...(l.tileSnapshot && typeof l.tileSnapshot === 'object' ? { tileSnapshot: l.tileSnapshot as TileLineSnapshot } : {}),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -1309,6 +1313,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
             unit: asString(lr.unit) || 'Pcs',
             quantity: num(lr.quantity, 1),
             price: num(lr.price, 0),
+            ...(lr.tileSnapshot && typeof lr.tileSnapshot === 'object' ? { tileSnapshot: lr.tileSnapshot as TileLineSnapshot } : {}),
           };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -1765,6 +1770,7 @@ function installWriteHooks(): void {
         savedPurchasePrice: product.purchasePrice,
         minStock: product.minStock,
         openingStock: product.stock,
+        ...(product.tileSpec ? { tileSpec: product.tileSpec } : {}),
       });
     } else if (kind === 'update') {
       sendOwnerWrite('/api/owner/products/update', {
@@ -1779,6 +1785,7 @@ function installWriteHooks(): void {
           sellingPrice: product.sellPrice,
           purchasePrice: product.purchasePrice,
           minStock: product.minStock,
+          tileSpec: product.tileSpec ?? null,
         },
       });
     } else if (kind === 'inventory') {
@@ -2313,6 +2320,7 @@ function installWriteHooks(): void {
           unit: l.unit,
           quantity: l.quantity,
           price: l.price,
+          ...(l.tileRequest ? { tileRequest: l.tileRequest } : {}),
         })),
       });
     } else if (action.type === 'status') {
@@ -2498,6 +2506,8 @@ export function notifySherErpSaleCompleted(sale: {
         unit: l.unit,
         rate: l.price,
         lineTotal: l.total,
+        ...(l.tileRequest ? { tileRequest: l.tileRequest } : {}),
+        ...(l.tileSnapshot ? { tileSnapshot: l.tileSnapshot } : {}),
         ...(l.serials && l.serials.length > 0 ? { serialNumber: l.serials[0] } : {}),
       })),
     },

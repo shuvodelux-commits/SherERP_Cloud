@@ -1,3 +1,4 @@
+import { formatTilePackLabel } from './tileMath.ts';
 import type {CartLine} from '../hooks/usePosCart.ts';
 import {compoundBaseQuantity,compoundLineTotal,formatCompoundQuantity} from './posQuantity.ts';
 import {productUnitFactor} from './unitChain.ts';
@@ -14,6 +15,7 @@ export function saleLineQuantities(line:CartLine): Record<string,string> {
   return line.unitQuantities ?? unitMapFromLegacy(line.product,line.unit,line.qty,line.secondaryQty);
 }
 export function saleLineBaseQty(line:CartLine):number {
+  if(line.tileSnapshot) return line.tileSnapshot.pieces;
   if(line.unitQuantities) return unitQuantitiesBase(line.historicalUnitSnapshot??freezeUnitProfile(line.product),line.unitQuantities);
   return compoundBaseQuantity(line.qty,line.secondaryQty,productUnitFactor(line.product,line.unit)||1);
 }
@@ -27,6 +29,7 @@ export function freezeSaleLineProfile(line:CartLine):FrozenUnitProfile {
   return profile;
 }
 export function saleLineTotal(line:CartLine):number {
+  if(line.tileSnapshot) return line.tileSnapshot.lineTotalPaisa / 100;
   if(!line.unitQuantities) return compoundLineTotal(line.qty,line.secondaryQty,productUnitFactor(line.product,line.unit)||1,line.price);
   const profile=line.historicalUnitSnapshot??freezeUnitProfile(line.product);
   const offer=activeOfferFor(line.product.id,productOffers);
@@ -37,6 +40,10 @@ export function saleLineTotal(line:CartLine):number {
   return unitQuantitiesSaleTotal(profile,line.unitQuantities,current);
 }
 export function saleLineDescription(line:CartLine):string {
+  if(line.tileSnapshot) {
+    const t = line.tileSnapshot;
+    return `${t.displaySqft} Sqft (${formatTilePackLabel(t.boxes, t.extraPieces, t.boxUnitName)})`;
+  }
   if(line.unitQuantities) return describeUnitQuantities(line.historicalUnitSnapshot??freezeUnitProfile(line.product),line.unitQuantities);
   return formatCompoundQuantity(line.qty,line.unit,line.secondaryQty,line.product.unit);
 }
