@@ -8,6 +8,8 @@
  */
 import {readOwnerInvoiceProfile,saveOwnerInvoiceProfile}
   from './m09-owner-invoice-profile.js';
+import {readShopEntitlementsFromControlDb}
+  from '../auth/platform-shop-entitlements.js';
 
 export function registerOwnerInvoiceProfileRoutes(app,{protectLogin,limitBody,currentOwnerContext}={}){
   if(typeof app?.get!=='function'||typeof app?.post!=='function' ||
@@ -48,6 +50,14 @@ export function registerOwnerInvoiceProfileRoutes(app,{protectLogin,limitBody,cu
     try{
       const current=await currentOwnerContext(c);
       if(!current||!current.token||!current.scope?.shopId)return denied(c);
+      const reqTemplate=input.profile?.template;
+      const reqPaper=input.profile?.paper;
+      if((reqTemplate==='Classic'||reqTemplate==='Compact'||reqPaper==='Business Pad')&&c.env?.CONTROL_DB){
+        const ent=await readShopEntitlementsFromControlDb(c.env.CONTROL_DB,current.scope.shopId);
+        if(ent.tableReady&&!ent.premiumInvoiceUnlocked){
+          return c.json({success:false,message:'Premium invoice designs require permission grant from SaaS Control Center.'},403);
+        }
+      }
       const result=await saveOwnerInvoiceProfile(current.scope,{
         token:current.token,expectedRevision:input.expectedRevision,profile:input.profile
       });

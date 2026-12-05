@@ -5,7 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Ban, LogOut, Monitor, Search, ShieldAlert, Smartphone, Tablet, UserCheck, Users } from 'lucide-react';
 import { toast } from 'sonner';
 import { Input } from '../../../components/Input';
-import { Button, Modal, Segmented } from '../invoice/Ui';
+import { Button, Modal, Segmented } from '../MagicUi';
 import { Select, Tag } from './SessionsUi';
 import { RowActions } from './RowActions';
 import { SettingCard } from '../../ui';

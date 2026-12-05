@@ -111,8 +111,9 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
     templateLower === 'classic' ? 'Classic'
       : templateLower === 'compact' ? 'Compact'
         : 'Standard';
-  const designLang = live.showBangla ? 'English + Bangla' : 'English';
+  const designLang = live.invoiceLanguage ?? (live.showBangla ? 'English + Bangla' : 'English');
   const footer = live.invoiceFooter || next.sections.invoices.design.footer;
+  const checks = live.invoiceProfileChecks;
 
   next.sections.business.name = live.shopName;
   next.sections.business.nameBn = live.shopNameBn;
@@ -133,9 +134,9 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
     next.sections.money.defaultBank = live.defaultBankAccount;
   }
 
-  next.sections.invoices.paper = live.invoicePaper;
+  next.sections.invoices.paper = live.invoicePaper === 'Business Pad' ? 'A4' : live.invoicePaper;
   next.sections.invoices.footer = footer;
-  next.sections.invoices.showBangla = live.showBangla;
+  next.sections.invoices.showBangla = designLang !== 'English';
   next.sections.invoices.showLogo = Boolean(safeLogo);
   next.sections.invoices.design = {
     ...next.sections.invoices.design,
@@ -143,6 +144,17 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
     language: designLang,
     paper: live.invoicePaper,
     showLogo: Boolean(safeLogo),
+    ...(checks ? {
+      showBusiness: Boolean(checks.business),
+      showCustomer: Boolean(checks.customer),
+      showSku: Boolean(checks.sku),
+      showDiscount: Boolean(checks.discount),
+      showPayments: Boolean(checks.payments),
+      showDue: Boolean(checks.due),
+      showWords: Boolean(checks.words),
+      showSignatures: Boolean(checks.signature),
+      showWarranty: Boolean(checks.warranty),
+    } : {}),
     footer,
   };
   if (next.sections.invoices.profiles) {

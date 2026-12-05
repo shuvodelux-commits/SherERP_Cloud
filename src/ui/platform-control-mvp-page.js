@@ -122,6 +122,30 @@ export function renderPlatformControlMvpHtml({
       </div>
 
       <div class="panel">
+        <h2>Premium Invoice Unlock (Permission Grant)</h2>
+        <p class="meta">Grant or revoke HisabIQ Premium Invoice templates (Classic, Compact &amp; Business Pad) for the Shop ID entered above. Leave duration at 0 for lifetime access.</p>
+        <div class="row" style="margin-top:8px">
+          <div>
+            <label for="grant-days">Duration (Days · 0 = Lifetime)</label>
+            <input id="grant-days" type="number" min="0" max="3650" value="0">
+          </div>
+          <div>
+            <label for="grant-type">Grant Type</label>
+            <input id="grant-type" type="text" maxlength="12" value="GRANT" placeholder="GRANT, TRIAL, or PLAN">
+          </div>
+        </div>
+        <div style="margin-top:8px">
+          <label for="grant-reason">Grant / Revoke Reason (saved in audit log)</label>
+          <input id="grant-reason" type="text" maxlength="250" placeholder="e.g. Premium plan invoice unlock approved">
+        </div>
+        <div class="actions" style="margin-top:10px">
+          <button id="grant-premium-invoice-btn" class="btn primary" type="button">Unlock Premium Invoices</button>
+          <button id="revoke-premium-invoice-btn" class="btn danger" type="button">Revoke Premium Invoices</button>
+        </div>
+        <div id="feature-grants-list" class="list" style="margin-top:10px"></div>
+      </div>
+
+      <div class="panel">
         <h2>Immutable Recovery &amp; Freeze Audit Log</h2>
         <div id="recovery-events" class="list" style="margin-top:10px"></div>
       </div>
@@ -133,6 +157,7 @@ export function renderPlatformControlMvpHtml({
       var listEl = document.getElementById('signup-list');
       var securityEl = document.getElementById('security-panel');
       var eventsEl = document.getElementById('recovery-events');
+      var grantsEl = document.getElementById('feature-grants-list');
       var bannerEl = document.getElementById('status-banner');
       var refreshBtn = document.getElementById('refresh-btn');
 
@@ -281,6 +306,31 @@ export function renderPlatformControlMvpHtml({
         });
       }
 
+      function renderFeatureGrants(grants) {
+        grantsEl.textContent = '';
+        if (!grants.length) {
+          var empty = document.createElement('div');
+          empty.className = 'empty';
+          empty.textContent = 'No Premium Invoice permission grants recorded yet.';
+          grantsEl.appendChild(empty);
+          return;
+        }
+        grants.forEach(function (g) {
+          var row = document.createElement('article');
+          row.className = 'card';
+          var info = document.createElement('div');
+          var title = document.createElement('h2');
+          title.textContent = (g.businessName || g.shopId) + ' · ' + g.featureKey + ' (' + (g.active ? 'UNLOCKED' : 'LOCKED') + ')';
+          var meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'Shop: ' + g.shopId + ' · Type: ' + g.grantType + (g.expiresAtMs ? ' · Expires: ' + new Date(g.expiresAtMs).toISOString().slice(0, 10) : ' · Lifetime') + (g.reason ? ' · ' + g.reason : '');
+          info.appendChild(title);
+          info.appendChild(meta);
+          row.appendChild(info);
+          grantsEl.appendChild(row);
+        });
+      }
+
       async function load() {
         refreshBtn.disabled = true;
         listEl.hidden = currentFilter === 'SECURITY';
@@ -290,6 +340,12 @@ export function renderPlatformControlMvpHtml({
             var shopId = document.getElementById('sec-shop-id').value.trim();
             var evData = await api('/shops/recovery-events', shopId ? { shopId: shopId } : {});
             renderEvents(Array.isArray(evData.events) ? evData.events : []);
+            try {
+              var gData = await api('/shops/feature-grants/list', shopId ? { shopId: shopId } : {});
+              renderFeatureGrants(Array.isArray(gData.grants) ? gData.grants : []);
+            } catch (_) {
+              renderFeatureGrants([]);
+            }
           } else {
             var data = await api('/signups/list', { statusFilter: currentFilter });
             renderSignups(Array.isArray(data.signups) ? data.signups : []);
@@ -361,6 +417,38 @@ export function renderPlatformControlMvpHtml({
         } finally {
           ev.currentTarget.disabled = false;
         }
+      });
+
+      async function submitPremiumInvoiceGrant(enabled, btn) {
+        var shopId = document.getElementById('sec-shop-id').value.trim();
+        var daysVal = Number(document.getElementById('grant-days').value || 0);
+        var grantType = (document.getElementById('grant-type').value || 'GRANT').trim().toUpperCase();
+        var reason = document.getElementById('grant-reason').value.trim();
+        if (!shopId) return showBanner('Enter a valid Shop ID first.', 'err');
+        btn.disabled = true;
+        try {
+          var out = await api('/shops/feature-grants/set', {
+            shopId: shopId,
+            featureKey: 'invoices.premium',
+            enabled: enabled,
+            grantType: grantType || 'GRANT',
+            days: enabled && daysVal > 0 ? daysVal : null,
+            reason: reason
+          });
+          showBanner((enabled ? 'Unlocked' : 'Revoked') + ' Premium Invoices for ' + (out.businessName || out.shopId) + '.', 'ok');
+          await load();
+        } catch (e) {
+          showBanner('Permission grant failed: ' + e.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      document.getElementById('grant-premium-invoice-btn').addEventListener('click', function (ev) {
+        submitPremiumInvoiceGrant(true, ev.currentTarget);
+      });
+      document.getElementById('revoke-premium-invoice-btn').addEventListener('click', function (ev) {
+        submitPremiumInvoiceGrant(false, ev.currentTarget);
       });
 
       refreshBtn.addEventListener('click', load);

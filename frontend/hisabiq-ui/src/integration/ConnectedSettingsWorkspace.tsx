@@ -6,7 +6,7 @@ import { useSession } from './SessionProvider.tsx';
 import { TenantSettingsProvider, useTenantSettings } from '../settings/TenantSettingsProvider';
 import { GeneralSettingsSection } from '../settings/magic/GeneralSettingsSection';
 import { TeamSettings } from '../settings/magic/TeamSettings';
-import { InvoiceStudio } from '../settings/magic/invoice/InvoiceStudio';
+import { SettingsPageContent } from '../settings/TenantSettingsPage';
 import { settingsSections } from '../settings/magic/settingsSections';
 import { SettingsDialog } from '../settings/ui';
 
@@ -53,7 +53,6 @@ function ConnectedSettingsContent({ section, embedded = false }: { section: stri
     snapshot.permissions.includes('user.account.edit') ||
     snapshot.permissions.includes('user.account.disable') ||
     snapshot.permissions.includes('user.role.manage');
-  const canEditInvoices = snapshot.permissions.includes('settings.setting.edit');
 
   const destinations = settingsSections.filter(item =>
     ((item.id === 'business' || item.id === 'finance') && canBusiness) ||
@@ -89,7 +88,7 @@ function ConnectedSettingsContent({ section, embedded = false }: { section: stri
       You do not have permission to view this section. · এই অংশ দেখার অনুমতি নেই।
     </p>
   ) : section === 'invoices' ? (
-    <InvoiceStudio key={principalKey} canEdit={canEditInvoices} onDirtyChange={setDirty} />
+    <SettingsPageContent key={principalKey + ':invoices'} sectionOverride="invoices" embedded hideHeader />
   ) : section === 'business' ? (
     <GeneralSettingsSection key={`${principalKey}:business`} section={business}
       canEdit={canEditBusiness} onDirtyChange={setDirty} />

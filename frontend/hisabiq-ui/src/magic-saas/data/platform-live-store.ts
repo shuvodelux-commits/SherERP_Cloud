@@ -99,3 +99,56 @@ export async function fetchPlatformShops(
     shops: res.ok && Array.isArray(res.data?.shops) ? res.data.shops : [],
   };
 }
+
+export interface PlatformShopFeatureGrant {
+  readonly shopId: string;
+  readonly businessName: string;
+  readonly featureKey: string;
+  readonly enabled: boolean;
+  readonly active: boolean;
+  readonly grantType: 'GRANT' | 'TRIAL' | 'PLAN';
+  readonly expiresAtMs: number | null;
+  readonly reason: string;
+  readonly grantedBy: string;
+  readonly updatedAtMs: number;
+}
+
+export async function fetchPlatformShopFeatureGrants(
+  shopId?: string,
+  options: PlatformClientOptions = {},
+): Promise<{ status: number; grants: PlatformShopFeatureGrant[] }> {
+  const res = await platformJson<{ grants?: PlatformShopFeatureGrant[] }>(
+    '/shops/feature-grants/list',
+    { method: 'POST', body: JSON.stringify(shopId ? { shopId } : {}) },
+    options,
+  );
+  return {
+    status: res.status,
+    grants: res.ok && Array.isArray(res.data?.grants) ? res.data.grants : [],
+  };
+}
+
+export async function setPlatformShopFeatureGrant(
+  payload: {
+    shopId: string;
+    featureKey?: 'invoices.premium';
+    enabled: boolean;
+    grantType?: 'GRANT' | 'TRIAL' | 'PLAN';
+    days?: number | null;
+    reason?: string;
+  },
+  options: PlatformClientOptions = {},
+) {
+  return platformJson<{
+    status: string;
+    shopId: string;
+    businessName?: string;
+    featureKey: string;
+    enabled: boolean;
+    expiresAtMs: number | null;
+  }>(
+    '/shops/feature-grants/set',
+    { method: 'POST', body: JSON.stringify({ featureKey: 'invoices.premium', ...payload }) },
+    options,
+  );
+}

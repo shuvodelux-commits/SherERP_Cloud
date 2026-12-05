@@ -183,7 +183,12 @@ export interface SherErpHydratedSettings {
   readonly defaultBankAccount?: string;
   readonly dayBookEditableDays?: number;
   readonly invoiceTemplate: string;
-  readonly invoicePaper: 'A4' | '80 mm' | '58 mm';
+  readonly invoicePaper: 'A4' | '80 mm' | '58 mm' | 'Business Pad';
+  readonly invoiceLanguage?: 'English' | 'English + Bangla' | 'Bangla';
+  readonly invoiceProfileRevision?: string | null;
+  readonly invoiceProfileChecks?: Record<string, boolean>;
+  readonly premiumInvoiceUnlocked?: boolean;
+  readonly premiumInvoiceExpiresAtMs?: number | null;
   readonly invoiceFooter: string;
   readonly invoiceTitle?: string;
   readonly invoiceTerms?: string;
@@ -1628,13 +1633,38 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     if (s === 'false' || s === '0' || s === 'no') return false;
     return fallback;
   };
-  const rawPaper = asString(sMap['Receipt Size'] ?? dMap['Receipt Size'] ?? dMap['Invoice Paper Size']).toLowerCase();
-  const invoicePaper: 'A4' | '80 mm' | '58 mm' =
-    rawPaper === '58mm' || rawPaper === '58 mm'
-      ? '58 mm'
-      : rawPaper === '80mm' || rawPaper === '80 mm'
-        ? '80 mm'
-        : 'A4';
+  const rawProfileJson = typeof dMap['HisabIQ Invoice Studio v1'] === 'string' && dMap['HisabIQ Invoice Studio v1'].trim()
+    ? dMap['HisabIQ Invoice Studio v1']
+    : null;
+  let parsedProfile: { template?: string; paper?: string; language?: string; checks?: Record<string, boolean> } | null = null;
+  if (rawProfileJson) {
+    try {
+      const pObj = JSON.parse(rawProfileJson);
+      if (pObj && typeof pObj === 'object' && !Array.isArray(pObj)) {
+        parsedProfile = pObj as { template?: string; paper?: string; language?: string; checks?: Record<string, boolean> };
+      }
+    } catch { parsedProfile = null; }
+  }
+  const entObj = asRecord(dOuter.entitlements);
+  const premiumInvoiceUnlocked = entObj ? Boolean(entObj.premiumInvoiceUnlocked) : false;
+  const premiumInvoiceExpiresAtMs = entObj && typeof entObj.expiresAtMs === 'number' ? entObj.expiresAtMs : null;
+
+  const rawPaper = asString(parsedProfile?.paper ?? sMap['Receipt Size'] ?? dMap['Receipt Size'] ?? dMap['Invoice Paper Size']).toLowerCase();
+  const invoicePaper: 'A4' | '80 mm' | '58 mm' | 'Business Pad' =
+    rawPaper === 'business pad'
+      ? 'Business Pad'
+      : rawPaper === '58mm' || rawPaper === '58 mm'
+        ? '58 mm'
+        : rawPaper === '80mm' || rawPaper === '80 mm'
+          ? '80 mm'
+          : 'A4';
+  const rawLang = asString(parsedProfile?.language ?? dMap['Invoice Language']).trim();
+  const invoiceLanguage: 'English' | 'English + Bangla' | 'Bangla' =
+    rawLang === 'English' || rawLang.toLowerCase() === 'en'
+      ? 'English'
+      : rawLang === 'Bangla' || rawLang.toLowerCase() === 'bn'
+        ? 'Bangla'
+        : 'English + Bangla';
 
   const nextSettings: SherErpHydratedSettings = {
     shopName: asString(sMap['Shop Name']) || fallbackBusiness || 'My Business',
@@ -1654,8 +1684,13 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
     defaultBankAccount: asString(sMap['Default Bank Account']) || '',
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
-    invoiceTemplate: asString(dMap['Invoice Template']) || 'standard',
+    invoiceTemplate: asString(parsedProfile?.template ?? dMap['Invoice Template']) || 'Standard',
     invoicePaper,
+    invoiceLanguage,
+    invoiceProfileRevision: rawProfileJson,
+    invoiceProfileChecks: parsedProfile?.checks,
+    premiumInvoiceUnlocked,
+    premiumInvoiceExpiresAtMs,
     invoiceFooter: asString(sMap['Invoice Footer'] ?? dMap['Invoice Footer']) || '',
     invoiceTitle: asString(sMap['Invoice Title'] ?? dMap['Invoice Title']) || '',
     invoiceTerms: asString(sMap['Invoice Terms'] ?? dMap['Invoice Terms']) || '',
@@ -1664,7 +1699,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     invoiceShowSignature: parseBool(sMap['Invoice Show Signature'] ?? dMap['Invoice Show Signature'], true),
     invoiceProprietorName: asString(sMap['Invoice Proprietor Name'] ?? dMap['Invoice Proprietor Name']) || '',
     invoiceLogo: asString(dOuter.logoDataUri) || '',
-    showBangla: asString(dMap['Invoice Language']).toLowerCase() !== 'en',
+    showBangla: invoiceLanguage !== 'English',
     users: mappedUsers,
     roles: mappedRoles,
   };
@@ -2765,12 +2800,21 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     const design = asRecord(value.design);
     const content = asRecord(design?.content);
     const rawPaper = asString(design?.paper ?? value.paper);
-    const nextPaper: 'A4' | '80 mm' | '58 mm' =
-      rawPaper === '58 mm' || rawPaper === '58mm'
-        ? '58 mm'
-        : rawPaper === '80 mm' || rawPaper === '80mm'
-          ? '80 mm'
-          : 'A4';
+    const nextPaper: 'A4' | '80 mm' | '58 mm' | 'Business Pad' =
+      rawPaper === 'Business Pad'
+        ? 'Business Pad'
+        : rawPaper === '58 mm' || rawPaper === '58mm'
+          ? '58 mm'
+          : rawPaper === '80 mm' || rawPaper === '80mm'
+            ? '80 mm'
+            : 'A4';
+    const nextLangRaw = asString(design?.language);
+    const nextLanguage: 'English' | 'English + Bangla' | 'Bangla' =
+      nextLangRaw === 'English'
+        ? 'English'
+        : nextLangRaw === 'Bangla'
+          ? 'Bangla'
+          : 'English + Bangla';
     const nextFooter = asString(design?.footer ?? value.footer);
     const nextShowBangla = design?.language !== undefined
       ? asString(design.language) !== 'English'
@@ -2787,13 +2831,35 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     const hasSignature = design?.showSignature !== undefined || content?.signature !== undefined || value.showSignature !== undefined;
     const nextShowSignature = Boolean(design?.showSignature ?? content?.signature ?? value.showSignature);
 
+    const profileTemplate = nextTemplate === 'Classic' || nextTemplate === 'Compact' ? nextTemplate : 'Standard';
+    const profileLanguage = nextLanguage === 'English + Bangla' ? 'English + বাংলা' : nextLanguage;
+    const profileChecks = {
+      business: design?.showBusiness !== undefined ? Boolean(design.showBusiness) : true,
+      customer: design?.showCustomer !== undefined ? Boolean(design.showCustomer) : true,
+      sku: design?.showSku !== undefined ? Boolean(design.showSku) : false,
+      discount: design?.showDiscount !== undefined ? Boolean(design.showDiscount) : true,
+      payments: design?.showPayments !== undefined ? Boolean(design.showPayments) : true,
+      due: design?.showDue !== undefined ? Boolean(design.showDue) : true,
+      words: design?.showWords !== undefined ? Boolean(design.showWords) : true,
+      signature: design?.showSignatures !== undefined ? Boolean(design.showSignatures) : true,
+      warranty: design?.showWarranty !== undefined ? Boolean(design.showWarranty) : true,
+    };
+    const nextProfilePayload = {
+      template: profileTemplate,
+      paper: nextPaper,
+      language: profileLanguage,
+      checks: profileChecks,
+    };
+    const expectedRevision = hydratedSettings?.invoiceProfileRevision ?? null;
     if (hydratedSettings) {
       hydratedSettings = {
         ...hydratedSettings,
         invoicePaper: nextPaper,
+        invoiceLanguage: nextLanguage,
+        invoiceProfileChecks: profileChecks,
         invoiceFooter: nextFooter,
         showBangla: nextShowBangla,
-        invoiceTemplate: nextTemplate,
+        invoiceTemplate: profileTemplate,
         invoiceTitle: nextTitle || hydratedSettings.invoiceTitle,
         invoiceTerms: (design?.terms !== undefined || value.terms !== undefined) ? nextTerms : hydratedSettings.invoiceTerms,
         invoicePaymentTermsText: (design?.paymentTermsText !== undefined || value.paymentTermsText !== undefined)
@@ -2821,6 +2887,15 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     if (hasBismillah) invoiceFlatPatch['Invoice Show Bismillah'] = nextShowBismillah;
     if (hasSignature) invoiceFlatPatch['Invoice Show Signature'] = nextShowSignature;
     sendOwnerWrite('/api/owner/settings', invoiceFlatPatch);
+    void sendOwnerJsonRequest<{ revision?: string }>('/api/owner/invoice-profile', {
+      expectedRevision,
+      profile: nextProfilePayload,
+    }).then(res => {
+      if (res.ok && res.data?.revision && hydratedSettings) {
+        hydratedSettings = { ...hydratedSettings, invoiceProfileRevision: res.data.revision };
+        notifySettingsSubscribers();
+      }
+    });
   } else if (section === 'sales') {
     const salesPatch: Record<string, number | boolean> = {};
     if (typeof value.discountLimit === 'number' && Number.isFinite(value.discountLimit)) {

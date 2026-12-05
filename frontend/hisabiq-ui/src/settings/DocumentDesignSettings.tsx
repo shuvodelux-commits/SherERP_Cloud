@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ArrowUp, ArrowDown, Printer } from "lucide-react";
+import { useRef, useState, useSyncExternalStore } from "react";
+import { ArrowUp, ArrowDown, Lock, Printer, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { Button, Input, SettingsField, SettingCard } from "./ui";
 import { AppSelect } from "../components/AppSelect";
 import {
@@ -13,25 +13,41 @@ import {
   type InvoiceSection,
 } from "../documents/profile";
 import type { InvoiceSettings, BusinessSettings } from "./model";
-const galleryDesigns: { name: string; bn: string; description: string; template: InvoiceDesign["template"] | null }[] = [
-  { name: "Standard", bn: "সাধারণ", description: "Clean invoice layout, suitable for every shop.", template: "Standard" },
-  { name: "Classic", bn: "ক্লাসিক", description: "Traditional boxed header and bordered table.", template: "Classic" },
-  { name: "Compact", bn: "কমপ্যাক্ট", description: "Dense invoice layout for long bills and thermal rolls.", template: "Compact" },
-  { name: "Modern", bn: "মডার্ন", description: "Magic Patterns design; print renderer integration pending.", template: null },
-  { name: "Elegant", bn: "এলিগ্যান্ট", description: "Magic Patterns design; print renderer integration pending.", template: null },
-  { name: "Bold", bn: "বোল্ড", description: "Magic Patterns design; print renderer integration pending.", template: null },
+import {
+  getHydratedSherErpSettings,
+  isSherErpLiveModeActive,
+  removeSherErpInvoiceLogo,
+  subscribeSherErpSettings,
+  uploadSherErpInvoiceLogo,
+} from "../integration/shererp-live-store";
+
+const galleryDesigns: {
+  name: string;
+  bn: string;
+  description: string;
+  template: InvoiceDesign["template"];
+  premium: boolean;
+}[] = [
+  { name: "Standard", bn: "সাধারণ", description: "Clean HisabIQ invoice layout, suitable for every shop.", template: "Standard", premium: false },
+  { name: "Classic", bn: "ক্লাসিক", description: "Traditional boxed header and bordered table.", template: "Classic", premium: true },
+  { name: "Compact", bn: "কমপ্যাক্ট", description: "Dense invoice layout for long bills and thermal rolls.", template: "Compact", premium: true },
 ];
-const paperChoices: { id: InvoiceDesign["paper"]; label: string; helper: string }[] = [
-  { id: "A4", label: "A4 page", helper: "Office printer" },
-  { id: "80 mm", label: "80mm roll", helper: "Thermal receipt printer" },
-  { id: "58 mm", label: "58mm roll", helper: "Small thermal printer" },
-  { id: "Business Pad", label: "Business Pad", helper: "Pre-printed letterhead" },
+
+const paperChoices: { id: InvoiceDesign["paper"]; label: string; helper: string; premium: boolean }[] = [
+  { id: "A4", label: "A4 page", helper: "Office printer", premium: false },
+  { id: "80 mm", label: "80mm roll", helper: "Thermal receipt printer", premium: false },
+  { id: "58 mm", label: "58mm roll", helper: "Small thermal printer", premium: false },
+  { id: "Business Pad", label: "Business Pad", helper: "Pre-printed letterhead", premium: true },
 ];
+
 const documentLanguages: { id: InvoiceDesign["language"]; label: string }[] = [
   { id: "English", label: "Full English" },
   { id: "English + Bangla", label: "English + বাংলা" },
   { id: "Bangla", label: "সম্পূর্ণ বাংলা" },
 ];
+
+const ALLOWED_LOGO_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const MAX_LOGO_BYTES = 1.5 * 1024 * 1024;
 
 export function DocumentDesignSettings({
   value,
@@ -48,8 +64,20 @@ export function DocumentDesignSettings({
 }) {
   const [compare, setCompare] = useState(false);
   const [notice, setNotice] = useState("");
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoError, setLogoError] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const liveSettings = useSyncExternalStore(subscribeSherErpSettings, getHydratedSherErpSettings);
+  const liveMode = isSherErpLiveModeActive();
+  const premiumUnlocked = !liveMode || Boolean(liveSettings?.premiumInvoiceUnlocked);
+  const premiumExpiresAt = liveSettings?.premiumInvoiceExpiresAtMs ?? null;
+  const effectiveLogo = liveMode ? (liveSettings?.invoiceLogo || business.logo || "") : (business.logo || "");
+  const effectiveBusiness: BusinessSettings = { ...business, logo: effectiveLogo };
+
   const isChanged = Boolean(saved && JSON.stringify(value) !== JSON.stringify(saved));
   const d = { ...invoiceDesignDefaults(), ...value.design };
+
   const update = (patch: Partial<InvoiceDesign>) => {
     const design = { ...d, ...patch };
     onChange({
@@ -63,6 +91,67 @@ export function DocumentDesignSettings({
       footer: design.footer,
     });
   };
+
+  const handleLogoFile = async (file: File | undefined) => {
+    if (!file) return;
+    setLogoError("");
+    const mime = file.type.toLowerCase() === "image/jpg" ? "image/jpeg" : file.type.toLowerCase();
+    if (!ALLOWED_LOGO_MIME.has(mime)) {
+      setLogoError("Unsupported logo format. Use PNG, JPEG, WebP, or GIF.");
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_LOGO_BYTES) {
+      setLogoError("Logo file must be under 1.5 MB.");
+      return;
+    }
+    setLogoBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read image file."));
+        reader.readAsDataURL(file);
+      });
+      const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl);
+      if (!match) {
+        setLogoError("Could not encode logo image.");
+        return;
+      }
+      if (liveMode) {
+        const res = await uploadSherErpInvoiceLogo(match[2], match[1].toLowerCase());
+        if (!res.ok) {
+          setLogoError(res.message || "Could not upload logo.");
+          return;
+        }
+        setNotice("Shop logo saved to your cloud invoice settings.");
+      }
+      update({ showLogo: true });
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : "Could not upload logo.");
+    } finally {
+      setLogoBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const handleLogoRemove = async () => {
+    setLogoError("");
+    setLogoBusy(true);
+    try {
+      if (liveMode) {
+        const res = await removeSherErpInvoiceLogo();
+        if (!res.ok) {
+          setLogoError(res.message || "Could not remove logo.");
+          return;
+        }
+        setNotice("Shop logo removed from invoice settings.");
+      }
+      update({ showLogo: false });
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
   const sample: ReceiptPreviewProps = {
     invoice: value.prefix + "-PREVIEW",
     customer: "Rahim Traders",
@@ -99,7 +188,7 @@ export function DocumentDesignSettings({
     ],
     dateTime: "27 Oct 2026",
     branding: {
-      ...business,
+      ...effectiveBusiness,
       showLogo: d.showLogo,
       footer: d.footer,
       design: d,
@@ -111,7 +200,7 @@ export function DocumentDesignSettings({
     ...sample,
     invoice: previewSettings.prefix + "-PREVIEW",
     branding: {
-      ...business,
+      ...effectiveBusiness,
       showLogo: previewDesign.showLogo,
       footer: previewDesign.footer,
       design: previewDesign,
@@ -143,56 +232,83 @@ export function DocumentDesignSettings({
     update({ sections });
   };
   return (
-    <div className="grid min-w-0 gap-4 xl:grid-cols-2">
+    <div className="grid min-w-0 gap-4 xl:grid-cols-2" data-hisabiq-document-design>
       <div className="space-y-4">
-        <SettingCard title="Choose a design" titleBn="ডিজাইন বাছাই" description="Choose a printable HisabIQ layout. Three additional Magic Patterns designs are shown for reference until supported by the print renderer.">
-          <div role="radiogroup" aria-label="Invoice design" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <SettingCard
+          title="Choose a HisabIQ invoice design"
+          titleBn="চালান ডিজাইন বাছাই"
+          description="All POS, Sales, and Quotation prints use this exact HisabIQ invoice renderer."
+        >
+          {liveMode && (
+            <div
+              role="status"
+              data-premium-invoice-status={premiumUnlocked ? "unlocked" : "locked"}
+              className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                premiumUnlocked
+                  ? "border-teal-200 bg-teal-50/70 text-teal-800"
+                  : "border-amber-200 bg-amber-50/70 text-amber-900"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                {premiumUnlocked ? (
+                  <>
+                    <ShieldCheck className="size-4 shrink-0" aria-hidden="true" />
+                    Premium invoice templates unlocked
+                    {premiumExpiresAt ? ` · until ${new Date(premiumExpiresAt).toISOString().slice(0, 10)}` : " · Lifetime"}
+                  </>
+                ) : (
+                  <>
+                    <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+                    Standard is included. Classic, Compact &amp; Business Pad unlock via SaaS Control Center permission grant.
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          <div role="radiogroup" aria-label="Invoice design" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             {galleryDesigns.map((item) => {
               const active = d.template === item.template;
-              const supported = item.template !== null;
+              const locked = item.premium && !premiumUnlocked;
               return (
                 <button
                   key={item.name}
                   type="button"
                   role="radio"
-                  aria-checked={supported && active}
-                  disabled={disabled || !supported}
+                  aria-checked={active}
+                  disabled={disabled || locked}
+                  data-invoice-template={item.template}
+                  data-invoice-locked={locked ? "true" : "false"}
                   onClick={() => {
-                    if (!item.template) return;
+                    if (locked) {
+                      setNotice("Premium invoice designs require a permission grant from SaaS Control Center.");
+                      return;
+                    }
                     update({ template: item.template });
                     setCompare(false);
                   }}
-                  className={`relative overflow-hidden rounded-xl border bg-card text-left transition-[border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 disabled:cursor-not-allowed ${active ? "border-teal-600 ring-2 ring-teal-500/20" : "border-ink-100 hover:border-ink-200 hover:shadow-card"}`}
+                  className={`relative overflow-hidden rounded-xl border bg-card text-left transition-[border-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 disabled:cursor-not-allowed disabled:opacity-70 ${active ? "border-teal-600 ring-2 ring-teal-500/20" : "border-ink-100 hover:border-ink-200 hover:shadow-card"}`}
                 >
                   <div className="relative h-[150px] overflow-hidden border-b border-ink-100 bg-ink-50/60">
-                    {supported && item.template ? (
-                      <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 shadow-card" style={{ width: 150, height: 145, overflow: "hidden" }}>
-                        <div style={{ width: 468, transform: "scale(0.32)", transformOrigin: "top left" }}>
-                          <ReceiptPreview
-                            {...sample}
-                            branding={{
-                              ...business,
-                              showLogo: d.showLogo,
-                              footer: d.footer,
-                              design: { ...d, template: item.template, paper: "A4" },
-                            }}
-                          />
-                        </div>
+                    <div className="pointer-events-none absolute left-1/2 top-2 -translate-x-1/2 shadow-card" style={{ width: 150, height: 145, overflow: "hidden" }}>
+                      <div style={{ width: 468, transform: "scale(0.32)", transformOrigin: "top left" }}>
+                        <ReceiptPreview
+                          {...sample}
+                          branding={{
+                            ...effectiveBusiness,
+                            showLogo: d.showLogo,
+                            footer: d.footer,
+                            design: { ...d, template: item.template, paper: "A4" },
+                          }}
+                        />
                       </div>
-                    ) : (
-                      <div className="mx-auto mt-3 w-24 space-y-2 rounded bg-card px-3 py-4 shadow-card" aria-hidden="true">
-                        <div className="mx-auto h-2 w-14 rounded bg-ink-200" />
-                        <div className="mx-auto h-1 w-16 rounded bg-ink-100" />
-                        <div className="mt-3 h-8 rounded border border-ink-100" />
-                        <div className="h-1 rounded bg-ink-100" />
-                        <div className="h-1 w-2/3 rounded bg-ink-100" />
-                      </div>
-                    )}
-                    {active && supported && (
+                    </div>
+                    {active && (
                       <span className="absolute left-2 top-2 flex size-5 items-center justify-center rounded-full bg-teal-600 text-white" aria-label="Selected">✓</span>
                     )}
-                    {!supported && (
-                      <span className="absolute right-2 top-2 rounded-md bg-inverse px-1.5 py-0.5 text-[10.5px] font-medium text-white">Not available</span>
+                    {locked && (
+                      <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-inverse px-1.5 py-0.5 text-[10.5px] font-medium text-white">
+                        <Lock className="size-2.5" aria-hidden="true" /> Premium
+                      </span>
                     )}
                   </div>
                   <div className="px-3 py-2">
@@ -207,22 +323,68 @@ export function DocumentDesignSettings({
           </div>
         </SettingCard>
 
+        <SettingCard title="Shop logo" titleBn="দোকানের লোগো" description="Printed at the top of your HisabIQ invoices (PNG, JPEG, WebP, or GIF up to 1.5 MB).">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex size-14 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-ink-100 bg-ink-50/70">
+              {effectiveLogo ? (
+                <img src={effectiveLogo} alt="Shop logo" className="size-full object-contain p-1" />
+              ) : (
+                <span className="text-[11px] text-ink-400">No logo</span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="hidden"
+                disabled={disabled || logoBusy}
+                onChange={(event) => { void handleLogoFile(event.target.files?.[0]); }}
+              />
+              <Button variant="outline" disabled={disabled || logoBusy} onClick={() => fileRef.current?.click()}>
+                <Upload className="size-4" aria-hidden="true" />
+                {effectiveLogo ? "Replace logo" : "Upload logo"}
+              </Button>
+              {effectiveLogo && (
+                <Button variant="ghost" disabled={disabled || logoBusy} onClick={() => { void handleLogoRemove(); }}>
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  Remove
+                </Button>
+              )}
+            </div>
+          </div>
+          {logoError && <p role="alert" className="mt-2 text-xs text-danger">{logoError}</p>}
+        </SettingCard>
+
         <SettingCard title="Paper & language" titleBn="কাগজ ও ভাষা" description="Pick the printer you use. Language changes the printed labels and amounts.">
           <div role="radiogroup" aria-label="Paper size" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {paperChoices.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="radio"
-                aria-checked={d.paper === item.id}
-                disabled={disabled}
-                onClick={() => update({ paper: item.id })}
-                className={`rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 disabled:cursor-not-allowed disabled:opacity-40 ${d.paper === item.id ? "border-teal-600 bg-teal-50/60" : "border-ink-100 hover:border-ink-200"}`}
-              >
-                <span className="block text-[13px] font-medium text-ink">{item.label}</span>
-                <span className="block text-[11px] text-ink-500">{item.helper}</span>
-              </button>
-            ))}
+            {paperChoices.map((item) => {
+              const locked = item.premium && !premiumUnlocked;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={d.paper === item.id}
+                  disabled={disabled || locked}
+                  data-invoice-paper={item.id}
+                  onClick={() => {
+                    if (locked) {
+                      setNotice("Business Pad requires the Premium Invoice permission grant from SaaS Control Center.");
+                      return;
+                    }
+                    update({ paper: item.id });
+                  }}
+                  className={`rounded-lg border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 disabled:cursor-not-allowed disabled:opacity-45 ${d.paper === item.id ? "border-teal-600 bg-teal-50/60" : "border-ink-100 hover:border-ink-200"}`}
+                >
+                  <span className="flex items-center justify-between gap-1 text-[13px] font-medium text-ink">
+                    <span>{item.label}</span>
+                    {locked && <Lock className="size-3 shrink-0 text-ink-400" aria-hidden="true" />}
+                  </span>
+                  <span className="block text-[11px] text-ink-500">{item.helper}</span>
+                </button>
+              );
+            })}
           </div>
           {d.paper === "Business Pad" && (
             <label className="block text-[12px] font-medium text-ink-700">
@@ -266,7 +428,7 @@ export function DocumentDesignSettings({
             </p>
           </div>
           <details className="border-t border-ink-100 pt-3">
-            <summary className="cursor-pointer text-xs font-medium text-ink-600">More print settings · Orientation & margins</summary>
+            <summary className="cursor-pointer text-xs font-medium text-ink-600">More print settings · Orientation &amp; margins</summary>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <SettingsField label="Orientation" bn="দিক">
                 {(id) => (
@@ -293,12 +455,6 @@ export function DocumentDesignSettings({
           </details>
         </SettingCard>
 
-        <SettingCard title="Brand color" titleBn="রং" description="The current three HisabIQ print templates use fixed colors.">
-          <div className="flex items-center gap-3 text-xs text-ink-500">
-            <span className="size-8 rounded-full border border-ink-100 bg-teal-700" aria-hidden="true" />
-            <span>Custom brand colors from Magic Patterns are not connected to the current print renderer.</span>
-          </div>
-        </SettingCard>
         <SettingCard title="What to show on the invoice" titleBn="চালানে কী দেখাবে" description="Turn off information customers do not need. The live preview updates as you click.">
           <div className="grid gap-3 sm:grid-cols-2">
             {flags.map(([key, en, bn]) => (
@@ -346,18 +502,14 @@ export function DocumentDesignSettings({
                   ? "Terms & conditions"
                   : k === "note"
                     ? "Additional note"
-                    : k === "message"
-                      ? "Custom message"
-                      : "Footer"
+                    : "Custom message"
               }
               bn={
                 k === "terms"
                   ? "শর্তাবলী"
                   : k === "note"
                     ? "নোট"
-                    : k === "message"
-                      ? "বার্তা"
-                      : "শেষের লেখা"
+                    : "বার্তা"
               }
             >
               {(id) => (
@@ -441,7 +593,7 @@ export function DocumentDesignSettings({
           </div>
           {notice && <p role="status" className="px-4 py-2 text-xs text-ink-500">{notice}</p>}
           <p className="px-4 py-3 text-[11px] text-ink-500">
-            Sample data. Preview and print use HisabIQ's existing invoice renderer. Previously issued invoices keep their original data.
+            Sample data. Preview and print use HisabIQ&apos;s unified invoice renderer. Previously issued invoices keep their original data.
           </p>
         </section>
       </aside>
