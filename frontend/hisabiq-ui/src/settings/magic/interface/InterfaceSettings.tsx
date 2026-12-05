@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, Eye, EyeOff, RotateCcw } from 'lucide-react';
-import { Button, Modal } from '../invoice/Ui';
+import { Button, Modal } from '../MagicUi';
 import { AppSelect } from '../../../components/AppSelect';
 import { useInterfaceDraft } from './useInterfaceDraft';
 import { capabilityCatalog, experienceModules, moduleColumns, planCatalog } from './experienceCatalog';

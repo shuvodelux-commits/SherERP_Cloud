@@ -3,6 +3,7 @@
  * Flag-OFF by default (OWNER_SETTINGS_ENABLED + OWNER_WRITE_GRANTS_ENABLED).
  * Reuses M03 protectLogin, body limits, and verified Owner Shop scope.
  */
+import { readShopEntitlementsFromControlDb } from '../auth/platform-shop-entitlements.js';
 import {
   readOwnerSettingsBootstrap,
   readOwnerInvoiceDesignBootstrap,
@@ -67,7 +68,11 @@ export function registerOwnerSettingsRoutes(
     if (!ctx) return unauth(c);
     try {
       const data = await readOwnerInvoiceDesignBootstrap(ctx.scope.shopDb);
-      return c.json({ success: true, data });
+      const ent = await readShopEntitlementsFromControlDb(c.env?.CONTROL_DB, ctx.scope?.shopId);
+      const payload = ent.tableReady
+        ? { ...data, entitlements: { premiumInvoiceUnlocked: ent.premiumInvoiceUnlocked, grantType: ent.grantType, expiresAtMs: ent.expiresAtMs } }
+        : data;
+      return c.json({ success: true, data: payload });
     } catch { return unavailable(c, 'Invoice design unavailable.'); }
   });
 

@@ -50,6 +50,7 @@ export const CONTROL_D1_MIGRATIONS = Object.freeze([
   { path: 'staging-migrations/platform-onboarding/0012_hosted_shop_provisioning_journal.sql', table: 'platform_hosted_shop_create_journal' },
   { path: 'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql', table: 'platform_signup_requests' },
   { path: 'staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql', table: 'platform_owner_recovery_events' },
+  { path: 'staging-migrations/platform-onboarding/0015_platform_shop_feature_grants.sql', table: 'platform_shop_feature_grants' },
   { path: 'staging-migrations/platform-support/0001_support_grants_and_events.sql', table: 'm03_local_support_grants' },
   { path: 'staging-migrations/platform-support/0002_support_write_authority.sql', table: 'm03_support_write_grants' },
 ].map(entry => Object.freeze(entry)));

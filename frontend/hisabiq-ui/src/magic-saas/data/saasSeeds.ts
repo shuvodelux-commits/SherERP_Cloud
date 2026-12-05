@@ -71,6 +71,7 @@ export const featureCatalog: Feature[] = [
   { key: 'reports.plus', label: 'Reports Plus (add-on)', bn: 'রিপোর্টস প্লাস', requires: ['core.erp'], conflicts: [], module: 'reports' },
   { key: 'warranty.claims', label: 'Warranty management', bn: 'ওয়ারেন্টি', requires: ['core.erp'], conflicts: [], module: 'warranty' },
   { key: 'finance.reconciliation', label: 'Account reconciliation', bn: 'হিসাব মিলানো', requires: ['core.erp'], conflicts: [], module: 'accounts' },
+  { key: 'invoices.premium', label: 'Premium invoice templates & Business Pad', bn: 'প্রিমিয়াম চালান ও প্যাড ডিজাইন', requires: ['core.erp'], conflicts: [], level: 'PREMIUM' },
   { key: 'support.priority', label: 'Priority support', bn: 'দ্রুত সাপোর্ট', requires: [], conflicts: [] },
 ];
 
@@ -78,7 +79,7 @@ export const planFeatures: Record<PlanCode, string[]> = {
   FREE: ['core.erp'],
   COUNTER: ['core.erp', 'counter.templates', 'counter.barcodes', 'notifications.sms'],
   PRO: ['core.erp', 'counter.templates', 'counter.barcodes', 'notifications.sms', 'sales.quotations', 'interface.links', 'reports.medium', 'finance.reconciliation'],
-  PLUS: ['core.erp', 'counter.templates', 'counter.barcodes', 'notifications.sms', 'sales.quotations', 'sales.online', 'interface.links', 'interface.details', 'reports.premium', 'finance.reconciliation', 'warranty.claims'],
+  PLUS: ['core.erp', 'counter.templates', 'counter.barcodes', 'notifications.sms', 'sales.quotations', 'sales.online', 'interface.links', 'interface.details', 'reports.premium', 'finance.reconciliation', 'warranty.claims', 'invoices.premium'],
 };
 
 /** Approved catalog limits. */

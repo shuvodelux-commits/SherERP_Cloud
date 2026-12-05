@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, CloudOff, Monitor, RefreshCw, Smartphone, Tablet, WifiOff } from 'lucide-react';
 import { toast } from 'sonner';
-import { Button, Modal } from '../invoice/Ui';
+import { Button, Modal } from '../MagicUi';
 import { Select, Tag } from './SessionsUi';
 import { Input } from '../../../components/Input';
 import { SettingCard } from '../../ui';

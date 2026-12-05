@@ -25,6 +25,8 @@ const CONTROL_ROUTES = new Set([
   '/api/platform/shops/unfreeze',
   '/api/platform/shops/recover-owner',
   '/api/platform/shops/recovery-events',
+  '/api/platform/shops/feature-grants/list',
+  '/api/platform/shops/feature-grants/set',
 ]);
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";

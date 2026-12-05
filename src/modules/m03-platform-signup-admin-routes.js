@@ -26,6 +26,11 @@ import {
 import { resolveEmailProviderMode } from '../notifications/email-provider.js';
 import { resolveProvisioningMode } from '../provisioning/shop-provisioning-router.js';
 import { renderPlatformControlMvpHtml } from '../ui/platform-control-mvp-page.js';
+import {
+  listPlatformShopFeatureGrants,
+  PREMIUM_INVOICE_FEATURE,
+  setPlatformShopFeatureGrant,
+} from '../auth/platform-shop-entitlements.js';
 
 export const PLATFORM_SESSION_COOKIE = '__Host-shererp-platform-session';
 
@@ -234,5 +239,44 @@ export function registerPlatformSignupAdminRoutes(
     if (res.status !== 'ok') return unavailable(c);
     c.header('Cache-Control', 'no-store');
     return c.json({ events: res.events }, 200);
+  });
+
+  // --- Phase 6: Super Admin Shop Feature Grants (Premium Invoice Unlock) ---
+  app.post('/api/platform/shops/feature-grants/list', limitIngress, limitBody, async c => {
+    if (!approvalsEnabled(c) && !recoveryEnabled(c)) return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
+    const res = await listPlatformShopFeatureGrants(c.env?.CONTROL_DB, getCookie(c, sessionCookie), {
+      shopId: typeof body.shopId === 'string' ? body.shopId : null,
+      limit: Number.isSafeInteger(body.limit) ? body.limit : 50,
+    });
+    if (res.status === 'denied') return denied(c);
+    if (res.status !== 'ok') return unavailable(c);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ grants: res.grants, events: res.events }, 200);
+  });
+
+  app.post('/api/platform/shops/feature-grants/set', limitIngress, limitBody, async c => {
+    if (!approvalsEnabled(c) && !recoveryEnabled(c)) return c.notFound();
+    const body = await readJson(c);
+    if (!body || typeof body.shopId !== 'string' || typeof body.enabled !== 'boolean') {
+      return c.json({ error: 'Valid shopId and boolean enabled are required' }, 400);
+    }
+    const res = await setPlatformShopFeatureGrant(c.env?.CONTROL_DB, getCookie(c, sessionCookie), {
+      shopId: body.shopId,
+      featureKey: typeof body.featureKey === 'string' && body.featureKey.trim()
+        ? body.featureKey.trim()
+        : PREMIUM_INVOICE_FEATURE,
+      enabled: body.enabled,
+      grantType: typeof body.grantType === 'string' ? body.grantType : 'GRANT',
+      days: body.days ?? null,
+      reason: typeof body.reason === 'string' ? body.reason : '',
+    });
+    if (res.status === 'denied') return denied(c);
+    if (res.status === 'invalid') return c.json({ error: res.message }, 400);
+    if (res.status === 'not-found') return c.json({ error: 'Shop not found' }, 404);
+    if (res.status !== 'granted' && res.status !== 'revoked') return unavailable(c);
+    c.header('Cache-Control', 'no-store');
+    return c.json(res, 200);
   });
 }
