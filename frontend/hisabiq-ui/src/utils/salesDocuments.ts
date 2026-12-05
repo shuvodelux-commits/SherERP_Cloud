@@ -32,7 +32,7 @@ export function invoiceReceipt(
     language,
     invoice: invoice.invoice, customer: invoice.party === 'Walk-in customer' ? undefined : invoice.party,
     customerPhone: invoice.phone, guardianName: invoice.guardianName, customerAddress: invoice.address,
-    lines: invoice.lines.map(line => structuredClone({name:line.name,qty:invoiceQuantity(line),price:line.price,total:line.total,serials:line.serials,warranty:line.warranty,bundleSnapshot:line.bundleSnapshot})),
+    lines: invoice.lines.map(line => structuredClone({name:line.name,qty:invoiceQuantity(line),price:line.price,total:line.total,serials:line.serials,warranty:line.warranty,bundleSnapshot:line.bundleSnapshot,tileSnapshot:line.tileSnapshot})),
     subtotal: invoice.subtotal, discount: invoice.discount, rounding: invoice.rounding,
     total: invoice.total, paid: invoice.paid, due: invoice.due,
     payments:invoice.payments.map(payment=>({...payment})),

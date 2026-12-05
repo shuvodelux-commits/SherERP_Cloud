@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, Eye, GripVertical, ScanLine, X } from 'lucide-react';
 import { ProductCombobox } from './ProductCombobox';
+import { TileQuantityControl } from './TileQuantityControl';
 import { CompoundQuantityInput } from '../transactions/CompoundQuantityInput';
 import {MultiUnitQuantityInput} from '../transactions/MultiUnitQuantityInput';
 import {saleLineBaseQty,saleLineTotal,saleLineQuantities} from '../../utils/posMultiUnit';
@@ -275,7 +276,14 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                     </div>
                   </div>
                 </div>
-                <div data-cart-field={word('quantity')}>{l.product.unitRelations && l.product.unitRelations.length>1 ?
+                <div data-cart-field={word('quantity')}>{l.product.tileSpec?.enabled && l.tileRequest ?
+                  <TileQuantityControl
+                    spec={l.product.tileSpec}
+                    request={l.tileRequest}
+                    snapshot={l.tileSnapshot}
+                    price={l.price}
+                    onChange={(tileRequest, tileSnapshot) => onUpdate(l.key, { tileRequest, tileSnapshot })} />
+                  : l.product.unitRelations && l.product.unitRelations.length>1 ?
                   <MultiUnitQuantityInput readableValues product={l.product} quantities={saleLineQuantities(l)}
                     primaryRef={el=>{qtyRefs.current[l.key]=el;}}
                     onChange={unitQuantities=>onUpdate(l.key,{unitQuantities})}
@@ -289,7 +297,16 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                   onPrimaryEnter={()=>{if(factor>1){secondaryQtyRefs.current[l.key]?.focus();secondaryQtyRefs.current[l.key]?.select();}else searchRef.current?.focus();}}
                   onSecondaryBlur={()=>commitSecondary(l,false)}
                   onSecondaryEnter={()=>commitSecondary(l,true)}/>}</div>
-                <div data-cart-field={word('priceIn')}>{units.length > 1 ?
+                <div data-cart-field={word('priceIn')}>{l.product.tileSpec?.enabled ? (
+                  <AppSelect label={text('Billing unit for ' + l.product.name, 'বিলিং একক: ' + l.product.name)}
+                    value={l.unit}
+                    options={[
+                      { value: 'Sqft', label: 'Sqft' },
+                      { value: 'Box', label: l.product.tileSpec.boxUnitName || 'Box' },
+                      { value: 'Pcs', label: 'Pcs' },
+                    ]}
+                    onChange={(next) => onUpdate(l.key, { unit: next })} />
+                ) : units.length > 1 ?
                 units.length > 2 ? (
                   <AppSelect label={text('Sale unit for '+l.product.name,'বিক্রির একক: '+l.product.name)}
                     value={l.unit} options={units.map(value=>({value,label:unitSymbol(value)}))} onChange={(next)=>onUpdate(l.key,{unit:next})}/>

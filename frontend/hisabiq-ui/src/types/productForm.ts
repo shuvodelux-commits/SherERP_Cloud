@@ -1,6 +1,7 @@
 import type {
   Product, ProductKind, SerialTrackingMode, StockAllocationMethod, WarrantyDurationUnit, WarrantyType
 } from './erp';
+import type { TileCoveragePolicy, TileDimensionUnit, TileFulfillment, TilePricingUnit } from '../utils/tileMath';
 
 /** Bilingual copy pair. English is always the stored/primary value. */
 export type Copy = { en: string; bn: string };
@@ -44,6 +45,17 @@ export type ProductDraft = {
   batchNumber: string;
   manufactureDate: string;
   expiryDate: string;
+  tileEnabled: boolean;
+  tileLength: string;
+  tileWidth: string;
+  tileDimensionUnit: TileDimensionUnit;
+  tilePiecesPerBox: string;
+  tileBoxUnitName: string;
+  tileCoveragePolicy: TileCoveragePolicy;
+  tileManufacturerSqftPerBox: string;
+  tileDefaultFulfillment: TileFulfillment;
+  tileSellingPricingUnit: TilePricingUnit;
+  tileSellingSqftPrice: string;
   barcode: string;
   photos: string[];
 };
@@ -51,7 +63,7 @@ export type ProductDraft = {
 export type ErrorKey =
   | 'name' | 'category' | 'unit' | 'buy' | 'sell' | 'opening' | 'min' | 'unitChain' | 'basePrice' | 'basePurchasePrice'
   | `levelUnit-${string}` | `levelFactor-${string}` | `levelPrice-${string}` | `levelPurchase-${string}`
-  | 'warrantyDuration' | 'openingSerials' | 'expiryDate';
+  | 'warrantyDuration' | 'openingSerials' | 'expiryDate' | 'tileLength' | 'tileWidth' | 'tilePiecesPerBox' | 'tileManufacturerSqftPerBox';
 
 export type FieldErrors = Partial<Record<ErrorKey, Copy>>;
 

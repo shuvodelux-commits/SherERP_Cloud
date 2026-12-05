@@ -22,12 +22,13 @@ type Options = {
 };
 
 const DISCLOSURE_MS = 240;
-export type ProductSettingKey = 'units' | 'prices' | 'warranty' | 'serial' | 'expiry' | 'barcode' | 'photos';
+export type ProductSettingKey = 'units' | 'prices' | 'tiles' | 'warranty' | 'serial' | 'expiry' | 'barcode' | 'photos';
 
 /** An invalid field always maps to the one row containing its actual editable control. */
 const fieldSetting = (key: ErrorKey): ProductSettingKey | null => {
   if (key === 'unitChain' || key.startsWith('levelUnit-') || key.startsWith('levelFactor-')) return 'units';
   if (key === 'basePrice' || key === 'basePurchasePrice' || key.startsWith('levelPrice-') || key.startsWith('levelPurchase-')) return 'prices';
+  if (key === 'tileLength' || key === 'tileWidth' || key === 'tilePiecesPerBox' || key === 'tileManufacturerSqftPerBox') return 'tiles';
   if (key === 'warrantyDuration') return 'warranty';
   if (key === 'openingSerials') return 'serial';
   if (key === 'expiryDate') return 'expiry';

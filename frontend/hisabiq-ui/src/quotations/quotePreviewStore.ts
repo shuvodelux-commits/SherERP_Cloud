@@ -1,3 +1,4 @@
+import type { TileLineRequest, TileLineSnapshot } from '../utils/tileMath.ts';
 import {getPartyPreviewSnapshot} from '../data/partyPreviewStore.ts';
 import {recoveryStore} from '../recovery/store.ts';
 import type {RecoveryContext} from '../recovery/model.ts';
@@ -6,7 +7,7 @@ import {transactionLineTotal} from '../utils/transactionLines.ts';
 import {requireCurrentBundleHandoffs} from '../bundles/bundleHandoff.ts';
 /** In-memory quotation preview; no invoice, payment, or stock posting. */
 export type QuoteStatus='Draft'|'Sent'|'Accepted'|'Declined';
-export type QuoteLine={id:string;productId:string;name:string;unit:string;quantity:number;price:number;secondaryQuantity?:number;unitFactor?:number;bundleRevision?:number;bundleRecipeSignature?:string};
+export type QuoteLine={id:string;productId:string;name:string;unit:string;quantity:number;price:number;secondaryQuantity?:number;unitFactor?:number;bundleRevision?:number;bundleRecipeSignature?:string;tileRequest?:TileLineRequest;tileSnapshot?:TileLineSnapshot};
 export type Quotation={
  id:string;number:string;date:string;validUntil:string;
  partyId?:string;customerName:string;customerPhone?:string;
@@ -18,7 +19,7 @@ export type QuoteDraft=Omit<Quotation,'id'|'number'|'updatedAt'>;
 export type QuoteSnapshot={revision:number;quotes:readonly Quotation[]};
 const today=()=>new Date(Date.now()+6*60*60*1000).toISOString().slice(0,10);
 const money=(n:number)=>Math.round((n+Number.EPSILON)*100)/100;
-export const quoteLineTotal=(line:QuoteLine)=>transactionLineTotal(line);
+export const quoteLineTotal=(line:QuoteLine)=>line.tileSnapshot?line.tileSnapshot.lineTotalPaisa/100:transactionLineTotal(line);
 export const quoteSubtotal=(quote:Pick<Quotation,'lines'>)=>money(quote.lines.reduce((sum,line)=>sum+quoteLineTotal(line),0));
 export const quoteTotal=(quote:Pick<Quotation,'lines'|'discount'>)=>money(Math.max(0,quoteSubtotal(quote)-quote.discount));
 export const quoteDisplayStatus=(quote:Quotation,asOf=today()):QuoteStatus|'Expired'=>

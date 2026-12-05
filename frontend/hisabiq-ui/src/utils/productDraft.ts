@@ -1,13 +1,14 @@
 import { duplicateSerials, normalizeSerials } from './productFeatures.ts';
 import type { Product, UnitRelation } from '../types/erp.ts';
 import { resolveUnitChain } from './unitChain.ts';
+import { isTileBaseUnit, projectTileStock, type ProductTileSpec } from './tileMath.ts';
 import type { ErrorKey, ExistingProduct, FieldErrors, ProductDraft, SaveResult } from '../types/productForm';
 
 /** Visual top-to-bottom order; the first entry is where focus lands after a failed save. */
 export const fieldOrder = (d: ProductDraft): ErrorKey[] => [
   'name', 'category', 'unit', 'buy', 'sell', 'opening', 'min', 'unitChain', 'basePrice', 'basePurchasePrice',
   ...d.unitLevels.flatMap((level): ErrorKey[] => [`levelUnit-${level.id}`, `levelFactor-${level.id}`, `levelPrice-${level.id}`, `levelPurchase-${level.id}`]),
-  'warrantyDuration', 'openingSerials', 'expiryDate'
+  'tileLength', 'tileWidth', 'tilePiecesPerBox', 'tileManufacturerSqftPerBox', 'warrantyDuration', 'openingSerials', 'expiryDate'
 ];
 
 export type DraftDerived = {
@@ -186,6 +187,27 @@ export function validateDraft(d: ProductDraft, isEdit: boolean, x: DraftDerived)
     }
   }
 
+  if (isStock && d.tileEnabled && isTileBaseUnit(d.unit)) {
+    const len = Number(d.tileLength);
+    const wid = Number(d.tileWidth);
+    const ppb = Number(d.tilePiecesPerBox);
+    if (!d.tileLength.trim() || !Number.isFinite(len) || len <= 0) {
+      e.tileLength = { en: 'Enter a valid tile length.', bn: 'টাইলসের সঠিক দৈর্ঘ্য দিন।' };
+    }
+    if (!d.tileWidth.trim() || !Number.isFinite(wid) || wid <= 0) {
+      e.tileWidth = { en: 'Enter a valid tile width.', bn: 'টাইলসের সঠিক প্রস্থ দিন।' };
+    }
+    if (!d.tilePiecesPerBox.trim() || !Number.isInteger(ppb) || ppb < 1) {
+      e.tilePiecesPerBox = { en: 'Enter whole pieces per box (1 or more).', bn: 'প্রতি বক্সে পূর্ণ পিস সংখ্যা দিন।' };
+    }
+    if (d.tileCoveragePolicy === 'manufacturer') {
+      const mfr = Number(d.tileManufacturerSqftPerBox);
+      if (!d.tileManufacturerSqftPerBox.trim() || !Number.isFinite(mfr) || mfr <= 0) {
+        e.tileManufacturerSqftPerBox = { en: 'Enter manufacturer Sqft per box.', bn: 'কারখানার প্রতি বক্স স্কয়ার ফুট দিন।' };
+      }
+    }
+  }
+
   if (!isEdit && isStock && d.expiryEnabled && x.openingBase > 0) {
     if (d.expiryDateRequired && !d.expiryDate) {
       e.expiryDate = { en: 'Enter the expiry date for opening stock.', bn: 'শুরুর স্টকের মেয়াদ শেষের তারিখ দিন।' };
@@ -198,7 +220,7 @@ export function validateDraft(d: ProductDraft, isEdit: boolean, x: DraftDerived)
 
 export function errorSection(key: ErrorKey): 'main' | 'advanced' | 'other' {
   if (key === 'unitChain' || key === 'basePrice' || key === 'basePurchasePrice' || key.startsWith('level')) return 'advanced';
-  if (key === 'warrantyDuration' || key === 'openingSerials' || key === 'expiryDate') return 'other';
+  if (key === 'warrantyDuration' || key === 'openingSerials' || key === 'expiryDate' || key.startsWith('tile')) return 'other';
   return 'main';
 }
 
@@ -251,8 +273,30 @@ export function buildProduct(d: ProductDraft, x: DraftDerived, isEdit: boolean, 
       warningDays: d.expiryEnabled ? Math.max(0, parseInt(d.expiryWarningDays) || 0) : 0,
       allocationMethod: d.expiryEnabled ? d.allocationMethod : 'FIFO'
     } : undefined,
+    tileSpec: (() => {
+      if (!isStock || !d.tileEnabled || !isTileBaseUnit(d.unit)) return undefined;
+      const sqftPriceNum = d.tileSellingSqftPrice.trim() ? Number(d.tileSellingSqftPrice) : null;
+      const spec: ProductTileSpec = {
+        enabled: true,
+        length: d.tileLength.trim(),
+        width: d.tileWidth.trim(),
+        dimensionUnit: d.tileDimensionUnit,
+        piecesPerBox: Math.max(1, Math.trunc(Number(d.tilePiecesPerBox) || 1)),
+        boxUnitName: d.tileBoxUnitName.trim() || 'Box',
+        coveragePolicy: d.tileCoveragePolicy,
+        manufacturerSqftPerBox: d.tileCoveragePolicy === 'manufacturer' ? d.tileManufacturerSqftPerBox.trim() || null : null,
+        defaultFulfillment: d.tileDefaultFulfillment,
+        sellingPricingUnit: d.tileSellingPricingUnit,
+        sellingSqftPrice: sqftPriceNum !== null && Number.isFinite(sqftPriceNum) && sqftPriceNum >= 0 ? sqftPriceNum : null,
+        sellingSqftPricePaisa: sqftPriceNum !== null && Number.isFinite(sqftPriceNum) && sqftPriceNum >= 0 ? Math.round(sqftPriceNum * 100) : null,
+      };
+      return spec;
+    })(),
     active: existing?.active ?? true
   };
+  if (product.tileSpec?.enabled) {
+    product.tileStock = projectTileStock(product.tileSpec, product.stock) ?? undefined;
+  }
   const opening = !isEdit && isStock && x.openingBase > 0 ? {
     serials: d.serialTracking === 'Off' ? [] : x.serials,
     batchNumber: d.expiryEnabled ? d.batchNumber.trim() || undefined : undefined,

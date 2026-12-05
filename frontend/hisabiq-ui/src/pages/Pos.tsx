@@ -608,6 +608,8 @@ export function Pos() {
           stockSource: l.product.kind==='Bundle'?undefined:shortage > 0 ? l.stockSource : undefined,
           bundleSnapshot: l.product.kind==='Bundle'&&l.bundleRevision
             ?createBundleSaleSnapshot(l,getBundleVersion(l.product.id,l.bundleRevision)!,previewCatalog):undefined,
+          tileRequest: l.tileRequest,
+          tileSnapshot: l.tileSnapshot,
           lotAllocations: allocatedLots
         };
       }),

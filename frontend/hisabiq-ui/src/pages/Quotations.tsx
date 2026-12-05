@@ -179,7 +179,7 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
    dateTime:`${quote.date} · Valid: ${quote.validUntil}`,
    customer:quote.customerName,
    customerPhone:quote.customerPhone,
-   lines:quote.lines.map(l=>({name:l.name,qty:`${l.quantity} ${l.unit}`,price:l.price,total:quoteLineTotal(l)})),
+   lines:quote.lines.map(l=>({name:l.name,qty:l.tileSnapshot?`${l.tileSnapshot.displaySqft} Sqft`: `${l.quantity} ${l.unit}`,price:l.tileSnapshot?l.tileSnapshot.unitRate:l.price,total:quoteLineTotal(l),tileSnapshot:l.tileSnapshot})),
    subtotal:sub,
    discount:quote.discount,
    rounding:0,
