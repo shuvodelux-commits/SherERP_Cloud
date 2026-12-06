@@ -106,6 +106,7 @@ Keep `SMS_PROVIDER="disabled"` until you register a BTRC-approved Bangladesh SMS
 #### 1. Cloudflare Builds Settings (`Workers & Pages → <admin-worker> → Settings → Builds`)
 * **Repository:** `shuvodelux-commits/SherERP_Cloud`
 * **Production branch:** `main`
+* **Branch control → Builds for non-production branches:** **OFF** *(Required: `scripts/build-admin-control-deploy.mjs` intentionally fails closed with `ADMIN_BUILD_BRANCH_NOT_MAIN` whenever `WORKERS_CI_BRANCH !== 'main'` so private D1 bindings never build on PR branches and Free-tier build minutes are not wasted.)*
 * **Build command:**
   ```bash
   node scripts/build-admin-control-deploy.mjs --generate
@@ -150,6 +151,10 @@ Keep `SMS_PROVIDER="disabled"` until you register a BTRC-approved Bangladesh SMS
 ### B. Owner ERP Worker (`shererp`) — Zero-PC GitHub Auto-Deploy
 
 `scripts/build-shop-user-deploy.mjs` preserves optional `SHOP_POOL_01..09` D1 pool bindings (`SHERERP_SHOP_POOL_BINDINGS`) and Phase 2–4 Owner feature flags across every `main` Workers Build so subsequent GitHub deploys never wipe your pool bindings or signup/Quick-PIN/staff/HisabIQ UI flags.
+
+#### Cloudflare Builds Branch Control (`Workers & Pages → shererp → Settings → Builds`)
+* **Production branch:** `main`
+* **Branch control → Builds for non-production branches:** **OFF** *(Required: `scripts/build-shop-user-deploy.mjs` intentionally fails closed with `RELEASE_BUILD_CONTEXT_INVALID` whenever `WORKERS_CI_BRANCH !== 'main'` to keep private Shop D1 bindings off PR branches and preserve Free-tier build minutes.)*
 
 #### Build Variables (`Workers & Pages → shererp → Settings → Builds → Variables and secrets`)
 
