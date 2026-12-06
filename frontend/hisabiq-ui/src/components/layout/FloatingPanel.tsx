@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
-import { sababDuration, sababEase, sababOverlayDurationMs } from '../../motion/sababMotion';
+import { sababDuration, sababDurationMs, sababEase } from '../../motion/sababMotion';
 
 type FloatingPanelProps = {
   trigger: (state: {open: boolean;toggle: () => void;}) => React.ReactNode;
@@ -136,13 +136,13 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
     };
   }, [open, updatePosition]);
 
-  // Snappy 120ms Sabab popover reveal; retain HisabIQ panel geometry.
+  // Standard 200ms enter / 150ms exit dropdown reveal; retain HisabIQ panel geometry.
   const menuVariants = {
     hidden: { opacity: 0, scale: 0.97, y: position?.opensUp ? 4 : -4 },
     show: { opacity: 1, scale: 1, y: 0,
-      transition: { duration: reducedMotion ? 0 : sababDuration.fast, ease: sababEase.out } },
+      transition: { duration: reducedMotion ? 0 : sababDuration.dropdown, ease: sababEase.enter } },
     exit: { opacity: 0, scale: 0.98,
-      transition: { duration: reducedMotion ? 0 : 0.08, ease: sababEase.in } }
+      transition: { duration: reducedMotion ? 0 : sababDuration.dropdownExit, ease: sababEase.exit } }
   };
 
   const panel = typeof document !== 'undefined'
@@ -155,7 +155,7 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
               data-dialog-owner={triggerRef.current?.closest<HTMLElement>('[data-dialog-id]')?.dataset.dialogId}
               aria-label={label}
               data-floating-panel-motion="sabab"
-              data-floating-panel-duration={reducedMotion ? '0' : String(sababOverlayDurationMs)}
+              data-floating-panel-duration={reducedMotion ? '0' : String(sababDurationMs.dropdown)}
               data-reduced-motion={reducedMotion ? 'true' : 'false'}
               variants={menuVariants}
               initial={reducedMotion ? false : 'hidden'}

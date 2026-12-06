@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom';
 import {X} from 'lucide-react';
 import {Button} from './Button';
 import {animate,useReducedMotion} from 'framer-motion';
-import {sababDuration,sababOverlayDurationMs} from '../motion/sababMotion';
+import {sababDuration,sababDurationMs} from '../motion/sababMotion';
 import {lockBodyScroll} from '../utils/bodyScrollLock';
 import {
  Dialog as DesignDialog,DialogContent as DesignContent,DialogTitle as DesignTitle,
@@ -32,7 +32,7 @@ export const DialogContent=forwardRef<HTMLDivElement,HTMLAttributes<HTMLDivEleme
  const modal=useContext(ModalContext);
  const ref=useRef<HTMLDivElement|null>(null);
  const reduceMotion=useReducedMotion();
- // Fast 120ms overlay reveal with ease [0.22,1,0.36,1] for snappy ERP feel.
+ // Standard 250ms modal enter with ease-enter cubic-bezier(0,0,0.2,1).
  // CSS individual scale/translate properties compose with the design-system's
  // translate(-50%, -50%) transform, so the dialog remains centered.
  useLayoutEffect(()=>{
@@ -43,14 +43,14 @@ export const DialogContent=forwardRef<HTMLDivElement,HTMLAttributes<HTMLDivEleme
     {opacity:0,scale:'0.97',translate:'0px 6px'},
     {opacity:1,scale:'1',translate:'0px 0px'},
    ],
-   {duration:sababOverlayDurationMs,easing:'cubic-bezier(0.22, 1, 0.36, 1)',fill:'both'}
+   {duration:sababDurationMs.modal,easing:'cubic-bezier(0, 0, 0.2, 1)',fill:'both'}
   );
   // The upstream design system creates the backdrop immediately before its content.
   // Animate only that dialog-owned sibling; do not affect stacked overlays.
   const sibling=panel.previousElementSibling;
   const backdrop=sibling instanceof HTMLElement&&sibling.classList.contains('fixed')
     &&sibling.classList.contains('inset-0')&&!sibling.hasAttribute('role') ? sibling : null;
-  const veil=backdrop?animate(backdrop,{opacity:[0,1]},{duration:sababDuration.fast}):null;
+  const veil=backdrop?animate(backdrop,{opacity:[0,1]},{duration:sababDuration.modal}):null;
   return ()=>{entrance.cancel();veil?.stop();};
  },[modal?.open,modal?.id,reduceMotion]);
  const closeRef=useRef(modal?.close);closeRef.current=modal?.close;
@@ -94,7 +94,7 @@ export const DialogContent=forwardRef<HTMLDivElement,HTMLAttributes<HTMLDivEleme
   role="dialog" aria-modal="true" aria-labelledby={props['aria-label']?undefined:modal.id+'-title'}
   data-dialog-root={modal.id} data-dialog-id={modal.id}
   data-modal-motion={reduceMotion?'reduced':'magic-patterns'}
-  data-dialog-entry="sabab" data-dialog-entry-duration={reduceMotion?'0':String(sababOverlayDurationMs)}
+  data-dialog-entry="sabab" data-dialog-entry-duration={reduceMotion?'0':String(sababDurationMs.modal)}
   tabIndex={-1}>{children}{closeLabel && showCloseButton && <Button type="button" variant="ghost" className="absolute right-2 top-2 size-9 p-0" aria-label={closeLabel} onClick={()=>modal?.close()}><X className="size-4" aria-hidden="true"/></Button>}</DesignContent>,document.body);
 });
 export const DialogTitle=forwardRef<HTMLHeadingElement,HTMLAttributes<HTMLHeadingElement>>(function DialogTitle(props,ref){const modal=useContext(ModalContext);return <DesignTitle {...props} id={props.id??modal?.id+'-title'} ref={ref}/>;});

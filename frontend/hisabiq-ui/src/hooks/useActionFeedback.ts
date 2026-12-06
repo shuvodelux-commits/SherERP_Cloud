@@ -3,22 +3,26 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 export type ActionFeedbackState = 'idle' | 'working' | 'success' | 'returning' | 'error';
 
 export interface UseActionFeedbackOptions {
-  /** Hold time on the green "Saved" state before settling back (default: 1000ms for fast POS feel). */
+  /** Minimum visible duration of the spinning working state before morphing to green tick (default: 280ms). */
+  minWorkingMs?: number;
+  /** Hold time on the green "Saved" state before settling back (default: 1000ms). */
   successHoldMs?: number;
-  /** Duration of the smooth return transition back to idle (default: 260ms). */
+  /** Duration of the smooth return transition back to idle (default: 300ms). */
   returnSettleMs?: number;
   /** Hold time on error cue before returning to idle (default: 1800ms). */
   errorHoldMs?: number;
 }
 
 export const DEFAULT_ACTION_FEEDBACK_TIMING = {
+  minWorkingMs: 280,
   successHoldMs: 1000,
-  returnSettleMs: 260,
+  returnSettleMs: 300,
   errorHoldMs: 1800,
 } as const;
 
 export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
   const {
+    minWorkingMs = DEFAULT_ACTION_FEEDBACK_TIMING.minWorkingMs,
     successHoldMs = DEFAULT_ACTION_FEEDBACK_TIMING.successHoldMs,
     returnSettleMs = DEFAULT_ACTION_FEEDBACK_TIMING.returnSettleMs,
     errorHoldMs = DEFAULT_ACTION_FEEDBACK_TIMING.errorHoldMs,
@@ -26,6 +30,7 @@ export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
 
   const [state, setState] = useState<ActionFeedbackState>('idle');
   const timersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const workingStartedAtRef = useRef<number | null>(null);
 
   const clearTimers = useCallback(() => {
     for (const id of timersRef.current) {
@@ -38,11 +43,17 @@ export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
 
   const reset = useCallback(() => {
     clearTimers();
+    workingStartedAtRef.current = null;
     setState('idle');
   }, [clearTimers]);
 
-  const triggerSuccess = useCallback(() => {
+  const startWorking = useCallback(() => {
     clearTimers();
+    workingStartedAtRef.current = Date.now();
+    setState('working');
+  }, [clearTimers]);
+
+  const scheduleSuccess = useCallback(() => {
     setState('success');
 
     const t1 = globalThis.setTimeout(() => {
@@ -56,10 +67,31 @@ export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
     }, successHoldMs);
 
     timersRef.current.push(t1);
-  }, [clearTimers, returnSettleMs, successHoldMs]);
+  }, [returnSettleMs, successHoldMs]);
+
+  const triggerSuccess = useCallback(() => {
+    clearTimers();
+    const startedAt = workingStartedAtRef.current;
+    workingStartedAtRef.current = null;
+    const remaining = startedAt !== null
+      ? Math.max(0, minWorkingMs - (Date.now() - startedAt))
+      : minWorkingMs;
+
+    if (remaining > 0) {
+      setState('working');
+      const spinTimer = globalThis.setTimeout(() => {
+        scheduleSuccess();
+      }, remaining);
+      timersRef.current.push(spinTimer);
+      return;
+    }
+
+    scheduleSuccess();
+  }, [clearTimers, minWorkingMs, scheduleSuccess]);
 
   const triggerError = useCallback(() => {
     clearTimers();
+    workingStartedAtRef.current = null;
     setState('error');
 
     const t1 = globalThis.setTimeout(() => {
@@ -71,8 +103,7 @@ export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
 
   const run = useCallback(
     async <T,>(action: () => Promise<T> | T): Promise<T> => {
-      clearTimers();
-      setState('working');
+      startWorking();
       try {
         const result = await action();
         triggerSuccess();
@@ -82,7 +113,7 @@ export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
         throw err;
       }
     },
-    [clearTimers, triggerError, triggerSuccess],
+    [startWorking, triggerError, triggerSuccess],
   );
 
   return {
@@ -92,6 +123,7 @@ export function useActionFeedback(options: UseActionFeedbackOptions = {}) {
     isError: state === 'error',
     run,
     reset,
+    startWorking,
     triggerSuccess,
     triggerError,
   };

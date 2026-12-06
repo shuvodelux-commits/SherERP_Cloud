@@ -44,6 +44,7 @@ export function SaveBar({
     state: feedbackState,
     run: runFeedback,
     reset: resetFeedback,
+    startWorking,
     triggerSuccess,
     triggerError,
   } = useActionFeedback();
@@ -56,6 +57,11 @@ export function SaveBar({
     const wasDirty = prevDirtyRef.current;
     prevSavingRef.current = saving;
     prevDirtyRef.current = dirty;
+
+    if (!wasSaving && saving) {
+      startWorking();
+      return;
+    }
 
     if (wasSaving && !saving) {
       saveClickedRef.current = false;
@@ -74,7 +80,7 @@ export function SaveBar({
     if (dirty && (feedbackState === "success" || feedbackState === "returning")) {
       resetFeedback();
     }
-  }, [dirty, error, feedbackState, resetFeedback, saving, triggerError, triggerSuccess]);
+  }, [dirty, error, feedbackState, resetFeedback, saving, startWorking, triggerError, triggerSuccess]);
 
   const handleSaveClick = () => {
     saveClickedRef.current = true;

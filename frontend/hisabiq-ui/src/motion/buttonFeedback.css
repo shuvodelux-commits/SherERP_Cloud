@@ -1,17 +1,30 @@
-/* Fast, Motion-style tactile feedback transitions for HisabIQ action buttons.
+/* Shared ERP animation tokens & tactile button feedback transitions for HisabIQ.
  * Presentational acknowledgement only — never gates business operations. */
 :root {
+  --duration-fast: 100ms;
+  --duration-normal: 150ms;
+  --duration-dropdown: 200ms;
+  --duration-modal: 250ms;
+  --duration-drawer: 350ms;
+  --duration-page: 400ms;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --stagger-delay: 30ms;
+
   --hisabiq-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --hisabiq-ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --hisabiq-ease-settle: var(--ease-standard);
 }
 
 .hisabiq-button.hisabiq-btn-tactile {
   transition:
-    background-color 130ms var(--hisabiq-ease-spring),
-    border-color 130ms var(--hisabiq-ease-spring),
-    color 120ms var(--hisabiq-ease-spring),
-    box-shadow 150ms var(--hisabiq-ease-spring),
-    transform 95ms var(--hisabiq-ease-spring);
+    background-color var(--duration-normal) var(--ease-enter),
+    border-color var(--duration-normal) var(--ease-enter),
+    color var(--duration-normal) var(--ease-enter),
+    box-shadow var(--duration-normal) var(--ease-enter),
+    transform var(--duration-fast) var(--ease-enter);
   will-change: transform, background-color;
 }
 
@@ -48,24 +61,24 @@
 
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="returning"] {
   transition:
-    background-color 260ms var(--hisabiq-ease-settle),
-    border-color 260ms var(--hisabiq-ease-settle),
-    color 220ms var(--hisabiq-ease-settle),
-    box-shadow 260ms var(--hisabiq-ease-settle),
-    transform 200ms var(--hisabiq-ease-settle);
+    background-color 300ms var(--hisabiq-ease-settle),
+    border-color 300ms var(--hisabiq-ease-settle),
+    color 280ms var(--hisabiq-ease-settle),
+    box-shadow 300ms var(--hisabiq-ease-settle),
+    transform 260ms var(--hisabiq-ease-settle);
 }
 
 .hisabiq-btn-tick-path {
   stroke-dasharray: 24;
   stroke-dashoffset: 24;
-  animation: hisabiq-draw-tick 160ms var(--hisabiq-ease-spring) 25ms forwards;
+  animation: hisabiq-draw-tick 280ms var(--hisabiq-ease-spring) 40ms forwards;
 }
 
 .hisabiq-btn-label-swap {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  animation: hisabiq-label-in 130ms var(--hisabiq-ease-spring) both;
+  animation: hisabiq-label-in var(--duration-normal) var(--ease-enter) both;
 }
 
 /* Soft green row highlight for newly created/updated Purchases, Parties, and Expenses rows.
