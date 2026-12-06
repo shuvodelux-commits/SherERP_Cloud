@@ -10,6 +10,7 @@ import { Button } from '../components/Button';
 import { PageHeader } from '../components/PageHeader';
 import { PartyActionSheet } from '../components/parties/PartyActionSheet';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useRowFlash } from '../hooks/useRowFlash';
 import {useUiCopy} from '../i18n/useUiCopy';
 import { PartyDirectory } from '../components/parties/PartyDirectory';
 import { PartyDirectoryResponsive } from '../components/parties/PartyDirectoryResponsive';
@@ -88,6 +89,8 @@ export function Parties() {
   const [editing,setEditing]=useState<Party|null|undefined>(undefined);
   const [importOpen,setImportOpen]=useState(false);
   const [legacyImportOpen,setLegacyImportOpen]=useState(false);
+  const partyFlash=useRowFlash();
+  const ledgerFlash=useRowFlash();
   const state=useSyncExternalStore(subscribePartyPreview,getPartyPreviewSnapshot);
   const vendorState=useSyncExternalStore(subscribeVendorPreview,getVendorPreviewSnapshot);
   const allParties=availableParties();
@@ -177,21 +180,32 @@ export function Parties() {
       search?.focus();
     }else setChooserOpen(true);
   };
+  const flashNewLedgerSource=(previousIds:Set<string>,nextSources:readonly {id:string}[])=>{
+    const added=[...nextSources].reverse().find(item=>!previousIds.has(item.id));
+    if(added)ledgerFlash.flashRow(added.id);
+  };
   const saveParty=(draft:PartyDraft,openings:Omit<PartyOpeningPayload,'partyId'>[])=>{
-    if(editing)dispatchPartyPreview({type:'update-party',id:editing.id,patch:draft,openings});
+    if(editing){
+      dispatchPartyPreview({type:'update-party',id:editing.id,patch:draft,openings});
+      partyFlash.flashRow(editing.id);
+    }
     else {
       const previous=new Set(allParties.map(p=>p.id));
       const next=dispatchPartyPreview({type:'create-party',party:draft,openings});
       const created=next.parties.find(p=>!previous.has(p.id));
-      if(created)setParams({id:created.id,role:created.roles[0]});
+      if(created){setParams({id:created.id,role:created.roles[0]});partyFlash.flashRow(created.id);}
     }
     toast.success(editing?uiText('Party updated in preview','প্রিভিউতে পার্টির তথ্য বদলানো হয়েছে'):uiText('Party added to preview','প্রিভিউতে নতুন পার্টি যোগ হয়েছে'));
   };
   const changeRole=(next:PartyRole)=>{if(party){setParams({id:party.id,role:next});resetLedger();}};
   const noteAction=(type:'add'|'edit'|'delete',idOrText:string,text?:string)=>{
     try {
-      if(type==='add'&&party)dispatchPartyPreview({type:'add-note',partyId:party.id,relationship,text:idOrText});
-      if(type==='edit')dispatchPartyPreview({type:'edit-note',sourceId:idOrText,text:text??''});
+      if(type==='add'&&party){
+        const previousIds=new Set(state.sources.map(s=>s.id));
+        const next=dispatchPartyPreview({type:'add-note',partyId:party.id,relationship,text:idOrText});
+        flashNewLedgerSource(previousIds,next.sources);
+      }
+      if(type==='edit'){dispatchPartyPreview({type:'edit-note',sourceId:idOrText,text:text??''});ledgerFlash.flashRow(idOrText);}
       if(type==='delete'){const note=state.sources.find(s=>s.id===idOrText);if(note)recoveryDelete.request({kind:'party-note',id:idOrText,label:note.description,revision:JSON.stringify(note)});}
     }catch(error){toast.error(error instanceof Error?error.message:uiText('Note action failed','নোটের কাজ করা যায়নি'));throw error;}
   };
@@ -225,7 +239,7 @@ export function Parties() {
       <Button size="sm" onClick={()=>setEditing(null)}><Plus className="size-4" />{uiText('Add party','নতুন পার্টি যোগ করুন')}</Button>
     </div>}
     <div className="grid min-w-0 gap-3 sm:gap-4 lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[380px_minmax(0,1fr)]">
-      <div className="hidden min-w-0 lg:block"><PartyDirectory parties={filtered} selectedId={party?.id??''} onSelect={selectParty}
+      <div className="hidden min-w-0 lg:block"><PartyDirectory parties={filtered} selectedId={party?.id??''} flashedPartyId={partyFlash.flashedId} onSelect={selectParty}
         role={role} onRole={changeDirectoryRole} query={query} onQuery={setQuery}/></div>
       {party&&relationship?<PartyDetail key={party.id+'-'+relationship} party={party} entries={partyEntries}
         vendorProfile={vendorProfile}
@@ -239,7 +253,7 @@ export function Parties() {
             partyWorkspace:{range,kind,ledgerQuery,page,pageSize,role,query,scrollY:window.scrollY,
               directoryScrollTop:document.querySelector('[data-party-directory-list]')?.scrollTop??0} satisfies PartyWorkspaceContext}
         })}
-        statement={statement!} balanceSummary={summary!} visibleRows={visibleRows}
+        statement={statement!} balanceSummary={summary!} visibleRows={visibleRows} flashedRowId={ledgerFlash.flashedId}
         range={range} onRange={next=>{
           const today=businessToday();
           if(next.from>today){toast.error(uiText('Choose a statement start date up to today.','বিবরণের শুরুর তারিখ আজ বা তার আগে বাছুন।'));return;}
@@ -253,12 +267,14 @@ export function Parties() {
         actionsForRow={actionsForRow} onLedgerAction={handleLedgerAction}
         statementOpen={statementOpen} onCloseStatement={()=>setStatementOpen(false)}
         sources={state.sources}
-        onRecordPayment={payload=>{dispatchPartyPreview({type:'record-payment',payload});toast.success(uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onRefundCredit={payload=>{dispatchPartyPreview({type:'refund-credit',payload});toast.success(uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onRecordFinance={payload=>{dispatchPartyPreview({type:'record-finance',payload});toast.success(uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onSetOpening={payload=>{dispatchPartyPreview({type:'set-opening',payload});toast.success(uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));}}
+        onRecordPayment={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onSetOpening={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'set-opening',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));}}
         onEditSourcePayment={(sourceId,payload,reason)=>{
-          dispatchPartyPreview({type:'edit-source-payment',sourceId,payload,reason});
+          const previousIds=new Set(state.sources.map(s=>s.id));
+          const next=dispatchPartyPreview({type:'edit-source-payment',sourceId,payload,reason});
+          flashNewLedgerSource(previousIds,next.sources);
           toast.success(uiText('Preview payment corrected; dependent balances recalculated','প্রিভিউতে জমার তথ্য ঠিক হয়েছে। সংশ্লিষ্ট জের আবার হিসাব করা হয়েছে।'));
         }}
         onReverseSource={(sourceId,reason)=>{
@@ -282,7 +298,7 @@ export function Parties() {
           <Plus className="size-4 shrink-0" />{uiText('Add party','নতুন পার্টি যোগ করুন')}
         </Button>
       </div>}>
-      <PartyDirectoryResponsive picker parties={filtered} selectedId={party?.id??''} onSelect={chooseParty}
+      <PartyDirectoryResponsive picker parties={filtered} selectedId={party?.id??''} flashedPartyId={partyFlash.flashedId} onSelect={chooseParty}
         role={role} onRole={changeDirectoryRole} query={query} onQuery={setQuery}/>
     </PartyActionSheet>
     <PartyEditorDialog open={editing!==undefined} party={editing}

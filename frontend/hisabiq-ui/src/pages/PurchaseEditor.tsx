@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Keyboard, Save, ArrowRight } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { useActionFeedback } from '../hooks/useActionFeedback';
 import { Input } from '../components/Input';
 import { PageHeader } from '../components/PageHeader';
 import { QuickAddSelect } from '../components/QuickAddSelect';
@@ -37,6 +38,16 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
   const navigate = useNavigate();
   const recoveryDelete=useRecoveryDelete();
   const { state: settingsState } = useTenantSettings();
+  const {
+    state: draftFeedbackState,
+    triggerSuccess: triggerDraftSuccess,
+    triggerError: triggerDraftError,
+  } = useActionFeedback();
+  const {
+    state: saveFeedbackState,
+    triggerSuccess: triggerSaveSuccess,
+    triggerError: triggerSaveError,
+  } = useActionFeedback();
   const purchaseFields = settingsState.sections.purchases;
   const [products, setProducts] = useState(() => availableProducts().filter((product) => product.kind !== 'Service'));
   const [suppliers, setSuppliers] = useState(() => availableParties().filter((party) => party.roles.includes('Supplier') || party.roles.includes('Vendor')));
@@ -91,9 +102,11 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
       const draft = savePurchaseDraft(draftValues, activeDraftId);
       setActiveDraftId(draft.id);
       savedSignature.current = draftSignature;
+      triggerDraftSuccess();
       toast.success('Purchase draft saved', { description: 'No stock, supplier due or cash was posted.' });
       return true;
     } catch (cause) {
+      triggerDraftError();
       toast.error(cause instanceof Error ? cause.message : 'Unable to save draft.');
       return false;
     }
@@ -246,13 +259,14 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
         expiryDate: line.expiryDate || undefined
       }))
     };
-    if(onSaveSource){onSaveSource(purchase);return;}
-    try{createPreviewPurchase(purchase);}catch(e){setError(e instanceof Error?e.message:"Invalid purchase.");return;}
+    if(onSaveSource){triggerSaveSuccess();onSaveSource(purchase);return;}
+    try{createPreviewPurchase(purchase);}catch(e){triggerSaveError();setError(e instanceof Error?e.message:"Invalid purchase.");return;}
+    triggerSaveSuccess();
     if (activeDraftId) consumePurchaseDraft(activeDraftId);
     savedSignature.current = draftSignature;
     toast.success(purchase.ref + ' saved', { description: due > 0 ? taka(due) + ' payable to ' + supplier.name : 'Fully paid' });
     if(onCompleted)onCompleted(purchase);
-    else navigate('/app/purchases');
+    else navigate('/app/purchases', { state: { flashedPurchaseId: purchase.id } });
   };
 
   const requestReview=()=>{
@@ -416,12 +430,20 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
             </Button>
             {draftEnabled && <Button type="button" data-purchase-save-draft variant="outline"
               disabled={!hasDraftContent} onClick={saveDraft}
-              className="h-10 rounded-full px-4 text-[13px] font-medium">
+              feedbackState={draftFeedbackState}
+              workingLabel="Saving…"
+              successLabel="Draft saved"
+              errorLabel="Retry"
+              className="h-10 min-w-[120px] rounded-full px-4 text-[13px] font-medium">
               <Save className="size-4" aria-hidden="true"/> Save draft
             </Button>}
             <Button type="button" data-purchase-review-action
               disabled={total <= 0 || excess > 0} onClick={requestReview}
-              className="h-10 rounded-full bg-ink px-4 text-[13px] font-medium text-white hover:bg-ink/90">
+              feedbackState={saveFeedbackState}
+              workingLabel="Saving…"
+              successLabel="Saved"
+              errorLabel="Retry"
+              className="h-10 min-w-[144px] rounded-full bg-ink px-4 text-[13px] font-medium text-white hover:bg-ink/90">
               {initialPurchase ? 'Review correction' : 'Review purchase'}
               <ArrowRight className="size-4" aria-hidden="true"/>
             </Button>

@@ -57,6 +57,7 @@ type PartyDetailProps = {
   statement: LedgerStatement;
   balanceSummary: PartyBalanceSummary;
   visibleRows: LedgerStatement['rows'];
+  flashedRowId?: string | null;
   range: IsoRange; onRange: (range: IsoRange) => void;
   kind: string; onKind: (kind: string) => void;
   ledgerQuery: string; onLedgerQuery: (query: string) => void;
@@ -77,7 +78,7 @@ type PartyDetailProps = {
 
 export function PartyDetail({
   party, entries, relationship, onRoleChange, onEditParty, onNewInvoice, onAddNote, onEditNote, onDeleteNote,
-  statement, balanceSummary, visibleRows, range, onRange, kind, onKind, ledgerQuery, onLedgerQuery,
+  statement, balanceSummary, visibleRows, flashedRowId, range, onRange, kind, onKind, ledgerQuery, onLedgerQuery,
   pageSize, onPageSize, onResetLedger, onStatement, page, pages, onPage, actionsForRow,
   onLedgerAction, statementOpen, onCloseStatement, sources, onRecordPayment, onRefundCredit,
   onEditSourcePayment, onReverseSource, onRecordFinance, onSetOpening,
@@ -295,7 +296,7 @@ export function PartyDetail({
             <PartyLedgerToolbar range={range} onRange={onRange} kind={kind} onKind={onKind}
               query={ledgerQuery} onQuery={onLedgerQuery} pageSize={pageSize} onPageSize={onPageSize}
               onStatement={onStatement} onReset={onResetLedger}/>
-            <LedgerTable statement={shownStatement} visibleRows={shownRows} actionsForRow={shownActions}
+            <LedgerTable statement={shownStatement} visibleRows={shownRows} flashedRowId={flashedRowId} actionsForRow={shownActions}
               onAction={doRowAction} onOpenAttachment={openLedgerAttachment}/>
             <div className="flex items-center justify-between gap-2 px-4 py-2 text-xs text-ink-500">
               <span>{text('Page','পাতা')} {page} {text('of','মোট')} {shownPages} · {shownFiltered.length||shownStatement.rows.length} {text('dated transactions','টি তারিখসহ লেনদেন')}</span>

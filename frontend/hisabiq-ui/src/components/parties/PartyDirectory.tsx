@@ -8,10 +8,12 @@ import { taka } from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {partyRoleLabel} from '../../i18n/partyCopy';
 import { usePartyDirectoryKeyboard } from './usePartyDirectoryKeyboard';
+import { rowFlashProps } from '../../hooks/useRowFlash';
 
 type PartyDirectoryProps = {
   parties: Party[];
   selectedId: string;
+  flashedPartyId?: string | null;
   onSelect: (id: string) => void;
   role: PartyRole | 'All';
   onRole: (r: PartyRole | 'All') => void;
@@ -19,7 +21,7 @@ type PartyDirectoryProps = {
   onQuery: (q: string) => void;
 };
 
-export function PartyDirectory({ parties, selectedId, onSelect, role, onRole, query, onQuery }: PartyDirectoryProps) {
+export function PartyDirectory({ parties, selectedId, flashedPartyId, onSelect, role, onRole, query, onQuery }: PartyDirectoryProps) {
   const {text,language}=useUiCopy();
   const {listRef,tabStopId,onSearchKeyDown,onListKeyDown,onOptionFocus}=usePartyDirectoryKeyboard(parties,selectedId);
   return (
@@ -64,6 +66,7 @@ export function PartyDirectory({ parties, selectedId, onSelect, role, onRole, qu
           return (
             <li key={p.id} role="presentation">
               <button role="option" aria-selected={active} type="button"
+                {...rowFlashProps(flashedPartyId === p.id)}
                 tabIndex={p.id===tabStopId?0:-1} onFocus={()=>onOptionFocus(p.id)}
                 onClick={() => onSelect(p.id)}
                 className={`flex w-full items-center gap-2.5 border-l-2 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${

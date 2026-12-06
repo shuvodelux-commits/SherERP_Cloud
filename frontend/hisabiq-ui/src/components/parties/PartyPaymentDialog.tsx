@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Check, HandCoins } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
+import { useActionFeedback } from '../../hooks/useActionFeedback';
 import { Input } from '../Input';
 import { AppDatePicker } from '../AppDateRangePicker';
 import { AppSelect } from '../AppSelect';
@@ -19,7 +20,7 @@ import {useUiCopy} from '../../i18n/useUiCopy';
 import {partyFinancialErrorText} from '../../i18n/partyFinancialCopy';
 
 type Props = { open:boolean; party:Party; relationship:'Customer'|'Supplier'; sources:readonly PartySourceRecord[];
-  onClose:()=>void; onSubmit:(payload:PartyPaymentPayload)=>void };
+  onClose:()=>void; onSubmit:(payload:PartyPaymentPayload)=>void | Promise<void> };
 const initial=():FinancePaymentDraft[]=>[{id:'initial',method:'Cash',accountId:'acc-cash',amount:''}];
 export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSubmit}:Props) {
   const {text,language,showHelper}=useUiCopy();
@@ -31,8 +32,15 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
   const [splits,setSplits]=useState<FinancePaymentDraft[]>(initial);
   const [review,setReview]=useState(false);
   const {error,setError,inputErrorProps,errorSummaryProps}=usePartyDialogError();
+  const {
+    state: submitFeedbackState,
+    run: runSubmitFeedback,
+    reset: resetSubmitFeedback,
+    triggerSuccess: triggerSubmitSuccess,
+    triggerError: triggerSubmitError,
+  } = useActionFeedback();
   useEffect(()=>{if(open){setDate(businessToday());setAmount('');setDiscount('');setReason('');
-    setInvoiceId('');setSplits(initial());setReview(false);setError('');}},[open,party.id,relationship,setError]);
+    setInvoiceId('');setSplits(initial());setReview(false);setError('');resetSubmitFeedback();}},[open,party.id,relationship,setError,resetSubmitFeedback]);
   let due=0,credit=0;
   try {
     const result=relationship==='Customer'
@@ -60,7 +68,21 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
       }
       setReview(true);return;
     }
-    try{onSubmit(payload);onClose();}catch(e){setError(e instanceof Error?partyFinancialErrorText(language,e.message):text('Cannot record payment.','পেমেন্ট লেখা যায়নি।'));setReview(false);}
+    try{
+      const result = onSubmit(payload);
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        void runSubmitFeedback(async () => {
+          await result;
+          onClose();
+        }).catch((e) => {
+          setError(e instanceof Error?partyFinancialErrorText(language,e.message):text('Cannot record payment.','পেমেন্ট লেখা যায়নি।'));
+          setReview(false);
+        });
+        return;
+      }
+      triggerSubmitSuccess();
+      onClose();
+    }catch(e){triggerSubmitError();setError(e instanceof Error?partyFinancialErrorText(language,e.message):text('Cannot record payment.','পেমেন্ট লেখা যায়নি।'));setReview(false);}
   };
   const action=relationship==='Customer'?'Receive payment':'Pay supplier';
   return <Dialog open={open} onOpenChange={value=>!value&&onClose()}>
@@ -109,7 +131,15 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
         {error&&<p {...errorSummaryProps} role="alert" className="rounded-md bg-danger-bg p-2 text-xs text-danger">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2 [&>button]:max-w-full [&>button]:whitespace-normal">
           <Button variant="outline" onClick={onClose}>{text('Cancel','বাতিল')}</Button>
-          <Button aria-label={review?text('Confirm '+action.toLowerCase(),relationship==='Customer'?'ক্রেতার টাকা নেওয়া নিশ্চিত করুন':'সরবরাহকারীকে টাকা দেওয়া নিশ্চিত করুন'):undefined} onClick={submit}>{review?<><Check className="size-4"/> {text('Confirm '+action.toLowerCase(),relationship==='Customer'?'ক্রেতার টাকা নেওয়া নিশ্চিত করুন':'টাকা দেওয়া নিশ্চিত করুন')}</>:<><HandCoins className="size-4"/> {text('Review payment','পেমেন্ট যাচাই করুন')}</>}</Button>
+          <Button
+            aria-label={review?text('Confirm '+action.toLowerCase(),relationship==='Customer'?'ক্রেতার টাকা নেওয়া নিশ্চিত করুন':'সরবরাহকারীকে টাকা দেওয়া নিশ্চিত করুন'):undefined}
+            onClick={submit}
+            feedbackState={submitFeedbackState}
+            workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+            successLabel={text('Saved','সংরক্ষিত')}
+            errorLabel={text('Retry','আবার চেষ্টা করুন')}
+            className="min-w-[136px]"
+          >{review?<><Check className="size-4"/> {text('Confirm '+action.toLowerCase(),relationship==='Customer'?'ক্রেতার টাকা নেওয়া নিশ্চিত করুন':'টাকা দেওয়া নিশ্চিত করুন')}</>:<><HandCoins className="size-4"/> {text('Review payment','পেমেন্ট যাচাই করুন')}</>}</Button>
         </div>
       </div>
     </DialogContent>

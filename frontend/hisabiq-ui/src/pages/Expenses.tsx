@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import { useRowFlash } from '../hooks/useRowFlash';
 import { AnimatedAdvancedFilters } from '../components/layout/AnimatedAdvancedFilters';
 import { FormSelect } from '../components/FormSelect';
 import { AppDateRangePicker } from '../components/AppDateRangePicker';
@@ -125,6 +127,13 @@ export function Expenses() {
   const [cancelling, setCancelling] = useState<Expense | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [actionError, setActionError] = useState('');
+  const { flashRow, rowProps } = useRowFlash();
+  const {
+    state: categoryFeedbackState,
+    reset: resetCategoryFeedback,
+    triggerSuccess: triggerCategorySuccess,
+    triggerError: triggerCategoryError,
+  } = useActionFeedback();
   const activeExpenses = expenses.filter(item => item.recordStatus !== 'Deleted');
   const activeFilterCount = [categoryFilter !== 'All categories', payeeFilter !== 'All payees', methodFilter !== 'All payment methods', statusFilter !== 'Active'].filter(Boolean).length;
   const resetFilters = () => { setQuery(''); setCategoryFilter('All categories'); setPayeeFilter('All payees'); setMethodFilter('All payment methods'); setStatusFilter('Active'); };
@@ -296,7 +305,7 @@ export function Expenses() {
                 {filteredExpenses.map((expense) => {
                   const open = () => setSelectedId(expense.id);
                   return (
-                    <TableRow key={expense.id} className="cursor-pointer text-[13px]" onClick={open}>
+                    <TableRow key={expense.id} {...rowProps(expense.id)} className="cursor-pointer text-[13px]" onClick={open}>
                       <TableCell className="py-2 pl-4">
                         <span className="font-medium text-ink">{expense.ref}</span>
                         <span data-table-helper="" className="block text-[11px] text-ink-400">{expense.date}</span>
@@ -560,14 +569,14 @@ export function Expenses() {
         onOpenChange={open => { setDialogOpen(open); if (!open) setEditing(null); }}
         nextRef={`EXP-${String(Math.max(61, ...expenses.map(e => Number(e.ref.replace('EXP-', '')) || 0)) + 1).padStart(6, '0')}`}
         onSavePurchase={() => undefined}
-        onSaveExpense={expense => { savePreviewExpense(expense); setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); toast.success(`${expense.ref} ${text('saved in preview','প্রিভিউতে রাখা হয়েছে')}`); }}
-        onSaveCorrection={(expense, reason) => { savePreviewExpense(expense, reason); setDialogOpen(false); setEditing(null); setSelectedId(expense.id); toast.success(text('Expense preview corrected','প্রিভিউ খরচ সংশোধন হয়েছে')); }} />
+        onSaveExpense={expense => { savePreviewExpense(expense); setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(expense.id); toast.success(`${expense.ref} ${text('saved in preview','প্রিভিউতে রাখা হয়েছে')}`); }}
+        onSaveCorrection={(expense, reason) => { savePreviewExpense(expense, reason); setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id); toast.success(text('Expense preview corrected','প্রিভিউ খরচ সংশোধন হয়েছে')); }} />
       <BillDetailDialog bill={detail} onClose={() => setSelectedId(null)}
         onEdit={selected && selected.recordStatus !== 'Deleted' ? () => openCorrection(selected) : undefined}
         onPay={selected && selected.recordStatus !== 'Deleted' ? () => openCorrection(selected) : undefined}
         onReceiptChange={selected && selected.recordStatus !== 'Deleted' ? receipt => attachPreviewExpenseReceipt(selected.id, receipt) : undefined}
         history={audit.filter(e => e.expenseId === selectedId).map(e => `${e.action} · ${e.actorId??''} · ${e.reason || text('New expense','নতুন খরচ')} · ${new Date(e.at).toLocaleString('en-GB', {timeZone: 'Asia/Dhaka'})}`)} />
-      <Dialog open={!!categoryEditor} onOpenChange={open => !open && setCategoryEditor(null)}>
+      <Dialog open={!!categoryEditor} onOpenChange={open => { if (!open) { setCategoryEditor(null); resetCategoryFeedback(); } }}>
         <DialogContent role="dialog" aria-label={text("Expense category editor","খরচের ধরন বদলান")} className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader><DialogTitle>{categoryEditor?.previous ? text('Edit category','ধরন বদলান') : text('Add category','ধরন যোগ করুন')}</DialogTitle><DialogDescription>{text('Choose a short name · খরচের ধরন','সহজ ছোট নাম দিন।')}</DialogDescription></DialogHeader>
           <form onSubmit={event => {
@@ -587,15 +596,27 @@ export function Expenses() {
                   void createSherErpExpenseCategory({ name: nextName });
                 }
               }
+              triggerCategorySuccess();
               refreshCategories(n => n + 1);
               setCategoryEditor(null);
             } catch(e) {
+              triggerCategoryError();
               setActionError(e instanceof Error ? e.message : text('Could not save category.','খরচের ধরন রাখা যায়নি।'));
             }
           }} className="space-y-3">
             <label className="block space-y-1 text-xs font-medium text-ink">{text('Category name','ধরনের নাম')}<Input autoFocus aria-label={text("Category name","খরচের ধরনের নাম")} value={categoryEditor?.name ?? ''} onChange={event => setCategoryEditor(current => current ? {...current, name: event.target.value} : null)} /></label>
             {actionError && <p role="alert" className="text-xs text-danger">{actionError}</p>}
-            <DialogFooter><Button type="button" variant="outline" onClick={() => setCategoryEditor(null)}>{text('Cancel','বাতিল')}</Button><Button type="submit">{text('Save category','ধরন সংরক্ষণ')}</Button></DialogFooter>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => { setCategoryEditor(null); resetCategoryFeedback(); }}>{text('Cancel','বাতিল')}</Button>
+              <Button
+                type="submit"
+                feedbackState={categoryFeedbackState}
+                workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+                successLabel={text('Saved','সংরক্ষিত')}
+                errorLabel={text('Retry','আবার চেষ্টা করুন')}
+                className="min-w-[120px]"
+              >{text('Save category','ধরন সংরক্ষণ')}</Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

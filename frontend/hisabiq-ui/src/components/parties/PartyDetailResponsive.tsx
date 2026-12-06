@@ -61,6 +61,7 @@ type PartyDetailProps = {
   statement: LedgerStatement;
   balanceSummary: PartyBalanceSummary;
   visibleRows: LedgerStatement['rows'];
+  flashedRowId?: string | null;
   range: IsoRange; onRange: (range: IsoRange) => void;
   kind: string; onKind: (kind: string) => void;
   ledgerQuery: string; onLedgerQuery: (query: string) => void;
@@ -81,7 +82,7 @@ type PartyDetailProps = {
 
 export function PartyDetailResponsive({
   party, entries, relationship, onRoleChange, onEditParty, onChangeParty, onNewInvoice, onAddNote, onEditNote, onDeleteNote,
-  statement, balanceSummary, visibleRows, range, onRange, kind, onKind, ledgerQuery, onLedgerQuery,
+  statement, balanceSummary, visibleRows, flashedRowId, range, onRange, kind, onKind, ledgerQuery, onLedgerQuery,
   pageSize, onPageSize, onResetLedger, onStatement, page, pages, onPage, actionsForRow,
   onLedgerAction, statementOpen, onCloseStatement, sources, onRecordPayment, onRefundCredit,
   onEditSourcePayment, onReverseSource, onRecordFinance, onSetOpening,
@@ -444,7 +445,7 @@ export function PartyDetailResponsive({
             <PartyLedgerToolbar range={range} onRange={onRange} kind={kind} onKind={onKind}
               query={ledgerQuery} onQuery={onLedgerQuery} pageSize={pageSize} onPageSize={onPageSize}
               onStatement={onStatement} onReset={onResetLedger}/>
-            <LedgerTable statement={shownStatement} visibleRows={shownRows} actionsForRow={shownActions}
+            <LedgerTable statement={shownStatement} visibleRows={shownRows} flashedRowId={flashedRowId} actionsForRow={shownActions}
               onAction={doRowAction} onOpenAttachment={openLedgerAttachment}/>
             <nav aria-label={text('Ledger pages','খাতার পাতা')} className="flex flex-col gap-3 border-t border-border px-4 py-3 text-[13px] text-ink-500 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
