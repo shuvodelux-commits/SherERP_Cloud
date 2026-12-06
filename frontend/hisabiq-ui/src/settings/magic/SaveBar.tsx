@@ -40,7 +40,13 @@ export function SaveBar({
   saveDisabled,
   readOnly,
 }: SaveBarProps) {
-  const feedback = useActionFeedback();
+  const {
+    state: feedbackState,
+    run: runFeedback,
+    reset: resetFeedback,
+    triggerSuccess,
+    triggerError,
+  } = useActionFeedback();
   const prevSavingRef = useRef(saving);
   const prevDirtyRef = useRef(dirty);
   const saveClickedRef = useRef(false);
@@ -53,31 +59,30 @@ export function SaveBar({
 
     if (wasSaving && !saving) {
       saveClickedRef.current = false;
-      if (error) feedback.triggerError();
-      else feedback.triggerSuccess();
+      if (error) triggerError();
+      else triggerSuccess();
       return;
     }
 
     if (saveClickedRef.current && !saving && wasDirty && !dirty) {
       saveClickedRef.current = false;
-      if (error) feedback.triggerError();
-      else feedback.triggerSuccess();
+      if (error) triggerError();
+      else triggerSuccess();
       return;
     }
 
-    if (dirty && (feedback.state === "success" || feedback.state === "returning")) {
-      feedback.reset();
+    if (dirty && (feedbackState === "success" || feedbackState === "returning")) {
+      resetFeedback();
     }
-  }, [dirty, error, feedback, saving]);
+  }, [dirty, error, feedbackState, resetFeedback, saving, triggerError, triggerSuccess]);
 
   const handleSaveClick = () => {
     saveClickedRef.current = true;
     const result = onSave();
     if (result && typeof (result as Promise<unknown>).then === "function") {
-      void feedback
-        .run(async () => {
-          await result;
-        })
+      void runFeedback(async () => {
+        await result;
+      })
         .catch(() => {
           // Caller owns error presentation; feedback hook already sets error state.
         })
@@ -87,7 +92,7 @@ export function SaveBar({
     }
   };
 
-  const buttonFeedbackState = saving ? "working" : feedback.state;
+  const buttonFeedbackState = saving ? "working" : feedbackState;
 
   return (
     <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ink-100 bg-card p-3 shadow-pop">
