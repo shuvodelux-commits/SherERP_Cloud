@@ -5,6 +5,7 @@ export const sababEase = {
   in: [0.4, 0, 1, 1] as const,
 };
 export const sababDuration = { fast: 0.12, base: 0.18, slow: 0.26 } as const;
+export const sababOverlayDurationMs = 120 as const;
 export const sababModuleEntry = {
   initial: { opacity: 0, y: 10 },
   animate: { opacity: 1, y: 0 },
