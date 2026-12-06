@@ -1,0 +1,101 @@
+/* Fast, Motion-style tactile feedback transitions for HisabIQ action buttons.
+ * Presentational acknowledgement only — never gates business operations. */
+:root {
+  --hisabiq-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --hisabiq-ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.hisabiq-button.hisabiq-btn-tactile {
+  transition:
+    background-color 130ms var(--hisabiq-ease-spring),
+    border-color 130ms var(--hisabiq-ease-spring),
+    color 120ms var(--hisabiq-ease-spring),
+    box-shadow 150ms var(--hisabiq-ease-spring),
+    transform 95ms var(--hisabiq-ease-spring);
+  will-change: transform, background-color;
+}
+
+.hisabiq-button.hisabiq-btn-tactile:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="working"] {
+  background-color: #1e293b !important;
+  border-color: #1e293b !important;
+  color: #f8fafc !important;
+  opacity: 1 !important;
+  cursor: wait;
+  box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.32);
+}
+
+.hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="success"] {
+  background-color: #16a34a !important;
+  border-color: #15803d !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  box-shadow:
+    0 0 0 3px rgba(22, 163, 74, 0.22),
+    0 6px 14px -6px rgba(22, 163, 74, 0.35) !important;
+}
+
+.hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="error"] {
+  background-color: #dc2626 !important;
+  border-color: #b91c1c !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18) !important;
+}
+
+.hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="returning"] {
+  transition:
+    background-color 260ms var(--hisabiq-ease-settle),
+    border-color 260ms var(--hisabiq-ease-settle),
+    color 220ms var(--hisabiq-ease-settle),
+    box-shadow 260ms var(--hisabiq-ease-settle),
+    transform 200ms var(--hisabiq-ease-settle);
+}
+
+.hisabiq-btn-tick-path {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: hisabiq-draw-tick 160ms var(--hisabiq-ease-spring) 25ms forwards;
+}
+
+.hisabiq-btn-label-swap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  animation: hisabiq-label-in 130ms var(--hisabiq-ease-spring) both;
+}
+
+@keyframes hisabiq-draw-tick {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes hisabiq-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hisabiq-button.hisabiq-btn-tactile,
+  .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="returning"],
+  .hisabiq-btn-tick-path,
+  .hisabiq-btn-label-swap {
+    transition: none !important;
+    animation: none !important;
+    transform: none !important;
+  }
+
+  .hisabiq-btn-tick-path {
+    stroke-dashoffset: 0 !important;
+  }
+}
