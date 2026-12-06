@@ -108,6 +108,41 @@ Pinned source code for every entry: `https://github.com/shuvodelux-commits/hisab
 
 **Never animate:** balance count-ups, table row positions, financial calculations, stock, approval, posting, authentication, source ledger revisions, pending values or data-driven search results. Animation is only a presentational acknowledgement of actual state; it never gates business operations. Respect `prefers-reduced-motion: reduce`: zero positional travel and instant open/reveal. No spring bounce for financial confirmations. Tabs, dropdowns, drawers and all dialogs must retain keyboard order, click-outside, Escape and focus return.
 
+### Refined Shared ERP Animation Standard & Tokens
+
+The active HisabIQ React UI standardizes shared durations and easings across `src/motion/buttonFeedback.css` and `src/motion/sababMotion.ts`:
+
+| UI interaction | Duration | Easing | Token |
+| --- | --- | --- | --- |
+| Button press (`transform`) | `100ms` | `ease-out` (`--ease-enter`) | `--duration-fast` |
+| Hover / focus / state color | `150ms` | `ease-out` (`--ease-enter`) | `--duration-normal` |
+| Dropdown / tooltip enter | `200ms` | `ease-out` (`--ease-enter`) | `--duration-dropdown` |
+| Dropdown / tooltip exit | `150ms` | `ease-in` (`--ease-exit`) | `--duration-normal` |
+| Modal / dialog enter | `250ms` | `ease-out` (`--ease-enter`) | `--duration-modal` |
+| Modal / dialog exit | `175ms` | `ease-in` (`--ease-exit`) | `sababDurationMs.modalExit` |
+| Drawer / bottom sheet enter | `350ms` | `ease-out` (`--ease-enter`) | `--duration-drawer` |
+| Drawer / bottom sheet exit | `250ms` | `ease-in` (`--ease-exit`) | `--duration-modal` |
+| Page transition | `300–400ms` | `ease-in-out` (`--ease-standard`) | `--duration-page` |
+| List stagger | `30ms` | `ease-out` (`--ease-enter`) | `--stagger-delay` |
+| Action button working spinner | `280ms` minimum | presentational beat (`useActionFeedback`) | `DEFAULT_ACTION_FEEDBACK_TIMING.minWorkingMs` |
+
+```css
+:root {
+  --duration-fast: 100ms;
+  --duration-normal: 150ms;
+  --duration-dropdown: 200ms;
+  --duration-modal: 250ms;
+  --duration-drawer: 350ms;
+  --duration-page: 400ms;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --stagger-delay: 30ms;
+}
+```
+
 ## 6. Party / accounting presentation contract
 
 - Use **one Directory** with seven combinable relationship labels and one Party profile; filter by selected relationship. URL state `?id=<partyId>&role=<role>` must survive navigation.

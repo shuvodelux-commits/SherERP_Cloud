@@ -1,17 +1,30 @@
-/* Fast, Motion-style tactile feedback transitions for HisabIQ action buttons.
+/* Shared ERP animation tokens & tactile button feedback transitions for HisabIQ.
  * Presentational acknowledgement only — never gates business operations. */
 :root {
+  --duration-fast: 100ms;
+  --duration-normal: 150ms;
+  --duration-dropdown: 200ms;
+  --duration-modal: 250ms;
+  --duration-drawer: 350ms;
+  --duration-page: 400ms;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0, 0, 0.2, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  --stagger-delay: 30ms;
+
   --hisabiq-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --hisabiq-ease-settle: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --hisabiq-ease-settle: var(--ease-standard);
 }
 
 .hisabiq-button.hisabiq-btn-tactile {
   transition:
-    background-color 260ms var(--hisabiq-ease-spring),
-    border-color 260ms var(--hisabiq-ease-spring),
-    color 250ms var(--hisabiq-ease-spring),
-    box-shadow 280ms var(--hisabiq-ease-spring),
-    transform 250ms var(--hisabiq-ease-spring);
+    background-color var(--duration-normal) var(--ease-enter),
+    border-color var(--duration-normal) var(--ease-enter),
+    color var(--duration-normal) var(--ease-enter),
+    box-shadow var(--duration-normal) var(--ease-enter),
+    transform var(--duration-fast) var(--ease-enter);
   will-change: transform, background-color;
 }
 
@@ -65,7 +78,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  animation: hisabiq-label-in 260ms var(--hisabiq-ease-spring) both;
+  animation: hisabiq-label-in var(--duration-normal) var(--ease-enter) both;
 }
 
 /* Soft green row highlight for newly created/updated Purchases, Parties, and Expenses rows.
