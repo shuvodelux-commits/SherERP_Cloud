@@ -25,7 +25,7 @@ export function AddProductForm({ form }: { form: AddProductFormState }) {
       <ProductDetailsSection form={form} />
       <PriceStockSection form={form} />
       <OtherOptionsPanel form={form} />
-      <ActionBar isEdit={form.isEdit} errorCount={form.errorList.length} onCancel={form.requestExit} />
+      <ActionBar isEdit={form.isEdit} errorCount={form.errorList.length} onCancel={form.requestExit} saveFeedbackState={form.saveFeedbackState} />
     </form>
   );
 }

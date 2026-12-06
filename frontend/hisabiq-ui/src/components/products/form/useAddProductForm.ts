@@ -11,6 +11,7 @@ import {
   buildProduct, convertPrice, convertQty, deriveDraft, fieldOrder, factorsOf, pickUnit, removeDraftLevel, validateDraft
 } from '../../../utils/productDraft';
 import { focusField } from '../../../utils/focusField';
+import { useActionFeedback } from '../../../hooks/useActionFeedback';
 
 type Options = {
   initialDraft: ProductDraft;
@@ -18,7 +19,7 @@ type Options = {
   existing?: ExistingProduct;
   existingSerials: string[];
   onExit: () => void;
-  onSave: (result: SaveResult) => void;
+  onSave: (result: SaveResult) => void | Promise<void>;
 };
 
 const DISCLOSURE_MS = 240;
@@ -49,6 +50,12 @@ export function useAddProductForm({ initialDraft, isEdit, existing, existingSeri
   const [units, setUnits] = useState(availableProductUnits);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const {
+    state: saveFeedbackState,
+    run: runSaveFeedback,
+    triggerSuccess: triggerSaveSuccess,
+    triggerError: triggerSaveError,
+  } = useActionFeedback();
 
   const derived = useMemo(() => deriveDraft(draft, isEdit, existingSerials), [draft, isEdit, existingSerials]);
   const errors = useMemo(() => (submitted ? validateDraft(draft, isEdit, derived) : {}), [submitted, draft, isEdit, derived]);
@@ -216,9 +223,21 @@ export function useAddProductForm({ initialDraft, isEdit, existing, existingSeri
       return;
     }
     setSaveError(null);
-    try { onSave(buildProduct(draft, derived, isEdit, existing)); }
-    catch (cause) { setSaveError(cause instanceof Error ? cause.message : 'Could not save the product.'); }
-
+    try {
+      const result = onSave(buildProduct(draft, derived, isEdit, existing));
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        void runSaveFeedback(async () => {
+          await result;
+        }).catch((cause) => {
+          setSaveError(cause instanceof Error ? cause.message : 'Could not save the product.');
+        });
+        return;
+      }
+      triggerSaveSuccess();
+    } catch (cause) {
+      triggerSaveError();
+      setSaveError(cause instanceof Error ? cause.message : 'Could not save the product.');
+    }
   };
 
   const requestExit = () => (blockLeave.current ? setDiscardOpen(true) : onExit());
@@ -232,7 +251,7 @@ export function useAddProductForm({ initialDraft, isEdit, existing, existingSeri
     openSetting, setOpenSetting, fieldSetting,
     categories, brands, units, createCategory, createBrand, createUnit, editCategory, editBrand, editUnit,
     changeKind, changeUnit, setMultiUnit, addUnitLevel, updateUnitLevel, removeUnitLevel, changePriceUnit, changeStockUnit,
-    save, revealError, saveError, discardOpen, setDiscardOpen, requestExit, confirmDiscard
+    save, saveFeedbackState, revealError, saveError, discardOpen, setDiscardOpen, requestExit, confirmDiscard
   };
 }
 

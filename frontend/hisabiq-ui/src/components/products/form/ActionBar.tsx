@@ -1,11 +1,17 @@
 import { Button } from '../../Button';
+import type { ActionFeedbackState } from '../../../hooks/useActionFeedback';
 import { useActionBarDocking } from '../../../hooks/useActionBarDocking';
 import { useFormCopy } from '../../../hooks/useFormCopy';
 
-type ActionBarProps = { isEdit: boolean; errorCount: number; onCancel: () => void };
+type ActionBarProps = {
+  isEdit: boolean;
+  errorCount: number;
+  onCancel: () => void;
+  saveFeedbackState?: ActionFeedbackState;
+};
 
 /** The only Save/Cancel on the page. Sticky to the viewport, but flows when a keyboard or short screen needs the room. */
-export function ActionBar({ isEdit, errorCount, onCancel }: ActionBarProps) {
+export function ActionBar({ isEdit, errorCount, onCancel, saveFeedbackState }: ActionBarProps) {
   const { t } = useFormCopy();
   const docked = useActionBarDocking();
   return (
@@ -27,7 +33,14 @@ export function ActionBar({ isEdit, errorCount, onCancel }: ActionBarProps) {
           <Button type="button" variant="outline" onClick={onCancel} className="h-9 whitespace-nowrap px-4 text-[14px] md:h-[var(--ctl-h)] md:px-5 md:text-sm">
             {t('Cancel', 'বাতিল')}
           </Button>
-          <Button type="submit" className="h-9 whitespace-nowrap px-4 text-[14px] font-semibold md:h-[var(--ctl-h)] md:min-w-[148px] md:text-sm">
+          <Button
+            type="submit"
+            feedbackState={saveFeedbackState}
+            workingLabel={t('Saving…', 'সংরক্ষণ হচ্ছে…')}
+            successLabel={t('Saved', 'সংরক্ষিত')}
+            errorLabel={t('Retry', 'আবার চেষ্টা করুন')}
+            className="h-9 whitespace-nowrap px-4 text-[14px] font-semibold md:h-[var(--ctl-h)] md:min-w-[148px] md:text-sm"
+          >
             {isEdit ? t('Save changes', 'পরিবর্তন সংরক্ষণ') : t('Save product', 'পণ্য সংরক্ষণ')}
           </Button>
         </div>

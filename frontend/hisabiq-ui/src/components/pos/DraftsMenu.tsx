@@ -1,6 +1,7 @@
 import { FileClock, Save, Trash2 } from 'lucide-react';
 import { FloatingPanel } from '../layout/FloatingPanel';
 import { Button } from '../Button';
+import type { ActionFeedbackState } from '../../hooks/useActionFeedback';
 import type { SalesDraft } from '../../data/sales';
 import { taka } from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
@@ -8,19 +9,29 @@ import {useUiCopy} from '../../i18n/useUiCopy';
 type DraftsMenuProps = {
   drafts: SalesDraft[];
   canSave: boolean;
+  saveFeedbackState?: ActionFeedbackState;
   onSave: () => void;
   onResume: (d: SalesDraft) => void;
   onDelete: (id: string) => void;
 };
 
-export function DraftsMenu({ drafts, canSave, onSave, onResume, onDelete }: DraftsMenuProps) {
+export function DraftsMenu({ drafts, canSave, saveFeedbackState, onSave, onResume, onDelete }: DraftsMenuProps) {
   const {text}=useUiCopy();
   return (
     <FloatingPanel
       label={text('Drafts','খসড়া')}
       width={320}
       trigger={({ toggle, open }) =>
-      <Button variant="outline" size="sm" onClick={toggle} aria-expanded={open}>
+      <Button
+          variant="outline"
+          size="sm"
+          onClick={toggle}
+          aria-expanded={open}
+          feedbackState={saveFeedbackState}
+          workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+          successLabel={text('Draft saved','খসড়া সংরক্ষিত')}
+          errorLabel={text('Retry','আবার চেষ্টা করুন')}
+        >
           <FileClock className="size-4" /> {text('Drafts','খসড়া')}
           <span className="ml-0.5 rounded bg-teal-50 px-1.5 text-[11px] font-semibold text-teal-700">{drafts.length}</span>
         </Button>

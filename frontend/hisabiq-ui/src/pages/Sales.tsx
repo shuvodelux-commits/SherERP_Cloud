@@ -16,7 +16,9 @@ import { useMediaQuery } from '../hooks/useMediaQuery';
 import { MotionTabList, MotionTabIndicator } from '../motion/MotionTabList';
 import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useActionFeedback } from '../hooks/useActionFeedback';
+import { useRowFlash } from '../hooks/useRowFlash';
 import {
   ArrowDownToLine,
   Banknote,
@@ -426,11 +428,18 @@ function PaymentDialog({
   const {text,showHelper}=useUiCopy();
   const [rows, setRows] = useState<PaymentDraft[]>([{ id: 'p1', method: 'Cash', amount: '', account: '' }]);
   const nextRowId = useRef(2);
+  const {
+    state: saveFeedbackState,
+    reset: resetSaveFeedback,
+    triggerSuccess: triggerSaveSuccess,
+    triggerError: triggerSaveError,
+  } = useActionFeedback();
 
   const total = salesPaymentTotal(rows);
 
   const close = () => {
     setRows([{ id: 'p1', method: 'Cash', amount: '', account: '' }]);
+    resetSaveFeedback();
     onClose();
   };
 
@@ -516,7 +525,12 @@ function PaymentDialog({
               <Button variant="outline" onClick={close}>{text('Cancel','বাতিল')}</Button>
               <Button
                 disabled={!Number.isFinite(total) || total <= 0 || Math.round(total * 100) > Math.round(invoice.due * 100)}
-                onClick={() => { if (onSave(invoice, rows)) close(); }}>
+                feedbackState={saveFeedbackState}
+                workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+                successLabel={text('Saved','সংরক্ষিত')}
+                errorLabel={text('Retry','আবার চেষ্টা করুন')}
+                className="min-w-[124px]"
+                onClick={() => { if (onSave(invoice, rows)) { triggerSaveSuccess(); close(); } else { triggerSaveError(); } }}>
                 {text('Save payment','পেমেন্ট লিখুন')}
               </Button>
             </DialogFooter>
@@ -554,11 +568,18 @@ function CustomerPaymentDialog({
   const [account, setAccount] = useState('');
   const [allocation, setAllocation] = useState<CustomerPaymentDraft['allocation']>('Settle oldest due');
   const amountNumber = positiveSalesAmount(amount);
+  const {
+    state: saveFeedbackState,
+    reset: resetSaveFeedback,
+    triggerSuccess: triggerSaveSuccess,
+    triggerError: triggerSaveError,
+  } = useActionFeedback();
 
   const close = () => {
     setAmount('');
     setAccount('');
     setAllocation('Settle oldest due');
+    resetSaveFeedback();
     onClose();
   };
 
@@ -598,9 +619,17 @@ function CustomerPaymentDialog({
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={close}>{text('Cancel','বাতিল')}</Button>
-          <Button disabled={!customer || !Number.isFinite(amountNumber) || amountNumber <= 0} onClick={() => {
-            if (onSave({ customer, amount, method, account, allocation })) close();
-          }}>{text('Save payment','পেমেন্ট লিখুন')}</Button>
+          <Button
+            disabled={!customer || !Number.isFinite(amountNumber) || amountNumber <= 0}
+            feedbackState={saveFeedbackState}
+            workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+            successLabel={text('Saved','সংরক্ষিত')}
+            errorLabel={text('Retry','আবার চেষ্টা করুন')}
+            className="min-w-[124px]"
+            onClick={() => {
+              if (onSave({ customer, amount, method, account, allocation })) { triggerSaveSuccess(); close(); } else { triggerSaveError(); }
+            }}
+          >{text('Save payment','পেমেন্ট লিখুন')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -721,6 +750,10 @@ export function Sales() {
   const {text,language,showHelper}=useUiCopy();
   const sl=(english:string)=>salesLabel(language,english);
   const navigate = useNavigate();
+  const location = useLocation();
+  const { flashRow, isFlashed, rowProps } = useRowFlash();
+  const flashedSaleId = (location.state as { flashedSaleId?: string } | null)?.flashedSaleId;
+  useEffect(()=>{if(flashedSaleId)flashRow(flashedSaleId);},[flashedSaleId,flashRow]);
   const [searchParams,setSearchParams] = useSearchParams();
   const routeTab=searchParams.get('tab');
   const allowedTabs:Tab[]=['sales','return','returns','credits','drafts'];
@@ -857,6 +890,7 @@ export function Sales() {
         payments: [...item.payments, ...payments]
       };
     }));
+    flashRow(invoice.id);
     toast.success(sl('Payment saved'), { description: `${invoice.invoice} · ${taka(amount)}` });
     return true;
   };
@@ -901,6 +935,9 @@ export function Sales() {
       remainder = amount;
     }
 
+    const firstAllocatedId = allocations.keys().next().value;
+    if (firstAllocatedId) flashRow(firstAllocatedId);
+
     if (remainder > 0) {
       setCredits((items) => {
         const existing = items.find((credit) => credit.customer === draft.customer);
@@ -941,6 +978,7 @@ export function Sales() {
       };
     }));
     setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Applied to invoice`, updatedAt: '01 Oct 2026' } : item));
+    flashRow(invoiceId);
     toast.success(sl('Customer credit applied'), { description: `${credit.customer} · ${taka(amount)}` });
   };
 
@@ -1217,7 +1255,7 @@ export function Sales() {
               </Button></>} />)}
 
             {isMobile ? <div aria-label={text('Sales invoices','বিক্রির বিল')} className="sales-mobile-record-list">
-              {filtered.map(invoice => <SalesMobileRecord key={invoice.id} actionsInFooter reference={visibleSalesColumns.invoice ? invoice.invoice : ''} name={visibleSalesColumns.customer ? invoice.party : ''} date={visibleSalesColumns.invoice ? invoice.date : undefined}
+              {filtered.map(invoice => <SalesMobileRecord key={invoice.id} flashed={isFlashed(invoice.id)} actionsInFooter reference={visibleSalesColumns.invoice ? invoice.invoice : ''} name={visibleSalesColumns.customer ? invoice.party : ''} date={visibleSalesColumns.invoice ? invoice.date : undefined}
                 status={visibleSalesColumns.status && <PaymentStatus invoice={invoice} />} onOpen={() => setDetail(invoice)}
                 onNameOpen={invoice.partyId && visibleSalesColumns.customer ? () => navigate(`/app/parties?id=${invoice.partyId}`) : undefined}
                 amount={visibleSalesColumns.total && <>{text('Total','মোট')} <strong className="text-ink">{taka(invoice.total)}</strong></>}
@@ -1248,7 +1286,7 @@ export function Sales() {
               </TableHeader>
               <TableBody>
                 {filtered.map((invoice) => (
-                  <TableRow key={invoice.id} className="cursor-pointer text-[13px]" onClick={() => setDetail(invoice)}>
+                  <TableRow key={invoice.id} {...rowProps(invoice.id)} className="cursor-pointer text-[13px]" onClick={() => setDetail(invoice)}>
                     {visibleSalesColumns.invoice && <TableCell className="py-2 pl-4">
                       <span className="font-medium text-ink">{invoice.invoice}</span>
                       <span data-table-helper="" className="block text-[11px] text-ink-400">{invoice.date} · {invoice.time}</span>

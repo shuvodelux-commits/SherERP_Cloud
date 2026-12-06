@@ -9,6 +9,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Copy, FileClock, FileText, Keyboard, Pencil, Printer, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { useActionFeedback } from '../hooks/useActionFeedback';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '../components/Dialog';
 import { CartTable } from '../components/pos/CartTable';
 import { CheckoutPanel } from '../components/pos/CheckoutPanel';
@@ -228,6 +229,15 @@ export function Pos() {
   const [historySelected,setHistorySelected]=useState<PreviewInstallmentAgreement|null>(null);
   const [historyReceipts,setHistoryReceipts]=useState<InstallmentPaymentPreviewEvent[]>([]);
   const [reviewSaleOpen, setReviewSaleOpen] = useState(false);
+  const {
+    state: completeFeedbackState,
+    triggerSuccess: triggerCompleteSuccess,
+  } = useActionFeedback();
+  const {
+    state: draftFeedbackState,
+    triggerSuccess: triggerDraftSuccess,
+    triggerError: triggerDraftError,
+  } = useActionFeedback();
   const [demoVendorInvoice,setDemoVendorInvoice]=useState<string|null>(null);
   const [installmentMode,setInstallmentMode]=useState<'Regular'|'Installment'>('Regular');
   const [installmentCount,setInstallmentCount]=useState(6);
@@ -625,6 +635,7 @@ export function Pos() {
       change:t.change
     };
     notifySherErpSaleCompleted(completedPayload);
+    triggerCompleteSuccess();
     setCompleted(completedPayload);
   };
 
@@ -681,7 +692,7 @@ export function Pos() {
   };
 
   const holdCurrent = () => {
-    if(validationError){toast.error(validationError);return;}
+    if(validationError){triggerDraftError();toast.error(validationError);return;}
     setDrafts((d) => {
       const existing=draftContext&&!duplicatingDraft?sourceDraft:null;
       const saved:SalesDraft={
@@ -724,6 +735,7 @@ export function Pos() {
     });
     cart.reset();
     setInstallmentMode('Regular');setInstallmentRows([]);
+    triggerDraftSuccess();
     if(draftContext)navigate('/app/sales?tab=drafts');
     toast.success(text('Sale held as draft','বিক্রি খসড়ায় রাখা হয়েছে'));
   };
@@ -768,7 +780,7 @@ export function Pos() {
   };
   const closeCompletedSale=()=>{
     if(partyContext){returnToParty();return;}
-    if(editing){setCompleted(null);navigate('/app/sales');return;}
+    if(editing){setCompleted(null);navigate('/app/sales', { state: { flashedSaleId: sourceInvoice?.id } });return;}
     newSale();
   };
 
@@ -809,6 +821,7 @@ export function Pos() {
           <DraftsMenu
             drafts={drafts}
             canSave={cart.lines.length > 0&&!validationError}
+            saveFeedbackState={draftFeedbackState}
             onSave={holdCurrent}
             onResume={resume}
             onDelete={(id) => setDrafts((ds) => ds.filter((d) => d.id !== id))} />
@@ -969,6 +982,7 @@ export function Pos() {
           onClear={()=>{cart.reset();setInstallmentMode('Regular');setInstallmentRows([]);}}
           paidRef={paidRef}
           completeRef={completeRef}
+          completeFeedbackState={completeFeedbackState}
           completeLabel={editing ? uiText(personal.language,'Preview sale update','বিক্রি সংশোধন দেখুন') : uiText(personal.language,'Preview sale','বিক্রির হিসাব দেখুন')} />
         
       </div>

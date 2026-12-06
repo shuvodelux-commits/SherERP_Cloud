@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Check, ChevronDown, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { useRowFlash } from '../hooks/useRowFlash';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../components/Dialog';
 import { Input } from '../components/Input';
 import { PageHeader } from '../components/PageHeader';
@@ -227,6 +228,7 @@ export function Products() {
    if(next!=='settings')params.delete('tab');return params;
   },{replace:true});};
   const [list, setList] = useState<Product[]>(availableProducts);
+  const { flashRow, rowProps } = useRowFlash();
   const routeQuery=searchParams.get('q') ?? '';
   const [query, setQuery] = useState(routeQuery);
   useEffect(()=>setQuery(routeQuery),[routeQuery]);
@@ -335,6 +337,7 @@ export function Products() {
       });
     }
     setLotProduct(null);
+    flashRow(product.id);
     toast.success(pl('Stock lot added'), { description: `${product.name} · +${formatStock({ ...product, stock: lot.quantity })}` });
   };
 
@@ -343,6 +346,7 @@ export function Products() {
       ...current.filter((offer) => offer.productId !== product.id),
       ...nextProductOffers
     ]);
+    flashRow(product.id);
     toast.success(pl('Offers updated'), { description: product.name });
   };
 
@@ -373,8 +377,12 @@ export function Products() {
     return <BundleEditor key={bundleEditorProduct?.id ?? 'new-bundle'} initialProduct={bundleEditorProduct} catalog={list}
       onCancel={()=>{setCreatingBundle(false);setBundleEditorProduct(null);}}
       onSave={(draft,revision,originalRecipe)=>{
+        const previousIds = new Set(list.map((item) => item.id));
         upsertBundlePreview(draft,revision,originalRecipe);
-        setList(availableProducts());
+        const nextProducts = availableProducts();
+        setList(nextProducts);
+        const targetId = bundleEditorProduct?.id ?? nextProducts.find((item) => !previousIds.has(item.id))?.id;
+        flashRow(targetId);
         setCreatingBundle(false);setBundleEditorProduct(null);
         toast.success(pl('Package saved'),{description:pl('Included products are saved. No stock or ledger posted.')});
       }}/>;
@@ -431,6 +439,7 @@ export function Products() {
             }
             toast.success(`${product.name} ${pl('added')}`, { description: product.kind === 'Service' ? pl('Service product') : product.altUnit ? `1 ${product.altUnit.unit} = ${product.altUnit.factor} ${product.unit}` : undefined });
           }
+          flashRow(product.id);
           setDialogOpen(false);
           setEditingProduct(null);
         }} />
@@ -599,7 +608,7 @@ export function Products() {
               const s = p.kind==='Bundle' ? (!p.active?'inactive':(projection?.availableSets ?? 0)>0?'in':'out') : stockStatus(p);
               const rowStockValue = bundleInventoryValue(p);
               return (
-                <TableRow key={p.id} className="text-[13px]">
+                <TableRow key={p.id} {...rowProps(p.id)} className="text-[13px]">
                   {visibleColumns.index && <TableCell className="py-2 pl-4 text-ink-400">{i + 1}.</TableCell>}
                   {visibleColumns.product &&
                   <TableCell className="py-2">
@@ -835,7 +844,10 @@ export function Products() {
         open={Boolean(adjustProduct)}
         onOpenChange={(open) => { if (!open) setAdjustProduct(null); }}
         onSave={(result) => {
-          if (adjustProduct) applyAdjustment(adjustProduct, result);
+          if (adjustProduct) {
+            applyAdjustment(adjustProduct, result);
+            flashRow(adjustProduct.id);
+          }
         }}
       />
 
