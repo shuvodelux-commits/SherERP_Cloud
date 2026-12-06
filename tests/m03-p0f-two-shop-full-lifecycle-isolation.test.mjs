@@ -21,6 +21,15 @@ const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 20
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: KID, alg: 'RS256', use: 'sig' };
 const b64url = obj => Buffer.from(JSON.stringify(obj)).toString('base64url');
 
+function dhakaTodayIso() {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Dhaka',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
 function makeGoogleIdToken({ nonce, sub, email }) {
   const now = Math.floor(Date.now() / 1000);
   const header = b64url({ alg: 'RS256', kid: KID, typ: 'JWT' });
@@ -240,6 +249,7 @@ test('Issue #690 P0-F: Two freshly provisioned shops run full operational ERP li
   };
 
   const adminCookie = `${PLATFORM_SESSION_COOKIE}=${fx.adminToken}`;
+  const todayIso = dhakaTodayIso();
 
   // 1. Provision Shop A (SHOP_POOL_01) and Shop B (SHOP_POOL_02) via public signup + Super Admin approval
   const provisionShop = async ({ businessName, businessCategory, gmail, mobile, expectedPool }) => {
@@ -273,7 +283,7 @@ test('Issue #690 P0-F: Two freshly provisioned shops run full operational ERP li
 
   const shopA = await provisionShop({
     businessName: 'Shermohammad Sanitary',
-    businessCategory: 'Sanitary & Hardware',
+    businessCategory: 'Tiles & Ceramics',
     gmail: 'shop.a.owner@gmail.com',
     mobile: '01711000001',
     expectedPool: 'SHOP_POOL_01',
@@ -442,7 +452,7 @@ test('Issue #690 P0-F: Two freshly provisioned shops run full operational ERP li
     customerId: cusAId,
     amount: '300',
     method: 'Cash',
-    payDate: '2026-12-06',
+    payDate: todayIso,
     note: 'Partial due collection',
   });
   assert.equal(cusPayA.status, 201);
