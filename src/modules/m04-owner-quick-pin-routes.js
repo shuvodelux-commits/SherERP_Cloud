@@ -10,10 +10,12 @@
  *   `__Host-shererp-trusted-device` (30-day rolling TTL, SameSite=Strict, Secure).
  * - Never returns raw `deviceToken` or `sessionToken` in JSON responses.
  */
-import { getCookie, setCookie } from 'hono/cookie';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import {
+  disableOwnerQuickPin,
   listOwnerTrustedDevices,
   quickLoginOwnerWithPinAndDevice,
+  readOwnerQuickPinStatus,
   registerOwnerQuickPinAndDevice,
   revokeOwnerTrustedDevice,
   TRUSTED_DEVICE_LIFETIME_MS,
@@ -157,15 +159,48 @@ export function registerOwnerQuickPinRoutes(
     }
   });
 
-  // Owner-authenticated: list trusted devices for this shop
+  // Owner-authenticated: list trusted devices and Quick-PIN status for this shop
   app.get('/api/owner/trusted-devices', protectLogin, async c => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopId) {
       return c.json({ success: false, message: 'Owner session required.' }, 401);
     }
-    const res = await listOwnerTrustedDevices(c.env?.CONTROL_DB, { shopId: ctx.scope.shopId });
-    return c.json({ success: true, devices: res.devices }, 200);
+    c.header('Cache-Control', 'no-store');
+    const [res, pinStatus] = await Promise.all([
+      listOwnerTrustedDevices(c.env?.CONTROL_DB, { shopId: ctx.scope.shopId }),
+      readOwnerQuickPinStatus(c.env?.CONTROL_DB, { shopId: ctx.scope.shopId }),
+    ]);
+    return c.json({
+      success: true,
+      devices: res.devices,
+      hasTrustedDevice: Boolean(getCookie(c, TRUSTED_DEVICE_COOKIE)),
+      quickPin: {
+        configured: pinStatus.configured,
+        mobileKey: pinStatus.mobileKey,
+        updatedAtMs: pinStatus.updatedAtMs,
+        lockedUntilMs: pinStatus.lockedUntilMs,
+      },
+    }, 200);
+  });
+
+  // Owner-authenticated: disable Quick-PIN and revoke all active trusted devices
+  app.post('/api/owner/trusted-device/disable', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.scope?.shopId || !ctx.ownerSubject) {
+      return c.json({ success: false, message: 'Owner session required.' }, 401);
+    }
+    try {
+      const res = await disableOwnerQuickPin(c.env?.CONTROL_DB, { shopId: ctx.scope.shopId });
+      if (res.status !== 'disabled') {
+        return c.json({ success: false, message: 'Could not disable Quick-PIN.' }, 503);
+      }
+      deleteCookie(c, TRUSTED_DEVICE_COOKIE, HOST_COOKIE_OPTS);
+      return c.json({ success: true, disabled: true }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Could not disable Quick-PIN.' }, 503);
+    }
   });
 
   // Owner-authenticated: revoke a lost/stolen trusted device
