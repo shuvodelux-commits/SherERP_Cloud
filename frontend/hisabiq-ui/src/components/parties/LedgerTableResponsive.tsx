@@ -11,12 +11,14 @@ import type { LedgerStatement, PartyAction, PartyLedgerRow } from '../../types/p
 import { formatMoneyNumber, taka } from '../../utils/currency';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { partyLedgerSourceLabel } from '../../i18n/partyLedgerCopy';
+import { rowFlashProps } from '../../hooks/useRowFlash';
 
 type ActionAvailability = { action: PartyAction; enabled: boolean; reason?: string };
 type Row = LedgerStatement['rows'][number];
 type Props = {
   statement: LedgerStatement;
   visibleRows: Row[];
+  flashedRowId?: string | null;
   actionsForRow: (row: PartyLedgerRow) => ActionAvailability[];
   onAction: (action: PartyAction, row: PartyLedgerRow) => void;
   onOpenAttachment: (row: PartyLedgerRow) => void;
@@ -35,7 +37,7 @@ function LedgerTypeIcon({ row }: { row: PartyLedgerRow }) {
   return <Icon className="size-4 shrink-0 text-ink-400" aria-hidden="true" />;
 }
 
-export function LedgerTableResponsive({ statement, visibleRows, actionsForRow, onAction, onOpenAttachment }: Props) {
+export function LedgerTableResponsive({ statement, visibleRows, flashedRowId, actionsForRow, onAction, onOpenAttachment }: Props) {
   const { text, language } = useUiCopy();
   const financial=useFinancialDisplay(financialContexts.includes(statement.relationship as FinancialContext)?statement.relationship as FinancialContext:'Customer');
   const reduceMotion = useReducedMotion();
@@ -67,7 +69,7 @@ export function LedgerTableResponsive({ statement, visibleRows, actionsForRow, o
           </TableRow>
         </TableHeader>
         <TableBody>
-          {visibleRows.map(row => <TableRow key={row.id} className="text-[12px] hover:bg-ink-50/40">
+          {visibleRows.map(row => <TableRow key={row.id} {...rowFlashProps(flashedRowId === row.id)} className="text-[12px] hover:bg-ink-50/40">
             <TableCell className="whitespace-nowrap pl-3 py-1.5 text-[11px] text-ink-500">{formatLedgerDate(row.date)}</TableCell>
             <TableCell className="min-w-[174px] py-1.5">
               <div className="flex items-start gap-1.5">
@@ -106,7 +108,7 @@ export function LedgerTableResponsive({ statement, visibleRows, actionsForRow, o
         const amount = row.debit || row.credit;
         const identity = row.reference || row.description || partyLedgerSourceLabel(language,row.source);
         const side = row.debit ? financial.label('debit') : row.credit ? financial.label('credit') : '';
-        return <motion.li key={row.id} className="min-w-0 px-4 py-3.5"
+        return <motion.li key={row.id} {...rowFlashProps(flashedRowId === row.id)} className="min-w-0 px-4 py-3.5"
           initial={reduceMotion ? false : { opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}

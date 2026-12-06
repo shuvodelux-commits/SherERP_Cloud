@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
+import { useActionFeedback } from '../../hooks/useActionFeedback';
 import { Input } from '../Input';
 import { AppSelect } from '../AppSelect';
 import { AppDatePicker } from '../AppDateRangePicker';
@@ -17,7 +18,7 @@ type Props = {
   party?: Party | null;
   onClose: () => void;
   existingOpenings?: PartySourceRecord[];
-  onSave: (party: PartyDraft, openings:Omit<PartyOpeningPayload,'partyId'>[]) => void;
+  onSave: (party: PartyDraft, openings:Omit<PartyOpeningPayload,'partyId'>[]) => void | Promise<void>;
   defaultRole?: PartyRole;
   initialName?: string;
 };
@@ -37,6 +38,13 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
   const [draft,setDraft]=useState<PartyDraft>(()=>fresh(party,initialName,defaultRole));
   const [error,setError]=useState('');
   const [openings,setOpenings]=useState<Partial<Record<PartyRole,OpeningDraft>>>({});
+  const {
+    state: saveFeedbackState,
+    run: runSaveFeedback,
+    reset: resetSaveFeedback,
+    triggerSuccess: triggerSaveSuccess,
+    triggerError: triggerSaveError,
+  } = useActionFeedback();
   const existing=(role:PartyRole)=>existingOpenings.find(row=>row.relationship===role);
   const initial=(role:PartyRole):OpeningDraft=>{
     const row=existing(role);
@@ -48,7 +56,7 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
   const changeOpening=(role:PartyRole,patch:Partial<OpeningDraft>)=>setOpenings(prev=>({
     ...prev,[role]:{...opening(role),...patch}
   }));
-  useEffect(()=>{if(open){setDraft({...fresh(party,initialName,defaultRole),roles:party?.roles??[defaultRole]});setOpenings({});setError('');}},[open,party,defaultRole,initialName]);
+  useEffect(()=>{if(open){setDraft({...fresh(party,initialName,defaultRole),roles:party?.roles??[defaultRole]});setOpenings({});setError('');resetSaveFeedback();}},[open,party,defaultRole,initialName,resetSaveFeedback]);
   const update=(patch:Partial<PartyDraft>)=>setDraft(current=>({...current,...patch}));
   const toggleRole=(role:PartyRole,checked:boolean)=>update({
     roles:checked
@@ -71,9 +79,21 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
           relationship:role,amount,side:entry.side,date:entry.date
         });
       }
-      onSave(draft,changes);setError('');onClose();
+      const result = onSave(draft,changes);
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        void runSaveFeedback(async () => {
+          await result;
+          setError('');
+          onClose();
+        }).catch((err) => {
+          setError(err instanceof Error?err.message:text('Cannot save party.','পার্টির তথ্য রাখা যায়নি।'));
+        });
+        return;
+      }
+      triggerSaveSuccess();
+      setError('');onClose();
     }
-    catch(err){setError(err instanceof Error?err.message:text('Cannot save party.','পার্টির তথ্য রাখা যায়নি।'));}
+    catch(err){triggerSaveError();setError(err instanceof Error?err.message:text('Cannot save party.','পার্টির তথ্য রাখা যায়নি।'));}
   };
   return <Dialog open={open} onOpenChange={value=>!value&&onClose()}>
     <DialogContent role="dialog" aria-modal="true" aria-label={party?text("Edit party","পার্টির তথ্য বদলান"):text("Add party","নতুন পার্টি যোগ করুন")} className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
@@ -132,7 +152,14 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
         {!!error&&<p role="alert" className="rounded-md bg-danger-bg px-3 py-2 text-xs text-danger">{error}</p>}
         <DialogFooter className="gap-2">
           <Button type="button" variant="outline" onClick={onClose}>{text('Cancel','বাতিল')}</Button>
-          <Button type="submit">{text('Save party','পার্টির তথ্য রাখুন')}</Button>
+          <Button
+            type="submit"
+            feedbackState={saveFeedbackState}
+            workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+            successLabel={text('Saved','সংরক্ষিত')}
+            errorLabel={text('Retry','আবার চেষ্টা করুন')}
+            className="min-w-[118px]"
+          >{text('Save party','পার্টির তথ্য রাখুন')}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

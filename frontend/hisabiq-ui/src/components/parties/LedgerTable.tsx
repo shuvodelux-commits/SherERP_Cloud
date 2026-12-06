@@ -10,17 +10,19 @@ import type { LedgerStatement, PartyAction, PartyLedgerRow } from '../../types/p
 import { formatMoneyNumber } from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {partyLedgerSourceLabel} from '../../i18n/partyLedgerCopy';
+import { rowFlashProps } from '../../hooks/useRowFlash';
 
 type ActionAvailability={action:PartyAction;enabled:boolean;reason?:string};
 type Row=LedgerStatement['rows'][number];
 type Props={
   statement:LedgerStatement;
   visibleRows:Row[];
+  flashedRowId?:string | null;
   actionsForRow:(row:PartyLedgerRow)=>ActionAvailability[];
   onAction:(action:PartyAction,row:PartyLedgerRow)=>void;
   onOpenAttachment:(row:PartyLedgerRow)=>void;
 };
-export function LedgerTable({statement,visibleRows,actionsForRow,onAction,onOpenAttachment}:Props){
+export function LedgerTable({statement,visibleRows,flashedRowId,actionsForRow,onAction,onOpenAttachment}:Props){
   const {text,language}=useUiCopy();
   const financial=useFinancialDisplay(financialContexts.includes(statement.relationship as FinancialContext)?statement.relationship as FinancialContext:'Customer');
   return <div>
@@ -37,7 +39,7 @@ export function LedgerTable({statement,visibleRows,actionsForRow,onAction,onOpen
           <TableHead className="text-right text-xs">{text('Running','চলতি জের')}</TableHead><TableHead className="sticky right-0 z-10 bg-card pr-2 text-right text-xs">{text('Actions','কাজ')}</TableHead>
         </TableRow></TableHeader>
         <TableBody>
-          {visibleRows.map(row=><TableRow key={row.id} className="cursor-pointer text-[13px] hover:bg-ink-50/60"
+          {visibleRows.map(row=><TableRow key={row.id} {...rowFlashProps(flashedRowId === row.id)} className="cursor-pointer text-[13px] hover:bg-ink-50/60"
             tabIndex={0} aria-label={text('View transaction','লেনদেন দেখুন') + ' ' + (row.reference || row.id)}
             onClick={event => {
               if ((event.target as HTMLElement).closest('button,a,[role="menu"]')) return;
@@ -70,7 +72,7 @@ export function LedgerTable({statement,visibleRows,actionsForRow,onAction,onOpen
       </Table>
     </div>
     <div className="space-y-2 p-3 sm:hidden">
-      {visibleRows.map(row=><div key={row.id} className="rounded-lg border border-border p-3">
+      {visibleRows.map(row=><div key={row.id} {...rowFlashProps(flashedRowId === row.id)} className="rounded-lg border border-border p-3">
         <div className="flex items-center justify-between gap-2"><span className="text-xs text-ink-500">{row.date}</span><PartyLedgerRowActions row={row} actions={actionsForRow(row)} onAction={onAction}/></div>
         <div className="mt-1 flex flex-wrap gap-1"><PartyLedgerSourceBadge source={row.source} label={partyLedgerSourceLabel(language,row.source)}/>{row.reference&&<span className="text-xs font-medium">{row.reference}</span>}{row.attachment&&<PartyLedgerAttachment attachment={row.attachment}
                   label={text('Open attachment','সংযুক্ত ফাইল খুলুন')} onClick={()=>onOpenAttachment(row)}/>}</div>

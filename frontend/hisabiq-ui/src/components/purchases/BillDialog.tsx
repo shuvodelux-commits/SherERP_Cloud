@@ -3,6 +3,7 @@ import {useUiCopy} from '../../i18n/useUiCopy';
 import { Plus, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
+import { useActionFeedback } from '../../hooks/useActionFeedback';
 import { Input } from '../Input';
 import { FormSelect } from '../FormSelect';
 import { QuickAddSelect } from '../QuickAddSelect';
@@ -26,10 +27,10 @@ type BillDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   nextRef: string;
-  onSavePurchase: (p: Purchase) => void;
-  onSaveExpense: (e: Expense) => void;
+  onSavePurchase: (p: Purchase) => void | Promise<void>;
+  onSaveExpense: (e: Expense) => void | Promise<void>;
   expense?: Expense | null;
-  onSaveCorrection?: (e: Expense, reason: string) => void;
+  onSaveCorrection?: (e: Expense, reason: string) => void | Promise<void>;
 };
 
 type PurchaseLine = {
@@ -146,10 +147,18 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   const [error, setError] = useState('');
   const [correctionReason, setCorrectionReason] = useState('');
   const [review, setReview] = useState(false);
+  const {
+    state: saveFeedbackState,
+    run: runSaveFeedback,
+    reset: resetSaveFeedback,
+    triggerSuccess: triggerSaveSuccess,
+    triggerError: triggerSaveError,
+  } = useActionFeedback();
   useEffect(() => { setReview(false); }, [amount, paymentRows, party, category, date, description, notes, photos, correctionReason]);
   // Initialize source values before the correction dialog becomes visible.
   useLayoutEffect(() => {
     if (!open) return;
+    resetSaveFeedback();
     const options = availableParties().filter(item => item.status !== 'Inactive' && item.roles.some(role => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor'));
     const categories = availableExpenseCategories();
     setPartyOptions(options); setCategoryOptions(categories); setError(''); setCorrectionReason('');
@@ -306,7 +315,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
         .map((line) => `${productFor(line)?.name ?? 'Item'} · ${quantityLabel(line)}`)
         .join(', ');
 
-      onSavePurchase({
+      const purchaseResult = onSavePurchase({
         id: `pu${Date.now()}`,
         ref: nextRef,
         date: new Date(date + 'T12:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
@@ -328,6 +337,16 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
             expiryDate: line.expiryDate || undefined
           }))
       });
+      if (purchaseResult && typeof (purchaseResult as Promise<unknown>).then === 'function') {
+        void runSaveFeedback(async () => {
+          await purchaseResult;
+          reset();
+        }).catch((e) => {
+          setError(e instanceof Error ? e.message : text('Could not save the purchase.','ক্রয় সংরক্ষণ করা যায়নি।'));
+        });
+        return;
+      }
+      triggerSaveSuccess();
     } else {
       const combinedNote = [description, referenceNo ? `Ref: ${referenceNo}` : '', notes].filter(Boolean).join(' · ');
       const saved: Expense = {
@@ -347,11 +366,28 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
         backdateReason: expense?.backdateReason ?? (isBackdated ? backdateReason.trim() : undefined)
       };
       try {
+        let expenseResult: void | Promise<void>;
         if (expense && onSaveCorrection) {
           if (!review) { setReview(true); setError(''); return; }
-          onSaveCorrection(saved, correctionReason);
-        } else onSaveExpense(saved);
-      } catch (e) { setError(e instanceof Error ? e.message : text('Could not save the expense.','খরচ সংরক্ষণ করা যায়নি।')); return; }
+          expenseResult = onSaveCorrection(saved, correctionReason);
+        } else {
+          expenseResult = onSaveExpense(saved);
+        }
+        if (expenseResult && typeof (expenseResult as Promise<unknown>).then === 'function') {
+          void runSaveFeedback(async () => {
+            await expenseResult;
+            reset();
+          }).catch((e) => {
+            setError(e instanceof Error ? e.message : text('Could not save the expense.','খরচ সংরক্ষণ করা যায়নি।'));
+          });
+          return;
+        }
+        triggerSaveSuccess();
+      } catch (e) {
+        triggerSaveError();
+        setError(e instanceof Error ? e.message : text('Could not save the expense.','খরচ সংরক্ষণ করা যায়নি।'));
+        return;
+      }
     }
 
     reset();
@@ -717,7 +753,14 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{text('Cancel','বাতিল')}</Button>
-          <Button onClick={save}>{mode==='purchase'?text('Complete purchase','ক্রয় সম্পন্ন করুন'):expense?review?text('Confirm preview correction','প্রিভিউ সংশোধন নিশ্চিত করুন'):text('Review changes','সংশোধন যাচাই করুন'):review?text('Confirm expense preview','খরচের প্রিভিউ নিশ্চিত করুন'):text('Review expense','খরচ যাচাই করুন')}</Button>
+          <Button
+            onClick={save}
+            feedbackState={saveFeedbackState}
+            workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+            successLabel={text('Saved','সংরক্ষিত')}
+            errorLabel={text('Retry','আবার চেষ্টা করুন')}
+            className="min-w-[132px]"
+          >{mode==='purchase'?text('Complete purchase','ক্রয় সম্পন্ন করুন'):expense?review?text('Confirm preview correction','প্রিভিউ সংশোধন নিশ্চিত করুন'):text('Review changes','সংশোধন যাচাই করুন'):review?text('Confirm expense preview','খরচের প্রিভিউ নিশ্চিত করুন'):text('Review expense','খরচ যাচাই করুন')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

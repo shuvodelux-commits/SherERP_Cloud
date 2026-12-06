@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import {AlertTriangle,CheckCircle2} from 'lucide-react';
 import {Button} from './Button';
 import {Dialog,DialogContent,DialogDescription,DialogFooter,DialogHeader,DialogTitle} from './Dialog';
+import {useActionFeedback} from '../hooks/useActionFeedback';
 import {taka} from '../utils/currency';
 import {AmountInWordsDisplay} from './AmountInWordsDisplay';
 import type {UiLanguage} from '../i18n/uiCopy';
@@ -18,11 +20,25 @@ const REVIEW_WORDS:Record<string,string>={
 };
 
 export function TransactionReviewDialog({open,onClose,onConfirm,title,amount,details,confirmLabel='Confirm transaction',note,amountLanguage,closeLabel}:{
- open:boolean;onClose:()=>void;onConfirm:()=>void;title:string;amount:number;
+ open:boolean;onClose:()=>void;onConfirm:()=>void|Promise<void>;title:string;amount:number;
  amountLanguage?:UiLanguage;closeLabel?:string;
  details:ReadonlyArray<{label:string;value:string}>;confirmLabel?:string;note?:string;
 }){
  const {text}=useUiCopy();
+ const {state:confirmFeedbackState,run:runConfirmFeedback,reset:resetConfirmFeedback,triggerSuccess:triggerConfirmSuccess,triggerError:triggerConfirmError}=useActionFeedback();
+ useEffect(()=>{if(open)resetConfirmFeedback();},[open,resetConfirmFeedback]);
+ const handleConfirm=()=>{
+  try{
+   const result=onConfirm();
+   if(result&&typeof (result as Promise<unknown>).then==='function'){
+    void runConfirmFeedback(async()=>{await result;}).catch(()=>{});
+    return;
+   }
+   triggerConfirmSuccess();
+  }catch{
+   triggerConfirmError();
+  }
+ };
  const copy=(label:string)=>text(label,REVIEW_WORDS[label]??label);
  return <Dialog open={open} onOpenChange={next=>{if(!next)onClose();}}>
   <DialogContent closeLabel={closeLabel} role="dialog" aria-label={copy(title)} className="max-h-[92vh] overflow-y-auto sm:max-w-md">
@@ -43,7 +59,14 @@ export function TransactionReviewDialog({open,onClose,onConfirm,title,amount,det
      {note??text('This is a preview. No real backend accounting or banking transaction is posted.','এটি শুধু প্রিভিউ। আসল ব্যাংক বা সার্ভারের খাতায় লেনদেন হবে না।')}</p>
     <DialogFooter>
      <Button variant="outline" onClick={onClose}>{text('Edit details','সংশোধন করুন')}</Button>
-     <Button onClick={onConfirm}><CheckCircle2 className="size-4"/>{copy(confirmLabel)}</Button>
+     <Button
+      onClick={handleConfirm}
+      feedbackState={confirmFeedbackState}
+      workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
+      successLabel={text('Saved','সংরক্ষিত')}
+      errorLabel={text('Retry','আবার চেষ্টা করুন')}
+      className="min-w-[132px]"
+     ><CheckCircle2 className="size-4"/>{copy(confirmLabel)}</Button>
     </DialogFooter>
    </div>
   </DialogContent>

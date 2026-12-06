@@ -6,7 +6,8 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '.
 import {PurchaseSourceDialog} from '../components/purchases/PurchaseSourceDialog';
 import {purchasePosition,sourceEditable,sourceReturnable} from '../utils/purchaseSource';
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useRowFlash } from '../hooks/useRowFlash';
 import {
   ArrowDownToLine,
   FileText,
@@ -661,10 +662,14 @@ function PreviewPurchases() {
   const {text,language}=useUiCopy();
   const pl=(s:string)=>purchaseLabel(language,s);
   const navigate = useNavigate();
+  const location = useLocation();
+  const { flashRow, rowProps } = useRowFlash();
   const [searchParams,setSearchParams]=useSearchParams();
   const routeTab=searchParams.get('tab');
   const [tab,setTab]=useState<Tab>(()=>routeTab==='return'||routeTab==='return-history'?routeTab:'purchases');
   useEffect(()=>{setTab(routeTab==='return'||routeTab==='return-history'?routeTab:'purchases');},[routeTab]);
+  const flashedPurchaseId = (location.state as { flashedPurchaseId?: string } | null)?.flashedPurchaseId;
+  useEffect(()=>{if(flashedPurchaseId)flashRow(flashedPurchaseId);},[flashedPurchaseId,flashRow]);
   const chooseTab=(value:Tab)=>{setTab(value);setSearchParams(current=>{
    const next=new URLSearchParams(current);if(value==='purchases')next.delete('tab');else next.set('tab',value);return next;
   },{replace:true});};
@@ -674,7 +679,7 @@ function PreviewPurchases() {
   const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...sampleReturnHistory];
   const [historySource,setHistorySource]=useState<Purchase|null>(null);
   const position=(p:Purchase)=>purchasePosition(p,events);
-  const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);toast.success(text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
+  const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
   const [detail, setDetail] = useState<BillDetail | null>(null);
   const routeQuery=searchParams.get('q') ?? '';
   const [query, setQuery] = useState(routeQuery);
@@ -836,7 +841,7 @@ function PreviewPurchases() {
                 {filteredPurchases.map((p) => {
                   const open = () => openBill(p);
                   return (
-                    <TableRow key={p.id} className="cursor-pointer text-[13px]" onClick={open}>
+                    <TableRow key={p.id} {...rowProps(p.id)} className="cursor-pointer text-[13px]" onClick={open}>
                       <TableCell className="w-[136px] min-w-0 py-2 pl-3 pr-1 md:w-auto md:px-4">
                         <span className="whitespace-nowrap font-medium text-ink">{p.ref}</span>
                         <span data-table-helper="" className="block text-[11px] text-ink-400">{p.date}</span>
