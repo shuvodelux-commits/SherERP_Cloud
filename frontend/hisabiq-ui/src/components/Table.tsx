@@ -1,14 +1,27 @@
-import { forwardRef, useEffect, useRef, type TableHTMLAttributes } from 'react';
+import { forwardRef, useEffect, useRef, type ComponentProps, type TableHTMLAttributes } from 'react';
 import {
   Table as DesignTable,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
-  TableRow,
+  TableRow as DesignTableRow,
 } from '../_designSystem/ds-6551b66a-cfd3-4df9-a9b1-9ead8d7fe7e9';
+import { rowFlashProps } from '../hooks/useRowFlash';
 
-export { TableBody, TableCell, TableHead, TableHeader, TableRow };
+export type TableRowProps = ComponentProps<typeof DesignTableRow> & {
+  /** Soft green presentational highlight for a newly created or updated row (background tint only). */
+  flash?: boolean;
+};
+
+export const TableRow = forwardRef<HTMLTableRowElement, TableRowProps>(function TableRow(
+  { flash, ...props },
+  ref,
+) {
+  return <DesignTableRow {...rowFlashProps(Boolean(flash))} {...props} ref={ref} />;
+});
+
+export { TableBody, TableCell, TableHead, TableHeader };
 
 type TableProps = TableHTMLAttributes<HTMLTableElement> & {
   /** Accessible name for the keyboard-scrollable wrapper when the table overflows. */
