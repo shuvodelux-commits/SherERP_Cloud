@@ -6,6 +6,7 @@ import { FloatingPanel } from '../layout/FloatingPanel';
 import { ActionMenuList } from '../layout/ActionMenu';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { rowFlashProps } from '../../hooks/useRowFlash';
 import './sales-mobile.css';
 
 export type SalesMobileMetric = { label: string; value: ReactNode; helper?: string; tone?: string };
@@ -85,9 +86,9 @@ export function SalesMobileToolbar({ search, filters, actions, activeCount, onCl
 }
 
 /** Record summary with the existing detail handler and existing action menu. */
-export function SalesMobileRecord({ reference, name, date, status, meta, amount, balance, actions, onOpen, details, actionsInFooter = false, onNameOpen }: {
+export function SalesMobileRecord({ reference, name, date, status, meta, amount, balance, actions, onOpen, details, actionsInFooter = false, onNameOpen, flashed = false }: {
   reference: string; name: string; date?: string; status?: ReactNode; meta?: ReactNode;
-  amount: ReactNode; balance?: ReactNode; actions?: ReactNode; onOpen?: () => void; details?: ReactNode; actionsInFooter?: boolean; onNameOpen?: () => void;
+  amount: ReactNode; balance?: ReactNode; actions?: ReactNode; onOpen?: () => void; details?: ReactNode; actionsInFooter?: boolean; onNameOpen?: () => void; flashed?: boolean;
 }) {
   const { text } = useUiCopy();
   const body = <>
@@ -96,7 +97,7 @@ export function SalesMobileRecord({ reference, name, date, status, meta, amount,
     {meta && <span data-table-helper="" className="mt-0.5 block break-words text-xs text-ink-500">{meta}</span>}
     <span className="sales-mobile-totals mt-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs text-ink-500"><span>{amount}</span>{balance && <span>{balance}</span>}</span>
   </>;
-  return <article data-erp-table-view="" className={`sales-mobile-record ${actionsInFooter ? 'sales-mobile-record-compact' : ''} flex min-w-0 items-start gap-0.5 border-b border-border px-1 py-0.5 last:border-b-0`}>
+  return <article data-erp-table-view="" {...rowFlashProps(flashed)} className={`sales-mobile-record ${actionsInFooter ? 'sales-mobile-record-compact' : ''} flex min-w-0 items-start gap-0.5 border-b border-border px-1 py-0.5 last:border-b-0`}>
     <div className="min-w-0 flex-1">
     {onNameOpen && onOpen ? <div className="sales-mobile-record-body relative min-w-0 rounded-md px-2 py-2">
       <button type="button" aria-label={text('View details','বিস্তারিত দেখুন')+' '+reference} onClick={onOpen} className="absolute inset-0 w-full rounded-md hover:bg-ink-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring" />

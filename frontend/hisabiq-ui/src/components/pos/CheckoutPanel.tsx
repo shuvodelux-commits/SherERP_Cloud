@@ -3,6 +3,7 @@ import {posMoney} from '../../utils/posCheckoutValidation';
 import React from 'react';
 import { AlertTriangle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../Button';
+import type { ActionFeedbackState } from '../../hooks/useActionFeedback';
 import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
 import { CustomerPicker } from './CustomerPicker';
@@ -57,6 +58,7 @@ type CheckoutPanelProps = {
   paidRef: React.RefObject<HTMLInputElement>;
   completeLabel?: string;
   completeRef?: React.RefObject<HTMLButtonElement>;
+  completeFeedbackState?: ActionFeedbackState;
   validationError?: string;
   availableCredit?: number;
   installment?: InstallmentTerms;
@@ -386,6 +388,10 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           data-erp-workflow-action="complete"
           ref={props.completeRef}
           onClick={props.onComplete}
+          feedbackState={props.completeFeedbackState}
+          workingLabel={text('Processing…','প্রক্রিয়া চলছে…')}
+          successLabel={text('Completed','সম্পন্ন')}
+          errorLabel={text('Retry','আবার চেষ্টা করুন')}
           disabled={totals.total === 0 || dueWithoutCustomer || Boolean(props.validationError) || (props.installment?.mode==='Installment' && !customer)}
           className="h-12 w-full gap-2 px-3 text-[15px] font-semibold disabled:bg-ink-100 disabled:text-ink-600 disabled:opacity-100">
           <span data-pos-complete-copy className="flex min-w-0 flex-1 flex-wrap items-center justify-center gap-x-1.5 leading-5">
