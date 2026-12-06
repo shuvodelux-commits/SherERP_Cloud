@@ -15,10 +15,10 @@ test('TableRow exposes opt-in flash prop wired to rowFlashProps while preserving
   assert.match(table, /<DesignTableRow\s+\{\.\.\.rowFlashProps\(Boolean\(flash\)\)\}\s+\{\.\.\.props\}\s+ref=\{ref\}\s*\/>/);
 });
 
-test('Dialog and FloatingPanel align on fast 120ms Sabab overlay motion and respect reduced motion', () => {
+test('Dialog and FloatingPanel align on smooth 250-300ms Sabab overlay motion and respect reduced motion', () => {
   const motion = readUi('motion/sababMotion.ts');
-  assert.match(motion, /export const sababOverlayDurationMs\s*=\s*120/);
-  assert.match(motion, /fast:\s*0\.12/);
+  assert.match(motion, /export const sababOverlayDurationMs\s*=\s*260/);
+  assert.match(motion, /fast:\s*0\.25/);
 
   const dialog = readUi('components/Dialog.tsx');
   assert.match(dialog, /import\s+\{[^}]*sababOverlayDurationMs[^}]*\}\s+from\s+['"]\.\.\/motion\/sababMotion['"]/);

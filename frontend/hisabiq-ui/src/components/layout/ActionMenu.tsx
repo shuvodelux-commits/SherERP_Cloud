@@ -35,7 +35,7 @@ export function ActionMenuItem({ icon: Icon, tone = 'neutral', className = '', c
     type="button"
     data-action-menu-item=""
     data-tone={tone}
-    className={'flex min-h-10 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] transition-[background-color,color,transform] duration-100 active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-40 ' +
+    className={'flex min-h-10 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] transition-[background-color,color,transform] duration-[250ms] active:scale-[0.98] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-40 ' +
       (danger ? 'text-danger hover:bg-danger-bg focus-visible:bg-danger-bg ' : 'text-ink-700 hover:bg-ink-50 focus-visible:bg-ink-50 ') + className}>
     <Icon className={'size-4 shrink-0 ' + (danger ? 'text-danger' : 'text-ink-500')} aria-hidden="true" />
     <span className="min-w-0 flex-1">{children}</span>

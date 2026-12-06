@@ -136,13 +136,13 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
     };
   }, [open, updatePosition]);
 
-  // Snappy 120ms Sabab popover reveal; retain HisabIQ panel geometry.
+  // Smooth 250ms Sabab popover reveal; retain HisabIQ panel geometry.
   const menuVariants = {
     hidden: { opacity: 0, scale: 0.97, y: position?.opensUp ? 4 : -4 },
     show: { opacity: 1, scale: 1, y: 0,
       transition: { duration: reducedMotion ? 0 : sababDuration.fast, ease: sababEase.out } },
     exit: { opacity: 0, scale: 0.98,
-      transition: { duration: reducedMotion ? 0 : 0.08, ease: sababEase.in } }
+      transition: { duration: reducedMotion ? 0 : sababDuration.fast, ease: sababEase.in } }
   };
 
   const panel = typeof document !== 'undefined'

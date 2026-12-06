@@ -16,14 +16,16 @@ test('buttonFeedback.css defines fast Motion-style working, green success tick, 
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
 });
 
-test('useActionFeedback.ts exports ActionFeedbackState, fast defaults, and timer cleanup', () => {
+test('useActionFeedback.ts exports ActionFeedbackState, 250-300ms spinner/settle defaults, and timer cleanup', () => {
   const hook = readFileSync(
     new URL('../frontend/hisabiq-ui/src/hooks/useActionFeedback.ts', import.meta.url),
     'utf8',
   );
   assert.match(hook, /export type ActionFeedbackState = 'idle' \| 'working' \| 'success' \| 'returning' \| 'error'/);
+  assert.match(hook, /minWorkingMs:\s*280/);
   assert.match(hook, /successHoldMs:\s*1000/);
-  assert.match(hook, /returnSettleMs:\s*260/);
+  assert.match(hook, /returnSettleMs:\s*300/);
+  assert.match(hook, /startWorking/);
   assert.match(hook, /export function useActionFeedback/);
   assert.match(hook, /globalThis\.clearTimeout/);
 });

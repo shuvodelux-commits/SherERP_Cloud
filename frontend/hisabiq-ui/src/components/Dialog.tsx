@@ -32,7 +32,7 @@ export const DialogContent=forwardRef<HTMLDivElement,HTMLAttributes<HTMLDivEleme
  const modal=useContext(ModalContext);
  const ref=useRef<HTMLDivElement|null>(null);
  const reduceMotion=useReducedMotion();
- // Fast 120ms overlay reveal with ease [0.22,1,0.36,1] for snappy ERP feel.
+ // Smooth 260ms overlay reveal with ease [0.22,1,0.36,1] for clear, fluid ERP feel.
  // CSS individual scale/translate properties compose with the design-system's
  // translate(-50%, -50%) transform, so the dialog remains centered.
  useLayoutEffect(()=>{
