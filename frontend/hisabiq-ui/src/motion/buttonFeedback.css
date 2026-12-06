@@ -68,6 +68,13 @@
   animation: hisabiq-label-in 130ms var(--hisabiq-ease-spring) both;
 }
 
+/* Soft green row highlight for newly created/updated Purchases, Parties, and Expenses rows.
+ * Background tint only — zero positional travel per HISABIQ_SHERERP motion policy. */
+[data-hisabiq-row-flash="success"],
+[data-hisabiq-row-flash="success"] > td {
+  animation: hisabiq-row-flash-success 1400ms var(--hisabiq-ease-settle) forwards;
+}
+
 @keyframes hisabiq-draw-tick {
   to {
     stroke-dashoffset: 0;
@@ -85,11 +92,25 @@
   }
 }
 
+@keyframes hisabiq-row-flash-success {
+  0% {
+    background-color: rgba(22, 163, 74, 0.18);
+  }
+  35% {
+    background-color: rgba(22, 163, 74, 0.14);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .hisabiq-button.hisabiq-btn-tactile,
   .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="returning"],
   .hisabiq-btn-tick-path,
-  .hisabiq-btn-label-swap {
+  .hisabiq-btn-label-swap,
+  [data-hisabiq-row-flash="success"],
+  [data-hisabiq-row-flash="success"] > td {
     transition: none !important;
     animation: none !important;
     transform: none !important;
@@ -97,5 +118,10 @@
 
   .hisabiq-btn-tick-path {
     stroke-dashoffset: 0 !important;
+  }
+
+  [data-hisabiq-row-flash="success"],
+  [data-hisabiq-row-flash="success"] > td {
+    background-color: rgba(22, 163, 74, 0.12);
   }
 }
