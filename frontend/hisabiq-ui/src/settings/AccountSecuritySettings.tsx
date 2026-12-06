@@ -1,16 +1,23 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, KeyRound, LockKeyhole, Mail, MonitorSmartphone, Phone, Users, Clock3, ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { uiText, showBanglaHelper, type UiLanguage } from '../i18n/uiCopy';
 import { isSherErpLiveModeActive, setupSherErpTrustedDevicePin, revokeSherErpTrustedDevice, getHydratedSherErpTrustedDevices } from '../integration/shererp-live-store';
+import {
+  disableSherErpQuickPin,
+  EMPTY_QUICK_PIN_STATUS,
+  fetchSherErpQuickPinSnapshot,
+  type SherErpQuickPinStatus,
+} from '../integration/shererp-quick-pin';
 import { Button, Input, Switch, SettingCard, SettingsDialog, SettingsField } from './ui';
 
 type SecurityAction = 'mobile' | 'gmail' | 'password' | 'devices' | null;
 type Props = { language: UiLanguage };
 type RowProps = { icon: typeof Phone; title: string; description: string; action: ReactNode; helper?: string };
+type DeviceRow = { deviceId: string; deviceLabel: string; mobileKey?: string; expiresAtMs?: number };
 const normalizeDigits = (value: string) => value.replace(/[০-৯]/g, ch => String('০১২৩৪৫৬৭৮৯'.indexOf(ch)));
 
-/** Authentication V1 UI-only. No trust, PIN, account, credential or session is persisted or transmitted. */
+/** Authentication V1 UI-only when offline/preview; live mode wires Owner Quick-PIN & trusted-device routes. */
 export function AccountSecuritySettings({ language }: Props) {
   const t = (en: string, bn: string) => uiText(language, en, bn);
   const showHelper = showBanglaHelper(language);
@@ -26,11 +33,41 @@ export function AccountSecuritySettings({ language }: Props) {
   const [pinBusy, setPinBusy] = useState(false);
   const [pinMobileDraft, setPinMobileDraft] = useState('');
   const [deviceLabelDraft, setDeviceLabelDraft] = useState('Shop Counter Browser');
-  const [devices, setDevices] = useState(() => getHydratedSherErpTrustedDevices());
+  const [devices, setDevices] = useState<DeviceRow[]>(() => [...getHydratedSherErpTrustedDevices()]);
+  const [quickPinStatus, setQuickPinStatus] = useState<SherErpQuickPinStatus | null>(null);
+  const [hasTrustedDevice, setHasTrustedDevice] = useState(false);
+  const [disableOpen, setDisableOpen] = useState(false);
+  const [disableBusy, setDisableBusy] = useState(false);
+  const [disableError, setDisableError] = useState('');
   const [activeAction, setActiveAction] = useState<SecurityAction>(null);
   const [phoneDraft, setPhoneDraft] = useState('');
   const [phoneError, setPhoneError] = useState('');
   const [reviewMessage, setReviewMessage] = useState('');
+
+  useEffect(() => {
+    if (!liveMode) return;
+    let cancelled = false;
+    void fetchSherErpQuickPinSnapshot().then(res => {
+      if (cancelled || !res.ok || !res.data) return;
+      setQuickPinStatus(res.data.quickPin);
+      setHasTrustedDevice(res.data.hasTrustedDevice);
+      setDevices(res.data.devices.filter(d => d.status === 'Active'));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveMode]);
+
+  const refreshQuickPinSnapshot = () => {
+    if (!liveMode) return;
+    void fetchSherErpQuickPinSnapshot().then(res => {
+      if (!res.ok || !res.data) return;
+      setQuickPinStatus(res.data.quickPin);
+      setHasTrustedDevice(res.data.hasTrustedDevice);
+      setDevices(res.data.devices.filter(d => d.status === 'Active'));
+    });
+  };
+
   const clearPin = () => {
     setPin(''); setConfirmPin(''); setPinError(''); setPinVisible(false); setPinOpen(false);
   };
@@ -61,8 +98,16 @@ export function AccountSecuritySettings({ language }: Props) {
           clearPin();
           setPinMobileDraft('');
           setDevices([...getHydratedSherErpTrustedDevices()]);
+          setQuickPinStatus({
+            configured: true,
+            mobileKey: normalizedMobile,
+            updatedAtMs: Date.now(),
+            lockedUntilMs: 0,
+          });
+          setHasTrustedDevice(true);
           setPinReviewed(true);
           setPinStatusMessage(t('6-digit Quick-PIN enabled and trusted device registered.', '৬ সংখ্যার কুইক-পিন চালু ও বিশ্বস্ত ডিভাইস যুক্ত হয়েছে।'));
+          refreshQuickPinSnapshot();
         } else {
           setPinError(res.message || t('Could not register trusted device PIN.', 'পিন বা বিশ্বস্ত ডিভাইস যুক্ত করা যায়নি।'));
         }
@@ -71,6 +116,24 @@ export function AccountSecuritySettings({ language }: Props) {
     }
     clearPin();
     setPinReviewed(true);
+  };
+  const handleDisableQuickPin = () => {
+    if (!liveMode || disableBusy) return;
+    setDisableBusy(true);
+    setDisableError('');
+    void disableSherErpQuickPin().then(res => {
+      setDisableBusy(false);
+      if (res.ok) {
+        setQuickPinStatus({ ...EMPTY_QUICK_PIN_STATUS });
+        setHasTrustedDevice(false);
+        setDevices([]);
+        setDisableOpen(false);
+        setPinReviewed(true);
+        setPinStatusMessage(t('Quick-PIN disabled and all trusted devices revoked.', 'কুইক-পিন বন্ধ করা হয়েছে এবং সব বিশ্বস্ত ডিভাইস বাতিল করা হয়েছে।'));
+      } else {
+        setDisableError(res.message || t('Could not disable Quick-PIN.', 'কুইক-পিন বন্ধ করা যায়নি।'));
+      }
+    });
   };
   const reviewPhone = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -88,6 +151,8 @@ export function AccountSecuritySettings({ language }: Props) {
     password: t('Change password', 'পাসওয়ার্ড পরিবর্তন'),
     devices: t('Manage trusted devices', 'বিশ্বস্ত ডিভাইস পরিচালনা'),
   };
+  const isQuickPinActive = Boolean(quickPinStatus?.configured);
+  const isQuickPinLocked = Boolean(quickPinStatus && quickPinStatus.lockedUntilMs > Date.now());
 
   return <div className="space-y-4" data-testid="account-security-settings">
     <div role="note" className="rounded-lg border border-border bg-info-bg px-3 py-3 text-xs leading-relaxed text-info">
@@ -116,7 +181,52 @@ export function AccountSecuritySettings({ language }: Props) {
     <SettingCard title={t('PIN & screen lock', 'পিন ও স্ক্রিন লক')}>
       <SecurityRow icon={LockKeyhole} title={t('Quick unlock with 6-digit PIN', '৬ সংখ্যার পিন দিয়ে দ্রুত খুলুন')}
         description={t('Optional after full sign-in on a trusted device. A PIN is separate for each account on this browser.', 'বিশ্বস্ত ডিভাইসে পূর্ণ লগইনের পর ঐচ্ছিক পিন। প্রতিটি অ্যাকাউন্টের আলাদা পিন থাকবে।')}
-        action={<Button variant="outline" size="sm" onClick={() => { setPinReviewed(false); setPinStatusMessage(''); clearPin(); setPinOpen(true); }}>{liveMode ? t('Set 6-digit PIN', '৬ সংখ্যার পিন সেট করুন') : t('Preview setup', 'পিন সেটআপ দেখুন')}</Button>} />
+        action={<div className="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => {
+            setPinReviewed(false);
+            setPinStatusMessage('');
+            clearPin();
+            if (liveMode && quickPinStatus?.mobileKey) {
+              setPinMobileDraft(quickPinStatus.mobileKey);
+            }
+            setPinOpen(true);
+          }}>
+            {liveMode
+              ? (isQuickPinActive ? t('Change PIN', 'পিন পরিবর্তন') : t('Set 6-digit PIN', '৬ সংখ্যার পিন সেট করুন'))
+              : t('Preview setup', 'পিন সেটআপ দেখুন')}
+          </Button>
+          {liveMode && (isQuickPinActive || devices.length > 0) && (
+            <Button variant="outline" size="sm" className="border-danger/30 text-danger hover:bg-danger-bg" onClick={() => {
+              setDisableError('');
+              setDisableOpen(true);
+            }}>
+              {t('Disable Quick-PIN', 'কুইক-পিন বন্ধ করুন')}
+            </Button>
+          )}
+        </div>} />
+      {liveMode && quickPinStatus && (
+        <div role="status" data-testid="quick-pin-live-status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-ink-50/60 px-3 py-2 text-xs text-ink-700">
+          <span className="font-medium">
+            {isQuickPinActive
+              ? (quickPinStatus.mobileKey
+                ? t(`Quick-PIN active (${quickPinStatus.mobileKey})`, `কুইক-পিন চালু (${quickPinStatus.mobileKey})`)
+                : t('Quick-PIN active', 'কুইক-পিন চালু'))
+              : t('Quick-PIN is currently off.', 'কুইক-পিন বর্তমানে বন্ধ আছে।')}
+          </span>
+          {isQuickPinActive && (
+            <span className="text-ink-500">
+              {hasTrustedDevice
+                ? t('This browser is trusted', 'এই ব্রাউজারটি বিশ্বস্ত')
+                : t('This browser is not trusted yet', 'এই ব্রাউজারটি এখনো বিশ্বস্ত নয়')}
+            </span>
+          )}
+        </div>
+      )}
+      {liveMode && isQuickPinLocked && (
+        <p role="alert" className="text-xs text-danger">
+          {t('Quick-PIN is temporarily locked after repeated wrong attempts. Sign in with Google or wait 15 minutes.', 'একাধিক ভুল পিনের কারণে কুইক-পিন সাময়িকভাবে লক আছে। Google দিয়ে লগইন করুন বা ১৫ মিনিট অপেক্ষা করুন।')}
+        </p>
+      )}
       {pinReviewed && <p role="status" className="flex items-center gap-2 text-xs text-success"><CheckCircle2 size={15} aria-hidden="true"/>{liveMode ? (pinStatusMessage || t('6-digit Quick-PIN enabled.', '৬ সংখ্যার কুইক-পিন চালু হয়েছে।')) : t('PIN setup walkthrough complete — PIN not saved or enabled.', 'পিন সেটআপ প্রিভিউ সম্পন্ন — পিন সংরক্ষণ বা চালু হয়নি।')}</p>}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <div className="min-w-0 flex-1">
@@ -129,9 +239,9 @@ export function AccountSecuritySettings({ language }: Props) {
       </div>
       <div role="status" className="flex items-center gap-2 rounded-md bg-ink-50 px-3 py-2 text-xs text-ink-600">
         <Clock3 size={15} className="shrink-0" aria-hidden="true"/>
-        liveMode
+        {liveMode
           ? (lockPreview ? t('On · Locks after 30 minutes of inactivity.', 'চালু · ৩০ মিনিট কাজ না করলে লক।') : t('Off · No automatic screen lock.', 'বন্ধ · নিজে থেকে লক হবে না।'))
-          : (lockPreview ? t('Preview: On · Locks after 30 minutes of inactivity.', 'প্রিভিউ: চালু · ৩০ মিনিট কাজ না করলে লক।') : t('Preview: Off · No automatic screen lock.', 'প্রিভিউ: বন্ধ · নিজে থেকে লক হবে না।'))
+          : (lockPreview ? t('Preview: On · Locks after 30 minutes of inactivity.', 'প্রিভিউ: চালু · ৩০ মিনিট কাজ না করলে লক।') : t('Preview: Off · No automatic screen lock.', 'প্রিভিউ: বন্ধ · নিজে থেকে লক হবে না।'))}
       </div>
       <Link to="/login/pin" className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline">{t('View quick PIN login', 'কুইক পিন লগইন দেখুন')} <ArrowRight size={13} aria-hidden="true" /></Link>
     </SettingCard>
@@ -186,6 +296,24 @@ export function AccountSecuritySettings({ language }: Props) {
       </form>
     </SettingsDialog>
 
+    <SettingsDialog
+      open={disableOpen}
+      onClose={() => { if (!disableBusy) { setDisableOpen(false); setDisableError(''); } }}
+      title={t('Disable Quick-PIN?', 'কুইক-পিন বন্ধ করবেন?')}
+      description={t('This disables 6-digit Quick-PIN login and revokes all active trusted devices for this shop. You can still sign in with Google anytime.', 'এটি ৬ সংখ্যার কুইক-পিন লগইন বন্ধ করবে এবং এই শপের সব সক্রিয় বিশ্বস্ত ডিভাইস বাতিল করবে। আপনি যেকোনো সময় Google দিয়ে লগইন করতে পারবেন।')}>
+      <div className="space-y-4">
+        {disableError && <p role="alert" className="text-xs text-danger">{disableError}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" disabled={disableBusy} onClick={() => { setDisableOpen(false); setDisableError(''); }}>
+            {t('Cancel', 'বাতিল')}
+          </Button>
+          <Button variant="outline" className="border-danger/30 text-danger hover:bg-danger-bg" disabled={disableBusy} onClick={handleDisableQuickPin}>
+            {disableBusy ? t('Disabling...', 'বন্ধ হচ্ছে...') : t('Disable Quick-PIN', 'কুইক-পিন বন্ধ করুন')}
+          </Button>
+        </div>
+      </div>
+    </SettingsDialog>
+
     <SettingsDialog open={activeAction !== null} onClose={closeAction}
       title={activeAction ? actionTitles[activeAction] : t('Account security', 'অ্যাকাউন্ট নিরাপত্তা')}
       description={t('Account-security changes require full reauthentication. The current UI preview does not connect to identity or device records.', 'নিরাপত্তা পরিবর্তনের জন্য পূর্ণ লগইন দরকার। এই প্রিভিউতে আসল অ্যাকাউন্ট বা ডিভাইসের তথ্য যুক্ত নেই।')}>
@@ -213,7 +341,10 @@ export function AccountSecuritySettings({ language }: Props) {
                   </div>
                   <Button variant="outline" size="sm" onClick={() => {
                     void revokeSherErpTrustedDevice(d.deviceId).then(r => {
-                      if (r.ok) setDevices([...getHydratedSherErpTrustedDevices()]);
+                      if (r.ok) {
+                        setDevices(prev => prev.filter(item => item.deviceId !== d.deviceId));
+                        refreshQuickPinSnapshot();
+                      }
                     });
                   }}>{t('Revoke', 'বাতিল করুন')}</Button>
                 </div>
