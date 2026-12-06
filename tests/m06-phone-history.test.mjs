@@ -7,22 +7,22 @@ const clone=x=>JSON.parse(JSON.stringify(x));
 function sample(){
   const sale=(id,customerId,phone,createdAt,overrides={})=>({
     'Invoice ID':id,'Customer ID':customerId,'Customer Phone':phone,
-    'Customer Name':id+' customer','Date':'2026-11-14T00:00:00',
-    'Time':'1899-12-30T17:35:01','Grand Total':100,
+    'Customer Name':id+' customer','Date':'2026-11-14T00:00:00Z',
+    'Time':'1899-12-30T17:35:01Z','Grand Total':100,
     'Due Amount':25,'Payment Status':'Due','Is Deleted':'FALSE',
     'Created At':createdAt,...overrides
   });
   return {
     saleRows:[
-      sale('INV-1','CUS-1','01712345678','2026-11-15T10:00:00'),
-      sale('INV-2','CUS-2','+8801712345678','2026-11-15T12:00:00',{
+      sale('INV-1','CUS-1','01712345678','2026-11-15T10:00:00Z'),
+      sale('INV-2','CUS-2','+8801712345678','2026-11-15T12:00:00Z',{
         'Due Amount':0,'Payment Status':'Paid'}),
-      sale('INV-3','CUS-1','01800000000','2026-11-14T15:00:00'),
-      sale('INV-DUP','CUS-1','01712345678','2026-11-15T09:00:00'),
-      sale('INV-DUP','CUS-1','01712345678','2026-11-15T08:00:00'),
-      sale('INV-DEL','CUS-1','01712345678','2026-11-15T13:00:00',{
+      sale('INV-3','CUS-1','01800000000','2026-11-14T15:00:00Z'),
+      sale('INV-DUP','CUS-1','01712345678','2026-11-15T09:00:00Z'),
+      sale('INV-DUP','CUS-1','01712345678','2026-11-15T08:00:00Z'),
+      sale('INV-DEL','CUS-1','01712345678','2026-11-15T13:00:00Z',{
         'Is Deleted':'TRUE'}),
-      sale('INV-OTHER','CUS-3','01998765432','2026-11-15T14:00:00')
+      sale('INV-OTHER','CUS-3','01998765432','2026-11-15T14:00:00Z')
     ],
     ledgerRows:[{'Customer ID':'CUS-1','Type':'Payment','Reference':'INV-1'}],
     returnRows:[],
