@@ -1,0 +1,33 @@
+name: M11 Full SherERP Acceptance Gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  full-ci-acceptance-gate:
+    name: Full SherERP Acceptance Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Verify full GitHub Actions PR matrix passed on exact head SHA
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          POLL_INTERVAL_MS: '15000'
+          TIMEOUT_MS: '1200000'
+        run: node scripts/m11-full-ci-gate.mjs
