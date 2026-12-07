@@ -5,7 +5,8 @@
  * Super Admin auth, Business Directory, Read-Only Support Mode) and mounts the
  * flag-gated Phase 2, 3 & 5 Control Center MVP routes (`/control`,
  * `/api/platform/signups/*`, `/api/platform/shops/bootstrap-pool-db`,
- * `/api/platform/shops/freeze|unfreeze|recover-owner|recovery-events`)
+ * `/api/platform/shops/freeze|unfreeze|recover-owner|recovery-events`,
+ * `/api/platform/shops/feature-grants/list|set`)
  * under identical HTTPS Origin, no-query-string, body-limit, and ingress rate-limit
  * boundaries—without modifying a single line of the legacy platform auth worker.
  */
@@ -13,6 +14,7 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import platformAuthWorker from './m03-private-platform-auth-worker.js';
 import { registerPlatformSignupAdminRoutes } from './modules/m03-platform-signup-admin-routes.js';
+import { hostedSupportEnabled } from './auth/m03-hosted-support-scope.js';
 
 const CONTROL_ROUTES = new Set([
   '/control',
@@ -116,6 +118,9 @@ export default {
     if (CONTROL_ROUTES.has(pathname)) {
       return controlApp.fetch(request, env, ctx);
     }
-    return platformAuthWorker.fetch(request, env, ctx);
+    const delegatedEnv = hostedSupportEnabled(env)
+      ? { ...env, PLATFORM_HOSTED_SUPPORT_READY: 'true' }
+      : env;
+    return platformAuthWorker.fetch(request, delegatedEnv, ctx);
   },
 };

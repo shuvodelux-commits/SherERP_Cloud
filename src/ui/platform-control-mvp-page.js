@@ -53,8 +53,10 @@ export function renderPlatformControlMvpHtml({
     .panel { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:16px; }
     .panel h2 { margin:0 0 8px; font-size:16px; }
     .grid-2 { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); }
+    .row { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); }
     label { display:block; font-size:12px; font-weight:600; color:var(--muted); margin-bottom:4px; }
     input { width:100%; min-height:40px; padding:8px 10px; border:1px solid #cbd5e1; border-radius:8px; font-size:14px; }
+    .support-bar { margin-bottom:16px; padding:12px 14px; border-radius:8px; font-size:13px; border:1px solid #99f6e4; background:#f0fdfa; color:#115e59; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
   </style>
 </head>
 <body>
@@ -79,6 +81,13 @@ export function renderPlatformControlMvpHtml({
       <button class="tab" data-filter="REJECTED" type="button">Rejected</button>
       <button class="tab" data-filter="ALL" type="button">All</button>
       <button class="tab" data-filter="SECURITY" type="button">Shop Security &amp; Recovery</button>
+    </div>
+    <div id="support-visit-bar" class="support-bar" role="status" aria-live="polite" hidden>
+      <span id="support-visit-text"></span>
+      <div class="actions">
+        <a class="btn primary" href="/support/erp" target="_blank" rel="noopener">Open Support Tab</a>
+        <button id="end-support-visit-btn" class="btn danger" type="button">End Support Visit</button>
+      </div>
     </div>
     <div id="status-banner" class="banner" role="status" aria-live="polite" hidden></div>
     <section id="signup-list" class="list"></section>
@@ -154,17 +163,51 @@ export function renderPlatformControlMvpHtml({
   <script>
     (function () {
       var currentFilter = 'PENDING';
+      var supportEnabled = false;
+      var activeSupportVisit = null;
       var listEl = document.getElementById('signup-list');
       var securityEl = document.getElementById('security-panel');
       var eventsEl = document.getElementById('recovery-events');
       var grantsEl = document.getElementById('feature-grants-list');
       var bannerEl = document.getElementById('status-banner');
+      var supportBarEl = document.getElementById('support-visit-bar');
+      var supportTextEl = document.getElementById('support-visit-text');
+      var endSupportBtn = document.getElementById('end-support-visit-btn');
       var refreshBtn = document.getElementById('refresh-btn');
 
       function showBanner(text, kind) {
         bannerEl.textContent = text || '';
         bannerEl.className = 'banner' + (kind ? ' ' + kind : '');
         bannerEl.hidden = !text;
+      }
+
+      function renderSupportBar() {
+        if (!activeSupportVisit) {
+          supportBarEl.hidden = true;
+          supportTextEl.textContent = '';
+          return;
+        }
+        supportTextEl.textContent =
+          'Active 5-min Read-Only Support Visit: ' +
+          (activeSupportVisit.businessName || activeSupportVisit.shopId) +
+          ' (Shop ID: ' + activeSupportVisit.shopId + ')';
+        supportBarEl.hidden = false;
+      }
+
+      async function detectSupportCapability() {
+        try {
+          var res = await fetch('/api/platform/auth/session', {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+            cache: 'no-store'
+          });
+          if (!res.ok) return;
+          var data = await res.json().catch(function () { return {}; });
+          supportEnabled = Boolean(data && data.supportDiagnosticsEnabled === true);
+        } catch (_) {
+          supportEnabled = false;
+        }
       }
 
       async function api(path, body) {
@@ -274,6 +317,47 @@ export function renderPlatformControlMvpHtml({
             });
 
             actions.appendChild(syncBtn);
+            if (supportEnabled) {
+              var openErpBtn = document.createElement('button');
+              openErpBtn.className = 'btn';
+              openErpBtn.type = 'button';
+              openErpBtn.setAttribute('data-action', 'open-support-erp');
+              openErpBtn.textContent = 'Open ERP (Read-Only)';
+              openErpBtn.addEventListener('click', async function () {
+                var reason = window.prompt(
+                  'Enter audit reason for 5-minute Read-Only Support Visit (12-180 chars):',
+                  'Troubleshooting shop ERP in read-only support mode'
+                );
+                if (reason === null) return;
+                reason = reason.trim();
+                if (reason.length < 12) {
+                  showBanner('Support audit reason must be at least 12 characters.', 'err');
+                  return;
+                }
+                openErpBtn.disabled = true;
+                try {
+                  var opId = crypto.randomUUID();
+                  await api('/support/start', {
+                    shopId: item.shopId,
+                    operationId: opId,
+                    reason: reason
+                  });
+                  activeSupportVisit = {
+                    shopId: item.shopId,
+                    operationId: opId,
+                    businessName: item.businessName
+                  };
+                  renderSupportBar();
+                  showBanner('Started audited 5-minute Read-Only Support Visit for ' + item.businessName + '.', 'ok');
+                  window.open('/support/erp', '_blank', 'noopener');
+                } catch (e) {
+                  showBanner('Support visit failed: ' + e.message, 'err');
+                } finally {
+                  openErpBtn.disabled = false;
+                }
+              });
+              actions.appendChild(openErpBtn);
+            }
             actions.appendChild(manageBtn);
           }
           card.appendChild(actions);
@@ -336,6 +420,7 @@ export function renderPlatformControlMvpHtml({
         listEl.hidden = currentFilter === 'SECURITY';
         securityEl.hidden = currentFilter !== 'SECURITY';
         try {
+          await detectSupportCapability();
           if (currentFilter === 'SECURITY') {
             var shopId = document.getElementById('sec-shop-id').value.trim();
             var evData = await api('/shops/recovery-events', shopId ? { shopId: shopId } : {});
@@ -367,6 +452,24 @@ export function renderPlatformControlMvpHtml({
 
       document.querySelectorAll('.tab').forEach(function (tab) {
         tab.addEventListener('click', function () { selectTab(tab.dataset.filter); });
+      });
+
+      endSupportBtn.addEventListener('click', async function () {
+        if (!activeSupportVisit) return;
+        endSupportBtn.disabled = true;
+        try {
+          await api('/support/end', {
+            shopId: activeSupportVisit.shopId,
+            operationId: activeSupportVisit.operationId
+          });
+          showBanner('Ended Read-Only Support Visit for ' + (activeSupportVisit.businessName || activeSupportVisit.shopId) + '.', 'ok');
+          activeSupportVisit = null;
+          renderSupportBar();
+        } catch (e) {
+          showBanner('Could not end support visit: ' + e.message, 'err');
+        } finally {
+          endSupportBtn.disabled = false;
+        }
       });
 
       document.getElementById('freeze-shop-btn').addEventListener('click', async function (ev) {
