@@ -11,6 +11,9 @@ import {normalizeLegacyStaffPhoneSearch} from './staff-phone-identity.js';
 const STAFF_PHONE_KEY=/^01[3-9][0-9]{8}$/;
 const SHA256_HEX=/^[a-f0-9]{64}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Match d1-offline-staff-import.js captureRows() 10,000-row cap so oversized
+// snapshots fail closed before Reflect.ownKeys or row-by-row scanning.
+const MAX_SNAPSHOT_ROWS=10000;
 
 const USER_FIELDS=[
   'User ID','Full Name','Mobile Number','Password Hash','Password Salt',
@@ -33,9 +36,10 @@ const validMobile=value=>filled(value) ||
 
 function extractOwnData(row, requiredFields, allowedFields) {
   // Only ordinary JSON/snapshot rows are accepted. Never execute accessors
-  // or inherit data; a malicious Proxy fails closed as a malformed record.
-  if (!row || typeof row!=='object' || Array.isArray(row)) return null;
+  // or inherit data; a malicious or revoked Proxy fails closed as malformed.
+  if (!row || typeof row!=='object') return null;
   try {
+    if (Array.isArray(row)) return null;
     const prototype=Object.getPrototypeOf(row);
     if (prototype!==Object.prototype && prototype!==null) return null;
     for(const key of Reflect.ownKeys(row)) {
@@ -94,14 +98,13 @@ export function auditLegacyStaffImport(users,roles) {
     counts:{users:0,roles:0,activeAdministrators:0},
     issues:[{scope:'snapshot',row:null,code:'SNAPSHOT_INVALID'}],
   };
-  if(!Array.isArray(users) || !Array.isArray(roles)) return invalidSnapshot;
-
   let userCount,roleCount;
   try {
+    if(!Array.isArray(users) || !Array.isArray(roles)) return invalidSnapshot;
     userCount=users.length;
     roleCount=roles.length;
-    if(!Number.isSafeInteger(userCount) || userCount<0 ||
-       !Number.isSafeInteger(roleCount) || roleCount<0 ||
+    if(!Number.isSafeInteger(userCount) || userCount<0 || userCount>MAX_SNAPSHOT_ROWS ||
+       !Number.isSafeInteger(roleCount) || roleCount<0 || roleCount>MAX_SNAPSHOT_ROWS ||
        // Original export arrays may contain only dense numeric rows and
        // their built-in length. Any hidden/named/symbol key is out of scope.
        // Missing numeric entries retain the existing ROW_MALFORMED code

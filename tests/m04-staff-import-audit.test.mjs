@@ -353,3 +353,60 @@ test('M04 protected staff preflight rejects unapproved array-level export metada
   assert.equal(auditLegacyStaffImport(source.users,source.roles).preflightPass,
     true,'ordinary dense source arrays must remain accepted');
 });
+
+test('M04 protected staff preflight enforces 10,000-row cap parity with offline D1 importer',()=>{
+  const tooManyUsers=new Array(10001);
+  tooManyUsers[0]=staff();
+  const usersOver=auditLegacyStaffImport(tooManyUsers,[role()]);
+  assert.equal(usersOver.preflightPass,false);
+  assert.deepEqual(usersOver.counts,{users:0,roles:0,activeAdministrators:0});
+  assert.deepEqual(usersOver.issues,[{scope:'snapshot',row:null,code:'SNAPSHOT_INVALID'}]);
+
+  const tooManyRoles=new Array(10001);
+  tooManyRoles[0]=role();
+  const rolesOver=auditLegacyStaffImport([staff()],tooManyRoles);
+  assert.equal(rolesOver.preflightPass,false);
+  assert.deepEqual(rolesOver.counts,{users:0,roles:0,activeAdministrators:0});
+  assert.deepEqual(rolesOver.issues,[{scope:'snapshot',row:null,code:'SNAPSHOT_INVALID'}]);
+});
+
+test('M04 protected staff preflight fails closed on revoked Proxy arrays and rows without throwing',()=>{
+  const revUsers=Proxy.revocable([staff()],{});
+  revUsers.revoke();
+  const outUsers=auditLegacyStaffImport(revUsers.proxy,[role()]);
+  assert.equal(outUsers.preflightPass,false);
+  assert.deepEqual(outUsers.counts,{users:0,roles:0,activeAdministrators:0});
+  assert.deepEqual(outUsers.issues,[{scope:'snapshot',row:null,code:'SNAPSHOT_INVALID'}]);
+
+  const revRoles=Proxy.revocable([role()],{});
+  revRoles.revoke();
+  const outRoles=auditLegacyStaffImport([staff()],revRoles.proxy);
+  assert.equal(outRoles.preflightPass,false);
+  assert.deepEqual(outRoles.counts,{users:0,roles:0,activeAdministrators:0});
+  assert.deepEqual(outRoles.issues,[{scope:'snapshot',row:null,code:'SNAPSHOT_INVALID'}]);
+
+  const revUserRow=Proxy.revocable(cashier(),{});
+  revUserRow.revoke();
+  const outUserRow=auditLegacyStaffImport([staff(),revUserRow.proxy],[role()]);
+  assert.equal(outUserRow.preflightPass,false);
+  assert.equal(has(outUserRow,'user','ROW_MALFORMED',1),true);
+
+  const revRoleRow=Proxy.revocable(role(),{});
+  revRoleRow.revoke();
+  const outRoleRow=auditLegacyStaffImport([staff()],[revRoleRow.proxy]);
+  assert.equal(outRoleRow.preflightPass,false);
+  assert.equal(has(outRoleRow,'role','ROW_MALFORMED',0),true);
+
+  // Self-revoking Proxy during ownKeys inspection also fails closed cleanly
+  let revokeSelf;
+  const selfRevoking=Proxy.revocable([staff()],{
+    ownKeys(target){
+      revokeSelf();
+      return Reflect.ownKeys(target);
+    },
+  });
+  revokeSelf=selfRevoking.revoke;
+  const outMid=auditLegacyStaffImport(selfRevoking.proxy,[role()]);
+  assert.equal(outMid.preflightPass,false);
+  assert.equal(has(outMid,'user','ROW_MALFORMED',0) || has(outMid,'snapshot','SNAPSHOT_INVALID',null),true);
+});
