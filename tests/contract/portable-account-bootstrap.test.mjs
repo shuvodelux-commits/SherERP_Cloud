@@ -73,8 +73,27 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
   assert.equal(adminCfg.vars.OWNER_AUTH_ORIGIN, wdev('shererp', 'newtenant'));
   assert.equal(adminCfg.vars.PLATFORM_SIGNUP_APPROVALS_ENABLED, 'true');
   assert.equal(adminCfg.vars.PLATFORM_OWNER_RECOVERY_ENABLED, 'true');
+  assert.equal(adminCfg.vars.PLATFORM_HOSTED_SUPPORT_ENABLED, undefined);
   assert.equal(adminCfg.vars.D1_PROVISION_MODE, 'pool');
   assert.equal(adminCfg.vars.EMAIL_PROVIDER, 'brevo');
+  assert.ok(
+    CONTROL_D1_MIGRATIONS.some(
+      m => m.path === 'staging-migrations/platform-onboarding/0016_platform_support_grants_and_events.sql' &&
+        m.table === 'm03_local_support_grants',
+    ),
+    'CONTROL_D1_MIGRATIONS must register idempotent 0016_platform_support_grants_and_events.sql',
+  );
+
+  // Explicit opt-in enables PLATFORM_HOSTED_SUPPORT_ENABLED while non-boolean fails closed
+  const supportOnCfg = validatePortableAccountConfig({
+    ...samplePortableConfig(),
+    hostedSupportEnabled: true,
+  });
+  assert.equal(buildPortableAdminConfig(supportOnCfg).vars.PLATFORM_HOSTED_SUPPORT_ENABLED, 'true');
+  assert.throws(
+    () => validatePortableAccountConfig({ ...samplePortableConfig(), hostedSupportEnabled: 'true' }),
+    err => err.code === 'PORTABLE_CONFIG_SUPPORT_INVALID',
+  );
   assert.deepEqual(
     adminCfg.d1_databases.map(d => d.binding),
     ['CONTROL_DB', 'PLATFORM_PILOT_DB', 'SHOP_POOL_01', 'SHOP_POOL_02', 'SHOP_POOL_03'],
