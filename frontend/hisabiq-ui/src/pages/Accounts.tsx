@@ -30,6 +30,7 @@ import { accountingAccounts, accountingSources as seedSources } from '../data/ac
 import type { AccountingSourceTransaction, Posting, VoucherType } from '../types/accounting';
 import { balanceSheet, postingForTransaction, profitAndLoss, trialBalance } from '../utils/accountingProjection';
 import { taka } from '../utils/currency';
+import { businessToday, datePreset } from '../utils/dateRange';
 
 type Tab = 'overview' | 'money-accounts' | 'vouchers' | 'ledger' | 'trial' | 'statements' | 'chart' | 'bank-entry';
 const validTabs:Tab[] = ['overview','money-accounts','vouchers','ledger','trial','statements','chart','bank-entry'];
@@ -107,8 +108,8 @@ export function Accounts() {
   const [entryActionId, setEntryActionId] = useState<string | null>(null);
 
   const postings = useMemo(() => sources.map(postingForTransaction), [sources]);
-  const pnl = useMemo(() => profitAndLoss(postings, { from: '2026-09-01', to: '2026-10-31' }), [postings]);
-  const sheet = useMemo(() => balanceSheet(postings, '2026-10-31'), [postings]);
+  const pnl = useMemo(() => profitAndLoss(postings, datePreset('This month')), [postings]);
+  const sheet = useMemo(() => balanceSheet(postings, businessToday()), [postings]);
   const trial = useMemo(() => trialBalance(postings), [postings]);
   const customerDue = rowBalance(postings, 'asset-ar');
   const supplierDue = rowBalance(postings, 'liability-ap');
@@ -377,7 +378,7 @@ export function Accounts() {
           toast.success('Voucher deleted safely', { description: source.reference + ' remains in history' });
         }}
         onDuplicate={(source) => {
-          const copy = { ...source, id: 'copy-' + Date.now(), reference: source.reference + '-COPY', createdAt: '2026-10-07T16:25:00+06:00', postedBy: 'Shuvo', recordStatus: 'Posted' as const, updatedAt: undefined, updatedBy: undefined, deletedAt: undefined, deletedBy: undefined, deleteReason: undefined };
+          const copy = { ...source, id: 'copy-' + Date.now(), reference: source.reference + '-COPY', createdAt: new Date().toISOString(), postedBy: currentAuthority().actorId || 'Owner', recordStatus: 'Posted' as const, updatedAt: undefined, updatedBy: undefined, deletedAt: undefined, deletedBy: undefined, deleteReason: undefined };
           setSources((current) => [...current, copy]);
           toast.success('Voucher duplicated', { description: copy.reference });
         }}

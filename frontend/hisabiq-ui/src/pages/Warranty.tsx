@@ -31,6 +31,7 @@ import { ActionMenuList, ActionMenuItem, ActionMenuDivider } from '../components
 import { StatusBadge, type StatusTone } from '../components/StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/Table';
 import { parties } from '../data/parties';
+import { getPartyPreviewSnapshot } from '../data/partyPreviewStore';
 import { products } from '../data/products';
 import { salesInvoices } from '../data/sales';
 import { warrantyCases as seedCases } from '../data/warranty';
@@ -40,9 +41,38 @@ import {
 } from '../integration/shererp-live-store';
 import type { WarrantyCase, WarrantyRoute, WarrantyStatus } from '../types/erp';
 
+import { businessToday, formatDay } from '../utils/dateRange';
 import { printReport, downloadReport, type Report } from '../utils/reportOutput';
 import { useUiCopy } from '../i18n/useUiCopy';
 import { warrantyLabel, warrantyOptions } from '../i18n/warrantyCopy';
+
+function warrantyDayStamp(): string {
+  return formatDay(businessToday());
+}
+
+function warrantyDateTimeStamp(includeYear = true): string {
+  const now = new Date();
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(now);
+  const day = warrantyDayStamp();
+  const shortDay = includeYear ? day : day.replace(/\s+\d{4}$/, '');
+  return `${shortDay}, ${time}`;
+}
+
+function warrantySupplierOptions(currentSupplier?: string): string[] {
+  const liveSuppliers = getPartyPreviewSnapshot().parties
+    .filter((party) => party.roles.includes('Supplier') && party.status !== 'Inactive')
+    .map((party) => party.name);
+  const base = liveSuppliers.length
+    ? liveSuppliers
+    : parties.filter((party) => party.roles.includes('Supplier')).map((party) => party.name);
+  const merged = Array.from(new Set([...(currentSupplier ? [currentSupplier] : []), ...base].filter(Boolean)));
+  return merged.length ? merged : [''];
+}
 import type { UiLanguage } from '../i18n/uiCopy';
 const warrantyDocument = (item: WarrantyCase, language: UiLanguage): Report => {
   const wl = (label: string) => warrantyLabel(language, label);
@@ -326,14 +356,15 @@ function IntakeDialog({
   const {language,showHelper}=useUiCopy();
   const wl=(label:string)=>warrantyLabel(language,label);
   const customerInvoices = salesInvoices;
+  const supplierOptions = warrantySupplierOptions();
   const [invoiceNo, setInvoiceNo] = useState(customerInvoices[0]?.invoice ?? '');
   const selectedInvoice = customerInvoices.find((invoice) => invoice.invoice === invoiceNo) ?? customerInvoices[0];
-  const [productId, setProductId] = useState(selectedInvoice?.lines[0]?.productId ?? products[0].id);
+  const [productId, setProductId] = useState(selectedInvoice?.lines[0]?.productId ?? products[0]?.id ?? '');
   const selectedLine = selectedInvoice?.lines.find((line) => line.productId === productId) ?? selectedInvoice?.lines[0];
   const [serial, setSerial] = useState(selectedLine?.serials?.[0] ?? '');
   const [issue, setIssue] = useState('');
   const [route, setRoute] = useState<WarrantyRoute>('Supplier');
-  const [supplier, setSupplier] = useState('Padma Electric Supply');
+  const [supplier, setSupplier] = useState(supplierOptions[0] ?? '');
   const [expectedDate, setExpectedDate] = useState('');
   const [note, setNote] = useState('');
 
@@ -363,7 +394,7 @@ function IntakeDialog({
     const party = parties.find((item) => item.id === selectedInvoice.partyId);
     const next: WarrantyCase = {
       id: `WRN-${String(22 + Date.now() % 1000).padStart(6, '0')}`,
-      receivedAt: '06 Oct 2026, 09:25 PM',
+      receivedAt: warrantyDateTimeStamp(true),
       customer: selectedInvoice.party,
       ...(selectedInvoice.partyId ? { customerId: selectedInvoice.partyId } : {}),
       ...(selectedInvoice.phone ? { phone: selectedInvoice.phone } : {}),
@@ -379,7 +410,7 @@ function IntakeDialog({
       ...(note.trim() ? { note: note.trim() } : {}),
       events: [{
         id: `we-${Date.now()}`,
-        date: '06 Oct, 09:25 PM',
+        date: warrantyDateTimeStamp(false),
         title: 'Warranty received',
         note: `Verified against ${selectedInvoice.invoice}${party ? ` · ${party.phone}` : ''}.`
       }]
@@ -451,7 +482,7 @@ function IntakeDialog({
           {route !== 'In-house' ? (
             <label className="text-[12px] font-medium text-ink">
               {wl("Supplier / manufacturer")}
-              <FormSelect className="mt-1" value={supplier} onChange={(event) => setSupplier(event.target.value)} options={['Padma Electric Supply', 'Karim Traders', 'Hossain Electric', 'Bismillah Steel House']} />
+              <FormSelect className="mt-1" value={supplier} onChange={(event) => setSupplier(event.target.value)} options={warrantySupplierOptions(supplier)} />
             </label>
           ) : <div />}
           <label className="text-[12px] font-medium text-ink">
@@ -491,7 +522,8 @@ function SendExternalDialog({
 
   useEffect(() => {
     if (!item) return;
-    setSupplier(item.supplier ?? 'Padma Electric Supply');
+    const options = warrantySupplierOptions(item.supplier);
+    setSupplier(item.supplier ?? options[0] ?? '');
     setSupplierRef(item.supplierRef ?? '');
     setExpectedDate(item.expectedDate ?? '');
   }, [item]);
@@ -512,7 +544,7 @@ function SendExternalDialog({
                   className="mt-1"
                   value={supplier}
                   onChange={(event) => setSupplier(event.target.value)}
-                  options={['Padma Electric Supply', 'Karim Traders', 'Hossain Electric', 'Bismillah Steel House']}
+                  options={warrantySupplierOptions(supplier || item.supplier)}
                 />
               </label>
               <label className="text-[12px] font-medium text-ink">
@@ -719,7 +751,7 @@ export function Warranty() {
         ...item,
         ...patch,
         events: eventTitle
-          ? [...item.events, { id: `we-${Date.now()}`, date: '06 Oct, 09:25 PM', title: eventTitle, ...(eventNote ? { note: eventNote } : {}) }]
+          ? [...item.events, { id: `we-${Date.now()}`, date: warrantyDateTimeStamp(false), title: eventTitle, ...(eventNote ? { note: eventNote } : {}) }]
           : item.events
       };
     }));
@@ -727,7 +759,7 @@ export function Warranty() {
       ...item,
       ...patch,
       events: eventTitle
-        ? [...item.events, { id: `we-${Date.now()}`, date: '06 Oct, 09:25 PM', title: eventTitle, ...(eventNote ? { note: eventNote } : {}) }]
+        ? [...item.events, { id: `we-${Date.now()}`, date: warrantyDateTimeStamp(false), title: eventTitle, ...(eventNote ? { note: eventNote } : {}) }]
         : item.events
     } : item);
     persistSherErpWarrantyCaseStatus(id, patch, eventNote || eventTitle || '');
@@ -818,7 +850,7 @@ export function Warranty() {
       replacement: {
         product,
         ...(serial.trim() ? { serial: serial.trim() } : {}),
-        givenAt: '06 Oct 2026'
+        givenAt: warrantyDayStamp()
       }
     }, 'Temporary replacement given', `${product}${serial.trim() ? ` · ${serial.trim()}` : ''}`);
     toast.success(wl('Temporary replacement given'));
@@ -827,7 +859,7 @@ export function Warranty() {
   const returnTemporary = (item: WarrantyCase) => {
     if (!item.replacement) return;
     updateCase(item.id, {
-      replacement: { ...item.replacement, returnedAt: '06 Oct 2026' }
+      replacement: { ...item.replacement, returnedAt: warrantyDayStamp() }
     }, 'Temporary replacement returned');
     toast.success(wl('Temporary replacement returned'));
   };

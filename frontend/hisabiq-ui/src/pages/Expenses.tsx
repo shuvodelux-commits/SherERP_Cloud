@@ -27,7 +27,7 @@ import { useRowFlash } from '../hooks/useRowFlash';
 import { AnimatedAdvancedFilters } from '../components/layout/AnimatedAdvancedFilters';
 import { FormSelect } from '../components/FormSelect';
 import { AppDateRangePicker } from '../components/AppDateRangePicker';
-import { expenseDateIso, formatRange, type IsoRange } from '../utils/dateRange';
+import { datePreset, expenseDateIso, formatRange, type IsoRange } from '../utils/dateRange';
 import { Input } from '../components/Input';
 import { PageHeader } from '../components/PageHeader';
 import {useUiCopy} from '../i18n/useUiCopy';
@@ -142,15 +142,13 @@ export function Expenses() {
   const exportExpenses = (items: Expense[], filename: string) => { const report = reportFor(items); downloadReport(filename, report.headers, report.rows); };
   const openCorrection = (expense: Expense) => { setSelectedId(null); setEditing(expense); setDialogOpen(true); };
   const [query, setQuery] = useState('');
-  // Keep the initial demonstration report on September's seeded expense entries.
-  const [reportRange, setReportRange] = useState<IsoRange>({ from: '2026-09-01', to: '2026-09-30' });
+  const [reportRange, setReportRange] = useState<IsoRange>(() => datePreset('This month'));
   const reportExpenses = useMemo(() => expenses.filter((expense) => {
     if (expense.recordStatus === 'Deleted') return false;
     const day = expenseDateIso(expense.date);
     return !!day && (!reportRange.from || day >= reportRange.from) && (!reportRange.to || day <= reportRange.to);
   }), [expenses, reportRange.from, reportRange.to]);
-  const reportPeriod = reportRange.from === '2026-09-01' && reportRange.to === '2026-09-30'
-    ? text('Sep 2026','সেপ্টেম্বর ২০২৬') : formatRange(reportRange);
+  const reportPeriod = formatRange(reportRange);
 
 
   const filteredExpenses = useMemo(() => expenses.filter(expense => {

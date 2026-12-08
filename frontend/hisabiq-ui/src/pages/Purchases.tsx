@@ -44,6 +44,7 @@ import { ConnectedPurchaseDraftsPanel } from '../components/purchases/ConnectedP
 import { purchaseMoney, purchaseSettlement, purchaseVisibleState, type IdentityBoundPurchaseState } from '../integration/purchases-read-model.ts';
 import { readReturnablePurchase, type ReturnablePurchaseEnvelope } from '../integration/returns.ts';
 import { readPurchaseReturnHistory, type ServerPurchaseReturnHistory } from '../integration/purchase-return-history.ts';
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 
 type Tab = 'purchases' | 'return' | 'return-history';
 
@@ -676,7 +677,7 @@ function PreviewPurchases() {
   const [purchases,setPurchases] = useState<Purchase[]>(availablePurchases);
   const [sourceAction,setSourceAction]=useState<{purchase:Purchase;mode:'correction'|'payment'|'return'}|null>(null);
   const [events,setEvents]=useState(availablePurchaseEvents);
-  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...sampleReturnHistory];
+  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)];
   const [historySource,setHistorySource]=useState<Purchase|null>(null);
   const position=(p:Purchase)=>purchasePosition(p,events);
   const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};

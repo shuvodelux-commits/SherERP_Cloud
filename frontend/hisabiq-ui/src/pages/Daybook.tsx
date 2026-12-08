@@ -37,38 +37,43 @@ function statusTone(status: UnifiedTransaction['status']) {
   return 'neutral' as const;
 }
 
-const defaultFilters: DaybookFilterState = {
-  search: '',
-  from: '2026-10-07',
-  to: '2026-10-07',
-  type: 'All types',
-  account: 'All accounts',
-  user: 'All users',
-  status: 'All status'
-};
+function getDefaultFilters(): DaybookFilterState {
+  const today = businessToday();
+  return {
+    search: '',
+    from: today,
+    to: today,
+    type: 'All types',
+    account: 'All accounts',
+    user: 'All users',
+    status: 'All status'
+  };
+}
 
 function filtersFromParams(params: URLSearchParams): DaybookFilterState {
+  const defaults = getDefaultFilters();
   return {
-    search: params.get('q') ?? defaultFilters.search,
-    from: params.has('from') ? params.get('from') ?? '' : defaultFilters.from,
-    to: params.has('to') ? params.get('to') ?? '' : defaultFilters.to,
-    type: params.get('type') ?? defaultFilters.type,
-    account: params.get('account') ?? defaultFilters.account,
-    user: params.get('user') ?? defaultFilters.user,
-    status: params.get('status') ?? defaultFilters.status
+    search: params.get('q') ?? defaults.search,
+    from: params.has('from') ? params.get('from') ?? '' : defaults.from,
+    to: params.has('to') ? params.get('to') ?? '' : defaults.to,
+    type: params.get('type') ?? defaults.type,
+    account: params.get('account') ?? defaults.account,
+    user: params.get('user') ?? defaults.user,
+    status: params.get('status') ?? defaults.status
   };
 }
 
 function paramsFromFilters(current: URLSearchParams, filters: DaybookFilterState) {
+  const defaults = getDefaultFilters();
   const next = new URLSearchParams(current);
   const values: Array<[string, string, string]> = [
-    ['q', filters.search, defaultFilters.search],
-    ['from', filters.from, defaultFilters.from],
-    ['to', filters.to, defaultFilters.to],
-    ['type', filters.type, defaultFilters.type],
-    ['account', filters.account, defaultFilters.account],
-    ['user', filters.user, defaultFilters.user],
-    ['status', filters.status, defaultFilters.status]
+    ['q', filters.search, defaults.search],
+    ['from', filters.from, defaults.from],
+    ['to', filters.to, defaults.to],
+    ['type', filters.type, defaults.type],
+    ['account', filters.account, defaults.account],
+    ['user', filters.user, defaults.user],
+    ['status', filters.status, defaults.status]
   ];
   for (const [key, value, defaultValue] of values) {
     if (key === 'from' || key === 'to') {
