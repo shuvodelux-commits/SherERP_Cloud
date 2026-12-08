@@ -12,6 +12,7 @@ import type { AuditSourceRecord, AuditState, CorrectionCommand } from '../../typ
 import { applyCorrection, buildImpactPreview, validateCorrection } from '../../utils/auditEngine';
 import { ImpactPreview } from './ImpactPreview';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { useSession } from '../../integration/SessionProvider.tsx';
 
 const moneyAccountNames = financeAccounts.filter((item) => item.status === 'Active').map((item) => item.name);
 const expenseAccounts = accountingAccounts.filter((item) => item.group === 'Expense' && item.active);
@@ -28,6 +29,10 @@ export function AuditEditDialog({
   onApply: (state: AuditState) => void;
 }) {
   const {text,showHelper}=useUiCopy();
+  const { snapshot: sessionSnapshot } = useSession();
+  const actorName = sessionSnapshot.status === 'authenticated'
+    ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
+    : 'Owner';
   const [review, setReview] = useState(false);
   const [date, setDate] = useState('');
   const [reference, setReference] = useState('');
@@ -92,10 +97,10 @@ export function AuditEditDialog({
       sourceId: source.id,
       patch,
       reason,
-      user: 'Shuvo',
-      at: '2026-10-07T16:30:00+06:00'
+      user: actorName,
+      at: new Date().toISOString()
     };
-  }, [amount, date, description, expenseAccountId, fromAccount, note, party, partyId, payments, quantity, reason, reference, source, toAccount]);
+  }, [actorName, amount, date, description, expenseAccountId, fromAccount, note, party, partyId, payments, quantity, reason, reference, source, toAccount]);
 
   const preview = command ? buildImpactPreview(command, state) : { changes: [], impacts: [] };
   const validation = command ? validateCorrection(command, state) : { allowed: false, fieldErrors: {} as Record<string, string> };

@@ -5,8 +5,10 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { StatusBadge } from '../StatusBadge';
 import type { UnifiedTransaction } from '../../types/transactions';
 import { taka } from '../../utils/currency';
-import { daybookActionAvailability, demoPermissions } from '../../utils/permissions';
+import { daybookActionAvailability, resolveGrantedPermissions } from '../../utils/permissions';
 import { daybookContextActions } from '../../utils/moduleUiActions';
+import { useSession } from '../../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 function Field({ label, helper, children }: { label: string; helper?: string; children: React.ReactNode }) {
   return (
@@ -34,8 +36,10 @@ export function TransactionDetailsDialog({
   onPrint: (transaction: UnifiedTransaction) => void;
   onDuplicate: (transaction: UnifiedTransaction) => void;
 }) {
+  const { snapshot: sessionSnapshot } = useSession();
+  const grantedPermissions = resolveGrantedPermissions(sessionSnapshot, isSherErpLiveModeActive());
   if (!transaction) return null;
-  const availability = daybookActionAvailability(transaction.source, demoPermissions);
+  const availability = daybookActionAvailability(transaction.source, grantedPermissions);
   const extras = daybookContextActions(transaction.source);
   return (
     <Dialog open={!!transaction} onOpenChange={(open) => !open && onClose()}>

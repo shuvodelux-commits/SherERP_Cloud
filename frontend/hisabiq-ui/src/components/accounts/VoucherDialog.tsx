@@ -7,6 +7,8 @@ import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
 import { accountingAccounts, voucherLabels } from '../../data/accounting';
 import type { AccountingSourceTransaction, VoucherType } from '../../types/accounting';
+import { businessToday } from '../../utils/dateRange';
+import { useSession } from '../../integration/SessionProvider.tsx';
 
 const voucherTypes: VoucherType[] = ['receipt', 'payment', 'transfer', 'adjustment'];
 const moneyAccounts = accountingAccounts.filter((account) => ['asset-cash', 'asset-bank', 'asset-mfs'].includes(account.id));
@@ -23,8 +25,12 @@ export function VoucherDialog({
   onSave: (source: AccountingSourceTransaction) => void;
   initialType?: VoucherType;
 }) {
+  const { snapshot: sessionSnapshot } = useSession();
+  const actorName = sessionSnapshot.status === 'authenticated'
+    ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
+    : 'Owner';
   const [type, setType] = useState<VoucherType>('receipt');
-  const [date, setDate] = useState('2026-10-07');
+  const [date, setDate] = useState(() => businessToday());
   const [moneyAccount, setMoneyAccount] = useState(moneyAccounts[0]?.name ?? '');
   const [otherAccount, setOtherAccount] = useState(nonMoneyAccounts[0]?.name ?? '');
   const [toMoneyAccount, setToMoneyAccount] = useState(moneyAccounts[1]?.name ?? moneyAccounts[0]?.name ?? '');
@@ -64,8 +70,8 @@ export function VoucherDialog({
       id: `voucher-${Date.now()}`,
       reference: reference.trim() || `${voucherLabels[type].label.slice(0, 2).toUpperCase()}-${String(Date.now()).slice(-6)}`,
       transactionDate: date,
-      createdAt: '2026-10-07T16:45:00+06:00',
-      postedBy: 'Shuvo',
+      createdAt: new Date().toISOString(),
+      postedBy: actorName,
       amount: value,
       paid: value,
       due: 0,

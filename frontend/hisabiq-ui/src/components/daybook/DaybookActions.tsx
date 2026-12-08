@@ -3,9 +3,11 @@ import { Copy, ExternalLink, Eye, Pencil, Printer } from 'lucide-react';
 import { FloatingPanel } from '../layout/FloatingPanel';
 import { ActionMenuList, ActionMenuItem, ActionMenuTrigger } from '../layout/ActionMenu';
 import type { UnifiedTransaction } from '../../types/transactions';
-import { daybookActionAvailability, demoPermissions } from '../../utils/permissions';
+import { daybookActionAvailability, resolveGrantedPermissions } from '../../utils/permissions';
 import { daybookContextActions } from '../../utils/moduleUiActions';
 import { useUiCopy } from '../../i18n/useUiCopy';
+import { useSession } from '../../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 export function DaybookActions({
   transaction,
@@ -25,8 +27,10 @@ export function DaybookActions({
   onDuplicate: (transaction: UnifiedTransaction) => void;
 }) {
   const { text } = useUiCopy();
+  const { snapshot: sessionSnapshot } = useSession();
+  const grantedPermissions = resolveGrantedPermissions(sessionSnapshot, isSherErpLiveModeActive());
   const label = `${text('Actions for', 'কাজ')} ${transaction.reference}`;
-  const availability = daybookActionAvailability(transaction.source, demoPermissions);
+  const availability = daybookActionAvailability(transaction.source, grantedPermissions);
   const extra = daybookContextActions(transaction.source);
   const canOpen = availability.open;
 

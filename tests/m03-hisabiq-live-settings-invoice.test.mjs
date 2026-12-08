@@ -266,3 +266,40 @@ test('AuditLedger, Parties, Vendors, and VendorV2 gate preview labels and resolv
   assert.match(vendorV2Page, /isSherErpLiveModeActive/);
   assert.match(vendorV2Page, /liveMode\s*\?\s*"Goods taken, given and settled"/);
 });
+
+test('Priority 1 operational components avoid hardcoded demo dates, demoPermissions, and Shuvo actor', () => {
+  const readComp = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/components/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  for (const rel of [
+    'accounts/LedgerView.tsx',
+    'accounts/StatementsView.tsx',
+    'accounts/TrialBalanceView.tsx',
+    'accounts/OpeningBalanceDialog.tsx',
+    'accounts/VoucherDialog.tsx',
+    'accounts/VoucherActionDialog.tsx',
+    'audit/AuditEditDialog.tsx',
+    'finance/ChequeDialogs.tsx',
+    'products/ProductInventoryDialogs.tsx',
+    'brand/ReceiptPreview.tsx',
+  ]) {
+    const src = readComp(rel);
+    assert.doesNotMatch(src, /'2026-09-01'|'2026-10-01'|'2026-10-07'|'2026-10-31'|'2026-10-07T|'2026-10-14T|'01 Oct 2026, 11:58 AM'/, `${rel} should not contain hardcoded demo dates`);
+    assert.doesNotMatch(src, /'Shuvo'/, `${rel} should not hardcode Shuvo actor`);
+  }
+
+  for (const rel of [
+    'audit/AuditDetailsDialog.tsx',
+    'daybook/DaybookActions.tsx',
+    'daybook/TransactionDetailsDialog.tsx',
+  ]) {
+    const src = readComp(rel);
+    assert.doesNotMatch(src, /demoPermissions/, `${rel} should not use demoPermissions`);
+    assert.match(src, /resolveGrantedPermissions/, `${rel} should use resolveGrantedPermissions`);
+  }
+
+  const voucherAction = readComp('accounts/VoucherActionDialog.tsx');
+  assert.match(voucherAction, /isSherErpLiveModeActive/);
+});

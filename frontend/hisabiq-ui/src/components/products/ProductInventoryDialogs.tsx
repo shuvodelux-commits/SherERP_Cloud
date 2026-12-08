@@ -15,6 +15,7 @@ import type {
   StockMovement
 } from '../../types/erp';
 import { taka } from '../../utils/currency';
+import { addDays, businessToday } from '../../utils/dateRange';
 import { formatStock } from '../../utils/units';
 import { toBaseQuantity } from '../../utils/productEntry';
 import { getBundleVersion, getProductImportPreviewSnapshot } from '../../data/productImportPreviewStore';
@@ -554,8 +555,9 @@ export function ManageOffersDialog({
   const priceUnits = product.altUnit ? [product.unit, product.altUnit.unit] : [product.unit];
 
   const startNew = () => {
-    const start = '2026-10-07T09:00';
-    const end = '2026-10-14T23:59';
+    const today = businessToday();
+    const start = `${today}T09:00`;
+    const end = `${addDays(today, 7)}T23:59`;
     setEditing({
       id: `offer-${product.id}-${Date.now()}`,
       productId: product.id,

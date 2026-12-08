@@ -4,6 +4,7 @@ import {resolveLivePrintBranding, sanitizePrintLogoUri} from '../../documents/pr
 import {isSherErpLiveModeActive} from '../../integration/shererp-live-store.ts';
 import { LogoMark } from './Logo';
 import { formatNumber } from '../../utils/currency';
+import { businessToday, formatDay } from '../../utils/dateRange';
 import { AmountInWordsDisplay } from '../AmountInWordsDisplay';
 import type { WarrantySnapshot, BundleSaleSnapshot } from '../../types/erp';
 import {bundleContentsForReceipt} from '../../bundles/bundleDocuments';
@@ -42,6 +43,16 @@ export type ReceiptPreviewProps = {
 
 const n = (v: number) => formatNumber(v, v % 1 ? 2 : 0);
 
+function currentReceiptDateTime(): string {
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Dhaka',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  }).format(new Date());
+  return `${formatDay(businessToday())}, ${time}`;
+}
+
 export function ReceiptPreview(p: ReceiptPreviewProps) {
   const liveMode = isSherErpLiveModeActive();
   const effectiveBranding = p.branding
@@ -70,7 +81,7 @@ export function ReceiptPreview(p: ReceiptPreviewProps) {
         {businessAddressPhone && <p className="text-[10.5px] text-ink-500">{businessAddressPhone}</p>}
       </div>
       <div className="my-3 border-t border-dashed border-ink-300" />
-      <div className="flex justify-between"><span>{p.invoice}</span><span>{p.dateTime ?? '01 Oct 2026, 11:58 AM'}</span></div>
+      <div className="flex justify-between"><span>{p.invoice}</span><span>{p.dateTime ?? currentReceiptDateTime()}</span></div>
       <div className="flex justify-between gap-3"><span>{label("Customer")}</span><span className="text-right">{p.customer ?? label('Walk-in')}</span></div>
       {p.customerPhone && <div className="flex justify-between gap-3"><span>{label("Phone")}</span><span className="text-right">{p.customerPhone}</span></div>}
       {p.guardianName && <div className="flex justify-between gap-3"><span>{label("Guardian")}</span><span className="text-right">{p.guardianName}</span></div>}
