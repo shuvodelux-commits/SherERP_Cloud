@@ -1450,6 +1450,28 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   hydratePurchaseDraftsStore(mappedPurchaseDrafts);
 
   // Hydrate Unified Audit Ledger from /api/owner/audit/ledger
+  const mapAuditSource = (raw: string): AuditSourceRecord['source'] => {
+    const key = raw.trim().toLowerCase();
+    if (key === 'pos_v2' || key === 'sale' || key === 'sales' || key === 'quotations' || key === 'quotation' || key === 'salesreturn' || key === 'sales_return') return 'sale';
+    if (key === 'customer_payment' || key === 'customer-payment' || key === 'customer_ledger') return 'customer-payment';
+    if (key === 'purchases_v2' || key === 'purchase' || key === 'purchases' || key === 'purchase_draft' || key === 'purchase_return') return 'purchase';
+    if (key === 'supplier_payment_v2' || key === 'supplier_payment' || key === 'supplier-payment') return 'supplier-payment';
+    if (key === 'expense' || key === 'expenses') return 'expense';
+    if (key === 'transfer' || key === 'bank_transfer' || key === 'bank_transfers') return 'transfer';
+    if (key === 'finance' || key === 'cheques' || key === 'cheque' || key === 'bank' || key === 'cash') return 'finance';
+    if (key === 'receipt-voucher' || key === 'receipt_voucher') return 'receipt-voucher';
+    if (key === 'payment-voucher' || key === 'payment_voucher') return 'payment-voucher';
+    if (key === 'opening-balance' || key === 'opening_balance') return 'opening-balance';
+    return 'adjustment';
+  };
+  const payloadTk = (payload: Record<string, unknown> | null, paisaKey: string, tkKey: string): number => {
+    if (!payload) return 0;
+    const pVal = payload[paisaKey];
+    if (typeof pVal === 'number' && Number.isFinite(pVal)) return Math.round(pVal) / 100;
+    const tVal = payload[tkKey];
+    if (typeof tVal === 'number' && Number.isFinite(tVal)) return tVal;
+    return 0;
+  };
   const mappedAudit: AuditSourceRecord[] = (bundle.auditEvents || [])
     .map(entry => {
       const r = asRecord(entry);
@@ -1459,18 +1481,35 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       const createdIso = typeof r.createdAtMs === 'number' && r.createdAtMs > 0
         ? new Date(r.createdAtMs).toISOString()
         : new Date().toISOString();
+      const rawSource = asString(r.source);
+      const rawAction = asString(r.action).toUpperCase();
+      const source = mapAuditSource(rawSource);
+      const payload = asRecord(r.payload);
+      const amount = payloadTk(payload, 'totalPaisa', 'total') || payloadTk(payload, 'amountPaisa', 'amount');
+      const rawPaid = payloadTk(payload, 'paidPaisa', 'paid');
+      const paid = rawPaid || ((source === 'supplier-payment' || source === 'customer-payment') ? amount : 0);
+      const due = payloadTk(payload, 'duePaisa', 'due');
+      const cogs = payloadTk(payload, 'cogsPaisa', 'cogs');
+      const party = asString(payload?.customerName) || asString(payload?.supplierName) || asString(payload?.partyName) || undefined;
+      const paymentMethod = asString(payload?.paymentMethod);
+      const note = asString(payload?.reason) || undefined;
+      const isDeleted = rawSource.toLowerCase() === 'delete' || rawAction.includes('DELETE') || rawAction.includes('VOID');
       return {
         id,
-        source: 'adjustment',
+        source,
         reference: asString(r.reference) || id,
         transactionDate: createdIso.slice(0, 10),
         createdAt: createdIso,
         postedBy: asString(r.actor) || fallbackOwner,
-        amount: 0,
-        paid: 0,
-        due: 0,
-        description: asString(r.summary) || `${asString(r.source)} · ${asString(r.action)}`,
-        status: 'Posted',
+        amount,
+        paid,
+        due,
+        ...(cogs > 0 ? { cogs } : {}),
+        ...(party ? { party } : {}),
+        ...(paymentMethod && (paid > 0 || amount > 0) ? { paymentAccounts: [{ account: paymentMethod, amount: paid || amount }] } : {}),
+        ...(note ? { note } : {}),
+        description: asString(r.summary) || `${rawSource} · ${asString(r.action)}`,
+        status: isDeleted ? 'Deleted' : 'Posted',
       } as AuditSourceRecord;
     })
     .filter((x): x is AuditSourceRecord => x !== null);
