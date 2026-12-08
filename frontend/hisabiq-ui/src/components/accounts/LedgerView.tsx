@@ -21,6 +21,7 @@ import type { EntryDateView, TerminologyMode } from '../../types/transactions';
 import { accountingAccountLabel } from '../../utils/accountingLabels';
 import { ledgerForAccount } from '../../utils/accountingProjection';
 import { taka } from '../../utils/currency';
+import { datePreset } from '../../utils/dateRange';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {printReport} from '../../utils/reportOutput';
 
@@ -52,8 +53,9 @@ export function LedgerView({
   const [accountId, setAccountId] = useState('asset-cash');
   const financial=useFinancialDisplay(accountFinancialContext(accountId));
   const official=useFinancialDisplay(accountFinancialContext(accountId),outputProfile.language);
-  const [from, setFrom] = useState('2026-09-01');
-  const [to, setTo] = useState('2026-10-31');
+  const defaultRange = useMemo(() => datePreset('This month'), []);
+  const [from, setFrom] = useState(defaultRange.from);
+  const [to, setTo] = useState(defaultRange.to);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<(LedgerRow & { balance: number }) | null>(null);
   const account = accountingAccounts.find((item) => item.id === accountId) ?? accountingAccounts[0];

@@ -12,7 +12,9 @@ import type { AuditEvent, AuditSourceRecord } from '../../types/audit';
 import type { Posting } from '../../types/accounting';
 import { taka } from '../../utils/currency';
 import { AuditTimeline } from './AuditTimeline';
-import { auditActionAvailability, demoPermissions } from '../../utils/permissions';
+import { auditActionAvailability, resolveGrantedPermissions } from '../../utils/permissions';
+import { useSession } from '../../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 function Detail({ label, helper, children }: { label: string; helper?: string; children: React.ReactNode }) {
   const {language,showHelper}=useUiCopy();
@@ -39,10 +41,12 @@ export function AuditDetailsDialog({
   onGoToSource: (source: AuditSourceRecord) => void;
 }) {
   const {text,language,showHelper}=useUiCopy();
+  const { snapshot: sessionSnapshot } = useSession();
+  const grantedPermissions = resolveGrantedPermissions(sessionSnapshot, isSherErpLiveModeActive());
   const accountMap = useMemo(() => new Map(accountingAccounts.map((item) => [item.id, item.name])), []);
   if (!source) return null;
   const lastEvent = events[0];
-  const availability = auditActionAvailability(source.source, demoPermissions);
+  const availability = auditActionAvailability(source.source, grantedPermissions);
   const hasReturnDependency = source.source === 'sale' && (source.returnedQuantity ?? 0) > 0;
 
   return (

@@ -25,8 +25,7 @@ function accountNet(postings: Posting[], accountId: string, from: string, to: st
 
 export function StatementsView({ postings }: { postings: Posting[] }) {
   const {text,language,showHelper}=useUiCopy();
-  // Display demo Sep–Oct initially, but quick presets always use the actual business date.
-  const [range, setRange] = useState<IsoRange>({ from: '2026-09-01', to: '2026-10-31' });
+  const [range, setRange] = useState<IsoRange>(() => datePreset('This month'));
   const { from, to } = range;
   const pnl = useMemo(() => profitAndLoss(postings, {
     from: from || '0001-01-01', to: to || '9999-12-31'

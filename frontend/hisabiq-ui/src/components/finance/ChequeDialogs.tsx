@@ -7,6 +7,8 @@ import { Input } from '../Input';
 import type { ChequeDirection, ChequeRecord, ChequeStatus } from '../../data/cheques';
 import { financeAccountOptionLabel, type FinanceAccount } from '../../data/financeAccounts';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { businessToday } from '../../utils/dateRange';
+import { useSession } from '../../integration/SessionProvider.tsx';
 
 export function ChequeDialog({
   open,
@@ -20,6 +22,10 @@ export function ChequeDialog({
   accountOptions?: FinanceAccount[];
 }) {
   const {text,showHelper}=useUiCopy();
+  const { snapshot: sessionSnapshot } = useSession();
+  const actorName = sessionSnapshot.status === 'authenticated'
+    ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
+    : 'Owner';
   const [direction, setDirection] = useState<ChequeDirection>('Received');
   const [chequeNumber, setChequeNumber] = useState('');
   const [bank, setBank] = useState('');
@@ -27,8 +33,8 @@ export function ChequeDialog({
   const [accountHolder, setAccountHolder] = useState('');
   const [party, setParty] = useState('');
   const [amount, setAmount] = useState('');
-  const [entryDate, setEntryDate] = useState('2026-10-07');
-  const [chequeDate, setChequeDate] = useState('2026-10-07');
+  const [entryDate, setEntryDate] = useState(() => businessToday());
+  const [chequeDate, setChequeDate] = useState(() => businessToday());
   const [depositAccountId, setDepositAccountId] = useState('');
   const [unmatchedDepositAccount, setUnmatchedDepositAccount] = useState('');
   const [reference, setReference] = useState('');
@@ -61,8 +67,8 @@ export function ChequeDialog({
       note: note.trim() || undefined,
       attachment: attachment || undefined,
       status,
-      createdAt: '2026-10-07T15:30:00+06:00',
-      postedBy: 'Shuvo'
+      createdAt: new Date().toISOString(),
+      postedBy: actorName
     });
     onOpenChange(false);
   };

@@ -11,6 +11,8 @@ import { accountingAccounts } from '../../data/accounting';
 import type { AccountingSourceTransaction, Posting } from '../../types/accounting';
 import { isManualAccountingSource } from '../../utils/moduleUiActions';
 import { taka } from '../../utils/currency';
+import { useSession } from '../../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return <div className="rounded-lg bg-ink-50 px-3 py-2.5"><p className="text-[10.5px] text-ink-400">{label}</p><div className="mt-0.5 text-[12.5px] font-medium text-ink">{children}</div></div>;
@@ -36,6 +38,11 @@ export function VoucherActionDialog({
   onGoToSource: (source: AccountingSourceTransaction) => void;
 }) {
   const {text}=useUiCopy();
+  const { snapshot: sessionSnapshot } = useSession();
+  const liveMode = isSherErpLiveModeActive();
+  const actorName = sessionSnapshot.status === 'authenticated'
+    ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
+    : 'Owner';
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
   const [date, setDate] = useState('');
   const [reference, setReference] = useState('');
@@ -70,8 +77,8 @@ export function VoucherActionDialog({
       reference: reference.trim() || source.reference,
       description: description.trim(),
       amount: value,
-      updatedAt: '2026-10-07T16:20:00+06:00',
-      updatedBy: 'Shuvo'
+      updatedAt: new Date().toISOString(),
+      updatedBy: actorName
     };
 
     if (source.source === 'receipt-voucher' || source.source === 'payment-voucher') {
@@ -149,7 +156,7 @@ export function VoucherActionDialog({
 
         {mode === 'delete' && (
           <div className="space-y-3">
-            <div className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5"><p className="text-[13px] font-medium text-danger">Delete complete voucher?</p><p className="mt-1 text-[12px] text-ink-600">UI preview only: the complete local balanced posting is excluded from projections; original identity, amounts and audit reason remain. No backend ledger posting.</p><p className="mt-1 font-bn text-[11px] text-ink-500">এক পাশ নয়—পুরো balanced posting একসাথে Deleted হবে এবং audit তথ্য থাকবে।</p></div>
+            <div className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5"><p className="text-[13px] font-medium text-danger">Delete complete voucher?</p><p className="mt-1 text-[12px] text-ink-600">{liveMode ? 'The complete balanced posting will be marked Deleted and excluded from active projections; original identity, amounts, and audit reason remain.' : 'UI preview only: the complete local balanced posting is excluded from projections; original identity, amounts and audit reason remain. No backend ledger posting.'}</p><p className="mt-1 font-bn text-[11px] text-ink-500">এক পাশ নয়—পুরো balanced posting একসাথে Deleted হবে এবং audit তথ্য থাকবে।</p></div>
             <label className="text-[13px] font-medium text-ink">Reason for delete <span className="font-bn text-[11px] font-normal text-ink-400">· কেন মুছছেন</span><Input className="mt-1.5" value={reason} onChange={(event) => setReason(event.target.value)} placeholder="e.g. Duplicate voucher" /></label>
           </div>
         )}

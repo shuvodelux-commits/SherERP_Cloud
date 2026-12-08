@@ -12,12 +12,13 @@ import type { TerminologyMode } from '../../types/transactions';
 import { accountingAccountLabel } from '../../utils/accountingLabels';
 import { trialBalance } from '../../utils/accountingProjection';
 import { taka } from '../../utils/currency';
+import { businessToday } from '../../utils/dateRange';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {printReport} from '../../utils/reportOutput';
 
 export function TrialBalanceView({ postings, terminologyMode }: { postings: Posting[]; terminologyMode: TerminologyMode }) {
   const {text,language,showHelper}=useUiCopy();
-  const [asOf, setAsOf] = useState('2026-10-31');
+  const [asOf, setAsOf] = useState(() => businessToday());
   const periodPostings = useMemo(() => postings.filter((item) => item.transactionDate <= asOf), [asOf, postings]);
   const result = useMemo(() => trialBalance(periodPostings), [periodPostings]);
   const rowById = new Map(result.rows.map((row) => [row.accountId, row]));

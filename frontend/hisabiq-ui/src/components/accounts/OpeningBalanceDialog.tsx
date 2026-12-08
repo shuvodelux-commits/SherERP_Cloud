@@ -7,7 +7,9 @@ import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
 import { accountingAccounts } from '../../data/accounting';
 import type { AccountingSourceTransaction } from '../../types/accounting';
+import { businessToday } from '../../utils/dateRange';
 import { openingBalanceLines } from '../../utils/moduleUiActions';
+import { useSession } from '../../integration/SessionProvider.tsx';
 
 const supportedIds = new Set([
   'asset-cash', 'asset-bank', 'asset-mfs', 'asset-ar', 'asset-inventory',
@@ -23,10 +25,14 @@ export function OpeningBalanceDialog({
   onOpenChange: (open: boolean) => void;
   onSave: (source: AccountingSourceTransaction) => void;
 }) {
+  const { snapshot: sessionSnapshot } = useSession();
+  const actorName = sessionSnapshot.status === 'authenticated'
+    ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
+    : 'Owner';
   const accounts = accountingAccounts.filter((item) => supportedIds.has(item.id));
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? '');
   const [amount, setAmount] = useState('');
-  const [date, setDate] = useState('2026-10-01');
+  const [date, setDate] = useState(() => businessToday());
   const [note, setNote] = useState('');
   const account = useMemo(() => accounts.find((item) => item.id === accountId) ?? accounts[0], [accountId, accounts]);
 
@@ -38,8 +44,8 @@ export function OpeningBalanceDialog({
       source: 'opening-balance',
       reference: 'OPEN-' + String(Date.now()).slice(-6),
       transactionDate: date,
-      createdAt: '2026-10-07T16:10:00+06:00',
-      postedBy: 'Shuvo',
+      createdAt: new Date().toISOString(),
+      postedBy: actorName,
       amount: value,
       paid: 0,
       due: 0,
