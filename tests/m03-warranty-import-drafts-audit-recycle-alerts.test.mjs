@@ -326,7 +326,7 @@ test('Module 3: Unified Audit Ledger, Recycle Bin (Safe Restore) & Live Alerts â
     });
     assert.equal(wrn.status, 'created');
 
-    // Seed direct audit event
+    // Seed direct audit event with structured payload
     const aud = await recordOwnerAuditEvent(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -334,12 +334,29 @@ test('Module 3: Unified Audit Ledger, Recycle Bin (Safe Restore) & Live Alerts â
       action: 'UPDATE_SHOP_PROFILE',
       referenceId: 'SHOP-1',
       summaryText: 'Updated invoice footer text',
+      payload: { totalPaisa: 125000, paidPaisa: 100000, duePaisa: 25000 },
     });
     assert.equal(aud.status, 'created');
 
-    // Unified Audit Ledger aggregates settings + warranty + 0025 delete log
+    // Seed transaction edit log entry (0020)
+    h.sqlite.prepare(`
+      INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+      VALUES ('EDT-LOG-000001', 'Purchase', 'PUR-000009', 'UPDATED', 'Fixed supplier freight', '{"totalPaisa":50000,"paidPaisa":50000,"duePaisa":0}', 'google:owner', ?)
+    `).run(Date.UTC(2026, 11, 2, 11, 5, 0));
+
+    // Unified Audit Ledger aggregates settings (with parsed payload) + transaction edit log + warranty + 0025 delete log
     const ledger = await readOwnerAuditLedger(h.shopDb);
-    assert.ok(ledger.events.some(e => e.source === 'settings' && e.action === 'UPDATE_SHOP_PROFILE'));
+    const settingsEv = ledger.events.find(e => e.source === 'settings' && e.action === 'UPDATE_SHOP_PROFILE');
+    assert.ok(settingsEv);
+    assert.deepEqual(settingsEv.payload, { totalPaisa: 125000, paidPaisa: 100000, duePaisa: 25000 });
+    const editEv = ledger.events.find(e => e.id === 'EDT-LOG-000001');
+    assert.ok(editEv);
+    assert.equal(editEv.source, 'purchase');
+    assert.equal(editEv.entityType, 'Purchase');
+    assert.equal(editEv.action, 'PURCHASE_UPDATED');
+    assert.equal(editEv.reference, 'PUR-000009');
+    assert.match(editEv.summary, /Edited Purchase PUR-000009 â€” Fixed supplier freight/);
+    assert.deepEqual(editEv.payload, { totalPaisa: 50000, paidPaisa: 50000, duePaisa: 0 });
     assert.ok(ledger.events.some(e => e.source === 'warranty' && e.reference === wrn.caseId));
     assert.ok(ledger.events.some(e => e.source === 'delete' && e.reference === 'EXP-000001'));
 

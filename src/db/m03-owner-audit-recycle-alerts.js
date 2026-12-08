@@ -60,7 +60,17 @@ export async function recordOwnerAuditEvent(
   return { status: 'created', eventId };
 }
 
-/** Unified chronological audit ledger across direct audit events, warranty, imports, and deletions. */
+function parseAuditPayload(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Unified chronological audit ledger across direct audit events, transaction edits, warranty, imports, and deletions. */
 export async function readOwnerAuditLedger(db, { sourceFilter = 'ALL', limit = 100 } = {}) {
   const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 300 ? limit : 100;
   const filter = typeof sourceFilter === 'string' && sourceFilter.trim() && sourceFilter !== 'ALL'
@@ -75,6 +85,7 @@ export async function readOwnerAuditLedger(db, { sourceFilter = 'ALL', limit = 1
       FROM owner_audit_events ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
     `).bind(safeLimit).all();
     for (const r of res?.results || []) {
+      const payload = parseAuditPayload(r.payload_json);
       events.push({
         id: r.event_id,
         source: r.source_module,
@@ -83,6 +94,35 @@ export async function readOwnerAuditLedger(db, { sourceFilter = 'ALL', limit = 1
         actor: r.actor_id,
         summary: r.summary_text,
         createdAtMs: r.created_at_ms,
+        ...(payload ? { payload } : {}),
+      });
+    }
+  }
+
+  if (await hasTable(db, 'owner_transaction_edit_log')) {
+    const res = await db.prepare(`
+      SELECT sequence, log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms
+      FROM owner_transaction_edit_log ORDER BY created_at_ms DESC, sequence DESC LIMIT ?
+    `).bind(safeLimit).all().catch(() => ({ results: [] }));
+    for (const r of res?.results || []) {
+      const entityLower = String(r.entity_type || '').toLowerCase();
+      const source = entityLower === 'purchase'
+        ? 'purchase'
+        : entityLower === 'sale' || entityLower === 'salesreturn'
+          ? 'sale'
+          : 'edit';
+      const verb = r.action === 'DELETED' ? 'Deleted' : 'Edited';
+      const payload = parseAuditPayload(r.payload_json);
+      events.push({
+        id: r.log_id || `EDT-${r.sequence}`,
+        source,
+        entityType: r.entity_type,
+        action: `${String(r.entity_type || 'TX').toUpperCase()}_${String(r.action || 'UPDATED').toUpperCase()}`,
+        reference: r.entity_id,
+        actor: r.actor_id || 'owner',
+        summary: `${verb} ${r.entity_type} ${r.entity_id}${r.reason_text ? ` — ${r.reason_text}` : ''}`,
+        createdAtMs: r.created_at_ms,
+        ...(payload ? { payload } : {}),
       });
     }
   }

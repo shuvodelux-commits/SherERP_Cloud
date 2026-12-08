@@ -84,8 +84,8 @@ export function AuditLedger() {
   const [state, setState] = useState(() => createAuditState(auditSourceRecords));
   const [filters, setFilters] = useState<AuditFilterState>({
     search: '',
-    from: '2026-10-01',
-    to: '2026-10-07',
+    from: '',
+    to: '',
     source: 'All sources',
     party: 'All parties',
     account: 'All accounts',

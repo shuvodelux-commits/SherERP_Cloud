@@ -165,4 +165,14 @@ test('PR #998 BillDialog handles empty live parties/products safely, Expenses ga
   assert.match(setPageSrc, /max-w-\[1440px\] space-y-3 sm:space-y-4/);
   assert.match(setPageSrc, /<PageHeader/);
   assert.match(setPageSrc, /gap-3 sm:gap-4 lg:grid-cols-\[260px_minmax\(0,1fr\)\] xl:grid-cols-\[280px_minmax\(0,1fr\)\]/);
+
+  // AuditLedger defaults date range to all dates ('') rather than hardcoded stale 2026-10 demo dates
+  const auditPageSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/pages/AuditLedger.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(auditPageSrc, /from:\s*'2026-10-01'/);
+  assert.doesNotMatch(auditPageSrc, /to:\s*'2026-10-07'/);
+  assert.match(auditPageSrc, /from:\s*''/);
+  assert.match(auditPageSrc, /to:\s*''/);
 });

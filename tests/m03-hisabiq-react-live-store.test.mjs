@@ -358,6 +358,25 @@ function makeOwnerFetch(state) {
               summary: 'WRN-000101 created for Rahim Traders',
               createdAtMs: Date.UTC(2026, 11, 2, 10, 5, 0),
             },
+            {
+              id: 'AUD-000102',
+              source: 'pos_v2',
+              action: 'CREATE_SALE',
+              reference: 'INV-V2-0001',
+              actor: 'google:owner',
+              summary: 'POS V2 Sale INV-V2-0001: Rahim Traders · ৳1500.50',
+              payload: { totalPaisa: 150050, paidPaisa: 100000, duePaisa: 50050, cogsPaisa: 90000, customerName: 'Rahim Traders', paymentMethod: 'Cash' },
+              createdAtMs: Date.UTC(2026, 11, 2, 10, 10, 0),
+            },
+            {
+              id: 'DEL-000103',
+              source: 'delete',
+              action: 'DELETE_RECORD',
+              reference: 'EXP-000002',
+              actor: 'google:owner',
+              summary: 'Deleted expense EXP-000002 — duplicate entry',
+              createdAtMs: Date.UTC(2026, 11, 2, 10, 15, 0),
+            },
           ],
         },
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -479,8 +498,19 @@ test('Exact HisabIQ_ui live-store hydrator replaces all sample fixtures with liv
   assert.equal(warrantyCases[0].route, 'Supplier');
   assert.equal(getPurchaseDrafts().length, 1);
   assert.equal(getPurchaseDrafts()[0].id, 'PDR-000101');
-  assert.equal(auditSourceRecords.length, 1);
+  assert.equal(auditSourceRecords.length, 3);
   assert.equal(auditSourceRecords[0].reference, 'WRN-000101');
+  assert.equal(auditSourceRecords[0].source, 'adjustment');
+  assert.equal(auditSourceRecords[1].reference, 'INV-V2-0001');
+  assert.equal(auditSourceRecords[1].source, 'sale');
+  assert.equal(auditSourceRecords[1].amount, 1500.5);
+  assert.equal(auditSourceRecords[1].paid, 1000);
+  assert.equal(auditSourceRecords[1].due, 500.5);
+  assert.equal(auditSourceRecords[1].cogs, 900);
+  assert.equal(auditSourceRecords[1].party, 'Rahim Traders');
+  assert.equal(auditSourceRecords[1].status, 'Posted');
+  assert.equal(auditSourceRecords[2].reference, 'EXP-000002');
+  assert.equal(auditSourceRecords[2].status, 'Deleted');
   assert.equal(recoveryStore.snapshot().length, 1);
   assert.equal(recoveryStore.snapshot()[0].sourceId, 'PRD-000099');
   assert.equal(dashboardNotifications.length, 1);
