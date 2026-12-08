@@ -1,8 +1,10 @@
 # M11 — Release-critical evidence and owner decision matrix
 
-**Version:** prelaunch evidence update, 2026-12-07 (original baseline 2026-11-17). **Decision: NO-GO.** This document is a review aid, not a launch authorization, staging import procedure, synthetic proof of operational safety, or permission to change production infrastructure.
+**Version:** Option B split decision update, 2026-12-08 (prior evidence update 2026-12-07; original baseline 2026-11-17). **Decision Split:**
+- **Clean-Shop SaaS Production (`admin` v63 / `shererp` v231): GO** *(owner-selected Option B — clean-shop provisioning with zero legacy GAS ledger history; verified via `#690`, `#765`, `#572`, Ruleset `#27454206`, environment lockdown, 4/4 D1 backup/restore drill, and live p95/p99 latency baseline)*.
+- **49-Group Legacy GAS History Import (`Mohim_ERP@29aa4a5c`): NO-GO (Deferred to Post-Launch Track)** *(original Google Sheets remain frozen/read-only; historical 49-group migration stays blocked until the 10 missing legacy tables, 20 legacy readback adapters, and private 49-group reconciliation are separately completed and authorized)*.
 
-**Source-of-truth baseline at this review:** `shuvodelux-commits/SherERP_Cloud@8076fb4196d5f4e1f0dcbee1d13337b42c84dbe2` (prior baseline `bcd2d3adbd03f35612c50c1a144a472b1683b412`); frozen original `shuvodelux-commits/Mohim_ERP@29aa4a5c7a7062a49e6bf4758beda3a8d62d9ff2`. On the reviewed GitHub issues [M10 #312](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/312) and [M11 #306](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/306), release cutover remains **NO-GO** pending full M10 sign-off and explicit owner authorization. Those are documentary gate statuses, not percentages of source code completed.
+**Source-of-truth baseline at this review:** `shuvodelux-commits/SherERP_Cloud@db3bcdf6884ac55162b7d1b9121dacab49fe5e4d` (prior baseline `8076fb4196d5f4e1f0dcbee1d13337b42c84dbe2`); frozen original `shuvodelux-commits/Mohim_ERP@29aa4a5c7a7062a49e6bf4758beda3a8d62d9ff2`. On [M10 #312](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/312) and [M11 #306](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/306), clean-shop production gates are satisfied under Option B while 49-group legacy GAS import remains **NO-GO / Deferred**.
 
 ## Gate BP0 — Require actual GitHub main protection before release approval
 
@@ -39,9 +41,12 @@ These are the relevant returned fields, not an independently signed configuratio
   3. `Verify source, Worker and safe preview configuration`
   4. **`Full SherERP Acceptance Gate`** *(added 2026-12-07 via `scripts/m11-full-ci-gate.mjs` and `.github/workflows/m11-full-ci-acceptance-gate.yml` — fails closed unless 100% of expected and triggered GitHub Actions checks pass on the exact PR `head_sha`)*
 - **PR Review Controls:** `dismiss_stale_reviews_on_push: true`, `required_review_thread_resolution: true`, `require_extra_approval_for_unattributed_changes: true`.
-- **Remaining BP0 items before full closure:**
+- **First live merge cycle verified (`2026-12-07`):** PR [#1020](https://github.com/shuvodelux-commits/SherERP_Cloud/pull/1020) (`db3bcdf6`) passed **82/82 GitHub Actions checks**—including **`Full SherERP Acceptance Gate`**—and merged cleanly under Ruleset `#27454206` ([issue #594 comment #7482506909](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/594#issuecomment-7482506909)).
+- **GitHub Environments Verified & Locked Down (`2026-12-07`, [issue #306 comments #7482631231](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/306#issuecomment-7482631231) & [#7482695950](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/306#issuecomment-7482695950)):**
+  - `cloudflare-staging-db` (`id: 27314409346`): `can_admins_bypass: false`, `main`-only custom branch policy (`67109698`), required reviewer `shuvodelux-commits`, and exact `2` allowed secrets (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_D1_STAGING_TOKEN`).
+  - `production` (`id: 27994774988`, updated `2026-12-07T12:54:36Z`): `can_admins_bypass: false`, `main`-only custom branch policy (`69878793`), required reviewer `shuvodelux-commits`, and `1` secret (`CLOUDFLARE_ACCOUNT_ID`, no deploy token).
+- **Remaining BP0 item (tracked in `#594`):**
   - `required_approving_review_count` is intentionally held at `0` while `shuvodelux-commits` is the sole repository collaborator (with `bypass_actors: []`, raising it to `1` before adding a second write-level collaborator would block all PR merges).
-  - `cloudflare-staging-db` GitHub environment reviewer and branch restrictions remain separately unverified.
 
 ## M10 Backup & Local Restore Rehearsal Evidence (2026-12-07, Non-Destructive)
 
@@ -54,7 +59,38 @@ These are the relevant returned fields, not an independently signed configuratio
 | `hisabiq-shop-pool-01` | `shop` | `0000002a-00000000-0000513a-2ee1e7794c1774a24c3ecf418cd0851d` | `a329cf523f5700282a5bcae7ab5b2d3d40944d2196243c31f92275fb0343a472` | `100,860` | `ok`, `0` violations | `74/74` tables, `14/14` rows (`0` mismatches) | `matchedControlBinding=true` (`ba02fd63...`) |
 | `hisabiq-shop-pool-02` | `shop` | `0000000a-00000000-0000513a-8229b5fcfab3f11e73d9d26c9d90ea42` | `c9c33240cbafd6944f37110e882cc85c6d40fbdcce0f248307af457e33c465fd` | `590,897` | `ok`, `0` violations | `89/89` tables, `963/963` rows (`0` mismatches) | `matchedControlBinding=true` (`14b0d3af...`) |
 
-**Scope note:** This drill verifies remote D1 exportability, Time Travel bookmark capture, SHA-256 provenance, clean SQLite restore, `PRAGMA integrity_check=ok`, `PRAGMA foreign_key_check=0`, exact table/row parity, and `shop_identity` cross-database binding parity across **4/4** live databases. Full 49-group legacy source reconciliation, post-cutover acknowledged-write replay rehearsal, performance/security sign-off, and explicit owner GO remain open (**NO-GO** retained).
+**Scope note:** This drill verifies remote D1 exportability, Time Travel bookmark capture, SHA-256 provenance, clean SQLite restore, `PRAGMA integrity_check=ok`, `PRAGMA foreign_key_check=0`, exact table/row parity, and `shop_identity` cross-database binding parity across **4/4** live databases.
+
+## Option B — Clean-Shop Production Verification & Live Latency Baseline (2026-12-08)
+
+**Owner decision (`2026-12-08`, `main@db3bcdf6`):** Split the release gate into **Clean-Shop SaaS Production: GO** (`admin` v63 `d5d58561` & `shererp` v231 `5b4f4e6f`, 100% live) and **49-Group Legacy GAS History Import: NO-GO (Deferred to Post-Launch Track)**.
+
+### 1. Live Operational, Support & Security Sign-Offs Closed (`main@db3bcdf6`)
+
+| Track | Issue | Status | Verified Evidence |
+| --- | --- | --- | --- |
+| **Read-Only Support Mode (`admin` v63)** | [#765](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/765) | **Closed (`completed`)** | Comment [`#7482779900`](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/765#issuecomment-7482779900) — Super Admin Google+TOTP login, pooled shop **Open ERP (Read-Only)**, audited 5-minute read-only isolation, **End Support Visit** revocation, and Support Audit trail. |
+| **Clean-Shop Lifecycle (`shererp` v231)** | [#690](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/690) | **Closed (`completed`)** | Comment [`#7482780274`](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/690#issuecomment-7482780274) — Owner login, Products persistence, Supplier + Purchase FIFO stock/payable, Cash Session + POS sale + Invoice Studio print/preview, Sale Return reversals, Cash/Party books, and Reports + two-shop isolation (PR `#1014`). |
+| **M04 Security Audit Hardening** | [#572](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/572) | **Closed (`completed`)** | Comment [`#7511971819`](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/572#issuecomment-7511971819) — **379/379** M04 security tests passed, `auditLegacyStaffImport` `10,001`-row over-cap & revoked `Proxy.revocable` fail-closed guards (PR `#1017`), and live fail-closed HTTP probes on `admin` v63 & `shererp` v231 (`Cache-Control: no-store`, `HSTS: true`, `0` stack leaks). |
+| **CI & Browser/Print Parity** | PR [#1020](https://github.com/shuvodelux-commits/SherERP_Cloud/pull/1020) | **82 / 82 Passed** | `Full SherERP Acceptance Gate`, `Chromium desktop, mobile and synthetic A4 print`, and all 6 Workerd/D1 shards green on `db3bcdf6`. |
+
+### 2. Non-Destructive Live Latency Baseline (`2026-12-08T09:17:47Z`–`09:17:49Z`, `BILL-PC`)
+
+Measured sequentially after 1 warmup request per endpoint against live **`admin` v63** and **`shererp` v231** (`57` samples total, `0` `5xx` or `429` responses, **0 database mutations**):
+
+| Live Endpoint | Samples | Status | Min | p50 | p95 | p99 | Mean |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| `admin` v63 `GET /control` (unauth redirect) | 12 | `12/12` `302` | `18.9 ms` | `20.9 ms` | `53.4 ms` | `53.4 ms` | `27.4 ms` |
+| `shererp` v231 `GET /` (SPA shell) | 15 | `15/15` `200` | `19.3 ms` | `29.8 ms` | `56.1 ms` | `56.1 ms` | `29.5 ms` |
+| `shererp` v231 `GET /api/owner/auth/capabilities` | 15 | `15/15` `200` | `13.8 ms` | `16.3 ms` | `26.8 ms` | `26.8 ms` | `18.4 ms` |
+| `shererp` v231 `GET /api/owner/dashboard` (auth gate) | 15 | `15/15` `401` | `13.1 ms` | `20.3 ms` | `55.1 ms` | `55.1 ms` | `24.2 ms` |
+
+### 3. Split Release Decision Register
+
+| Scope | Decision | Boundary & Conditions |
+| --- | --- | --- |
+| **Clean-Shop SaaS Production (`admin` v63 / `shererp` v231)** | **GO** | Authorized for clean-shop provisioning (`#690`), catalog-only onboarding, and live operations under Ruleset `#27454206`, locked `cloudflare-staging-db` & `production` environments, and verified 4/4 D1 Time Travel backup/restore. |
+| **49-Group Legacy GAS History Import (`Mohim_ERP@29aa4a5c`)** | **NO-GO (Deferred)** | Existing Google Sheets remain frozen/read-only archive. Blocked until the 10 missing legacy tables (`BUNDLE_COMPONENTS`, `SALE_BUNDLE_COMPONENTS`, `SALE_PAYMENTS`, `SALE_POSTING_JOURNAL`, `SALES_RETURN_ITEMS`, `PURCHASE_RETURN_ITEMS`, `VENDOR_SOURCING`, `VENDOR_RETURNS`, `VENDOR_ISSUES`, `VENDOR_RETURNS_RECEIVED`), 20 legacy readback adapters, and private 49-group reconciliation are separately completed and signed off. |
 
 ## The critical path: what must actually happen next
 
