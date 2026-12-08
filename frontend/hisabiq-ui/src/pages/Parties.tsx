@@ -28,7 +28,9 @@ import type { Party, PartyRole, LedgerEntry, LedgerEntryType } from '../types/er
 import type { PartyDraft, PartyLedgerSource, PartyLedgerRow, PartyAction, PartyOpeningPayload } from '../types/partyLedger';
 import { projectPartyStatement, pagedStatementRows, computePartyBalanceSummary } from '../utils/partyLedger';
 import { ledgerActionAvailability, partySourceRoute } from '../utils/partyActions';
-import { demoPermissions } from '../utils/permissions';
+import { resolveGrantedPermissions } from '../utils/permissions';
+import { useSession } from '../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 import { businessToday, type IsoRange } from '../utils/dateRange';
 import { taka } from '../utils/currency';
 import { isPartyOpening } from '../utils/partyOpening';
@@ -47,6 +49,9 @@ const displayDate=(iso:string)=>new Intl.DateTimeFormat('en-GB',{day:'2-digit',m
 
 export function Parties() {
   const {currentAuthority}=useTenantSettings();
+  const { snapshot: sessionSnapshot } = useSession();
+  const liveMode = isSherErpLiveModeActive();
+  const grantedPermissions = resolveGrantedPermissions(sessionSnapshot, liveMode);
  const recoveryDelete=useRecoveryDelete();
   const {text:uiText}=useUiCopy();
   const [params,setParams]=useSearchParams();
@@ -138,7 +143,7 @@ export function Parties() {
   const visibleRows=filteredStatement
     ? pagedStatementRows(filteredStatement,page,pageSize,true) : [];
   const totalPages=Math.max(1,Math.ceil(searched.length/pageSize));
-  const actionsForRow=(row:PartyLedgerRow)=>ledgerActionAvailability(row,demoPermissions,new Set<PartyAction>(
+  const actionsForRow=(row:PartyLedgerRow)=>ledgerActionAvailability(row,grantedPermissions,new Set<PartyAction>(
     row.source==='sale'?['view','source','edit']
       :row.sourceId?.startsWith('party-payment:')?['view','edit','delete']
       :row.sourceId?.startsWith('party-refund:')?['view','delete']
@@ -195,7 +200,11 @@ export function Parties() {
       const created=next.parties.find(p=>!previous.has(p.id));
       if(created){setParams({id:created.id,role:created.roles[0]});partyFlash.flashRow(created.id);}
     }
-    toast.success(editing?uiText('Party updated in preview','প্রিভিউতে পার্টির তথ্য বদলানো হয়েছে'):uiText('Party added to preview','প্রিভিউতে নতুন পার্টি যোগ হয়েছে'));
+    toast.success(
+      editing
+        ? (liveMode ? uiText('Party updated','পার্টির তথ্য হালনাগাদ হয়েছে') : uiText('Party updated in preview','প্রিভিউতে পার্টির তথ্য বদলানো হয়েছে'))
+        : (liveMode ? uiText('Party added','নতুন পার্টি যোগ হয়েছে') : uiText('Party added to preview','প্রিভিউতে নতুন পার্টি যোগ হয়েছে')),
+    );
   };
   const changeRole=(next:PartyRole)=>{if(party){setParams({id:party.id,role:next});resetLedger();}};
   const noteAction=(type:'add'|'edit'|'delete',idOrText:string,text?:string)=>{
@@ -267,20 +276,20 @@ export function Parties() {
         actionsForRow={actionsForRow} onLedgerAction={handleLedgerAction}
         statementOpen={statementOpen} onCloseStatement={()=>setStatementOpen(false)}
         sources={state.sources}
-        onRecordPayment={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onSetOpening={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'set-opening',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));}}
+        onRecordPayment={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Payment recorded','টাকা জমা হয়েছে'):uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Credit refund recorded','জমা টাকা ফেরত দেওয়া হয়েছে'):uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Capital / loan transaction saved','মূলধন / ধার লেনদেন সংরক্ষিত হয়েছে'):uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onSetOpening={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'set-opening',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Opening balance updated; previous amount retained in audit','শুরুর জের হালনাগাদ হয়েছে; আগের হিসাব ইতিহাসে সংরক্ষিত আছে।'):uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));}}
         onEditSourcePayment={(sourceId,payload,reason)=>{
           const previousIds=new Set(state.sources.map(s=>s.id));
           const next=dispatchPartyPreview({type:'edit-source-payment',sourceId,payload,reason});
           flashNewLedgerSource(previousIds,next.sources);
-          toast.success(uiText('Preview payment corrected; dependent balances recalculated','প্রিভিউতে জমার তথ্য ঠিক হয়েছে। সংশ্লিষ্ট জের আবার হিসাব করা হয়েছে।'));
+          toast.success(liveMode?uiText('Payment corrected; dependent balances recalculated','জমার তথ্য সংশোধন হয়েছে; সংশ্লিষ্ট জের পুনরায় হিসাব করা হয়েছে।'):uiText('Preview payment corrected; dependent balances recalculated','প্রিভিউতে জমার তথ্য ঠিক হয়েছে। সংশ্লিষ্ট জের আবার হিসাব করা হয়েছে।'));
         }}
         onReverseSource={(sourceId,reason)=>{
           const audit=sourceDeleteAuthority(currentAuthority(),relationship==='Supplier'?'purchases':relationship==='Customer'?'sales':'money',sourceId,reason);
           dispatchPartyPreview({type:'reverse-source',sourceId,reason,actorId:audit.actorId});
-          toast.success(uiText('Preview transaction reversed with an audit record','প্রিভিউতে লেনদেন উল্টানো হয়েছে। ইতিহাসে তথ্য রাখা আছে।'));
+          toast.success(liveMode?uiText('Transaction reversed with an audit record','লেনদেন উল্টানো হয়েছে এবং ইতিহাসে সংরক্ষিত আছে।'):uiText('Preview transaction reversed with an audit record','প্রিভিউতে লেনদেন উল্টানো হয়েছে। ইতিহাসে তথ্য রাখা আছে।'));
         }}
         onAddNote={text=>noteAction('add',text)}
         onEditNote={(id,text)=>noteAction('edit',id,text)}
@@ -308,6 +317,6 @@ export function Parties() {
       onLegacyImport={()=>{setImportOpen(false);setLegacyImportOpen(true);}}/>
     <PartyImportDialog open={legacyImportOpen} onClose={()=>setLegacyImportOpen(false)}
       onImport={parties=>{dispatchPartyPreview({type:"import-parties",parties});
-        toast.success(`${parties.length} ${uiText('legacy parties imported to preview','টি পুরোনো পার্টি প্রিভিউতে আনা হয়েছে')}`);}}/>
+        toast.success(`${parties.length} ${liveMode?uiText('parties imported','টি পার্টি আমদানি হয়েছে'):uiText('legacy parties imported to preview','টি পুরোনো পার্টি প্রিভিউতে আনা হয়েছে')}`);}}/>
   </div>;
 }
