@@ -17,8 +17,10 @@ import {getPartyPreviewSnapshot,subscribePartyPreview,dispatchPartyPreview} from
 import {getVendorPreviewSnapshot,subscribeVendorPreview} from '../vendor/vendorPreviewStore';
 import {sourceOutstanding,vendorBalances} from '../vendor/vendorModel';
 import {filterVendors,resolveVendorView,type VendorWorkTab} from '../vendor/vendorRoute';
+import {isSherErpLiveModeActive} from '../integration/shererp-live-store.ts';
 
 export function Vendors(){
+ const liveMode=isSherErpLiveModeActive();
  const navigate=useNavigate();
  const [params,setParams]=useSearchParams();
  const partyState=useSyncExternalStore(subscribePartyPreview,getPartyPreviewSnapshot);
@@ -49,7 +51,7 @@ export function Vendors(){
   if(editing){
    dispatchPartyPreview({type:'update-party',id:editing.id,
     patch:{...draft,roles:Array.from(new Set([...draft.roles,'Vendor']))},openings});
-   toast.success('Vendor updated in preview');
+   toast.success(liveMode?'Vendor updated':'Vendor updated in preview');
    return;
   }
   const key=draft.phone.replace(/\D/g,'');
@@ -58,7 +60,7 @@ export function Vendors(){
   if(existing){
    if(!existing.roles.includes('Vendor')){
     dispatchPartyPreview({type:'update-party',id:existing.id,patch:{roles:[...existing.roles,'Vendor']},openings});
-    toast.success('Vendor role added to existing Party (preview)');
+    toast.success(liveMode?'Vendor role added to existing Party':'Vendor role added to existing Party (preview)');
    }else toast.info('Vendor already exists. Opened existing record.');
    setFilter('all');setQuery('');change(existing.id);
    return;
@@ -69,7 +71,7 @@ export function Vendors(){
   },openings});
   const created=updated.parties.find(p=>!old.has(p.id));
   if(created){setFilter('all');setQuery('');change(created.id);}
-  toast.success('Vendor created in preview');
+  toast.success(liveMode?'Vendor created':'Vendor created in preview');
  };
  const rows=results.map(p=>({p,balance:vendorBalances(snapshot,p.id)}));
  const shown=rows.filter(({balance})=>filter==='all'
@@ -89,8 +91,8 @@ export function Vendors(){
  return <div className="mx-auto max-w-[1440px] min-w-0 space-y-3 sm:space-y-4" role="region" aria-label="Vendor module">
   <div className="hidden sm:block">
    <PageHeader title="Vendor" titleBn="ভেন্ডর লেনদেন"
-    description="Goods taken and given, purchases, settlement and ledger · UI preview only"
-    descriptionBn="পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব · শুধু প্রিভিউ"
+    description={liveMode?"Goods taken and given, purchases, settlement and ledger":"Goods taken and given, purchases, settlement and ledger · UI preview only"}
+    descriptionBn={liveMode?"পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব":"পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব · শুধু প্রিভিউ"}
     actions={<><Button type="button" size="sm" variant="outline" onClick={()=>navigate("/app/vendors-v2"+(party?"?partyId="+encodeURIComponent(party.id):""))}>Try Vendor V2</Button><Button type="button" size="sm" onClick={()=>setEditing(null)}><Plus className="size-4"/> Add Vendor</Button></>}/>
   </div>
   <div className="flex items-center justify-between gap-2 sm:hidden">

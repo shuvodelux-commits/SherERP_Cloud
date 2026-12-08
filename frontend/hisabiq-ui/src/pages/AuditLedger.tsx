@@ -26,7 +26,9 @@ import type { AuditSourceRecord } from '../types/audit';
 import { applyDelete, auditTimelineFor, createAuditState, validateDelete } from '../utils/auditEngine';
 import { taka } from '../utils/currency';
 import { auditDeleteImpact } from '../utils/moduleUiActions';
-import { auditActionAvailability, demoPermissions } from '../utils/permissions';
+import { auditActionAvailability, resolveGrantedPermissions } from '../utils/permissions';
+import { useSession } from '../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 
 function accountLabel(source: AuditSourceRecord) {
   if (source.source === 'transfer') return [source.fromAccount, source.toAccount].filter(Boolean).join(' → ');
@@ -77,6 +79,15 @@ function sourceRoute(source: AuditSourceRecord) {
 
 export function AuditLedger() {
   const {currentAuthority}=useTenantSettings();
+  const { snapshot: sessionSnapshot } = useSession();
+  const liveMode = isSherErpLiveModeActive();
+  const grantedPermissions = useMemo(
+    () => resolveGrantedPermissions(sessionSnapshot, liveMode),
+    [sessionSnapshot, liveMode],
+  );
+  const actorName = sessionSnapshot.status === 'authenticated'
+    ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
+    : 'Owner';
   const {text,language,showHelper}=useUiCopy();
   const navigate = useNavigate();
   const location = useLocation();
@@ -111,7 +122,12 @@ export function AuditLedger() {
       else setDetailId(match.id);
     } else {
       setFilters((current) => ({ ...current, search: reference }));
-      toast.info(text('Source record is not in this audit demo yet','এই লেনদেন নমুনা অডিটে নেই'), { description: text('The Audit Ledger was filtered to the reference.','লেনদেনের নম্বর দিয়ে খোঁজা হয়েছে।') });
+      toast.info(
+        liveMode
+          ? text('Source record not found in current audit ledger','এই লেনদেন বর্তমান অডিট খাতায় পাওয়া যায়নি')
+          : text('Source record is not in this audit demo yet','এই লেনদেন নমুনা অডিটে নেই'),
+        { description: text('The Audit Ledger was filtered to the reference.','লেনদেনের নম্বর দিয়ে খোঁজা হয়েছে।') },
+      );
     }
   }, [location.search]);
 
@@ -157,8 +173,8 @@ export function AuditLedger() {
   const postedCount = state.sources.filter((item) => item.status === 'Posted').length;
   const deleteValidation = deleteSource ? validateDelete({
     sourceId: deleteSource.id,
-    reason: deleteReason.trim() || 'preview',
-    user: 'Shuvo',
+    reason: deleteReason.trim() || 'delete',
+    user: actorName,
     at: new Date().toISOString()
   }, state) : { allowed: false, message: undefined };
   const deleteImpacts = deleteSource ? auditDeleteImpact(deleteSource) : [];
@@ -192,7 +208,14 @@ export function AuditLedger() {
       setState(next);
       setDeleteId(null);
       setDeleteReason('');
-      toast.success(text('Sample posting reversed','নমুনা লেনদেন উল্টো করা হয়েছে'), { description: text('Audit history is retained in this preview; live sources are not connected.','প্রিভিউতে পরিবর্তনের ইতিহাস রাখা হয়েছে। আসল হিসাব সংযুক্ত নয়।') });
+      toast.success(
+        liveMode ? text('Transaction reversed','লেনদেন উল্টো করা হয়েছে') : text('Sample posting reversed','নমুনা লেনদেন উল্টো করা হয়েছে'),
+        {
+          description: liveMode
+            ? text('Audit history has been retained.','পরিবর্তনের ইতিহাস সংরক্ষিত হয়েছে।')
+            : text('Audit history is retained in this preview; live sources are not connected.','প্রিভিউতে পরিবর্তনের ইতিহাস রাখা হয়েছে। আসল হিসাব সংযুক্ত নয়।'),
+        },
+      );
     } catch (error) {
       toast.error(sourceDeleteErrorCopy(error,text));
     }
@@ -208,8 +231,8 @@ export function AuditLedger() {
       <PageHeader
         title="Audit Ledger"
         titleBn="হিসাব যাচাই"
-        description="Review transactions and their changes. Preview only; no live ledger posting."
-        descriptionBn="মূল লেনদেন ও পরিবর্তন যাচাই করুন। শুধু প্রিভিউ, আসল খাতায় লেখা হবে না।"
+        description={liveMode ? 'Review immutable transaction events, edits, and deletions.' : 'Review transactions and their changes. Preview only; no live ledger posting.'}
+        descriptionBn={liveMode ? 'মূল লেনদেন, সংশোধন ও মুছে ফেলার ইতিহাস যাচাই করুন।' : 'মূল লেনদেন ও পরিবর্তন যাচাই করুন। শুধু প্রিভিউ, আসল খাতায় লেখা হবে না।'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
@@ -268,7 +291,7 @@ export function AuditLedger() {
               {filtered.map((source) => {
                 const timeline = auditTimelineFor(state, source.id);
                 const lastChange = timeline[0];
-                const availability = auditActionAvailability(source.source, demoPermissions);
+                const availability = auditActionAvailability(source.source, grantedPermissions);
                 const primaryDate = entryDateView === 'transaction' ? source.transactionDate : source.createdAt.slice(0, 10);
                 const secondaryDate = entryDateView === 'transaction' ? source.createdAt.slice(0, 10) : source.transactionDate;
                 return (

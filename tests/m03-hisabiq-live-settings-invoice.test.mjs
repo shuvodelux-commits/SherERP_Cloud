@@ -213,3 +213,56 @@ test('Live HisabIQ pages avoid hardcoded demo dates and demo supplier/return fix
   assert.match(warranty, /getPartyPreviewSnapshot/);
   assert.match(warranty, /formatDay\(businessToday\(\)\)/);
 });
+
+test('AuditLedger, Parties, Vendors, and VendorV2 gate preview labels and resolve live session permissions', async () => {
+  const { resolveGrantedPermissions, demoPermissions } = await import(
+    '../frontend/hisabiq-ui/src/utils/permissions.ts'
+  );
+
+  // Preview mode returns demoPermissions
+  assert.equal(resolveGrantedPermissions(null, false), demoPermissions);
+
+  // Live mode unauthenticated fails closed
+  assert.equal(resolveGrantedPermissions({ status: 'signed-out' }, true).size, 0);
+
+  // Live Owner gets full permissions including parties.*
+  const ownerPerms = resolveGrantedPermissions({ status: 'authenticated', roleName: 'Owner', permissions: [] }, true);
+  assert.equal(ownerPerms.has('audit.view'), true);
+  assert.equal(ownerPerms.has('audit.delete'), true);
+  assert.equal(ownerPerms.has('parties.edit'), true);
+
+  // Live Staff gets only mapped module permissions
+  const staffPerms = resolveGrantedPermissions(
+    { status: 'authenticated', roleName: 'Cashier', permissions: ['sale.invoice.view', 'sale.payment.record', 'party.customer.view'] },
+    true,
+  );
+  assert.equal(staffPerms.has('sales.view'), true);
+  assert.equal(staffPerms.has('sales.edit'), true);
+  assert.equal(staffPerms.has('sales.delete'), false);
+  assert.equal(staffPerms.has('parties.view'), true);
+  assert.equal(staffPerms.has('purchases.view'), false);
+
+  const readPage = (name) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/pages/${name}`, import.meta.url),
+    'utf8',
+  );
+
+  const auditPage = readPage('AuditLedger.tsx');
+  assert.doesNotMatch(auditPage, /demoPermissions/);
+  assert.doesNotMatch(auditPage, /user:\s*'Shuvo'/);
+  assert.match(auditPage, /resolveGrantedPermissions/);
+  assert.match(auditPage, /isSherErpLiveModeActive/);
+
+  const partiesPage = readPage('Parties.tsx');
+  assert.doesNotMatch(partiesPage, /demoPermissions/);
+  assert.match(partiesPage, /resolveGrantedPermissions/);
+  assert.match(partiesPage, /isSherErpLiveModeActive/);
+
+  const vendorsPage = readPage('Vendors.tsx');
+  assert.match(vendorsPage, /isSherErpLiveModeActive/);
+  assert.match(vendorsPage, /liveMode\s*\?\s*"Goods taken and given, purchases, settlement and ledger"/);
+
+  const vendorV2Page = readPage('VendorV2.tsx');
+  assert.match(vendorV2Page, /isSherErpLiveModeActive/);
+  assert.match(vendorV2Page, /liveMode\s*\?\s*"Goods taken, given and settled"/);
+});

@@ -24,6 +24,7 @@ import {taka} from '../utils/currency';
 import type {Party} from '../types/erp';
 import type {PartyDraft,PartyOpeningPayload} from '../types/partyLedger';
 import type {VendorSource} from '../vendor/vendorTypes';
+import {isSherErpLiveModeActive} from '../integration/shererp-live-store.ts';
 
 type WorkTab='ledger'|'taken'|'given';
 type Editor='taken'|'given'|'purchase'|null;
@@ -42,6 +43,7 @@ const stillOpen=(snapshot:ReturnType<typeof getVendorPreviewSnapshot>,s:VendorSo
 const memoKey=(s:VendorSource)=>s.memoId||s.sourceInvoiceId||s.reference||s.id;
 
 export function VendorV2(){
+ const liveMode=isSherErpLiveModeActive();
  const navigate=useNavigate();
  const [params,setParams]=useSearchParams();
  const partyState=useSyncExternalStore(subscribePartyPreview,getPartyPreviewSnapshot);
@@ -110,7 +112,7 @@ export function VendorV2(){
  const saveParty=(draft:PartyDraft,openings:Omit<PartyOpeningPayload,'partyId'>[])=>{
   if(editingParty){
    dispatchPartyPreview({type:'update-party',id:editingParty.id,patch:{...draft,roles:[...new Set<Party['roles'][number]>([...draft.roles,'Vendor'])]},openings});
-   toast.success('Vendor updated in preview');return;
+   toast.success(liveMode?'Vendor updated':'Vendor updated in preview');return;
   }
   const existing=availableParties().find(p=>(draft.phone&&p.phone.replace(/\D/g,'')===draft.phone.replace(/\D/g,''))
    ||p.name.trim().toLowerCase()===draft.name.trim().toLowerCase());
@@ -122,7 +124,7 @@ export function VendorV2(){
   const next=dispatchPartyPreview({type:'create-party',party:{...draft,roles:[...new Set<Party['roles'][number]>([...draft.roles,'Vendor'])],name:draft.name.trim()},openings});
   const created=next.parties.find(p=>!before.has(p.id));
   if(created)selectParty(created.id);
-  toast.success('Vendor added in preview');
+  toast.success(liveMode?'Vendor added':'Vendor added in preview');
  };
  const sell=()=>{
   if(!party)return;
@@ -142,12 +144,12 @@ export function VendorV2(){
      <PurchaseEditor key={party.id} initialSupplierId={party.id} lockedSupplierId={party.id} embedded onCompleted={()=>{setPurchaseRevision(n=>n+1);openEditor(null);}} onCancel={()=>openEditor(null)}/></div>:
     <VendorV2Cart key={party.id+editor} partyId={party.id} partyName={party.name} mode={editor}
      onDirtyChange={setDirty} onCancel={()=>openEditor(null)}
-     onSaved={()=>{setEditor(null);setDirty(false);setTab(editor==='given'?'given':'taken');toast.success('Vendor goods memo saved in UI preview');}}/>
+     onSaved={()=>{setEditor(null);setDirty(false);setTab(editor==='given'?'given':'taken');toast.success(liveMode?'Vendor goods memo saved':'Vendor goods memo saved in UI preview');}}/>
    }
   </>:<>
   <div className="hidden sm:block">
    <PageHeader compact title="Vendor V2" titleBn="ভেন্ডর লেনদেন"
-    description="Goods taken, given and settled · UI preview only"
+    description={liveMode?"Goods taken, given and settled":"Goods taken, given and settled · UI preview only"}
     actions={<div className="flex items-center gap-2">
      <Button type="button" variant="outline" size="sm" onClick={()=>navigate('/app/vendors'+(party?'?partyId='+encodeURIComponent(party.id):''))}>Vendor V1</Button>
      <Button type="button" size="sm" onClick={()=>setEditingParty(null)}><Plus className="size-4"/> Add Vendor</Button>
