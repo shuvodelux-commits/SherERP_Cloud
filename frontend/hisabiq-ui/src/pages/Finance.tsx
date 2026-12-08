@@ -475,7 +475,7 @@ function TransferDialog({
     if (!reviewTransfer) {setReviewTransfer(true);return;}
     onSave({
       id: nextId,
-      date: '06 Oct 2026',
+      date: formatDay(businessToday()),
       from: fromAccount.name,
       to: toAccount.name,
       fromAccountId: fromAccount.id,
@@ -646,7 +646,7 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
   const addManualAccountEntry = (account: FinanceAccount, direction: 'in' | 'out', amount: number, reference?: string, note?: string) => {
     const transaction: FinanceTransaction = {
       id: 'FIN-M-' + String(Date.now()).slice(-6),
-      date: '06 Oct 2026',
+      date: formatDay(businessToday()),
       type: 'Manual Bank Entry',
       method: account.type === 'Cash' || account.type === 'Petty Cash' ? 'Cash' : account.type === 'Bank' ? 'Bank' : 'Mobile Banking',
       account: account.name,
@@ -770,7 +770,8 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
     ['cash', text('Cash Sessions','ক্যাশ সেশন'), text('Open, close and reconcile cash drawer','ক্যাশ খোলা, বন্ধ ও মেলানো')]
   ];
 
-  const pdcCount = chequeRecords.filter((item) => item.chequeDate > '2026-10-07' && !['Cleared', 'Cancelled', 'Returned', 'Stopped', 'Bounced'].includes(item.status)).length;
+  const todayIso = businessToday();
+  const pdcCount = chequeRecords.filter((item) => item.chequeDate > todayIso && !['Cleared', 'Cancelled', 'Returned', 'Stopped', 'Bounced'].includes(item.status)).length;
   const bouncedCount = chequeRecords.filter((item) => item.status === 'Bounced' || item.status === 'Returned').length;
   const cashSessions=canViewCash?[...history,...(cashMode==='preview'?sampleCashSessions:[])]:[];
   const varianceSessions = cashSessions.filter((item) => item.status === 'Closed' && (item.variance ?? 0) !== 0).length;
@@ -1233,7 +1234,7 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                 </TableHeader>
                 <TableBody>
                   {chequeRecords.map((cheque) => {
-                    const pdc = cheque.chequeDate > '2026-10-07' && cheque.status !== 'Cleared';
+                    const pdc = cheque.chequeDate > todayIso && cheque.status !== 'Cleared';
                     return (
                       <TableRow key={cheque.id} className="text-[13px]">
                         <TableCell className="py-2 pl-4">

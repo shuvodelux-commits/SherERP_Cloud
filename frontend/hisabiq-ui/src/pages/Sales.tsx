@@ -61,6 +61,7 @@ import {planOrdinaryReturn,salesReturnCustomerId} from '../utils/salesReturn';
 import {getProductImportPreviewSnapshot} from '../data/productImportPreviewStore';
 import type { CustomerCredit, PaymentMethod, SalePayment, SalesInvoice, SalesInvoiceStatus, SalesReturn, SaleTemplate } from '../types/erp';
 import { taka } from '../utils/currency';
+import { businessToday, formatDay } from '../utils/dateRange';
 import {positiveSalesAmount, salesPaymentRemainder, salesPaymentTotal} from '../utils/salesPaymentAmounts';
 import { invoiceReceipt, invoiceQuantity, returnDocument } from '../utils/salesDocuments';
 import {planBundleReturn,type BundleReturnSelection} from '../bundles/bundleReturn';
@@ -945,14 +946,14 @@ export function Sales() {
           ...credit,
           balance: credit.balance + remainder,
           source: draft.allocation === 'Keep as customer credit' ? 'Customer payment' : 'Payment remainder',
-          updatedAt: '01 Oct 2026'
+          updatedAt: formatDay(businessToday())
         } : credit);
         return [{
           id: `CR-${String(32 + items.length - seedCredits.length).padStart(6, '0')}`,
           customer: draft.customer,
           balance: remainder,
           source: draft.allocation === 'Keep as customer credit' ? 'Customer payment' : 'Payment remainder',
-          updatedAt: '01 Oct 2026'
+          updatedAt: formatDay(businessToday())
         }, ...items];
       });
     }
@@ -977,13 +978,13 @@ export function Sales() {
         payments: [...invoice.payments, { id: `${invoice.id}-credit-${Date.now()}`, method: 'Customer Credit', amount, account: 'Customer credit' }]
       };
     }));
-    setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Applied to invoice`, updatedAt: '01 Oct 2026' } : item));
+    setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Applied to invoice`, updatedAt: formatDay(businessToday()) } : item));
     flashRow(invoiceId);
     toast.success(sl('Customer credit applied'), { description: `${credit.customer} · ${taka(amount)}` });
   };
 
   const refundCustomerCredit = (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string) => {
-    setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Refunded by ${method}`, updatedAt: '01 Oct 2026' } : item));
+    setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Refunded by ${method}`, updatedAt: formatDay(businessToday()) } : item));
     if (sessionMode === 'shererp' && credit.customerId) {
       void refundSherErpCustomerAdvance({
         customerId: credit.customerId,
@@ -1017,7 +1018,7 @@ export function Sales() {
     const customerId=selected.find(invoice=>invoice.partyId)?.partyId;
     const newReturn: SalesReturn = {
       id: `RTN-${String(15 + returns.length - seedReturns.length).padStart(6, '0')}`,
-      date: '01 Oct 2026',
+      date: formatDay(businessToday()),
       customer: returnCustomer,
       ...(customerId?{customerId}:{}),
       lineReturns:ordinaryReturnPlans.filter(plan=>plan.quantity>0).map(({invoiceId,lineId,quantity,amount,serials})=>({invoiceId,lineId,quantity,amount,serials})),

@@ -176,3 +176,40 @@ test('PR #998 BillDialog handles empty live parties/products safely, Expenses ga
   assert.match(auditPageSrc, /from:\s*''/);
   assert.match(auditPageSrc, /to:\s*''/);
 });
+
+test('Live HisabIQ pages avoid hardcoded demo dates and demo supplier/return fixtures in live mode', () => {
+  const readPage = (name) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/pages/${name}`, import.meta.url),
+    'utf8',
+  );
+
+  const daybook = readPage('Daybook.tsx');
+  assert.doesNotMatch(daybook, /from:\s*'2026-10-07'/);
+  assert.doesNotMatch(daybook, /to:\s*'2026-10-07'/);
+  assert.match(daybook, /businessToday\(\)/);
+
+  const accounts = readPage('Accounts.tsx');
+  assert.doesNotMatch(accounts, /'2026-09-01'|'2026-10-31'|'2026-10-07T16:25:00\+06:00'/);
+  assert.match(accounts, /datePreset\('This month'\)/);
+  assert.match(accounts, /balanceSheet\(postings,\s*businessToday\(\)\)/);
+
+  const finance = readPage('Finance.tsx');
+  assert.doesNotMatch(finance, /'06 Oct 2026'|'2026-10-07'/);
+  assert.match(finance, /formatDay\(businessToday\(\)\)/);
+
+  const expenses = readPage('Expenses.tsx');
+  assert.doesNotMatch(expenses, /'2026-09-01'|'2026-09-30'/);
+  assert.match(expenses, /datePreset\('This month'\)/);
+
+  const sales = readPage('Sales.tsx');
+  assert.doesNotMatch(sales, /'01 Oct 2026'/);
+  assert.match(sales, /formatDay\(businessToday\(\)\)/);
+
+  const purchases = readPage('Purchases.tsx');
+  assert.match(purchases, /isSherErpLiveModeActive\(\)\s*\?\s*\[\]\s*:\s*sampleReturnHistory/);
+
+  const warranty = readPage('Warranty.tsx');
+  assert.doesNotMatch(warranty, /'06 Oct 2026'|'06 Oct, 09:25 PM'|'Padma Electric Supply'/);
+  assert.match(warranty, /getPartyPreviewSnapshot/);
+  assert.match(warranty, /formatDay\(businessToday\(\)\)/);
+});
