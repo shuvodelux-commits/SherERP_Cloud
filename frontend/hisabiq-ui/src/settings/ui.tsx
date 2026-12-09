@@ -2,6 +2,7 @@ import {
   useId,
   useEffect,
   useRef,
+  useState,
   type ComponentType,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
@@ -10,7 +11,7 @@ import {
 import * as buttons from "../components/Button";
 import * as inputs from "../components/Input";
 import * as switches from "../components/Switch";
-import { X } from "lucide-react";
+import { Info, X } from "lucide-react";
 // Use the existing shadcn design-system exports; declarations are absent in the generated bundle.
 const { Button: DesignButton } = buttons as unknown as {
   Button: ComponentType<
@@ -115,45 +116,120 @@ export function SettingsDialog({
   );
 }
 
+export function SettingInfoTooltip({
+  text,
+  id,
+  label = "বিস্তারিত তথ্য",
+}: {
+  text: string;
+  id?: string;
+  label?: string;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const open = hovered || pinned;
+
+  useEffect(() => {
+    if (!pinned) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setPinned(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setPinned(false);
+        setHovered(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [pinned]);
+
+  return (
+    <span
+      ref={rootRef}
+      data-settings-info-tooltip=""
+      className="relative inline-flex shrink-0 items-center align-middle"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      <button
+        type="button"
+        aria-label={label}
+        aria-expanded={open}
+        aria-describedby={id}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setPinned((value) => !value);
+        }}
+        onFocus={() => setHovered(true)}
+        onBlur={() => setHovered(false)}
+        className="inline-flex size-5 items-center justify-center rounded-full text-ink-400 transition-colors hover:bg-ink-100 hover:text-ink-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
+      >
+        <Info className="size-3.5" aria-hidden="true" />
+      </button>
+      {id && (
+        <span id={id} className="sr-only" lang="bn">
+          {text}
+        </span>
+      )}
+      {open && (
+        <span
+          role="tooltip"
+          lang="bn"
+          className="font-bn pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-60 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg bg-ink px-3 py-2 text-left text-[11.5px] font-normal leading-relaxed text-white shadow-pop"
+        >
+          {text}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export function SettingsField({
   label,
   bn,
   hint,
+  hintBn,
   language,
   children,
 }: {
   label: string;
   bn: string;
   hint?: string;
+  hintBn?: string;
   language?: string;
   children: (id: string, descriptionId: string) => ReactNode;
 }) {
   const id = useId(),
     descriptionId = `${id}-description`;
+  const tooltipText = hintBn || bn || hint;
   return (
     <div data-slot="field" className="min-w-0 space-y-1.5">
-      <label
-        data-slot="field-label"
-        htmlFor={id}
-        className="block text-[13px] font-medium text-ink"
-      >
-        {language === "Bangla" ? bn : label}
-        {language !== "English" && (
-          <span className="ml-2 font-bn text-[11px] font-normal text-helper">
-            {language === "Bangla" ? label : bn}
-          </span>
-        )}
-      </label>
-      {children(id, descriptionId)}
-      {hint && (
-        <p
-          id={descriptionId}
-          data-slot="field-description"
-          className="text-xs leading-relaxed text-ink-500"
+      <div className="flex items-center gap-1.5">
+        <label
+          data-slot="field-label"
+          htmlFor={id}
+          className="block text-[13px] font-medium text-ink"
         >
-          {hint}
-        </p>
-      )}
+          {language === "Bangla" ? bn : label}
+        </label>
+        {tooltipText && (
+          <SettingInfoTooltip
+            id={descriptionId}
+            text={tooltipText}
+            label={`${label} — বিস্তারিত`}
+          />
+        )}
+      </div>
+      {children(id, descriptionId)}
     </div>
   );
 }

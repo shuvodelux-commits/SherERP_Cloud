@@ -4,6 +4,7 @@ export interface SettingField {
   label: string;
   bn: string;
   hint: string;
+  hintBn?: string;
   kind:
     | "text"
     | "textarea"
@@ -105,13 +106,15 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ব্যবসার নাম",
         "Printed on invoices and receipts.",
         "text",
-        { live: true },
+        { live: true, hintBn: "বিল ও রসিদের উপরে আপনার দোকানের এই নাম ছাপা হবে।" },
       ),
       f(
         "nameBn",
         "Bangla business name",
         "ব্যবসার বাংলা নাম",
         "Optional Bangla name for your invoice preview.",
+        "text",
+        { hintBn: "বিল বা মেমোতে বাংলায় দোকানের নাম দেখাতে চাইলে এখানে লিখুন।" },
       ),
       f(
         "logo",
@@ -119,21 +122,26 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ব্যবসার লোগো",
         "PNG, JPEG or WebP, up to 250 KB.",
         "logo",
-        { live: true },
+        { live: true, hintBn: "দোকানের লোগো আপলোড করুন (PNG, JPEG বা WebP, সর্বোচ্চ ২৫০ কেবি) — এটি বিলের উপরে দেখাবে।" },
       ),
       f(
         "phone",
         "Business mobile",
         "মোবাইল",
         "Shown to customers on invoices.",
+        "text",
+        { hintBn: "ক্রেতার বিলে যোগাযোগের জন্য দোকানের মোবাইল নম্বর দেখানো হবে।" },
       ),
-      f("email", "Business email", "ব্যবসার ইমেইল", "Optional contact email."),
+      f("email", "Business email", "ব্যবসার ইমেইল", "Optional contact email.", "text", {
+        hintBn: "ঐচ্ছিক — ব্যবসার ইমেইল ঠিকানা থাকলে এখানে লিখুন।",
+      }),
       f(
         "address",
         "Business address",
         "ব্যবসার ঠিকানা",
         "Shown in the invoice header.",
         "textarea",
+        { hintBn: "বিলের উপরের অংশে দোকানের পূর্ণ ঠিকানা ছাপা হবে।" },
       ),
       f(
         "website",
@@ -141,7 +149,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ওয়েবসাইট",
         "Use a full URL beginning with https://.",
         "text",
-        { advanced: true },
+        { advanced: true, hintBn: "দোকানের ওয়েবসাইট বা ফেসবুক পেজের লিংক (https:// দিয়ে শুরু করুন)।" },
       ),
       f(
         "financialYear",
@@ -149,7 +157,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "অর্থবছর",
         "Controls your financial-year reporting preference. Past records keep their original dates.",
         "select",
-        { options: ["January–December", "July–June"], advanced: true },
+        { options: ["January–December", "July–June"], advanced: true, hintBn: "রিপোর্টের অর্থবছর নির্ধারণ করে (জানুয়ারি–ডিসেম্বর বা জুলাই–জুন)।" },
       ),
       f(
         "registration",
@@ -157,7 +165,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "নিবন্ধনের তথ্য",
         "Optional business registration reference.",
         "text",
-        { advanced: true },
+        { advanced: true, hintBn: "ট্রেড লাইসেন্স, ভ্যাট বা টিআইএন নম্বর থাকলে এখানে রাখতে পারেন।" },
       ),
     ],
     sales: [
@@ -167,6 +175,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "বারকোড স্ক্যান",
         "Scanner preference for the POS setup preview.",
         "switch",
+        { hintBn: "চালু রাখলে বারকোড স্ক্যান করার সাথে সাথে পণ্য কার্টে যোগ হবে।" },
       ),
       f(
         "customerPhone",
@@ -174,6 +183,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ক্রেতার ফোন",
         "Include the phone field in the POS setup preview.",
         "switch",
+        { hintBn: "বিক্রির সময় ক্রেতার মোবাইল নম্বর লেখার ঘর দেখাবে।" },
       ),
       f(
         "guardian",
@@ -181,6 +191,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "অভিভাবকের নাম",
         "Include guardian details in the setup preview.",
         "switch",
+        { hintBn: "ক্রেতার পিতা বা অভিভাবকের নাম লেখার ঘর যুক্ত করবে।" },
       ),
       f(
         "address",
@@ -188,6 +199,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ক্রেতার ঠিকানা",
         "Include an address field in the setup preview.",
         "switch",
+        { hintBn: "বিক্রির সময় ক্রেতার ঠিকানা লেখার ঘর দেখাবে।" },
       ),
       f(
         "defaultPayment",
@@ -195,7 +207,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "পেমেন্টের ডিফল্ট মাধ্যম",
         "Starts the first payment row in a newly opened POS. You can still add other methods.",
         "select",
-        { options: ["Cash", "Bank", "bKash", "Nagad"], live: true },
+        { options: ["Cash", "Bank", "bKash", "Nagad"], live: true, hintBn: "নতুন বিক্রি খুললে প্রথমে যে মাধ্যমে টাকা নেওয়া হবে (নগদ, ব্যাংক, বিকাশ বা নগদ)।" },
       ),
       f(
         "rounding",
@@ -203,7 +215,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "বিলের রাউন্ডিং",
         "New bills round the final amount to the nearest ৳1; existing posted bills stay unchanged.",
         "select",
-        { options: ["Nearest ৳1"], live: true },
+        { options: ["Nearest ৳1"], live: true, hintBn: "নতুন বিলের মোট টাকা কাছাকাছি পূর্ণ টাকায় (৳১) হিসাব হবে; আগের বিল বদলাবে না।" },
       ),
       f(
         "shortage",
@@ -211,7 +223,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "স্টক ঘাটতির বিকল্প",
         "Policy preview. Negative Sale and Vendor remain explicit choices.",
         "select",
-        { options: ["Ask every time", "Own stock"], advanced: true },
+        { options: ["Ask every time", "Own stock"], advanced: true, hintBn: "স্টক কম থাকলে বিক্রির সময় প্রতিবার জিজ্ঞেস করবে নাকি শুধু নিজস্ব স্টক ব্যবহার করবে।" },
       ),
       f(
         "priceOverride",
@@ -219,7 +231,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "দাম পরিবর্তনের অনুমতি",
         "Review who should be allowed to override a price.",
         "select",
-        { options: ["Owner only", "Authorized employee"], advanced: true },
+        { options: ["Owner only", "Authorized employee"], advanced: true, hintBn: "বিক্রির সময় পণ্যের দাম কে বদলাতে পারবে — শুধু মালিক নাকি অনুমতিপ্রাপ্ত কর্মী।" },
       ),
       f(
         "discountLimit",
@@ -227,7 +239,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "সর্বোচ্চ ছাড়",
         "Sales policy preview, between 0 and 100 percent.",
         "number",
-        { advanced: true, min: 0, max: 100 },
+        { advanced: true, min: 0, max: 100, hintBn: "একটি বিলে সর্বোচ্চ কত শতাংশ (%) ছাড় দেওয়া যাবে তা নির্ধারণ করুন।" },
       ),
       f(
         "returnDays",
@@ -235,7 +247,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ফেরতের সময়সীমা",
         "Policy preview for new sales; existing return screens keep their current behavior.",
         "number",
-        { advanced: true, min: 0, max: 3650 },
+        { advanced: true, min: 0, max: 3650, hintBn: "বিক্রির কত দিনের মধ্যে পণ্য ফেরত নেওয়া যাবে তার নিয়ম।" },
       ),
     ],
     products: [
@@ -245,6 +257,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "কম স্টকের সতর্কতা",
         "Alert preference preview. Product minimum quantities remain product-specific.",
         "switch",
+        { hintBn: "পণ্যের স্টক সর্বনিম্ন সীমার নিচে নামলে সতর্কবার্তা দেখাবে।" },
       ),
       f(
         "defaultUnit",
@@ -255,6 +268,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         {
           options: ["Pcs", "Gira", "Kg", "Ft", "Bag", "Coil", "Pair", "L"],
           live: true,
+          hintBn: "নতুন পণ্য যোগ করার সময় এই এককটি আগে থেকেই নির্বাচিত থাকবে।",
         },
       ),
       f(
@@ -263,7 +277,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "দাম লেখার একক",
         "Selected unit keeps your existing unit-price conversion workflow.",
         "select",
-        { options: ["Selected unit", "Base unit"], live: true },
+        { options: ["Selected unit", "Base unit"], live: true, hintBn: "নির্বাচিত একক নাকি মূল একক অনুযায়ী পণ্যের দাম লিখবেন তা ঠিক করুন।" },
       ),
       f(
         "openingUnit",
@@ -271,7 +285,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "প্রারম্ভিক স্টকের একক",
         "Default for a new product; individual products can override it.",
         "select",
-        { options: ["Stock view unit", "Base unit"], live: true },
+        { options: ["Stock view unit", "Base unit"], live: true, hintBn: "নতুন পণ্যের শুরুর স্টক কোন এককে লিখবেন তার ডিফল্ট নির্বাচন।" },
       ),
       f(
         "minimumUnit",
@@ -279,7 +293,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "সর্বনিম্ন স্টকের একক",
         "Default for a new product.",
         "select",
-        { options: ["Stock view unit", "Base unit"], live: true },
+        { options: ["Stock view unit", "Base unit"], live: true, hintBn: "কম স্টকের সতর্কতার সীমা কোন এককে হিসাব হবে।" },
       ),
       f(
         "allocation",
@@ -287,7 +301,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "লট নির্বাচনের নিয়ম",
         "FIFO: oldest received first. FEFO: earliest expiry first. Applies to new products.",
         "select",
-        { options: ["FIFO", "FEFO"], advanced: true, live: true },
+        { options: ["FIFO", "FEFO"], advanced: true, live: true, hintBn: "FIFO: আগে কেনা মাল আগে বিক্রি হবে। FEFO: যার মেয়াদ আগে শেষ হবে তা আগে বিক্রি হবে।" },
       ),
       f(
         "serial",
@@ -299,6 +313,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
           options: ["Off", "Optional", "Required"],
           advanced: true,
           live: true,
+          hintBn: "নতুন পণ্যে প্রতিটি পিসের জন্য আলাদা সিরিয়াল নম্বর রাখবেন কিনা।",
         },
       ),
       f(
@@ -307,7 +322,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ডিফল্ট ওয়ারেন্টি",
         "Enables warranty on new product forms.",
         "switch",
-        { advanced: true, live: true },
+        { advanced: true, live: true, hintBn: "চালু রাখলে নতুন পণ্য যোগ করার সময় ওয়ারেন্টি অপশন স্বয়ংক্রিয়ভাবে চালু থাকবে।" },
       ),
       f(
         "warrantyMonths",
@@ -315,7 +330,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ওয়ারেন্টির মাস",
         "Existing sold items retain their warranty snapshots.",
         "number",
-        { advanced: true, min: 1, max: 1200, live: true },
+        { advanced: true, min: 1, max: 1200, live: true, hintBn: "নতুন পণ্যের জন্য সাধারণত কত মাসের ওয়ারেন্টি থাকবে।" },
       ),
       f(
         "expiry",
@@ -323,7 +338,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "মেয়াদ ট্র্যাকিং",
         "Prefills expiry tracking for new products.",
         "switch",
-        { advanced: true, live: true },
+        { advanced: true, live: true, hintBn: "নতুন পণ্যের মেয়াদ উত্তীর্ণের তারিখ হিসাব রাখতে এটি চালু করুন।" },
       ),
       f(
         "expiryDays",
@@ -331,7 +346,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "মেয়াদের সতর্কতা",
         "Prefills the warning period for new products.",
         "number",
-        { advanced: true, min: 0, max: 3650, live: true },
+        { advanced: true, min: 0, max: 3650, live: true, hintBn: "পণ্যের মেয়াদ শেষ হওয়ার কত দিন আগে সতর্কবার্তা দেখাবে।" },
       ),
     ],
     purchases: [
@@ -341,6 +356,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "সরবরাহকারীর মেমো",
         "Review the preferred purchase form fields.",
         "switch",
+        { hintBn: "ক্রয় এন্ট্রি করার সময় সরবরাহকারীর মেমো নম্বর লেখার ঘর দেখাবে।" },
       ),
       f(
         "attachments",
@@ -348,6 +364,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "রসিদের সংযুক্তি",
         "Allow supplier receipt attachments in the purchase setup preview.",
         "switch",
+        { hintBn: "ক্রয়ের সাথে সরবরাহকারীর বিল বা চালানের ছবি যুক্ত করার সুযোগ রাখবে।" },
       ),
       f(
         "defaultAccount",
@@ -361,6 +378,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
             "Dutch-Bangla Bank · 4582",
             "bKash Business · 01711•••412",
           ],
+          hintBn: "পণ্য কেনার সময় সাধারণত কোন হিসাব থেকে টাকা পরিশোধ করা হবে।",
         },
       ),
       f(
@@ -369,7 +387,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ক্রয়ের অনুমোদন",
         "Policy preview: purchases do not enter an approval queue in this demo.",
         "switch",
-        { advanced: true },
+        { advanced: true, hintBn: "বড় ক্রয় সংরক্ষণের আগে মালিকের অনুমোদন লাগবে কিনা।" },
       ),
       f(
         "backdateDays",
@@ -377,7 +395,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "পূর্বের তারিখের সীমা",
         "Review the intended purchase date policy.",
         "number",
-        { advanced: true, min: 0, max: 3650 },
+        { advanced: true, min: 0, max: 3650, hintBn: "সর্বোচ্চ কত দিন আগের তারিখে ক্রয় এন্ট্রি করা যাবে।" },
       ),
       f(
         "costAllocation",
@@ -385,7 +403,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "অতিরিক্ত খরচের বণ্টন",
         "Preview how transport and other costs should be distributed.",
         "select",
-        { options: ["By value", "By quantity"], advanced: true },
+        { options: ["By value", "By quantity"], advanced: true, hintBn: "ভাড়া বা অন্যান্য খরচ পণ্যের দাম নাকি পরিমাণ অনুযায়ী ভাগ হবে।" },
       ),
     ],
     money: [
@@ -395,7 +413,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ডিফল্ট নগদ হিসাব",
         "Account preference preview.",
         "select",
-        { options: ["Cash counter"] },
+        { options: ["Cash counter"], hintBn: "নগদ টাকা গ্রহণ বা প্রদানের জন্য মূল ক্যাশ হিসাব।" },
       ),
       f(
         "defaultBank",
@@ -403,7 +421,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ডিফল্ট ব্যাংক হিসাব",
         "Account preference preview.",
         "select",
-        { options: ["Dutch-Bangla Bank · 4582"] },
+        { options: ["Dutch-Bangla Bank · 4582"], hintBn: "ব্যাংক লেনদেনের জন্য ডিফল্ট ব্যাংক অ্যাকাউন্ট।" },
       ),
       f(
         "defaultMobile",
@@ -416,6 +434,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
             "bKash Business · 01711•••412",
             "Nagad Merchant · 01819•••771",
           ],
+          hintBn: "বিকাশ বা নগদ লেনদেনের জন্য ডিফল্ট মোবাইল ব্যাংকিং হিসাব।",
         },
       ),
       f(
@@ -424,7 +443,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ক্যাশ সেশন ব্যবহার",
         "Shows or hides the workspace cash-session control.",
         "switch",
-        { advanced: true, live: true },
+        { advanced: true, live: true, hintBn: "প্রতিদিন ক্যাশ ড্রয়ার খোলা ও দিন শেষে মিলিয়ে বন্ধ করার সুবিধা চালু বা বন্ধ করুন।" },
       ),
       f(
         "closeCount",
@@ -432,7 +451,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "সেশন শেষে নগদ গণনা",
         "Policy preview for closing a cash session.",
         "switch",
-        { advanced: true },
+        { advanced: true, hintBn: "ক্যাশ সেশন বন্ধ করার আগে ড্রয়ারের নগদ টাকা গুনে লেখা বাধ্যতামূলক করবে।" },
       ),
       f(
         "lockDate",
@@ -440,7 +459,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "লেনদেন লক করার তারিখ",
         "Policy preview: transaction editing is not locked in this demo.",
         "date",
-        { advanced: true },
+        { advanced: true, hintBn: "এই তারিখ পর্যন্ত পুরনো লেনদেন সুরক্ষিত রাখতে তারিখ নির্ধারণ করুন।" },
       ),
       f(
         "adjustment",
@@ -448,7 +467,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "সমন্বয়ের অনুমতি",
         "Review the intended permission for financial adjustments.",
         "select",
-        { options: ["Owner only", "Authorized employee"], advanced: true },
+        { options: ["Owner only", "Authorized employee"], advanced: true, hintBn: "হিসাব সমন্বয় বা সংশোধন কে করতে পারবে — শুধু মালিক নাকি অনুমতিপ্রাপ্ত কর্মী।" },
       ),
     ],
     invoices: [
@@ -458,7 +477,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ডিফল্ট কাগজের মাপ",
         "Changes the invoice layout preview.",
         "select",
-        { options: ["A4", "80 mm", "58 mm"] },
+        { options: ["A4", "80 mm", "58 mm"], hintBn: "প্রিন্টারের কাগজের মাপ বেছে নিন (A4, ৮০ মিমি বা ৫৮ মিমি থার্মাল রসিদ)।" },
       ),
       f(
         "showLogo",
@@ -466,7 +485,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ব্যবসার লোগো দেখান",
         "Used in new POS receipts and this invoice preview.",
         "switch",
-        { live: true },
+        { live: true, hintBn: "নতুন বিল ও পিওএস রসিদের উপরে দোকানের লোগো ছাপা হবে।" },
       ),
       f(
         "showBangla",
@@ -474,6 +493,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "পণ্যের বাংলা নাম",
         "Invoice layout preview.",
         "switch",
+        { hintBn: "রসিদ বা বিলে পণ্যের বাংলা নাম দেখাতে এটি চালু করুন।" },
       ),
       f(
         "footer",
@@ -481,7 +501,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "বিলের নিচের লেখা",
         "Appears on new POS receipts.",
         "textarea",
-        { live: true },
+        { live: true, hintBn: "রসিদের একেবারে নিচে ধন্যবাদ বা ফেরতের শর্তাবলি লিখুন।" },
       ),
       f(
         "showSerial",
@@ -489,7 +509,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "সিরিয়াল নম্বর দেখান",
         "Invoice layout preview.",
         "switch",
-        { advanced: true },
+        { advanced: true, hintBn: "বিক্রি করা পণ্যের সিরিয়াল নম্বর বিলে ছাপা হবে।" },
       ),
       f(
         "showWarranty",
@@ -497,7 +517,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "ওয়ারেন্টির তথ্য দেখান",
         "Invoice layout preview.",
         "switch",
-        { advanced: true },
+        { advanced: true, hintBn: "পণ্যের ওয়ারেন্টির মেয়াদ ও শর্ত বিলে দেখানো হবে।" },
       ),
       f(
         "showPurchaseCost",
@@ -505,7 +525,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "কর্মীর জন্য ক্রয়মূল্য",
         "Staff-only layout preview. Customer receipts never show this cost.",
         "switch",
-        { advanced: true },
+        { advanced: true, hintBn: "শুধু কর্মীর দেখার জন্য ক্রয়মূল্য দেখাবে; ক্রেতার বিলে কখনো ছাপা হবে না।" },
       ),
       f(
         "copies",
@@ -513,7 +533,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "প্রিন্টের কপি",
         "Print setup preview, between 1 and 5 copies.",
         "number",
-        { advanced: true, min: 1, max: 5 },
+        { advanced: true, min: 1, max: 5, hintBn: "একবার প্রিন্ট দিলে বিলের কয়টি কপি বের হবে (১ থেকে ৫ কপি)।" },
       ),
     ],
     notifications: [
@@ -523,6 +543,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "কম স্টকের বিজ্ঞপ্তি",
         "Include low stock in the alert preview.",
         "switch",
+        { hintBn: "কোনো পণ্যের স্টক কমে গেলে বিজ্ঞপ্তি পাবেন।" },
       ),
       f(
         "expiry",
@@ -530,6 +551,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "মেয়াদের বিজ্ঞপ্তি",
         "Include expiring items in the alert preview.",
         "switch",
+        { hintBn: "মেয়াদ শেষ হওয়ার কাছাকাছি পণ্য থাকলে বিজ্ঞপ্তি পাবেন।" },
       ),
       f(
         "dues",
@@ -537,6 +559,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "বকেয়ার বিজ্ঞপ্তি",
         "Include customer dues in the alert preview.",
         "switch",
+        { hintBn: "ক্রেতার বকেয়া টাকা আদায়ের অনুস্মারক পাবেন।" },
       ),
       f(
         "channel",
@@ -544,7 +567,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "বিজ্ঞপ্তির মাধ্যম",
         "SMS uses paid credits when connected. No messages are sent from this demo.",
         "select",
-        { options: ["In-app only", "In-app + SMS"], advanced: true },
+        { options: ["In-app only", "In-app + SMS"], advanced: true, hintBn: "বিজ্ঞপ্তি শুধু অ্যাপে পাবেন নাকি এসএমএস-এও পাঠানো হবে।" },
       ),
       f(
         "recipients",
@@ -552,7 +575,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "প্রাপকেরা",
         "Names or roles for the notification setup preview.",
         "text",
-        { advanced: true },
+        { advanced: true, hintBn: "কারা এই বিজ্ঞপ্তিগুলো পাবেন (মালিক বা নির্দিষ্ট কর্মী)।" },
       ),
       f(
         "time",
@@ -560,7 +583,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "পছন্দের সময়",
         "Asia/Dhaka. No background schedule runs in this demo.",
         "time",
-        { advanced: true },
+        { advanced: true, hintBn: "প্রতিদিন কোন সময়ে (বাংলাদেশ সময়) বিজ্ঞপ্তি পাঠাতে চান।" },
       ),
       f(
         "expiryDays",
@@ -568,7 +591,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "মেয়াদের আগের দিন",
         "Preview when expiry reminders should appear.",
         "number",
-        { advanced: true, min: 0, max: 3650 },
+        { advanced: true, min: 0, max: 3650, hintBn: "মেয়াদ শেষ হওয়ার কত দিন আগে বিজ্ঞপ্তি শুরু হবে।" },
       ),
       f(
         "dueDays",
@@ -576,7 +599,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "বকেয়ার অনুস্মারক",
         "Preview reminder intervals.",
         "number",
-        { advanced: true, min: 1, max: 3650 },
+        { advanced: true, min: 1, max: 3650, hintBn: "কত দিন পর পর বকেয়ার কথা মনে করিয়ে দেবে।" },
       ),
       f(
         "smsTemplate",
@@ -584,7 +607,7 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "এসএমএসের লেখা",
         "Review the message content; previewing does not use credits.",
         "textarea",
-        { advanced: true },
+        { advanced: true, hintBn: "ক্রেতার কাছে পাঠানো এসএমএস বার্তার নমুনা লেখা।" },
       ),
     ],
   };

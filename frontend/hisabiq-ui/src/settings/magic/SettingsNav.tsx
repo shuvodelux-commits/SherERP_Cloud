@@ -91,7 +91,6 @@ export function SettingsNav({ activeId, urlFor, onNavigate }: SettingsNavProps) 
                     <Icon className={`size-4 shrink-0 ${active ? 'text-teal-700' : 'text-ink-400'}`} aria-hidden="true" />
                     <span className="whitespace-nowrap lg:whitespace-normal">
                       {s.label}
-                      <span className="hidden font-bn text-[10.5px] font-normal text-ink-400 lg:block">{s.bn}</span>
                     </span>
                   </Link>
                 );
