@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { FormSelect } from '../components/FormSelect';
 import { Input } from '../components/Input';
@@ -837,7 +838,7 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
       )}
 
       <div className={moneyAccountsOnly ? '' : 'rounded-xl border border-border bg-card shadow-card'}>
-        {!counterOnly && !moneyAccountsOnly && <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist" aria-label="Finance sections"
+        {!counterOnly && !moneyAccountsOnly && <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist" aria-label="Finance sections"
           onKeyDown={(event) => {
             if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
             const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
@@ -1055,7 +1056,8 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                             <ActionMenuItem icon={Pencil} onClick={() => { close(); openTransactionActions(item, 'edit'); }}>{text('Edit','সংশোধন')}</ActionMenuItem>
                             <ActionMenuDivider />
                             <ActionMenuItem icon={RotateCcw} tone="destructive" onClick={() => { close(); openTransactionActions(item, 'reverse'); }}>{text('Review reversal','উল্টো করা যাচাই')}</ActionMenuItem>
-                          </>}<SourceDeleteAction kind="immutable" onReview={item.status==='Active'?()=>{close();openTransactionActions(item,'reverse');}:undefined}/>
+                          </>}
+                          {!isSherErpLiveModeActive() && <SourceDeleteAction kind="immutable" onReview={item.status==='Active'?()=>{close();openTransactionActions(item,'reverse');}:undefined}/>}
                         </>}
                       </RowActionMenu>
                     </TableCell>
@@ -1064,9 +1066,16 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
               </TableBody>
             </Table>
             {filteredTransactions.length === 0 && (
-              <div data-finance-loans-empty="" className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-4">
-                <p className="text-[12px] text-ink-500">{text('No matching finance transactions.','এই ফিল্টারে কোনো লেনদেন পাওয়া যায়নি।')}</p>
-                <Button variant="outline" size="sm" onClick={() => {setQuery('');setTypeFilter('All transaction types');}}>{text('Clear filters','ফিল্টার মুছুন')}</Button>
+              <div data-finance-loans-empty="" className="border-t border-border">
+                <FeedbackState
+                  compact
+                  kind={transactions.length === 0 ? 'empty' : 'no-results'}
+                  title={transactions.length === 0 ? text('No finance transactions yet', 'এখনো কোনো আর্থিক লেনদেন নেই') : text('No matching finance transactions', 'কোনো লেনদেন মেলেনি')}
+                  titleBn={transactions.length === 0 ? 'ঋণ, মালিকের উত্তোলন বা অন্যান্য লেনদেন যোগ করলে এখানে দেখাবে।' : 'অন্য ধরন বা শব্দ দিয়ে খুঁজুন।'}
+                  action={transactions.length === 0
+                    ? { label: text('New transaction', 'নতুন লেনদেন'), onClick: () => setTransactionOpen(true) }
+                    : { label: text('Clear filters', 'ফিল্টার মুছুন'), onClick: () => { setQuery(''); setTypeFilter('All transaction types'); } }}
+                />
               </div>
             )}
           </>
@@ -1148,7 +1157,8 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                         <ActionMenuItem icon={ArrowLeftRight} onClick={() => { close(); openTransfer(account); }}>{text('Transfer','টাকা স্থানান্তর')}</ActionMenuItem>
                         {account.type !== 'Cash' && <ActionMenuItem icon={RefreshCw} onClick={() => { close(); navigate(`/app/reconciliation?account=${encodeURIComponent(account.name)}`); }}>{text('Reconcile','মিলিয়ে দেখুন')}</ActionMenuItem>}
                         <ActionMenuDivider />
-                        <ActionMenuItem icon={Power} tone={account.status === 'Active' ? 'destructive' : 'neutral'} onClick={() => { close(); openAccountActions(account, 'status'); }}>{text(account.status === 'Active' ? 'Deactivate' : 'Activate', account.status === 'Active' ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন')}</ActionMenuItem><SourceDeleteAction kind="setup"/>
+                        <ActionMenuItem icon={Power} tone={account.status === 'Active' ? 'destructive' : 'neutral'} onClick={() => { close(); openAccountActions(account, 'status'); }}>{text(account.status === 'Active' ? 'Deactivate' : 'Activate', account.status === 'Active' ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন')}</ActionMenuItem>
+                        {!isSherErpLiveModeActive() && <SourceDeleteAction kind="setup"/>}
                       </>}
                     </RowActionMenu>
                   </div>
@@ -1195,12 +1205,26 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                             {item.status === 'Completed' && <>
                               <ActionMenuDivider />
                               <ActionMenuItem icon={RotateCcw} tone="destructive" onClick={() => { close(); openTransferActions(item, 'reverse'); }}>{text('Review reversal','উল্টো করা যাচাই')}</ActionMenuItem>
-                            </>}<SourceDeleteAction kind="immutable" onReview={item.status==='Completed'?()=>{close();openTransferActions(item,'reverse');}:undefined}/>
+                            </>}
+                            {!isSherErpLiveModeActive() && <SourceDeleteAction kind="immutable" onReview={item.status==='Completed'?()=>{close();openTransferActions(item,'reverse');}:undefined}/>}
                           </>}
                         </RowActionMenu>
                       </TableCell>
                     </TableRow>
                   ))}
+                  {transfers.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={6} className="p-0">
+                        <FeedbackState
+                          compact
+                          kind="empty"
+                          title={text('No transfers yet', 'এখনো কোনো ট্রান্সফার নেই')}
+                          titleBn="ক্যাশ, ব্যাংক বা মোবাইল ব্যাংকিংয়ের মধ্যে টাকা সরালে এখানে দেখাবে।"
+                          action={{ label: text('New transfer', 'নতুন ট্রান্সফার'), onClick: () => openTransfer() }}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
             </div>
@@ -1254,13 +1278,27 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                           <RowActionMenu label={text('Actions for','কাজ') + ' ' + cheque.id}>
                             {close => <>
                               <ActionMenuItem icon={Eye} onClick={() => { close(); openChequeActions(cheque, 'view'); }}>{text('View cheque','চেক দেখুন')}</ActionMenuItem>
-                              {chequeLifecycleActions(cheque).length > 0 && <ActionMenuItem icon={Pencil} onClick={() => { close(); openChequeActions(cheque, 'edit'); }}>{text('Edit cheque','চেক সংশোধন')}</ActionMenuItem>}<SourceDeleteAction reason="Cheque history is retained. Use the eligible cheque lifecycle correction; deletion is not connected."/>
+                              {chequeLifecycleActions(cheque).length > 0 && <ActionMenuItem icon={Pencil} onClick={() => { close(); openChequeActions(cheque, 'edit'); }}>{text('Edit cheque','চেক সংশোধন')}</ActionMenuItem>}
+                              {!isSherErpLiveModeActive() && <SourceDeleteAction reason="Cheque history is retained. Use the eligible cheque lifecycle correction; deletion is not connected."/>}
                             </>}
                           </RowActionMenu>
                         </TableCell>
                       </TableRow>
                     );
                   })}
+                  {chequeRecords.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={8} className="p-0">
+                        <FeedbackState
+                          compact
+                          kind="empty"
+                          title={text('No cheques yet', 'এখনো কোনো চেক নেই')}
+                          titleBn="পাওয়া বা দেওয়া চেক যোগ করলে তার তালিকা ও তারিখ এখানে দেখাবে।"
+                          action={{ label: text('New cheque', 'নতুন চেক'), onClick: () => setChequeOpen(true) }}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
             </div>
@@ -1347,7 +1385,8 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                         <RowActionMenu label={text('Actions for','কাজ') + ' ' + session.id}>
                           {close => <>
                             <ActionMenuItem icon={Eye} onClick={() => { close(); setCashSessionAction(session); }}>{text('View cash session','ক্যাশ সেশন দেখুন')}</ActionMenuItem>
-                            <ActionMenuItem icon={RefreshCw} onClick={() => { close(); navigate(`/app/reconciliation?account=${encodeURIComponent('Main Cash Counter')}&session=${encodeURIComponent(session.id)}`); }}>{text('Reconcile','মিলিয়ে দেখুন')}</ActionMenuItem><SourceDeleteAction kind="immutable"/>
+                            <ActionMenuItem icon={RefreshCw} onClick={() => { close(); navigate(`/app/reconciliation?account=${encodeURIComponent('Main Cash Counter')}&session=${encodeURIComponent(session.id)}`); }}>{text('Reconcile','মিলিয়ে দেখুন')}</ActionMenuItem>
+                            {!isSherErpLiveModeActive() && <SourceDeleteAction kind="immutable"/>}
                           </>}
                         </RowActionMenu>
                       </TableCell>

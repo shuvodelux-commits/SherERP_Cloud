@@ -469,3 +469,27 @@ test('PR3: Purchases & Products wire live purchase delete, mobile action sheets,
   assert.match(productSettings, /\[scrollbar-width:none\]/);
   assert.match(productSettings, /isSherErpLiveModeActive/);
 });
+
+test('PR4: Finance, Daybook & Expenses wire live delete/cancel actions, mobile action sheets, scrollbar-free tabs, and bilingual empty states', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const daybookActions = readUi('components/daybook/DaybookActions.tsx');
+  assert.match(daybookActions, /data-mobile-daybook-sheet/);
+  assert.match(daybookActions, /canLiveDelete/);
+  assert.match(daybookActions, /onDelete\(transaction\)/);
+
+  const expensesSrc = readUi('pages/Expenses.tsx');
+  assert.match(expensesSrc, /deleteSherErpRecordByModule/);
+  assert.match(expensesSrc, /moduleKey:\s*'expense'/);
+  assert.match(expensesSrc, /data-mobile-expense-sheet/);
+  assert.match(expensesSrc, /\[scrollbar-width:none\]/);
+
+  const financeSrc = readUi('pages/Finance.tsx');
+  assert.match(financeSrc, /\[scrollbar-width:none\]/);
+  assert.match(financeSrc, /<FeedbackState/);
+  assert.match(financeSrc, /No transfers yet/);
+  assert.match(financeSrc, /No cheques yet/);
+});
