@@ -1,8 +1,9 @@
-import { useId } from 'react';
+import { useEffect, useId } from 'react';
 import { Link } from 'react-router-dom';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import { ChevronRight } from 'lucide-react';
 import { useVisibleErpNavigation, sectionedNav } from '../../navigation/useVisibleErpNavigation';
+import { preloadCoreRoutesOnIdle, preloadRoute } from '../../navigation/routePreloaders';
 import { useUiCopy } from '../../i18n/useUiCopy';
 
 const MotionLink = motion(Link);
@@ -25,6 +26,10 @@ export function ErpNavMenu({ mode, onNavigate, collapsed = false }: Props) {
   const both = personal.language === 'English + Bangla';
   const sections = sectionedNav(nav);
   const labelFor = (label: string, bn?: string) => isBangla ? (bn ?? label) : label;
+
+  useEffect(() => {
+    preloadCoreRoutesOnIdle();
+  }, []);
 
   return (
     <LayoutGroup id={scope}>
@@ -52,6 +57,8 @@ export function ErpNavMenu({ mode, onNavigate, collapsed = false }: Props) {
                     <MotionLink
                       to={target}
                       onClick={onNavigate}
+                      onMouseEnter={() => preloadRoute(target)}
+                      onFocus={() => preloadRoute(target)}
                       aria-current={selected ? 'page' : undefined}
                       aria-label={collapsed ? name : undefined}
                       title={collapsed ? name : undefined}
@@ -101,6 +108,8 @@ export function ErpNavMenu({ mode, onNavigate, collapsed = false }: Props) {
                               <Link
                                 to={child.path}
                                 onClick={onNavigate}
+                                onMouseEnter={() => preloadRoute(child.path)}
+                                onFocus={() => preloadRoute(child.path)}
                                 aria-current={current ? 'page' : undefined}
                                 className={
                                   'relative flex min-h-8 items-center rounded-md px-2 text-[12.5px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-sidebar-ring ' +

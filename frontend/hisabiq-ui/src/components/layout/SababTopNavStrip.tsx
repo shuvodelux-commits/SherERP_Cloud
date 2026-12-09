@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useVisibleErpNavigation, sectionedNav } from '../../navigation/useVisibleErpNavigation';
+import { preloadRoute } from '../../navigation/routePreloaders';
 import type { ErpNavGroup } from '../../navigation/erpNavigation';
 
 const EDGE = 12;
@@ -144,6 +145,8 @@ export function SababTopNavStrip() {
           (openId === item.id && !activeItem ? ' bg-muted text-ink' : '')}>
           <Link
             to={target}
+            onMouseEnter={() => preloadRoute(target)}
+            onFocus={() => preloadRoute(target)}
             aria-current={activeItem ? 'page' : undefined}
             className={'flex h-full items-center gap-1.5 rounded-md pl-2.5 text-[13px] font-medium ' +
               (hasTabs ? 'pr-1' : 'pr-2.5')}
@@ -226,6 +229,8 @@ export function SababTopNavStrip() {
                       to={child.path}
                       role="menuitem"
                       aria-current={active?.childId === child.id ? 'page' : undefined}
+                      onMouseEnter={() => preloadRoute(child.path)}
+                      onFocus={() => preloadRoute(child.path)}
                       onClick={close}
                       className={'flex min-h-8 items-center rounded-md px-2 text-[13px] transition-colors ' +
                         (active?.childId === child.id && activeModule === openItem.id

@@ -493,3 +493,33 @@ test('PR4: Finance, Daybook & Expenses wire live delete/cancel actions, mobile a
   assert.match(financeSrc, /No transfers yet/);
   assert.match(financeSrc, /No cheques yet/);
 });
+
+test('Instant boot & zero-flash navigation: cache-first session/store boot, branded boot shell, route preloading, and delayed fallback', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const preloaders = readUi('navigation/routePreloaders.ts');
+  assert.match(preloaders, /export function preloadRoute/);
+  assert.match(preloaders, /export function preloadCoreRoutesOnIdle/);
+
+  const navMenu = readUi('components/layout/ErpNavMenu.tsx');
+  assert.match(navMenu, /preloadCoreRoutesOnIdle/);
+  assert.match(navMenu, /preloadRoute\(/);
+
+  const pageBoundary = readUi('components/layout/PageBoundary.tsx');
+  assert.match(pageBoundary, /DelayedRouteFallback/);
+  assert.doesNotMatch(pageBoundary, /Loading page…/);
+
+  const liveStore = readUi('integration/shererp-live-store.ts');
+  assert.match(liveStore, /export async function hydrateSherErpFromOfflineCache/);
+
+  const sessionGate = readUi('integration/SherErpSessionGate.tsx');
+  assert.match(sessionGate, /hydrateSherErpFromOfflineCache/);
+  assert.match(sessionGate, /data-shererp-boot-shell/);
+  assert.doesNotMatch(sessionGate, /Verifying your session/);
+
+  const sessionProvider = readUi('integration/SessionProvider.tsx');
+  assert.match(sessionProvider, /loadVerifiedSession/);
+});

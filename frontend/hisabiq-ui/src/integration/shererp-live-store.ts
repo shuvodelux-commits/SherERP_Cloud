@@ -3498,6 +3498,26 @@ export function fetchSherErpImportBatches(): Promise<SherErpApiResult<unknown>> 
   return sendOwnerGetJsonRequest('/api/owner/import/batches');
 }
 
+export async function hydrateSherErpFromOfflineCache(
+  options: HydrateSherErpOptions = {},
+): Promise<boolean> {
+  const db = options.db ?? getBrowserOfflineDb();
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const checkOnline =
+    options.isOnline ?? (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+
+  activeSyncEngine = options.syncEngine ?? null;
+  activeFetchImpl = fetchImpl;
+  activeIsOnline = checkOnline;
+  liveModeActive = true;
+  installWriteHooks();
+
+  const cached = await db.getSnapshot<RawBundle>(LIVE_SNAPSHOT_KEY).catch(() => null);
+  if (!cached?.data) return false;
+  applyLiveBundle(cached.data, options.businessName || 'My Business', options.displayName || 'Owner');
+  return true;
+}
+
 export async function hydrateSherErpLiveStores(
   options: HydrateSherErpOptions = {},
 ): Promise<HydrateSherErpResult> {
