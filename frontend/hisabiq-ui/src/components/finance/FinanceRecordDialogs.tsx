@@ -1,4 +1,5 @@
 import {sourceDeleteErrorCopy} from '../../deletion/errorCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeftRight, BookOpen, Pencil, Plus, Power, Printer, RefreshCw, RotateCcw, Save, UserRoundCog } from 'lucide-react';
 import { toast } from 'sonner';
@@ -221,7 +222,7 @@ export function FinanceTransactionActionDialog({
             {confirmReverse && (
               <div className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5">
                 <p className="text-[13px] font-medium text-danger">{text('Reverse this transaction?','এই লেনদেন উল্টো করবেন?')}</p><label className="mt-2 block text-[13px]">{text('Reason for reversal','উল্টো করার কারণ')}<Input aria-label={text('Reason for reversal','উল্টো করার কারণ')} value={reverseReason} onChange={e=>setReverseReason(e.target.value)}/></label>{reverseError&&<p role="alert">{reverseError}</p>}
-                <p className="mt-0.5 text-[11px] text-ink-500">{text('The original record and reversal reason remain visible. Account balances change only in this UI preview; no backend posting occurs.','আগের রেকর্ড ও কারণ থাকবে। শুধু এই প্রিভিউতে হিসাবের জের বদলাবে; সার্ভারে কোনো পোস্টিং হবে না।')}</p>
+                <p className="mt-0.5 text-[11px] text-ink-500">{isSherErpLiveModeActive()?text('The original record and reversal reason remain visible in the audit history.','আগের রেকর্ড ও উল্টো করার কারণ অডিট ইতিহাসে সংরক্ষিত থাকবে।'):text('The original record and reversal reason remain visible. Account balances change only in this UI preview; no backend posting occurs.','আগের রেকর্ড ও কারণ থাকবে। শুধু এই প্রিভিউতে হিসাবের জের বদলাবে; সার্ভারে কোনো পোস্টিং হবে না।')}</p>
               </div>
             )}
           </>
@@ -338,7 +339,7 @@ export function FinanceAccountActionDialog({
   const printAccount=()=>{
     const headers=[text('Date','তারিখ'),text('Reference','রেফারেন্স'),text('Transaction','লেনদেন'),text('Direction','টাকা আসা/যাওয়া'),text('Amount','টাকা')];
     const rows=ledgerRows.map(row=>[row.date,row.reference||row.id,row.label,text(row.direction,row.direction==='in'?'টাকা এসেছে':row.direction==='out'?'টাকা গেছে':'শুরুর জের'),row.amount]);
-    if(!printReport({title:account.name,language,subtitle:text('Recent account entries — preview only.','সাম্প্রতিক হিসাবের নমুনা লেনদেন।'),headers,rows}))toast.error(text('Allow the print popup and try again.','প্রিন্ট উইন্ডো খুলে আবার চেষ্টা করুন।'));
+    if(!printReport({title:account.name,language,subtitle:isSherErpLiveModeActive()?text('Recent account entries.','সাম্প্রতিক হিসাবের লেনদেন।'):text('Recent account entries — preview only.','সাম্প্রতিক হিসাবের নমুনা লেনদেন।'),headers,rows}))toast.error(text('Allow the print popup and try again.','প্রিন্ট উইন্ডো খুলে আবার চেষ্টা করুন।'));
   };
   return (
     <Dialog open={!!account} onOpenChange={(open) => !open && onClose()}>
@@ -510,7 +511,7 @@ export function FinanceTransferActionDialog({
         {confirmReverse && (
           <div className="rounded-lg border border-danger/20 bg-danger/5 px-3 py-2.5">
             <p className="text-[13px] font-medium text-danger">{text('Reverse this transfer?','ট্রান্সফার উল্টো করবেন?')}</p><label className="mt-2 block text-[13px]">{text('Reason for reversal','উল্টো করার কারণ')}<Input aria-label={text('Reason for reversal','উল্টো করার কারণ')} value={reverseReason} onChange={e=>setReverseReason(e.target.value)}/></label>{reverseError&&<p role="alert">{reverseError}</p>}
-            <p className="mt-0.5 text-[11px] text-ink-500">{text('Both account balances change only in this UI preview. Original transfer and reversal reason remain visible; no backend posting occurs.','শুধু এই প্রিভিউতে দুই হিসাবের জের বদলাবে। আগের স্থানান্তর ও কারণ থাকবে; সার্ভারে কোনো পোস্টিং হবে না।')}</p>
+            <p className="mt-0.5 text-[11px] text-ink-500">{isSherErpLiveModeActive()?text('Original transfer and reversal reason remain visible in the audit history.','আগের স্থানান্তর ও উল্টো করার কারণ অডিট ইতিহাসে সংরক্ষিত থাকবে।'):text('Both account balances change only in this UI preview. Original transfer and reversal reason remain visible; no backend posting occurs.','শুধু এই প্রিভিউতে দুই হিসাবের জের বদলাবে। আগের স্থানান্তর ও কারণ থাকবে; সার্ভারে কোনো পোস্টিং হবে না।')}</p>
           </div>
         )}
         <DialogFooter>

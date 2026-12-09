@@ -8,6 +8,7 @@ import {ImportFinishStep} from './ImportFinishStep';
 import {suggestColumnMapping,mapImportRows} from '../../import/columnMapping.ts';
 import type {ImportTarget,ImportStep,ImportTable,ColumnMapping,StagedImportRow,ImportResult} from '../../import/importTypes.ts';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {importTargetTitle,importWizardError} from '../../i18n/importWizardCopy';
 
 const order:ImportStep[]=['upload','map','review','finish'];
@@ -69,7 +70,7 @@ export function ImportWizard({target,open,onClose,onApply,prepareRows}:{
     className="max-h-[94vh] w-[calc(100vw-1rem)] overflow-y-auto sm:max-w-4xl">
    <DialogHeader>
     <DialogTitle ref={headerRef} tabIndex={-1}>{title} {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">· ডাটা ইমপোর্ট</span>}</DialogTitle>
-    <DialogDescription>{text('Excel (.xlsx) and CSV (.csv) · UI preview only — no server records are posted.','Excel (.xlsx) বা CSV (.csv) ফাইল আনুন। শুধু নমুনা তালিকায় যোগ হবে; সার্ভারে কোনো তথ্য জমা হবে না।')}</DialogDescription>
+    <DialogDescription>{isSherErpLiveModeActive()?text('Excel (.xlsx) and CSV (.csv) import.','Excel (.xlsx) বা CSV (.csv) ফাইল ইমপোর্ট করুন।'):text('Excel (.xlsx) and CSV (.csv) · UI preview only — no server records are posted.','Excel (.xlsx) বা CSV (.csv) ফাইল আনুন। শুধু নমুনা তালিকায় যোগ হবে; সার্ভারে কোনো তথ্য জমা হবে না।')}</DialogDescription>
    </DialogHeader>
    <div className="grid grid-cols-4 gap-1.5" aria-label={text('Import progress','তথ্য আনার ধাপ')}>
     {order.map((stage,index)=><div key={stage} aria-current={stage===step?'step':undefined}

@@ -1,4 +1,5 @@
 import React,{useMemo,useRef,useState} from 'react';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {Plus,Trash2,ArrowLeft} from 'lucide-react';
 import {Button} from '../Button';
 import {Input} from '../Input';
@@ -82,7 +83,7 @@ export function VendorV2Cart({partyId,partyName,mode,onCancel,onSaved,onDirtyCha
   className="min-w-0 space-y-3 rounded-xl border border-border bg-card p-3 shadow-card sm:p-4" data-vendor-v2-cart>
   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
    <div><h2 className="text-base font-semibold text-ink">{mode==='taken'?'Take Goods · পণ্য নিন':'Give Goods · পণ্য দিন'}</h2>
-    <p className="text-xs text-ink-500">{partyName} · Multi-product goods memo · UI preview only</p></div>
+    <p className="text-xs text-ink-500">{partyName} · Multi-product goods memo{!isSherErpLiveModeActive() && ' · UI preview only'}</p></div>
    <Button type="button" variant="outline" size="sm" onClick={cancel}><ArrowLeft className="size-4"/> Back to Vendor</Button>
   </div>
   <div className="grid gap-3 sm:grid-cols-2">

@@ -1,4 +1,5 @@
 import {rankSearch} from '../../utils/fuzzySearch';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {useMemo,useRef,useState,useSyncExternalStore,type Dispatch,type SetStateAction} from 'react';
 import {CheckCircle2,Plus,Search,Trash2,AlertTriangle,ArrowRight} from 'lucide-react';
 import {toast} from 'sonner';
@@ -180,7 +181,7 @@ export function CounterWorkspace({accounts,setAccounts,onTransfer,onNewFinanceTr
     return adjustment?{...account,balance:money(account.balance+adjustment),lastActivity:'Just now'}:account;
    }));
    setReview(false);setSubmitted(true);setError('');
-   toast.success(text(names[type]+' recorded in preview',banglaActions[type]+' · প্রিভিউতে লেখা হয়েছে'),{description:taka(total)+(selected?' · '+selected.name:'')});
+   toast.success(isSherErpLiveModeActive()?text(names[type]+' recorded',banglaActions[type]+' লেখা হয়েছে'):text(names[type]+' recorded in preview',banglaActions[type]+' · প্রিভিউতে লেখা হয়েছে'),{description:taka(total)+(selected?' · '+selected.name:'')});
    setRows([]);setAmount('');setDiscountInput('');setDiscountReason('');
    setNote('');setAllocation('');
   }catch(e){setError(e instanceof Error?e.message:text('Could not record this transaction.','এই লেনদেন লেখা যায়নি।'));setReview(false);}
@@ -340,7 +341,7 @@ export function CounterWorkspace({accounts,setAccounts,onTransfer,onNewFinanceTr
      {discount>0&&<div className="flex justify-between gap-2"><span>Discount / settlement</span><strong>{taka(discount)}</strong></div>}
      <div className="flex justify-between gap-2 border-t border-border pt-2"><span>{text('Balance after','পরে জের')}</span><strong className={highlight(predicted)}>{taka(predicted)}</strong></div>
     </div>}
-    {submitted&&<div role="status" className="mt-3 rounded-lg border border-success/20 bg-success/5 p-3 text-xs text-success"><CheckCircle2 className="mb-1 size-4"/> {text('Recorded in preview. Ledger balance is updated.','প্রিভিউতে লেখা হয়েছে। হিসাবের জের বদলেছে।')}</div>}
+    {submitted&&<div role="status" className="mt-3 rounded-lg border border-success/20 bg-success/5 p-3 text-xs text-success"><CheckCircle2 className="mb-1 size-4"/> {isSherErpLiveModeActive()?text('Recorded. Ledger balance is updated.','লেনদেন লেখা হয়েছে। হিসাবের জের বদলেছে।'):text('Recorded in preview. Ledger balance is updated.','প্রিভিউতে লেখা হয়েছে। হিসাবের জের বদলেছে।')}</div>}
     {error&&<p role="alert" className="mt-3 rounded-lg border border-danger/30 bg-danger-bg p-3 text-xs text-danger">{error}</p>}
     <Button className="mt-3 w-full" onClick={beginReview} disabled={type==='Bank Transfer'||type==='Expense'?total<=0:dueReduction<=0}>{text('Review '+names[type].toLowerCase(), 'যাচাই করুন: '+banglaActions[type])}</Button>
    </aside>

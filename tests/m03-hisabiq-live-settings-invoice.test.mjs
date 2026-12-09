@@ -303,3 +303,43 @@ test('Priority 1 operational components avoid hardcoded demo dates, demoPermissi
   const voucherAction = readComp('accounts/VoucherActionDialog.tsx');
   assert.match(voucherAction, /isSherErpLiveModeActive/);
 });
+
+test('Medium Priority operational components gate preview and Demo data copy behind isSherErpLiveModeActive', () => {
+  const readComp = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/components/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  for (const rel of [
+    'layout/CashSessionDialog.tsx',
+    'reports/ReportSalesTrend.tsx',
+    'reports/ReportAnalysis.tsx',
+    'reports/ReportOverview.tsx',
+    'purchases/BillDialog.tsx',
+    'purchases/PurchaseSourceDialog.tsx',
+    'finance/CashSessionDetailsDialog.tsx',
+    'finance/CounterWorkspace.tsx',
+    'finance/FinanceRecordDialogs.tsx',
+    'products/BundleEditor.tsx',
+    'parties/PartyExcelImportDialog.tsx',
+    'parties/VendorQuickSettlementDialog.tsx',
+    'import/ImportWizard.tsx',
+    'import/ImportFinishStep.tsx',
+    'pos/CheckoutPanel.tsx',
+    'vendor/VendorTabs.tsx',
+    'vendor/VendorClearDuePanel.tsx',
+    'vendor/VendorV2Cart.tsx',
+  ]) {
+    const src = readComp(rel);
+    assert.match(src, /isSherErpLiveModeActive/, `${rel} should gate preview/demo copy behind isSherErpLiveModeActive`);
+  }
+
+  for (const rel of [
+    'reports/ReportSalesTrend.tsx',
+    'reports/ReportAnalysis.tsx',
+    'reports/ReportOverview.tsx',
+  ]) {
+    const src = readComp(rel);
+    assert.match(src, /Live data/, `${rel} should emit Live data status in live mode`);
+  }
+});

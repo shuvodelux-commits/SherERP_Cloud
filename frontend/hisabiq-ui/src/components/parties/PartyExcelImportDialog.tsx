@@ -10,6 +10,7 @@ import {businessToday} from '../../utils/dateRange.ts';
 import type {PartyRole} from '../../types/erp.ts';
 import type {StagedImportRow} from '../../import/importTypes.ts';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {partyImportErrorText} from '../../i18n/partyImportCopy';
 
 export function PartyExcelImportDialog({open,selectedRole,onClose,onLegacyImport}:{
@@ -60,7 +61,8 @@ export function PartyExcelImportDialog({open,selectedRole,onClose,onLegacyImport
      (errors.length>3?' ('+errors.length+' '+text('errors','ভুল')+')':''));
    }
    const result=commitPartyImportBatch(plan);
-   toast.success(target==='customer'?text('Customer import applied to preview','নমুনা তালিকায় ক্রেতা যোগ হয়েছে'):text('Supplier import applied to preview','নমুনা তালিকায় সরবরাহকারী যোগ হয়েছে'),
+   const liveMode=isSherErpLiveModeActive();
+   toast.success(target==='customer'?(liveMode?text('Customer import applied','ক্রেতা ইমপোর্ট সম্পন্ন হয়েছে'):text('Customer import applied to preview','নমুনা তালিকায় ক্রেতা যোগ হয়েছে')):(liveMode?text('Supplier import applied','সরবরাহকারী ইমপোর্ট সম্পন্ন হয়েছে'):text('Supplier import applied to preview','নমুনা তালিকায় সরবরাহকারী যোগ হয়েছে')),
     {description:result.created+' '+text('created','নতুন')+' · '+result.roleAdded+' '+text('roles added','সম্পর্ক যোগ')+' · '+result.openingSources+' '+text('openings','শুরুর জের')});
    return result;
   }}/>;

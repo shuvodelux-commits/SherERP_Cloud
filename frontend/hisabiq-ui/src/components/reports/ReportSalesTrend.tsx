@@ -12,6 +12,7 @@ import { Panel } from "../Panel";
 import { useUiCopy } from "../../i18n/useUiCopy";
 import { taka, takaCompact } from "../../utils/currency";
 import type { ReportRow } from "../../reports/types";
+import { isSherErpLiveModeActive } from "../../integration/shererp-live-store.ts";
 
 export function ReportSalesTrend({
   rows,
@@ -23,6 +24,7 @@ export function ReportSalesTrend({
   className?: string;
 }) {
   const { text } = useUiCopy();
+  const statusLabel = isSherErpLiveModeActive() ? "Live data" : "Demo data";
   const days = new Map<string, ReportRow[]>();
   for (const row of rows) {
     const entries = days.get(row.date) ?? [];
@@ -44,13 +46,13 @@ export function ReportSalesTrend({
     id: "sales-trend",
     label: text("Sales over time", "সময়ের সঙ্গে বিক্রয়"),
     date: "",
-    status: "Demo data",
+    status: statusLabel,
     values: { amount: trend.reduce((sum, row) => sum + row.amount, 0) },
     children: trend.map((day) => ({
       id: "day-" + day.date,
       label: day.date,
       date: day.date,
-      status: "Demo data",
+      status: statusLabel,
       values: { amount: day.amount },
       children: day.children,
     })),
@@ -94,7 +96,7 @@ export function ReportSalesTrend({
                     id: "day-" + point.date,
                     label: point.date,
                     date: point.date,
-                    status: "Demo data",
+                    status: statusLabel,
                     values: { amount: point.amount },
                     children: point.children,
                   });

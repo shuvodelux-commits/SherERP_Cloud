@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { Plus, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
@@ -748,7 +749,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
           <p>{text('Paid','পরিশোধ')} {taka(paymentTotal)} · {text('Due','বাকি')} {taka(due)}</p>
           <p>{expense ? expense.payee + ' → ' : ''}{party} · {category}</p>
           {expense && <p>{text('Previous amount','আগের টাকা')} {taka(expense.amount)} · {text('Reason','কারণ')}: {correctionReason}</p>}
-          <p className="text-ink-500">{text('Preview only. No bank or backend ledger is posted.','শুধু প্রিভিউ। আসল ব্যাংক বা সার্ভারের খাতায় কোনো লেখা হবে না।')}</p>
+          {!isSherErpLiveModeActive() && <p className="text-ink-500">{text('Preview only. No bank or backend ledger is posted.','শুধু প্রিভিউ। আসল ব্যাংক বা সার্ভারের খাতায় কোনো লেখা হবে না।')}</p>}
         </section>}
 
         <DialogFooter>
@@ -760,7 +761,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
             successLabel={text('Saved','সংরক্ষিত')}
             errorLabel={text('Retry','আবার চেষ্টা করুন')}
             className="min-w-[132px]"
-          >{mode==='purchase'?text('Complete purchase','ক্রয় সম্পন্ন করুন'):expense?review?text('Confirm preview correction','প্রিভিউ সংশোধন নিশ্চিত করুন'):text('Review changes','সংশোধন যাচাই করুন'):review?text('Confirm expense preview','খরচের প্রিভিউ নিশ্চিত করুন'):text('Review expense','খরচ যাচাই করুন')}</Button>
+          >{mode==='purchase'?text('Complete purchase','ক্রয় সম্পন্ন করুন'):expense?review?(isSherErpLiveModeActive()?text('Confirm correction','সংশোধন নিশ্চিত করুন'):text('Confirm preview correction','প্রিভিউ সংশোধন নিশ্চিত করুন')):text('Review changes','সংশোধন যাচাই করুন'):review?(isSherErpLiveModeActive()?text('Confirm expense','খরচ নিশ্চিত করুন'):text('Confirm expense preview','খরচের প্রিভিউ নিশ্চিত করুন')):text('Review expense','খরচ যাচাই করুন')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

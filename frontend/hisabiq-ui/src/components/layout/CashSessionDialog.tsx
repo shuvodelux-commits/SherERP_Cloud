@@ -11,10 +11,12 @@ import {AppSelect} from '../AppSelect';
 import {cashCounterparts,parseCashMinor} from '../../finance/cashSession';
 import {getFinancePreviewSnapshot,subscribeFinancePreview} from '../../data/financePreviewStore';
 import { useUiCopy } from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 export function CashSessionDialog() {
   const { text, showHelper } = useUiCopy();
   const { open, setOpen, sessionOpen, startSession, saveCount, openingCash, expectedCash:expected, sampleMovements, lastCount, revision, businessDate, sessionDate, previousClosing, drawerBalance, canView, canStart, canClose, enabled, startBlocked, mode, busy, error, dayStatus, accounts: serverAccounts, accountsAccess, historyAccess, reopenSession, hasPendingOperation, confirmPendingOperation, refresh } = useCashSession();
+  const isLive = mode === 'connected' || isSherErpLiveModeActive();
   const [counts, setCounts] = useState<Record<number, string>>({});
   const [countMode,setCountMode]=useState<'total'|'notes'>('total');
   const [total,setTotal]=useState('');
@@ -50,7 +52,7 @@ export function CashSessionDialog() {
   const close = async () => {
     if(!hasCount||(diff!==0&&!note.trim()))return;
     if(!await submit(()=>saveCount(counted,note,true,reviewedRevision,operationId)))return;
-    toast.success(mode==='connected'?text('Cash session closed','ক্যাশ সেশন বন্ধ হয়েছে'):text('Cash session closed in preview','নমুনা ক্যাশ সেশন বন্ধ হয়েছে'), {
+    toast.success(isLive?text('Cash session closed','ক্যাশ সেশন বন্ধ হয়েছে'):text('Cash session closed in preview','নমুনা ক্যাশ সেশন বন্ধ হয়েছে'), {
       description: `${text('Counted','গুনে পাওয়া')} ${taka(counted)} · ${diff === 0 ? text('Balanced','মিলেছে') : diff > 0 ? `${text('Extra','বেশি')} ${taka(diff)}` : `${text('Short','কম')} ${taka(-diff)}`}`
     });
   };
@@ -78,11 +80,11 @@ export function CashSessionDialog() {
             <p role="status" className="text-xs text-warning">
               {text('Cash history is currently unavailable; live day status remains authoritative.','পূর্বের ক্যাশ হিসাব এখন দেখা যাচ্ছে না; আজকের সার্ভার অবস্থা সঠিক।')}
             </p>}
-          <DialogDescription>{mode==='connected'?text('Actual drawer count will be posted to the ERP ledger when confirmed.','নিশ্চিত হলে ড্রয়ারের গোনা টাকা মূল খাতায় লেখা হবে।'):text('UI preview only · resets on reload. No backend posting.','শুধু নমুনা · রিলোড করলে মুছে যাবে। সার্ভারে লেনদেন জমা হবে না।')}</DialogDescription></DialogHeader>
+          <DialogDescription>{isLive?text('Actual drawer count will be posted to the ERP ledger when confirmed.','নিশ্চিত হলে ড্রয়ারের গোনা টাকা মূল খাতায় লেখা হবে।'):text('UI preview only · resets on reload. No backend posting.','শুধু নমুনা · রিলোড করলে মুছে যাবে। সার্ভারে লেনদেন জমা হবে না।')}</DialogDescription></DialogHeader>
         {recoveryAction}
         <p className="text-xs text-ink-500">{text('Business date','ব্যবসার তারিখ')}: {businessDate}</p>
         <p className="rounded-lg bg-ink-50 p-3 text-sm">{mode==='connected'?text('Current drawer ledger balance: ','ড্রয়ারের বর্তমান খাতার জের: ')+taka(drawerBalance):previousClosing===null?text('No previous cash session. Initial drawer balance is ৳0.','আগের ক্যাশ সেশন নেই। ড্রয়ারের প্রাথমিক জের ৳০।'):text('Previous actual counted close: ','আগের গুনে পাওয়া শেষ জের: ')+taka(previousClosing)}</p>
-        {(!enabled||!canView||!canStart||startBlocked)&&<p role="status" className="text-sm text-warning">{!enabled?text('Cash sessions are disabled in Settings.','সেটিংসে ক্যাশ সেশন বন্ধ রয়েছে।'):startBlocked?(mode==='connected'?text('Close the earlier day or reopen today if permitted.','আগের দিন বন্ধ করুন অথবা অনুমতি থাকলে আজকের দিন পুনরায় খুলুন।'):text('This business date is closed. Reopening is unavailable in preview.','এই ব্যবসার দিন বন্ধ হয়েছে। নমুনায় আবার খোলা যাবে না।')):text('You do not have permission to start a cash session.','ক্যাশ সেশন শুরুর অনুমতি নেই।')}</p>}
+        {(!enabled||!canView||!canStart||startBlocked)&&<p role="status" className="text-sm text-warning">{!enabled?text('Cash sessions are disabled in Settings.','সেটিংসে ক্যাশ সেশন বন্ধ রয়েছে।'):startBlocked?(isLive?text('Close the earlier day or reopen today if permitted.','আগের দিন বন্ধ করুন অথবা অনুমতি থাকলে আজকের দিন পুনরায় খুলুন।'):text('This business date is closed. Reopening is unavailable in preview.','এই ব্যবসার দিন বন্ধ হয়েছে। নমুনায় আবার খোলা যাবে না।')):text('You do not have permission to start a cash session.','ক্যাশ সেশন শুরুর অনুমতি নেই।')}</p>}
         <label className="block text-sm font-medium text-ink">{text('Opening cash','শুরুর টাকা')}
           <Input aria-label={text('Opening cash','শুরুর টাকা')} autoFocus inputMode="decimal" value={float} onChange={e=>setFloat(e.target.value)} className="mt-1.5 text-right" aria-invalid={float!==''&&openingMinor===null} aria-describedby="cash-opening-help" />
         </label>
@@ -100,7 +102,7 @@ export function CashSessionDialog() {
         {(failure||error)&&<p role="alert" className="text-sm text-danger">{text('Could not save. Review your input and try again.','সংরক্ষণ হয়নি। তথ্য যাচাই করে আবার চেষ্টা করুন।')} <span>{failure||error}</span></p>}
         {mode==='connected'&&dayStatus?.todaySession?.status==='CLOSED'&&dayStatus.canReopenToday&&<label className="block text-sm font-medium">{text('Reason to reopen','পুনরায় খোলার কারণ')}<Input className="mt-1.5" value={reopenReason} onChange={event=>setReopenReason(event.target.value)} maxLength={500}/></label>}
         <DialogFooter><Button variant="outline" onClick={()=>setOpen(false)}>{text('Cancel','বাতিল')}</Button>
-          <Button disabled={busy||!canStart||startBlocked||openingMinor===null||(difference!==0&&!counterpart)} onClick={async()=>{if(await submit(()=>startSession(float,counterpart,note,reviewedRevision,operationId)))toast.success(mode==='connected'?text('Cash session started','ক্যাশ সেশন শুরু হয়েছে'):text('Cash session started in preview','নমুনায় ক্যাশ সেশন শুরু হয়েছে'));}}><Unlock className="size-4"/>{text('Start session','সেশন শুরু করুন')}</Button>{mode==='connected'&&dayStatus?.todaySession?.status==='CLOSED'&&dayStatus.canReopenToday&&<Button disabled={busy||!reopenReason.trim()} onClick={async()=>{if(await submit(()=>reopenSession(reopenReason)))toast.success(text('Cash day reopened','ক্যাশের দিন পুনরায় খোলা হয়েছে'));}}>{text('Reopen day','দিন পুনরায় খুলুন')}</Button>}</DialogFooter>
+          <Button disabled={busy||!canStart||startBlocked||openingMinor===null||(difference!==0&&!counterpart)} onClick={async()=>{if(await submit(()=>startSession(float,counterpart,note,reviewedRevision,operationId)))toast.success(isLive?text('Cash session started','ক্যাশ সেশন শুরু হয়েছে'):text('Cash session started in preview','নমুনায় ক্যাশ সেশন শুরু হয়েছে'));}}><Unlock className="size-4"/>{text('Start session','সেশন শুরু করুন')}</Button>{mode==='connected'&&dayStatus?.todaySession?.status==='CLOSED'&&dayStatus.canReopenToday&&<Button disabled={busy||!reopenReason.trim()} onClick={async()=>{if(await submit(()=>reopenSession(reopenReason)))toast.success(text('Cash day reopened','ক্যাশের দিন পুনরায় খোলা হয়েছে'));}}>{text('Reopen day','দিন পুনরায় খুলুন')}</Button>}</DialogFooter>
       </DialogContent></Dialog>;
   }
 
@@ -112,7 +114,7 @@ export function CashSessionDialog() {
             <Wallet className="size-4 text-teal-600" /> {text('Cash reconciliation','ক্যাশ মিলানো')}
             {showHelper && <span className="font-bn text-sm font-normal text-ink-500">ক্যাশ মিলানো</span>}
           </DialogTitle>
-          <DialogDescription>{mode==='connected'?text('Confirmed drawer values come from the ERP. Count or close only after server acknowledgement.','ক্যাশের জের সার্ভার থেকে আসে। নিশ্চিত না হওয়া পর্যন্ত গণনা/বন্ধ করা সম্পন্ন হবে না।'):text('UI preview only · counts stay until reload; sales and payments are not connected.','শুধু নমুনা · রিলোড করলে গণনার তথ্য মুছে যাবে; বিক্রি ও পেমেন্টের সাথে যুক্ত নয়।')}</DialogDescription>
+          <DialogDescription>{isLive?text('Confirmed drawer values come from the ERP. Count or close only after server acknowledgement.','ক্যাশের জের সার্ভার থেকে আসে। নিশ্চিত না হওয়া পর্যন্ত গণনা/বন্ধ করা সম্পন্ন হবে না।'):text('UI preview only · counts stay until reload; sales and payments are not connected.','শুধু নমুনা · রিলোড করলে গণনার তথ্য মুছে যাবে; বিক্রি ও পেমেন্টের সাথে যুক্ত নয়।')}</DialogDescription>
         </DialogHeader>
         {recoveryAction}
 
@@ -188,7 +190,7 @@ export function CashSessionDialog() {
             variant="outline"
             onClick={async () => {
               if(!await submit(()=>saveCount(counted,note,false,reviewedRevision,operationId)))return;
-              toast.success(mode==='connected'?text('Count saved on this device only — not posted','গণনা শুধু ডিভাইসে সংরক্ষিত — খাতায় লেখা হয়নি'):text('Count saved in preview','নমুনা গণনা সংরক্ষিত'), { description: `${text('Counted','গুনে পাওয়া')} ${taka(counted)}` });
+              toast.success(isLive?text('Count saved on this device only — not posted','গণনা শুধু ডিভাইসে সংরক্ষিত — খাতায় লেখা হয়নি'):text('Count saved in preview','নমুনা গণনা সংরক্ষিত'), { description: `${text('Counted','গুনে পাওয়া')} ${taka(counted)}` });
             }}>
             
             {text('Save count','গণনা সংরক্ষণ করুন')}

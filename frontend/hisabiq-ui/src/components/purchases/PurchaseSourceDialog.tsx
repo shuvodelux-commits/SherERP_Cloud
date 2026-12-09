@@ -13,11 +13,13 @@ import {calculatePurchaseCheckout} from '../../utils/purchaseCheckout';
 import {businessToday} from '../../utils/dateRange';
 import {taka} from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import type {Purchase,PaymentSplit} from '../../types/erp';
 
 type Mode='correction'|'payment'|'return';
 export function PurchaseSourceDialog({purchase,mode,onClose,onSaved}:{purchase:Purchase;mode:Mode;onClose:()=>void;onSaved:(purchase:Purchase)=>void}){
  const {text}=useUiCopy();
+ const liveMode=isSherErpLiveModeActive();
  const history=availablePurchaseEvents();const position=purchasePosition(purchase,history);
  const [reason,setReason]=useState('');const [date,setDate]=useState(businessToday);const [error,setError]=useState('');
  const [settlement,setSettlement]=useState<'credit'|'cash'>('credit');
@@ -48,7 +50,7 @@ export function PurchaseSourceDialog({purchase,mode,onClose,onSaved}:{purchase:P
   }catch(e){setError(e instanceof Error?e.message:text('Could not save this preview.','প্রিভিউ সংরক্ষণ করা যায়নি।'));setReview(false);}
  };
  return <Dialog open onOpenChange={value=>!value&&onClose()}><DialogContent role="dialog" aria-modal="true" aria-label={title} className="max-h-[94dvh] w-[min(98vw,1440px)] max-w-[1440px] overflow-y-auto p-3 sm:p-5">
-  <DialogHeader><DialogTitle>{title} · {purchase.ref}</DialogTitle><DialogDescription>{text('UI preview only · original bill and audit history are retained. Backend stock, bank and ledger posting is not connected.','শুধু প্রিভিউ। আগের বিল ও পরিবর্তনের ইতিহাস থাকবে; আসল স্টক, ব্যাংক বা খাতায় কোনো লেখা হবে না।')}</DialogDescription></DialogHeader>
+  <DialogHeader><DialogTitle>{title} · {purchase.ref}</DialogTitle><DialogDescription>{liveMode?text('Original bill and audit history are retained when this update is saved.','এই পরিবর্তন সংরক্ষণ হলে আগের বিল ও পরিবর্তনের ইতিহাস সংরক্ষিত থাকবে।'):text('UI preview only · original bill and audit history are retained. Backend stock, bank and ledger posting is not connected.','শুধু প্রিভিউ। আগের বিল ও পরিবর্তনের ইতিহাস থাকবে; আসল স্টক, ব্যাংক বা খাতায় কোনো লেখা হবে না।')}</DialogDescription></DialogHeader>
   <div className="space-y-3">
    <p className="text-sm text-ink">{purchase.supplier} · {text('Supplier due','সরবরাহকারীকে দেনা')} {taka(position.due)} · {text('Credit','অগ্রিম জমা')} {taka(position.credit)}</p>
    <label className="block text-xs font-medium text-ink">{text('Reason / reference · কারণ','কারণ / রেফারেন্স')}<Input aria-label={text("Purchase action reason","ক্রয় পরিবর্তনের কারণ")} value={reason} onChange={e=>{setReason(e.target.value);setReview(false);}}/></label>
