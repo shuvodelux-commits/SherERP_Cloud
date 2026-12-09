@@ -380,3 +380,46 @@ test('Settings UI removes hidden Advanced toggles and provides Bangla SettingInf
     assert.match(src, /SettingInfoTooltip/, `${rel} should render Bangla info tooltips`);
   }
 });
+
+test('PR1: Parties opening edit/delete, mobile bottom action sheet, slim mobile TopBar, and module FeedbackState empty states', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  // Opening balance supports view, edit, and delete/reverse
+  const partyActions = readUi('utils/partyActions.ts');
+  assert.match(partyActions, /opening:\s*\{group:'accounts',actions:\['view','edit','delete'\]\}/);
+
+  const partyStore = readUi('data/partyPreviewStore.ts');
+  assert.match(partyStore, /isOpeningRecord/);
+
+  const liveStore = readUi('integration/shererp-live-store.ts');
+  assert.match(liveStore, /command\.type === 'reverse-source'/);
+
+  // Mobile bottom action sheet for Party Ledger rows & slim mobile TopBar
+  const rowActions = readUi('components/parties/PartyLedgerRowActions.tsx');
+  assert.match(rowActions, /data-mobile-action-sheet/);
+  assert.match(rowActions, /PartyActionSheet/);
+
+  const topBar = readUi('components/layout/TopBar.tsx');
+  assert.match(topBar, /hidden md:block[\s\S]*?<SababTopNavStrip \/>/);
+
+  // Upgraded bilingual FeedbackState wired across active modules
+  const feedback = readUi('components/FeedbackState.tsx');
+  assert.match(feedback, /titleBn\?:/);
+  assert.match(feedback, /secondaryAction\?:/);
+
+  for (const rel of [
+    'pages/Parties.tsx',
+    'pages/Products.tsx',
+    'pages/Purchases.tsx',
+    'pages/Expenses.tsx',
+    'pages/Daybook.tsx',
+    'pages/Vendors.tsx',
+    'pages/Quotations.tsx',
+  ]) {
+    const src = readUi(rel);
+    assert.match(src, /<FeedbackState/, `${rel} should render bilingual FeedbackState for empty/no-results states`);
+  }
+});

@@ -6,6 +6,7 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '.
 import {PurchaseSourceDialog} from '../components/purchases/PurchaseSourceDialog';
 import {purchasePosition,sourceEditable,sourceReturnable} from '../utils/purchaseSource';
 import { useEffect, useMemo, useState } from 'react';
+import { FeedbackState } from '../components/FeedbackState';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRowFlash } from '../hooks/useRowFlash';
 import {
@@ -893,7 +894,21 @@ function PreviewPurchases() {
                     </TableRow>
                   );
                 })}
-                {!filteredPurchases.length && <TableRow><TableCell colSpan={9} className="py-8 text-center text-sm text-ink-500">{text('No purchases match these filters.','কোনো ক্রয় মেলেনি।')} <button onClick={resetFilters} className="text-teal-700 underline">{text('Reset filters','ফিল্টার মুছুন')}</button></TableCell></TableRow>}
+                {!filteredPurchases.length && (
+                  <TableRow>
+                    <TableCell colSpan={9} className="p-0">
+                      <FeedbackState
+                        compact
+                        kind={purchases.length === 0 ? 'empty' : 'no-results'}
+                        title={purchases.length === 0 ? text('No purchases yet', 'এখনো কোনো ক্রয় নেই') : text('No purchases match', 'কোনো ক্রয় মেলেনি')}
+                        titleBn={purchases.length === 0 ? 'নতুন ক্রয় এন্ট্রি করলে স্টক ও সরবরাহকারীর হিসাব এখানে দেখাবে।' : 'ফিল্টার বা তারিখ পরিবর্তন করে দেখুন।'}
+                        action={purchases.length === 0
+                          ? { label: text('New purchase', 'নতুন ক্রয়'), onClick: () => navigate('/app/purchases/new') }
+                          : { label: text('Reset filters', 'ফিল্টার মুছুন'), onClick: resetFilters }}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           </>

@@ -3,6 +3,7 @@ import { ArrowDownLeft, ArrowDownToLine, ArrowUpRight, CalendarClock, Printer, W
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { Input } from '../components/Input';
 import {downloadReport,printReport} from '../utils/reportOutput';
@@ -329,13 +330,21 @@ export function Daybook() {
               ))}
               {!filtered.length && (
                 <TableRow>
-                  <TableCell colSpan={4} className="py-14 text-center lg:hidden">
-                    <p className="text-sm font-medium text-ink">{text('No transactions found','কোনো লেনদেন নেই')}</p>
-                    <p data-table-helper="" className="mt-1 font-bn text-xs text-ink-400">এই তারিখ বা ফিল্টারে কোনো লেনদেন নেই</p>
+                  <TableCell colSpan={4} className="p-0 lg:hidden">
+                    <FeedbackState
+                      compact
+                      kind="empty"
+                      title={text('No transactions found','কোনো লেনদেন নেই')}
+                      titleBn="এই তারিখ বা ফিল্টারে কোনো লেনদেন নেই।"
+                    />
                   </TableCell>
-                  <TableCell colSpan={11} className="hidden py-14 text-center lg:table-cell">
-                    <p className="text-sm font-medium text-ink">{text('No transactions found','কোনো লেনদেন নেই')}</p>
-                    <p data-table-helper="" className="mt-1 font-bn text-xs text-ink-400">এই তারিখ বা ফিল্টারে কোনো লেনদেন নেই</p>
+                  <TableCell colSpan={11} className="hidden p-0 lg:table-cell">
+                    <FeedbackState
+                      compact
+                      kind="empty"
+                      title={text('No transactions found','কোনো লেনদেন নেই')}
+                      titleBn="এই তারিখ বা ফিল্টারে কোনো লেনদেন নেই।"
+                    />
                   </TableCell>
                 </TableRow>
               )}

@@ -650,7 +650,9 @@ export function TopBar() {
         </div>
       </div>
 
-      <SababTopNavStrip />
+      <div className="hidden md:block">
+        <SababTopNavStrip />
+      </div>
     </header>
     {connectedAuth && (
       <Dialog

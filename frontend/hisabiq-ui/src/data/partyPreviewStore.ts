@@ -363,10 +363,10 @@ export function dispatchPartyPreview(command:PartyPreviewCommand,accounts:readon
     const original=sources.find(row=>row.id===command.sourceId);
     if(!original)throw new Error('Original source record was not found.');
     if(original.status!=='Active')throw new Error('Source is already reversed or inactive.');
-    // Only preview-created payment/refund sources may be changed here; Sales,
-    // Purchases and legacy opening records have their own source editors.
-    if(!/^party-(payment|refund|finance):/.test(original.id)||
-      !['customer-payment','supplier-payment','customer-credit-refund','supplier-credit-refund','finance'].includes(original.kind))
+    // Allow reversing/editing party payments, refunds, finance entries, and opening balances.
+    const isOpeningRecord = original.kind === 'opening' || isPartyOpening(original);
+    if(!isOpeningRecord && (!/^party-(payment|refund|finance):/.test(original.id)||
+      !['customer-payment','supplier-payment','customer-credit-refund','supplier-credit-refund','finance'].includes(original.kind)))
       throw new Error('Original source action is not allowed from the Party preview.');
     if(!command.reason.trim())throw new Error('An audit reason is required.');
     let updated:PartySourceRecord;

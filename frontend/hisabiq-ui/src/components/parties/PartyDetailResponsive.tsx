@@ -121,6 +121,10 @@ export function PartyDetailResponsive({
      onOpenVendorWork?.(vendorSide==='payable'?'taken':'given',row.sourceId);return;
     }
     if(action==='view'){setViewedRow(row);return;}
+    if(row.source==='opening'){
+      if(action==='edit'){setOpeningOpen(true);return;}
+      if(action==='delete'||action==='reverse'){setEditorMode('reverse');setEditorRow(row);return;}
+    }
     if((action==='edit'||action==='delete'||action==='reverse')&&
        /^party-(payment|refund|finance):/.test(row.sourceId??'')){
       setEditorMode(action==='edit'?'edit':'reverse');setEditorRow(row);return;
@@ -403,7 +407,7 @@ export function PartyDetailResponsive({
         </div>
       </PartyActionSheet>
 
-      <MotionTabList className="sticky top-14 z-20 flex gap-1 overflow-x-auto border-b border-border bg-card px-3 scrollbar-thin md:static md:z-auto" role="tablist">
+      <MotionTabList className="sticky top-14 z-20 flex gap-1 overflow-x-auto border-b border-border bg-card px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:static md:z-auto" role="tablist">
         {tabs.map((t) =>
         <button
           key={t.id}

@@ -6,6 +6,7 @@ import {sourceDeleteAuthority} from '../deletion/authority';
 import {SourceDeleteAction} from '../deletion/SourceDeleteAction';
 import { MotionTabList, MotionTabIndicator } from '../motion/MotionTabList';
 import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
+import { FeedbackState } from '../components/FeedbackState';
 import { useMemo, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -350,7 +351,21 @@ export function Expenses() {
                     </TableRow>
                   );
                 })}
-                {!filteredExpenses.length && <TableRow><TableCell colSpan={9} className="py-8 text-center text-sm text-ink-500">{text('No expenses match these filters.','কোনো খরচ মেলেনি।')} <button className="text-teal-700 underline" onClick={resetFilters}>{text('Reset filters','ফিল্টার মুছুন')}</button></TableCell></TableRow>}
+                {!filteredExpenses.length && (
+                  <TableRow>
+                    <TableCell colSpan={9} className="p-0">
+                      <FeedbackState
+                        compact
+                        kind={expenses.length === 0 ? 'empty' : 'no-results'}
+                        title={expenses.length === 0 ? text('No expenses yet', 'এখনো কোনো খরচ নেই') : text('No expenses match', 'কোনো খরচ মেলেনি')}
+                        titleBn={expenses.length === 0 ? 'দোকানের দৈনন্দিন খরচ যোগ করলে এখানে দেখাবে।' : 'অন্য তারিখ বা ফিল্টার দিয়ে খুঁজুন।'}
+                        action={expenses.length === 0
+                          ? { label: text('Add expense', 'খরচ যোগ করুন'), onClick: () => { setEditing(null); setOpen(true); } }
+                          : { label: text('Reset filters', 'ফিল্টার মুছুন'), onClick: resetFilters }}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
               </Table>
             </div>
