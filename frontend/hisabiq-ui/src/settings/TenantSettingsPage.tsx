@@ -227,6 +227,7 @@ function Fields({
               label={field.label}
               bn={field.bn}
               language={language}
+              hintBn={field.hintBn || field.bn}
               hint={`${field.hint}${field.live ? " Connected in this UI." : ""}`}
             >
               {(id, descriptionId) => {
@@ -568,26 +569,23 @@ export function SettingsPageContent({
               {personal.language === "Bangla" ? info.bn : info.label}
               {personal.language === "English + Bangla" && <span lang="bn" className="ml-2 font-bn text-[11px] font-normal text-ink-400">{info.bn}</span>}
             </h2>
-            <p className="mt-0.5 text-xs text-ink-500">{info.description}</p>
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-600">
-              <input type="checkbox" className="size-4 accent-teal-600" checked={personal.mode === "Advanced"} onChange={(event) => updatePersonal({ mode: event.target.checked ? "Advanced" : "Simple" })}/>
-              Show advanced options
-            </label>
-            <label className="min-w-[155px] space-y-1 text-[11px] text-ink-600">
-              <span className="block">Preview employee access</span>
-              <AppSelect
-                label="Demo employee access"
-                value={actorId}
-                onChange={(id) => requestChange(() => setActorId(id))}
-                options={state.sections.team.employees.map((e) => ({
-                  value: e.id,
-                  label: e.name + (!e.active ? " · Disabled" : ""),
-                }))}
-              />
-            </label>
-          </div>
+          {!isSherErpLiveModeActive() && (
+            <div className="flex min-w-0 flex-wrap items-center gap-3">
+              <label className="min-w-[155px] space-y-1 text-[11px] text-ink-600">
+                <span className="block">Preview employee access</span>
+                <AppSelect
+                  label="Demo employee access"
+                  value={actorId}
+                  onChange={(id) => requestChange(() => setActorId(id))}
+                  options={state.sections.team.employees.map((e) => ({
+                    value: e.id,
+                    label: e.name + (!e.active ? " · Disabled" : ""),
+                  }))}
+                />
+              </label>
+            </div>
+          )}
         </section>
       )}
       {!hideHeader && <header className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-start md:justify-between">
@@ -691,37 +689,20 @@ export function SettingsPageContent({
               </div>
             )}
           </div>
-          <label className="min-w-0 space-y-1 text-[11px] font-medium text-ink-600">
-            Preview as
-            <AppSelect
-              label="Demo employee access"
-              value={actorId}
-              onChange={(id) => requestChange(() => setActorId(id))}
-              options={state.sections.team.employees.map((e) => ({
-                value: e.id,
-                label: e.name + (!e.active ? " · Disabled" : ""),
-              }))}
-            />
-          </label>
-          <fieldset className="flex rounded-lg border border-border bg-card p-1">
-            <legend className="sr-only">Settings mode</legend>
-            {(["Simple", "Advanced"] as const).map((mode) => (
-              <label
-                key={mode}
-                className={`cursor-pointer rounded-md px-3 py-2 text-xs font-medium ${personal.mode === mode ? "bg-accent text-accent-foreground" : "text-ink-600"}`}
-              >
-                <input
-                  className="mr-1.5 size-3"
-                  type="radio"
-                  name="settings-mode"
-                  value={mode}
-                  checked={personal.mode === mode}
-                  onChange={() => updatePersonal({ mode })}
-                />
-                {mode}
-              </label>
-            ))}
-          </fieldset>
+          {!isSherErpLiveModeActive() && (
+            <label className="min-w-0 space-y-1 text-[11px] font-medium text-ink-600">
+              Preview as
+              <AppSelect
+                label="Demo employee access"
+                value={actorId}
+                onChange={(id) => requestChange(() => setActorId(id))}
+                options={state.sections.team.employees.map((e) => ({
+                  value: e.id,
+                  label: e.name + (!e.active ? " · Disabled" : ""),
+                }))}
+              />
+            </label>
+          )}
         </div>
       </header>}
       <div className={embedded ? "min-w-0" : "grid min-w-0 items-start gap-4 lg:grid-cols-[280px_minmax(0,1fr)]"}>
@@ -821,7 +802,7 @@ export function SettingsPageContent({
                     language={personal.language}
                     value={draft as SettingsSections["team"]}
                     disabled={!editable}
-                    advanced={personal.mode === "Advanced"}
+                    advanced={true}
                     onChange={setDraft}
                   />
               ) : section === "interface" ? (
@@ -920,14 +901,14 @@ export function SettingsPageContent({
                       )}
                     </SettingsField>
                   </SettingCard>
-                  {personal.mode === "Advanced" && (
-                    <SettingCard title="Advanced display preferences">
-                      <div className="grid gap-5 md:grid-cols-2">
-                        <SettingsField
-                          label="Table density"
-                          bn="টেবিলের ঘনত্ব"
-                          hint="Changes row spacing across this business workspace."
-                        >
+                  <SettingCard title="Display preferences" titleBn="ডিসপ্লে পছন্দ">
+                    <div className="grid gap-5 md:grid-cols-2">
+                      <SettingsField
+                        label="Table density"
+                        bn="টেবিলের ঘনত্ব"
+                        hintBn="তালিকা ও টেবিলের সারিগুলোর মাঝে ফাঁকা জায়গা কম বা বেশি করুন।"
+                        hint="Changes row spacing across this business workspace."
+                      >
                           {(id) => (
                             <AppSelect
                               id={id}
@@ -947,6 +928,7 @@ export function SettingsPageContent({
                         <SettingsField
                           label="Financial terminology"
                           bn="হিসাবের ভাষা"
+                          hintBn="ক্যাশবুক ও ডে-বুকে সহজ শব্দ নাকি হিসাববিজ্ঞানের শব্দ দেখাবে।"
                           hint="Uses the existing finance and daybook terminology preference."
                         >
                           {(id) => (
@@ -974,6 +956,7 @@ export function SettingsPageContent({
                         <SettingsField
                           label="Transaction date display"
                           bn="লেনদেনের তারিখ"
+                          hintBn="ডে-বুকে লেনদেনের তারিখ নাকি এন্ট্রি করার তারিখ দেখাবে।"
                           hint="Uses the existing daybook date display preference."
                         >
                           {(id) => (
@@ -1000,7 +983,6 @@ export function SettingsPageContent({
                         </SettingsField>
                       </div>
                     </SettingCard>
-                  )}
                 </>
               ) : section === "business" ? (
                 <>
@@ -1068,8 +1050,7 @@ export function SettingsPageContent({
                             </p>
                             <Fields
                               fields={(settingsFields.business ?? []).filter(field =>
-                                ["nameBn", "registration"].includes(field.key) &&
-                                (!field.advanced || personal.mode === "Advanced")
+                                ["nameBn", "registration"].includes(field.key)
                               )}
                               value={draft}
                               onChange={setDraft}
@@ -1083,14 +1064,10 @@ export function SettingsPageContent({
                         <SettingCard
                           title={group.label}
                           titleBn={group.bn}
-                          description={group.id === "contact"
-                            ? "Additional business contact details used where supported."
-                            : "Use your existing business logo on receipts and invoices."}
                         >
                           <Fields
                             fields={(settingsFields.business ?? []).filter(field =>
-                              businessFieldGroup(field.key) === group.id &&
-                              (!field.advanced || personal.mode === "Advanced")
+                              businessFieldGroup(field.key) === group.id
                             )}
                             value={draft}
                             onChange={setDraft}
@@ -1109,18 +1086,6 @@ export function SettingsPageContent({
                     <SettingCard
                       title="Sales & POS"
                       titleBn="বিক্রি ও পিওএস"
-                      description="Checkout defaults and sale policy."
-                      actions={
-                        <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-600">
-                          <input
-                            type="checkbox"
-                            className="size-4 accent-teal-600"
-                            checked={personal.mode === "Advanced"}
-                            onChange={(event) => updatePersonal({ mode: event.target.checked ? "Advanced" : "Simple" })}
-                          />
-                          Show advanced options
-                        </label>
-                      }
                     >
                       <div data-settings-sales-core className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
                         <Fields
@@ -1160,59 +1125,34 @@ export function SettingsPageContent({
                           language={personal.language} onReading={setReadingLogo}
                         />
                       </div>
-                      {personal.mode === "Advanced" && (
-                        <div data-settings-sales-advanced className="space-y-4 border-t border-ink-100 pt-4">
-                          <p className="text-xs font-medium text-ink-600">
-                            Advanced sale policies
-                            <span lang="bn" className="ml-2 font-bn font-normal text-ink-400">বিক্রির বিশেষ নিয়ম</span>
-                          </p>
-                          <label className="flex items-start gap-3">
-                            <input
-                              type="checkbox"
-                              aria-label="Allow selling when stock is zero (not connected)"
-                              className="mt-1 size-4 accent-teal-600"
-                              checked={false}
-                              disabled
-                            />
-                            <span className="min-w-0">
-                              <span className="block text-[13px] font-medium text-ink">Allow selling when stock is zero</span>
-                              <span className="mt-1 block text-xs leading-relaxed text-ink-500">
-                                Not a global toggle in HisabIQ. The POS shortage workflow offers Own Stock, Negative Sale or Vendor when necessary.
-                              </span>
-                            </span>
-                          </label>
-                          <Fields
-                            fields={(settingsFields.sales ?? []).filter(field =>
-                              ["shortage", "priceOverride", "discountLimit", "returnDays"].includes(field.key)
-                            )}
-                            value={draft} onChange={setDraft} disabled={!editable}
-                            language={personal.language} onReading={setReadingLogo}
-                          />
-                          <p className="text-xs text-ink-500">
-                            The price, discount and return limits here are policy previews; they do not grant additional user permissions or change historical sales.
-                          </p>
-                        </div>
-                      )}
+                      <div data-settings-sales-policies className="space-y-4 border-t border-ink-100 pt-4">
+                        <p className="text-xs font-medium text-ink-600">
+                          Sale policies
+                          <span lang="bn" className="ml-2 font-bn font-normal text-ink-400">বিক্রির নিয়ম</span>
+                        </p>
+                        <Fields
+                          fields={(settingsFields.sales ?? []).filter(field =>
+                            ["shortage", "priceOverride", "discountLimit", "returnDays"].includes(field.key)
+                          )}
+                          value={draft} onChange={setDraft} disabled={!editable}
+                          language={personal.language} onReading={setReadingLogo}
+                        />
+                      </div>
                     </SettingCard>
                   )}
                   {(section !== "sales" && (section !== "invoices" ||
                     (activeSubsection === "invoice" &&
-                      (settingsFields.invoices || []).some(
-                        (f) =>
-                          !f.advanced &&
-                          ["prefix", "copies", "showPurchaseCost"].includes(
-                            f.key,
-                          ),
+                      (settingsFields.invoices || []).some((f) =>
+                        ["prefix", "copies", "showPurchaseCost"].includes(f.key),
                       )))) && (
-                    <SettingCard title={info.label} titleBn={info.bn} description={info.description}>
+                    <SettingCard title={info.label} titleBn={info.bn}>
                       <Fields
                         fields={(settingsFields[section] || []).filter(
                           (f) =>
-                            !f.advanced &&
-                            (section !== "invoices" ||
-                              ["prefix", "copies", "showPurchaseCost"].includes(
-                                f.key,
-                              )),
+                            section !== "invoices" ||
+                            ["prefix", "copies", "showPurchaseCost"].includes(
+                              f.key,
+                            ),
                         )}
                         value={draft}
                         onChange={setDraft}
@@ -1222,31 +1162,6 @@ export function SettingsPageContent({
                       />
                     </SettingCard>
                   )}
-                  {personal.mode === "Advanced" &&
-                    section !== "sales" &&
-                    (section !== "invoices" ||
-                      activeSubsection === "invoice") &&
-                    (settingsFields[section] || []).some((f) => f.advanced) && (
-                      <SettingCard title="Advanced settings">
-                        <Fields
-                          fields={(settingsFields[section] || []).filter(
-                            (f) =>
-                              f.advanced &&
-                              (section !== "invoices" ||
-                                [
-                                  "prefix",
-                                  "copies",
-                                  "showPurchaseCost",
-                                ].includes(f.key)),
-                          )}
-                          value={draft}
-                          onChange={setDraft}
-                          disabled={!editable}
-                          language={personal.language}
-                          onReading={setReadingLogo}
-                        />
-                      </SettingCard>
-                    )}
                   {section === "products" && (
                     <div className="flex flex-wrap gap-2">
                       <Link
@@ -1373,16 +1288,6 @@ export function SettingsPageContent({
                     </SettingCard>
                   )}
                 </>
-              )}
-              {personal.mode === "Simple" && section !== "team" && (
-                <button
-                  type="button"
-                  className="flex items-center gap-2 text-xs text-teal-700 hover:underline"
-                  onClick={() => updatePersonal({ mode: "Advanced" })}
-                >
-                  <Settings2 className="size-4" />
-                  Show advanced options
-                </button>
               )}
               {error && (
                 <p
@@ -1550,7 +1455,6 @@ export function TenantSettingsPage() {
   const { state, actorId } = useTenantSettings();
   const [magicDirty, setMagicDirty] = useState(false);
   const [invoiceStudioDirty, setInvoiceStudioDirty] = useState(false);
-  const [showNumberingAndReports, setShowNumberingAndReports] = useState(false);
   const [interfaceMagicDirty, setInterfaceMagicDirty] = useState(false);
   const [teamMagicDirty, setTeamMagicDirty] = useState(false);
   const [pendingMagicUrl, setPendingMagicUrl] = useState<string | null>(null);
@@ -1638,24 +1542,12 @@ export function TenantSettingsPage() {
                 canEdit={canManage(state, actorId, 'invoices')}
                 onDirtyChange={setInvoiceStudioDirty}
               />
-              <section className="rounded-xl border border-border bg-card p-3">
-                <button
-                  type="button"
-                  aria-expanded={showNumberingAndReports}
-                  onClick={() => setShowNumberingAndReports(value => !value)}
-                  className="flex w-full items-center justify-between gap-3 rounded-md px-2 py-2 text-left text-[13px] font-semibold text-ink hover:bg-ink-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
-                >
-                  <span>
-                    Document numbering, ledger &amp; report designs
-                    <span lang="bn" className="ml-2 font-bn text-[11px] font-normal text-ink-500">নম্বর, খাতা ও রিপোর্ট</span>
-                  </span>
-                  <span className="shrink-0 text-xs font-medium text-teal-700">{showNumberingAndReports ? 'Hide' : 'Edit'}</span>
-                </button>
-                {showNumberingAndReports && (
-                  <div className="border-t border-border pt-3" data-settings-live-document-controls>
-                    <SettingsPageContent key="invoices-numbering" sectionOverride="invoices" embedded hideHeader />
-                  </div>
-                )}
+              <section className="space-y-3 rounded-xl border border-border bg-card p-4" data-settings-live-document-controls>
+                <h2 className="text-[13px] font-semibold text-ink">
+                  Document numbering, ledger &amp; report designs
+                  <span lang="bn" className="ml-2 font-bn text-[11px] font-normal text-ink-500">নম্বর, খাতা ও রিপোর্ট</span>
+                </h2>
+                <SettingsPageContent key="invoices-numbering" sectionOverride="invoices" embedded hideHeader />
               </section>
             </div>
           ) : activeId === 'team' ? (

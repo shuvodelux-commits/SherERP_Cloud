@@ -343,3 +343,40 @@ test('Medium Priority operational components gate preview and Demo data copy beh
     assert.match(src, /Live data/, `${rel} should emit Live data status in live mode`);
   }
 });
+
+test('Settings UI removes hidden Advanced toggles and provides Bangla SettingInfoTooltip explanations', () => {
+  const readSettings = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/settings/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const uiSrc = readSettings('ui.tsx');
+  assert.match(uiSrc, /export function SettingInfoTooltip/);
+  assert.match(uiSrc, /data-settings-info-tooltip/);
+  assert.match(uiSrc, /role="tooltip"/);
+
+  const fieldsSrc = readSettings('fields.ts');
+  assert.match(fieldsSrc, /hintBn\?:/);
+  assert.match(fieldsSrc, /বিল ও রসিদের উপরে/);
+
+  for (const rel of [
+    'TenantSettingsPage.tsx',
+    'magic/LiveSettingsSection.tsx',
+    'magic/GeneralSettingsSection.tsx',
+    'magic/interface/InterfaceSettings.tsx',
+  ]) {
+    const src = readSettings(rel);
+    assert.doesNotMatch(src, /Show advanced options/, `${rel} should not hide fields behind Show advanced options`);
+    assert.doesNotMatch(src, /More options/, `${rel} should not hide fields behind More options`);
+    assert.doesNotMatch(src, /showNumberingAndReports/, `${rel} should keep document numbering always visible`);
+  }
+
+  for (const rel of [
+    'magic/LiveSettingsSection.tsx',
+    'magic/GeneralSettingsSection.tsx',
+    'magic/interface/CapabilityRow.tsx',
+  ]) {
+    const src = readSettings(rel);
+    assert.match(src, /SettingInfoTooltip/, `${rel} should render Bangla info tooltips`);
+  }
+});

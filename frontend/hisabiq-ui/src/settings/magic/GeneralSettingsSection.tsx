@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, Eye, Lock } from 'lucide-react';
+import { Eye, Lock } from 'lucide-react';
 import { SettingsToggle } from './SettingsToggle';
 import { AppSelect } from '../../components/AppSelect';
-import { Input, SettingCard, SettingsField } from '../ui';
+import { Input, SettingCard, SettingInfoTooltip, SettingsField } from '../ui';
 import { SaveBar } from './SaveBar';
 import { Button, Modal } from './invoice/Ui';
 import { sourceSettingsFields, type SettingField } from './sourceFields';
@@ -58,7 +58,6 @@ export function GeneralSettingsSection({
   const [cashNeedsReview, setCashNeedsReview] = useState(false);
   const cashPendingWrite = useRef<AbortController | null>(null);
   const all = sourceSettingsFields[section.id] ?? [];
-  const [advanced, setAdvanced] = useState(false);
   const [draft, setDraft] = useState<Draft>(() => initialDraft(all, bridge.state.settings));
   const [baseline] = useState<Draft>(() => initialDraft(all, bridge.state.settings));
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -97,8 +96,7 @@ export function GeneralSettingsSection({
     f.key === 'businessName' ? liveName : f.kind === 'checkbox' ? false : '',
   ]));
   const shown = bridge.connected ? readOnlyDraft : draft;
-  const fields = all.filter(f => advanced || !f.advanced);
-  const hiddenCount = all.length - fields.length;
+  const fields = all;
   const changed = bridge.connected ? [] : all.filter(f => draft[f.key] !== baseline[f.key]);
   const dirty = bridge.connected ? liveDirty : changed.length > 0;
 
@@ -369,14 +367,17 @@ export function GeneralSettingsSection({
       </div>
     );
     if (field.kind === 'checkbox') {
+      const tooltipBn = field.bn || field.hint;
       return (
-        <div key={field.key} className={`flex min-w-0 items-start justify-between gap-3 ${field.wide ? 'sm:col-span-2' : ''}`}>
-          <div className="min-w-0 pt-1">
-            <label htmlFor={id} className={`block text-[13px] font-medium text-ink ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
-              {field.label}
-              {field.advanced && <span className="ml-1.5 rounded bg-ink-50 px-1 py-0.5 text-[10px] font-normal text-ink-500">Advanced</span>}
-            </label>
-            {helper(field, error)}
+        <div key={field.key} className={`flex min-w-0 items-center justify-between gap-3 ${field.wide ? 'sm:col-span-2' : ''}`}>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <label htmlFor={id} className={`block text-[13px] font-medium text-ink ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
+                {field.label}
+              </label>
+              {tooltipBn && <SettingInfoTooltip text={tooltipBn} label={`${field.label} — বিস্তারিত`} />}
+            </div>
+            {error && <p className="mt-1 text-[11px] text-danger" role="alert">{error}</p>}
           </div>
           <SettingsToggle
             id={id}
@@ -390,7 +391,7 @@ export function GeneralSettingsSection({
     }
     return (
       <div key={field.key} className={field.wide ? 'sm:col-span-2' : ''}>
-        <SettingsField label={field.label} bn={field.bn ?? field.label} language="English">
+        <SettingsField label={field.label} bn={field.bn ?? field.label} hintBn={field.bn || field.hint} language="English">
           {(generatedId, descriptionId) => field.kind === 'select' ? (
             <AppSelect id={generatedId} describedBy={descriptionId} label={field.label}
               value={String(shown[field.key] ?? '')}
@@ -411,11 +412,10 @@ export function GeneralSettingsSection({
               disabled={disabled} />
           )}
         </SettingsField>
-        {helper(field, error)}
+        {error && <p className="mt-1 text-[11px] text-danger" role="alert">{error}</p>}
       </div>
     );
   };
-  const hasAdvanced = all.some(f => f.advanced);
 
   return (
     <div className="min-w-0 space-y-3" data-settings-magic-general={section.id}>
@@ -431,19 +431,6 @@ export function GeneralSettingsSection({
         <SettingCard
           title={section.label}
           titleBn={section.bn}
-          description={section.desc}
-          actions={hasAdvanced ? (
-            <button
-              type="button"
-              data-settings-advanced-toggle
-              aria-expanded={advanced}
-              onClick={() => setAdvanced(value => !value)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-600 hover:bg-ink-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
-            >
-              {advanced ? 'Hide advanced options' : 'Show advanced options'}
-              <ChevronDown className={`size-3.5 transition-transform ${advanced ? 'rotate-180' : ''}`} aria-hidden="true" />
-            </button>
-          ) : undefined}
         >
           {!(bridge.connected ? (canWriteBusiness || canWriteCash) : canEdit) && (
             <p className="flex items-center gap-2 rounded-lg bg-ink-50 px-3 py-2 text-xs text-ink-600">
@@ -452,12 +439,6 @@ export function GeneralSettingsSection({
             </p>
           )}
           <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">{fields.map(renderField)}</div>
-          {hiddenCount > 0 && (
-            <button type="button" onClick={() => setAdvanced(true)}
-              className="text-xs font-medium text-teal-700 hover:underline">
-              {hiddenCount} more option{hiddenCount === 1 ? '' : 's'} in Advanced
-            </button>
-          )}
           {footer}
         </SettingCard>
         {renderPreview && <aside className="min-w-0 xl:sticky xl:top-20 xl:self-start">{renderPreview(shown)}</aside>}

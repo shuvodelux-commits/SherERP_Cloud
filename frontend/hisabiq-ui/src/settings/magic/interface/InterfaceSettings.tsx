@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { Eye, EyeOff, RotateCcw } from 'lucide-react';
 import { Button, Modal } from '../invoice/Ui';
 import { AppSelect } from '../../../components/AppSelect';
 import { useInterfaceDraft } from './useInterfaceDraft';
@@ -21,7 +21,6 @@ const groups: { id: CapabilityGroup; label: string; bn: string }[] = [
 export function InterfaceSettings({ onDirtyChange, canBusiness }: { onDirtyChange?: (dirty: boolean) => void; canBusiness: boolean }) {
   const s = useInterfaceDraft(canBusiness);
   const { exp } = s;
-  const [showAdvanced, setShowAdvanced] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const plan = planCatalog.find((p) => p.code === exp.planCode) ?? planCatalog[0];
   const mod = experienceModules.find((m) => m.id === s.moduleId) ?? experienceModules[0];
@@ -30,8 +29,6 @@ export function InterfaceSettings({ onDirtyChange, canBusiness }: { onDirtyChang
   const counts = Object.fromEntries(
     experienceModules.map((m) => [m.id, capabilityCatalog.filter((d) => d.module === m.id && d.implemented && s.base.decisions[d.key]?.available).length]),
   );
-  const common = s.rows.filter((r) => !r.advanced);
-  const advanced = s.rows.filter((r) => r.advanced);
   const changedKeys = new Set(s.changes.map((c) => c.key));
   const essential = moduleColumns[s.moduleId]?.essential ?? [];
   const hasCatalog = capabilityCatalog.some((d) => d.module === s.moduleId && d.implemented);
@@ -128,7 +125,7 @@ export function InterfaceSettings({ onDirtyChange, canBusiness }: { onDirtyChang
           ) : (
             <>
               {groups.map((g) => {
-                const list = common.filter((r) => r.group === g.id);
+                const list = s.rows.filter((r) => r.group === g.id);
                 if (!list.length) return null;
                 return (
                   <div key={g.id} className="pt-3">
@@ -139,22 +136,6 @@ export function InterfaceSettings({ onDirtyChange, canBusiness }: { onDirtyChang
                   </div>
                 );
               })}
-              {advanced.length > 0 && (
-                <div className="mt-2 border-t border-ink-100">
-                  <button
-                    type="button"
-                    aria-expanded={showAdvanced}
-                    onClick={() => setShowAdvanced((v) => !v)}
-                    className="flex w-full items-center justify-between rounded py-3 text-left text-[13px] font-medium text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
-                  >
-                    <span>
-                      More options <span className="ml-1 text-[11px] font-normal text-ink-500">{advanced.length}</span>
-                    </span>
-                    <ChevronDown className={`size-4 text-ink-400 transition-transform ${showAdvanced ? 'rotate-180' : ''}`} aria-hidden="true" />
-                  </button>
-                  {showAdvanced && <div className="divide-y divide-ink-100 border-t border-ink-100">{advanced.map(renderRow)}</div>}
-                </div>
-              )}
             </>
           )}
 
