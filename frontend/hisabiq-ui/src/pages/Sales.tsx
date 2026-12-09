@@ -2,6 +2,8 @@ import {SourceDeleteAction} from '../deletion/SourceDeleteAction';
 import {useRecoveryDelete} from '../recovery/useRecoveryDelete';
 import {useSession} from '../integration/SessionProvider.tsx';
 import {
+  isSherErpLiveModeActive,
+  persistSherErpReturnDelete,
   persistSherErpSaleVoidV2,
   refundSherErpCustomerAdvance,
 } from '../integration/shererp-live-store.ts';
@@ -26,6 +28,7 @@ import {
   Copy,
   Check,
   ChevronDown,
+  ChevronRight,
   CornerUpLeft,
   FileClock,
   FileText,
@@ -40,6 +43,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
+import { PartyActionSheet } from '../components/parties/PartyActionSheet';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { FormSelect } from '../components/FormSelect';
 import { Input } from '../components/Input';
@@ -232,8 +237,59 @@ function InvoiceActions({
   onVoid?: () => void;
 }) {
   const navigate = useNavigate();
-  const {language}=useUiCopy();
+  const {language,text}=useUiCopy();
+  const isMobile = useMediaQuery('(max-width: 639px)');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const liveMode = isSherErpLiveModeActive();
   const sl=(english:string)=>salesLabel(language,english);
+
+  if (isMobile) {
+    const items: Array<{ key: string; icon: React.ComponentType<{ className?: string }>; label: string; destructive?: boolean; run: () => void }> = [
+      { key: 'view', icon: FileText, label: sl('View invoice'), run: onView },
+      { key: 'edit', icon: Pencil, label: sl('Edit sale'), run: () => navigate(`/app/pos?mode=edit&invoice=${invoice.invoice}`) },
+      { key: 'dup', icon: Copy, label: sl('Duplicate'), run: () => navigate(`/app/pos?mode=duplicate&invoice=${invoice.invoice}`) },
+      ...(invoice.due > 0 ? [{ key: 'pay', icon: Banknote, label: sl('Take payment'), run: onPayment }] : []),
+      { key: 'ret', icon: CornerUpLeft, label: sl('Return items'), run: onReturn },
+      { key: 'war', icon: ShieldCheck, label: sl('Receive warranty'), run: () => navigate(`/app/warranty?invoice=${invoice.invoice}`) },
+      ...(invoice.partyId ? [{ key: 'led', icon: UserRound, label: sl('Customer ledger'), run: () => navigate(`/app/parties?id=${invoice.partyId}`) }] : []),
+      { key: 'prt', icon: Printer, label: sl('Print'), run: () => printInvoice(invoice, language) },
+      ...(onVoid ? [{ key: 'void', icon: Trash2, label: text('Void / delete invoice', 'বিল বাতিল / মুছুন'), destructive: true, run: onVoid }] : []),
+    ];
+    return (
+      <>
+        <ActionMenuTrigger
+          label={`${sl('Actions for')} ${invoice.invoice}`}
+          expanded={sheetOpen}
+          onClick={(event) => { event.stopPropagation(); setSheetOpen(true); }}
+          className="border border-border bg-card lg:border-transparent"
+        />
+        <PartyActionSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title={`${invoice.invoice} · ${taka(invoice.total)}`}
+          titleBn={text('Invoice Actions', 'বিল সংক্রান্ত কাজ')}
+          side="bottom"
+        >
+          <div data-mobile-sales-sheet="" role="group" aria-label={`${sl('Actions for')} ${invoice.invoice}`} className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {items.map(({ key, icon: Icon, label, destructive, run }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={(event) => { event.stopPropagation(); setSheetOpen(false); run(); }}
+                className={`flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium transition-colors ${
+                  destructive ? 'text-danger hover:bg-danger-bg/60' : 'text-ink hover:bg-ink-50'
+                }`}
+              >
+                <Icon className={`size-4 shrink-0 ${destructive ? 'text-danger' : 'text-ink-500'}`} aria-hidden="true" />
+                <span className="min-w-0 flex-1">{label}</span>
+                <ChevronRight className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        </PartyActionSheet>
+      </>
+    );
+  }
 
   return (
     <FloatingPanel
@@ -261,11 +317,11 @@ function InvoiceActions({
           <ActionMenuItem icon={Printer} onClick={() => { close(); printInvoice(invoice,language); }}>{sl('Print')}</ActionMenuItem>
           {onVoid ? (
             <ActionMenuItem icon={Trash2} destructive onClick={() => { close(); onVoid(); }}>
-              {language === 'bn' ? 'বিল বাতিল (Void)' : 'Void invoice'}
+              {text('Void / delete invoice', 'বিল বাতিল / মুছুন')}
             </ActionMenuItem>
-          ) : (
+          ) : !liveMode ? (
             <SourceDeleteAction reason="Sale reversal is not connected to this invoice store. Keep the invoice; use Return items for eligible quantities." reasonBn="এই বিলের মূল স্টোরে উল্টো করার নির্দেশ সংযুক্ত নয়। বিল রাখুন; যোগ্য পণ্যের জন্য ফেরত ব্যবহার করুন।"/>
-          )}
+          ) : null}
         </ActionMenuList>
       )}
     </FloatingPanel>
@@ -746,6 +802,9 @@ export function Sales() {
     (!sessionSnapshot.features.includes('staff-rbac') || sessionSnapshot.permissions.includes('sale.invoice.void'));
   const [voidTarget, setVoidTarget] = useState<SalesInvoice | null>(null);
   const [voidReason, setVoidReason] = useState('');
+  const [deleteReturnTarget, setDeleteReturnTarget] = useState<SalesReturn | null>(null);
+  const [deleteReturnReason, setDeleteReturnReason] = useState('');
+  const liveMode = isSherErpLiveModeActive();
   const isMobile = useMediaQuery('(max-width: 767px)');
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1279px)');
   const {text,language,showHelper}=useUiCopy();
@@ -1108,7 +1167,11 @@ export function Sales() {
                             close();setReturnCustomer(item.customer);setReturnInvoiceIds([]);
                             setReturnQty({});setReturnUnitQuantities({});setReturnReason({});setReturnSerials({});
                             chooseTab('return');
-                          }}>{sl('Start another return')}</ActionMenuItem><SourceDeleteAction reason="Return reversal is not connected. Linked credits, refunds and stock history must be reviewed together."/>
+                          }}>{sl('Start another return')}</ActionMenuItem>
+                          <ActionMenuDivider />
+                          <ActionMenuItem icon={Trash2} tone="destructive" onClick={() => { close(); setDeleteReturnReason(''); setDeleteReturnTarget(item); }}>
+                            {text('Delete / reverse return', 'ফেরত বাতিল / মুছুন')}
+                          </ActionMenuItem>
                         </ActionMenuList>
                       )}
                     </FloatingPanel>
@@ -1133,7 +1196,8 @@ export function Sales() {
                             <ActionMenuItem icon={Banknote} disabled={credit.balance <= 0}
                               onClick={() => { close(); setCreditAction({ credit, mode: 'refund' }); }}>{sl('Refund credit')}</ActionMenuItem>
                             <ActionMenuDivider />
-                            <ActionMenuItem icon={BookOpen} onClick={() => { close(); navigate(credit.customerId ? `/app/parties?id=${credit.customerId}` : '/app/parties'); }}>{sl('Customer ledger')}</ActionMenuItem><SourceDeleteAction kind="projection"/>
+                            <ActionMenuItem icon={BookOpen} onClick={() => { close(); navigate(credit.customerId ? `/app/parties?id=${credit.customerId}` : '/app/parties'); }}>{sl('Customer ledger')}</ActionMenuItem>
+                            {!liveMode && <SourceDeleteAction kind="projection"/>}
                           </ActionMenuList>
                         )}
                       </FloatingPanel>
@@ -1223,7 +1287,7 @@ export function Sales() {
       </div>)}
 
       <div className="rounded-xl border border-border bg-card shadow-card">
-        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist">
+        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
           {tabs.map(([id, label, helper]) => (
             <button
               key={id}
@@ -1332,11 +1396,15 @@ export function Sales() {
             </Table>)}
 
             {filtered.length === 0 && (
-              <div className="px-4 py-10 text-center">
-                <p className="font-medium text-ink">{text('No sales match','কোনো বিক্রি মেলেনি')}</p>
-                <p className="mt-1 text-sm text-ink-500">{text('Try another invoice, customer, phone or filter.','অন্য বিল, নাম, ফোন বা ফিল্টার দিয়ে খুঁজুন।')}</p>
-                <Button variant="outline" size="sm" className="mt-3" onClick={resetInvoiceFilters}>{text('Clear filters','ফিল্টার মুছুন')}</Button>
-              </div>
+              <FeedbackState
+                compact
+                kind={invoices.length === 0 ? 'empty' : 'no-results'}
+                title={invoices.length === 0 ? text('No sales yet', 'এখনো কোনো বিক্রি নেই') : text('No sales match', 'কোনো বিক্রি মেলেনি')}
+                titleBn={invoices.length === 0 ? 'নতুন বিক্রি সম্পন্ন করলে সব বিল এখানে দেখাবে।' : 'অন্য বিল, নাম, ফোন বা ফিল্টার দিয়ে খুঁজুন।'}
+                action={invoices.length === 0
+                  ? { label: text('New sale', 'নতুন বিক্রি'), onClick: () => navigate('/app/pos') }
+                  : { label: text('Clear filters', 'ফিল্টার মুছুন'), onClick: resetInvoiceFilters }}
+              />
             )}
 
             <div className="sales-mobile-invoice-footer flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5 text-xs text-ink-500">
@@ -1645,7 +1713,15 @@ export function Sales() {
         </Dialog>
 
         {tab === 'returns' && (
-          isMobile ? <div aria-label={sl('Return history')}>{returns.map(item => <SalesMobileRecord key={item.id} reference={item.id} name={item.customer} date={item.date}
+          returns.length === 0 ? (
+            <FeedbackState
+              compact
+              kind="empty"
+              title={text('No sales returns yet', 'এখনো কোনো বিক্রি ফেরত নেই')}
+              titleBn="কোনো পণ্য ফেরত নিলে তার তালিকা এখানে দেখাবে।"
+              action={{ label: text('Start a return', 'নতুন ফেরত শুরু করুন'), onClick: () => chooseTab('return') }}
+            />
+          ) : isMobile ? <div aria-label={sl('Return history')}>{returns.map(item => <SalesMobileRecord key={item.id} reference={item.id} name={item.customer} date={item.date}
             status={<StatusBadge tone={item.settlement === 'Cash refund' ? 'warning' : 'info'}>{sl(item.settlement)}</StatusBadge>}
             meta={<>{item.invoices.join(', ')} · {item.items}{item.refundMethod && <> · {item.refundMethod} {item.refundAccount}</>}</>}
             amount={<>{sl('Amount')} <strong className="text-ink">{taka(item.amount)}</strong></>} onOpen={() => setReturnDetail(item)} actions={renderReturnActions(item)} />)}</div> : (<Table scrollRegionLabel={text('Sales return history','বিক্রির ফেরতের ইতিহাস')}>
@@ -1697,7 +1773,15 @@ export function Sales() {
               </Button>
             </div>
 
-            {isMobile ? <div aria-label={sl('Customer credit')}>{credits.map(credit => <SalesMobileRecord key={credit.id} reference={credit.id} name={credit.customer} date={credit.updatedAt}
+            {credits.length === 0 ? (
+              <FeedbackState
+                compact
+                kind="empty"
+                title={text('No customer credits yet', 'এখনো কোনো ক্রেতার অগ্রিম জমা নেই')}
+                titleBn="ক্রেতার অগ্রিম টাকা বা ফেরত থেকে জমা থাকলে এখানে দেখাবে।"
+                action={{ label: sl('Receive customer payment'), onClick: () => setCustomerPaymentOpen(true) }}
+              />
+            ) : isMobile ? <div aria-label={sl('Customer credit')}>{credits.map(credit => <SalesMobileRecord key={credit.id} reference={credit.id} name={credit.customer} date={credit.updatedAt}
               meta={credit.source} status={<StatusBadge tone={credit.balance > 0 ? 'teal' : 'neutral'}>{sl(credit.balance > 0 ? 'Available' : 'Settled')}</StatusBadge>}
               amount={<>{sl('Credit balance')} <strong className="text-teal-700">{taka(credit.balance)}</strong></>} actions={renderCreditActions(credit)} />)}</div> : (<Table scrollRegionLabel={text('Customer credit history','ক্রেতার জমার ইতিহাস')}>
               <TableHeader>
@@ -1921,6 +2005,47 @@ export function Sales() {
               }}
             >
               {text('Confirm void', 'বাতিল নিশ্চিত করুন')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!deleteReturnTarget} onOpenChange={open => !open && setDeleteReturnTarget(null)}>
+        <DialogContent role="dialog" aria-label={text('Delete return', 'ফেরত বাতিল')} className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Delete / reverse return', 'ফেরত বাতিল করুন')} · {deleteReturnTarget?.id}</DialogTitle>
+            <DialogDescription>
+              {text('Reverses this sales return, restores stock and customer balance, and records an audit event.', 'এই বিক্রি ফেরত বাতিল করা হবে, স্টক ও ক্রেতার হিসাব সমন্বয় হবে এবং অডিট লগে সংরক্ষিত হবে।')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-ink-700" htmlFor="sales-delete-return-reason">
+              {text('Reason (optional)', 'কারণ (ঐচ্ছিক)')}
+            </label>
+            <Input
+              id="sales-delete-return-reason"
+              value={deleteReturnReason}
+              onChange={e => setDeleteReturnReason(e.target.value)}
+              placeholder={text('e.g. Entered by mistake', 'যেমন: ভুল করে এন্ট্রি হয়েছে')}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteReturnTarget(null)}>{text('Cancel', 'বাতিল')}</Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                if (!deleteReturnTarget) return;
+                const returnId = deleteReturnTarget.id;
+                if (liveMode) {
+                  persistSherErpReturnDelete(returnId, deleteReturnReason.trim());
+                }
+                setReturns(items => items.filter(item => item.id !== returnId));
+                setDeleteReturnTarget(null);
+                setDeleteReturnReason('');
+                toast.success(text(`Deleted return ${returnId}`, `${returnId} ফেরত বাতিল হয়েছে`));
+              }}
+            >
+              {text('Confirm delete', 'বাতিল নিশ্চিত করুন')}
             </Button>
           </DialogFooter>
         </DialogContent>

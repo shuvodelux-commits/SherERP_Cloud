@@ -423,3 +423,22 @@ test('PR1: Parties opening edit/delete, mobile bottom action sheet, slim mobile 
     assert.match(src, /<FeedbackState/, `${rel} should render bilingual FeedbackState for empty/no-results states`);
   }
 });
+
+test('PR2: Sales & Returns wire live return deletion, mobile bottom sheet, scrollbar-free tabs, and FeedbackState empty states', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const liveStore = readUi('integration/shererp-live-store.ts');
+  assert.match(liveStore, /export function persistSherErpReturnDelete/);
+  assert.match(liveStore, /\/api\/owner\/returns\/delete/);
+
+  const salesSrc = readUi('pages/Sales.tsx');
+  assert.match(salesSrc, /persistSherErpReturnDelete/);
+  assert.match(salesSrc, /data-mobile-sales-sheet/);
+  assert.match(salesSrc, /Delete \/ reverse return/);
+  assert.doesNotMatch(salesSrc, /Return reversal is not connected/);
+  assert.match(salesSrc, /\[scrollbar-width:none\]/);
+  assert.match(salesSrc, /<FeedbackState/);
+});

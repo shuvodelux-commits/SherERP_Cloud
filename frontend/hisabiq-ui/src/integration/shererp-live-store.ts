@@ -2608,6 +2608,13 @@ export function persistSherErpSaleVoidV2(invoiceId: string, reason = ''): void {
   });
 }
 
+export function persistSherErpReturnDelete(returnId: string, reason = ''): void {
+  sendOwnerWrite('/api/owner/returns/delete', {
+    returnId,
+    reason,
+  });
+}
+
 export interface SherErpApiResult<T = Record<string, unknown>> {
   readonly ok: boolean;
   readonly status: number;
