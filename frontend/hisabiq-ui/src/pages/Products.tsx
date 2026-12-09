@@ -7,9 +7,11 @@ import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
 import { useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { FeedbackState } from '../components/FeedbackState';
-import { Check, ChevronDown, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { PartyActionSheet } from '../components/parties/PartyActionSheet';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useRowFlash } from '../hooks/useRowFlash';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../components/Dialog';
 import { Input } from '../components/Input';
@@ -165,7 +167,71 @@ function ProductActions({
   onDelete?: () => void;
 }) {
   const {language,text}=useUiCopy();
+  const isMobile = useMediaQuery('(max-width: 639px)');
+  const [sheetOpen, setSheetOpen] = useState(false);
   const pl=(english:string)=>productLabel(language,english);
+  const deleteRestriction = recoveryRestriction(productDeleteReason(product.id), text);
+
+  if (isMobile) {
+    const items: Array<{ key: string; icon: React.ComponentType<{ className?: string }>; label: string; destructive?: boolean; disabled?: boolean; run: () => void }> = [
+      { key: 'view', icon: Eye, label: pl('View details'), run: onView },
+      { key: 'edit', icon: Pencil, label: pl('Edit product'), run: onEdit },
+      ...(product.kind !== 'Service' && product.kind !== 'Bundle' ? [
+        { key: 'adjust', icon: SlidersHorizontal, label: pl('Adjust stock'), run: onAdjust },
+        { key: 'lot', icon: PackagePlus, label: pl('Add stock lot'), run: onAddLot },
+        { key: 'lots', icon: Boxes, label: pl('Stock lots & serials'), run: onLots },
+      ] : []),
+      { key: 'offers', icon: Tags, label: pl('Manage offers'), run: onOffers },
+      { key: 'history', icon: History, label: pl('Product history'), run: onHistory },
+      { key: 'copy', icon: Copy, label: pl('Copy SKU / barcode'), run: () => { void navigator.clipboard?.writeText(product.sku); toast.success(pl('SKU copied'), { description: product.sku }); } },
+      { key: 'dup', icon: Files, label: pl('Duplicate'), run: onDuplicate },
+      { key: 'toggle', icon: Power, label: pl(product.active ? 'Deactivate' : 'Activate'), destructive: product.active, run: onToggle },
+      ...(onDelete ? [{ key: 'delete', icon: Trash2, label: pl('Delete'), destructive: true, disabled: !!deleteRestriction, run: onDelete }] : []),
+    ];
+    return (
+      <>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          onClick={() => setSheetOpen(true)}
+          aria-expanded={sheetOpen}
+          aria-label={`${pl('Actions for')} ${product.name}`}
+          className="text-ink-500 hover:bg-ink-50 hover:text-ink">
+          <MoreHorizontal className="size-4" aria-hidden="true" />
+        </Button>
+        <PartyActionSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title={product.name}
+          titleBn={text('Product Actions', 'পণ্য সংক্রান্ত কাজ')}
+          side="bottom"
+        >
+          <div data-mobile-product-sheet="" role="group" aria-label={`${pl('Actions for')} ${product.name}`} className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {items.map(({ key, icon: Icon, label, destructive, disabled, run }) => (
+              <button
+                key={key}
+                type="button"
+                disabled={disabled}
+                onClick={() => { setSheetOpen(false); run(); }}
+                className={`flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium transition-colors ${
+                  disabled
+                    ? 'cursor-not-allowed text-ink-400 opacity-60'
+                    : destructive
+                      ? 'text-danger hover:bg-danger-bg/60'
+                      : 'text-ink hover:bg-ink-50'
+                }`}
+              >
+                <Icon className={`size-4 shrink-0 ${destructive && !disabled ? 'text-danger' : 'text-ink-500'}`} aria-hidden="true" />
+                <span className="min-w-0 flex-1">{label}</span>
+                <ChevronRight className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        </PartyActionSheet>
+      </>
+    );
+  }
 
   return (
     <FloatingPanel
@@ -479,7 +545,7 @@ export function Products() {
         ) : undefined} />
       
 
-      <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border scrollbar-thin" role="tablist">
+      <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
         {([
           ['list', 'Product list', 'পণ্য তালিকা'],
           ['lots', 'Stock lots', 'স্টক লট'],

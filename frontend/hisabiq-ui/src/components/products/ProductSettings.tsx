@@ -1,5 +1,6 @@
 import {SourceDeleteAction} from '../../deletion/SourceDeleteAction';
 import { MotionTabList, MotionTabIndicator } from '../../motion/MotionTabList';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import React, { useState } from 'react';
@@ -113,9 +114,9 @@ function SettingActions({
             <ActionMenuItem icon={Power} tone="destructive" onClick={() => { close(); onDelete(); }}>
               {pl('Delete')}
             </ActionMenuItem>
-          ) : (
+          ) : !isSherErpLiveModeActive() ? (
             <SourceDeleteAction kind="setup"/>
-          )}
+          ) : null}
         </ActionMenuList>
       )}
     </FloatingPanel>
@@ -264,7 +265,7 @@ export function ProductSettings() {
 
   return (
     <div>
-      <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist">
+      <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
         {tabs.map(([id, label, Icon]) => (
           <button
             key={id}
