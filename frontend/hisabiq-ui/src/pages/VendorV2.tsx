@@ -3,6 +3,7 @@ import {useNavigate,useSearchParams} from 'react-router-dom';
 import {ArrowLeft,ChevronDown,Ellipsis,Plus} from 'lucide-react';
 import {toast} from 'sonner';
 import {Button} from '../components/Button';
+import {FeedbackState} from '../components/FeedbackState';
 import {Input} from '../components/Input';
 import {PageHeader} from '../components/PageHeader';
 import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../components/Dialog';
@@ -232,7 +233,14 @@ export function VendorV2(){
           <Button type="button" size="sm" variant="outline" onClick={()=>navigate(g.kind==='purchase'?'/app/purchases':'/app/sales')}>View</Button>}
         </div>
        </article>)}
-       {!entries.length&&<p className="rounded-md border border-border p-6 text-center text-sm text-ink-500">No matching activity.</p>}
+       {!entries.length && (
+        <FeedbackState
+          compact
+          kind="empty"
+          title="No matching activity"
+          titleBn="পণ্য নেওয়া বা দেওয়া শুরু করতে Take Goods বা Give Goods ব্যবহার করুন।"
+        />
+       )}
       </div>
       <div className="hidden min-w-0 overflow-x-auto rounded-md border border-border sm:block">
        <table data-erp-table className="w-full min-w-[590px] text-[13px]">
@@ -254,7 +262,18 @@ export function VendorV2(){
            onClick={()=>review(g.first,g.kind==='taken'?'taken':'given')}>{g.open?'Review / Settle':'View'}</button>:
            <Button size="sm" variant="outline" onClick={()=>navigate(g.kind==='purchase'?'/app/purchases':'/app/sales')}>View</Button>}
          </td></tr>)}
-        {!entries.length&&<tr><td colSpan={5} className="px-3 py-10 text-center text-sm text-ink-500">No matching activity. Use Take Goods or Give Goods to start.</td></tr>}
+        {!entries.length && (
+          <tr>
+            <td colSpan={5} className="p-0">
+              <FeedbackState
+                compact
+                kind="empty"
+                title="No matching activity"
+                titleBn="পণ্য নেওয়া বা দেওয়া শুরু করতে Take Goods বা Give Goods ব্যবহার করুন।"
+              />
+            </td>
+          </tr>
+        )}
         </tbody>
        </table>
       </div>
@@ -267,7 +286,14 @@ export function VendorV2(){
       </div>}
       <p className="text-[11px] text-ink-500">Known goods dues are separate from purchase bills. Unknown prices are not counted as zero.</p>
      </div>
-    </section>:<div className="rounded-xl border border-border bg-card p-10 text-center text-sm text-ink-500">Add a Vendor to start exchanging goods.</div>}
+    </section>:(
+      <FeedbackState
+        kind="empty"
+        title="No Vendors yet"
+        titleBn="পণ্য আদান-প্রদান শুরু করতে প্রথম ভেন্ডর যোগ করুন।"
+        action={{ label: 'Add Vendor', onClick: () => setEditingParty(null) }}
+      />
+    )}
    </div>
   </div>
   </>}
