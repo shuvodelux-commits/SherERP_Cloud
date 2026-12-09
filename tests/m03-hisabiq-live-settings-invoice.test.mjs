@@ -442,3 +442,30 @@ test('PR2: Sales & Returns wire live return deletion, mobile bottom sheet, scrol
   assert.match(salesSrc, /\[scrollbar-width:none\]/);
   assert.match(salesSrc, /<FeedbackState/);
 });
+
+test('PR3: Purchases & Products wire live purchase delete, mobile action sheets, scrollbar-free tabs, and bilingual empty states', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const purchasesSrc = readUi('pages/Purchases.tsx');
+  assert.match(purchasesSrc, /deleteSherErpRecordByModule/);
+  assert.match(purchasesSrc, /moduleKey:\s*'purchase'/);
+  assert.match(purchasesSrc, /data-mobile-purchase-sheet/);
+  assert.doesNotMatch(purchasesSrc, /Purchase cancellation is not connected/);
+  assert.match(purchasesSrc, /\[scrollbar-width:none\]/);
+  assert.match(purchasesSrc, /No purchase returns yet/);
+
+  const productsSrc = readUi('pages/Products.tsx');
+  assert.match(productsSrc, /data-mobile-product-sheet/);
+  assert.match(productsSrc, /\[scrollbar-width:none\]/);
+
+  const inventoryViews = readUi('components/products/ProductInventoryViews.tsx');
+  assert.match(inventoryViews, /<FeedbackState/);
+  assert.match(inventoryViews, /isSherErpLiveModeActive/);
+
+  const productSettings = readUi('components/products/ProductSettings.tsx');
+  assert.match(productSettings, /\[scrollbar-width:none\]/);
+  assert.match(productSettings, /isSherErpLiveModeActive/);
+});

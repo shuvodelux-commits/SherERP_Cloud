@@ -1,6 +1,8 @@
 import {RowActionMenu} from '../layout/RowActionMenu';
 import {SourceDeleteAction} from '../../deletion/SourceDeleteAction';
 import { AppSelect } from '../AppSelect';
+import { FeedbackState } from '../FeedbackState';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { Button } from '../Button';
@@ -170,7 +172,14 @@ export function StockLotsView({
           </TableBody>
         </Table>
 
-        {filtered.length === 0 && <p className="px-4 py-10 text-center text-sm text-ink-500">{pl("No stock lots match this product.")}</p>}
+        {filtered.length === 0 && (
+          <FeedbackState
+            compact
+            kind="empty"
+            title={pl('No stock lots yet')}
+            titleBn="কোনো ক্রয় বা স্টক লট যোগ করলে এখানে দেখাবে।"
+          />
+        )}
       </div>
 
       <Dialog open={Boolean(costTarget)} onOpenChange={open => { if (!open) setCostTarget(null); }}>
@@ -293,14 +302,24 @@ export function StockHistoryView({
                 </TableCell>
                 <TableCell className="py-2 text-right font-medium text-ink">{formatStock({ ...product, stock: movement.balance })}</TableCell>
                 <TableCell className="py-2 text-ink-600">{movement.reference ?? '—'}</TableCell>
-                <TableCell className="max-w-[260px] py-2 text-ink-500">{movement.note ?? '—'}</TableCell><TableCell><RowActionMenu label={'Actions for '+movement.id}>{()=> <SourceDeleteAction kind="projection" reason="Stock movement is derived history. Original stock source reversal is not connected; never delete a movement row." reasonBn="স্টক চলাচল মূল তথ্য থেকে তৈরি ইতিহাস। মূল স্টক উল্টো করার নির্দেশ নেই; ইতিহাসের সারি মুছবেন না।"/>}</RowActionMenu></TableCell>
+                <TableCell className="max-w-[260px] py-2 text-ink-500">{movement.note ?? '—'}</TableCell>
+                {!isSherErpLiveModeActive() && (
+                  <TableCell><RowActionMenu label={'Actions for '+movement.id}>{()=> <SourceDeleteAction kind="projection" reason="Stock movement is derived history. Original stock source reversal is not connected; never delete a movement row." reasonBn="স্টক চলাচল মূল তথ্য থেকে তৈরি ইতিহাস। মূল স্টক উল্টো করার নির্দেশ নেই; ইতিহাসের সারি মুছবেন না।"/>}</RowActionMenu></TableCell>
+                )}
               </TableRow>
             );
           })}
         </TableBody>
       </Table>
 
-      {filtered.length === 0 && <p className="px-4 py-10 text-center text-sm text-ink-500">{pl("No stock movements match this product.")}</p>}
+      {filtered.length === 0 && (
+        <FeedbackState
+          compact
+          kind="empty"
+          title={pl('No stock movements yet')}
+          titleBn="পণ্য ক্রয়, বিক্রি বা স্টক সমন্বয় করলে ইতিহাস এখানে দেখাবে।"
+        />
+      )}
     </div>
   );
 }

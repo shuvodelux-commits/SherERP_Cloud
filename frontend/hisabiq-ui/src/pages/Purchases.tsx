@@ -2,21 +2,25 @@ import {RowActionMenu} from '../components/layout/RowActionMenu';
 import {SourceDeleteAction} from '../deletion/SourceDeleteAction';
 import { MotionTabList, MotionTabIndicator } from '../motion/MotionTabList';
 import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
-import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '../components/Dialog';
+import {Dialog,DialogContent,DialogFooter,DialogHeader,DialogTitle,DialogDescription} from '../components/Dialog';
 import {PurchaseSourceDialog} from '../components/purchases/PurchaseSourceDialog';
 import {purchasePosition,sourceEditable,sourceReturnable} from '../utils/purchaseSource';
 import { useEffect, useMemo, useState } from 'react';
 import { FeedbackState } from '../components/FeedbackState';
+import { PartyActionSheet } from '../components/parties/PartyActionSheet';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRowFlash } from '../hooks/useRowFlash';
 import {
   ArrowDownToLine,
+  ChevronRight,
   FileText,
   Filter,
   RotateCcw,
   Paperclip,
   Plus,
   Search,
+  Trash2,
   Undo2
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -45,7 +49,7 @@ import { ConnectedPurchaseDraftsPanel } from '../components/purchases/ConnectedP
 import { purchaseMoney, purchaseSettlement, purchaseVisibleState, type IdentityBoundPurchaseState } from '../integration/purchases-read-model.ts';
 import { readReturnablePurchase, type ReturnablePurchaseEnvelope } from '../integration/returns.ts';
 import { readPurchaseReturnHistory, type ServerPurchaseReturnHistory } from '../integration/purchase-return-history.ts';
-import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
+import { deleteSherErpRecordByModule, isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 
 type Tab = 'purchases' | 'return' | 'return-history';
 
@@ -675,13 +679,19 @@ function PreviewPurchases() {
   const chooseTab=(value:Tab)=>{setTab(value);setSearchParams(current=>{
    const next=new URLSearchParams(current);if(value==='purchases')next.delete('tab');else next.set('tab',value);return next;
   },{replace:true});};
+  const liveMode = isSherErpLiveModeActive();
+  const isMobile = useMediaQuery('(max-width: 639px)');
   const [purchases,setPurchases] = useState<Purchase[]>(availablePurchases);
   const [sourceAction,setSourceAction]=useState<{purchase:Purchase;mode:'correction'|'payment'|'return'}|null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Purchase | null>(null);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [mobileMenuPurchase, setMobileMenuPurchase] = useState<Purchase | null>(null);
   const [events,setEvents]=useState(availablePurchaseEvents);
   const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)];
   const [historySource,setHistorySource]=useState<Purchase|null>(null);
   const position=(p:Purchase)=>purchasePosition(p,events);
-  const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
+  const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(liveMode?text('Purchase updated','ক্রয় হালনাগাদ হয়েছে'):text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),liveMode?undefined:{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
   const [detail, setDetail] = useState<BillDetail | null>(null);
   const routeQuery=searchParams.get('q') ?? '';
   const [query, setQuery] = useState(routeQuery);
@@ -715,7 +725,7 @@ function PreviewPurchases() {
     { label: text('Purchase total','ক্রয়ের মোট'), value: taka(purchaseTotal), sub: text(`${purchases.length} purchase invoices`,`${purchases.length}টি ক্রয় বিল`) },
     { label: text('Due to suppliers','সরবরাহকারীকে দেনা'), value: taka(supplierDue), sub: text('Supplier payable · দেনা','সরবরাহকারীর পাওনা'), tone: 'text-danger' },
     { label: text('Paid total','মোট পরিশোধ'), value: taka(paidTotal), sub: text('Cash, bank & mobile','ক্যাশ, ব্যাংক ও মোবাইল') },
-    { label: text('Preview returns','প্রিভিউ ফেরত'), value: taka(returnsTotal), sub: text(`${returnHistory.length} preview / sample memos`,`${returnHistory.length}টি নমুনা/প্রিভিউ ফেরত`), tone: 'text-warning' }
+    { label: liveMode ? text('Purchase returns','ক্রয় ফেরত') : text('Preview returns','প্রিভিউ ফেরত'), value: taka(returnsTotal), sub: liveMode ? text(`${returnHistory.length} return memos`,`${returnHistory.length}টি ফেরত`) : text(`${returnHistory.length} preview / sample memos`,`${returnHistory.length}টি নমুনা/প্রিভিউ ফেরত`), tone: 'text-warning' }
   ];
 
   const selectReturnPurchase = () => {
@@ -765,7 +775,7 @@ function PreviewPurchases() {
       </div>
 
       <div className="rounded-xl border border-border bg-card shadow-card">
-        <MotionTabList className="flex flex-wrap gap-1 border-b border-border px-3" role="tablist">
+        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
           {tabs.map(([id, label, helper]) => (
             <button
               key={id}
@@ -876,19 +886,31 @@ function PreviewPurchases() {
                       <TableCell className="hidden py-2 md:table-cell"><PayStatus total={position(p).total} paid={position(p).paid} /></TableCell>
                       <TableCell className="sticky right-0 z-10 w-12 bg-card py-2 pl-0 pr-3 text-right">
                         <div onClick={e=>e.stopPropagation()}>
-                          <FloatingPanel label={`${pl("Actions for")} ${p.ref}`} width={190}
-                            trigger={({open,toggle})=><ActionMenuTrigger onClick={toggle}
-                              label={`${pl("Actions for")} ${p.ref}`} expanded={open} />}>
-                            {close => <ActionMenuList>
-                              <ActionMenuItem icon={Eye} onClick={() => {close();openBill(p);}}>{text('View bill','বিল দেখুন')}</ActionMenuItem>
-                              <ActionMenuItem icon={Printer} onClick={() => {close();printPurchase(p);}}>{text('Print bill','বিল প্রিন্ট')}</ActionMenuItem>
-                              <ActionMenuItem icon={Pencil} disabled={!sourceEditable(p)||events.some(e=>e.purchaseId===p.id&&e.kind!=='correction')} title={pl('Complete original snapshots and no later allocations required')} onClick={()=>{close();setSourceAction({purchase:p,mode:'correction'});}}>{text('Correct purchase','ক্রয় সংশোধন')}</ActionMenuItem>
-                              <ActionMenuDivider />
-                              <ActionMenuItem icon={Banknote} disabled={!sourceEditable(p)||position(p).due<=0} title={pl('Payment needs a complete source bill with supplier due')} onClick={()=>{close();setSourceAction({purchase:p,mode:'payment'});}}>{text('Pay due','বাকি দিন')}</ActionMenuItem>
-                              <ActionMenuItem icon={CornerUpLeft} onClick={() => {close();reviewReturn(p);}}>{text('Review return','ফেরত যাচাই')}</ActionMenuItem>
-                              <ActionMenuItem icon={History} onClick={()=>{close();setHistorySource(p);}}>{text('Source history','পরিবর্তনের ইতিহাস')}</ActionMenuItem><SourceDeleteAction reason="Purchase cancellation is not connected. Payment allocations, returns and stock lots need a source-owned reversal." reasonBn="ক্রয় বাতিল সংযুক্ত নয়। পেমেন্ট, ফেরত ও স্টক লট একসাথে মূল লেনদেনে উল্টো করতে হবে।"/>
-                            </ActionMenuList>}
-                          </FloatingPanel>
+                          {isMobile ? (
+                            <ActionMenuTrigger
+                              onClick={() => setMobileMenuPurchase(p)}
+                              label={`${pl("Actions for")} ${p.ref}`}
+                              expanded={mobileMenuPurchase?.id === p.id}
+                            />
+                          ) : (
+                            <FloatingPanel label={`${pl("Actions for")} ${p.ref}`} width={200}
+                              trigger={({open,toggle})=><ActionMenuTrigger onClick={toggle}
+                                label={`${pl("Actions for")} ${p.ref}`} expanded={open} />}>
+                              {close => <ActionMenuList>
+                                <ActionMenuItem icon={Eye} onClick={() => {close();openBill(p);}}>{text('View bill','বিল দেখুন')}</ActionMenuItem>
+                                <ActionMenuItem icon={Printer} onClick={() => {close();printPurchase(p);}}>{text('Print bill','বিল প্রিন্ট')}</ActionMenuItem>
+                                <ActionMenuItem icon={Pencil} disabled={!sourceEditable(p)||events.some(e=>e.purchaseId===p.id&&e.kind!=='correction')} title={pl('Complete original snapshots and no later allocations required')} onClick={()=>{close();setSourceAction({purchase:p,mode:'correction'});}}>{text('Correct purchase','ক্রয় সংশোধন')}</ActionMenuItem>
+                                <ActionMenuDivider />
+                                <ActionMenuItem icon={Banknote} disabled={!sourceEditable(p)||position(p).due<=0} title={pl('Payment needs a complete source bill with supplier due')} onClick={()=>{close();setSourceAction({purchase:p,mode:'payment'});}}>{text('Pay due','বাকি দিন')}</ActionMenuItem>
+                                <ActionMenuItem icon={CornerUpLeft} onClick={() => {close();reviewReturn(p);}}>{text('Review return','ফেরত যাচাই')}</ActionMenuItem>
+                                <ActionMenuItem icon={History} onClick={()=>{close();setHistorySource(p);}}>{text('Source history','পরিবর্তনের ইতিহাস')}</ActionMenuItem>
+                                <ActionMenuDivider />
+                                <ActionMenuItem icon={Trash2} tone="destructive" onClick={()=>{close();setDeleteReason('');setDeleteTarget(p);}}>
+                                  {text('Delete / cancel purchase','ক্রয় বাতিল / মুছুন')}
+                                </ActionMenuItem>
+                              </ActionMenuList>}
+                            </FloatingPanel>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -1029,9 +1051,27 @@ function PreviewPurchases() {
                     <TableCell className="py-2">
                       <StatusBadge tone={item.method === 'Cash refund' ? 'success' : 'neutral'}>{purchaseReturnMethod(language,item.method)}</StatusBadge>
                     </TableCell>
-                    <TableCell className="py-2 pr-4 text-right font-medium">{taka(item.amount)}</TableCell><TableCell><RowActionMenu label={text('Actions for','কাজ')+' '+item.id}>{()=> <SourceDeleteAction reason="Purchase return reversal is not connected. Supplier credit/refund allocations and stock must be reviewed together."/>}</RowActionMenu></TableCell>
+                    <TableCell className="py-2 pr-4 text-right font-medium">{taka(item.amount)}</TableCell>
+                    <TableCell>
+                      {!liveMode ? (
+                        <RowActionMenu label={text('Actions for','কাজ')+' '+item.id}>{()=> <SourceDeleteAction reason="Purchase return reversal is not connected. Supplier credit/refund allocations and stock must be reviewed together."/>}</RowActionMenu>
+                      ) : null}
+                    </TableCell>
                   </TableRow>
                 ))}
+                {returnHistory.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={7} className="p-0">
+                      <FeedbackState
+                        compact
+                        kind="empty"
+                        title={text('No purchase returns yet', 'এখনো কোনো ক্রয় ফেরত নেই')}
+                        titleBn="সরবরাহকারীকে পণ্য ফেরত দিলে তালিকা এখানে দেখাবে।"
+                        action={{ label: text('Review return', 'ফেরত শুরু করুন'), onClick: () => chooseTab('return') }}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           </>
@@ -1040,12 +1080,102 @@ function PreviewPurchases() {
 
       {sourceAction&&<PurchaseSourceDialog key={sourceAction.purchase.id+'-'+sourceAction.purchase.sourceRevision+'-'+sourceAction.mode} purchase={sourceAction.purchase} mode={sourceAction.mode} onClose={()=>setSourceAction(null)} onSaved={updated}/>}
       {historySource&&<Dialog open onOpenChange={value=>!value&&setHistorySource(null)}><DialogContent role="dialog" aria-modal="true" aria-label={pl('Purchase source history')} className="space-y-2 rounded-xl border border-border bg-card p-4 text-sm text-ink">
-        <DialogHeader><DialogTitle>{pl('Source history')} · {historySource.ref}</DialogTitle><DialogDescription>{pl('UI preview source changes; backend posting is not connected.')}</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>{pl('Source history')} · {historySource.ref}</DialogTitle>{!liveMode && <DialogDescription>{pl('UI preview source changes; backend posting is not connected.')}</DialogDescription>}</DialogHeader>
         <p>{pl('Supplier credit')} {taka(position(historySource).credit)} · {pl('Returns')} {taka(position(historySource).returned)}</p>
         {events.filter(e=>e.purchaseId===historySource.id).map(e=><p key={e.id}>{e.date} · {pl(e.kind)} · {e.reason} · {taka(e.amount)} {e.kind==='return'?' · '+pl(e.settlement??''):''}</p>)}
-        {!events.some(e=>e.purchaseId===historySource.id)&&<p>{pl('No changes recorded in this preview.')}</p>}
+        {!events.some(e=>e.purchaseId===historySource.id)&&<p>{liveMode ? text('No changes recorded yet.', 'এখনো কোনো পরিবর্তন রেকর্ড হয়নি।') : pl('No changes recorded in this preview.')}</p>}
         <Button onClick={()=>setHistorySource(null)}>{pl('Close history')}</Button>
       </DialogContent></Dialog>}
+      <PartyActionSheet
+        open={!!mobileMenuPurchase}
+        onClose={() => setMobileMenuPurchase(null)}
+        title={mobileMenuPurchase ? `${mobileMenuPurchase.ref} · ${taka(position(mobileMenuPurchase).total)}` : ''}
+        titleBn={text('Purchase Actions', 'ক্রয় সংক্রান্ত কাজ')}
+        side="bottom"
+      >
+        {mobileMenuPurchase && (
+          <div data-mobile-purchase-sheet="" role="group" aria-label={`${pl('Actions for')} ${mobileMenuPurchase.ref}`} className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {[
+              { key: 'view', icon: Eye, label: text('View bill','বিল দেখুন'), run: () => openBill(mobileMenuPurchase) },
+              { key: 'print', icon: Printer, label: text('Print bill','বিল প্রিন্ট'), run: () => printPurchase(mobileMenuPurchase) },
+              { key: 'edit', icon: Pencil, label: text('Correct purchase','ক্রয় সংশোধন'), disabled: !sourceEditable(mobileMenuPurchase)||events.some(e=>e.purchaseId===mobileMenuPurchase.id&&e.kind!=='correction'), run: () => setSourceAction({purchase:mobileMenuPurchase,mode:'correction'}) },
+              { key: 'pay', icon: Banknote, label: text('Pay due','বাকি দিন'), disabled: !sourceEditable(mobileMenuPurchase)||position(mobileMenuPurchase).due<=0, run: () => setSourceAction({purchase:mobileMenuPurchase,mode:'payment'}) },
+              { key: 'return', icon: CornerUpLeft, label: text('Review return','ফেরত যাচাই'), run: () => reviewReturn(mobileMenuPurchase) },
+              { key: 'history', icon: History, label: text('Source history','পরিবর্তনের ইতিহাস'), run: () => setHistorySource(mobileMenuPurchase) },
+              { key: 'delete', icon: Trash2, label: text('Delete / cancel purchase','ক্রয় বাতিল / মুছুন'), destructive: true, run: () => { setDeleteReason(''); setDeleteTarget(mobileMenuPurchase); } },
+            ].map(({ key, icon: Icon, label, destructive, disabled, run }) => (
+              <button
+                key={key}
+                type="button"
+                disabled={disabled}
+                onClick={() => { setMobileMenuPurchase(null); run(); }}
+                className={`flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium transition-colors ${
+                  disabled
+                    ? 'cursor-not-allowed text-ink-400 opacity-60'
+                    : destructive
+                      ? 'text-danger hover:bg-danger-bg/60'
+                      : 'text-ink hover:bg-ink-50'
+                }`}
+              >
+                <Icon className={`size-4 shrink-0 ${destructive && !disabled ? 'text-danger' : 'text-ink-500'}`} aria-hidden="true" />
+                <span className="min-w-0 flex-1">{label}</span>
+                <ChevronRight className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        )}
+      </PartyActionSheet>
+      <Dialog open={!!deleteTarget} onOpenChange={open => { if (!open && !deleting) setDeleteTarget(null); }}>
+        <DialogContent role="dialog" aria-label={text('Delete purchase', 'ক্রয় বাতিল')} className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Delete / cancel purchase', 'ক্রয় বাতিল করুন')} · {deleteTarget?.ref}</DialogTitle>
+            <DialogDescription>
+              {text('Reverses stock lots and supplier payable for this purchase and records an audit event.', 'এই ক্রয়ের স্টক লট ও সরবরাহকারীর দেনা উল্টে দেওয়া হবে এবং অডিট লগে সংরক্ষিত হবে।')}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-ink-700" htmlFor="purchase-delete-reason">
+              {text('Reason (optional)', 'কারণ (ঐচ্ছিক)')}
+            </label>
+            <Input
+              id="purchase-delete-reason"
+              value={deleteReason}
+              onChange={e => setDeleteReason(e.target.value)}
+              placeholder={text('e.g. Entered by mistake', 'যেমন: ভুল করে এন্ট্রি হয়েছে')}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>{text('Cancel', 'বাতিল')}</Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget) return;
+                const target = deleteTarget;
+                if (liveMode) {
+                  setDeleting(true);
+                  const res = await deleteSherErpRecordByModule({
+                    moduleKey: 'purchase',
+                    recordId: target.id,
+                    reason: deleteReason.trim(),
+                  });
+                  setDeleting(false);
+                  if (!res.ok) {
+                    toast.error(res.message || text('Could not delete purchase', 'ক্রয় বাতিল করা যায়নি'));
+                    return;
+                  }
+                }
+                setPurchases(items => items.filter(item => item.id !== target.id));
+                setDeleteTarget(null);
+                setDeleteReason('');
+                toast.success(text(`Deleted ${target.ref}`, `${target.ref} বাতিল হয়েছে`));
+              }}
+            >
+              {deleting ? text('Deleting…', 'বাতিল হচ্ছে…') : text('Confirm delete', 'বাতিল নিশ্চিত করুন')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <BillDetailDialog bill={detail} onClose={() => setDetail(null)} />
     </div>
   );
