@@ -13,7 +13,7 @@ const capabilities:Record<PartyLedgerSource,Capability>={
   'supplier-credit-refund':{group:'purchases',actions:['view','edit','delete','print']},
   finance:{group:'finance',actions:['view','edit','reverse','print']},
   expense:{group:'expenses',actions:['view','edit','delete','print']},
-  opening:{group:'accounts',actions:['view','edit']},
+  opening:{group:'accounts',actions:['view','edit','delete']},
   note:{group:'parties',actions:['view','edit','delete']}
 };
 

@@ -7,6 +7,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, Plus, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
 import { PageHeader } from '../components/PageHeader';
 import { PartyActionSheet } from '../components/parties/PartyActionSheet';
 import { useMediaQuery } from '../hooks/useMediaQuery';
@@ -145,6 +146,7 @@ export function Parties() {
   const totalPages=Math.max(1,Math.ceil(searched.length/pageSize));
   const actionsForRow=(row:PartyLedgerRow)=>ledgerActionAvailability(row,grantedPermissions,new Set<PartyAction>(
     row.source==='sale'?['view','source','edit']
+      :row.source==='opening'?['view','edit','delete']
       :row.sourceId?.startsWith('party-payment:')?['view','edit','delete']
       :row.sourceId?.startsWith('party-refund:')?['view','delete']
       :row.sourceId?.startsWith('party-finance:')?['view','reverse']:['view']
@@ -294,7 +296,13 @@ export function Parties() {
         onAddNote={text=>noteAction('add',text)}
         onEditNote={(id,text)=>noteAction('edit',id,text)}
         onDeleteNote={id=>noteAction('delete',id)}/>:
-        <div className="rounded-xl border border-border bg-card p-12 text-center text-sm text-ink-500">{uiText('No parties yet. Add your first party.','এখনো কোনো পার্টি নেই। নতুন পার্টি যোগ করুন।')}</div>}
+        <FeedbackState
+          kind="empty"
+          title={uiText('No parties yet','এখনো কোনো পার্টি নেই')}
+          titleBn={uiText('Add your first customer or supplier to start tracking balances.','হিসাব শুরু করতে প্রথম ক্রেতা বা সরবরাহকারী যোগ করুন।')}
+          action={{ label: uiText('Add party','নতুন পার্টি যোগ করুন'), onClick: () => setEditing(null) }}
+          secondaryAction={{ label: uiText('Import Excel / CSV','এক্সেল / CSV আমদানি'), onClick: () => setImportOpen(true) }}
+        />}
     </div>
     <PartyActionSheet open={chooserOpen} onClose={()=>setChooserOpen(false)}
       title={uiText('Change party','পার্টি বদলান')} titleBn="পার্টি বদলান"

@@ -6,6 +6,7 @@ import { SalesMobileSummary, SalesMobileToolbar, SalesMobileMore, SalesMobileRec
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
 import {useMemo,useState,useSyncExternalStore} from 'react';
+import {FeedbackState} from '../components/FeedbackState';
 import {useNavigate} from 'react-router-dom';
 import {Copy,FileText,Plus,Printer,Search,Pencil,Check,Send, X} from 'lucide-react';
 import {toast} from 'sonner';
@@ -352,7 +353,17 @@ export function Quotations(){
      </TableRow>;
     })}</TableBody></Table>
    </div>)}
-   {!filtered.length&&<div className="px-4 py-12 text-center text-sm text-ink-500">{ql("No matching quotations.")} <button className="text-teal-700 underline" onClick={()=>{setSearch('');setStatus('All');}}>{ql("Clear filters")}</button></div>}
+   {!filtered.length && (
+    <FeedbackState
+      compact
+      kind={quotes.length === 0 ? 'empty' : 'no-results'}
+      title={quotes.length === 0 ? ql('No quotations yet') : ql('No matching quotations.')}
+      titleBn={quotes.length === 0 ? 'ক্রেতাকে দামের প্রস্তাব দিতে নতুন কোটেশন তৈরি করুন।' : 'অন্য শব্দে খুঁজুন বা ফিল্টার মুছুন।'}
+      action={quotes.length === 0
+        ? { label: ql('New quotation'), onClick: () => { setEditing(null); setEditorOpen(true); } }
+        : { label: ql('Clear filters'), onClick: () => { setSearch(''); setStatus('All'); } }}
+    />
+   )}
    <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-ink-500"><span>{ql("Showing")} {filtered.length} {ql("of")} {quotes.length}</span><span>{ql("Prices only · no financial posting")}</span></div>
   </div>
   {editorOpen&&<QuotationEditor key={editing?.id??'new'} open original={editing} onClose={()=>{setEditorOpen(false);setEditing(null);}}/>}

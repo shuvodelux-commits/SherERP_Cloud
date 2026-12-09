@@ -4,6 +4,7 @@ import {ChevronDown,Plus} from 'lucide-react';
 import {toast} from 'sonner';
 import {PageHeader} from '../components/PageHeader';
 import {Button} from '../components/Button';
+import {FeedbackState} from '../components/FeedbackState';
 import {Dialog,DialogContent,DialogTitle,DialogDescription} from '../components/Dialog';
 import {PartyAvatar} from '../components/PartyAvatar';
 import {PartyEditorDialog} from '../components/parties/PartyEditorDialog';
@@ -134,9 +135,12 @@ export function Vendors(){
      tab={view.tab} onTabChange={(tab,sourceId)=>change(party.id,tab,sourceId)}
      sourceId={params.get('sourceId')} onDirtyChange={setDirty}
      onEditVendor={()=>setEditing(party)}/>:
-    <section className="flex min-h-[320px] items-center justify-center rounded-xl border border-border bg-card p-8 text-center text-sm text-ink-500">
-      No Vendors yet. Choose Add Vendor above to create the first one.
-    </section>}
+    <FeedbackState
+      kind="empty"
+      title="No Vendors yet"
+      titleBn="প্রথম ভেন্ডর যোগ করে পণ্য নেওয়া-দেওয়ার হিসাব শুরু করুন।"
+      action={{ label: 'Add Vendor', onClick: () => setEditing(null) }}
+    />}
   </div>
   <PartyEditorDialog open={editing!==undefined} party={editing} defaultRole="Vendor"
    existingOpenings={editing?.id?partyState.sources.filter(source=>source.partyId===editing.id&&source.status==='Active'&&isPartyOpening(source)):[]}

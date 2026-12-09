@@ -1918,6 +1918,23 @@ function installWriteHooks(): void {
         date: p.date,
         note: p.note || '',
       });
+    } else if (command.type === 'reverse-source') {
+      const target = nextState.sources.find(s => s.id === command.sourceId);
+      if (target?.partyId && target.kind === 'opening') {
+        sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(target.partyId)}/opening`, {
+          role: target.relationship,
+          direction: target.debit > 0 ? 'receivable' : 'payable',
+          amount: 0,
+          date: target.date,
+          note: command.reason || 'Reversed opening balance',
+        });
+      } else if (target?.partyId) {
+        sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(target.partyId)}/notes`, {
+          text: `[REVERSAL ${target.reference ?? target.id}] ${command.reason}`,
+          note: `[REVERSAL ${target.reference ?? target.id}] ${command.reason}`,
+          role: target.relationship,
+        });
+      }
     }
   });
 

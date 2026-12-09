@@ -6,6 +6,7 @@ import { MotionTabList, MotionTabIndicator } from '../motion/MotionTabList';
 import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
 import { useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { FeedbackState } from '../components/FeedbackState';
 import { Check, ChevronDown, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
@@ -708,24 +709,20 @@ export function Products() {
           </TableBody>
         </Table>
 
-        {filtered.length === 0 &&
-        <div className="px-4 py-10 text-center">
-            <p className="font-medium text-ink">{pl("No products match")}</p>
-            <p className="mt-1 text-sm text-ink-500">{pl("Try another search or clear filters.")}</p>
-            <Button
-            variant="outline"
-            size="sm"
-            className="mt-3"
-            onClick={() => {
-              setQuery('');
-              setCategory('All');
-              setStockFilter('all');
-            }}>
-            
-              {pl('Clear filters')}
-            </Button>
-          </div>
-        }
+        {filtered.length === 0 && (
+          <FeedbackState
+            compact
+            kind={products.length === 0 ? 'empty' : 'no-results'}
+            title={products.length === 0 ? pl('No products yet') : pl('No products match')}
+            titleBn={products.length === 0 ? 'প্রথম পণ্য যোগ করুন বা এক্সেল থেকে আমদানি করুন।' : 'অন্য নামে খুঁজুন বা ফিল্টার মুছুন।'}
+            action={products.length === 0
+              ? { label: pl('Add product'), onClick: () => openCreate('product') }
+              : { label: pl('Clear filters'), onClick: () => { setQuery(''); setCategory('All'); setStockFilter('all'); } }}
+            secondaryAction={products.length === 0
+              ? { label: pl('Import'), onClick: () => setImportOpen(true) }
+              : undefined}
+          />
+        )}
 
         <div className="flex items-center justify-between border-t border-border px-4 py-2.5 text-xs text-ink-500">
           <span>
