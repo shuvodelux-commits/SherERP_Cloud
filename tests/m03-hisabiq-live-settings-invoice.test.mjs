@@ -523,3 +523,19 @@ test('Instant boot & zero-flash navigation: cache-first session/store boot, bran
   const sessionProvider = readUi('integration/SessionProvider.tsx');
   assert.match(sessionProvider, /loadVerifiedSession/);
 });
+
+test('Two-phase live hydration: SherErpSessionGate wires onCriticalReady and live-store splits Phase 1 (6 critical) before Phase 2', () => {
+  const sessionGate = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/integration/SherErpSessionGate.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(sessionGate, /onCriticalReady:/);
+
+  const liveStore = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(liveStore, /Phase 1 \(Critical\)/);
+  assert.match(liveStore, /Phase 2 \(Secondary\)/);
+  assert.match(liveStore, /options\.onCriticalReady/);
+});
