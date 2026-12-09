@@ -13,6 +13,7 @@ import {
   ArrowDownToLine,
   BarChart3,
   CheckCircle2,
+  ChevronRight,
   Paperclip,
   Plus,
   Printer,
@@ -23,6 +24,8 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { PartyActionSheet } from '../components/parties/PartyActionSheet';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useActionFeedback } from '../hooks/useActionFeedback';
 import { useRowFlash } from '../hooks/useRowFlash';
 import { AnimatedAdvancedFilters } from '../components/layout/AnimatedAdvancedFilters';
@@ -49,6 +52,7 @@ import { availableParties, expenseCategoryRecords, createPreviewExpenseCategory,
 import {
   createSherErpExpenseCategory,
   createSherErpExpensePayee,
+  deleteSherErpRecordByModule,
   getHydratedSherErpExpenseSettings,
   isSherErpLiveModeActive,
   setSherErpExpenseCategoryStatus,
@@ -107,6 +111,9 @@ export function Expenses() {
   const {currentAuthority}=useTenantSettings();
   const recoveryDelete=useRecoveryDelete();
   const {text,language,showHelper}=useUiCopy();
+  const liveMode = isSherErpLiveModeActive();
+  const isMobile = useMediaQuery('(max-width: 639px)');
+  const [mobileMenuExpense, setMobileMenuExpense] = useState<Expense | null>(null);
   const [tab, setTab] = useState<Tab>('expenses');
   const { expenses, audit } = useSyncExternalStore(subscribeExpensePreview, getExpensePreviewSnapshot);
   useSyncExternalStore(subscribePartyPreview, getPartyPreviewSnapshot);
@@ -206,7 +213,7 @@ export function Expenses() {
       </div>
 
       <div className="rounded-xl border border-border bg-card shadow-card">
-        <MotionTabList className="flex flex-nowrap gap-0 overflow-x-auto border-b border-border px-1 sm:gap-1 sm:px-3" role="tablist" aria-label={text('Expense sections','খরচের বিভাগ')}>
+        <MotionTabList className="flex flex-nowrap gap-0 overflow-x-auto border-b border-border px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1 sm:px-3" role="tablist" aria-label={text('Expense sections','খরচের বিভাগ')}>
           {tabs.map(([id, label, helper]) => (
             <button
               key={id}
@@ -337,15 +344,24 @@ export function Expenses() {
                       <TableCell className="py-2"><StatusBadge tone={expense.recordStatus === 'Deleted' ? 'neutral' : 'success'} dot>{expense.recordStatus === 'Deleted' ? text('Cancelled','বাতিল') : text('Active','চালু')}</StatusBadge></TableCell>
                       <TableCell className="sticky right-0 z-10 w-14 min-w-14 border-l border-border bg-card px-2 py-1.5 text-right">
                         <div onClick={event => event.stopPropagation()}>
-                          <FloatingPanel label={`${text('Actions for','কাজের তালিকা:')} ${expense.ref}`} width={190} trigger={({toggle,open:expanded}) => <ActionMenuTrigger onClick={toggle} expanded={expanded} label={`${text('Actions for','কাজের তালিকা:')} ${expense.ref}`} />}>
-                            {close => <ActionMenuList>
-                              <ActionMenuItem icon={Eye} onClick={() => { close(); open(); }}>{text('View','দেখুন')}</ActionMenuItem>
-                              <ActionMenuItem icon={Pencil} disabled={expense.recordStatus === 'Deleted'} onClick={() => { close(); openCorrection(expense); }}>{text('Correct','সংশোধন')}</ActionMenuItem>
-                              <ActionMenuItem icon={Printer} onClick={() => { close(); printExpenses([expense], expense.ref); }}>{text('Print','প্রিন্ট')}</ActionMenuItem>
-                              <ActionMenuDivider />
-                              <ActionMenuItem icon={Ban} tone="destructive" disabled={expense.recordStatus === 'Deleted'} onClick={() => { close(); setCancelling(expense); setCancelReason(''); setActionError(''); }}>{text('Cancel expense','খরচ বাতিল')}</ActionMenuItem><SourceDeleteAction onReview={expense.recordStatus !== 'Deleted' ? () => {close();setCancelling(expense);setCancelReason('');setActionError('');} : undefined} reason="The expense is already cancelled; its history is retained."/>
-                            </ActionMenuList>}
-                          </FloatingPanel>
+                          {isMobile ? (
+                            <ActionMenuTrigger
+                              onClick={() => setMobileMenuExpense(expense)}
+                              expanded={mobileMenuExpense?.id === expense.id}
+                              label={`${text('Actions for','কাজের তালিকা:')} ${expense.ref}`}
+                            />
+                          ) : (
+                            <FloatingPanel label={`${text('Actions for','কাজের তালিকা:')} ${expense.ref}`} width={190} trigger={({toggle,open:expanded}) => <ActionMenuTrigger onClick={toggle} expanded={expanded} label={`${text('Actions for','কাজের তালিকা:')} ${expense.ref}`} />}>
+                              {close => <ActionMenuList>
+                                <ActionMenuItem icon={Eye} onClick={() => { close(); open(); }}>{text('View','দেখুন')}</ActionMenuItem>
+                                <ActionMenuItem icon={Pencil} disabled={expense.recordStatus === 'Deleted'} onClick={() => { close(); openCorrection(expense); }}>{text('Correct','সংশোধন')}</ActionMenuItem>
+                                <ActionMenuItem icon={Printer} onClick={() => { close(); printExpenses([expense], expense.ref); }}>{text('Print','প্রিন্ট')}</ActionMenuItem>
+                                <ActionMenuDivider />
+                                <ActionMenuItem icon={Ban} tone="destructive" disabled={expense.recordStatus === 'Deleted'} onClick={() => { close(); setCancelling(expense); setCancelReason(''); setActionError(''); }}>{text('Cancel expense','খরচ বাতিল')}</ActionMenuItem>
+                                {!liveMode && <SourceDeleteAction onReview={expense.recordStatus !== 'Deleted' ? () => {close();setCancelling(expense);setCancelReason('');setActionError('');} : undefined} reason="The expense is already cancelled; its history is retained."/>}
+                              </ActionMenuList>}
+                            </FloatingPanel>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -360,7 +376,7 @@ export function Expenses() {
                         title={expenses.length === 0 ? text('No expenses yet', 'এখনো কোনো খরচ নেই') : text('No expenses match', 'কোনো খরচ মেলেনি')}
                         titleBn={expenses.length === 0 ? 'দোকানের দৈনন্দিন খরচ যোগ করলে এখানে দেখাবে।' : 'অন্য তারিখ বা ফিল্টার দিয়ে খুঁজুন।'}
                         action={expenses.length === 0
-                          ? { label: text('Add expense', 'খরচ যোগ করুন'), onClick: () => { setEditing(null); setOpen(true); } }
+                          ? { label: text('Add expense', 'খরচ যোগ করুন'), onClick: () => { setEditing(null); setDialogOpen(true); } }
                           : { label: text('Reset filters', 'ফিল্টার মুছুন'), onClick: resetFilters }}
                       />
                     </TableCell>
@@ -649,13 +665,81 @@ export function Expenses() {
           }
         }
       }} />
+      <PartyActionSheet
+        open={!!mobileMenuExpense}
+        onClose={() => setMobileMenuExpense(null)}
+        title={mobileMenuExpense ? `${mobileMenuExpense.ref} · ${taka(mobileMenuExpense.amount)}` : ''}
+        titleBn={text('Expense Actions', 'খরচ সংক্রান্ত কাজ')}
+        side="bottom"
+      >
+        {mobileMenuExpense && (
+          <div data-mobile-expense-sheet="" role="group" aria-label={`${text('Actions for','কাজের তালিকা:')} ${mobileMenuExpense.ref}`} className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {[
+              { key: 'view', icon: Eye, label: text('View','দেখুন'), run: () => setSelectedId(mobileMenuExpense.id) },
+              { key: 'edit', icon: Pencil, label: text('Correct','সংশোধন'), disabled: mobileMenuExpense.recordStatus === 'Deleted', run: () => openCorrection(mobileMenuExpense) },
+              { key: 'print', icon: Printer, label: text('Print','প্রিন্ট'), run: () => printExpenses([mobileMenuExpense], mobileMenuExpense.ref) },
+              { key: 'cancel', icon: Ban, label: text('Cancel expense','খরচ বাতিল'), destructive: true, disabled: mobileMenuExpense.recordStatus === 'Deleted', run: () => { setCancelling(mobileMenuExpense); setCancelReason(''); setActionError(''); } },
+            ].map(({ key, icon: Icon, label, destructive, disabled, run }) => (
+              <button
+                key={key}
+                type="button"
+                disabled={disabled}
+                onClick={() => { setMobileMenuExpense(null); run(); }}
+                className={`flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium transition-colors ${
+                  disabled
+                    ? 'cursor-not-allowed text-ink-400 opacity-60'
+                    : destructive
+                      ? 'text-danger hover:bg-danger-bg/60'
+                      : 'text-ink hover:bg-ink-50'
+                }`}
+              >
+                <Icon className={`size-4 shrink-0 ${destructive && !disabled ? 'text-danger' : 'text-ink-500'}`} aria-hidden="true" />
+                <span className="min-w-0 flex-1">{label}</span>
+                <ChevronRight className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        )}
+      </PartyActionSheet>
       <Dialog open={!!cancelling} onOpenChange={open => !open && setCancelling(null)}>
-        <DialogContent role="dialog" aria-label={text("Cancel expense preview","খরচের প্রিভিউ বাতিল")} className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
-          <DialogHeader><DialogTitle>{text('Cancel','বাতিল করবেন')} {cancelling?.ref}?</DialogTitle><DialogDescription>{text('The original preview record stays in history. This does not refund money or reverse backend ledger entries.','আগের প্রিভিউ রেকর্ড ইতিহাসে থাকবে। এতে টাকা ফেরত বা আসল খাতায় উল্টো লেনদেন হবে না।')}</DialogDescription></DialogHeader>
-          <p className="text-sm">{cancelling?.payee} · {taka(cancelling?.amount ?? 0)}</p><p className="text-xs text-ink-600">{text('This source is excluded from active expense totals. Its original paid amount stays in history; no money is refunded.','এই মূল খরচ চালু খরচের মোট থেকে বাদ যাবে। আগের জমার টাকা ইতিহাসে থাকবে; টাকা ফেরত হবে না।')}</p>
+        <DialogContent role="dialog" aria-label={liveMode ? text("Cancel expense","খরচ বাতিল") : text("Cancel expense preview","খরচের প্রিভিউ বাতিল")} className="max-h-[92dvh] overflow-y-auto sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Cancel','বাতিল করবেন')} {cancelling?.ref}?</DialogTitle>
+            <DialogDescription>
+              {liveMode
+                ? text('Cancels this expense, reverses the cash/bank balance, and records an audit entry.', 'এই খরচ বাতিল হবে, ক্যাশ বা ব্যাংকের জের সমন্বয় হবে এবং অডিট লগে সংরক্ষিত থাকবে।')
+                : text('The original preview record stays in history. This does not refund money or reverse backend ledger entries.','আগের প্রিভিউ রেকর্ড ইতিহাসে থাকবে। এতে টাকা ফেরত বা আসল খাতায় উল্টো লেনদেন হবে না।')}
+            </DialogDescription>
+          </DialogHeader>
+          <p className="text-sm">{cancelling?.payee} · {taka(cancelling?.amount ?? 0)}</p>
+          {!liveMode && <p className="text-xs text-ink-600">{text('This source is excluded from active expense totals. Its original paid amount stays in history; no money is refunded.','এই মূল খরচ চালু খরচের মোট থেকে বাদ যাবে। আগের জমার টাকা ইতিহাসে থাকবে; টাকা ফেরত হবে না।')}</p>}
           <label className="space-y-1 text-xs font-medium text-ink">{text('Reason · কেন বাতিল','বাতিলের কারণ')}<Input aria-label={text("Expense cancellation reason","খরচ বাতিলের কারণ")} value={cancelReason} onChange={e => setCancelReason(e.target.value)} /></label>
           {actionError && <p role="alert" className="text-xs text-danger">{actionError}</p>}
-          <DialogFooter><Button variant="outline" onClick={() => setCancelling(null)}>{text('Keep expense','খরচ রাখুন')}</Button><Button onClick={() => { if (!cancelling) return; try { const auditActor=sourceDeleteAuthority(currentAuthority(),'money',cancelling.id,cancelReason); cancelPreviewExpense(cancelling.id, cancelReason, auditActor.actorId, JSON.stringify(cancelling)); setCancelling(null); toast.success(text('Expense cancelled in preview','প্রিভিউ খরচ বাতিল হয়েছে')); } catch(e) { setActionError(sourceDeleteErrorCopy(e,text)); } }}>{text('Confirm cancellation','বাতিল নিশ্চিত করুন')}</Button></DialogFooter>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCancelling(null)}>{text('Keep expense','খরচ রাখুন')}</Button>
+            <Button onClick={async () => {
+              if (!cancelling) return;
+              try {
+                const auditActor = sourceDeleteAuthority(currentAuthority(), 'money', cancelling.id, cancelReason);
+                if (liveMode) {
+                  const res = await deleteSherErpRecordByModule({
+                    moduleKey: 'expense',
+                    recordId: cancelling.id,
+                    reason: cancelReason.trim(),
+                  });
+                  if (!res.ok) {
+                    setActionError(res.message || text('Could not cancel expense.', 'খরচ বাতিল করা যায়নি।'));
+                    return;
+                  }
+                }
+                cancelPreviewExpense(cancelling.id, cancelReason, auditActor.actorId, JSON.stringify(cancelling));
+                setCancelling(null);
+                toast.success(liveMode ? text('Expense cancelled', 'খরচ বাতিল হয়েছে') : text('Expense cancelled in preview','প্রিভিউ খরচ বাতিল হয়েছে'));
+              } catch(e) {
+                setActionError(sourceDeleteErrorCopy(e, text));
+              }
+            }}>{text('Confirm cancellation','বাতিল নিশ্চিত করুন')}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
