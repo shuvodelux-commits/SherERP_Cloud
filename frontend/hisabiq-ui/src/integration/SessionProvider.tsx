@@ -6,6 +6,7 @@ import {
   logoutSherErpSession,
   registerHisabiqServiceWorker,
 } from './shererp-session-bridge.ts';
+import { getBrowserOfflineDb } from './shererp-offline-db.ts';
 import {
   getBrowserOfflineSyncEngine,
   type OfflineSyncSnapshot,
@@ -108,6 +109,27 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     };
 
     const runBootstrap = async () => {
+      // Instant cache-first session paint so returning users never wait on a blank screen
+      const cachedSession = await getBrowserOfflineDb().loadVerifiedSession().catch(() => null);
+      if (active && cachedSession) {
+        setShererpSnapshot({
+          status: 'authenticated',
+          epoch: cachedSession.verifiedAtMs || Date.now(),
+          accessToken: 'cookie-session',
+          userId: cachedSession.userId,
+          username: cachedSession.username,
+          displayName: cachedSession.displayName,
+          tenantId: cachedSession.shopId,
+          businessName: cachedSession.businessName,
+          roleName: cachedSession.roleName,
+          timezone: cachedSession.timezone,
+          permissions: [...cachedSession.permissions],
+          features: [...cachedSession.features],
+        });
+        setBootstrapDone(true);
+      }
+
+      // Live HttpOnly cookie verification in background (fails closed on 401/signed-out)
       const boot = await bootstrapSherErpSession();
       if (!active) return;
       setOfflineMode(boot.offlineMode);
