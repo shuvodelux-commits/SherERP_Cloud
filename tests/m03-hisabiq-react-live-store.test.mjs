@@ -1261,3 +1261,64 @@ test('Online Sales & Installments UI stay hidden across navigation, routes, POS,
   assert.doesNotMatch(posSrc, /installment=\{!editing/, 'POS CheckoutPanel must not expose Installment sale toggle');
   assert.doesNotMatch(posSrc, /setInstallmentHistoryOpen\(true\)/, 'POS toolbar must not trigger Installment previews dialog');
 });
+
+test('Two-phase live hydration: onCriticalReady fires after 6 critical endpoints and 401 fails closed before Phase 2', async () => {
+  const phase1Urls = new Set([
+    '/api/owner/dashboard',
+    '/api/owner/catalog',
+    '/api/owner/parties',
+    '/api/owner/settings',
+    '/api/owner/settings/invoice-design',
+    '/api/owner/cash-session',
+  ]);
+
+  const calledBeforeCritical = [];
+  const allCalled = [];
+  let criticalReadyCount = 0;
+
+  const okFetch = async (url) => {
+    const path = String(url);
+    allCalled.push(path);
+    if (criticalReadyCount === 0) calledBeforeCritical.push(path);
+    return new Response(JSON.stringify({ success: true, data: {} }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  const res = await hydrateSherErpLiveStores({
+    db: createMemoryOfflineDb(),
+    fetchImpl: okFetch,
+    isOnline: () => true,
+    onCriticalReady: (critical) => {
+      criticalReadyCount += 1;
+      assert.equal(critical.status, 'ok');
+    },
+  });
+
+  assert.equal(res.status, 'ok');
+  assert.equal(criticalReadyCount, 1);
+  assert.equal(calledBeforeCritical.length, 6, 'Only the 6 critical endpoints should run before onCriticalReady fires');
+  for (const url of calledBeforeCritical) {
+    assert.ok(phase1Urls.has(url), `Unexpected non-critical URL in Phase 1: ${url}`);
+  }
+  assert.ok(allCalled.includes('/api/owner/audit/ledger'), 'Phase 2 should still hydrate secondary endpoints');
+
+  const unauthCalled = [];
+  const unauthRes = await hydrateSherErpLiveStores({
+    db: createMemoryOfflineDb(),
+    fetchImpl: async (url) => {
+      const path = String(url);
+      unauthCalled.push(path);
+      return new Response(JSON.stringify({ success: false }), {
+        status: path === '/api/owner/dashboard' ? 401 : 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    isOnline: () => true,
+  });
+
+  assert.equal(unauthRes.status, 'unauthorized');
+  assert.equal(unauthCalled.length, 6, '401 must fail closed after Phase 1 without firing 28 secondary requests');
+  assert.ok(!unauthCalled.includes('/api/owner/audit/ledger'));
+});

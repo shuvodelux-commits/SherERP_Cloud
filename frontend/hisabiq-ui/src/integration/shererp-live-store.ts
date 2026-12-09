@@ -213,6 +213,8 @@ export interface HydrateSherErpOptions {
   readonly businessName?: string;
   readonly displayName?: string;
   readonly isStaffSession?: boolean;
+  /** Fired as soon as Phase 1 (critical 6 endpoints) completes so UI unblocks early on cold loads. */
+  readonly onCriticalReady?: (result: HydrateSherErpResult) => void;
 }
 
 export interface HydrateSherErpResult {
@@ -3541,11 +3543,62 @@ export async function hydrateSherErpLiveStores(
     return { status: 'ok', source: 'offline-cache', settings };
   }
 
+  // Phase 1 (Critical): 6 core endpoints unblock cold loads fast without saturating D1
   const [
     dashRes,
     catRes,
-    lotsRes,
     partiesRes,
+    settingsRes,
+    designRes,
+    cashRes,
+  ] = await Promise.all([
+    safeGetJson(fetchImpl, '/api/owner/dashboard'),
+    safeGetJson(fetchImpl, '/api/owner/catalog'),
+    safeGetJson(fetchImpl, '/api/owner/parties'),
+    safeGetJson(fetchImpl, '/api/owner/settings'),
+    safeGetJson(fetchImpl, '/api/owner/settings/invoice-design'),
+    safeGetJson(fetchImpl, '/api/owner/cash-session'),
+  ]);
+
+  // Fail closed on 401 (and 403 for Owner sessions; Staff sessions may legitimately get 403 on restricted modules)
+  // Checked right after Phase 1 so expired sessions never fire 28 wasted secondary requests.
+  const isStaff = options.isStaffSession === true;
+  if (
+    dashRes.status === 401 || catRes.status === 401 ||
+    (!isStaff && (dashRes.status === 403 || catRes.status === 403))
+  ) {
+    return {
+      status: 'unauthorized',
+      source: 'live',
+      settings: applyLiveBundle(EMPTY_BUNDLE, fallbackBusiness, fallbackOwner),
+    };
+  }
+
+  const criticalDashboard = asRecord(asRecord(dashRes.body)?.data) ?? asRecord(dashRes.body) ?? {};
+  const criticalCatalog = extractArray(catRes.body, 'products', 'items');
+  const criticalParties = extractArray(partiesRes.body, 'parties');
+  const criticalSettingsRaw = asRecord(asRecord(settingsRes.body)?.data) ?? {};
+  const criticalInvoiceDesign = asRecord(asRecord(designRes.body)?.data) ?? {};
+  const criticalCashSession = asRecord(asRecord(cashRes.body)?.data) ?? {};
+
+  if (options.onCriticalReady) {
+    const cached = await db.getSnapshot<RawBundle>(LIVE_SNAPSHOT_KEY).catch(() => null);
+    const partialBundle: RawBundle = {
+      ...(cached?.data ?? EMPTY_BUNDLE),
+      dashboard: criticalDashboard,
+      catalog: criticalCatalog,
+      parties: criticalParties,
+      settings: criticalSettingsRaw,
+      invoiceDesign: criticalInvoiceDesign,
+      cashSession: criticalCashSession,
+    };
+    const criticalSettings = applyLiveBundle(partialBundle, fallbackBusiness, fallbackOwner);
+    options.onCriticalReady({ status: 'ok', source: 'live', settings: criticalSettings });
+  }
+
+  // Phase 2 (Secondary): hydrate remaining operational & history modules in the background
+  const [
+    lotsRes,
     vendorsRes,
     salesRes,
     draftsRes,
@@ -3556,9 +3609,6 @@ export async function hydrateSherErpLiveStores(
     transfersRes,
     finRes,
     expRes,
-    settingsRes,
-    designRes,
-    cashRes,
     usersRes,
     rolesRes,
     warrantyRes,
@@ -3577,10 +3627,7 @@ export async function hydrateSherErpLiveStores(
     quotationsRes,
     chequesRes,
   ] = await Promise.all([
-    safeGetJson(fetchImpl, '/api/owner/dashboard'),
-    safeGetJson(fetchImpl, '/api/owner/catalog'),
     safeGetJson(fetchImpl, '/api/owner/products/lots'),
-    safeGetJson(fetchImpl, '/api/owner/parties'),
     safeGetJson(fetchImpl, '/api/owner/vendors'),
     safeGetJson(fetchImpl, '/api/owner/sales'),
     safeGetJson(fetchImpl, '/api/owner/pos/drafts'),
@@ -3591,9 +3638,6 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/bank/transfers'),
     safeGetJson(fetchImpl, '/api/owner/finance/bootstrap'),
     safeGetJson(fetchImpl, '/api/owner/expenses/bootstrap'),
-    safeGetJson(fetchImpl, '/api/owner/settings'),
-    safeGetJson(fetchImpl, '/api/owner/settings/invoice-design'),
-    safeGetJson(fetchImpl, '/api/owner/cash-session'),
     safeGetJson(fetchImpl, '/api/owner/users'),
     safeGetJson(fetchImpl, '/api/owner/roles'),
     safeGetJson(fetchImpl, '/api/owner/warranty/bootstrap'),
@@ -3615,19 +3659,6 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/cheques'),
   ]);
 
-  // Fail closed on 401 (and 403 for Owner sessions; Staff sessions may legitimately get 403 on restricted modules)
-  const isStaff = options.isStaffSession === true;
-  if (
-    dashRes.status === 401 || catRes.status === 401 ||
-    (!isStaff && (dashRes.status === 403 || catRes.status === 403))
-  ) {
-    return {
-      status: 'unauthorized',
-      source: 'live',
-      settings: applyLiveBundle(EMPTY_BUNDLE, fallbackBusiness, fallbackOwner),
-    };
-  }
-
   const mergeByKey = (primary: unknown[], secondary: unknown[], ...keys: string[]): unknown[] => {
     const seen = new Set<string>();
     const out: unknown[] = [];
@@ -3647,10 +3678,10 @@ export async function hydrateSherErpLiveStores(
   };
 
   const bundle: RawBundle = {
-    dashboard: asRecord(asRecord(dashRes.body)?.data) ?? asRecord(dashRes.body) ?? {},
-    catalog: extractArray(catRes.body, 'products', 'items'),
+    dashboard: criticalDashboard,
+    catalog: criticalCatalog,
     lots: extractArray(lotsRes.body, 'lots'),
-    parties: extractArray(partiesRes.body, 'parties'),
+    parties: criticalParties,
     vendors: extractArray(vendorsRes.body, 'vendors', 'items'),
     sales: mergeByKey(
       extractArray(v2SalesRes.body, 'sales', 'invoices'),
@@ -3670,9 +3701,9 @@ export async function hydrateSherErpLiveStores(
     bankTransfers: extractArray(transfersRes.body, 'transfers'),
     finance: asRecord(asRecord(finRes.body)?.data) ?? {},
     expenses: asRecord(asRecord(expRes.body)?.data) ?? {},
-    settings: asRecord(asRecord(settingsRes.body)?.data) ?? {},
-    invoiceDesign: asRecord(asRecord(designRes.body)?.data) ?? {},
-    cashSession: asRecord(asRecord(cashRes.body)?.data) ?? {},
+    settings: criticalSettingsRaw,
+    invoiceDesign: criticalInvoiceDesign,
+    cashSession: criticalCashSession,
     users: extractArray(usersRes.body, 'users'),
     roles: extractArray(rolesRes.body, 'roles'),
     warrantyCases: extractArray(warrantyRes.body, 'cases'),

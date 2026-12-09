@@ -42,8 +42,14 @@ export function SherErpSessionGate({ children }: { children: ReactNode }) {
       }
     });
 
-    // 2. Live D1 refresh in background (updates stores seamlessly; fails closed on 401)
-    void hydrateSherErpLiveStores(hydrateOptions).then(result => {
+    // 2. Two-phase live D1 refresh: Phase 1 (6 critical endpoints) unblocks cold loads early,
+    //    Phase 2 hydrates remaining modules in the background; still fails closed on 401.
+    void hydrateSherErpLiveStores({
+      ...hydrateOptions,
+      onCriticalReady: () => {
+        if (active) setHydratedKey(authKey);
+      },
+    }).then(result => {
       if (!active) return;
       if (result.status === 'unauthorized') {
         setUnauthorized(true);
