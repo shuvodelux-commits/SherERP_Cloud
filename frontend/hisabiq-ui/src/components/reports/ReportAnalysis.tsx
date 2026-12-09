@@ -1,5 +1,6 @@
 import { ArrowRight } from "lucide-react";
 import { useMemo } from "react";
+import { isSherErpLiveModeActive } from "../../integration/shererp-live-store.ts";
 import {
   CartesianGrid,
   ReferenceLine,
@@ -158,7 +159,7 @@ export function ReportAnalysis(props: ReportAnalysisProps) {
                 .join(" · "),
               note: scopeNote(item.key) || undefined,
               date: data.asOf,
-              status: "Demo data",
+              status: isSherErpLiveModeActive() ? "Live data" : "Demo data",
               values: {
                 [item.field ?? (item.money === false ? "count" : "amount")]:
                   item.value,

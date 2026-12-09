@@ -8,6 +8,7 @@ import {sourceOutstanding} from '../../vendor/vendorModel';
 import {products} from '../../data/products';
 import {taka} from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import type {VendorSource} from '../../vendor/vendorTypes';
 
 export type VendorQuickSettlementMode='pay'|'receive-money';
@@ -48,7 +49,10 @@ export function VendorQuickSettlementDialog({open,partyId,partyName,mode,onClose
         <DialogTitle className="flex items-center gap-2">
           <Icon className="size-5 text-teal-700" aria-hidden="true"/>{title}
         </DialogTitle>
-        <DialogDescription>{partyName} · {text(
+        <DialogDescription>{partyName} · {isSherErpLiveModeActive()?text(
+          'Settle a Vendor memo here without leaving Parties & Ledger.',
+          'পার্টি ও খাতা ছাড়াই ভেন্ডরের মেমোর টাকা মেটান।'
+        ):text(
           'Settle a Vendor memo here without leaving Parties & Ledger. Preview only.',
           'পার্টি ও খাতা ছাড়াই ভেন্ডরের মেমোর টাকা মেটান। শুধু প্রিভিউ।'
         )}</DialogDescription>

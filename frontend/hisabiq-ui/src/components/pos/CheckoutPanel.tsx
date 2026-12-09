@@ -1,5 +1,6 @@
 import {NumericInput} from '../NumericInput';
 import {posMoney} from '../../utils/posCheckoutValidation';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React from 'react';
 import { AlertTriangle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../Button';
@@ -367,7 +368,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         </div>
         {payments.some(row=>row.method==='Customer Credit')&&<p className="text-xs text-ink-500">
           {text('Verified customer credit available','ক্রেতার যাচাই করা অগ্রিম জমা')}: {taka(props.availableCredit??0)}.
-          {' '}{text('Preview only; this does not spend the credit.','শুধু প্রিভিউ; এতে জমা টাকা খরচ হবে না।')}
+          {!isSherErpLiveModeActive() && <>{' '}{text('Preview only; this does not spend the credit.','শুধু প্রিভিউ; এতে জমা টাকা খরচ হবে না।')}</>}
         </p>}
         {props.validationError&&<p role="alert" className="rounded-lg bg-danger-bg p-2.5 text-xs text-danger">{props.validationError}</p>}
 

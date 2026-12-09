@@ -1,4 +1,5 @@
 import {RowActionMenu} from '../layout/RowActionMenu';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {ActionMenuItem} from '../layout/ActionMenu';
 import {SourceDeleteAction} from '../../deletion/SourceDeleteAction';
 import {Eye} from 'lucide-react';
@@ -98,7 +99,7 @@ export function VendorTabs({party,snapshot,purchases,tab,onTabChange,sourceId,on
   try{
    dispatchVendorPreview({type:'record-purchase-inventory',operationId:'vendor-normal-purchase:'+p.id,
     vendorPartyId:party.id,purchaseId:p.id,lines:(p.inventoryLines??[]).map(l=>({productId:l.productId,baseQty:l.quantity}))});
-  }catch(e){toast.error('Purchase created in preview. Stock projection needs review: '+String(e));}
+  }catch(e){toast.error((isSherErpLiveModeActive()?'Purchase created. Stock projection needs review: ':'Purchase created in preview. Stock projection needs review: ')+String(e));}
   setPurchaseRevision(n=>n+1);onDirtyChange(false);
  };
  const openGoods=(mode:'taken'|'given')=>{
@@ -301,7 +302,7 @@ export function VendorTabs({party,snapshot,purchases,tab,onTabChange,sourceId,on
       {(tab==='taken'?editingTaken:editingGiven)&&<div className="mb-4">
        <VendorGoodsEditor partyId={party.id} mode={tab} onDirtyChange={updateDirty}
         onCancel={()=>{tab==='taken'?setEditingTaken(false):setEditingGiven(false);updateDirty(false);}}
-        onSaved={()=>{tab==='taken'?setEditingTaken(false):setEditingGiven(false);toast.success('Products saved · Preview only');}}/>
+        onSaved={()=>{tab==='taken'?setEditingTaken(false):setEditingGiven(false);toast.success(isSherErpLiveModeActive()?'Products saved':'Products saved · Preview only');}}/>
       </div>}
       <VendorSourceWorkspace key={tab+'-'+(sourceId??'')} mode={tab} sources={tab==='taken'?taken:given}
         snapshot={snapshot} sourceId={sourceId} onCorrect={(id,mode='correct')=>{setCorrectionMode(mode);setCorrectSource(id);}}/>

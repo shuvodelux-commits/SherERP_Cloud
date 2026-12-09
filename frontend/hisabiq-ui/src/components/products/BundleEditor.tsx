@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {ArrowLeft,Eye,Plus,Trash2} from 'lucide-react';
 import {Button} from '../Button';
 import {Input} from '../Input';
@@ -273,6 +274,6 @@ export function BundleEditor({initialProduct=null,catalog,onSave,onCancel}:Bundl
    </aside>
   </div>
   {error&&<p role="alert" className="text-sm text-danger 2xl:hidden">{error}</p>}
-  <p className="text-[11px] text-ink-500">{text('Preview only — no inventory, payment or ledger is posted.','শুধু প্রিভিউ — স্টক, টাকা বা খাতায় কোনো লেনদেন জমা হয় না।')}</p>
+  {!isSherErpLiveModeActive() && <p className="text-[11px] text-ink-500">{text('Preview only — no inventory, payment or ledger is posted.','শুধু প্রিভিউ — স্টক, টাকা বা খাতায় কোনো লেনদেন জমা হয় না।')}</p>}
  </section>;
 }

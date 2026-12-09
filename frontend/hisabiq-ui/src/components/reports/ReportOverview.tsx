@@ -10,9 +10,11 @@ import { taka, formatNumber } from '../../utils/currency';
 import { runReport } from '../../reports/model';
 import { reportDefinition } from '../../reports/catalog';
 import type { ReportData, ReportFilters, ReportKey, ReportResult, ReportRow } from '../../reports/types';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 export function ReportOverview({data,filters,current,previous,onReport,onDetail}:{data:ReportData;filters:ReportFilters;current:ReportResult;previous:ReportResult|null;onReport:(key:ReportKey)=>void;onDetail:(r:ReportRow)=>void}){
  const {text,language}=useUiCopy();
+ const liveMode=isSherErpLiveModeActive();
  const related={...filters,category:'',brand:'',product:'',user:'',status:'',account:''};
  const purchases=runReport('purchases',data,related),expenses=runReport('expenses',data,related);
  const receivables=runReport('receivables',data,related),payables=runReport('payables',data,related);
@@ -44,7 +46,7 @@ export function ReportOverview({data,filters,current,previous,onReport,onDetail}
    const guide=card.key==='product-profit'?'profit':['receivables','payables'].includes(card.key)?'due':'amount';
    return <div key={card.en} data-report-summary={card.key} data-report-tone={tone} className="rounded-xl border border-border bg-card p-3 text-left sm:p-4">
     <div className="flex items-start justify-between gap-1 text-xs text-ink-600"><ReportLabel en={card.en} bn={card.bn}/><ReportHelp guide={guide} label={text(card.en,card.bn)}/></div>
-    <button type="button" aria-label={text('Open '+card.en,card.bn+' দেখুন')} onClick={()=>onDetail({id:'summary-'+card.en,label:text(card.en,card.bn),date:data.asOf,status:'Demo data',values:{amount:card.value},note:text(card.note,card.noteBn),children:runReport(card.key,data,related).rows})} className="block h-auto min-h-0 w-full rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+    <button type="button" aria-label={text('Open '+card.en,card.bn+' দেখুন')} onClick={()=>onDetail({id:'summary-'+card.en,label:text(card.en,card.bn),date:data.asOf,status:liveMode?'Live data':'Demo data',values:{amount:card.value},note:text(card.note,card.noteBn),children:runReport(card.key,data,related).rows})} className="block h-auto min-h-0 w-full rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
      <span className={'mt-1 block text-xl font-semibold tracking-tight '+reportToneClass[tone]}>{card.value===null?'—':taka(card.value)}</span>
      <span className="mt-1 block text-[11px] text-ink-500">{card.value===null?<StatusBadge tone="warning">{text('Historical cost missing','ঐতিহাসিক খরচ নেই')}</StatusBadge>:text(card.note,card.noteBn)}</span>
     </button>
@@ -68,7 +70,7 @@ export function ReportOverview({data,filters,current,previous,onReport,onDetail}
     {expenseRows.length?<ul aria-label={text('Expense categories','খরচের খাত')} className="divide-y divide-border">{expenseRows.map(r=><li key={r.id}><button type="button" className="flex h-auto min-h-0 w-full items-center justify-between gap-3 py-3 text-left hover:text-primary" onClick={()=>onDetail(r)}><span className="text-[13px] text-ink">{text(r.label,r.label==='Salary'?'বেতন':r.label==='Rent'?'ভাড়া':r.label==='Transport'?'পরিবহন':r.label==='Utilities'?'বিদ্যুৎ-পানি':r.label==='Maintenance'?'মেরামত':r.label==='Tea & Snacks'?'চা-নাস্তা':r.label)}</span><span className="text-sm font-medium text-ink">{taka(Number(r.values.amount))}</span></button></li>)}</ul>:<p className="py-4 text-sm text-ink-500">{text('No recorded expenses in this period.','এই সময়কালে লেখা খরচ নেই।')}</p>}
    </Panel>
   </div>
-  <p className="text-xs text-ink-500">{text('Open any summary to inspect its records. All figures use the current in-browser preview, not live accounting.','রেকর্ড দেখতে যেকোনো সারাংশ খুলুন। সব তথ্য বর্তমান ব্রাউজারের প্রিভিউ থেকে, লাইভ হিসাব নয়।')}</p>
+  <p className="text-xs text-ink-500">{liveMode?text('Open any summary to inspect its underlying live records.','মূল লাইভ রেকর্ড দেখতে যেকোনো সারাংশ খুলুন।'):text('Open any summary to inspect its records. All figures use the current in-browser preview, not live accounting.','রেকর্ড দেখতে যেকোনো সারাংশ খুলুন। সব তথ্য বর্তমান ব্রাউজারের প্রিভিউ থেকে, লাইভ হিসাব নয়।')}</p>
   <div className="flex flex-wrap gap-2">{(['cash-book','stock','payables','warranty'] as ReportKey[]).map(k=><Button key={k} variant="outline" onClick={()=>onReport(k)}>{text(reportDefinition(k).en,reportDefinition(k).bn)}<ArrowRight className="size-3" aria-hidden="true"/></Button>)}</div>
  </div>;
 }

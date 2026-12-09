@@ -1,4 +1,5 @@
 import React,{useRef,useState} from 'react';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import {Plus,Trash2} from 'lucide-react';
 import {toast} from 'sonner';
 import {Button} from '../Button';
@@ -57,7 +58,7 @@ export function VendorClearDuePanel({source,onClose,hideClose=false}:Props){
     vendorPartyId:source.vendorPartyId,sourceId:source.id,date:businessToday(),
     cashPaisa,returnBaseQty:goods,paymentSplits,reason:reason.trim()||undefined});
    // Inline settlement updates immediately; avoid a toast over the next Save button.
-   if(!hideClose)toast.success('Due updated in preview · no real money or stock posted');
+   if(!hideClose)toast.success(isSherErpLiveModeActive()?'Due updated':'Due updated in preview · no real money or stock posted');
    onClose();
   }catch(e){setError(e instanceof Error?e.message:'Could not clear the due.');}
  };
