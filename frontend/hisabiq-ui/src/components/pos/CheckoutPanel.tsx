@@ -133,7 +133,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <div className="flex items-center justify-between">
           <div>
             <p className="text-sm font-semibold text-ink">{props.invoice}</p>
-            <p className="text-[11px] text-ink-500">{props.dateLabel} · {text('POS preview','বিক্রির প্রিভিউ')}</p>
+            <p className="text-[11px] text-ink-500">{props.dateLabel}{isSherErpLiveModeActive() ? '' : ` · ${text('POS preview','বিক্রির প্রিভিউ')}`}</p>
           </div>
           <button onClick={props.onClear} className="flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
             <Trash2 className="size-3.5" /> {word("clear")}

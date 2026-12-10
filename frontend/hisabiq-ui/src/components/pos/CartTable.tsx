@@ -44,19 +44,21 @@ type CartTableProps = {
   searchRef: React.RefObject<HTMLInputElement>;
 };
 
-const grid = 'grid min-w-0 grid-cols-[36px_minmax(130px,1fr)_160px_88px_168px_112px_28px] items-center gap-1.5';
+const defaultGrid = 'grid min-w-0 grid-cols-[36px_minmax(130px,1fr)_160px_88px_168px_112px_28px] items-center gap-1.5';
+const tileGrid = 'grid min-w-0 grid-cols-[36px_minmax(140px,1fr)_224px_96px_152px_104px_28px] items-center gap-1.5';
 
 const cellInput =
 'h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-sm text-ink hover:border-border focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20';
 
 /** Drag only from the handle, leaving numeric inputs and product actions fully interactive. */
 function SortableCartRow({
-  line, index, count, onMove, children
+  line, index, count, onMove, rowGrid, children
 }: {
   line: CartLine;
   index: number;
   count: number;
   onMove: (key: string, delta: number) => void;
+  rowGrid: string;
   children: React.ReactNode;
 }) {
   const controls = useDragControls();
@@ -71,7 +73,7 @@ function SortableCartRow({
       dragMomentum={false}
       data-testid="pos-cart-row" data-cart-row="sale" data-compound={productUnitFactor(line.product,line.unit)>1}
       data-line-key={line.key}
-      className={`${grid} relative bg-card px-3 py-1.5`}
+      className={`${rowGrid} relative bg-card px-3 py-1.5`}
       initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={reduceMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
@@ -160,11 +162,13 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
     if (focusSearch) searchRef.current?.focus();
   };
 
+  const activeGrid = lines.some((line) => line.product.tileSpec?.enabled) ? tileGrid : defaultGrid;
+
   return (
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
       tabIndex={cartOverflows ? 0 : undefined}
       className="overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-      <div data-cart-header className={`${grid} border-b border-border px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-ink-400`}>
+      <div data-cart-header className={`${activeGrid} border-b border-border px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-ink-400`}>
         <span className="text-right">#</span>
         <span>{word('product')}</span>
         <span className="text-right">{word("quantity")}</span>
@@ -197,7 +201,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
             const invalidSets=l.product.kind==='Bundle'&&(!/^[1-9]\d*$/.test(l.qty.trim())||l.unit!=='Set'||Boolean(l.secondaryQty.trim()));
             const staleRecipe=l.product.kind==='Bundle'&&(!recipe||getBundleVersion(l.product.id)?.revision!==l.bundleRevision);
             return (
-              <SortableCartRow key={l.key} line={l} index={i} count={lines.length} onMove={onMove}>
+              <SortableCartRow key={l.key} line={l} index={i} count={lines.length} onMove={onMove} rowGrid={activeGrid}>
                 <div className="flex min-w-0 items-center gap-2.5">
                   <ProductThumb src={l.product.image} size={32} />
                   <div className="min-w-0">
@@ -386,7 +390,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
           })}
           </AnimatePresence>
         </Reorder.Group>
-        <div data-testid="pos-add-row" data-cart-add className={`${grid} border-t border-border bg-teal-50/35 px-3 py-2`}>
+        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-3 py-2`}>
           <span className="pr-3 text-right text-sm text-teal-600">{lines.length + 1}.</span>
           <ProductCombobox localizeMetadata posKeyboardSafety ref={searchRef} products={catalog} onSelect={onAdd} />
           <span className="pr-2 text-right text-sm text-helper">{word("qty")}</span>

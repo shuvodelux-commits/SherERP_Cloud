@@ -1023,7 +1023,9 @@ export function Pos() {
       <TransactionReviewDialog amountLanguage={personal.language} closeLabel={text('Close','বন্ধ করুন')} open={reviewSaleOpen} onClose={() => setReviewSaleOpen(false)}
         onConfirm={() => {setReviewSaleOpen(false);complete();}}
         title={editing ? text('Review sale update','বিক্রির সংশোধন যাচাই') : text('Review sale','বিক্রির হিসাব যাচাই')} amount={cart.totals.total}
-        confirmLabel={editing ? text('Confirm sale preview update','বিক্রির সংশোধন নিশ্চিত করুন') : text('Confirm sale preview','বিক্রির প্রিভিউ নিশ্চিত করুন')}
+        confirmLabel={liveMode
+          ? (editing ? text('Confirm sale update','বিক্রির সংশোধন নিশ্চিত করুন') : text('Confirm sale','বিক্রি নিশ্চিত করুন'))
+          : (editing ? text('Confirm sale preview update','বিক্রির সংশোধন নিশ্চিত করুন') : text('Confirm sale preview','বিক্রির প্রিভিউ নিশ্চিত করুন'))}
         details={[
           {label:text('Customer','ক্রেতা'),value:cart.customer?.name || cart.customerDetails.name || text('Walk-in customer','সাধারণ ক্রেতা')},
           {label:text('Products','পণ্য'),value:text(`${cart.lines.length} lines`,`${cart.lines.length}টি লাইন`)},
