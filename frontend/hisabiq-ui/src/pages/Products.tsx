@@ -34,6 +34,7 @@ import {
   correctSherErpLotCost,
   isSherErpLiveModeActive,
   persistSherErpSerialRegister,
+  persistSherErpStockAdjustment,
   setSherErpProductStatus,
 } from '../integration/shererp-live-store.ts';
 import {getBundleProjection,bundleInventoryValue} from '../bundles/bundleProjection';
@@ -378,6 +379,19 @@ export function Products() {
       note: result.note ? `${result.reason} · ${result.note}` : result.reason
     };
     setMovements((current) => [movement, ...current]);
+    if (isSherErpLiveModeActive() && result.delta !== 0) {
+      void persistSherErpStockAdjustment({
+        productId: product.id,
+        delta: result.delta,
+        reason: result.reason,
+        movementType: 'Adjustment',
+        note: result.note || '',
+      }).then((res) => {
+        if (!res.ok) {
+          toast.error(res.message || pl('Could not save stock adjustment to server'));
+        }
+      });
+    }
     setAdjustProduct(null);
     toast.success(pl('Stock adjusted'), { description: `${product.name} · ${formatStock({ ...product, stock: result.newStock })}` });
   };
@@ -395,6 +409,19 @@ export function Products() {
       reference: lot.reference,
       note: lot.expiryDate ? `Lot ${lot.batchNumber ?? '—'} · expiry ${lot.expiryDate}` : 'Stock lot received'
     }, ...current]);
+    if (isSherErpLiveModeActive() && lot.quantity > 0) {
+      void persistSherErpStockAdjustment({
+        productId: product.id,
+        delta: lot.quantity,
+        reason: lot.label || 'Stock lot received',
+        movementType: 'Opening',
+        note: lot.reference || '',
+      }).then((res) => {
+        if (!res.ok) {
+          toast.error(res.message || pl('Could not save stock lot to server'));
+        }
+      });
+    }
     if (lot.serials && lot.serials.length > 0) {
       persistSherErpSerialRegister({
         productId: product.id,
@@ -778,13 +805,13 @@ export function Products() {
         {filtered.length === 0 && (
           <FeedbackState
             compact
-            kind={products.length === 0 ? 'empty' : 'no-results'}
-            title={products.length === 0 ? pl('No products yet') : pl('No products match')}
-            titleBn={products.length === 0 ? 'প্রথম পণ্য যোগ করুন বা এক্সেল থেকে আমদানি করুন।' : 'অন্য নামে খুঁজুন বা ফিল্টার মুছুন।'}
-            action={products.length === 0
-              ? { label: pl('Add product'), onClick: () => openCreate('product') }
+            kind={list.length === 0 ? 'empty' : 'no-results'}
+            title={list.length === 0 ? pl('No products yet') : pl('No products match')}
+            titleBn={list.length === 0 ? 'প্রথম পণ্য যোগ করুন বা এক্সেল থেকে আমদানি করুন।' : 'অন্য নামে খুঁজুন বা ফিল্টার মুছুন।'}
+            action={list.length === 0
+              ? { label: pl('Add product'), onClick: () => { setEditingProduct(null); setDialogOpen(true); } }
               : { label: pl('Clear filters'), onClick: () => { setQuery(''); setCategory('All'); setStockFilter('all'); } }}
-            secondaryAction={products.length === 0
+            secondaryAction={list.length === 0
               ? { label: pl('Import'), onClick: () => setImportOpen(true) }
               : undefined}
           />

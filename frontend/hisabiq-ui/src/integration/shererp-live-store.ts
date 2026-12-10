@@ -1789,6 +1789,36 @@ async function safeGetJson(
   }
 }
 
+const STALE_SNAPSHOT_STORAGE_KEY = 'shererp:live-snapshot-stale';
+
+function invalidateOfflineSnapshot(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(STALE_SNAPSHOT_STORAGE_KEY, '1');
+    }
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+}
+
+function clearStaleSnapshotFlag(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(STALE_SNAPSHOT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isOfflineSnapshotStale(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage?.getItem(STALE_SNAPSHOT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queueOffline = false): void {
   if (!liveModeActive) return;
   const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
@@ -1804,6 +1834,16 @@ function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queu
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),
+  }).then(async (res) => {
+    if (res.ok) {
+      invalidateOfflineSnapshot();
+      return;
+    }
+    const body = asRecord(await res.json().catch(() => null)) ?? {};
+    const message = asString(body.message ?? body.error) || `Server rejected write (${res.status})`;
+    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+      console.error('[SherERP write failed]', endpoint, res.status, message);
+    }
   }).catch(() => {
     if (queueOffline && activeSyncEngine) {
       void activeSyncEngine.enqueue({ endpoint, method: 'POST', payload });
@@ -1813,18 +1853,28 @@ function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queu
 
 function installWriteHooks(): void {
   setProductWriteHook((kind, product) => {
+    const cleanPrice = (v: unknown) => {
+      const n = Math.max(0, Number(v) || 0);
+      return Number.isInteger(n) ? String(n) : n.toFixed(2);
+    };
+    const cleanInt = (v: unknown) => String(Math.max(0, Math.round(Number(v) || 0)));
     if (kind === 'upsert') {
       sendOwnerWrite('/api/owner/products/create', {
+        operationId: crypto.randomUUID(),
         productId: product.id,
         name: product.name,
         nameBn: product.nameBn || '',
         sku: product.sku,
+        barcode: product.sku || '',
         category: product.category,
         brand: product.brand || '',
         unit: product.unit,
+        sellingPrice: cleanPrice(product.sellPrice),
+        purchasePrice: cleanPrice(product.purchasePrice),
         listedPrice: product.sellPrice,
         savedPurchasePrice: product.purchasePrice,
-        minStock: product.minStock,
+        minStock: cleanInt(product.minStock),
+        stock: String(Math.max(0, Number(product.stock) || 0)),
         openingStock: product.stock,
         ...(product.tileSpec ? { tileSpec: product.tileSpec } : {}),
       });
@@ -1854,13 +1904,32 @@ function installWriteHooks(): void {
 
   setPartyWriteHook((command: PartyPreviewCommand, nextState) => {
     if (command.type === 'create-party') {
-      sendOwnerWrite('/api/owner/parties', {
+      const payload = {
+        operationId: crypto.randomUUID(),
         displayName: command.party.name,
         nameBn: command.party.nameBn || '',
         phone: command.party.phone,
         address: command.party.area,
         roles: command.party.roles,
-      });
+      };
+      const openings = Array.isArray(command.openings) ? command.openings.filter(o => o && Number(o.amount) > 0) : [];
+      if (openings.length > 0 && liveModeActive && activeIsOnline()) {
+        void sendOwnerJsonRequest<{ partyId?: string }>('/api/owner/parties', payload).then(res => {
+          const createdId = res.ok ? res.data?.partyId : undefined;
+          if (!createdId) return;
+          for (const op of openings) {
+            sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(createdId)}/opening`, {
+              role: op.relationship,
+              direction: op.direction,
+              amount: op.amount,
+              date: op.date,
+              note: op.note || '',
+            });
+          }
+        });
+      } else {
+        sendOwnerWrite('/api/owner/parties', payload);
+      }
     } else if (command.type === 'update-party') {
       sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.id)}/update`, {
         displayName: command.patch.name,
@@ -2006,23 +2075,41 @@ function installWriteHooks(): void {
   });
 
   setPurchaseWriteHook(purchase => {
+    const cartByProdId = new Map((purchase.cartSnapshot || []).map(c => [c.product.id, c]));
+    const items = (purchase.inventoryLines && purchase.inventoryLines.length > 0)
+      ? purchase.inventoryLines.map(l => {
+          const snap = cartByProdId.get(l.productId);
+          return {
+            productId: l.productId,
+            name: snap?.product?.name || l.productId,
+            qty: l.quantity,
+            unit: snap?.product?.unit || 'Pcs',
+            unitCost: l.unitCost,
+            sellingPrice: l.lotSellingPrice ?? 0,
+          };
+        })
+      : (purchase.cartSnapshot || []).map(c => ({
+          productId: c.product.id,
+          name: c.product.name,
+          qty: Number(c.smallQty || c.bigQty || 1) || 1,
+          unit: c.product.unit || 'Pcs',
+          unitCost: Number(c.cost) || 0,
+          sellingPrice: Number(c.lotSellPrice) || 0,
+        }));
     sendOwnerWrite('/api/owner/v2/purchases', {
       operationId: crypto.randomUUID(),
       purchaseId: purchase.id,
-      date: purchase.transactionDate || toIso(purchase.date),
+      date: purchase.transactionDate || purchase.businessDate || toIso(purchase.date),
       supplierId: purchase.supplierId || '',
       supplierName: purchase.supplier,
-      discount: 0,
+      supplierBillRef: purchase.memoNo || '',
+      notes: purchase.notes || '',
+      backdateReason: purchase.backdateReason || '',
+      discount: purchase.discount ?? 0,
       total: purchase.total,
       paid: purchase.paid,
-      items: (purchase.inventoryLines || []).map(l => ({
-        productId: l.productId,
-        name: l.name,
-        qty: l.quantity,
-        unit: l.unit,
-        unitCost: l.unitCost,
-        sellingPrice: l.sellingPrice ?? 0,
-      })),
+      payments: purchase.payments || [],
+      items,
     });
   });
 
@@ -2156,19 +2243,22 @@ function installWriteHooks(): void {
   });
 
   setExpenseWriteHook((action, after, reason) => {
-    sendOwnerWrite(
-      action === 'create' ? '/api/owner/expenses' : '/api/owner/expenses/update',
-      {
-        expenseId: after.id,
-        date: after.transactionDate || toIso(after.date),
-        category: after.category,
-        payee: after.payee,
-        amount: after.amount,
-        paid: after.paid,
-        paymentMethod: after.method,
-        notes: after.note || reason,
-      },
-    );
+    const body = {
+      date: after.transactionDate || toIso(after.date),
+      category: after.category,
+      categoryName: after.category,
+      payee: after.payee,
+      payeeName: after.payee,
+      amount: after.amount,
+      paid: after.paid,
+      paymentMethod: after.method,
+      notes: after.note || reason,
+    };
+    if (action === 'create') {
+      sendOwnerWrite('/api/owner/expenses', { expenseId: after.id, ...body });
+    } else {
+      sendOwnerWrite('/api/owner/expenses/update', { expenseId: after.id, payload: body });
+    }
   });
 
   setPurchaseDraftWriteHook((action, draft) => {
@@ -2482,6 +2572,7 @@ export function persistSherErpAlertAcknowledge(alertKey: string, snoozeMinutes =
 
 export function notifySherErpSaleCompleted(sale: {
   invoice: string;
+  customerId?: string;
   customer?: string;
   customerPhone?: string;
   customerAddress?: string;
@@ -2562,6 +2653,7 @@ export function notifySherErpSaleCompleted(sale: {
       offlineInvoiceNumber: !activeIsOnline() ? sale.invoice : undefined,
       allowNegativeStockReconcile: !activeIsOnline() ? true : undefined,
       date: isoDate,
+      customerId: sale.customerId || '',
       customerName: sale.customer || 'Walk-in customer',
       customerPhone: sale.customerPhone || '',
       customerAddress: sale.customerAddress || '',
@@ -2642,6 +2734,7 @@ async function sendOwnerJsonRequest<T = Record<string, unknown>>(
     });
     const body = asRecord(await res.json().catch(() => null)) ?? {};
     const ok = res.ok && body.success !== false;
+    if (ok) invalidateOfflineSnapshot();
     return {
       ok,
       status: res.status,
@@ -3394,6 +3487,22 @@ export function fetchSherErpBalanceSheetReport(filters: {
   return sendOwnerJsonRequest('/api/owner/reports/balance-sheet', filters);
 }
 
+export function persistSherErpStockAdjustment(payload: {
+  productId: string;
+  delta: number;
+  reason?: string;
+  movementType?: 'Opening' | 'Adjustment' | 'Damage' | 'Audit';
+  note?: string;
+}): Promise<SherErpApiResult<{ productId: string; stock: number; referenceId: string }>> {
+  return sendOwnerJsonRequest('/api/owner/products/adjust-stock', {
+    productId: payload.productId,
+    delta: payload.delta,
+    reason: payload.reason || 'Manual Adjustment',
+    movementType: payload.movementType || 'Adjustment',
+    note: payload.note || '',
+  });
+}
+
 export function fetchSherErpDaybookBootstrap(): Promise<SherErpApiResult<Record<string, unknown>>> {
   return sendOwnerGetJsonRequest('/api/owner/daybook/bootstrap');
 }
@@ -3401,11 +3510,27 @@ export function fetchSherErpDaybookBootstrap(): Promise<SherErpApiResult<Record<
 export function fetchSherErpDaybookTransactions(filters: {
   from?: string;
   to?: string;
+  dateFrom?: string;
+  dateTo?: string;
   module?: string;
+  paymentMethod?: string;
   search?: string;
+  query?: string;
   showDeleted?: boolean;
+  includeDeleted?: boolean;
 }): Promise<SherErpApiResult<Record<string, unknown>>> {
-  return sendOwnerJsonRequest('/api/owner/daybook/transactions', filters);
+  const payload: Record<string, unknown> = {};
+  const dateFrom = filters.dateFrom ?? filters.from;
+  const dateTo = filters.dateTo ?? filters.to;
+  const query = filters.query ?? filters.search;
+  const includeDeleted = filters.includeDeleted ?? filters.showDeleted;
+  if (dateFrom) payload.dateFrom = dateFrom;
+  if (dateTo) payload.dateTo = dateTo;
+  if (filters.module) payload.module = filters.module;
+  if (filters.paymentMethod) payload.paymentMethod = filters.paymentMethod;
+  if (query) payload.query = query;
+  if (typeof includeDeleted === 'boolean') payload.includeDeleted = includeDeleted;
+  return sendOwnerJsonRequest('/api/owner/daybook/transactions', payload);
 }
 
 export function fetchSherErpDeleteEngineModules(): Promise<SherErpApiResult<unknown>> {
@@ -3513,6 +3638,8 @@ export async function hydrateSherErpFromOfflineCache(
   activeIsOnline = checkOnline;
   liveModeActive = true;
   installWriteHooks();
+
+  if (checkOnline() && isOfflineSnapshotStale()) return false;
 
   const cached = await db.getSnapshot<RawBundle>(LIVE_SNAPSHOT_KEY).catch(() => null);
   if (!cached?.data) return false;
@@ -3722,6 +3849,7 @@ export async function hydrateSherErpLiveStores(
   };
 
   await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);
+  clearStaleSnapshotFlag();
   const settings = applyLiveBundle(bundle, fallbackBusiness, fallbackOwner);
   return { status: 'ok', source: 'live', settings };
 }

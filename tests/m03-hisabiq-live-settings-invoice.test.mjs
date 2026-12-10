@@ -568,3 +568,34 @@ test('PR5: Accounts, Warranty, Reconciliation, Quotations & VendorV2 gate live p
   const vendorV2 = readUi('pages/VendorV2.tsx');
   assert.match(vendorV2, /<FeedbackState/);
 });
+
+test('Live persistence fixes: tenant-safe sourceDeleteAuthority, desktop PartyDetail opening edit/delete, Product/Party operationId & stock adjust, and Daybook canonical filters', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const authority = readUi('deletion/authority.ts');
+  assert.match(authority, /sourceTenantId\s*\?\?\s*state\.tenantId/);
+
+  const partyDetail = readUi('components/parties/PartyDetail.tsx');
+  assert.match(partyDetail, /row\.source==='opening'/);
+
+  const liveStore = readUi('integration/shererp-live-store.ts');
+  assert.match(liveStore, /export function persistSherErpStockAdjustment/);
+  assert.match(liveStore, /sellingPrice:\s*cleanPrice\(product\.sellPrice\)/);
+  assert.match(liveStore, /purchasePrice:\s*cleanPrice\(product\.purchasePrice\)/);
+  assert.match(liveStore, /invalidateOfflineSnapshot\(\)/);
+  assert.match(liveStore, /customerId:\s*sale\.customerId \|\| ''/);
+  assert.match(liveStore, /if \(dateFrom\) payload\.dateFrom = dateFrom/);
+  assert.match(liveStore, /if \(dateTo\) payload\.dateTo = dateTo/);
+  assert.match(liveStore, /if \(query\) payload\.query = query/);
+
+  const products = readUi('pages/Products.tsx');
+  assert.match(products, /persistSherErpStockAdjustment/);
+
+  const daybook = readUi('pages/Daybook.tsx');
+  assert.match(daybook, /r\.referenceNo/);
+  assert.match(daybook, /r\.bankIn/);
+  assert.match(daybook, /r\.bankOut/);
+});

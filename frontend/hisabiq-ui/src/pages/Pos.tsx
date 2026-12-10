@@ -634,7 +634,7 @@ export function Pos() {
       payments:activePayments.map(row=>({id:row.id,method:row.method,account:row.account,amount:Number(row.amount)})),
       change:t.change
     };
-    notifySherErpSaleCompleted(completedPayload);
+    notifySherErpSaleCompleted({ ...completedPayload, customerId: cart.customer?.id });
     triggerCompleteSuccess();
     setCompleted(completedPayload);
   };

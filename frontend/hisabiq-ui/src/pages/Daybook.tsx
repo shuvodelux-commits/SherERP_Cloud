@@ -139,14 +139,13 @@ export function Daybook() {
         : Array.isArray(res.data.transactions)
           ? res.data.transactions
           : [];
-      if (rawRows.length === 0) return;
       const mapped: UnifiedTransaction[] = rawRows
         .map((item, idx) => {
           if (!item || typeof item !== 'object') return null;
           const r = item as Record<string, unknown>;
-          const id = String(r.id ?? r.recordId ?? r.reference ?? `db-${idx}`);
-          const ref = String(r.reference ?? r.ref ?? id);
-          const mod = String(r.module ?? r.type ?? 'Entry');
+          const id = String(r.id ?? r.sourceId ?? r.recordId ?? r.referenceNo ?? r.reference ?? `db-${idx}`);
+          const ref = String(r.referenceNo ?? r.reference ?? r.ref ?? id);
+          const mod = String(r.module ?? r.transactionType ?? r.type ?? 'Entry');
           const modLower = mod.toLowerCase();
           const source: UnifiedTransaction['source'] =
             modLower.includes('sale') ? 'sale'
@@ -157,31 +156,36 @@ export function Daybook() {
                       : modLower.includes('transfer') || modLower.includes('bank') ? 'transfer'
                         : 'finance';
           const txDate = String(r.date ?? r.transactionDate ?? businessToday()).slice(0, 10);
-          const moneyIn = Number(r.cashIn ?? r.moneyIn ?? r.in ?? 0) || 0;
-          const moneyOut = Number(r.cashOut ?? r.moneyOut ?? r.out ?? 0) || 0;
+          const cashIn = Number(r.cashIn ?? r.moneyIn ?? r.in ?? 0) || 0;
+          const bankIn = Number(r.bankIn ?? 0) || 0;
+          const cashOut = Number(r.cashOut ?? r.moneyOut ?? r.out ?? 0) || 0;
+          const bankOut = Number(r.bankOut ?? 0) || 0;
+          const moneyIn = cashIn + bankIn;
+          const moneyOut = cashOut + bankOut;
           const amount = Number(r.amount ?? Math.max(moneyIn, moneyOut)) || 0;
           const accountLabel = String(r.account ?? r.paymentMethod ?? '');
+          const isDeleted = r.isDeleted === true || String(r.status ?? 'Posted').toLowerCase() === 'deleted';
           return {
             id,
             source,
-            sourceId: String(r.recordId ?? id),
+            sourceId: String(r.deleteId ?? r.sourceId ?? r.recordId ?? id),
             reference: ref,
-            type: mod,
+            type: String(r.transactionType ?? mod),
             party: String(r.party ?? r.partyName ?? '') || undefined,
-            details: String(r.details ?? r.description ?? r.note ?? '') || undefined,
+            details: String(r.description ?? r.details ?? r.note ?? '') || undefined,
             transactionDate: txDate,
-            createdAt: String(r.createdAt ?? `${txDate}T12:00:00+06:00`),
-            postedBy: String(r.postedBy ?? r.user ?? 'Owner'),
+            createdAt: String(r.ts ?? r.createdAt ?? `${txDate}T12:00:00+06:00`),
+            postedBy: String(r.createdBy ?? r.postedBy ?? r.user ?? 'Owner'),
             amount,
             moneyIn,
             moneyOut,
             accounts: accountLabel ? [accountLabel] : [],
-            status: String(r.status ?? 'Posted').toLowerCase() === 'deleted' ? 'Deleted' : 'Posted',
+            status: isDeleted ? 'Deleted' : 'Posted',
             countsTowardCashflow: !modLower.includes('transfer'),
           } as UnifiedTransaction;
         })
         .filter((x): x is UnifiedTransaction => x !== null);
-      if (mapped.length > 0) setTransactions(mapped);
+      setTransactions(mapped);
     });
     return () => { active = false; };
   }, [liveMode, filters.from, filters.to, filters.search]);
