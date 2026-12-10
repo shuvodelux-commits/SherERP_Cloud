@@ -563,6 +563,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     const category = asString(r.category ?? r.categoryName) || 'General';
     catSet.add(category);
     const active = asString(r.status).toUpperCase() !== 'INACTIVE' && asString(r.status).toUpperCase() !== 'ARCHIVED';
+    const createdAtMs = num(r.createdAtMs ?? r.created_at_ms, 0) || undefined;
+    const createdAt = asString(r.createdAt ?? r.created_at) || (createdAtMs ? new Date(createdAtMs).toISOString() : undefined);
     mappedProducts.push({
       id,
       name,
@@ -577,6 +579,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       purchasePrice: num(r.savedPurchasePrice ?? r.purchasePrice ?? r.costPrice, 0),
       tileSpec: r.tileSpec && typeof r.tileSpec === 'object' ? (r.tileSpec as ProductTileSpec) : undefined,
       tileStock: r.tileStock && typeof r.tileStock === 'object' ? (r.tileStock as TileStockProjection) : undefined,
+      createdAt,
+      createdAtMs,
       active,
     });
   }

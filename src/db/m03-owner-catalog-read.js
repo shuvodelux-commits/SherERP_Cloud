@@ -95,8 +95,11 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
     DB.prepare(`SELECT products.product_id AS productId,products.product_name AS name,products.brand_text AS brand,
       products.category_name AS category,products.base_unit_name AS unit,products.barcode_text AS barcode,
       products.selling_price_text AS listedPrice,products.purchase_price_text AS savedPurchasePrice,
-      products.minimum_stock_text AS minStock,products.status AS status,NULL AS stockAtBackup,${stockField}${prodMetaFields}
-      FROM products ${stockJoin} ${prodMetaJoin}
+      products.minimum_stock_text AS minStock,products.status AS status,NULL AS stockAtBackup,
+      COALESCE(pcr.created_at_ms,0) AS createdAtMs,${stockField}${prodMetaFields}
+      FROM products
+      LEFT JOIN owner_product_create_receipts pcr ON ('PRD-' || printf('%06d', pcr.sequence))=products.product_id
+      ${stockJoin} ${prodMetaJoin}
       WHERE products.is_deleted=0 ORDER BY products.product_name COLLATE NOCASE,products.product_id`),
     DB.prepare(unitsSql),
     DB.prepare(categoriesSql),
@@ -179,8 +182,11 @@ export async function readCleanOwnerCatalog(DB,{withMvpStock=false}={}){
     const tileSpec=tileSpecMap.get(row.productId)||null;
     const stockMicroNum=withMvpStock?Number(stockMicro||0):Math.round(Number(stockVal||0)*1_000_000);
     const tileStock=tileSpec?projectOwnerTileStock(row.productId,tileSpec,stockMicroNum):null;
+    const createdAtMs=Number(row.createdAtMs||0);
     return {
       ...row,
+      createdAtMs,
+      ...(createdAtMs>0?{createdAt:new Date(createdAtMs).toISOString()}:{}),
       nameBn:row.nameBn||'',
       categoryNameBn:catInfo?.nameBn||'',
       unitNameBn:unitInfo.nameBn||'',

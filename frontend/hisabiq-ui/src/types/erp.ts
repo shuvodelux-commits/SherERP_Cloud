@@ -88,6 +88,8 @@ export type Product = {
   warranty?: ProductWarranty;
   serialTracking?: SerialTrackingMode;
   expiry?: ProductExpirySettings;
+  createdAt?: string;
+  createdAtMs?: number;
   tileSpec?: ProductTileSpec;
   tileStock?: TileStockProjection;
   active: boolean;

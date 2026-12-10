@@ -7,7 +7,7 @@ import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
 import { useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { FeedbackState } from '../components/FeedbackState';
-import { Check, ChevronDown, ChevronRight, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Check, ChevronDown, ChevronRight, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
 import { PartyActionSheet } from '../components/parties/PartyActionSheet';
@@ -45,6 +45,13 @@ import { productOffers as seedOffers } from '../data/productOffers';
 import { salesInvoices } from '../data/sales';
 import type { Product, ProductOffer, StockLot, StockMovement } from '../types/erp';
 import { formatStock, stockStatus, type StockStatus } from '../utils/units';
+import {
+  PRODUCT_SORT_OPTIONS,
+  countActiveProductFilters,
+  sortProducts,
+  type ProductSortKey,
+  type ProductStatusFilter,
+} from '../utils/productSortFilter';
 import { taka } from '../utils/currency';
 import { downloadReport } from '../utils/reportOutput';
 import { useUiCopy } from '../i18n/useUiCopy';
@@ -58,7 +65,7 @@ const statusMeta: Record<StockStatus, {label: string;tone: StatusTone;}> = {
   service: { label: 'Service', tone: 'info' }
 };
 
-type StockFilter = 'all' | 'low' | 'out';
+type StockFilter = ProductStatusFilter;
 type ProductColumn = 'index' | 'product' | 'category' | 'stock' | 'stockValue' | 'unit' | 'purchase' | 'selling' | 'status';
 
 const productColumns: Array<{ id: ProductColumn; label: string }> = [
@@ -304,7 +311,9 @@ export function Products() {
   const [query, setQuery] = useState(routeQuery);
   useEffect(()=>setQuery(routeQuery),[routeQuery]);
   const [category, setCategory] = useState('All');
+  const [brandFilter, setBrandFilter] = useState('All');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
+  const [sortBy, setSortBy] = useState<ProductSortKey>('created-desc');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -447,17 +456,34 @@ export function Products() {
     toast.success(pl('Offers updated'), { description: product.name });
   };
 
+  const availableBrands = useMemo(() => {
+    const brands = new Set<string>();
+    for (const item of list) {
+      const b = item.brand?.trim();
+      if (b && b !== 'Generic / No brand') brands.add(b);
+    }
+    return ['All', ...Array.from(brands).sort((a, b) => a.localeCompare(b))];
+  }, [list]);
+
+  const activeFilterCount = countActiveProductFilters({ category, brand: brandFilter, stockFilter });
+  const activeSortOption = PRODUCT_SORT_OPTIONS.find((opt) => opt.id === sortBy) ?? PRODUCT_SORT_OPTIONS[0];
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return list.filter((p) => {
+    const matched = list.filter((p) => {
       if (category !== 'All' && p.category !== category) return false;
+      if (brandFilter !== 'All' && (p.brand?.trim() || '') !== brandFilter) return false;
       const s = stockStatus(p);
+      if (stockFilter === 'in' && s !== 'in') return false;
       if (stockFilter === 'low' && s !== 'low') return false;
       if (stockFilter === 'out' && s !== 'out') return false;
+      if (stockFilter === 'active' && !p.active) return false;
+      if (stockFilter === 'inactive' && p.active) return false;
       if (!q) return true;
       return fuzzyMatch(q,[p.name,p.nameBn,p.sku,p.brand]);
     });
-  }, [list, query, category, stockFilter]);
+    return sortProducts(matched, sortBy, bundleInventoryValue);
+  }, [list, query, category, brandFilter, stockFilter, sortBy]);
 
   const stockValue = list.reduce((s, p) => s + bundleInventoryValue(p), 0);
   const lowCount = list.filter((p) => stockStatus(p) === 'low').length;
@@ -510,7 +536,12 @@ export function Products() {
             toast.success(`${product.name} ${pl('updated')}`);
             flashRow(product.id);
           } else {
-            let finalProduct = product;
+            const createdNow = Date.now();
+            let finalProduct: Product = {
+              ...product,
+              createdAtMs: product.createdAtMs ?? createdNow,
+              createdAt: product.createdAt ?? new Date(createdNow).toISOString(),
+            };
             if (isSherErpLiveModeActive()) {
               const res = await persistSherErpProductCreate(product);
               if (!res.ok) {
@@ -519,7 +550,7 @@ export function Products() {
                 throw new Error(msg);
               }
               const realId = res.data?.id || res.data?.productId;
-              if (realId) finalProduct = { ...product, id: realId };
+              if (realId) finalProduct = { ...finalProduct, id: realId };
             }
             setList((items) => [finalProduct, ...items]);
             if (finalProduct.kind !== 'Service' && finalProduct.stock > 0) {
@@ -700,6 +731,149 @@ export function Products() {
                 </Button>
               )}
             </div>
+            <FloatingPanel
+              label={pl('Filter products')}
+              width={280}
+              trigger={({ toggle, open }) => (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-products-filters-trigger=""
+                  onClick={toggle}
+                  aria-expanded={open}
+                  className="h-8 gap-1.5 text-xs text-ink-600"
+                >
+                  <SlidersHorizontal className="size-3.5 text-ink-400" aria-hidden="true" />
+                  <span>{language === 'Bangla' ? 'ফিল্টার' : 'Filters'}</span>
+                  {activeFilterCount > 0 && (
+                    <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-teal-700">
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </Button>
+              )}
+            >
+              {(close) => (
+                <div data-products-filters-panel="" className="space-y-3 p-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-ink">{language === 'Bangla' ? 'পণ্য ফিল্টার' : 'Filter products'}</span>
+                    {activeFilterCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => { setCategory('All'); setBrandFilter('All'); setStockFilter('all'); }}
+                        className="text-[11px] font-medium text-teal-700 hover:underline"
+                      >
+                        {language === 'Bangla' ? 'রিসেট' : 'Reset'}
+                      </button>
+                    )}
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-ink-500">{pl('Category')}</span>
+                    <select
+                      aria-label={pl('Category')}
+                      value={category}
+                      onChange={(e) => setCategory(e.target.value)}
+                      className="h-8 w-full rounded-md border border-border bg-card px-2 text-xs text-ink"
+                    >
+                      {availableProductCategories().map((c) => (
+                        <option key={c} value={c}>{c === 'All' ? pl('All') : c}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium text-ink-500">{language === 'Bangla' ? 'ব্র্যান্ড' : 'Brand'}</span>
+                    <select
+                      aria-label={language === 'Bangla' ? 'ব্র্যান্ড' : 'Brand'}
+                      value={brandFilter}
+                      onChange={(e) => setBrandFilter(e.target.value)}
+                      className="h-8 w-full rounded-md border border-border bg-card px-2 text-xs text-ink"
+                    >
+                      {availableBrands.map((b) => (
+                        <option key={b} value={b}>{b === 'All' ? (language === 'Bangla' ? 'সব ব্র্যান্ড' : 'All brands') : b}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="space-y-1">
+                    <span className="text-[11px] font-medium text-ink-500">{pl('Status')}</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {([
+                        ['all', 'All', 'সব'],
+                        ['in', 'In stock', 'স্টকে আছে'],
+                        ['low', 'Low', 'কম স্টক'],
+                        ['out', 'Out', 'স্টক শেষ'],
+                        ['active', 'Active', 'চালু'],
+                        ['inactive', 'Inactive', 'বন্ধ'],
+                      ] as Array<[StockFilter, string, string]>).map(([id, en, bn]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setStockFilter(id)}
+                          className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            stockFilter === id
+                              ? 'border-teal-600 bg-teal-50 text-teal-700'
+                              : 'border-border bg-card text-ink-600 hover:bg-ink-50'
+                          }`}
+                        >
+                          {language === 'Bangla' ? bn : en}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex justify-end border-t border-border pt-2">
+                    <Button type="button" size="sm" variant="outline" onClick={close} className="h-7 text-xs">
+                      {language === 'Bangla' ? 'বন্ধ করুন' : 'Done'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </FloatingPanel>
+            <FloatingPanel
+              label={language === 'Bangla' ? 'পণ্য সাজান' : 'Sort products'}
+              width={236}
+              trigger={({ toggle, open }) => (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-products-sort-trigger=""
+                  onClick={toggle}
+                  aria-expanded={open}
+                  className="h-8 gap-1.5 text-xs text-ink-600"
+                >
+                  <ArrowUpDown className="size-3.5 text-ink-400" aria-hidden="true" />
+                  <span className="max-w-[130px] truncate">
+                    {language === 'Bangla' ? activeSortOption.labelBn : activeSortOption.label}
+                  </span>
+                  <ChevronDown className="size-3.5 text-ink-400" aria-hidden="true" />
+                </Button>
+              )}
+            >
+              {(close) => (
+                <div data-products-sort-panel="" role="radiogroup" aria-label={language === 'Bangla' ? 'পণ্য সাজান' : 'Sort products'} className="p-1.5">
+                  <p className="px-2 py-1 text-[11px] font-medium text-ink-500">
+                    {language === 'Bangla' ? 'সাজানোর ধরন' : 'Sort by'}
+                  </p>
+                  {PRODUCT_SORT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={sortBy === opt.id}
+                      onClick={() => { setSortBy(opt.id); close(); }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                        sortBy === opt.id
+                          ? 'bg-teal-50 font-medium text-teal-700'
+                          : 'text-ink-700 hover:bg-ink-50'
+                      }`}
+                    >
+                      <span className="truncate">{language === 'Bangla' ? opt.labelBn : opt.label}</span>
+                      {sortBy === opt.id && <Check className="size-3.5 shrink-0 text-teal-600" aria-hidden="true" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </FloatingPanel>
             <ProductColumnPicker visible={visibleColumns} onToggle={toggleColumn} />
           </div>
         </div>
@@ -833,7 +1007,7 @@ export function Products() {
             titleBn={list.length === 0 ? 'প্রথম পণ্য যোগ করুন বা এক্সেল থেকে আমদানি করুন।' : 'অন্য নামে খুঁজুন বা ফিল্টার মুছুন।'}
             action={list.length === 0
               ? { label: pl('Add product'), onClick: () => { setEditingProduct(null); setDialogOpen(true); } }
-              : { label: pl('Clear filters'), onClick: () => { setQuery(''); setCategory('All'); setStockFilter('all'); } }}
+              : { label: pl('Clear filters'), onClick: () => { setQuery(''); setCategory('All'); setBrandFilter('All'); setStockFilter('all'); } }}
             secondaryAction={list.length === 0
               ? { label: pl('Import'), onClick: () => setImportOpen(true) }
               : undefined}
