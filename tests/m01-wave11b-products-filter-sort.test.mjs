@@ -59,4 +59,10 @@ test('Wave 11B wires D1 createdAtMs readback, live-store mapping, and Products F
   assert.match(productsPage, /data-products-sort-trigger/);
   assert.match(productsPage, /data-products-sort-panel/);
   assert.match(productsPage, /sortProducts\(matched,\s*sortBy/);
+  // Wave 12: Compact Purchases-style collapsible filter bar with Filter funnel icon, themed FormSelect dropdowns, and no duplicate inline pills
+  assert.match(productsPage, /<Filter className="size-4"/);
+  assert.match(productsPage, /<FormSelect[\s\S]*aria-label=\{pl\('Category'\)\}/);
+  assert.match(productsPage, /<RotateCcw className="size-4"/);
+  assert.doesNotMatch(productsPage, /role="radiogroup"\s+aria-label=\{pl\("Stock filter"\)\}/);
+  assert.doesNotMatch(productsPage, /aria-pressed=\{category === c\}/);
 });

@@ -7,9 +7,10 @@ import {matchesSearch as fuzzyMatch} from '../utils/fuzzySearch';
 import { useSearchParams } from 'react-router-dom';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { FeedbackState } from '../components/FeedbackState';
-import { ArrowUpDown, Check, ChevronDown, ChevronRight, Download, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
+import { ArrowUpDown, Check, ChevronDown, ChevronRight, Download, Filter, RotateCcw, Upload, MoreHorizontal, Plus, Search, Eye, Pencil, SlidersHorizontal, PackagePlus, Tags, Boxes, History, Copy, Files, Power, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FormSelect } from '../components/FormSelect';
 import { PartyActionSheet } from '../components/parties/PartyActionSheet';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useRowFlash } from '../hooks/useRowFlash';
@@ -314,6 +315,13 @@ export function Products() {
   const [brandFilter, setBrandFilter] = useState('All');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [sortBy, setSortBy] = useState<ProductSortKey>('created-desc');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const resetFilters = () => {
+    setQuery('');
+    setCategory('All');
+    setBrandFilter('All');
+    setStockFilter('all');
+  };
   const [dialogOpen, setDialogOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -668,213 +676,134 @@ export function Products() {
       </div>
 
       <div className="rounded-xl border border-border bg-card shadow-card">
-        <div data-products-filter-toolbar="" className="flex flex-wrap items-center gap-2 border-b border-border p-2 sm:p-3 xl:flex-nowrap xl:gap-2">
-          <div className="relative w-full max-w-xs xl:w-[200px] xl:max-w-none xl:shrink-0 min-[1400px]:w-[245px] 2xl:w-[260px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 size-4 -translate-y-1/2 text-ink-400" aria-hidden="true" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={pl("Search name, বাংলা, SKU…")}
-              aria-label={pl("Search products")}
-              className="h-8 w-full rounded-md border border-border pl-8 pr-3 text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20" />
-            
-          </div>
-          <div className="flex flex-wrap gap-1 xl:min-w-0 xl:flex-1 xl:flex-nowrap xl:overflow-x-auto xl:whitespace-nowrap scrollbar-thin">
-            {availableProductCategories().map((c) =>
-            <Button
-              key={c}
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-pressed={category === c}
-              onClick={() => setCategory(c)}
-              className={`shrink-0 px-2 text-xs ${
-              category === c ? 'bg-inverse text-white hover:bg-inverse hover:text-white' : 'text-ink-600 hover:bg-ink-50'}`
-              }>
-              
-                {c==='All'?pl(c):c}
-              </Button>
-            )}
-          </div>
-          <div className="ml-auto flex flex-wrap items-center gap-2 xl:shrink-0 xl:flex-nowrap">
-            <div className="flex rounded-md bg-ink-50 p-0.5" role="radiogroup" aria-label={pl("Stock filter")}>
-              {(
-              [
-              ['all', 'All stock'],
-              ['low', `Low (${lowCount})`],
-              ['out', `Out (${outCount})`]] as
-              [StockFilter, string][]).
-              map(([id, label]) =>
-              <Button
-                key={id}
-                type="button"
-                variant="ghost"
-                size="sm"
-                role="radio"
-                aria-checked={stockFilter === id}
-                tabIndex={stockFilter === id ? 0 : -1}
-                onKeyDown={(event) => {
-                  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-                  const options: StockFilter[] = ['all', 'low', 'out'];
-                  const current = options.indexOf(id);
-                  const direction = ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : -1;
-                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-                    : (current + direction + options.length) % options.length;
-                  event.preventDefault();
-                  setStockFilter(options[next]);
-                  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-                }}
-                onClick={() => setStockFilter(id)}
-                className={`text-xs ${stockFilter === id ? 'bg-card text-ink shadow-card' : 'text-ink-500'}`}>
-                
-                  {id==='all'?pl(label):`${pl(id==='low'?'Low':'Out')} (${id==='low'?lowCount:outCount})`}
-                </Button>
-              )}
+        <div data-products-filter-toolbar="" className="border-b border-border p-2 sm:p-3">
+          <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 size-4 -translate-y-1/2 text-ink-400" aria-hidden="true" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={pl("Search name, বাংলা, SKU…")}
+                aria-label={pl("Search products")}
+                className="pl-8" />
             </div>
-            <FloatingPanel
-              label={pl('Filter products')}
-              width={280}
-              trigger={({ toggle, open }) => (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-products-filters-trigger=""
-                  onClick={toggle}
-                  aria-expanded={open}
-                  className="h-8 gap-1.5 text-xs text-ink-600"
-                >
-                  <SlidersHorizontal className="size-3.5 text-ink-400" aria-hidden="true" />
-                  <span>{language === 'Bangla' ? 'ফিল্টার' : 'Filters'}</span>
-                  {activeFilterCount > 0 && (
-                    <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[10.5px] font-semibold text-teal-700">
-                      {activeFilterCount}
+            <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                data-products-filters-trigger=""
+                aria-label={(language === 'Bangla' ? 'আরও ফিল্টার' : 'Advanced filters') + (activeFilterCount ? ` (${activeFilterCount})` : '')}
+                aria-expanded={filtersOpen}
+                aria-controls="products-list-advanced-filters"
+                data-active-filters={activeFilterCount > 0 ? 'true' : 'false'}
+                onClick={() => setFiltersOpen((open) => !open)}
+                className={'relative size-9 shrink-0 rounded-md ' + (activeFilterCount ? 'border-teal-500 text-teal-700' : 'text-ink-500')}
+              >
+                <Filter className="size-4" aria-hidden="true" />
+                {activeFilterCount > 0 && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-teal-500" />}
+              </Button>
+              <FloatingPanel
+                label={language === 'Bangla' ? 'পণ্য সাজান' : 'Sort products'}
+                width={236}
+                trigger={({ toggle, open }) => (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-products-sort-trigger=""
+                    onClick={toggle}
+                    aria-expanded={open}
+                    className="h-9 gap-1.5 text-xs text-ink-600"
+                  >
+                    <ArrowUpDown className="size-3.5 text-ink-400" aria-hidden="true" />
+                    <span className="max-w-[130px] truncate">
+                      {language === 'Bangla' ? activeSortOption.labelBn : activeSortOption.label}
                     </span>
-                  )}
-                </Button>
-              )}
-            >
-              {(close) => (
-                <div data-products-filters-panel="" className="space-y-3 p-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-ink">{language === 'Bangla' ? 'পণ্য ফিল্টার' : 'Filter products'}</span>
-                    {activeFilterCount > 0 && (
+                    <ChevronDown className="size-3.5 text-ink-400" aria-hidden="true" />
+                  </Button>
+                )}
+              >
+                {(close) => (
+                  <div data-products-sort-panel="" role="radiogroup" aria-label={language === 'Bangla' ? 'পণ্য সাজান' : 'Sort products'} className="p-1.5">
+                    <p className="px-2 py-1 text-[11px] font-medium text-ink-500">
+                      {language === 'Bangla' ? 'সাজানোর ধরন' : 'Sort by'}
+                    </p>
+                    {PRODUCT_SORT_OPTIONS.map((opt) => (
                       <button
+                        key={opt.id}
                         type="button"
-                        onClick={() => { setCategory('All'); setBrandFilter('All'); setStockFilter('all'); }}
-                        className="text-[11px] font-medium text-teal-700 hover:underline"
+                        role="radio"
+                        aria-checked={sortBy === opt.id}
+                        onClick={() => { setSortBy(opt.id); close(); }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
+                          sortBy === opt.id
+                            ? 'bg-teal-50 font-medium text-teal-700'
+                            : 'text-ink-700 hover:bg-ink-50'
+                        }`}
                       >
-                        {language === 'Bangla' ? 'রিসেট' : 'Reset'}
+                        <span className="truncate">{language === 'Bangla' ? opt.labelBn : opt.label}</span>
+                        {sortBy === opt.id && <Check className="size-3.5 shrink-0 text-teal-600" aria-hidden="true" />}
                       </button>
-                    )}
+                    ))}
                   </div>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-ink-500">{pl('Category')}</span>
-                    <select
-                      aria-label={pl('Category')}
-                      value={category}
-                      onChange={(e) => setCategory(e.target.value)}
-                      className="h-8 w-full rounded-md border border-border bg-card px-2 text-xs text-ink"
-                    >
-                      {availableProductCategories().map((c) => (
-                        <option key={c} value={c}>{c === 'All' ? pl('All') : c}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-[11px] font-medium text-ink-500">{language === 'Bangla' ? 'ব্র্যান্ড' : 'Brand'}</span>
-                    <select
-                      aria-label={language === 'Bangla' ? 'ব্র্যান্ড' : 'Brand'}
-                      value={brandFilter}
-                      onChange={(e) => setBrandFilter(e.target.value)}
-                      className="h-8 w-full rounded-md border border-border bg-card px-2 text-xs text-ink"
-                    >
-                      {availableBrands.map((b) => (
-                        <option key={b} value={b}>{b === 'All' ? (language === 'Bangla' ? 'সব ব্র্যান্ড' : 'All brands') : b}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="space-y-1">
-                    <span className="text-[11px] font-medium text-ink-500">{pl('Status')}</span>
-                    <div className="grid grid-cols-3 gap-1">
-                      {([
-                        ['all', 'All', 'সব'],
-                        ['in', 'In stock', 'স্টকে আছে'],
-                        ['low', 'Low', 'কম স্টক'],
-                        ['out', 'Out', 'স্টক শেষ'],
-                        ['active', 'Active', 'চালু'],
-                        ['inactive', 'Inactive', 'বন্ধ'],
-                      ] as Array<[StockFilter, string, string]>).map(([id, en, bn]) => (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setStockFilter(id)}
-                          className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
-                            stockFilter === id
-                              ? 'border-teal-600 bg-teal-50 text-teal-700'
-                              : 'border-border bg-card text-ink-600 hover:bg-ink-50'
-                          }`}
-                        >
-                          {language === 'Bangla' ? bn : en}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="flex justify-end border-t border-border pt-2">
-                    <Button type="button" size="sm" variant="outline" onClick={close} className="h-7 text-xs">
-                      {language === 'Bangla' ? 'বন্ধ করুন' : 'Done'}
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </FloatingPanel>
-            <FloatingPanel
-              label={language === 'Bangla' ? 'পণ্য সাজান' : 'Sort products'}
-              width={236}
-              trigger={({ toggle, open }) => (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-products-sort-trigger=""
-                  onClick={toggle}
-                  aria-expanded={open}
-                  className="h-8 gap-1.5 text-xs text-ink-600"
-                >
-                  <ArrowUpDown className="size-3.5 text-ink-400" aria-hidden="true" />
-                  <span className="max-w-[130px] truncate">
-                    {language === 'Bangla' ? activeSortOption.labelBn : activeSortOption.label}
-                  </span>
-                  <ChevronDown className="size-3.5 text-ink-400" aria-hidden="true" />
-                </Button>
-              )}
-            >
-              {(close) => (
-                <div data-products-sort-panel="" role="radiogroup" aria-label={language === 'Bangla' ? 'পণ্য সাজান' : 'Sort products'} className="p-1.5">
-                  <p className="px-2 py-1 text-[11px] font-medium text-ink-500">
-                    {language === 'Bangla' ? 'সাজানোর ধরন' : 'Sort by'}
-                  </p>
-                  {PRODUCT_SORT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={sortBy === opt.id}
-                      onClick={() => { setSortBy(opt.id); close(); }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
-                        sortBy === opt.id
-                          ? 'bg-teal-50 font-medium text-teal-700'
-                          : 'text-ink-700 hover:bg-ink-50'
-                      }`}
-                    >
-                      <span className="truncate">{language === 'Bangla' ? opt.labelBn : opt.label}</span>
-                      {sortBy === opt.id && <Check className="size-3.5 shrink-0 text-teal-600" aria-hidden="true" />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </FloatingPanel>
-            <ProductColumnPicker visible={visibleColumns} onToggle={toggleColumn} />
+                )}
+              </FloatingPanel>
+              <ProductColumnPicker visible={visibleColumns} onToggle={toggleColumn} />
+            </div>
+          </div>
+          <div
+            id="products-list-advanced-filters"
+            data-products-filters-panel=""
+            className={(filtersOpen ? 'mt-2 grid ' : 'hidden ') + 'grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'}
+          >
+            <FormSelect
+              aria-label={pl('Category')}
+              className="min-w-0 w-full"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+              options={availableProductCategories().map((c) => ({
+                value: c,
+                label: c === 'All' ? (language === 'Bangla' ? 'সব ক্যাটাগরি' : 'All categories') : c,
+              }))}
+            />
+            <FormSelect
+              aria-label={language === 'Bangla' ? 'ব্র্যান্ড' : 'Brand'}
+              className="min-w-0 w-full"
+              value={brandFilter}
+              onChange={(e) => setBrandFilter(e.target.value)}
+              options={availableBrands.map((b) => ({
+                value: b,
+                label: b === 'All' ? (language === 'Bangla' ? 'সব ব্র্যান্ড' : 'All brands') : b,
+              }))}
+            />
+            <div className="flex min-w-0 items-center gap-2 sm:col-span-2 lg:col-span-1">
+              <FormSelect
+                aria-label={pl('Status')}
+                className="min-w-0 flex-1"
+                value={stockFilter}
+                onChange={(e) => setStockFilter(e.target.value as StockFilter)}
+                options={[
+                  { value: 'all', label: language === 'Bangla' ? 'সব অবস্থা' : 'All status' },
+                  { value: 'in', label: language === 'Bangla' ? 'স্টকে আছে' : 'In stock' },
+                  { value: 'low', label: language === 'Bangla' ? `কম স্টক (${lowCount})` : `Low stock (${lowCount})` },
+                  { value: 'out', label: language === 'Bangla' ? `স্টক শেষ (${outCount})` : `Out of stock (${outCount})` },
+                  { value: 'active', label: language === 'Bangla' ? 'চালু' : 'Active' },
+                  { value: 'inactive', label: language === 'Bangla' ? 'বন্ধ' : 'Inactive' },
+                ]}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                onClick={resetFilters}
+                aria-label={language === 'Bangla' ? 'সব ফিল্টার মুছুন' : 'Reset filters'}
+                title={language === 'Bangla' ? 'সব ফিল্টার মুছুন' : 'Reset all filters'}
+                className="size-9 shrink-0 rounded-md text-ink-500"
+              >
+                <RotateCcw className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
           </div>
         </div>
 
