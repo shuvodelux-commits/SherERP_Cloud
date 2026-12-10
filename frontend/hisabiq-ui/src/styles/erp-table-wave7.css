@@ -1,8 +1,9 @@
-/* Wave 7 + Wave 8: Warranty-clean, Cloudflare-exact floating 3-dot ERP table actions.
-   - Compact sticky right action column (no wasted width, no vertical border line).
-   - Floating white-right-to-transparent-left gradient fade (::before, pointer-events: none)
-     when columns scroll underneath ([data-table-scroll-right="true"]).
-   - Unified full-row hover tint across every cell including the sticky action column & fade.
+/* Wave 7 + Wave 8 + Wave 9: Warranty-clean, Cloudflare-exact floating 3-dot ERP table actions.
+   - Compact sticky right action column (48px, no vertical border line).
+   - Floating right-to-left gradient fade (::before, pointer-events: none) when scrolled.
+   - Zero-lag synchronized full-row hover (transition: none on tr/td) so the row cells,
+     sticky action cell, and ::before gradient fade always paint together in one single frame
+     (never splitting into two parts when moving the cursor across rows).
    - Elevated z-index + touch-action: manipulation so Products & all ERP table actions stay
      100% clickable on tablet, mobile, and desktop. */
 
@@ -15,12 +16,26 @@
   border-spacing: 0;
 }
 
+/* Synchronized 0ms hover paint across tr, td, and ::before gradient (prevents two-part split) */
+:is(
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+) tbody tr,
 :is(
   [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
   [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
 ) tbody tr > td {
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: none !important;
+}
+
+:is(
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+) tbody tr:hover {
+  background-color: transparent !important;
 }
 
 /* Compact, borderless sticky right action column matching /app/warranty */
@@ -100,7 +115,7 @@
   background-color: var(--erp-action-bg) !important;
 }
 
-/* Floating white-right-to-transparent-left fade when table scrolls horizontally (zero vertical line) */
+/* Floating right-to-left fade when table scrolls horizontally (1px overlap eliminates subpixel seam) */
 [data-table-scroll-right="true"] :is(
   [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
@@ -119,8 +134,8 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -28px;
-  width: 28px;
+  right: calc(100% - 1px);
+  width: 24px;
   pointer-events: none;
   background: linear-gradient(to left, var(--erp-action-bg, rgb(var(--color-card))) 0%, transparent 100%);
 }
