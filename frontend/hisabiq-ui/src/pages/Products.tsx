@@ -33,9 +33,12 @@ import {commitProductImportPreview,getProductImportPreviewSnapshot,upsertProduct
 import {
   correctSherErpLotCost,
   isSherErpLiveModeActive,
+  persistSherErpProductCreate,
+  persistSherErpProductUpdate,
   persistSherErpSerialRegister,
   persistSherErpStockAdjustment,
   setSherErpProductStatus,
+  withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import {getBundleProjection,bundleInventoryValue} from '../bundles/bundleProjection';
 import { productOffers as seedOffers } from '../data/productOffers';
@@ -490,25 +493,45 @@ export function Products() {
         }}
         initialProduct={editingProduct}
         existingSerials={knownSerials}
-        onSave={(product, opening?: ProductOpeningMeta) => {
+        onSave={async (product, opening?: ProductOpeningMeta) => {
           if (editingProduct) {
+            if (isSherErpLiveModeActive()) {
+              const res = await persistSherErpProductUpdate(product);
+              if (!res.ok) {
+                const msg = res.message || pl('Could not update product on server.');
+                toast.error(msg);
+                throw new Error(msg);
+              }
+            }
             const stockAtSource=getProductImportPreviewSnapshot().products.find(item=>item.id===product.id)?.stock??product.stock;
-            upsertProductPreview({...product,stock:stockAtSource});
+            withSuppressedLiveWriteHooks(() => upsertProductPreview({...product,stock:stockAtSource}));
             setList((items) => items.map((item) => item.id === product.id ? product : item));
             setDetailsProduct((current) => current?.id === product.id ? product : current);
             toast.success(`${product.name} ${pl('updated')}`);
+            flashRow(product.id);
           } else {
-            setList((items) => [product, ...items]);
-            if (product.kind !== 'Service' && product.stock > 0) {
+            let finalProduct = product;
+            if (isSherErpLiveModeActive()) {
+              const res = await persistSherErpProductCreate(product);
+              if (!res.ok) {
+                const msg = res.message || pl('Could not save product on server.');
+                toast.error(msg);
+                throw new Error(msg);
+              }
+              const realId = res.data?.id || res.data?.productId;
+              if (realId) finalProduct = { ...product, id: realId };
+            }
+            setList((items) => [finalProduct, ...items]);
+            if (finalProduct.kind !== 'Service' && finalProduct.stock > 0) {
               const today = new Date().toISOString().slice(0, 10);
               const lot: StockLot = {
-                id: `lot-${product.id}-opening`,
-                productId: product.id,
+                id: `lot-${finalProduct.id}-opening`,
+                productId: finalProduct.id,
                 label: 'Opening Stock',
                 receivedAt: today,
-                quantity: product.stock,
-                available: product.stock,
-                unitCost: product.purchasePrice,
+                quantity: finalProduct.stock,
+                available: finalProduct.stock,
+                unitCost: finalProduct.purchasePrice,
                 source: 'Opening',
                 serials: opening?.serials.length ? opening.serials : undefined,
                 batchNumber: opening?.batchNumber,
@@ -516,24 +539,24 @@ export function Products() {
                 expiryDate: opening?.expiryDate
               };
               const movement: StockMovement = {
-                id: `mov-${product.id}-opening`,
-                productId: product.id,
+                id: `mov-${finalProduct.id}-opening`,
+                productId: finalProduct.id,
                 date: today,
                 type: 'Opening',
-                quantity: product.stock,
-                balance: product.stock,
+                quantity: finalProduct.stock,
+                balance: finalProduct.stock,
                 reference: 'Opening Stock',
                 note: opening?.expiryDate ? `Opening lot · expiry ${opening.expiryDate}` : 'Opening balance'
               };
-              upsertProductPreview(product,lot,movement);
+              withSuppressedLiveWriteHooks(() => upsertProductPreview(finalProduct,lot,movement));
               setLots((current) => [lot, ...current]);
               setMovements((current) => [movement, ...current]);
             } else {
-              upsertProductPreview(product);
+              withSuppressedLiveWriteHooks(() => upsertProductPreview(finalProduct));
             }
-            toast.success(`${product.name} ${pl('added')}`, { description: product.kind === 'Service' ? pl('Service product') : product.altUnit ? `1 ${product.altUnit.unit} = ${product.altUnit.factor} ${product.unit}` : undefined });
+            toast.success(`${finalProduct.name} ${pl('added')}`, { description: finalProduct.kind === 'Service' ? pl('Service product') : finalProduct.altUnit ? `1 ${finalProduct.altUnit.unit} = ${finalProduct.altUnit.factor} ${finalProduct.unit}` : undefined });
+            flashRow(finalProduct.id);
           }
-          flashRow(product.id);
           setDialogOpen(false);
           setEditingProduct(null);
         }} />

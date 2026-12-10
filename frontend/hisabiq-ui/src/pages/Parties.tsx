@@ -22,7 +22,7 @@ import {vendorWorkLink,type VendorWorkTab} from '../vendor/vendorRoute';
 import { PartyEditorDialog } from '../components/parties/PartyEditorDialog';
 import { PartyImportDialog } from '../components/parties/PartyImportDialog';
 import {PartyExcelImportDialog} from '../components/parties/PartyExcelImportDialog';
-import { getPartyPreviewSnapshot, subscribePartyPreview, dispatchPartyPreview } from '../data/partyPreviewStore';
+import { getPartyPreviewSnapshot, subscribePartyPreview, dispatchPartyPreview, replacePartyPreviewId } from '../data/partyPreviewStore';
 import { availableParties, availablePurchases } from '../data/erpDemoStore';
 import { matchesPartySearch, resolvePartySelection } from '../utils/partyIdentity';
 import type { Party, PartyRole, LedgerEntry, LedgerEntryType } from '../types/erp';
@@ -31,7 +31,14 @@ import { projectPartyStatement, pagedStatementRows, computePartyBalanceSummary }
 import { ledgerActionAvailability, partySourceRoute } from '../utils/partyActions';
 import { resolveGrantedPermissions } from '../utils/permissions';
 import { useSession } from '../integration/SessionProvider.tsx';
-import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
+import {
+  isSherErpLiveModeActive,
+  persistSherErpPartyCreate,
+  persistSherErpPartyOpening,
+  persistSherErpPartyPayment,
+  persistSherErpPartyUpdate,
+  withSuppressedLiveWriteHooks,
+} from '../integration/shererp-live-store.ts';
 import { businessToday, type IsoRange } from '../utils/dateRange';
 import { taka } from '../utils/currency';
 import { isPartyOpening } from '../utils/partyOpening';
@@ -191,16 +198,47 @@ export function Parties() {
     const added=[...nextSources].reverse().find(item=>!previousIds.has(item.id));
     if(added)ledgerFlash.flashRow(added.id);
   };
-  const saveParty=(draft:PartyDraft,openings:Omit<PartyOpeningPayload,'partyId'>[])=>{
+  const saveParty=async (draft:PartyDraft,openings:Omit<PartyOpeningPayload,'partyId'>[])=>{
     if(editing){
-      dispatchPartyPreview({type:'update-party',id:editing.id,patch:draft,openings});
+      if (liveMode) {
+        const res = await persistSherErpPartyUpdate(editing.id, draft, openings);
+        if (!res.ok) {
+          const msg = res.message || uiText('Could not update party on server.','সার্ভারে পার্টির তথ্য হালনাগাদ করা যায়নি।');
+          toast.error(msg);
+          throw new Error(msg);
+        }
+        withSuppressedLiveWriteHooks(() => dispatchPartyPreview({type:'update-party',id:editing.id,patch:draft,openings}));
+      } else {
+        dispatchPartyPreview({type:'update-party',id:editing.id,patch:draft,openings});
+      }
       partyFlash.flashRow(editing.id);
     }
     else {
-      const previous=new Set(allParties.map(p=>p.id));
-      const next=dispatchPartyPreview({type:'create-party',party:draft,openings});
-      const created=next.parties.find(p=>!previous.has(p.id));
-      if(created){setParams({id:created.id,role:created.roles[0]});partyFlash.flashRow(created.id);}
+      if (liveMode) {
+        const res = await persistSherErpPartyCreate(draft, openings);
+        if (!res.ok) {
+          const msg = res.message || uiText('Could not save party on server.','সার্ভারে পার্টি সংরক্ষণ করা যায়নি।');
+          toast.error(msg);
+          throw new Error(msg);
+        }
+        const realId = res.data?.partyId;
+        const previous=new Set(allParties.map(p=>p.id));
+        const next=withSuppressedLiveWriteHooks(() => dispatchPartyPreview({type:'create-party',party:draft,openings}));
+        const created=next.parties.find(p=>!previous.has(p.id));
+        if(created && realId && created.id !== realId){
+          replacePartyPreviewId(created.id, realId);
+          setParams({id:realId,role:created.roles[0]});
+          partyFlash.flashRow(realId);
+        } else if(created){
+          setParams({id:created.id,role:created.roles[0]});
+          partyFlash.flashRow(created.id);
+        }
+      } else {
+        const previous=new Set(allParties.map(p=>p.id));
+        const next=dispatchPartyPreview({type:'create-party',party:draft,openings});
+        const created=next.parties.find(p=>!previous.has(p.id));
+        if(created){setParams({id:created.id,role:created.roles[0]});partyFlash.flashRow(created.id);}
+      }
     }
     toast.success(
       editing
@@ -278,10 +316,40 @@ export function Parties() {
         actionsForRow={actionsForRow} onLedgerAction={handleLedgerAction}
         statementOpen={statementOpen} onCloseStatement={()=>setStatementOpen(false)}
         sources={state.sources}
-        onRecordPayment={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Payment recorded','টাকা জমা হয়েছে'):uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRecordPayment={async payload=>{
+          if (liveMode) {
+            const res = await persistSherErpPartyPayment(payload);
+            if (!res.ok) {
+              const msg = res.message || uiText('Could not record payment on server.','সার্ভারে পেমেন্ট সংরক্ষণ করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            const previousIds=new Set(state.sources.map(s=>s.id));
+            const next=withSuppressedLiveWriteHooks(() => dispatchPartyPreview({type:'record-payment',payload}));
+            flashNewLedgerSource(previousIds,next.sources);
+            toast.success(uiText('Payment recorded','টাকা জমা হয়েছে'));
+            return;
+          }
+          const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));
+        }}
         onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Credit refund recorded','জমা টাকা ফেরত দেওয়া হয়েছে'):uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
         onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Capital / loan transaction saved','মূলধন / ধার লেনদেন সংরক্ষিত হয়েছে'):uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onSetOpening={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'set-opening',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Opening balance updated; previous amount retained in audit','শুরুর জের হালনাগাদ হয়েছে; আগের হিসাব ইতিহাসে সংরক্ষিত আছে।'):uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));}}
+        onSetOpening={async payload=>{
+          if (liveMode) {
+            const res = await persistSherErpPartyOpening(payload);
+            if (!res.ok) {
+              const msg = res.message || uiText('Could not update opening balance on server.','সার্ভারে শুরুর জের হালনাগাদ করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            const previousIds=new Set(state.sources.map(s=>s.id));
+            const next=withSuppressedLiveWriteHooks(() => dispatchPartyPreview({type:'set-opening',payload}));
+            flashNewLedgerSource(previousIds,next.sources);
+            toast.success(uiText('Opening balance updated; previous amount retained in audit','শুরুর জের হালনাগাদ হয়েছে; আগের হিসাব ইতিহাসে সংরক্ষিত আছে।'));
+            return;
+          }
+          const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'set-opening',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));
+        }}
         onEditSourcePayment={(sourceId,payload,reason)=>{
           const previousIds=new Set(state.sources.map(s=>s.id));
           const next=dispatchPartyPreview({type:'edit-source-payment',sourceId,payload,reason});

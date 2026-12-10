@@ -2799,7 +2799,7 @@ export function persistSherErpAlertAcknowledge(alertKey: string, snoozeMinutes =
   });
 }
 
-export function notifySherErpSaleCompleted(sale: {
+export type SherErpPosSalePayload = {
   invoice: string;
   customerId?: string;
   customer?: string;
@@ -2820,14 +2820,16 @@ export function notifySherErpSaleCompleted(sale: {
     price: number;
     total: number;
     serials?: readonly string[];
+    tileRequest?: unknown;
+    tileSnapshot?: unknown;
   }>;
-}): void {
-  if (!liveModeActive) return;
-  const isoDate = new Date().toISOString().slice(0, 10);
+};
+
+function commitLocalPosSale(sale: SherErpPosSalePayload, authoritativeInvoice: string, isoDate: string): void {
   const method = mapPaymentMethod(sale.method);
   const newInvoice: SalesInvoice = {
-    id: sale.invoice,
-    invoice: sale.invoice,
+    id: authoritativeInvoice,
+    invoice: authoritativeInvoice,
     date: formatDisplayDate(isoDate),
     time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
     party: sale.customer || 'Walk-in customer',
@@ -2843,14 +2845,14 @@ export function notifySherErpSaleCompleted(sale: {
     method,
     status: sale.due === 0 ? 'Paid' : sale.paid > 0 ? 'Partial' : 'Due',
     payments: (sale.payments || []).map((p, idx) => ({
-      id: `${sale.invoice}-p${idx + 1}`,
+      id: `${authoritativeInvoice}-p${idx + 1}`,
       method: mapPaymentMethod(p.method),
       account: p.account,
       amount: p.amount,
     })),
     salesperson: hydratedSettings?.ownerName || 'Owner',
     lines: sale.lines.map((l, idx) => ({
-      id: `${sale.invoice}-l${idx + 1}`,
+      id: `${authoritativeInvoice}-l${idx + 1}`,
       productId: l.productId,
       name: l.name,
       quantity: String(l.soldBaseQuantity),
@@ -2874,40 +2876,90 @@ export function notifySherErpSaleCompleted(sale: {
     paid: newInvoice.paid,
     method: newInvoice.method,
   });
+  const cashIn = (sale.payments || [])
+    .filter(p => p.method === 'Cash')
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  if (cashIn > 0) {
+    const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+    if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance + cashIn) * 100) / 100;
+  }
+}
 
-  sendOwnerWrite(
-    '/api/owner/v2/sales',
-    {
-      operationId: crypto.randomUUID(),
-      offlineInvoiceNumber: !activeIsOnline() ? sale.invoice : undefined,
-      allowNegativeStockReconcile: !activeIsOnline() ? true : undefined,
-      date: isoDate,
-      customerId: sale.customerId || '',
-      customerName: sale.customer || 'Walk-in customer',
-      customerPhone: sale.customerPhone || '',
-      customerAddress: sale.customerAddress || '',
-      subtotal: sale.subtotal,
-      discount: sale.discount,
-      total: sale.total,
-      paid: sale.paid,
-      due: sale.due,
-      paymentMethod: sale.method,
-      payments: sale.payments || [],
-      items: sale.lines.map(l => ({
-        productId: l.productId,
-        name: l.name,
-        qty: l.soldBaseQuantity,
-        unit: l.unit,
-        rate: l.price,
-        lineTotal: l.total,
-        ...(l.tileRequest ? { tileRequest: l.tileRequest } : {}),
-        ...(l.tileSnapshot ? { tileSnapshot: l.tileSnapshot } : {}),
-        ...(l.serials && l.serials.length > 0 ? { serialNumber: l.serials[0] } : {}),
-      })),
-    },
-    true,
-  );
+function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOffline: boolean): Record<string, unknown> {
+  return {
+    operationId: crypto.randomUUID(),
+    offlineInvoiceNumber: isOffline ? sale.invoice : undefined,
+    allowNegativeStockReconcile: isOffline ? true : undefined,
+    date: isoDate,
+    customerId: sale.customerId || '',
+    customerName: sale.customer || 'Walk-in customer',
+    customerPhone: sale.customerPhone || '',
+    customerAddress: sale.customerAddress || '',
+    subtotal: sale.subtotal,
+    discount: sale.discount,
+    total: sale.total,
+    paid: sale.paid,
+    due: sale.due,
+    paymentMethod: sale.method,
+    payments: sale.payments || [],
+    items: sale.lines.map(l => ({
+      productId: l.productId,
+      name: l.name,
+      qty: l.soldBaseQuantity,
+      unit: l.unit,
+      rate: l.price,
+      lineTotal: l.total,
+      ...(l.tileRequest ? { tileRequest: l.tileRequest } : {}),
+      ...(l.tileSnapshot ? { tileSnapshot: l.tileSnapshot } : {}),
+      ...(l.serials && l.serials.length > 0 ? { serialNumber: l.serials[0] } : {}),
+    })),
+  };
+}
 
+/**
+ * Server-First POS Sale V2: awaits D1 confirmation when online so rejected sales
+ * (e.g. closed Cash Session, invalid stock) never insert ghost invoices.
+ * When genuinely offline, enqueues cleanly in IndexedDB sync queue.
+ */
+export async function persistSherErpPosSale(
+  sale: SherErpPosSalePayload,
+): Promise<SherErpApiResult<{ invoiceId?: string; queuedOffline?: boolean }>> {
+  const isoDate = new Date().toISOString().slice(0, 10);
+  if (!activeIsOnline()) {
+    const body = buildPosSaleApiBody(sale, isoDate, true);
+    if (activeSyncEngine) {
+      await activeSyncEngine.enqueue({ endpoint: '/api/owner/v2/sales', method: 'POST', payload: body });
+    }
+    commitLocalPosSale(sale, sale.invoice, isoDate);
+    return { ok: true, status: 202, data: { invoiceId: sale.invoice, queuedOffline: true } };
+  }
+  const body = buildPosSaleApiBody(sale, isoDate, false);
+  const res = await sendOwnerJsonRequest<{ invoiceId?: string; id?: string }>('/api/owner/v2/sales', body);
+  if (!res.ok) return res;
+  const authoritativeInvoice = asString(res.data?.invoiceId ?? res.data?.id) || sale.invoice;
+  commitLocalPosSale(sale, authoritativeInvoice, isoDate);
+  for (const line of sale.lines) {
+    if (!line.serials?.length) continue;
+    for (const serialNumber of line.serials) {
+      if (!serialNumber?.trim()) continue;
+      persistSherErpSerialStatus({
+        serialNumber: serialNumber.trim(),
+        status: 'Sold',
+        saleInvoiceId: authoritativeInvoice,
+        customerName: sale.customer || 'Walk-in customer',
+        customerPhone: sale.customerPhone || '',
+        saleDate: isoDate,
+      });
+    }
+  }
+  return { ok: true, status: res.status, data: { invoiceId: authoritativeInvoice } };
+}
+
+export function notifySherErpSaleCompleted(sale: SherErpPosSalePayload): void {
+  if (!liveModeActive) return;
+  const isoDate = new Date().toISOString().slice(0, 10);
+  commitLocalPosSale(sale, sale.invoice, isoDate);
+  sendOwnerWrite('/api/owner/v2/sales', buildPosSaleApiBody(sale, isoDate, !activeIsOnline()), true);
   for (const line of sale.lines) {
     if (!line.serials?.length) continue;
     for (const serialNumber of line.serials) {
@@ -3915,6 +3967,154 @@ export async function persistSherErpQuickOwnerCashIn(
       personId: ownerPerson.id,
     },
   };
+}
+
+/** Server-First Product Create: awaits D1 confirmation and returns authoritative PRD-... ID. */
+export function persistSherErpProductCreate(
+  product: Product,
+): Promise<SherErpApiResult<{ id?: string; productId?: string }>> {
+  const cleanPrice = (v: unknown) => {
+    const n = Math.max(0, Number(v) || 0);
+    return Number.isInteger(n) ? String(n) : n.toFixed(2);
+  };
+  const cleanInt = (v: unknown) => String(Math.max(0, Math.round(Number(v) || 0)));
+  return sendOwnerJsonRequest<{ id?: string; productId?: string }>('/api/owner/products/create', {
+    operationId: crypto.randomUUID(),
+    productId: product.id,
+    name: product.name,
+    nameBn: product.nameBn || '',
+    sku: product.sku,
+    barcode: product.sku || '',
+    category: product.category,
+    brand: product.brand || '',
+    unit: product.unit,
+    sellingPrice: cleanPrice(product.sellPrice),
+    purchasePrice: cleanPrice(product.purchasePrice),
+    listedPrice: product.sellPrice,
+    savedPurchasePrice: product.purchasePrice,
+    minStock: cleanInt(product.minStock),
+    stock: String(Math.max(0, Number(product.stock) || 0)),
+    openingStock: product.stock,
+    ...(product.tileSpec ? { tileSpec: product.tileSpec } : {}),
+  });
+}
+
+/** Server-First Product Update: awaits D1 confirmation before mutating local store. */
+export function persistSherErpProductUpdate(
+  product: Product,
+): Promise<SherErpApiResult<{ id?: string; productId?: string }>> {
+  return sendOwnerJsonRequest<{ id?: string; productId?: string }>('/api/owner/products/update', {
+    productId: product.id,
+    payload: {
+      name: product.name,
+      nameBn: product.nameBn || '',
+      sku: product.sku,
+      category: product.category,
+      brand: product.brand || '',
+      unit: product.unit,
+      sellingPrice: product.sellPrice,
+      purchasePrice: product.purchasePrice,
+      minStock: product.minStock,
+      tileSpec: product.tileSpec ?? null,
+    },
+  });
+}
+
+function normalizePartyOpeningSide(raw: unknown): 'receivable' | 'payable' {
+  return raw === 'credit' || raw === 'payable' ? 'payable' : 'receivable';
+}
+
+/** Server-First Party Opening Balance: awaits D1 confirmation before mutating local store. */
+export function persistSherErpPartyOpening(payload: {
+  partyId: string;
+  relationship: PartyRole;
+  side?: unknown;
+  direction?: unknown;
+  amount: number;
+  date: string;
+  note?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  const side = normalizePartyOpeningSide(payload.side ?? payload.direction);
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(payload.partyId)}/opening`, {
+    role: payload.relationship,
+    side,
+    direction: side,
+    amount: payload.amount,
+    date: payload.date,
+    notes: payload.note || '',
+    note: payload.note || '',
+  });
+}
+
+/** Server-First Party Create (+ optional openings): awaits D1 party creation and each opening POST. */
+export async function persistSherErpPartyCreate(
+  party: { name: string; nameBn?: string; phone: string; area: string; roles: PartyRole[] },
+  openings: ReadonlyArray<{ relationship: PartyRole; side?: unknown; direction?: unknown; amount: number; date: string; note?: string }> = [],
+): Promise<SherErpApiResult<{ partyId?: string }>> {
+  const res = await sendOwnerJsonRequest<{ partyId?: string; id?: string }>('/api/owner/parties', {
+    operationId: crypto.randomUUID(),
+    displayName: party.name,
+    nameBn: party.nameBn || '',
+    phone: party.phone,
+    address: party.area,
+    roles: party.roles,
+  });
+  if (!res.ok) return res;
+  const partyId = asString(res.data?.partyId ?? res.data?.id);
+  if (!partyId) {
+    return { ok: false, status: 500, message: 'Server did not return a Party ID.' };
+  }
+  const positiveOpenings = openings.filter(o => o && Number(o.amount) > 0);
+  for (const op of positiveOpenings) {
+    const opRes = await persistSherErpPartyOpening({ ...op, partyId });
+    if (!opRes.ok) {
+      return {
+        ok: false,
+        status: opRes.status,
+        message: opRes.message || 'Party created, but opening balance failed to save.',
+      };
+    }
+  }
+  return { ok: true, status: res.status, data: { partyId } };
+}
+
+/** Server-First Party Update (+ optional openings): awaits D1 update and each opening POST. */
+export async function persistSherErpPartyUpdate(
+  partyId: string,
+  patch: { name: string; nameBn?: string; phone: string; area: string; roles: PartyRole[] },
+  openings: ReadonlyArray<{ relationship: PartyRole; side?: unknown; direction?: unknown; amount: number; date: string; note?: string }> = [],
+): Promise<SherErpApiResult<{ partyId?: string }>> {
+  const res = await sendOwnerJsonRequest<{ partyId?: string }>(`/api/owner/parties/${encodeURIComponent(partyId)}/update`, {
+    displayName: patch.name,
+    nameBn: patch.nameBn || '',
+    phone: patch.phone,
+    address: patch.area,
+    roles: patch.roles,
+  });
+  if (!res.ok) return res;
+  const positiveOpenings = openings.filter(o => o && Number(o.amount) > 0);
+  for (const op of positiveOpenings) {
+    const opRes = await persistSherErpPartyOpening({ ...op, partyId });
+    if (!opRes.ok) return opRes;
+  }
+  return { ok: true, status: res.status, data: { partyId } };
+}
+
+/** Server-First Party Payment: awaits D1 confirmation before mutating local ledger. */
+export function persistSherErpPartyPayment(payload: {
+  partyId: string;
+  amount: number;
+  date: string;
+  payments?: unknown[];
+  note?: string;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/customers/receive-payment', {
+    partyId: payload.partyId,
+    amount: payload.amount,
+    date: payload.date,
+    payments: payload.payments || [],
+    note: payload.note || '',
+  });
 }
 
 export function fetchSherErpDaybookBootstrap(): Promise<SherErpApiResult<Record<string, unknown>>> {

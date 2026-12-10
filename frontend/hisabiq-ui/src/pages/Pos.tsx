@@ -62,7 +62,7 @@ import {planComponentFulfillment,componentSourceKey} from '../bundles/bundleFulf
 import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
-import { isSherErpLiveModeActive, notifySherErpSaleCompleted } from '../integration/shererp-live-store';
+import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale } from '../integration/shererp-live-store';
 import type { SaleLine, SaleTemplate, SalesInvoice } from '../types/erp';
 import type { PartyWorkspaceContext } from '../utils/partyNavigation';
 
@@ -466,7 +466,7 @@ export function Pos() {
     setReviewSaleOpen(true);
   };
 
-  const complete = () => {
+  const complete = async () => {
     const latest=getPartyPreviewSnapshot();
     const selected=latest.parties.find(p=>p.id===cart.customer?.id&&p.roles.includes('Customer')&&p.status!=='Inactive');
     const credit=selected?customerSettlementAsOf(latest.sources,selected.id,businessToday()).refundableCredit:0;
@@ -634,6 +634,18 @@ export function Pos() {
       payments:activePayments.map(row=>({id:row.id,method:row.method,account:row.account,amount:Number(row.amount)})),
       change:t.change
     };
+    if (isSherErpLiveModeActive() && !editing) {
+      const res = await persistSherErpPosSale({ ...completedPayload, customerId: cart.customer?.id });
+      if (!res.ok) {
+        const msg = res.message || text('Could not save sale on server.', 'সার্ভারে বিক্রি সংরক্ষণ করা যায়নি।');
+        toast.error(msg);
+        throw new Error(msg);
+      }
+      const authoritativeInvoice = res.data?.invoiceId || completedPayload.invoice;
+      triggerCompleteSuccess();
+      setCompleted({ ...completedPayload, invoice: authoritativeInvoice });
+      return;
+    }
     notifySherErpSaleCompleted({ ...completedPayload, customerId: cart.customer?.id });
     triggerCompleteSuccess();
     setCompleted(completedPayload);
@@ -1021,7 +1033,7 @@ export function Pos() {
           if(rows[0])setFirstInstallmentDue(rows[0].dueDate);
         }}/>
       <TransactionReviewDialog amountLanguage={personal.language} closeLabel={text('Close','বন্ধ করুন')} open={reviewSaleOpen} onClose={() => setReviewSaleOpen(false)}
-        onConfirm={() => {setReviewSaleOpen(false);complete();}}
+        onConfirm={async () => { await complete(); setReviewSaleOpen(false); }}
         title={editing ? text('Review sale update','বিক্রির সংশোধন যাচাই') : text('Review sale','বিক্রির হিসাব যাচাই')} amount={cart.totals.total}
         confirmLabel={liveMode
           ? (editing ? text('Confirm sale update','বিক্রির সংশোধন নিশ্চিত করুন') : text('Confirm sale','বিক্রি নিশ্চিত করুন'))
