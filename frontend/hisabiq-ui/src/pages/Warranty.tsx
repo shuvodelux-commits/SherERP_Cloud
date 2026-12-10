@@ -7,6 +7,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowDownToLine,
   CheckCircle2,
+  ChevronRight,
   Clock3,
   FileText,
   MoreHorizontal,
@@ -22,6 +23,9 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
+import { PartyActionSheet } from '../components/parties/PartyActionSheet';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { FormSelect } from '../components/FormSelect';
 import { Input } from '../components/Input';
@@ -36,6 +40,7 @@ import { products } from '../data/products';
 import { salesInvoices } from '../data/sales';
 import { warrantyCases as seedCases } from '../data/warranty';
 import {
+  isSherErpLiveModeActive,
   persistSherErpWarrantyCaseCreate,
   persistSherErpWarrantyCaseStatus,
 } from '../integration/shererp-live-store';
@@ -172,9 +177,59 @@ function WarrantyActions({
   onTemporaryReplacement: (item: WarrantyCase) => void;
 }) {
   const navigate = useNavigate();
-  const {language}=useUiCopy();
+  const {language,text}=useUiCopy();
+  const isMobile = useMediaQuery('(max-width: 639px)');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const liveMode = isSherErpLiveModeActive();
   const wl=(label:string)=>warrantyLabel(language,label);
   const action = nextAction(item);
+
+  if (isMobile) {
+    const items: Array<{ key: string; icon: React.ComponentType<{ className?: string }>; label: string; destructive?: boolean; run: () => void }> = [
+      { key: 'view', icon: FileText, label: wl('View case'), run: onView },
+      ...(action ? [{ key: 'advance', icon: action.icon, label: wl(action.label), run: () => onAdvance(item) }] : []),
+      ...(openStatuses.includes(item.status) && !item.replacement ? [{ key: 'temp', icon: RotateCcw, label: wl('Temporary replacement'), run: () => onTemporaryReplacement(item) }] : []),
+      ...(item.customerId ? [{ key: 'ledger', icon: UserRound, label: wl('Customer ledger'), run: () => navigate(`/app/parties?id=${item.customerId}`) }] : []),
+      { key: 'print', icon: Printer, label: wl('Print receipt'), run: () => printWarranty(item, language) },
+      ...(openStatuses.includes(item.status) ? [{ key: 'reject', icon: ShieldCheck, label: wl('Reject warranty'), destructive: true, run: () => onReject(item) }] : []),
+    ];
+    return (
+      <>
+        <button
+          type="button"
+          onClick={(event) => { event.stopPropagation(); setSheetOpen(true); }}
+          aria-expanded={sheetOpen}
+          aria-label={`${wl('Actions for')} ${item.id}`}
+          className="rounded-md p-1.5 text-ink-400 hover:bg-ink-50 hover:text-ink">
+          <MoreHorizontal className="size-4" />
+        </button>
+        <PartyActionSheet
+          open={sheetOpen}
+          onClose={() => setSheetOpen(false)}
+          title={`${item.id} · ${item.customer}`}
+          titleBn={text('Warranty Actions', 'ওয়ারেন্টি সংক্রান্ত কাজ')}
+          side="bottom"
+        >
+          <div data-mobile-warranty-sheet="" role="group" aria-label={`${wl('Actions for')} ${item.id}`} className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
+            {items.map(({ key, icon: Icon, label, destructive, run }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={(event) => { event.stopPropagation(); setSheetOpen(false); run(); }}
+                className={`flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium transition-colors ${
+                  destructive ? 'text-danger hover:bg-danger-bg/60' : 'text-ink hover:bg-ink-50'
+                }`}
+              >
+                <Icon className={`size-4 shrink-0 ${destructive ? 'text-danger' : 'text-ink-500'}`} aria-hidden="true" />
+                <span className="min-w-0 flex-1">{label}</span>
+                <ChevronRight className="size-4 shrink-0 text-ink-400" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        </PartyActionSheet>
+      </>
+    );
+  }
 
   return (
     <FloatingPanel
@@ -202,7 +257,7 @@ function WarrantyActions({
             <ActionMenuDivider />
             <ActionMenuItem icon={ShieldCheck} tone="destructive" onClick={() => { close(); onReject(item); }}>{wl("Reject warranty")}</ActionMenuItem>
           </>}
-          <SourceDeleteAction reason="Warranty has stock and service history. Source-safe deletion is not connected; retain case lifecycle actions."/>
+          {!liveMode && <SourceDeleteAction reason="Warranty has stock and service history. Source-safe deletion is not connected; retain case lifecycle actions."/>}
         </ActionMenuList>
       )}
     </FloatingPanel>
@@ -900,7 +955,7 @@ export function Warranty() {
       </div>
 
       <div className="rounded-xl border border-border bg-card shadow-card">
-        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist">
+        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
           {tabs.map(([id, label, helper]) => (
             <button
               key={id}
@@ -1013,14 +1068,16 @@ export function Warranty() {
         </Table>
 
         {filtered.length === 0 && (
-          <div className="px-4 py-12 text-center">
-            <ShieldCheck className="mx-auto size-8 text-helper" />
-            <p className="mt-2 font-medium text-ink">{wl("No warranty cases match")}</p>
-            <p className="mt-1 text-sm text-ink-500">{wl("Try another search, status or route.")}</p>
-            <Button variant="outline" size="sm" className="mt-3" onClick={() => { setQuery(''); setStatus('All status'); setRoute('All routes'); }}>
-              {wl("Clear filters")}
-            </Button>
-          </div>
+          <FeedbackState
+            compact
+            icon={ShieldCheck}
+            kind={cases.length === 0 ? 'empty' : 'no-results'}
+            title={cases.length === 0 ? wl('No warranty cases yet') : wl('No warranty cases match')}
+            titleBn={cases.length === 0 ? 'নতুন ওয়ারেন্টি রিসিভ করলে তালিকা এখানে দেখাবে।' : 'অন্য নাম, সিরিয়াল বা ফিল্টার দিয়ে খুঁজুন।'}
+            action={cases.length === 0
+              ? { label: wl('Receive warranty'), onClick: () => setIntakeOpen(true) }
+              : { label: wl('Clear filters'), onClick: () => { setQuery(''); setStatus('All status'); setRoute('All routes'); } }}
+          />
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5 text-xs text-ink-500">

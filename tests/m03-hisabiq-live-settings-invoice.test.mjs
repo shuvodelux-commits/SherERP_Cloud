@@ -539,3 +539,32 @@ test('Two-phase live hydration: SherErpSessionGate wires onCriticalReady and liv
   assert.match(liveStore, /Phase 2 \(Secondary\)/);
   assert.match(liveStore, /options\.onCriticalReady/);
 });
+
+test('PR5: Accounts, Warranty, Reconciliation, Quotations & VendorV2 gate live preview clutter, use scrollbar-free tabs, mobile warranty sheet, and FeedbackState', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const accounts = readUi('pages/Accounts.tsx');
+  assert.match(accounts, /isSherErpLiveModeActive/);
+  assert.match(accounts, /\[scrollbar-width:none\]/);
+  assert.match(accounts, /<FeedbackState/);
+
+  const warranty = readUi('pages/Warranty.tsx');
+  assert.match(warranty, /data-mobile-warranty-sheet/);
+  assert.match(warranty, /isSherErpLiveModeActive/);
+  assert.match(warranty, /\[scrollbar-width:none\]/);
+  assert.match(warranty, /<FeedbackState/);
+
+  const reconciliation = readUi('pages/Reconciliation.tsx');
+  assert.match(reconciliation, /\[scrollbar-width:none\]/);
+  assert.match(reconciliation, /<FeedbackState/);
+  assert.match(reconciliation, /!isSherErpLiveModeActive\(\) && <SourceDeleteAction/);
+
+  const quotations = readUi('pages/Quotations.tsx');
+  assert.match(quotations, /\(!liveMode \|\| quote\.status === 'Draft'\)/);
+
+  const vendorV2 = readUi('pages/VendorV2.tsx');
+  assert.match(vendorV2, /<FeedbackState/);
+});

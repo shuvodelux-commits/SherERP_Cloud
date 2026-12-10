@@ -9,7 +9,9 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowDownToLine, BookOpen, FileText, Landmark, Plus, Scale, Settings2, WalletCards } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
 import { PageHeader } from '../components/PageHeader';
+import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 import {useUiCopy} from '../i18n/useUiCopy';
 import { StatusBadge } from '../components/StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/Table';
@@ -210,7 +212,7 @@ export function Accounts() {
       </div>}
 
       <div className="overflow-hidden rounded-xl border border-border bg-card shadow-card">
-        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist" aria-label="Account sections"
+        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist" aria-label="Account sections"
           onKeyDown={(event) => {
             if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
             const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
@@ -339,12 +341,32 @@ export function Accounts() {
                           label={`Actions for ${source.reference}`}
                           width={180}
                           trigger={({ toggle, open }) => <ActionMenuTrigger label={`Actions for ${source.reference}`} expanded={open} onClick={toggle} />}>
-                          {(close) => <ActionMenuList><ActionMenuItem icon={Eye} onClick={() => { close(); setEntryMode('view');setEntryActionId(source.id); }}>{text('Open details','বিস্তারিত খুলুন')}</ActionMenuItem><SourceDeleteAction kind="projection" onReview={isManualAccountingSource(source.source)&&source.recordStatus!=='Deleted'?()=>{close();setEntryMode('delete');setEntryActionId(source.id);}:undefined}/></ActionMenuList>}
+                          {(close) => (
+                            <ActionMenuList>
+                              <ActionMenuItem icon={Eye} onClick={() => { close(); setEntryMode('view');setEntryActionId(source.id); }}>{text('Open details','বিস্তারিত খুলুন')}</ActionMenuItem>
+                              {(!isSherErpLiveModeActive() || (isManualAccountingSource(source.source) && source.recordStatus !== 'Deleted')) && (
+                                <SourceDeleteAction kind="projection" onReview={isManualAccountingSource(source.source)&&source.recordStatus!=='Deleted'?()=>{close();setEntryMode('delete');setEntryActionId(source.id);}:undefined}/>
+                              )}
+                            </ActionMenuList>
+                          )}
 
                         </FloatingPanel>
                       </TableCell>
                     </TableRow>
                   ))}
+                  {sources.length === 0 && (
+                    <TableRow>
+                      <TableCell colSpan={9} className="p-0">
+                        <FeedbackState
+                          compact
+                          kind="empty"
+                          title={text('No vouchers yet', 'এখনো কোনো ভাউচার নেই')}
+                          titleBn="নতুন ভাউচার বা লেনদেন যোগ করলে এখানে দেখাবে।"
+                          action={{ label: text('New voucher', 'নতুন ভাউচার'), onClick: () => setVoucherOpen(true) }}
+                        />
+                      </TableCell>
+                    </TableRow>
+                  )}
                 </TableBody>
               </Table>
             </div>

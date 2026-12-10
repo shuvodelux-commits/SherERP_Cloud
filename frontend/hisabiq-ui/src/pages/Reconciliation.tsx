@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { FeedbackState } from '../components/FeedbackState';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { FormSelect } from '../components/FormSelect';
 import { Input } from '../components/Input';
@@ -400,7 +401,7 @@ export function Reconciliation() {
       </div>
 
       <div className="rounded-xl border border-border bg-card shadow-card">
-        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist">
+        <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
           {([
             ['reconcile', text('Reconcile','মিলিয়ে দেখুন'), text('Statement vs ERP','স্টেটমেন্ট ও ERP')],
             ['history', text('History','ইতিহাস'), text('Previous reconciliations','আগের মিলানো হিসাব')]
@@ -611,12 +612,27 @@ export function Reconciliation() {
                     </TableCell>
                     <TableCell className="sticky right-0 z-10 w-14 min-w-14 border-l border-border bg-card py-1.5 pr-2 text-right">
                       <RowActionMenu label={text('Actions for','কাজ') + ' ' + item.id}>
-                        {close => <><ActionMenuItem icon={FileText} onClick={() => { close(); setHistoryItem(item); }}>{text('Open details','বিস্তারিত খুলুন')}</ActionMenuItem><SourceDeleteAction kind="immutable"/></>}
+                        {close => <>
+                          <ActionMenuItem icon={FileText} onClick={() => { close(); setHistoryItem(item); }}>{text('Open details','বিস্তারিত খুলুন')}</ActionMenuItem>
+                          {!isSherErpLiveModeActive() && <SourceDeleteAction kind="immutable"/>}
+                        </>}
                       </RowActionMenu>
                     </TableCell>
                   </TableRow>
                 );
               })}
+              {history.filter(item=>item.accountId===accountId).length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={8} className="p-0">
+                    <FeedbackState
+                      compact
+                      kind="empty"
+                      title={text('No reconciliations yet', 'এখনো কোনো হিসাব মিলানো হয়নি')}
+                      titleBn="এই হিসাবের স্টেটমেন্ট মিলিয়ে সংরক্ষণ করলে ইতিহাস এখানে দেখাবে।"
+                    />
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         )}

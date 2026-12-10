@@ -269,6 +269,7 @@ test('synthetic unified Party response renders one identity with independent Cus
     await page.locator('#hparty-tab-content').getByText('PUR-000007').waitFor();
     assert.match(await page.locator('.hparty-balance-card[data-kind="Payable"]').innerText(),/1,200\.55/);
     await page.getByLabel('Selected Party relationship').selectOption('Lender');
+    await page.locator('#hparty-tab-content').getByText(/relationship ledger is not connected/).waitFor();
     assert.match(await page.locator('.hparty-balance-card[data-kind="Payable"]').innerText(),/20,000\.00/);
     assert.match(await page.locator('#hparty-tab-content').innerText(),/relationship ledger is not connected/);
     assert.equal(await page.locator('.hparty-balance-card[data-kind="Receivable"]').count(),0);

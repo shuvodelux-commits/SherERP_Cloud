@@ -263,7 +263,9 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
         Converted: {quote.convertedInvoiceId}
       </span>
     )}
-    <RowActionMenu label={ql('Actions')+' '+quote.number}>{close=><SourceDeleteAction module="sales" onReview={quote.status==='Draft'?()=>{close();onDelete(quote);}:undefined} reason="Published or accepted quotations retain their lifecycle history. Only drafts can move to Recycle Bin."/>}</RowActionMenu>
+    {(!liveMode || quote.status === 'Draft') && (
+      <RowActionMenu label={ql('Actions')+' '+quote.number}>{close=><SourceDeleteAction module="sales" onReview={quote.status==='Draft'?()=>{close();onDelete(quote);}:undefined} reason="Published or accepted quotations retain their lifecycle history. Only drafts can move to Recycle Bin."/>}</RowActionMenu>
+    )}
    </div>
   </DialogContent>
  </Dialog>;
@@ -287,7 +289,7 @@ export function Quotations(){
  const create=()=>{setEditing(null);setEditorOpen(true);};
  const edit=(q:Quotation)=>{setDetailId(null);setEditing(q);setEditorOpen(true);};
  const duplicate=(q:Quotation)=>{try{const copy=duplicateQuote(q.id);setDetailId(copy.id);toast.success(ql('Quotation duplicated as draft'));}catch(e){toast.error(String(e));}};
- const transition=(q:Quotation,to:QuoteStatus)=>{try{changeQuoteStatus(q.id,to);toast.success(ql('Quotation marked')+' '+ql(to)+' · '+ql('UI preview only'));}catch(e){toast.error(e instanceof Error?e.message:String(e));}};
+ const transition=(q:Quotation,to:QuoteStatus)=>{try{changeQuoteStatus(q.id,to);toast.success(ql('Quotation marked')+' '+ql(to)+(isSherErpLiveModeActive()?'':' · '+ql('UI preview only')));}catch(e){toast.error(e instanceof Error?e.message:String(e));}};
  const [deleteError,setDeleteError]=useState('');
  const [converting,setConverting]=useState(false);
  const convertToSale=(q:Quotation)=>{
