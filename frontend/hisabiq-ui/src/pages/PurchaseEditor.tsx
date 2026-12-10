@@ -28,6 +28,7 @@ import { taka } from '../utils/currency';
 import { duplicateSerials, normalizeSerials, requiredSerialCount } from '../utils/productFeatures';
 import { amountOf, rounded, baseQty, baseCost, lineAmount, describeQty, enteredLotBaseSellPrice, makePurchaseLine, switchPurchaseUnit, type PurchaseCartLine } from '../utils/purchaseCart';
 import {purchaseSupplierGuard} from '../utils/purchaseSupplierGuard';
+import {isSherErpLiveModeActive} from '../integration/shererp-live-store.ts';
 
 type Line = PurchaseCartLine;
 
@@ -448,9 +449,11 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
               <ArrowRight className="size-4" aria-hidden="true"/>
             </Button>
           </div>
-          <p className="text-right text-[11px] text-ink-500">
-            Preview only · Drafts remain in this session until refresh.
-          </p>
+          {!isSherErpLiveModeActive() && (
+            <p className="text-right text-[11px] text-ink-500">
+              Preview only · Drafts remain in this session until refresh.
+            </p>
+          )}
         </aside>
       </div>
 
@@ -482,7 +485,9 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
       <TransactionReviewDialog open={reviewPurchaseOpen} onClose={() => setReviewPurchaseOpen(false)}
         onConfirm={() => {setReviewPurchaseOpen(false);save();}}
         title={initialPurchase ? 'Review purchase correction' : 'Review purchase'} amount={total}
-        confirmLabel={initialPurchase ? 'Confirm correction preview' : 'Confirm purchase preview'}
+        confirmLabel={isSherErpLiveModeActive()
+          ? (initialPurchase ? 'Confirm correction' : 'Confirm purchase')
+          : (initialPurchase ? 'Confirm correction preview' : 'Confirm purchase preview')}
         details={[
           {label:'Supplier',value:supplier?.name ?? 'Select supplier'},
           {label:'Products',value:String(lines.length)+' lines'},

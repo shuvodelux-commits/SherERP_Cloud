@@ -599,3 +599,32 @@ test('Live persistence fixes: tenant-safe sourceDeleteAuthority, desktop PartyDe
   assert.match(daybook, /r\.bankIn/);
   assert.match(daybook, /r\.bankOut/);
 });
+
+test('Wave 3 UI refine loop: POS Tiles CartTable/TileQuantityControl avoid overflow and live review/checkout dialogs hide preview copy', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const tileCtrl = readUi('components/pos/TileQuantityControl.tsx');
+  assert.doesNotMatch(tileCtrl, /min-w-\[205px\]/, 'TileQuantityControl must not use rigid 205px min-width that overflows CartTable');
+  assert.match(tileCtrl, /w-full min-w-0/);
+
+  const cartTable = readUi('components/pos/CartTable.tsx');
+  assert.match(cartTable, /tileGrid/);
+  assert.match(cartTable, /224px/);
+
+  const checkout = readUi('components/pos/CheckoutPanel.tsx');
+  assert.match(checkout, /isSherErpLiveModeActive\(\)\s*\?\s*''\s*:\s*` · \$\{text\('POS preview'/);
+
+  const reviewDlg = readUi('components/TransactionReviewDialog.tsx');
+  assert.match(reviewDlg, /isSherErpLiveModeActive/);
+  assert.match(reviewDlg, /\(note \|\| !isSherErpLiveModeActive\(\)\)/);
+
+  const purchaseEditor = readUi('pages/PurchaseEditor.tsx');
+  assert.match(purchaseEditor, /isSherErpLiveModeActive/);
+  assert.match(purchaseEditor, /'Confirm purchase'/);
+
+  const purchaseSource = readUi('components/purchases/PurchaseSourceDialog.tsx');
+  assert.match(purchaseSource, /liveMode\?text\('Confirm purchase'/);
+});

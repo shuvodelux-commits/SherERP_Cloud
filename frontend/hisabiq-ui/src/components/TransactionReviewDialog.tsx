@@ -7,13 +7,18 @@ import {taka} from '../utils/currency';
 import {AmountInWordsDisplay} from './AmountInWordsDisplay';
 import type {UiLanguage} from '../i18n/uiCopy';
 import {useUiCopy} from '../i18n/useUiCopy';
+import {isSherErpLiveModeActive} from '../integration/shererp-live-store.ts';
 
 /** UI-only translations; callers keep their source values unchanged. */
 const REVIEW_WORDS:Record<string,string>={
  'Review sale':'বিক্রির হিসাব যাচাই',
  'Review sale update':'বিক্রির সংশোধন যাচাই',
+ 'Confirm sale':'বিক্রি নিশ্চিত করুন',
+ 'Confirm sale update':'বিক্রির সংশোধন নিশ্চিত করুন',
  'Confirm sale preview':'বিক্রির প্রিভিউ নিশ্চিত করুন',
  'Confirm sale preview update':'বিক্রির সংশোধন নিশ্চিত করুন',
+ 'Confirm purchase':'ক্রয় নিশ্চিত করুন',
+ 'Confirm correction':'সংশোধন নিশ্চিত করুন',
  'Confirm transaction':'লেনদেন নিশ্চিত করুন',
  'Customer':'ক্রেতা','Supplier':'সরবরাহকারী','Products':'পণ্য',
  'Paid':'জমা','Due':'বাকি','Total':'মোট','Payment':'পেমেন্ট',
@@ -55,8 +60,10 @@ export function TransactionReviewDialog({open,onClose,onConfirm,title,amount,det
       <dt className="min-w-0 flex-1 text-ink-500">{copy(item.label)}</dt><dd className="min-w-0 flex-[1.5] break-words text-right font-medium text-ink">{item.value}</dd>
      </div>)}
     </dl>
-    <p className="flex items-start gap-2 text-xs text-ink-500"><AlertTriangle className="size-4 shrink-0 text-warning"/>
-     {note??text('This is a preview. No real backend accounting or banking transaction is posted.','এটি শুধু প্রিভিউ। আসল ব্যাংক বা সার্ভারের খাতায় লেনদেন হবে না।')}</p>
+    {(note || !isSherErpLiveModeActive()) && (
+     <p className="flex items-start gap-2 text-xs text-ink-500"><AlertTriangle className="size-4 shrink-0 text-warning"/>
+      {note??text('This is a preview. No real backend accounting or banking transaction is posted.','এটি শুধু প্রিভিউ। আসল ব্যাংক বা সার্ভারের খাতায় লেনদেন হবে না।')}</p>
+    )}
     <DialogFooter>
      <Button variant="outline" onClick={onClose}>{text('Edit details','সংশোধন করুন')}</Button>
      <Button
