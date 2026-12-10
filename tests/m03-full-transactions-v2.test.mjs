@@ -350,3 +350,82 @@ test('Full Transactions V2 HTTP routes stay 404 when off, enforce auth, have zer
     h.close();
   }
 });
+
+test('Wave 2 Purchase V2 Edit & Delete CRUD: updates stock/due/lines atomically and deletes PUR-V2 via delete-engine reversing stock & supplier due', async () => {
+  const { updateOwnerPurchase } = await import('../src/db/m03-owner-returns-edits.js');
+  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.js');
+  const h = await openV2Shop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Switch', unit: 'Pcs' });
+    const supId = h.seedSupplier({ name: 'EditDel Supplier' });
+    const cs = h.seedOpenCashSession();
+    h.sqlite.prepare(`
+      INSERT INTO owner_cash_book(
+        entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+        debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+      ) VALUES ('CSH-OPEN-W2', 'op-open-w2', ?, '2026-12-10', 'Manual Adjustment', 'FLOAT-W2', 0, 500000, 'Drawer float', '', 'google:owner-wave2', ?)
+    `).run(cs, Date.now());
+    const stockOf = (pid) => Number(
+      h.sqlite.prepare('SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id = ?').get(pid)?.quantity_micro || 0,
+    ) / 1_000_000;
+    const dueOf = (sid) => Number(
+      h.sqlite.prepare('SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id = ?').get(sid)?.current_due_paisa || 0,
+    ) / 100;
+
+    // 1. Create V2 Purchase: 10 pcs @ 100 = 1000, paid 200 Cash -> due 800, stock +10
+    const created = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: 'owner-wave2',
+      payload: {
+        supplierId: supId,
+        supplierName: 'EditDel Supplier',
+        date: '2026-12-10',
+        paid: 200,
+        payments: [{ method: 'Cash', amount: 200 }],
+        items: [{ productId: 'PRD-000001', name: 'Switch', qty: 10, unit: 'Pcs', unitCost: 100, sellingPrice: 130 }],
+      },
+    });
+    assert.equal(created.status, 'created');
+    const stockAfterCreate = stockOf('PRD-000001');
+    assert.equal(dueOf(supId), 800);
+
+    // 2. Edit V2 Purchase via updateOwnerPurchase: change qty 10 -> 15 @ 100 = 1500, paid 500 -> due 1000, stock +5
+    const edited = await updateOwnerPurchase(h.scope, {
+      token: h.token,
+      ownerSubject: 'owner-wave2',
+      purchaseId: created.purchaseId,
+      payload: {
+        supplierId: supId,
+        supplierName: 'EditDel Supplier',
+        date: '2026-12-10',
+        discount: 0,
+        total: 1500,
+        paid: 500,
+        payments: [{ method: 'Cash', amount: 500 }],
+        reason: 'Supplier sent 5 extra pcs',
+        items: [{ productId: 'PRD-000001', name: 'Switch', qty: 15, unit: 'Pcs', unitCost: 100, sellingPrice: 135 }],
+      },
+    });
+    assert.equal(edited.status, 'updated', `Expected updated, got ${JSON.stringify(edited)}`);
+    assert.equal(stockOf('PRD-000001'), stockAfterCreate + 5, 'Stock must increase by +5 after edit');
+    assert.equal(dueOf(supId), 1000, 'Supplier due must adjust from 800 to 1000');
+
+    // 3. Delete V2 Purchase via deleteOwnerRecord (moduleKey: 'purchase'): reverses 15 pcs stock and 1000 due
+    const deleted = await deleteOwnerRecord(h.scope, {
+      token: h.token,
+      ownerSubject: 'owner-wave2',
+      moduleKey: 'purchase',
+      recordId: created.purchaseId,
+      reason: 'Duplicate bill',
+    });
+    assert.equal(deleted.status, 'deleted', `Expected deleted, got ${JSON.stringify(deleted)}`);
+    assert.equal(stockOf('PRD-000001'), stockAfterCreate - 10, 'Stock must reverse all 15 pcs back to pre-purchase level');
+    assert.equal(dueOf(supId), 0, 'Supplier due must reverse back to 0');
+
+    const remaining = await readOwnerFullPurchasesV2(h.scope.shopDb);
+    assert.ok(!remaining.some(p => p.purchaseId === created.purchaseId), 'Voided V2 purchase must not appear in active list');
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});

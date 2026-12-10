@@ -7,6 +7,7 @@ import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
 import { reverseOwnerBankEntry } from './m03-owner-bank-cash.js';
+import { deleteOwnerPurchaseV2, voidOwnerSaleV2 } from './m03-owner-full-transactions-v2.js';
 
 export const EDITABLE_KINDS = Object.freeze(new Set([
   'customer-payment',
@@ -789,6 +790,22 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
   const delId = nextOwnerRecordId('DEL-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const today = dhakaTodayIso(now);
+
+  // V2 Purchases (PUR-V2-...) and V2 Sales (INV-V2-...) support full atomic void/delete with stock & ledger reversal.
+  if (mod === 'purchase' && /^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(recordId)) {
+    return deleteOwnerPurchaseV2(scope, {
+      token, ownerSubject, purchaseId: recordId, reason: cleanReason, nowMs: now,
+    });
+  }
+  if (mod === 'sale' && /^INV-V2-[A-Za-z0-9_-]{3,40}$/.test(recordId)) {
+    const voided = await voidOwnerSaleV2(scope, {
+      token, ownerSubject, invoiceId: recordId, reason: cleanReason, nowMs: now,
+    });
+    if (voided.status === 'voided') {
+      return { status: 'deleted', deleteId: delId, recordId, moduleKey: 'sale' };
+    }
+    return voided;
+  }
 
   // Immutable MVP receipts cannot be deleted — enforce fail-closed conflict after auth.
   if (mod === 'sale' || mod === 'purchase' || mod === 'supplier-payment') {
