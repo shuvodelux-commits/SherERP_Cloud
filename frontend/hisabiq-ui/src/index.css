@@ -953,3 +953,44 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
 [data-multi-quantity][data-readable-values] [data-numeric-input][data-stepper-size="compact"] { --numeric-step-space: 18px; }
 [data-multi-quantity][data-readable-values] [data-number-stepper] { width: 14px; }
 [data-multi-quantity][data-readable-values] > div > [data-table-helper] { padding-inline: 2px; }
+
+/* Wave 6: Always-visible sticky right 3-dot action column across all ERP tables.
+   Keeps row actions pinned at the right edge while middle columns scroll cleanly underneath. */
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) thead tr > th {
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr:not(:last-child) > td {
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) thead tr > th:last-child,
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr > td:last-child {
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  background-color: rgb(var(--color-card));
+  transition: background-color 150ms ease, box-shadow 150ms ease, border-color 150ms ease;
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) thead tr > th:last-child {
+  z-index: 3;
+  background-color: rgb(var(--color-ink-50));
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr:hover > td:last-child {
+  background-color: rgb(var(--color-ink-50));
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr[data-row-flash="true"] > td:last-child {
+  background-color: rgb(var(--color-success-bg));
+}
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr > td:last-child:has([aria-expanded="true"]) {
+  z-index: 4;
+}
+[data-table-scroll-right="true"] [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) :is(thead tr > th:last-child, tbody tr > td:last-child) {
+  border-left: 1px solid rgb(var(--color-border));
+  box-shadow: -8px 0 12px -10px rgba(15, 23, 42, 0.16);
+}
+[data-erp-table] tbody tr > td:last-child :is([data-action-menu-trigger], button[aria-haspopup]) {
+  opacity: 1 !important;
+}

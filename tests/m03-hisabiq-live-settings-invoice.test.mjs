@@ -628,3 +628,24 @@ test('Wave 3 UI refine loop: POS Tiles CartTable/TileQuantityControl avoid overf
   const purchaseSource = readUi('components/purchases/PurchaseSourceDialog.tsx');
   assert.match(purchaseSource, /liveMode\?text\('Confirm purchase'/);
 });
+
+test('Wave 6 ERP table 3-dot action polish: horizontal always-visible ActionMenuTrigger and sticky right action column across all [data-erp-table] tables', () => {
+  const readUi = (rel) => readFileSync(
+    new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+    'utf8',
+  );
+
+  const actionMenu = readUi('components/layout/ActionMenu.tsx');
+  assert.doesNotMatch(actionMenu, /rotate-90/, 'ActionMenuTrigger must render clean horizontal 3-dots (···) without rotate-90');
+  assert.match(actionMenu, /opacity-100/, 'ActionMenuTrigger must stay always visible');
+
+  const tableComp = readUi('components/Table.tsx');
+  assert.match(tableComp, /tableScrollRight/, 'Table wrapper must track horizontal scroll state for sticky right action divider');
+  assert.match(tableComp, /addEventListener\('scroll'/);
+
+  const css = readUi('index.css');
+  assert.match(css, /\[data-erp-table\]:has\(/, 'index.css must style sticky right action column globally for all [data-erp-table] tables');
+  assert.match(css, /position:\s*sticky/);
+  assert.match(css, /right:\s*0/);
+  assert.match(css, /data-table-scroll-right="true"/);
+});
