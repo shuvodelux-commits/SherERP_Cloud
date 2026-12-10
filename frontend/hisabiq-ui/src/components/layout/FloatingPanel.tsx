@@ -90,6 +90,7 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
     });
   }, [align, open, width]);
 
+  // Do not depend on inline `children` render prop; re-running on every parent render can thrash rAF/layout.
   useLayoutEffect(() => {
     if (!open) {
       setPosition(null);
@@ -99,7 +100,7 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
     updatePosition();
     const frame = window.requestAnimationFrame(updatePosition);
     return () => window.cancelAnimationFrame(frame);
-  }, [open, updatePosition, children]);
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -136,12 +137,12 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
     };
   }, [open, updatePosition]);
 
-  // Standard 200ms enter / 150ms exit dropdown reveal; retain HisabIQ panel geometry.
+  // Standard 200ms enter / 150ms exit dropdown reveal; disable pointer events immediately on exit.
   const menuVariants = {
     hidden: { opacity: 0, scale: 0.97, y: position?.opensUp ? 4 : -4 },
-    show: { opacity: 1, scale: 1, y: 0,
+    show: { opacity: 1, scale: 1, y: 0, pointerEvents: 'auto' as const,
       transition: { duration: reducedMotion ? 0 : sababDuration.dropdown, ease: sababEase.enter } },
-    exit: { opacity: 0, scale: 0.98,
+    exit: { opacity: 0, scale: 0.98, pointerEvents: 'none' as const,
       transition: { duration: reducedMotion ? 0 : sababDuration.dropdownExit, ease: sababEase.exit } }
   };
 
@@ -150,6 +151,7 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
         <AnimatePresence>
           {open && (
             <motion.div
+              key="floating-panel-popover"
               ref={panelRef}
               role="dialog"
               data-dialog-owner={triggerRef.current?.closest<HTMLElement>('[data-dialog-id]')?.dataset.dialogId}
@@ -195,4 +197,3 @@ export function FloatingPanel({ trigger, children, align = 'right', width = 320,
     </div>
   );
 }
-

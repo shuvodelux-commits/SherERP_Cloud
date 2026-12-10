@@ -1,3 +1,4 @@
+import '../../styles/erp-table-wave7.css';
 import {ModuleSettingsEntry} from '../../settings/ModuleSettingsEntry';
 import { useEffect } from "react";
 import { motion, useReducedMotion } from 'framer-motion';
@@ -14,6 +15,7 @@ import {
 import { UserPreferencesProvider } from "../../contexts/UserPreferencesContext";
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { sababModuleEntry } from '../../motion/sababMotion';
+import { reconcileBodyScrollLock } from '../../utils/bodyScrollLock';
 
 function Workspace() {
   const { personal, warning } = useTenantSettings();
@@ -28,6 +30,12 @@ function Workspace() {
     document.documentElement.lang = language === "Bangla" ? "bn" : "en";
     return () => { document.documentElement.lang = "en"; };
   }, [language]);
+  // Guard against stuck scroll/pointer locks after route changes or interrupted modal exits.
+  useEffect(() => {
+    reconcileBodyScrollLock();
+    const timer = window.setTimeout(() => { reconcileBodyScrollLock(); }, 320);
+    return () => window.clearTimeout(timer);
+  }, [pathname]);
   return (
     <UserPreferencesProvider>
       <CashSessionProvider>
