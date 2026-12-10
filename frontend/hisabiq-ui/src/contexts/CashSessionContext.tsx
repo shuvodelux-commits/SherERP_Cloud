@@ -378,8 +378,22 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
   const hasPendingOperation = identity !== null && pendingOperation.current?.identity === identity;
 
   const startSession: CashSessionContextValue['startSession'] =
-    (amount, counterpart, note, revision, operationId) => {
+    async (amount, counterpart, note, revision, operationId) => {
       if (mode === 'preview') {
+        if (integrationMode === 'shererp') {
+          setBusy(true);
+          setError(null);
+          try {
+            const res = await persistSherErpCashSessionStart(operationId, Number(amount) || 0, note);
+            if (!res.ok) {
+              const msg = res.message || 'Could not start cash session on server.';
+              setError(msg);
+              throw new Error(msg);
+            }
+          } finally {
+            setBusy(false);
+          }
+        }
         store.start(authority(), {
           amount, counterpart, note, revision, operationId, businessDate,
           accounts: getFinancePreviewSnapshot().accounts.map(item => ({
@@ -387,9 +401,6 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
             drawer: item.id === 'acc-cash' || item.id === 'CASH_DRAWER',
           })),
         });
-        if (integrationMode === 'shererp') {
-          persistSherErpCashSessionStart(operationId, Number(amount) || 0, note);
-        }
         render(value => value + 1);
         return;
       }
@@ -410,14 +421,25 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
     };
 
   const saveCount: CashSessionContextValue['saveCount'] =
-    (counted, note, close, revision, operationId) => {
+    async (counted, note, close, revision, operationId) => {
       if (mode === 'preview') {
+        if (integrationMode === 'shererp' && close) {
+          setBusy(true);
+          setError(null);
+          try {
+            const res = await persistSherErpCashSessionClose(operationId, counted, note);
+            if (!res.ok) {
+              const msg = res.message || 'Could not close cash session on server.';
+              setError(msg);
+              throw new Error(msg);
+            }
+          } finally {
+            setBusy(false);
+          }
+        }
         store.count(authority(), {
           counted: String(counted), note, close, revision, operationId,
         });
-        if (integrationMode === 'shererp' && close) {
-          persistSherErpCashSessionClose(operationId, counted, note);
-        }
         render(value => value + 1);
         return;
       }

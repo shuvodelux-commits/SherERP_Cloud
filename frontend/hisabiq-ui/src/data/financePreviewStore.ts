@@ -67,6 +67,34 @@ export function hydrateFinanceStore(next: Partial<FinancePreviewState>): void {
   };
   listeners.forEach(listener => listener());
 }
+/** Restores a finance preview slice without triggering financeWriteHook (rollback on server rejection). */
+export function restoreFinancePreviewKey<K extends keyof FinancePreviewState>(
+  key: K,
+  previous: FinancePreviewState[K],
+): void {
+  state = { ...state, [key]: previous };
+  listeners.forEach(listener => listener());
+}
+/** Replaces a temporary local account/person ID with the authoritative server ID without re-firing write hooks. */
+export function replaceFinancePreviewId(
+  key: 'accounts' | 'people',
+  oldId: string,
+  newId: string,
+): void {
+  if (!oldId || !newId || oldId === newId) return;
+  if (key === 'accounts') {
+    state = {
+      ...state,
+      accounts: state.accounts.map(a => (a.id === oldId ? { ...a, id: newId } : a)),
+    };
+  } else {
+    state = {
+      ...state,
+      people: state.people.map(p => (p.id === oldId ? { ...p, id: newId } : p)),
+    };
+  }
+  listeners.forEach(listener => listener());
+}
 
 // The baseline relationship cards contain historical balances outside the small
 // fixture transaction list. Apply only the net change from the original fixtures,

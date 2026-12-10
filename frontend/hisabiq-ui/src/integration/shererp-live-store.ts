@@ -96,6 +96,8 @@ import {
 } from '../data/salesPreviewStore.ts';
 import {
   hydrateFinanceStore,
+  replaceFinancePreviewId,
+  restoreFinancePreviewKey,
   setFinanceWriteHook,
 } from '../data/financePreviewStore.ts';
 import {
@@ -373,16 +375,24 @@ export function getHydratedSherErpCashSession(): CashSession | null {
   return hydratedCashSession;
 }
 
-export function persistSherErpCashSessionStart(operationId: string, openingCash: number, notes: string): void {
-  sendOwnerWrite('/api/owner/cash-session/start', {
+export function persistSherErpCashSessionStart(
+  operationId: string,
+  openingCash: number,
+  notes: string,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/cash-session/start', {
     operationId,
     openingCash,
     notes: notes.trim(),
   });
 }
 
-export function persistSherErpCashSessionClose(operationId: string, countedCash: number, notes: string): void {
-  sendOwnerWrite('/api/owner/cash-session/close', {
+export function persistSherErpCashSessionClose(
+  operationId: string,
+  countedCash: number,
+  notes: string,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/cash-session/close', {
     operationId,
     countedCash,
     notes: notes.trim(),
@@ -1963,7 +1973,12 @@ export function withSuppressedLiveWriteHooks<T>(fn: () => T): T {
   }
 }
 
-function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queueOffline = false): void {
+function sendOwnerWrite(
+  endpoint: string,
+  payload: Record<string, unknown>,
+  queueOffline = false,
+  onReject?: () => void,
+): void {
   if (!liveModeActive || suppressLiveWriteHooksDepth > 0) return;
   const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   if (!activeIsOnline()) {
@@ -1987,6 +2002,9 @@ function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queu
     const message = asString(body.message ?? body.error) || `Server rejected write (${res.status})`;
     if (typeof console !== 'undefined' && typeof console.error === 'function') {
       console.error('[SherERP write failed]', endpoint, res.status, message);
+    }
+    if (onReject) {
+      withSuppressedLiveWriteHooks(onReject);
     }
     writeErrorHandler?.(endpoint, message, res.status);
   }).catch(() => {
@@ -2366,19 +2384,33 @@ function installWriteHooks(): void {
   });
 
   setFinanceWriteHook((key, prev, next) => {
+    const rollback = () => restoreFinancePreviewKey(key, prev);
     if (key === 'accounts') {
       const prevAcc = prev as FinanceAccount[];
       const nextAcc = next as FinanceAccount[];
       if (nextAcc.length > prevAcc.length) {
         const added = nextAcc.find(a => !prevAcc.some(p => p.id === a.id));
         if (added) {
-          sendOwnerWrite('/api/owner/bank/accounts', {
+          const payload = {
             accountName: added.name,
             bankName: added.institution || added.name,
             accountType: added.type,
             accountNumber: added.number || '',
             openingBalance: added.openingBalance,
-          });
+          };
+          if (liveModeActive && activeIsOnline()) {
+            void sendOwnerJsonRequest<{ id?: string; accountId?: string }>('/api/owner/bank/accounts', payload).then(res => {
+              if (!res.ok) {
+                rollback();
+                writeErrorHandler?.('/api/owner/bank/accounts', res.message || `Could not save account (${res.status})`, res.status);
+                return;
+              }
+              const realId = asString(res.data?.id ?? res.data?.accountId);
+              if (realId && realId !== added.id) replaceFinancePreviewId('accounts', added.id, realId);
+            });
+          } else {
+            sendOwnerWrite('/api/owner/bank/accounts', payload, false, rollback);
+          }
         }
       } else {
         const prevById = new Map(prevAcc.map(a => [a.id, a]));
@@ -2392,7 +2424,7 @@ function installWriteHooks(): void {
             sendOwnerWrite('/api/owner/bank/accounts/status', {
               bankAccountId: changed.id,
               status: changed.status,
-            });
+            }, false, rollback);
           } else {
             sendOwnerWrite('/api/owner/bank/accounts/update', {
               bankAccountId: changed.id,
@@ -2401,7 +2433,7 @@ function installWriteHooks(): void {
                 bankName: changed.institution || '',
                 accountNumber: changed.number || '',
               },
-            });
+            }, false, rollback);
           }
         }
       }
@@ -2411,12 +2443,25 @@ function installWriteHooks(): void {
       if (nextPeople.length > prevPeople.length) {
         const added = nextPeople.find(p => !prevPeople.some(o => o.id === p.id));
         if (added) {
-          sendOwnerWrite('/api/owner/finance/persons', {
+          const payload = {
             name: added.name,
             phone: added.phone || '',
             description: added.description || '',
             roles: added.roles,
-          });
+          };
+          if (liveModeActive && activeIsOnline()) {
+            void sendOwnerJsonRequest<{ id?: string; personId?: string }>('/api/owner/finance/persons', payload).then(res => {
+              if (!res.ok) {
+                rollback();
+                writeErrorHandler?.('/api/owner/finance/persons', res.message || `Could not save finance person (${res.status})`, res.status);
+                return;
+              }
+              const realId = asString(res.data?.id ?? res.data?.personId);
+              if (realId && realId !== added.id) replaceFinancePreviewId('people', added.id, realId);
+            });
+          } else {
+            sendOwnerWrite('/api/owner/finance/persons', payload, false, rollback);
+          }
         }
       } else {
         const prevById = new Map(prevPeople.map(p => [p.id, p]));
@@ -2430,7 +2475,7 @@ function installWriteHooks(): void {
             sendOwnerWrite('/api/owner/finance/persons/status', {
               personId: changed.id,
               status: changed.status,
-            });
+            }, false, rollback);
           } else {
             sendOwnerWrite('/api/owner/finance/persons/update', {
               personId: changed.id,
@@ -2441,7 +2486,7 @@ function installWriteHooks(): void {
                 roles: changed.roles,
                 status: changed.status,
               },
-            });
+            }, false, rollback);
           }
         }
       }
@@ -2451,7 +2496,7 @@ function installWriteHooks(): void {
       if (nextTx.length > prevTx.length) {
         const added = nextTx.find(t => !prevTx.some(o => o.id === t.id));
         if (added) {
-          sendOwnerWrite('/api/owner/finance/transactions', { ...added });
+          sendOwnerWrite('/api/owner/finance/transactions', { ...added }, false, rollback);
         }
       }
     }
