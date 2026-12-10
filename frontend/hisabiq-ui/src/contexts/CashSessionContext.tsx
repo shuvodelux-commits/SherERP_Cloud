@@ -122,7 +122,7 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
     variance: item.countedMinor === undefined ? undefined : (item.countedMinor - item.expectedMinor) / 100,
     status: item.status, note: item.countNote, openingDifference: item.openingDifferenceMinor / 100,
     openingSource: item.counterpartName ?? undefined, openingSourceId: item.counterpart ?? undefined,
-    openingNote: item.openingNote, preview: true,
+    openingNote: item.openingNote, preview: integrationMode !== 'shererp',
   })) : [];
   const previewLastCount: CashCount | null =
     previewCanView && previewLast?.countedMinor !== undefined ? {
@@ -233,12 +233,13 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
     return () => abort.abort();
   }, [identity, refresh]);
 
-  const mode: CashMode = integrationMode === 'preview' ? 'preview'
+  const isLocalCashMode = integrationMode === 'preview' || integrationMode === 'shererp';
+  const mode: CashMode = isLocalCashMode ? 'preview'
     : !identity ? 'locked'
       : current ? 'connected' : error ? 'error' : 'loading';
   const day = current?.day ?? null;
   const active = day?.blockedSession ?? day?.todaySession ?? null;
-  const enabled = integrationMode === 'preview' ? previewEnabled : Boolean(day?.enabled);
+  const enabled = isLocalCashMode ? previewEnabled : Boolean(day?.enabled);
   const allowed = integrationMode === 'connected' && auth.status === 'authenticated'
     ? auth.permissions : previewPermissions;
   const canView = mode === 'preview' ? previewCanView
