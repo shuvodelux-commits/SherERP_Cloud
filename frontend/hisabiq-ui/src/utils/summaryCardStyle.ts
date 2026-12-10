@@ -1,5 +1,3 @@
-import { useSyncExternalStore } from 'react';
-
 export type SummaryCardStyle = 'cards' | 'strip';
 
 const STORAGE_KEY = 'hisabiq-summary-card-style-v1';
@@ -52,13 +50,4 @@ export function subscribeSummaryCardStyle(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
-}
-
-export function useSummaryCardStyle(): [SummaryCardStyle, (next: SummaryCardStyle) => void] {
-  const style = useSyncExternalStore(
-    subscribeSummaryCardStyle,
-    getSummaryCardStyle,
-    () => 'cards' as SummaryCardStyle,
-  );
-  return [style, setSummaryCardStyle];
 }

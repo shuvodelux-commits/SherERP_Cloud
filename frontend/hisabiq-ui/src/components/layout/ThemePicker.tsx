@@ -2,7 +2,7 @@ import { Columns3, LayoutGrid, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme, type Theme } from '../../contexts/ThemeContext';
 import { FloatingPanel } from './FloatingPanel';
 import { uiText, type UiLanguage } from '../../i18n/uiCopy';
-import { useSummaryCardStyle, type SummaryCardStyle } from '../../utils/summaryCardStyle';
+import { useSummaryCardStyle, type SummaryCardStyle } from '../../utils/useSummaryCardStyle';
 
 const options = [
   { value: 'light' as Theme, label: 'Light', Icon: Sun },

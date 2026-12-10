@@ -16,7 +16,7 @@ import { UserPreferencesProvider } from "../../contexts/UserPreferencesContext";
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { sababModuleEntry } from '../../motion/sababMotion';
 import { reconcileBodyScrollLock } from '../../utils/bodyScrollLock';
-import { useSummaryCardStyle } from '../../utils/summaryCardStyle';
+import { useSummaryCardStyle } from '../../utils/useSummaryCardStyle';
 
 function Workspace() {
   const { personal, warning } = useTenantSettings();
