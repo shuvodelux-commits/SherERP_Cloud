@@ -1828,3 +1828,119 @@ test('Wave 5B Server-First Save for POS Sales, Parties & Products: never commits
   assert.match(productsSrc, /persistSherErpProductUpdate/);
   assert.match(productsSrc, /withSuppressedLiveWriteHooks/);
 });
+
+test('Wave 5C Server-First Cash Session & Finance Rollback: awaits Cash Session Start/Close, rolls back rejected Finance writes, and syncs authoritative Bank/Person IDs', async () => {
+  const {
+    persistSherErpCashSessionStart,
+    persistSherErpCashSessionClose,
+    setSherErpWriteErrorHandler,
+  } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
+  const {
+    getFinancePreviewSnapshot,
+    updateFinancePreview,
+  } = await import('../frontend/hisabiq-ui/src/data/financePreviewStore.ts');
+  const { readFileSync } = await import('node:fs');
+  const errors = [];
+  let rejectStart = true;
+
+  const mockFetch = async (url, init = {}) => {
+    const path = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+
+    if (method === 'POST' && path === '/api/owner/cash-session/start') {
+      if (rejectStart) {
+        rejectStart = false;
+        return new Response(JSON.stringify({ success: false, message: 'Previous cash day must be closed first.' }), {
+          status: 409, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: { sequence: 12, status: 'Open' } }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/cash-session/close') {
+      return new Response(JSON.stringify({ success: true, data: { status: 'Closed' } }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/finance/transactions') {
+      return new Response(JSON.stringify({ success: false, message: 'Insufficient cash in active Cash Session drawer.' }), {
+        status: 409, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/bank/accounts') {
+      return new Response(JSON.stringify({ success: true, data: { id: 'BNK-000777', accountName: body.accountName } }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/finance/persons') {
+      return new Response(JSON.stringify({ success: true, data: { id: 'FINP-000777', name: body.name } }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  setSherErpWriteErrorHandler((endpoint, message, status) => errors.push({ endpoint, message, status }));
+  try {
+    await hydrateSherErpLiveStores({ db: createMemoryOfflineDb(), fetchImpl: mockFetch, isOnline: () => true });
+
+    // 1. Cash Session Start awaits D1 -> 409 returns ok:false with exact server message, retry returns ok:true
+    const startFail = await persistSherErpCashSessionStart('op-cs-1', 5000, 'Morning float');
+    assert.equal(startFail.ok, false);
+    assert.equal(startFail.status, 409);
+    assert.match(startFail.message || '', /Previous cash day/i);
+
+    const startOk = await persistSherErpCashSessionStart('op-cs-2', 5000, 'Morning float');
+    assert.equal(startOk.ok, true);
+
+    const closeOk = await persistSherErpCashSessionClose('op-cs-3', 5000, 'Balanced');
+    assert.equal(closeOk.ok, true);
+
+    // 2. Rejected Finance transaction automatically rolls back in financePreviewStore (zero ghost rows)
+    const txCountBefore = getFinancePreviewSnapshot().transactions.length;
+    updateFinancePreview('transactions', prev => [
+      ...prev,
+      {
+        id: 'fin-ghost-1',
+        date: '10 Dec 2026',
+        type: 'Owner Withdrawal',
+        personId: 'FINP-000001',
+        personName: 'Owner',
+        amount: 99999,
+        method: 'Cash',
+        status: 'Posted',
+      },
+    ]);
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(
+      getFinancePreviewSnapshot().transactions.length,
+      txCountBefore,
+      'Rejected Finance transaction must roll back automatically',
+    );
+    assert.ok(errors.some(e => e.endpoint === '/api/owner/finance/transactions' && e.status === 409));
+
+    // 3. Bank account & Finance person creates sync authoritative server IDs into financePreviewStore
+    updateFinancePreview('accounts', prev => [
+      ...prev,
+      { id: 'local-bnk-1', name: 'City Bank', institution: 'City Bank', type: 'Bank', number: '1234', openingBalance: 0, balance: 0, status: 'Active' },
+    ]);
+    updateFinancePreview('people', prev => [
+      ...prev,
+      { id: 'local-finp-1', name: 'Investor Rahim', roles: ['Owner'], phone: '01711000000', status: 'Active' },
+    ]);
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(getFinancePreviewSnapshot().accounts.some(a => a.id === 'BNK-000777'), 'Bank account ID must sync to server BNK-000777');
+    assert.ok(getFinancePreviewSnapshot().people.some(p => p.id === 'FINP-000777'), 'Finance person ID must sync to server FINP-000777');
+
+    // 4. CashSessionContext awaits server-first Cash Session Start/Close in shererp mode
+    const cashCtxSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/contexts/CashSessionContext.tsx', import.meta.url), 'utf8');
+    assert.match(cashCtxSrc, /await persistSherErpCashSessionStart/);
+    assert.match(cashCtxSrc, /await persistSherErpCashSessionClose/);
+  } finally {
+    setSherErpWriteErrorHandler(null);
+  }
+});
