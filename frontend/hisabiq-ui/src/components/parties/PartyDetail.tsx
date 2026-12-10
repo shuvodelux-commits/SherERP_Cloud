@@ -108,6 +108,10 @@ export function PartyDetail({
      onOpenVendorWork?.(vendorSide==='payable'?'taken':'given',row.sourceId);return;
     }
     if(action==='view'){setViewedRow(row);return;}
+    if(row.source==='opening'){
+      if(action==='edit'){setOpeningOpen(true);return;}
+      if(action==='delete'||action==='reverse'){setEditorMode('reverse');setEditorRow(row);return;}
+    }
     if((action==='edit'||action==='delete'||action==='reverse')&&
        /^party-(payment|refund|finance):/.test(row.sourceId??'')){
       setEditorMode(action==='edit'?'edit':'reverse');setEditorRow(row);return;
