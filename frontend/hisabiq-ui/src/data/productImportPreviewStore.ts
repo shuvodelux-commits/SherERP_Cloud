@@ -268,6 +268,19 @@ export function renameProductClassificationPreview(field:'category'|'brand',prev
  publish({...snapshot,revision:snapshot.revision+1,products});
 }
 
+/** Sync a newly created product's temporary local ID to the authoritative server PRD-... ID without re-firing write hooks. */
+export function replaceProductPreviewId(oldId: string, newId: string): void {
+ if (!oldId || !newId || oldId === newId) return;
+ if (!snapshot.products.some(p => p.id === oldId)) return;
+ publish({
+  ...snapshot,
+  revision: snapshot.revision + 1,
+  products: snapshot.products.map(p => p.id === oldId ? { ...p, id: newId } : p),
+  lots: snapshot.lots.map(l => l.productId === oldId ? { ...l, productId: newId } : l),
+  movements: snapshot.movements.map(m => m.productId === oldId ? { ...m, productId: newId } : m),
+ });
+}
+
 /** Recovery-only write; checks live identity/SKU before restoring the original payload. */
 export function removeProductForRecovery(id:string){publish({...snapshot,revision:snapshot.revision+1,products:snapshot.products.filter(p=>p.id!==id),bundleVersions:snapshot.bundleVersions.filter(v=>v.bundleProductId!==id)});}
 export function restoreProductForRecovery(payload:{product:Product;versions:readonly BundleVersion[]}){

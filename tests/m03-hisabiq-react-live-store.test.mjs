@@ -1322,3 +1322,131 @@ test('Two-phase live hydration: onCriticalReady fires after 6 critical endpoints
   assert.equal(unauthCalled.length, 6, '401 must fail closed after Phase 1 without firing 28 secondary requests');
   assert.ok(!unauthCalled.includes('/api/owner/audit/ledger'));
 });
+
+test('Wave 1 live persistence: error handler surfacing, Party/Product server ID sync, opening side/notes, expense bankAccountId, and V2 analytics snapshot', async () => {
+  const { setSherErpWriteErrorHandler } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
+  const { savePreviewExpense } = await import('../frontend/hisabiq-ui/src/data/expensePreviewStore.ts');
+  const { readFileSync } = await import('node:fs');
+  const writes = [];
+  const errors = [];
+
+  setSherErpWriteErrorHandler((endpoint, message, status) => {
+    errors.push({ endpoint, message, status });
+  });
+
+  const mockFetch = async (url, init = {}) => {
+    const path = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      writes.push({ url: path, body });
+      if (path === '/api/owner/parties') {
+        return new Response(JSON.stringify({ success: true, data: { partyId: 'PTY-000777', roles: body.roles || [] } }), {
+          status: 201, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (path === '/api/owner/products/create') {
+        return new Response(JSON.stringify({ success: true, data: { id: 'PRD-000777', stock: 0 } }), {
+          status: 201, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (path === '/api/owner/expenses' && body.paymentMethod === 'Cash') {
+        return new Response(JSON.stringify({ success: false, message: 'Start Day before recording a Cash expense.' }), {
+          status: 409, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: { ok: true } }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (path === '/api/owner/bank/accounts') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { accounts: [{ bankAccountId: 'BANK-000001', accountName: 'bKash Merchant', accountType: 'MFS', balance: 5000, status: 'Active' }] },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    await hydrateSherErpLiveStores({ db: createMemoryOfflineDb(), fetchImpl: mockFetch, isOnline: () => true });
+
+    // 1. Party create syncs server PTY-000777 ID and posts initial opening with side + notes
+    const nextPartyState = dispatchPartyPreview({
+      type: 'create-party',
+      party: { name: 'Belal Wave1', phone: '01711009988', area: 'Dhaka', roles: ['Customer'] },
+      openings: [{ relationship: 'Customer', side: 'debit', amount: 2500, date: '2026-12-10', note: 'Old due' }],
+    });
+    const localPartyId = nextPartyState.parties.find(p => p.name === 'Belal Wave1')?.id;
+    assert.ok(localPartyId);
+    await new Promise(r => setTimeout(r, 30));
+
+    assert.ok(getPartyPreviewSnapshot().parties.some(p => p.id === 'PTY-000777'), 'Party store must replace local ID with server PTY-000777');
+    const openingWrite = writes.find(w => w.url === '/api/owner/parties/PTY-000777/opening');
+    assert.ok(openingWrite, 'Initial opening must post to server PTY-000777');
+    assert.equal(openingWrite.body.side, 'receivable');
+    assert.equal(openingWrite.body.notes, 'Old due');
+
+    // 2. Product create syncs server PRD-000777 ID into productImportPreviewStore
+    upsertProductPreview({
+      id: 'local-prod-wave1',
+      name: 'Wave1 Pipe',
+      sku: 'W1-PIPE',
+      category: 'General',
+      unit: 'Pcs',
+      stock: 0,
+      minStock: 5,
+      purchasePrice: 80,
+      sellPrice: 100,
+      active: true,
+    });
+    await new Promise(r => setTimeout(r, 30));
+    assert.ok(getProductImportPreviewSnapshot().products.some(p => p.id === 'PRD-000777'), 'Product store must replace local ID with server PRD-000777');
+
+    // 3. Bank/MFS expense resolves bankAccountId; Cash expense 409 triggers writeErrorHandler
+    savePreviewExpense({
+      id: 'exp-w1-bank',
+      ref: 'EXP-W1-1',
+      date: '10 Dec 2026',
+      transactionDate: '2026-12-10',
+      category: 'Rent',
+      payee: 'Landlord',
+      amount: 1000,
+      paid: 1000,
+      method: 'bKash',
+      payments: [{ id: 'p1', method: 'bKash', account: 'bKash Merchant', amount: 1000 }],
+      note: 'Shop rent',
+    });
+    savePreviewExpense({
+      id: 'exp-w1-cash',
+      ref: 'EXP-W1-2',
+      date: '10 Dec 2026',
+      transactionDate: '2026-12-10',
+      category: 'Tea',
+      payee: 'Staff',
+      amount: 100,
+      paid: 100,
+      method: 'Cash',
+      payments: [{ id: 'p2', method: 'Cash', account: 'Cash counter', amount: 100 }],
+      note: 'Tea',
+    });
+    await new Promise(r => setTimeout(r, 30));
+
+    const bankExpWrite = writes.find(w => w.url === '/api/owner/expenses' && w.body.expenseId === 'exp-w1-bank');
+    assert.ok(bankExpWrite, 'Bank/MFS expense write must be sent');
+    assert.equal(bankExpWrite.body.bankAccountId, 'BANK-000001');
+    assert.ok(
+      errors.some(e => e.endpoint === '/api/owner/expenses' && e.status === 409 && /Start Day/i.test(e.message)),
+      'Failed Cash expense write must surface server error via writeErrorHandler',
+    );
+
+    // 4. Analytics snapshot includes owner_v2_purchases and owner_v2_sales for Daybook & Reports
+    const snapSrc = readFileSync(new URL('../src/db/m03-owner-analytics-snapshot.js', import.meta.url), 'utf8');
+    assert.match(snapSrc, /owner_v2_purchases/);
+    assert.match(snapSrc, /owner_v2_sales/);
+  } finally {
+    setSherErpWriteErrorHandler(null);
+  }
+});
