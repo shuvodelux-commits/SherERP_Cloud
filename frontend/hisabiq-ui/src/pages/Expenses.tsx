@@ -55,9 +55,12 @@ import {
   deleteSherErpRecordByModule,
   getHydratedSherErpExpenseSettings,
   isSherErpLiveModeActive,
+  persistSherErpExpenseCreate,
+  persistSherErpExpenseUpdate,
   setSherErpExpenseCategoryStatus,
   updateSherErpExpenseCategory,
   updateSherErpExpensePayee,
+  withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import type { Expense, Party } from '../types/erp';
 import { taka } from '../utils/currency';
@@ -598,8 +601,40 @@ export function Expenses() {
         onOpenChange={open => { setDialogOpen(open); if (!open) setEditing(null); }}
         nextRef={`EXP-${String(Math.max(61, ...expenses.map(e => Number(e.ref.replace('EXP-', '')) || 0)) + 1).padStart(6, '0')}`}
         onSavePurchase={() => undefined}
-        onSaveExpense={expense => { savePreviewExpense(expense); setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(expense.id); toast.success(`${expense.ref} ${isSherErpLiveModeActive() ? text('saved','সংরক্ষিত হয়েছে') : text('saved in preview','প্রিভিউতে রাখা হয়েছে')}`); }}
-        onSaveCorrection={(expense, reason) => { savePreviewExpense(expense, reason); setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id); toast.success(isSherErpLiveModeActive() ? text('Expense updated','খরচ হালনাগাদ হয়েছে') : text('Expense preview corrected','প্রিভিউ খরচ সংশোধন হয়েছে')); }} />
+        onSaveExpense={async expense => {
+          if (isSherErpLiveModeActive()) {
+            const res = await persistSherErpExpenseCreate(expense);
+            if (!res.ok) {
+              const msg = res.message || text('Could not save expense on server.', 'সার্ভারে খরচ সংরক্ষণ করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            const realId = res.data?.expenseId || res.data?.id || expense.id;
+            const confirmed = { ...expense, id: realId, ref: realId };
+            withSuppressedLiveWriteHooks(() => savePreviewExpense(confirmed));
+            setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(confirmed.id);
+            toast.success(`${confirmed.ref} ${text('saved','সংরক্ষিত হয়েছে')}`);
+            return;
+          }
+          savePreviewExpense(expense); setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(expense.id);
+          toast.success(text(`${expense.ref} saved in preview`, `${expense.ref} প্রিভিউতে রাখা হয়েছে`));
+        }}
+        onSaveCorrection={async (expense, reason) => {
+          if (isSherErpLiveModeActive()) {
+            const res = await persistSherErpExpenseUpdate(expense, reason);
+            if (!res.ok) {
+              const msg = res.message || text('Could not update expense on server.', 'সার্ভারে খরচ হালনাগাদ করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            withSuppressedLiveWriteHooks(() => savePreviewExpense(expense, reason));
+            setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id);
+            toast.success(text('Expense updated','খরচ হালনাগাদ হয়েছে'));
+            return;
+          }
+          savePreviewExpense(expense, reason); setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id);
+          toast.success(text('Expense preview corrected','প্রিভিউ খরচ সংশোধন হয়েছে'));
+        }} />
       <BillDetailDialog bill={detail} onClose={() => setSelectedId(null)}
         onEdit={selected && selected.recordStatus !== 'Deleted' ? () => openCorrection(selected) : undefined}
         onPay={selected && selected.recordStatus !== 'Deleted' ? () => openCorrection(selected) : undefined}

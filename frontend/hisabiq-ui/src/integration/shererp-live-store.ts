@@ -1944,13 +1944,27 @@ function isOfflineSnapshotStale(): boolean {
 
 export type SherErpWriteErrorHandler = (endpoint: string, message: string, status: number) => void;
 let writeErrorHandler: SherErpWriteErrorHandler | null = null;
+let suppressLiveWriteHooksDepth = 0;
 
 export function setSherErpWriteErrorHandler(handler: SherErpWriteErrorHandler | null): void {
   writeErrorHandler = handler;
 }
 
+/**
+ * Suppresses fire-and-forget live write hooks while committing a server-confirmed
+ * record into a local UI store, preventing duplicate POSTs.
+ */
+export function withSuppressedLiveWriteHooks<T>(fn: () => T): T {
+  suppressLiveWriteHooksDepth += 1;
+  try {
+    return fn();
+  } finally {
+    suppressLiveWriteHooksDepth = Math.max(0, suppressLiveWriteHooksDepth - 1);
+  }
+}
+
 function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queueOffline = false): void {
-  if (!liveModeActive) return;
+  if (!liveModeActive || suppressLiveWriteHooksDepth > 0) return;
   const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
   if (!activeIsOnline()) {
     if (queueOffline && activeSyncEngine) {
@@ -3716,6 +3730,191 @@ export function persistSherErpStockAdjustment(payload: {
     movementType: payload.movementType || 'Adjustment',
     note: payload.note || '',
   });
+}
+
+function buildExpenseApiBody(expense: Expense, reason = ''): Record<string, unknown> {
+  const firstPayment = expense.payments?.[0];
+  const isCash = (firstPayment?.method ?? expense.method) === 'Cash';
+  let bankAccountId = '';
+  if (!isCash) {
+    const candidate = String(firstPayment?.account ?? '').trim();
+    const matched = financeAccounts.find(a =>
+      a.id !== 'acc-cash' && a.id !== 'CASH_DRAWER' && a.status !== 'Inactive' && (
+        a.id === candidate ||
+        (candidate && a.name.toLowerCase() === candidate.toLowerCase())
+      ),
+    ) ?? financeAccounts.find(a => a.id !== 'acc-cash' && a.id !== 'CASH_DRAWER' && a.status !== 'Inactive');
+    if (matched) bankAccountId = matched.id;
+  }
+  return {
+    date: expense.transactionDate || toIso(expense.date),
+    category: expense.category,
+    categoryName: expense.category,
+    payee: expense.payee,
+    payeeName: expense.payee,
+    amount: expense.amount,
+    paid: expense.paid,
+    paymentMethod: isCash ? 'Cash' : 'Bank',
+    ...(bankAccountId ? { bankAccountId } : {}),
+    notes: expense.note || reason,
+  };
+}
+
+/**
+ * Server-First Expense Create: awaits D1 confirmation before returning so the UI
+ * never displays a ghost row when the server rejects (e.g. 409 insufficient drawer).
+ */
+export async function persistSherErpExpenseCreate(
+  expense: Expense,
+): Promise<SherErpApiResult<{ expenseId?: string; id?: string }>> {
+  const body = buildExpenseApiBody(expense);
+  const res = await sendOwnerJsonRequest<{ expenseId?: string; id?: string }>('/api/owner/expenses', {
+    expenseId: expense.id,
+    ...body,
+  });
+  if (res.ok && body.paymentMethod === 'Cash') {
+    const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+    if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance - (Number(expense.amount) || 0)) * 100) / 100;
+  }
+  return res;
+}
+
+/** Server-First Expense Update: awaits D1 confirmation before mutating local store. */
+export function persistSherErpExpenseUpdate(
+  expense: Expense,
+  reason = '',
+): Promise<SherErpApiResult<{ expenseId?: string }>> {
+  return sendOwnerJsonRequest('/api/owner/expenses/update', {
+    expenseId: expense.id,
+    payload: buildExpenseApiBody(expense, reason),
+  });
+}
+
+/** Server-First Purchase V2 Create: awaits D1 confirmation and returns authoritative PUR-V2 ID. */
+export async function persistSherErpPurchaseCreate(
+  purchase: Purchase,
+): Promise<SherErpApiResult<{ purchaseId?: string; total?: number; paid?: number }>> {
+  const cartByProdId = new Map((purchase.cartSnapshot || []).map(c => [c.product.id, c]));
+  const items = (purchase.inventoryLines && purchase.inventoryLines.length > 0)
+    ? purchase.inventoryLines.map(l => {
+        const snap = cartByProdId.get(l.productId);
+        return {
+          productId: l.productId,
+          name: snap?.product?.name || l.productId,
+          qty: l.quantity,
+          unit: snap?.product?.unit || 'Pcs',
+          unitCost: l.unitCost,
+          sellingPrice: l.lotSellingPrice ?? 0,
+        };
+      })
+    : (purchase.cartSnapshot || []).map(c => ({
+        productId: c.product.id,
+        name: c.product.name,
+        qty: Number(c.smallQty || c.bigQty || 1) || 1,
+        unit: c.product.unit || 'Pcs',
+        unitCost: Number(c.cost) || 0,
+        sellingPrice: Number(c.lotSellPrice) || 0,
+      }));
+  const res = await sendOwnerJsonRequest<{ purchaseId?: string; total?: number; paid?: number }>(
+    '/api/owner/v2/purchases',
+    {
+      operationId: crypto.randomUUID(),
+      purchaseId: purchase.id,
+      date: purchase.transactionDate || purchase.businessDate || toIso(purchase.date),
+      supplierId: purchase.supplierId || '',
+      supplierName: purchase.supplier,
+      supplierBillRef: purchase.memoNo || '',
+      notes: purchase.notes || '',
+      backdateReason: purchase.backdateReason || '',
+      discount: purchase.discount ?? 0,
+      total: purchase.total,
+      paid: purchase.paid,
+      payments: purchase.payments || [],
+      items,
+    },
+  );
+  if (res.ok) {
+    const cashPaid = (purchase.payments || [])
+      .filter(p => p.method === 'Cash')
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    if (cashPaid > 0) {
+      const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+      if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance - cashPaid) * 100) / 100;
+    }
+  }
+  return res;
+}
+
+/**
+ * Quick "Add Owner Cash" escape hatch: ensures an active Owner finance person exists
+ * and posts a real Owner Deposit into the open Cash Session drawer so the user can
+ * immediately retry a Cash expense or purchase without leaving the dialog.
+ */
+export async function persistSherErpQuickOwnerCashIn(
+  amount: number,
+  note = 'Quick Owner Cash top-up',
+): Promise<SherErpApiResult<{ financeId?: string; personId?: string }>> {
+  const cleanAmt = Math.round((Number(amount) || 0) * 100) / 100;
+  if (!Number.isFinite(cleanAmt) || cleanAmt <= 0) {
+    return { ok: false, status: 400, message: 'Enter a positive cash amount.' };
+  }
+  let ownerPerson = financePeople.find(
+    p => p.status !== 'Inactive' && p.roles.some(r => r.toLowerCase() === 'owner'),
+  );
+  if (!ownerPerson) {
+    const created = await sendOwnerJsonRequest<{ id?: string; personId?: string; name?: string }>(
+      '/api/owner/finance/persons',
+      {
+        name: 'Shop Owner',
+        roles: ['Owner'],
+        phone: '',
+        description: 'Owner capital account for quick cash drawer top-ups',
+      },
+    );
+    if (!created.ok) {
+      return { ok: false, status: created.status, message: created.message || 'Could not create Owner capital account.' };
+    }
+    const newId = asString(created.data?.id ?? created.data?.personId);
+    if (!newId) {
+      return { ok: false, status: 500, message: 'Owner capital account ID missing from server response.' };
+    }
+    ownerPerson = {
+      id: newId,
+      name: asString(created.data?.name) || 'Shop Owner',
+      roles: ['Owner'],
+      phone: '',
+      status: 'Active',
+      notes: 'Owner capital account for quick cash drawer top-ups',
+    };
+    financePeople.push(ownerPerson);
+  }
+  const todayIso = new Date(Date.now() + 21_600_000).toISOString().slice(0, 10);
+  const txRes = await sendOwnerJsonRequest<{ financeId?: string; id?: string }>(
+    '/api/owner/finance/transactions',
+    {
+      personId: ownerPerson.id,
+      roleType: 'Owner',
+      type: 'Owner Deposit',
+      amount: cleanAmt,
+      date: todayIso,
+      paymentMethod: 'Cash',
+      reference: 'QUICK-CASH-IN',
+      notes: note || 'Quick Owner Cash top-up',
+    },
+  );
+  if (!txRes.ok) {
+    return { ok: false, status: txRes.status, message: txRes.message || 'Could not add Owner Cash to drawer.' };
+  }
+  const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+  if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance + cleanAmt) * 100) / 100;
+  return {
+    ok: true,
+    status: txRes.status,
+    data: {
+      financeId: asString(txRes.data?.financeId ?? txRes.data?.id) || undefined,
+      personId: ownerPerson.id,
+    },
+  };
 }
 
 export function fetchSherErpDaybookBootstrap(): Promise<SherErpApiResult<Record<string, unknown>>> {

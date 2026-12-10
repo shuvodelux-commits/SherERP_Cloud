@@ -28,7 +28,13 @@ import { taka } from '../utils/currency';
 import { duplicateSerials, normalizeSerials, requiredSerialCount } from '../utils/productFeatures';
 import { amountOf, rounded, baseQty, baseCost, lineAmount, describeQty, enteredLotBaseSellPrice, makePurchaseLine, switchPurchaseUnit, type PurchaseCartLine } from '../utils/purchaseCart';
 import {purchaseSupplierGuard} from '../utils/purchaseSupplierGuard';
-import {isSherErpLiveModeActive} from '../integration/shererp-live-store.ts';
+import {
+  isSherErpLiveModeActive,
+  persistSherErpPurchaseCreate,
+  persistSherErpQuickOwnerCashIn,
+  withSuppressedLiveWriteHooks,
+} from '../integration/shererp-live-store.ts';
+import { financeAccounts } from '../data/financeAccounts';
 
 type Line = PurchaseCartLine;
 
@@ -64,6 +70,7 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
   const [photos, setPhotos] = useState<string[]>(()=>initialPurchase?.receipt?[initialPurchase.receipt]:[]);
   const [productDialogOpen, setProductDialogOpen] = useState(false);
   const [error, setError] = useState('');
+  const [cashTopUpBusy, setCashTopUpBusy] = useState(false);
   const [reviewPurchaseOpen, setReviewPurchaseOpen] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [pendingDraft, setPendingDraft] = useState<PurchaseDraft | null>(null);
@@ -229,7 +236,7 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
     return null;
   };
 
-  const save = () => {
+  const save = async () => {
     const message = validate();
     if (message) { setError(message); toast.error(message); return; }
     if (!supplier) return;
@@ -261,6 +268,32 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
       }))
     };
     if(onSaveSource){triggerSaveSuccess();onSaveSource(purchase);return;}
+    if (isSherErpLiveModeActive()) {
+      const res = await persistSherErpPurchaseCreate(purchase);
+      if (!res.ok) {
+        const msg = res.message || 'Could not save purchase on server.';
+        triggerSaveError();
+        setError(msg);
+        toast.error(msg);
+        return;
+      }
+      const realId = res.data?.purchaseId || purchase.id;
+      const confirmed: Purchase = { ...purchase, id: realId, ref: realId };
+      try {
+        withSuppressedLiveWriteHooks(() => createPreviewPurchase(confirmed));
+      } catch (e) {
+        triggerSaveError();
+        setError(e instanceof Error ? e.message : 'Invalid purchase.');
+        return;
+      }
+      triggerSaveSuccess();
+      if (activeDraftId) consumePurchaseDraft(activeDraftId);
+      savedSignature.current = draftSignature;
+      toast.success(confirmed.ref + ' saved', { description: due > 0 ? taka(due) + ' payable to ' + supplier.name : 'Fully paid' });
+      if (onCompleted) onCompleted(confirmed);
+      else navigate('/app/purchases', { state: { flashedPurchaseId: confirmed.id } });
+      return;
+    }
     try{createPreviewPurchase(purchase);}catch(e){triggerSaveError();setError(e instanceof Error?e.message:"Invalid purchase.");return;}
     triggerSaveSuccess();
     if (activeDraftId) consumePurchaseDraft(activeDraftId);
@@ -423,7 +456,44 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
             }
             onComplete={requestReview}
           />
-          {error && <div role="alert" className="rounded-md border border-danger/20 bg-danger-bg p-3 text-[12px] text-danger">{error}</div>}
+          {error && (
+            <div role="alert" className="space-y-2 rounded-md border border-danger/20 bg-danger-bg p-3 text-[12px] text-danger">
+              <p>{error}</p>
+              {isSherErpLiveModeActive() && /insufficient cash|drawer/i.test(error) && (() => {
+                const cashOut = payments
+                  .filter((row) => row.method === 'Cash')
+                  .reduce((sum, row) => sum + (parseFloat(row.amount) || 0), 0);
+                const cashAcc = financeAccounts.find((a) => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+                const currentCash = Math.max(0, cashAcc?.balance ?? 0);
+                const topUpAmt = Math.max(1, Math.ceil(Math.max(cashOut - currentCash, cashOut || paid)));
+                return (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={cashTopUpBusy}
+                    onClick={async () => {
+                      setCashTopUpBusy(true);
+                      try {
+                        const res = await persistSherErpQuickOwnerCashIn(topUpAmt, `Quick cash top-up for ${purchaseRef}`);
+                        if (!res.ok) {
+                          setError(res.message || 'Could not add Owner Cash to drawer.');
+                          return;
+                        }
+                        setError('');
+                        toast.success(`Added ${taka(topUpAmt)} Owner Cash to drawer`);
+                      } finally {
+                        setCashTopUpBusy(false);
+                      }
+                    }}
+                    className="h-8 border-danger/30 bg-card text-xs font-medium text-ink hover:bg-ink-50"
+                  >
+                    {cashTopUpBusy ? 'Adding cash…' : `Add Owner Cash (+${taka(topUpAmt)})`}
+                  </Button>
+                );
+              })()}
+            </div>
+          )}
           <div data-purchase-review-actions className="flex flex-wrap items-center justify-end gap-2 border-t border-border py-3">
             <Button type="button" variant="ghost" size="sm" onClick={requestExit}
               className="mr-auto h-10 text-[12px] text-ink-500">
@@ -483,7 +553,7 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
         </DialogContent>
       </Dialog>
       <TransactionReviewDialog open={reviewPurchaseOpen} onClose={() => setReviewPurchaseOpen(false)}
-        onConfirm={() => {setReviewPurchaseOpen(false);save();}}
+        onConfirm={async () => { await save(); setReviewPurchaseOpen(false); }}
         title={initialPurchase ? 'Review purchase correction' : 'Review purchase'} amount={total}
         confirmLabel={isSherErpLiveModeActive()
           ? (initialPurchase ? 'Confirm correction' : 'Confirm purchase')
