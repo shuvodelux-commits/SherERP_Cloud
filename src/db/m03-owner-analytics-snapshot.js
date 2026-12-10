@@ -124,6 +124,9 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     hasReturnBatches,
     hasVendors,
     hasVendorLedger,
+    hasV2Purchases,
+    hasV2Sales,
+    hasV2SaleLines,
   ] = await Promise.all([
     hasTable(db, 'products'),
     hasTable(db, 'owner_mvp_product_stock'),
@@ -149,6 +152,9 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     hasTable(db, 'owner_return_batches'),
     hasTable(db, 'owner_vendors'),
     hasTable(db, 'owner_vendor_ledger'),
+    hasTable(db, 'owner_v2_purchases'),
+    hasTable(db, 'owner_v2_sales'),
+    hasTable(db, 'owner_v2_sale_lines'),
   ]);
 
   const [hasCashVarianceCol, hasCashCarryCol] = hasCashSessions
@@ -183,6 +189,9 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     vendorLedgerDbRows,
     financeAggRows,
     cashSumRows,
+    v2PurchaseRows,
+    v2SaleRows,
+    v2SaleLineRows,
   ] = await Promise.all([
     hasProducts
       ? safeAll(db, hasStock
@@ -341,6 +350,25 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
           AS cash_net_paisa,
           ${hasCashSessions ? `COALESCE((SELECT MIN(sequence) FROM owner_mvp_cash_sessions), 0)` : `0`} AS first_cash_seq`)
       : [],
+    hasV2Purchases
+      ? safeAll(db, `SELECT sequence, purchase_id, purchase_date, supplier_id, supplier_name,
+                            subtotal_paisa, discount_paisa, total_paisa, paid_paisa, due_paisa,
+                            payment_method, notes_text, status, actor_id, created_at_ms
+                     FROM owner_v2_purchases ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+      : [],
+    hasV2Sales
+      ? safeAll(db, `SELECT sequence, invoice_id, sale_date, customer_id, customer_name, customer_phone,
+                            subtotal_paisa, discount_paisa, total_paisa, paid_paisa, due_paisa,
+                            payment_method, status, actor_id, created_at_ms
+                     FROM owner_v2_sales ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+      : [],
+    hasV2SaleLines
+      ? safeAll(db, `SELECT l.sale_sequence, s.invoice_id, l.product_id, l.product_name,
+                            l.quantity_micro, l.unit_price_paisa, l.line_total_paisa, s.status
+                     FROM owner_v2_sale_lines l
+                     JOIN owner_v2_sales s ON s.sequence = l.sale_sequence
+                     ORDER BY l.sale_sequence DESC, l.line_number ASC LIMIT 5000`).then(r => r.reverse())
+      : [],
   ]);
 
   const supplierNameById = new Map(supplierRows.map(s => [s.supplier_id, s.display_name || s.supplier_id]));
@@ -427,6 +455,38 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     };
   }
 
+  for (const r of v2PurchaseRows) {
+    const isDel = r.status === 'Voided' || r.status === 'Deleted';
+    const subtotal = toMoney(r.subtotal_paisa);
+    const discount = toMoney(r.discount_paisa);
+    const total = toMoney(r.total_paisa);
+    const paid = toMoney(r.paid_paisa);
+    const due = toMoney(r.due_paisa);
+    const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
+    activePurchases.push({
+      'Purchase ID': r.purchase_id,
+      'Date': r.purchase_date || isoDateFromMs(r.created_at_ms),
+      'Created At': isoStampFromMs(r.created_at_ms),
+      'Supplier ID': r.supplier_id || '',
+      'Supplier Name': r.supplier_name || supplierNameById.get(r.supplier_id) || 'Supplier',
+      'Subtotal': subtotal,
+      'Discount': discount,
+      'Grand Total': total,
+      'Paid Amount': paid,
+      'Due Amount': due,
+      'Payment Method': method,
+      'Payment Status': due <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid'),
+      'Notes': r.notes_text || '',
+      'Created By': r.actor_id || '',
+      'Pricing Basis': 'Standard',
+      'Is Deleted': isDel,
+    });
+    settlementsByPurchase[r.purchase_id] = {
+      paidLater: 0,
+      dueAmount: isDel ? 0 : due,
+    };
+  }
+
   // --- Sales, Items & FIFO COGS ---
   const allSales = saleRows.map(r => {
     const total = toMoney(r.subtotal_paisa);
@@ -461,6 +521,55 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     'Line Total': toMoney(r.subtotal_paisa),
     'Is Deleted': false,
   }));
+
+  const settlementsByInvoice = {};
+  for (const r of v2SaleRows) {
+    const isDel = r.status === 'Voided' || r.status === 'Deleted';
+    const subtotal = toMoney(r.subtotal_paisa);
+    const discount = toMoney(r.discount_paisa);
+    const total = toMoney(r.total_paisa);
+    const paid = toMoney(r.paid_paisa);
+    const due = toMoney(r.due_paisa);
+    const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
+    saleCustomerById.set(r.invoice_id, r.customer_name || 'Walk-in');
+    allSales.push({
+      'Invoice ID': r.invoice_id,
+      'Date': r.sale_date || isoDateFromMs(r.created_at_ms),
+      'Created At': isoStampFromMs(r.created_at_ms),
+      'Time': '',
+      'Customer ID': r.customer_id || '',
+      'Customer Name': r.customer_name || 'Walk-in',
+      'Customer Phone': r.customer_phone || '',
+      'Subtotal': subtotal,
+      'Discount': discount,
+      'Grand Total': total,
+      'Paid Amount': paid,
+      'Due Amount': due,
+      'Payment Type': due > 0 ? (paid > 0 ? 'Partial' : 'Credit') : method,
+      'Payment Method': method,
+      'Payment Status': due <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Due'),
+      'Created By': r.actor_id || '',
+      'Pricing Basis': 'Standard',
+      'Is Deleted': isDel,
+    });
+    settlementsByInvoice[r.invoice_id] = {
+      paidLater: 0,
+      dueAmount: isDel ? 0 : due,
+    };
+  }
+
+  for (const l of v2SaleLineRows) {
+    const isDel = l.status === 'Voided' || l.status === 'Deleted';
+    saleItems.push({
+      'Invoice ID': l.invoice_id,
+      'Product ID': l.product_id || '',
+      'Product Name': l.product_name || '',
+      'Quantity': toQty(l.quantity_micro),
+      'Unit Price': toMoney(l.unit_price_paisa),
+      'Line Total': toMoney(l.line_total_paisa),
+      'Is Deleted': isDel,
+    });
+  }
 
   const lotConsumptions = fifoRows.map(r => {
     const qty = toQty(r.quantity_micro);
@@ -963,7 +1072,7 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     lotConsumptions,
     vendorSourcing: [],
     expenses: activeExpenses,
-    settlementsByInvoice: {},
+    settlementsByInvoice,
     activePurchases,
     purchaseReturnItems,
     settlementsByPurchase,

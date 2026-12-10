@@ -427,6 +427,19 @@ export function dispatchPartyPreview(command:PartyPreviewCommand,accounts:readon
   return updated;
 }
 
+/** Sync a newly created party's temporary local ID to the authoritative server PTY-... ID without re-firing write hooks. */
+export function replacePartyPreviewId(oldId: string, newId: string): void {
+  if (!oldId || !newId || oldId === newId) return;
+  if (!state.parties.some(p => p.id === oldId)) return;
+  state = {
+    ...state,
+    revision: state.revision + 1,
+    parties: state.parties.map(p => p.id === oldId ? { ...p, id: newId } : p),
+    sources: state.sources.map(s => s.partyId === oldId ? { ...s, partyId: newId } : s),
+  };
+  listeners.forEach(f => f());
+}
+
 /** Recovery does not create ledger events or change financial source history. */
 export function removePartyForRecovery(id:string){state={...state,revision:state.revision+1,parties:state.parties.filter(p=>p.id!==id)};listeners.forEach(f=>f());}
 export function restorePartyForRecovery(party:Party){if(state.parties.some(p=>p.id===party.id||party.phone&&p.phone.replace(/\D/g,'')===party.phone.replace(/\D/g,'')))throw Error('Party identity or phone already exists.');state={...state,revision:state.revision+1,parties:[party,...state.parties]};listeners.forEach(f=>f());}

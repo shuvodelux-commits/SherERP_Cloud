@@ -74,6 +74,7 @@ import type { AuditSourceRecord } from '../types/audit.ts';
 import type { CashSession } from '../finance/cashSession.ts';
 import {
   hydrateProductImportStore,
+  replaceProductPreviewId,
   setProductImportWriteHook,
   setProductWriteHook,
 } from '../data/productImportPreviewStore.ts';
@@ -84,6 +85,7 @@ import {
 } from '../data/purchaseDraftsPreviewStore.ts';
 import {
   hydratePartyStore,
+  replacePartyPreviewId,
   setPartyWriteHook,
   type PartyPreviewCommand,
 } from '../data/partyPreviewStore.ts';
@@ -1819,6 +1821,13 @@ function isOfflineSnapshotStale(): boolean {
   }
 }
 
+export type SherErpWriteErrorHandler = (endpoint: string, message: string, status: number) => void;
+let writeErrorHandler: SherErpWriteErrorHandler | null = null;
+
+export function setSherErpWriteErrorHandler(handler: SherErpWriteErrorHandler | null): void {
+  writeErrorHandler = handler;
+}
+
 function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queueOffline = false): void {
   if (!liveModeActive) return;
   const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
@@ -1835,15 +1844,16 @@ function sendOwnerWrite(endpoint: string, payload: Record<string, unknown>, queu
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(payload),
   }).then(async (res) => {
-    if (res.ok) {
+    const body = asRecord(await res.json().catch(() => null)) ?? {};
+    if (res.ok && body.success !== false) {
       invalidateOfflineSnapshot();
       return;
     }
-    const body = asRecord(await res.json().catch(() => null)) ?? {};
     const message = asString(body.message ?? body.error) || `Server rejected write (${res.status})`;
     if (typeof console !== 'undefined' && typeof console.error === 'function') {
       console.error('[SherERP write failed]', endpoint, res.status, message);
     }
+    writeErrorHandler?.(endpoint, message, res.status);
   }).catch(() => {
     if (queueOffline && activeSyncEngine) {
       void activeSyncEngine.enqueue({ endpoint, method: 'POST', payload });
@@ -1859,7 +1869,7 @@ function installWriteHooks(): void {
     };
     const cleanInt = (v: unknown) => String(Math.max(0, Math.round(Number(v) || 0)));
     if (kind === 'upsert') {
-      sendOwnerWrite('/api/owner/products/create', {
+      const payload = {
         operationId: crypto.randomUUID(),
         productId: product.id,
         name: product.name,
@@ -1877,7 +1887,21 @@ function installWriteHooks(): void {
         stock: String(Math.max(0, Number(product.stock) || 0)),
         openingStock: product.stock,
         ...(product.tileSpec ? { tileSpec: product.tileSpec } : {}),
-      });
+      };
+      if (liveModeActive && activeIsOnline()) {
+        void sendOwnerJsonRequest<{ id?: string }>('/api/owner/products/create', payload).then(res => {
+          if (!res.ok) {
+            writeErrorHandler?.('/api/owner/products/create', res.message || `Could not save product (${res.status})`, res.status);
+            return;
+          }
+          const createdId = res.data?.id;
+          if (createdId && createdId !== product.id) {
+            replaceProductPreviewId(product.id, createdId);
+          }
+        });
+      } else {
+        sendOwnerWrite('/api/owner/products/create', payload);
+      }
     } else if (kind === 'update') {
       sendOwnerWrite('/api/owner/products/update', {
         productId: product.id,
@@ -1903,6 +1927,8 @@ function installWriteHooks(): void {
   });
 
   setPartyWriteHook((command: PartyPreviewCommand, nextState) => {
+    const mapOpeningSide = (raw: unknown): 'receivable' | 'payable' =>
+      raw === 'credit' || raw === 'payable' ? 'payable' : 'receivable';
     if (command.type === 'create-party') {
       const payload = {
         operationId: crypto.randomUUID(),
@@ -1912,17 +1938,30 @@ function installWriteHooks(): void {
         address: command.party.area,
         roles: command.party.roles,
       };
+      const localParty = nextState.parties.find(
+        p => p.name === command.party.name && p.phone === command.party.phone,
+      ) ?? nextState.parties[nextState.parties.length - 1];
       const openings = Array.isArray(command.openings) ? command.openings.filter(o => o && Number(o.amount) > 0) : [];
-      if (openings.length > 0 && liveModeActive && activeIsOnline()) {
+      if (liveModeActive && activeIsOnline()) {
         void sendOwnerJsonRequest<{ partyId?: string }>('/api/owner/parties', payload).then(res => {
-          const createdId = res.ok ? res.data?.partyId : undefined;
+          if (!res.ok) {
+            writeErrorHandler?.('/api/owner/parties', res.message || `Could not save party (${res.status})`, res.status);
+            return;
+          }
+          const createdId = res.data?.partyId;
           if (!createdId) return;
+          if (localParty?.id && localParty.id !== createdId) {
+            replacePartyPreviewId(localParty.id, createdId);
+          }
           for (const op of openings) {
+            const side = mapOpeningSide((op as { side?: unknown; direction?: unknown }).side ?? (op as { direction?: unknown }).direction);
             sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(createdId)}/opening`, {
               role: op.relationship,
-              direction: op.direction,
+              side,
+              direction: side,
               amount: op.amount,
               date: op.date,
+              notes: op.note || '',
               note: op.note || '',
             });
           }
@@ -1963,12 +2002,18 @@ function installWriteHooks(): void {
         });
       }
     } else if (command.type === 'set-opening') {
+      const side = mapOpeningSide(
+        (command.payload as { side?: unknown; direction?: unknown }).side ??
+        (command.payload as { direction?: unknown }).direction,
+      );
       sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.payload.partyId)}/opening`, {
         role: command.payload.relationship,
-        direction: command.payload.direction,
+        side,
+        direction: side,
         amount: command.payload.amount,
         date: command.payload.date,
-        note: command.payload.note,
+        notes: command.payload.note || '',
+        note: command.payload.note || '',
       });
     } else if (command.type === 'record-payment') {
       sendOwnerWrite('/api/owner/customers/receive-payment', {
@@ -1992,11 +2037,14 @@ function installWriteHooks(): void {
     } else if (command.type === 'reverse-source') {
       const target = nextState.sources.find(s => s.id === command.sourceId);
       if (target?.partyId && target.kind === 'opening') {
+        const side = target.debit > 0 ? 'receivable' : 'payable';
         sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(target.partyId)}/opening`, {
           role: target.relationship,
-          direction: target.debit > 0 ? 'receivable' : 'payable',
+          side,
+          direction: side,
           amount: 0,
           date: target.date,
+          notes: command.reason || 'Reversed opening balance',
           note: command.reason || 'Reversed opening balance',
         });
       } else if (target?.partyId) {
@@ -2243,6 +2291,19 @@ function installWriteHooks(): void {
   });
 
   setExpenseWriteHook((action, after, reason) => {
+    const firstPayment = after.payments?.[0];
+    const isCash = (firstPayment?.method ?? after.method) === 'Cash';
+    let bankAccountId = '';
+    if (!isCash) {
+      const candidate = String(firstPayment?.account ?? '').trim();
+      const matched = financeAccounts.find(a =>
+        a.id !== 'acc-cash' && a.status !== 'Inactive' && (
+          a.id === candidate ||
+          (candidate && a.name.toLowerCase() === candidate.toLowerCase())
+        ),
+      ) ?? financeAccounts.find(a => a.id !== 'acc-cash' && a.status !== 'Inactive');
+      if (matched) bankAccountId = matched.id;
+    }
     const body = {
       date: after.transactionDate || toIso(after.date),
       category: after.category,
@@ -2251,12 +2312,13 @@ function installWriteHooks(): void {
       payeeName: after.payee,
       amount: after.amount,
       paid: after.paid,
-      paymentMethod: after.method,
+      paymentMethod: isCash ? 'Cash' : 'Bank',
+      ...(bankAccountId ? { bankAccountId } : {}),
       notes: after.note || reason,
     };
     if (action === 'create') {
       sendOwnerWrite('/api/owner/expenses', { expenseId: after.id, ...body });
-    } else {
+    } else if (action === 'correct') {
       sendOwnerWrite('/api/owner/expenses/update', { expenseId: after.id, payload: body });
     }
   });

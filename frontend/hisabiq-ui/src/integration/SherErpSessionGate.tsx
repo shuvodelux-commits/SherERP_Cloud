@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { toast } from 'sonner';
 import { useSession } from './SessionProvider.tsx';
-import { hydrateSherErpFromOfflineCache, hydrateSherErpLiveStores } from './shererp-live-store.ts';
+import { hydrateSherErpFromOfflineCache, hydrateSherErpLiveStores, setSherErpWriteErrorHandler } from './shererp-live-store.ts';
 import { LogoMark } from '../components/brand/Logo';
 
 /**
@@ -27,6 +28,9 @@ export function SherErpSessionGate({ children }: { children: ReactNode }) {
     if (!isAuthenticated || !authKey) return;
     let active = true;
     setUnauthorized(false);
+    setSherErpWriteErrorHandler((_endpoint, message) => {
+      if (active) toast.error(message);
+    });
 
     const hydrateOptions = {
       syncEngine,
