@@ -1450,3 +1450,107 @@ test('Wave 1 live persistence: error handler surfacing, Party/Product server ID 
     setSherErpWriteErrorHandler(null);
   }
 });
+
+test('Wave 4 live hydration & cash session: hydrates Party roleBalances openings, fetches /api/owner/expenses/ledger, unlocks CashSessionContext in shererp mode, and posts openings on update-party', async () => {
+  const { getExpensePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/expensePreviewStore.ts');
+  const { readFileSync } = await import('node:fs');
+  const writes = [];
+  const called = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const path = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    called.push(`${method} ${path}`);
+    if (method === 'POST' && path === '/api/owner/expenses/ledger') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          expenses: [{
+            expenseId: 'EXP-000101',
+            date: '2026-12-10',
+            categoryName: 'Salary',
+            payeeName: 'Belal',
+            amount: 7000,
+            paymentMethod: 'Cash',
+            notes: 'Monthly salary',
+            status: 'Active',
+          }],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (method === 'POST') {
+      const body = init.body ? JSON.parse(String(init.body)) : {};
+      writes.push({ url: path, body });
+      return new Response(JSON.stringify({ success: true, data: { ok: true } }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (path === '/api/owner/parties') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: {
+          parties: [{
+            partyId: 'PTY-000011',
+            displayName: 'Karim Traders',
+            phone: '01711223344',
+            address: 'Bogura',
+            roles: ['Customer', 'Supplier'],
+            roleBalances: [
+              { role: 'Customer', receivablePaisa: 450000, payablePaisa: 0 },
+              { role: 'Supplier', receivablePaisa: 0, payablePaisa: 120000 },
+            ],
+            status: 'ACTIVE',
+          }],
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (path === '/api/owner/expenses/bootstrap') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { categories: [{ name: 'Salary' }], payees: [{ name: 'Belal' }], bankAccounts: [] },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  await hydrateSherErpLiveStores({ db: createMemoryOfflineDb(), fetchImpl: mockFetch, isOnline: () => true });
+
+  // 1. Party opening balances hydrated from roleBalances into partyPreviewStore.sources
+  const partySnap = getPartyPreviewSnapshot();
+  const cusOpening = partySnap.sources.find(s => s.partyId === 'PTY-000011' && s.relationship === 'Customer' && s.kind === 'opening');
+  const supOpening = partySnap.sources.find(s => s.partyId === 'PTY-000011' && s.relationship === 'Supplier' && s.kind === 'opening');
+  assert.ok(cusOpening, 'Customer opening balance must hydrate into partyPreviewStore.sources');
+  assert.equal(cusOpening.debit, 4500);
+  assert.ok(supOpening, 'Supplier opening balance must hydrate into partyPreviewStore.sources');
+  assert.equal(supOpening.credit, 1200);
+
+  // 2. Expenses hydrated from POST /api/owner/expenses/ledger with categoryName & payeeName
+  assert.ok(called.includes('POST /api/owner/expenses/ledger'), 'Hydrator must fetch POST /api/owner/expenses/ledger');
+  const expSnap = getExpensePreviewSnapshot();
+  const hydratedExp = expSnap.expenses.find(e => e.id === 'EXP-000101');
+  assert.ok(hydratedExp, 'Expense from /api/owner/expenses/ledger must hydrate into expensePreviewStore');
+  assert.equal(hydratedExp.category, 'Salary');
+  assert.equal(hydratedExp.payee, 'Belal');
+  assert.equal(hydratedExp.amount, 7000);
+
+  // 3. update-party with openings posts /api/owner/parties/:id/opening
+  dispatchPartyPreview({
+    type: 'update-party',
+    id: 'PTY-000011',
+    patch: { name: 'Karim Traders', phone: '01711223344', area: 'Bogura', roles: ['Customer', 'Supplier'] },
+    openings: [{ relationship: 'Customer', side: 'debit', amount: 6000, date: '2026-12-10', note: 'Updated opening' }],
+  });
+  await new Promise(r => setTimeout(r, 30));
+  const openWrite = writes.find(w => w.url === '/api/owner/parties/PTY-000011/opening');
+  assert.ok(openWrite, 'update-party with openings must post /api/owner/parties/:id/opening');
+  assert.equal(openWrite.body.side, 'receivable');
+  assert.equal(openWrite.body.amount, 6000);
+
+  // 4. CashSessionContext unlocks live shererp mode (not locked) and Expenses.tsx gates live save toast
+  const cashCtxSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/contexts/CashSessionContext.tsx', import.meta.url), 'utf8');
+  assert.match(cashCtxSrc, /integrationMode === 'preview' \|\| integrationMode === 'shererp'/);
+  const expPageSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Expenses.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(expPageSrc, /toast\.success\(`\$\{expense\.ref\} \$\{text\('saved in preview'/);
+});

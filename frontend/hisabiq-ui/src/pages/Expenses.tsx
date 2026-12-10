@@ -598,8 +598,8 @@ export function Expenses() {
         onOpenChange={open => { setDialogOpen(open); if (!open) setEditing(null); }}
         nextRef={`EXP-${String(Math.max(61, ...expenses.map(e => Number(e.ref.replace('EXP-', '')) || 0)) + 1).padStart(6, '0')}`}
         onSavePurchase={() => undefined}
-        onSaveExpense={expense => { savePreviewExpense(expense); setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(expense.id); toast.success(`${expense.ref} ${text('saved in preview','প্রিভিউতে রাখা হয়েছে')}`); }}
-        onSaveCorrection={(expense, reason) => { savePreviewExpense(expense, reason); setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id); toast.success(text('Expense preview corrected','প্রিভিউ খরচ সংশোধন হয়েছে')); }} />
+        onSaveExpense={expense => { savePreviewExpense(expense); setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(expense.id); toast.success(`${expense.ref} ${isSherErpLiveModeActive() ? text('saved','সংরক্ষিত হয়েছে') : text('saved in preview','প্রিভিউতে রাখা হয়েছে')}`); }}
+        onSaveCorrection={(expense, reason) => { savePreviewExpense(expense, reason); setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id); toast.success(isSherErpLiveModeActive() ? text('Expense updated','খরচ হালনাগাদ হয়েছে') : text('Expense preview corrected','প্রিভিউ খরচ সংশোধন হয়েছে')); }} />
       <BillDetailDialog bill={detail} onClose={() => setSelectedId(null)}
         onEdit={selected && selected.recordStatus !== 'Deleted' ? () => openCorrection(selected) : undefined}
         onPay={selected && selected.recordStatus !== 'Deleted' ? () => openCorrection(selected) : undefined}

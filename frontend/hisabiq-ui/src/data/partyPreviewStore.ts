@@ -45,10 +45,17 @@ let partyWriteHook: ((command: PartyPreviewCommand, next: PartyPreviewState) => 
 export function setPartyWriteHook(hook: ((command: PartyPreviewCommand, next: PartyPreviewState) => void) | null): void {
   partyWriteHook = hook;
 }
-export function hydratePartyStore(parties: Party[], legacyEntries: import('../types/erp').LedgerEntry[] = []): void {
+export function hydratePartyStore(
+  parties: Party[],
+  legacyEntries: import('../types/erp').LedgerEntry[] = [],
+  verifiedSources: readonly PartySourceRecord[] = [],
+): void {
   counter = 0;
   importedSessions.clear();
-  state = normalizePartyFixture(parties, legacyEntries);
+  const base = normalizePartyFixture(parties, legacyEntries);
+  state = verifiedSources.length > 0
+    ? { ...base, sources: [...base.sources, ...verifiedSources.map(s => ({ ...s }))] }
+    : base;
   listeners.forEach(listener => listener());
 }
 

@@ -71,6 +71,7 @@ import { auditSourceRecords } from '../data/auditLedger.ts';
 import { recoveryStore } from '../recovery/store.ts';
 import type { RecoveryRecord } from '../recovery/model.ts';
 import type { AuditSourceRecord } from '../types/audit.ts';
+import type { PartySourceRecord } from '../types/partyLedger.ts';
 import type { CashSession } from '../finance/cashSession.ts';
 import {
   hydrateProductImportStore,
@@ -683,6 +684,9 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   let receivablePartiesCount = 0;
   let payablePartiesCount = 0;
   const dueRows: Array<{ partyId: string; name: string; amount: number; overdueDays: number }> = [];
+  const mappedPartySources: PartySourceRecord[] = [];
+  let partySourceSeq = 1;
+  const openingDateFallback = new Date().toISOString().slice(0, 10);
 
   for (const entry of bundle.parties) {
     const r = asRecord(entry);
@@ -705,12 +709,34 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       for (const rb of r.roleBalances) {
         const b = asRecord(rb);
         if (!b) continue;
-        const roleLower = asString(b.role).toLowerCase();
+        const roleRaw = asString(b.role);
+        const roleLower = roleRaw.toLowerCase();
+        const roleCap = (roleRaw.charAt(0).toUpperCase() + roleRaw.slice(1).toLowerCase()) as PartyRole;
         const recTk = num(b.receivablePaisa ?? b.receivable_paisa, 0) / 100;
         const payTk = num(b.payablePaisa ?? b.payable_paisa, 0) / 100;
         if (roleLower === 'customer') customerRec += recTk;
         if (roleLower === 'supplier') supplierPay += payTk;
         netDisplay += recTk - payTk;
+        if (VALID_ROLES.has(roleCap) && (recTk > 0 || payTk > 0)) {
+          const debit = recTk > 0 ? Math.round(recTk * 100) / 100 : 0;
+          const credit = payTk > 0 ? Math.round(payTk * 100) / 100 : 0;
+          mappedPartySources.push({
+            id: `party-opening:${id}:${roleCap}`,
+            partyId: id,
+            relationship: roleCap,
+            kind: 'opening',
+            date: toIso(b.asOfDate ?? b.as_of_date ?? r.createdAt ?? r.updatedAt) || openingDateFallback,
+            sequence: partySourceSeq++,
+            reference: `OPEN-${roleCap.toUpperCase()}`,
+            description: 'Opening balance · প্রারম্ভিক জের',
+            debit,
+            credit,
+            amountPaid: 0,
+            paymentSplits: [],
+            provenance: 'server-verified',
+            status: 'Active',
+          });
+        }
       }
     }
     if (customerRec > 0) {
@@ -763,7 +789,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
   replaceArray(seedParties, mappedParties);
   replaceArray(ledgerEntries, []);
-  hydratePartyStore(mappedParties, []);
+  hydratePartyStore(mappedParties, [], mappedPartySources);
 
   // 3. Sales, Drafts & Returns
   const mappedSales: SalesInvoice[] = [];
@@ -992,7 +1018,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   replaceArray(seedPurchases, []);
   hydratePurchasesStore(mappedPurchases);
 
-  const rawExpenses = extractArray(bundle.expenses, 'expenses', 'items');
+  const rawExpenses = extractArray(bundle.expenses, 'expenses', 'rows', 'items');
   const mappedExpenses: Expense[] = [];
   const expCatSet = new Set<string>();
   for (const entry of rawExpenses) {
@@ -1000,20 +1026,22 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     if (!r) continue;
     const id = asString(r.expenseId ?? r.id);
     if (!id) continue;
-    const category = asString(r.category) || 'General';
+    const category = asString(r.categoryName ?? r.category) || 'General';
     expCatSet.add(category);
     const amount = num(r.amount, 0);
+    const isCancelled = asString(r.status).toLowerCase() === 'cancelled' || asString(r.status).toLowerCase() === 'deleted';
     mappedExpenses.push({
       id,
       ref: id,
       date: formatDisplayDate(r.date ?? r.createdAt),
       category,
-      payee: asString(r.payee) || 'Payee',
-      note: asString(r.notes ?? r.note),
+      payee: asString(r.payeeName ?? r.payee) || 'Payee',
+      note: asString(r.notes ?? r.note ?? r.description),
       amount,
       paid: r.paid !== undefined ? num(r.paid, amount) : amount,
       method: mapPaymentMethod(r.paymentMethod),
       transactionDate: toIso(r.date ?? r.createdAt),
+      recordStatus: isCancelled ? 'Deleted' : 'Posted',
     });
   }
   if (expCatSet.size > 0) replaceArray(expenseCategories, Array.from(expCatSet));
@@ -1862,6 +1890,28 @@ async function safeGetJson(
   }
 }
 
+async function safePostJson(
+  fetchImpl: typeof fetch,
+  path: string,
+  payload: Record<string, unknown> = {},
+): Promise<{ status: number; body: unknown }> {
+  try {
+    const res = await fetchImpl(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401 || res.status === 403) {
+      return { status: res.status, body: null };
+    }
+    if (!res.ok) return { status: res.status, body: null };
+    return { status: res.status, body: await res.json().catch(() => null) };
+  } catch {
+    return { status: 0, body: null };
+  }
+}
+
 const STALE_SNAPSHOT_STORAGE_KEY = 'shererp:live-snapshot-stale';
 
 function invalidateOfflineSnapshot(): void {
@@ -2047,6 +2097,19 @@ function installWriteHooks(): void {
         address: command.patch.area,
         roles: command.patch.roles,
       });
+      const openings = Array.isArray(command.openings) ? command.openings.filter(o => o && Number(o.amount) > 0) : [];
+      for (const op of openings) {
+        const side = mapOpeningSide((op as { side?: unknown; direction?: unknown }).side ?? (op as { direction?: unknown }).direction);
+        sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.id)}/opening`, {
+          role: op.relationship,
+          side,
+          direction: side,
+          amount: op.amount,
+          date: op.date,
+          notes: op.note || '',
+          note: op.note || '',
+        });
+      }
     } else if (command.type === 'deactivate-party') {
       sendOwnerWrite(`/api/owner/parties/${encodeURIComponent(command.id)}/delete`, {
         reason: 'Deactivated from Party directory',
@@ -3888,6 +3951,7 @@ export async function hydrateSherErpLiveStores(
     transfersRes,
     finRes,
     expRes,
+    expLedgerRes,
     usersRes,
     rolesRes,
     warrantyRes,
@@ -3917,6 +3981,7 @@ export async function hydrateSherErpLiveStores(
     safeGetJson(fetchImpl, '/api/owner/bank/transfers'),
     safeGetJson(fetchImpl, '/api/owner/finance/bootstrap'),
     safeGetJson(fetchImpl, '/api/owner/expenses/bootstrap'),
+    safePostJson(fetchImpl, '/api/owner/expenses/ledger', { status: 'All', limit: 200 }),
     safeGetJson(fetchImpl, '/api/owner/users'),
     safeGetJson(fetchImpl, '/api/owner/roles'),
     safeGetJson(fetchImpl, '/api/owner/warranty/bootstrap'),
@@ -3979,7 +4044,15 @@ export async function hydrateSherErpLiveStores(
     bankAccounts: extractArray(bankRes.body, 'accounts'),
     bankTransfers: extractArray(transfersRes.body, 'transfers'),
     finance: asRecord(asRecord(finRes.body)?.data) ?? {},
-    expenses: asRecord(asRecord(expRes.body)?.data) ?? {},
+    expenses: {
+      ...(asRecord(asRecord(expRes.body)?.data) ?? {}),
+      ...(asRecord(asRecord(expLedgerRes.body)?.data) ?? {}),
+      expenses: mergeByKey(
+        extractArray(expLedgerRes.body, 'expenses', 'rows'),
+        extractArray(expRes.body, 'expenses', 'items'),
+        'expenseId', 'id',
+      ),
+    },
     settings: criticalSettingsRaw,
     invoiceDesign: criticalInvoiceDesign,
     cashSession: criticalCashSession,
