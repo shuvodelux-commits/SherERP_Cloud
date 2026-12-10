@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import {useUiCopy} from '../../i18n/useUiCopy';
-import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
+import { isSherErpLiveModeActive, persistSherErpQuickOwnerCashIn } from '../../integration/shererp-live-store.ts';
+import { financeAccounts } from '../../data/financeAccounts';
 import { Plus, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
@@ -146,6 +147,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   const [photos, setPhotos] = useState<string[]>([]);
   const [lines, setLines] = useState<PurchaseLine[]>([newLine()]);
   const [error, setError] = useState('');
+  const [cashTopUpBusy, setCashTopUpBusy] = useState(false);
   const [correctionReason, setCorrectionReason] = useState('');
   const [review, setReview] = useState(false);
   const {
@@ -742,7 +744,66 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
         {expense && <label className="block space-y-1 text-xs font-medium text-ink">{text('Reason for correction · কেন পরিবর্তন','কেন সংশোধন করছেন')}
           <Input aria-label={text("Expense correction reason","খরচ সংশোধনের কারণ")} value={correctionReason} onChange={event => setCorrectionReason(event.target.value)} />
         </label>}
-        {error && <p className="rounded-md bg-danger-bg px-3 py-2 text-sm text-danger" role="alert">{error}</p>}
+        {error && (
+          <div className="space-y-2 rounded-md bg-danger-bg px-3 py-2 text-sm text-danger" role="alert">
+            <p>{error}</p>
+            {isSherErpLiveModeActive() && /insufficient cash|drawer/i.test(error) && (() => {
+              const cashOut = paymentRows
+                .filter((row) => row.method === 'Cash')
+                .reduce((sum, row) => sum + (parseFloat(row.amount) || 0), 0);
+              const cashAcc = financeAccounts.find((a) => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+              const currentCash = Math.max(0, cashAcc?.balance ?? 0);
+              const topUpAmt = Math.max(1, Math.ceil(Math.max(cashOut - currentCash, cashOut || totalNum)));
+              const altBank = financeAccounts.find((a) => a.id !== 'CASH_DRAWER' && a.id !== 'acc-cash' && a.status !== 'Inactive');
+              return (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={cashTopUpBusy}
+                    onClick={async () => {
+                      setCashTopUpBusy(true);
+                      try {
+                        const res = await persistSherErpQuickOwnerCashIn(topUpAmt, `Quick cash top-up for ${nextRef}`);
+                        if (!res.ok) {
+                          setError(res.message || text('Could not add Owner Cash to drawer.', 'ক্যাশ ড্রয়ারে মালিকের টাকা যোগ করা যায়নি।'));
+                          return;
+                        }
+                        setError('');
+                      } finally {
+                        setCashTopUpBusy(false);
+                      }
+                    }}
+                    className="h-8 border-danger/30 bg-card text-xs font-medium text-ink hover:bg-ink-50"
+                  >
+                    {cashTopUpBusy
+                      ? text('Adding cash…', 'টাকা যোগ হচ্ছে…')
+                      : text(`Add Owner Cash (+${taka(topUpAmt)})`, `মালিকের ক্যাশ যোগ করুন (+${taka(topUpAmt)})`)}
+                  </Button>
+                  {altBank && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setPaymentRows((rows) => rows.map((row) =>
+                          row.method === 'Cash'
+                            ? { ...row, method: (altBank.type === 'bKash' || altBank.type === 'Nagad' || altBank.type === 'Card' ? altBank.type : 'Bank') as StandardPaymentMethod, account: altBank.name, accountId: altBank.id }
+                            : row
+                        ));
+                        setError('');
+                      }}
+                      className="h-8 border-border bg-card text-xs font-medium text-ink hover:bg-ink-50"
+                    >
+                      {text(`Switch to ${altBank.name}`, `${altBank.name}-এ বদলান`)}
+                    </Button>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        )}
         {mode === 'expense' && review && <section aria-label={text("Expense correction impact","খরচ সংশোধনের হিসাব")} className="space-y-2 rounded-lg border border-border bg-ink-50 p-3 text-xs">
           <p className="font-semibold text-ink">{text('Review expense before recording · নিশ্চিত করুন','খরচ লেখার আগে যাচাই করুন')}</p>
           <p className="text-lg font-semibold">{taka(totalNum)}</p><AmountInWordsDisplay amount={totalNum} />

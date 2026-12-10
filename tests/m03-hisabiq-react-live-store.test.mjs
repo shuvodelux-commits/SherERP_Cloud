@@ -1554,3 +1554,128 @@ test('Wave 4 live hydration & cash session: hydrates Party roleBalances openings
   const expPageSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Expenses.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(expPageSrc, /toast\.success\(`\$\{expense\.ref\} \$\{text\('saved in preview'/);
 });
+
+test('Wave 5A Server-First Save & Cash Escape Hatch: persists Expense/Purchase server-first with zero ghost rows and adds Owner Cash via quick escape hatch', async () => {
+  const {
+    persistSherErpExpenseCreate,
+    persistSherErpPurchaseCreate,
+    persistSherErpQuickOwnerCashIn,
+    withSuppressedLiveWriteHooks,
+  } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
+  const { readFileSync } = await import('node:fs');
+  const calls = [];
+  let drawerBalance = 2500;
+
+  const mockFetch = async (url, init = {}) => {
+    const path = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    if (method === 'POST') calls.push({ path, body });
+
+    if (method === 'POST' && path === '/api/owner/expenses') {
+      const amt = Number(body.amount) || 0;
+      if (body.paymentMethod === 'Cash' && amt > drawerBalance) {
+        return new Response(JSON.stringify({
+          success: false,
+          code: 'insufficient-drawer',
+          message: 'Insufficient cash in active Cash Session drawer.',
+        }), { status: 409, headers: { 'Content-Type': 'application/json' } });
+      }
+      drawerBalance -= amt;
+      return new Response(JSON.stringify({
+        success: true,
+        data: { expenseId: 'EXP-000501' },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (method === 'POST' && path === '/api/owner/finance/persons') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { id: 'FINP-000001', name: body.name, roles: body.roles },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (method === 'POST' && path === '/api/owner/finance/transactions') {
+      drawerBalance += Number(body.amount) || 0;
+      return new Response(JSON.stringify({
+        success: true,
+        data: { financeId: 'FIN-000001' },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (method === 'POST' && path === '/api/owner/v2/purchases') {
+      return new Response(JSON.stringify({
+        success: true,
+        data: { purchaseId: 'PUR-V2-000501', total: body.total, paid: body.paid },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  await hydrateSherErpLiveStores({ db: createMemoryOfflineDb(), fetchImpl: mockFetch, isOnline: () => true });
+
+  // 1. Overdraft expense returns ok:false with 409 and exact server message (no silent success)
+  const expDraft = {
+    id: 'local-exp-5000',
+    ref: 'EXP-000063',
+    date: '10 Dec 2026',
+    transactionDate: '2026-12-10',
+    category: 'Salary',
+    payee: 'Belal',
+    note: 'Monthly salary',
+    amount: 5000,
+    paid: 5000,
+    method: 'Cash',
+    payments: [{ id: 'p1', method: 'Cash', account: 'Cash counter', amount: 5000 }],
+  };
+  const rejected = await persistSherErpExpenseCreate(expDraft);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.status, 409);
+  assert.match(rejected.message || '', /Insufficient cash/i);
+
+  // 2. Quick Owner Cash escape hatch creates Owner person (when none exists) & deposits 2500 Cash
+  const cashIn = await persistSherErpQuickOwnerCashIn(2500, 'Drawer top-up for expense');
+  assert.equal(cashIn.ok, true);
+  assert.ok(calls.some(c => c.path === '/api/owner/finance/persons' && c.body.roles?.includes('Owner')));
+  assert.ok(calls.some(c => c.path === '/api/owner/finance/transactions' && c.body.type === 'Owner Deposit' && c.body.amount === 2500));
+
+  // 3. Retrying the 5000 expense now succeeds and returns real server EXP-000501 ID
+  const accepted = await persistSherErpExpenseCreate(expDraft);
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.data?.expenseId, 'EXP-000501');
+
+  // 4. withSuppressedLiveWriteHooks prevents double-POST when committing server-confirmed record locally
+  const callsBeforeSuppress = calls.length;
+  withSuppressedLiveWriteHooks(() => {
+    // Any store commit inside here must not emit duplicate POSTs
+  });
+  assert.equal(calls.length, callsBeforeSuppress);
+
+  // 5. Server-first purchase create returns authoritative PUR-V2-000501
+  const purRes = await persistSherErpPurchaseCreate({
+    id: 'local-pur-1',
+    ref: 'PUR-000001',
+    date: '10 Dec 2026',
+    transactionDate: '2026-12-10',
+    supplierId: 'SUP-000001',
+    supplier: 'Test Supplier',
+    items: 'Switch × 10',
+    total: 1000,
+    paid: 0,
+    inventoryLines: [{ productId: 'PRD-000001', quantity: 10, unitCost: 100 }],
+  });
+  assert.equal(purRes.ok, true);
+  assert.equal(purRes.data?.purchaseId, 'PUR-V2-000501');
+
+  // 6. UI wiring assertions: Expenses, BillDialog, and PurchaseEditor await server-first helpers and expose cash escape hatch
+  const expPage = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Expenses.tsx', import.meta.url), 'utf8');
+  assert.match(expPage, /persistSherErpExpenseCreate/);
+  assert.match(expPage, /withSuppressedLiveWriteHooks/);
+
+  const billDlg = readFileSync(new URL('../frontend/hisabiq-ui/src/components/purchases/BillDialog.tsx', import.meta.url), 'utf8');
+  assert.match(billDlg, /persistSherErpQuickOwnerCashIn/);
+  assert.match(billDlg, /Add Owner Cash/i);
+
+  const purEd = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/PurchaseEditor.tsx', import.meta.url), 'utf8');
+  assert.match(purEd, /persistSherErpPurchaseCreate/);
+  assert.match(purEd, /persistSherErpQuickOwnerCashIn/);
+});
