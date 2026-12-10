@@ -1679,3 +1679,152 @@ test('Wave 5A Server-First Save & Cash Escape Hatch: persists Expense/Purchase s
   assert.match(purEd, /persistSherErpPurchaseCreate/);
   assert.match(purEd, /persistSherErpQuickOwnerCashIn/);
 });
+
+test('Wave 5B Server-First Save for POS Sales, Parties & Products: never commits ghost rows on server rejection and returns authoritative server IDs on success', async () => {
+  const {
+    persistSherErpPosSale,
+    persistSherErpPartyCreate,
+    persistSherErpPartyUpdate,
+    persistSherErpPartyOpening,
+    persistSherErpPartyPayment,
+    persistSherErpProductCreate,
+    persistSherErpProductUpdate,
+  } = await import('../frontend/hisabiq-ui/src/integration/shererp-live-store.ts');
+  const { salesInvoices } = await import('../frontend/hisabiq-ui/src/data/sales.ts');
+  const { readFileSync } = await import('node:fs');
+  let failNextSale = true;
+  let failNextProduct = true;
+  let failNextParty = true;
+  const writes = [];
+
+  const mockFetch = async (url, init = {}) => {
+    const path = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(String(init.body)) : {};
+    if (method === 'POST') writes.push({ path, body });
+
+    if (method === 'POST' && path === '/api/owner/v2/sales') {
+      if (failNextSale) {
+        failNextSale = false;
+        return new Response(JSON.stringify({ success: false, message: 'Start Day before recording a Cash sale.' }), {
+          status: 409, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: { invoiceId: 'INV-V2-000901' } }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/products/create') {
+      if (failNextProduct) {
+        failNextProduct = false;
+        return new Response(JSON.stringify({ success: false, message: 'Duplicate SKU already exists.' }), {
+          status: 409, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: { id: 'PRD-000901' } }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/products/update') {
+      return new Response(JSON.stringify({ success: true, data: { id: body.productId } }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && path === '/api/owner/parties') {
+      if (failNextParty) {
+        failNextParty = false;
+        return new Response(JSON.stringify({ success: false, message: 'Phone number already registered.' }), {
+          status: 409, headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ success: true, data: { partyId: 'PTY-000901' } }), {
+        status: 201, headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ success: true, data: { ok: true } }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  await hydrateSherErpLiveStores({ db: createMemoryOfflineDb(), fetchImpl: mockFetch, isOnline: () => true });
+
+  // 1. POS Sale: rejected 409 -> ok:false and ZERO ghost invoice in salesInvoices
+  const saleDraft = {
+    invoice: 'INV-LOCAL-901',
+    customer: 'Walk-in',
+    lines: [{ productId: 'PRD-000001', name: 'Switch', soldBaseQuantity: 2, unit: 'Pcs', price: 100, total: 200 }],
+    subtotal: 200,
+    discount: 0,
+    total: 200,
+    paid: 200,
+    due: 0,
+    method: 'Cash',
+    payments: [{ method: 'Cash', account: 'Cash counter', amount: 200 }],
+  };
+  const invCountBefore = salesInvoices.length;
+  const saleFail = await persistSherErpPosSale(saleDraft);
+  assert.equal(saleFail.ok, false);
+  assert.equal(saleFail.status, 409);
+  assert.equal(salesInvoices.length, invCountBefore, 'Rejected POS sale must not add a ghost invoice');
+
+  // Retry succeeds -> commits authoritative INV-V2-000901
+  const saleOk = await persistSherErpPosSale(saleDraft);
+  assert.equal(saleOk.ok, true);
+  assert.equal(saleOk.data?.invoiceId, 'INV-V2-000901');
+  assert.equal(salesInvoices[0]?.invoice, 'INV-V2-000901');
+
+  // 2. Product Create & Update: 409 rejects cleanly, retry returns PRD-000901
+  const prodDraft = {
+    id: 'local-prod-901', name: 'LED Bulb 12W', sku: 'LED-12W', category: 'Lights',
+    unit: 'Pcs', stock: 10, minStock: 2, purchasePrice: 80, sellPrice: 120, active: true,
+  };
+  const prodFail = await persistSherErpProductCreate(prodDraft);
+  assert.equal(prodFail.ok, false);
+  assert.equal(prodFail.status, 409);
+
+  const prodOk = await persistSherErpProductCreate(prodDraft);
+  assert.equal(prodOk.ok, true);
+  assert.equal(prodOk.data?.id, 'PRD-000901');
+
+  const prodUpd = await persistSherErpProductUpdate({ ...prodDraft, id: 'PRD-000901', sellPrice: 130 });
+  assert.equal(prodUpd.ok, true);
+
+  // 3. Party Create + Opening + Update + Payment
+  const partyFail = await persistSherErpPartyCreate(
+    { name: 'Rahim Hardware', phone: '01700000001', area: 'Dhaka', roles: ['Customer'] },
+    [{ relationship: 'Customer', side: 'debit', amount: 1500, date: '2026-12-10', note: 'Opening' }],
+  );
+  assert.equal(partyFail.ok, false);
+  assert.equal(partyFail.status, 409);
+
+  const partyOk = await persistSherErpPartyCreate(
+    { name: 'Rahim Hardware', phone: '01700000001', area: 'Dhaka', roles: ['Customer'] },
+    [{ relationship: 'Customer', side: 'debit', amount: 1500, date: '2026-12-10', note: 'Opening' }],
+  );
+  assert.equal(partyOk.ok, true);
+  assert.equal(partyOk.data?.partyId, 'PTY-000901');
+  assert.ok(writes.some(w => w.path === '/api/owner/parties/PTY-000901/opening' && w.body.side === 'receivable' && w.body.amount === 1500));
+
+  const partyUpd = await persistSherErpPartyUpdate('PTY-000901', { name: 'Rahim Hardware', phone: '01700000001', area: 'Bogura', roles: ['Customer'] }, []);
+  assert.equal(partyUpd.ok, true);
+
+  const openOk = await persistSherErpPartyOpening({ partyId: 'PTY-000901', relationship: 'Customer', side: 'debit', amount: 2000, date: '2026-12-10', note: 'Revised' });
+  assert.equal(openOk.ok, true);
+
+  const payOk = await persistSherErpPartyPayment({ partyId: 'PTY-000901', amount: 500, date: '2026-12-10', payments: [{ id: 'p1', method: 'Cash', account: 'Cash counter', amount: 500 }], note: 'Part pay' });
+  assert.equal(payOk.ok, true);
+
+  // 4. UI wiring assertions for Pos.tsx, Parties.tsx, Products.tsx, and AddProductDialog.tsx
+  const posSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Pos.tsx', import.meta.url), 'utf8');
+  assert.match(posSrc, /persistSherErpPosSale/);
+
+  const partiesSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Parties.tsx', import.meta.url), 'utf8');
+  assert.match(partiesSrc, /persistSherErpPartyCreate/);
+  assert.match(partiesSrc, /persistSherErpPartyOpening/);
+  assert.match(partiesSrc, /withSuppressedLiveWriteHooks/);
+
+  const productsSrc = readFileSync(new URL('../frontend/hisabiq-ui/src/pages/Products.tsx', import.meta.url), 'utf8');
+  assert.match(productsSrc, /persistSherErpProductCreate/);
+  assert.match(productsSrc, /persistSherErpProductUpdate/);
+  assert.match(productsSrc, /withSuppressedLiveWriteHooks/);
+});

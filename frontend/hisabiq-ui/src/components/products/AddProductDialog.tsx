@@ -15,7 +15,7 @@ export type ProductOpeningMeta = OpeningMeta;
 type Props = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSave: (product: Product, opening?: ProductOpeningMeta) => void;
+  onSave: (product: Product, opening?: ProductOpeningMeta) => void | Promise<void>;
   initialProduct?: Product | null;
   existingSerials?: string[];
   presentation?: 'page' | 'context';
@@ -41,7 +41,10 @@ function ProductEditor({ onOpenChange, onSave, initialProduct, existingSerials =
   const form = useAddProductForm({
     initialDraft: initialDraft.current, isEdit: Boolean(initialProduct), existing: initialProduct ?? undefined,
     existingSerials: knownSerials, onExit: close,
-    onSave: ({ product, opening }) => { onSave(product, opening); onOpenChange(false); }
+    onSave: async ({ product, opening }) => {
+      await onSave(product, opening);
+      onOpenChange(false);
+    }
   });
   const live = useRef({ close, form });
   live.current = { close, form };
