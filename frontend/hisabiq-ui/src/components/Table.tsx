@@ -38,6 +38,9 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ s
 
     const updateScrollRegion = () => {
       const overflowing = region.scrollWidth > region.clientWidth + 1;
+      const scrolledRightEnd = region.scrollLeft + region.clientWidth >= region.scrollWidth - 2;
+      region.dataset.tableOverflow = overflowing ? 'true' : 'false';
+      region.dataset.tableScrollRight = overflowing && !scrolledRightEnd ? 'true' : 'false';
       if (overflowing) {
         const caption = table.querySelector('caption')?.textContent?.trim();
         const label = scrollRegionLabel || caption;
@@ -67,10 +70,12 @@ export const Table = forwardRef<HTMLTableElement, TableProps>(function Table({ s
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScrollRegion);
     observer?.observe(region);
     observer?.observe(table);
+    region.addEventListener('scroll', updateScrollRegion, { passive: true });
     region.addEventListener('keydown', scrollWithArrowKeys);
     window.addEventListener('resize', updateScrollRegion);
     return () => {
       observer?.disconnect();
+      region.removeEventListener('scroll', updateScrollRegion);
       region.removeEventListener('keydown', scrollWithArrowKeys);
       window.removeEventListener('resize', updateScrollRegion);
     };
