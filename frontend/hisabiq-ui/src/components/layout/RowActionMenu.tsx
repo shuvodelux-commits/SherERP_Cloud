@@ -5,7 +5,7 @@ import { FloatingPanel } from './FloatingPanel';
 import { ActionMenuList } from './ActionMenu';
 
 /**
- * Standard HisabIQ row actions, matching Daybook and Audit Ledger.
+ * Standard HisabIQ row actions, matching Daybook, Expenses, Sales, Purchases, Finance, and Products.
  * Presentation only: callers own available commands, permissions and handlers.
  */
 export function RowActionMenu({
@@ -31,7 +31,7 @@ export function RowActionMenu({
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={(event) => { event.stopPropagation(); toggle(); }}
-          className="size-9 shrink-0 rounded-md text-ink-500 hover:bg-ink-50 hover:text-ink"
+          className="size-8 shrink-0 rounded-md bg-transparent opacity-100 text-ink-500 transition-colors hover:bg-ink-200/60 hover:text-ink"
         >
           <MoreHorizontal className="size-4" aria-hidden="true" />
         </Button>

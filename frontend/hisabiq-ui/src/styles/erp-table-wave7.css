@@ -1,46 +1,61 @@
-/* Wave 7 + Wave 8 + Wave 9: Cloudflare-exact single-piece full-row hover + floating 3-dot ERP table actions.
-   - Zero transition lag between `tr`, `td`, sticky `td:last-child`, and the `::before` fade gradient
-     so hovered rows NEVER split into two parts as the pointer moves across rows.
-   - Compact borderless sticky right action column (`48px`), matching /app/warranty.
-   - Subtle 16px right-to-left fade (`::before`, `pointer-events: none`) only when scrolled horizontally,
-     with breathing room on `td:nth-last-child(2)` so badges like "Out of stock" are never clipped.
-   - Elevated z-index + touch-action: manipulation so Products & all ERP table actions stay
-     100% clickable on tablet, mobile, and desktop. */
+/* Wave 7 + Wave 8 + Wave 9 + Wave 10: Universal Cloudflare/Warranty-clean ERP table system.
+   Applies uniformly to EVERY [data-erp-table] across the entire ERP:
+   Expenses, Daybook, Sales, Purchases, Products, Warranty, Finance, Parties, Accounts,
+   Audit Ledger, Reconciliation, Quotations, Vendors, Reports & Dashboard tables.
+   - Instant single-piece full-row hover (zero transition lag between tr, td, sticky cell & fade).
+   - Clean borderless sticky right 3-dot action column (48px) with a 16px white-right-to-transparent-left
+     floating fade when scrolled horizontally, and safe :not([colspan]) guard for empty-state rows.
+   - Elevated z-index + touch-action: manipulation so all row actions stay 100% clickable on tablet/mobile. */
 
-:is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
-  [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) {
+/* 1. Universal ERP table geometry, borders & instant single-piece row hover (ALL [data-erp-table] tables) */
+[data-erp-table] {
   border-collapse: separate;
   border-spacing: 0;
 }
 
-/* Instant, synchronized row & cell background changes (matching Cloudflare) so tr, td, sticky cell,
-   and ::before gradient always paint in the exact same frame — never looking like two parts. */
-:is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
-  [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) :is(tbody tr, tbody tr > td) {
+[data-erp-table] :is(tbody tr, tbody tr > td) {
   transition: none !important;
 }
 
-/* Give the column immediately before Actions clean breathing room so badges aren't clipped by the fade */
+[data-erp-table] thead tr > th {
+  background-color: rgb(var(--color-card));
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+
+[data-erp-table] tbody tr:not(:last-child) > td {
+  border-bottom: 1px solid rgb(var(--color-border));
+}
+
+[data-erp-table] tbody tr:not(:has(> td[colspan])):hover,
+[data-erp-table] tbody tr:not(:has(> td[colspan])):hover > td {
+  --erp-action-bg: rgb(var(--color-ink-50));
+  background-color: var(--erp-action-bg) !important;
+}
+
+[data-erp-table] tbody tr[data-row-flash="true"],
+[data-erp-table] tbody tr[data-row-flash="true"] > td {
+  --erp-action-bg: rgb(var(--color-success-bg));
+  background-color: var(--erp-action-bg) !important;
+}
+
+/* 2. Universal compact borderless sticky right action column for EVERY ERP table with actions */
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) :is(thead tr > th:nth-last-child(2), tbody tr > td:nth-last-child(2)) {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) :is(thead tr > th:nth-last-child(2), tbody tr > td:nth-last-child(2):not([colspan])) {
   padding-right: 16px;
 }
 
-/* Compact, borderless sticky right action column matching /app/warranty */
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) :is(thead tr > th:last-child, tbody tr > td:last-child) {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) :is(thead tr > th:last-child, tbody tr > td:last-child:not([colspan])) {
   --erp-action-bg: rgb(var(--color-card));
   position: sticky !important;
   right: 0 !important;
@@ -60,84 +75,106 @@
 }
 
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
 ) thead tr > th:last-child {
   z-index: 25 !important;
 }
 
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) thead tr.bg-ink-50 > th:last-child {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) :is(thead.bg-ink-50 tr > th:last-child, thead tr.bg-ink-50 > th:last-child) {
   --erp-action-bg: rgb(var(--color-ink-50));
 }
 
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) tbody tr > td:last-child:has([aria-expanded="true"]) {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) tbody tr > td:last-child:not([colspan]):has([aria-expanded="true"]) {
   z-index: 30 !important;
 }
 
 /* Unified single-piece full-row hover tint across tr, every td, sticky action cell, and left fade */
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
 ) tbody tr:hover,
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
 ) tbody tr:hover > td,
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) tbody tr:hover > td:last-child {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) tbody tr:hover > td:last-child:not([colspan]) {
   --erp-action-bg: rgb(var(--color-ink-50));
   background-color: var(--erp-action-bg) !important;
 }
 
 /* Preserve green row-flash tint uniformly across the entire row including the action cell & fade */
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
 ) tbody tr[data-row-flash="true"],
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
 ) tbody tr[data-row-flash="true"] > td,
 :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) tbody tr[data-row-flash="true"] > td:last-child {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) tbody tr[data-row-flash="true"] > td:last-child:not([colspan]) {
   --erp-action-bg: rgb(var(--color-success-bg));
   background-color: var(--erp-action-bg) !important;
 }
 
 /* Subtle 16px floating white-right-to-transparent-left fade when table scrolls horizontally */
 [data-table-scroll-right="true"] :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) :is(thead tr > th:last-child, tbody tr > td:last-child) {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) :is(thead tr > th:last-child, tbody tr > td:last-child:not([colspan])) {
   border-left: 0 !important;
   box-shadow: none !important;
 }
 
 [data-table-scroll-right="true"] :is(
-  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"], button[aria-label*="কাজ"])),
+  [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="menu"], button[aria-label*="More"], button[aria-label*="কাজ"])),
   [data-erp-table]:has(tbody tr td[data-products-actions-cell]),
-  [data-erp-table]:has(tbody tr td[data-daybook-action-cell])
-) :is(thead tr > th:last-child, tbody tr > td:last-child)::before {
+  [data-erp-table]:has(tbody tr td[data-daybook-action-cell]),
+  [data-erp-table]:has(thead tr th:last-child.sticky.right-0),
+  [data-erp-table]:has(tbody tr td:last-child.sticky.right-0)
+) :is(thead tr > th:last-child, tbody tr > td:last-child:not([colspan]))::before {
   content: '';
   position: absolute;
   top: 0;
@@ -148,12 +185,18 @@
   background: linear-gradient(to left, var(--erp-action-bg, rgb(var(--color-card))) 0%, transparent 100%);
 }
 
-/* Keep 3-dot triggers always visible, compact, and 100% clickable on tablet/mobile/desktop */
-[data-erp-table] tbody tr > td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="কাজ"]),
+/* Keep all 3-dot action triggers always visible, transparent at rest, compact, and 100% clickable */
+[data-erp-table] tbody tr > td:last-child:not([colspan]) :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="More"], button[aria-label*="কাজ"]),
 [data-erp-table] tbody tr > td[data-products-actions-cell] button {
   opacity: 1 !important;
   position: relative;
   z-index: 2;
   pointer-events: auto !important;
   touch-action: manipulation;
+  background-color: transparent;
+}
+
+[data-erp-table] tbody tr > td:last-child:not([colspan]) :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="Action"], button[aria-label*="action"], button[aria-label*="More"], button[aria-label*="কাজ"]):hover,
+[data-erp-table] tbody tr > td[data-products-actions-cell] button:hover {
+  background-color: rgb(var(--color-ink-200) / 0.6);
 }
