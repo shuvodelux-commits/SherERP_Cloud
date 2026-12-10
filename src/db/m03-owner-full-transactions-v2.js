@@ -909,6 +909,450 @@ export async function postOwnerFullPurchaseV2(
   }
 }
 
+/** Updates a posted V2 Purchase atomically, reconciling stock deltas, supplier due, and audit log. */
+export async function updateOwnerPurchaseV2(
+  scope,
+  { token, ownerSubject, isStaff = false, purchaseId, payload, nowMs = Date.now() } = {},
+) {
+  const cleanId = clean(purchaseId, 48);
+  if (!cleanId || !/^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(cleanId) || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { status: 'invalid', message: 'Valid V2 purchaseId and update payload are required.' };
+  }
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+
+  if (!(await hasTable(auth.db, 'owner_v2_purchases'))) {
+    return { status: 'not-found', message: 'V2 purchase table not installed.' };
+  }
+
+  const existing = await auth.db.prepare(`
+    SELECT sequence, purchase_id, purchase_date, supplier_id, supplier_name, supplier_bill_ref,
+           subtotal_paisa, discount_paisa, total_paisa, paid_paisa, due_paisa,
+           payment_method, payments_json, notes_text, status
+    FROM owner_v2_purchases WHERE purchase_id = ? LIMIT 1
+  `).bind(cleanId).first();
+  if (!existing) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Purchase not found.' } : { status: 'denied' };
+  }
+  if (existing.status !== 'Posted') {
+    return { status: 'conflict', message: 'Only active posted purchases can be edited.' };
+  }
+
+  const oldLinesRes = await auth.db.prepare(`
+    SELECT line_number, product_id, product_name, unit_name, quantity_micro, unit_cost_paisa, unit_sell_paisa, line_total_paisa
+    FROM owner_v2_purchase_lines WHERE purchase_sequence = ? ORDER BY line_number ASC
+  `).bind(existing.sequence).all();
+  const oldLines = oldLinesRes?.results || [];
+
+  const purchaseDate = clean(payload.date ?? payload.purchaseDate ?? existing.purchase_date, 10) || existing.purchase_date;
+  if (!DATE_RE.test(purchaseDate)) return { status: 'invalid', message: 'Valid YYYY-MM-DD purchase date is required.' };
+  const supplierName = clean(payload.supplierName ?? payload.supplier ?? existing.supplier_name, 180) || existing.supplier_name;
+  const rawSupplierId = clean(payload.supplierId ?? existing.supplier_id ?? '', 64);
+  const supplierBillRef = clean(payload.supplierBillRef ?? payload.memoNo ?? existing.supplier_bill_ref ?? '', 80);
+  const notes = clean(payload.notes ?? existing.notes_text ?? '', 500);
+  const reason = clean(payload.reason ?? payload.editReason ?? 'Owner edit', 250);
+  if (rawSupplierId === null || supplierBillRef === null || notes === null || reason === null) {
+    return { status: 'invalid', message: 'Invalid text field in purchase update.' };
+  }
+
+  const rawItems = Array.isArray(payload.items) && payload.items.length > 0 ? payload.items : null;
+  let parsedLines = [];
+  let subtotalPaisa = Number(existing.subtotal_paisa) || 0;
+  if (rawItems) {
+    if (rawItems.length > 100) return { status: 'invalid', message: 'Purchase supports up to 100 line items.' };
+    subtotalPaisa = 0;
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const it = rawItems[i];
+      if (!it || typeof it !== 'object') return { status: 'invalid', message: `Invalid purchase line ${i + 1}.` };
+      const productId = clean(String(it.productId ?? it.product_id ?? ''), 48);
+      const productName = clean(String(it.name ?? it.productName ?? ''), 180) || productId;
+      const unitName = clean(String(it.unit ?? it.unitName ?? 'pcs'), 32) || 'pcs';
+      const qtyMicro = toMicro(it.qty ?? it.quantity);
+      const unitCostPaisa = toPaisa(it.unitCost ?? it.unitPrice ?? it.cost ?? it.rate, { allowZero: true });
+      const unitSellPaisa = toPaisa(it.sellingPrice ?? it.sellPrice ?? 0, { allowZero: true });
+      if (productId === null || !productName || qtyMicro === null || unitCostPaisa === null || unitSellPaisa === null) {
+        return { status: 'invalid', message: `Invalid product, quantity, or cost at line ${i + 1}.` };
+      }
+      const computedLine = Math.round((qtyMicro / 1_000_000) * unitCostPaisa);
+      const lineTotalPaisa = it.lineTotal !== undefined ? toPaisa(it.lineTotal, { allowZero: true }) : computedLine;
+      if (lineTotalPaisa === null) return { status: 'invalid', message: `Invalid lineTotal at line ${i + 1}.` };
+      subtotalPaisa += lineTotalPaisa;
+      parsedLines.push({
+        lineNumber: i + 1,
+        productId,
+        productName,
+        unitName,
+        qtyMicro,
+        unitCostPaisa,
+        unitSellPaisa,
+        lineTotalPaisa,
+      });
+    }
+  } else if (payload.total !== undefined) {
+    const newTotal = toPaisa(payload.total, { allowZero: true });
+    if (newTotal === null) return { status: 'invalid', message: 'Invalid purchase total.' };
+    subtotalPaisa = newTotal + (toPaisa(payload.discount ?? (existing.discount_paisa / 100), { allowZero: true }) ?? 0);
+  }
+
+  const discountPaisa = payload.discount !== undefined
+    ? toPaisa(payload.discount, { allowZero: true })
+    : (Number(existing.discount_paisa) || 0);
+  if (discountPaisa === null || discountPaisa > subtotalPaisa) {
+    return { status: 'invalid', message: 'Discount cannot exceed subtotal.' };
+  }
+  const totalPaisa = subtotalPaisa - discountPaisa;
+
+  const paidPaisa = payload.paid !== undefined
+    ? toPaisa(payload.paid, { allowZero: true })
+    : (payload.paidAmount !== undefined ? toPaisa(payload.paidAmount, { allowZero: true }) : (Number(existing.paid_paisa) || 0));
+  if (paidPaisa === null || paidPaisa > totalPaisa) {
+    return { status: 'invalid', message: 'Paid amount must be between 0 and purchase total.' };
+  }
+  const duePaisa = totalPaisa - paidPaisa;
+
+  let existingLegs = [];
+  try { existingLegs = JSON.parse(existing.payments_json || '[]'); } catch { existingLegs = []; }
+  const rawLegs = payload.payments !== undefined
+    ? parsePaymentLegs(payload.payments, payload.paymentMethod ?? (paidPaisa > 0 ? 'Cash' : 'Credit'), payload.bankAccountId ?? '', paidPaisa)
+    : existingLegs;
+  if (rawLegs === null) return { status: 'invalid', message: 'Invalid payment breakdown.' };
+  const paymentMethod = rawLegs.length > 1
+    ? 'Multiple'
+    : (rawLegs[0]?.method || (duePaisa > 0 ? 'Credit' : 'Cash'));
+
+  const resolvedSupplierId = await resolveSupplierId(auth.db, rawSupplierId);
+  const hasStock = await hasTable(auth.db, 'owner_mvp_product_stock');
+  const hasProducts = await hasTable(auth.db, 'products');
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const hasEditLog = await hasTable(auth.db, 'owner_transaction_edit_log');
+  const actorId = formatActorId(ownerSubject, isStaff);
+
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE owner_v2_purchases
+      SET purchase_date = ?, supplier_id = ?, supplier_name = ?, supplier_bill_ref = ?,
+          subtotal_paisa = ?, discount_paisa = ?, total_paisa = ?, paid_paisa = ?, due_paisa = ?,
+          payment_method = ?, payments_json = ?, notes_text = ?, updated_at_ms = ?
+      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql}
+      RETURNING purchase_id
+    `).bind(
+      purchaseDate, resolvedSupplierId, supplierName, supplierBillRef,
+      subtotalPaisa, discountPaisa, totalPaisa, paidPaisa, duePaisa,
+      paymentMethod, JSON.stringify(rawLegs), notes, nowMs,
+      existing.sequence, ...auth.bindings,
+    ),
+  ];
+
+  // Reconcile stock deltas when line items were updated
+  if (rawItems) {
+    const stockDeltaByProd = new Map();
+    for (const ol of oldLines) {
+      if (!ol.product_id) continue;
+      stockDeltaByProd.set(ol.product_id, (stockDeltaByProd.get(ol.product_id) || 0) - Number(ol.quantity_micro || 0));
+    }
+    const validProductIds = new Set();
+    if (hasProducts) {
+      for (const nl of parsedLines) {
+        if (!nl.productId) continue;
+        const found = await auth.db.prepare(
+          'SELECT product_id FROM products WHERE product_id = ? AND is_deleted = 0 LIMIT 1',
+        ).bind(nl.productId).first();
+        if (found?.product_id) {
+          validProductIds.add(found.product_id);
+          stockDeltaByProd.set(nl.productId, (stockDeltaByProd.get(nl.productId) || 0) + nl.qtyMicro);
+        }
+      }
+    }
+    stmts.push(
+      auth.db.prepare(`DELETE FROM owner_v2_purchase_lines WHERE purchase_sequence = ? AND ${auth.sql}`)
+        .bind(existing.sequence, ...auth.bindings),
+    );
+    for (const nl of parsedLines) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_v2_purchase_lines(
+            purchase_sequence, line_number, product_id, product_name, unit_name,
+            quantity_micro, unit_cost_paisa, unit_sell_paisa, line_total_paisa
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql}
+        `).bind(
+          existing.sequence, nl.lineNumber, nl.productId, nl.productName, nl.unitName,
+          nl.qtyMicro, nl.unitCostPaisa, nl.unitSellPaisa, nl.lineTotalPaisa,
+          ...auth.bindings,
+        ),
+      );
+      if (hasProducts && validProductIds.has(nl.productId) && nl.unitSellPaisa > 0) {
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE products
+            SET purchase_price_text = ?, selling_price_text = ?
+            WHERE product_id = ? AND ${auth.sql}
+          `).bind(formatPaisaText(nl.unitCostPaisa), formatPaisaText(nl.unitSellPaisa), nl.productId, ...auth.bindings),
+        );
+      }
+    }
+    if (hasStock) {
+      for (const [pid, deltaMicro] of stockDeltaByProd.entries()) {
+        if (deltaMicro === 0) continue;
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+            SELECT ?, ? WHERE ${auth.sql}
+            ON CONFLICT(product_id) DO UPDATE SET
+              quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
+          `).bind(pid, deltaMicro, ...auth.bindings),
+        );
+      }
+    }
+  }
+
+  // Reconcile supplier due delta
+  const oldSupId = existing.supplier_id || '';
+  const oldDuePaisa = Number(existing.due_paisa) || 0;
+  if (oldSupId === resolvedSupplierId) {
+    const dueDelta = duePaisa - oldDuePaisa;
+    if (resolvedSupplierId && dueDelta !== 0) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_supplier_master
+          SET current_due_paisa = current_due_paisa + ?
+          WHERE supplier_id = ? AND ${auth.sql}
+        `).bind(dueDelta, resolvedSupplierId, ...auth.bindings),
+      );
+    }
+  } else {
+    if (oldSupId && oldDuePaisa !== 0) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_supplier_master
+          SET current_due_paisa = current_due_paisa - ?
+          WHERE supplier_id = ? AND ${auth.sql}
+        `).bind(oldDuePaisa, oldSupId, ...auth.bindings),
+      );
+    }
+    if (resolvedSupplierId && duePaisa !== 0) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_supplier_master
+          SET current_due_paisa = current_due_paisa + ?
+          WHERE supplier_id = ? AND ${auth.sql}
+        `).bind(duePaisa, resolvedSupplierId, ...auth.bindings),
+      );
+    }
+  }
+
+  const logId = nextOwnerRecordId('LOG-PUR-', nowMs);
+  if (hasEditLog) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+        SELECT ?, 'Purchase', ?, 'UPDATED', ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(logId, cleanId, reason, JSON.stringify({ totalPaisa, paidPaisa, duePaisa, reason }), actorId, nowMs, ...auth.bindings),
+    );
+  }
+  if (hasAudit) {
+    const audId = nextOwnerRecordId('AUD-UP-', nowMs);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'purchases_v2', 'UPDATE_PURCHASE', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(
+        audId, cleanId, actorId,
+        `Updated Purchase V2 ${cleanId}: ৳${formatPaisaText(totalPaisa)} (Paid ৳${formatPaisaText(paidPaisa)}, Due ৳${formatPaisaText(duePaisa)})${reason ? ` — ${reason}` : ''}`,
+        JSON.stringify({ purchaseId: cleanId, totalPaisa, paidPaisa, duePaisa, reason }),
+        nowMs, ...auth.bindings,
+      ),
+    );
+  }
+
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+
+  const results = await auth.db.batch(stmts);
+  if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Purchase could not be updated.' };
+  return { status: 'updated', purchaseId: cleanId, logId };
+}
+
+/** Voids/deletes a posted V2 Purchase atomically, reversing stock, supplier due, bank/cash book, and recording audit. */
+export async function deleteOwnerPurchaseV2(
+  scope,
+  { token, ownerSubject, isStaff = false, purchaseId, reason = '', nowMs = Date.now() } = {},
+) {
+  const cleanId = clean(purchaseId, 48);
+  const cleanReason = clean(reason, 250);
+  if (!cleanId || !/^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(cleanId) || cleanReason === null) {
+    return { status: 'invalid', message: 'Valid V2 purchaseId is required.' };
+  }
+  const auth = await authContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+
+  if (!(await hasTable(auth.db, 'owner_v2_purchases'))) {
+    return { status: 'not-found', message: 'V2 purchase table not installed.' };
+  }
+
+  const existing = await auth.db.prepare(`
+    SELECT sequence, purchase_id, purchase_date, supplier_id, supplier_name,
+           total_paisa, paid_paisa, due_paisa, payments_json, status
+    FROM owner_v2_purchases WHERE purchase_id = ? LIMIT 1
+  `).bind(cleanId).first();
+  if (!existing) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Purchase not found.' } : { status: 'denied' };
+  }
+  if (existing.status !== 'Posted') {
+    return { status: 'conflict', message: 'Purchase is already deleted or voided.' };
+  }
+
+  const linesRes = await auth.db.prepare(
+    'SELECT product_id, quantity_micro FROM owner_v2_purchase_lines WHERE purchase_sequence = ?',
+  ).bind(existing.sequence).all();
+  const hasStock = await hasTable(auth.db, 'owner_mvp_product_stock');
+  const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+  const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const hasDeleteLog = await hasTable(auth.db, 'owner_delete_log');
+  const actorId = formatActorId(ownerSubject, isStaff);
+  const delId = nextOwnerRecordId('DEL-', nowMs);
+  const today = dhakaTodayIso(nowMs);
+
+  const stmts = [
+    auth.db.prepare(`
+      UPDATE owner_v2_purchases SET status = 'Voided', updated_at_ms = ?
+      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql}
+      RETURNING purchase_id
+    `).bind(nowMs, existing.sequence, ...auth.bindings),
+  ];
+
+  if (hasStock) {
+    for (const l of linesRes?.results || []) {
+      if (!l.product_id || !l.quantity_micro) continue;
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_mvp_product_stock
+          SET quantity_micro = quantity_micro - ?
+          WHERE product_id = ? AND ${auth.sql}
+        `).bind(l.quantity_micro, l.product_id, ...auth.bindings),
+      );
+    }
+  }
+
+  const oldDuePaisa = Number(existing.due_paisa) || 0;
+  if (existing.supplier_id && oldDuePaisa > 0) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_supplier_master
+        SET current_due_paisa = current_due_paisa - ?
+        WHERE supplier_id = ? AND ${auth.sql}
+      `).bind(oldDuePaisa, existing.supplier_id, ...auth.bindings),
+    );
+  }
+
+  let legs = [];
+  try { legs = JSON.parse(existing.payments_json || '[]'); } catch { legs = []; }
+  let cashPaidPaisa = 0;
+  const bankRefunds = [];
+  for (const leg of legs) {
+    const amt = Number(leg?.amountPaisa) || 0;
+    if (amt <= 0) continue;
+    if (isCashMethod(leg.method)) cashPaidPaisa += amt;
+    else if (leg.bankAccountId) bankRefunds.push({ bankAccountId: leg.bankAccountId, amountPaisa: amt, method: leg.method });
+  }
+
+  if (cashPaidPaisa > 0 && hasCashBook) {
+    const openCashSeq = await getOpenCashSessionSeq(auth.db);
+    if (openCashSeq !== null) {
+      const cashEntryId = nextOwnerRecordId('CSH-VP-', nowMs);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, 0, ?, ?, ?, ?, ?
+          WHERE ${auth.sql}
+        `).bind(
+          cashEntryId, `void-pur:${delId}`, openCashSeq, today, cleanId,
+          cashPaidPaisa, `Void Purchase V2 ${cleanId} (${existing.supplier_name})`, cleanReason, actorId, nowMs,
+          ...auth.bindings,
+        ),
+      );
+    }
+  }
+
+  if (hasBankBook) {
+    for (let idx = 0; idx < bankRefunds.length; idx += 1) {
+      const br = bankRefunds[idx];
+      const bankEntryId = nextOwnerRecordId('BKE-VP-', nowMs + idx);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Purchase Reversal', 0, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql}
+        `).bind(
+          bankEntryId, br.bankAccountId, today, br.amountPaisa, cleanId,
+          `Void Purchase V2 ${cleanId} (${br.method})`, cleanReason, actorId, nowMs,
+          ...auth.bindings,
+        ),
+        auth.db.prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id = ? AND ${auth.sql}
+        `).bind(br.amountPaisa, br.bankAccountId, ...auth.bindings),
+      );
+    }
+  }
+
+  if (hasDeleteLog) {
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_delete_log(
+          delete_id, module_key, record_id, record_date, amount_paisa, display_name,
+          reason_text, snapshot_json, actor_id, created_at_ms
+        )
+        SELECT ?, 'purchase', ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(
+        delId, cleanId, existing.purchase_date || today, Number(existing.total_paisa) || 0,
+        `${cleanId} · ${existing.supplier_name}`, cleanReason, JSON.stringify(existing), actorId, nowMs,
+        ...auth.bindings,
+      ),
+    );
+  }
+
+  if (hasAudit) {
+    const audId = nextOwnerRecordId('AUD-VP-', nowMs);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'purchases_v2', 'VOID_PURCHASE', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+      `).bind(
+        audId, cleanId, actorId,
+        `Deleted Purchase V2 ${cleanId} (${existing.supplier_name})${cleanReason ? ` — ${cleanReason}` : ''}`,
+        JSON.stringify({ purchaseId: cleanId, reason: cleanReason }), nowMs, ...auth.bindings,
+      ),
+    );
+  }
+
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+
+  const results = await auth.db.batch(stmts);
+  if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Purchase could not be deleted.' };
+  return { status: 'deleted', deleteId: delId, recordId: cleanId, moduleKey: 'purchase' };
+}
+
 /**
  * Posts a multi-method Supplier Payment (Cash, Bank, bKash, Nagad, Split, Discount & Backdating).
  */

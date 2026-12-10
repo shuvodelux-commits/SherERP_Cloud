@@ -888,6 +888,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   });
 
   // 4. Purchases & Expenses
+  const productById = new Map(mappedProducts.map(p => [p.id, p]));
   const mappedPurchases: Purchase[] = [];
   for (const entry of bundle.purchases) {
     const r = asRecord(entry);
@@ -905,16 +906,86 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
             .filter(Boolean)
             .join(', ')
         : asString(r.itemsSummary) || 'Purchase bill';
+    const inventoryLines: NonNullable<Purchase['inventoryLines']> = [];
+    const cartSnapshot: NonNullable<Purchase['cartSnapshot']> = [];
+    for (let idx = 0; idx < rawItems.length; idx += 1) {
+      const rec = asRecord(rawItems[idx]);
+      if (!rec) continue;
+      const productId = asString(rec.productId ?? rec.product_id);
+      const name = asString(rec.name) || productId || `Item ${idx + 1}`;
+      const qty = num(rec.qty ?? rec.quantity, 0);
+      const unit = asString(rec.unit) || 'Pcs';
+      const unitCost = num(rec.unitCost ?? rec.cost, 0);
+      const lotSellingPrice = num(rec.sellingPrice ?? rec.sellPrice, 0);
+      if (!productId || qty <= 0) continue;
+      inventoryLines.push({
+        productId,
+        quantity: qty,
+        unitCost,
+        ...(lotSellingPrice > 0 ? { lotSellingPrice } : {}),
+      });
+      const existingProd = productById.get(productId);
+      const prod: Product = existingProd ?? {
+        id: productId,
+        name,
+        sku: productId,
+        category: 'General',
+        unit,
+        stock: 0,
+        minStock: 0,
+        purchasePrice: unitCost,
+        sellPrice: lotSellingPrice,
+        active: true,
+      };
+      cartSnapshot.push({
+        id: `${id}-line-${idx + 1}`,
+        product: prod,
+        bigQty: '',
+        smallQty: String(qty),
+        cost: String(unitCost),
+        costUnit: prod.unit || unit,
+        lotSellPrice: lotSellingPrice > 0 ? String(lotSellingPrice) : '',
+        lotSellUnit: prod.unit || unit,
+        detailsOpen: false,
+        serialText: '',
+        batchNumber: '',
+        manufactureDate: '',
+        expiryDate: '',
+      });
+    }
+    const rawPayments = Array.isArray(r.payments) ? r.payments : [];
+    const mappedPayments = rawPayments
+      .map((p, idx) => {
+        const pr = asRecord(p);
+        if (!pr) return null;
+        const amt = num(pr.amount ?? pr.amountTk ?? (num(pr.amountPaisa, 0) / 100), 0);
+        if (amt <= 0) return null;
+        return {
+          id: `${id}-pay-${idx + 1}`,
+          method: mapPaymentMethod(pr.method),
+          account: asString(pr.account ?? pr.accountLabel ?? pr.bankAccountId) || (mapPaymentMethod(pr.method) === 'Cash' ? 'Cash counter' : ''),
+          amount: amt,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const isoDate = toIso(r.date ?? r.purchaseDate ?? r.createdAt);
     mappedPurchases.push({
       id,
       ref: id,
       date: formatDisplayDate(r.date ?? r.purchaseDate ?? r.createdAt),
-      supplierId: asString(r.supplierId ?? r.supplier_id) || undefined,
+      businessDate: isoDate,
+      supplierId: asString(r.supplierId ?? r.supplier_id) || '',
       supplier: asString(r.supplierName ?? r.supplier_name) || 'Supplier',
       items: itemsSummary,
+      subtotal: num(r.subtotal, num(r.total ?? r.grandTotal, 0)),
+      discount: num(r.discount, 0),
       total: num(r.total ?? r.grandTotal, 0),
       paid: num(r.paid ?? r.paidAmount, 0),
-      transactionDate: toIso(r.date ?? r.purchaseDate ?? r.createdAt),
+      ...(mappedPayments.length > 0 ? { payments: mappedPayments } : {}),
+      ...(inventoryLines.length > 0 ? { inventoryLines, cartSnapshot } : {}),
+      ...(asString(r.supplierBillRef) ? { memoNo: asString(r.supplierBillRef) } : {}),
+      ...(asString(r.notes) ? { notes: asString(r.notes) } : {}),
+      transactionDate: isoDate,
     });
   }
 
@@ -2163,15 +2234,34 @@ function installWriteHooks(): void {
 
   setPurchaseMutateHook((event, next) => {
     if (event.kind === 'correction') {
+      const cartByProdId = new Map((next.cartSnapshot || []).map(c => [c.product.id, c]));
+      const items = (next.inventoryLines && next.inventoryLines.length > 0)
+        ? next.inventoryLines.map(l => {
+            const snap = cartByProdId.get(l.productId);
+            return {
+              productId: l.productId,
+              name: snap?.product?.name || l.productId,
+              qty: l.quantity,
+              unit: snap?.product?.unit || 'Pcs',
+              unitCost: l.unitCost ?? 0,
+              sellingPrice: l.lotSellingPrice ?? 0,
+            };
+          })
+        : undefined;
       sendOwnerWrite('/api/owner/purchases/update', {
         purchaseId: next.ref || next.id,
         payload: {
           supplierId: next.supplierId,
           supplierName: next.supplier,
+          discount: next.discount ?? 0,
           total: next.total,
           paid: next.paid,
-          date: next.transactionDate || toIso(next.date),
+          payments: next.payments || [],
+          supplierBillRef: next.memoNo || '',
+          notes: next.notes || '',
+          date: next.transactionDate || next.businessDate || toIso(next.date),
           reason: event.reason,
+          ...(items ? { items } : {}),
         },
       });
     } else if (event.kind === 'payment' && next.supplierId) {

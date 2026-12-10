@@ -4,6 +4,7 @@
  */
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { updateOwnerPurchaseV2 } from './m03-owner-full-transactions-v2.js';
 
 const PUR_ID = /^PUR-([0-9]{6,})$/;
 const INV_ID = /^INV-([0-9]{6,})$/;
@@ -133,6 +134,9 @@ export async function readOwnerPurchaseForUpdate(db, purchaseId) {
 }
 
 export async function updateOwnerPurchase(scope, { token, ownerSubject, purchaseId, payload } = {}) {
+  if (typeof purchaseId === 'string' && /^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(purchaseId)) {
+    return updateOwnerPurchaseV2(scope, { token, ownerSubject, purchaseId, payload });
+  }
   const m = typeof purchaseId === 'string' ? purchaseId.match(PUR_ID) : null;
   if (!m || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Valid purchaseId and update payload are required.' };
