@@ -56,7 +56,7 @@ export function ActionMenuTrigger({ label, expanded, className = '', ...props }:
     aria-label={label}
     aria-haspopup="dialog"
     aria-expanded={expanded}
-    className={'grid size-9 shrink-0 place-items-center rounded-md opacity-100 text-ink-500 transition-colors hover:bg-ink-100/80 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ' + className}
+    className={'grid size-8 shrink-0 place-items-center rounded-md bg-transparent opacity-100 text-ink-500 transition-colors hover:bg-ink-200/60 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ' + className}
   >
     <MoreHorizontal className="size-4" aria-hidden="true" />
   </button>;

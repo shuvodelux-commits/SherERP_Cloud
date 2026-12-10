@@ -1,0 +1,41 @@
+/* Wave 7: Cloudflare-exact seamless full-row hover + clean sticky right 3-dot action column.
+   Overrides hardcoded bg-card / border-l utilities on action cells so hovered rows tint uniformly
+   from edge to edge, and the left divider only appears when columns scroll underneath. */
+
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr > td {
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+/* Unified full-row hover tint across all cells, including the sticky action column */
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr:hover > td,
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr:hover > td:last-child {
+  background-color: rgb(var(--color-ink-50)) !important;
+}
+
+/* Preserve green row-flash tint uniformly across the entire row including the action cell */
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr[data-row-flash="true"] > td,
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) tbody tr[data-row-flash="true"] > td:last-child {
+  background-color: rgb(var(--color-success-bg)) !important;
+}
+
+/* Match header row background seamlessly instead of separating the Action header cell */
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) thead tr:not(.bg-ink-50) > th:last-child {
+  background-color: rgb(var(--color-card)) !important;
+}
+
+/* Hide hardcoded left seam border on sticky action cells when table is NOT scrolled right */
+[data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) :is(thead tr > th:last-child, tbody tr > td:last-child) {
+  border-left-color: transparent !important;
+  box-shadow: none !important;
+}
+
+/* Show crisp divider + subtle shadow ONLY when columns extend underneath the sticky action column */
+[data-table-scroll-right="true"] [data-erp-table]:has(tbody tr td:last-child :is([data-action-menu-trigger], button[aria-haspopup], button[aria-label*="Actions"], button[aria-label*="actions"], button[aria-label*="menu"])) :is(thead tr > th:last-child, tbody tr > td:last-child) {
+  border-left: 1px solid rgb(var(--color-border)) !important;
+  box-shadow: -8px 0 12px -10px rgba(15, 23, 42, 0.14) !important;
+}
+
+/* Keep 3-dot trigger always visible and visually seamless inside the hovered row */
+[data-erp-table] tbody tr > td:last-child :is([data-action-menu-trigger], button[aria-haspopup]) {
+  opacity: 1 !important;
+}
