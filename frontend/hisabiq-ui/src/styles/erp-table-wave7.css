@@ -200,3 +200,57 @@
 [data-erp-table] tbody tr > td[data-products-actions-cell] button:hover {
   background-color: rgb(var(--color-ink-200) / 0.6);
 }
+
+/* 3. Wave 11A: Universal Compact Summary Strip mode ([data-card-style="strip"]) across ALL ERP modules.
+   Transforms every module's KPI summary card grid (Sales, Purchases, Products, Expenses, Daybook,
+   Warranty, Finance, Audit Ledger, Reconciliation, Quotations, Reports) into one clean single-bar strip. */
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)),
+.erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input)) {
+  display: flex !important;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0 !important;
+  overflow-x: auto;
+  scrollbar-width: none;
+  background-color: rgb(var(--color-card));
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 0.75rem;
+  padding: 0.625rem 0.25rem;
+  box-shadow: 0 1px 2px 0 rgba(11, 26, 44, 0.04);
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas))::-webkit-scrollbar,
+.erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input))::-webkit-scrollbar {
+  display: none;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card,
+.erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input)) > div {
+  flex: 1 0 auto;
+  min-width: 120px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background-color: transparent !important;
+  padding: 0.125rem 1rem !important;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card > p:first-of-type {
+  font-size: 12px;
+  line-height: 16px;
+  color: rgb(var(--color-ink-500));
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card > p:nth-of-type(2) {
+  margin-top: 2px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* Hide verbose third-line helper subtext in compact strip mode to keep the strip sleek */
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card > p:nth-of-type(n + 3) {
+  display: none;
+}
