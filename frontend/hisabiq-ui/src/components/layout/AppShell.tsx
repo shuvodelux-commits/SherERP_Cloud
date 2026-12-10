@@ -1,4 +1,5 @@
 import '../../styles/erp-table-wave7.css';
+import '../../styles/theme-presets.css';
 import {ModuleSettingsEntry} from '../../settings/ModuleSettingsEntry';
 import { useEffect } from "react";
 import { motion, useReducedMotion } from 'framer-motion';
@@ -17,6 +18,7 @@ import { useUiCopy } from '../../i18n/useUiCopy';
 import { sababModuleEntry } from '../../motion/sababMotion';
 import { reconcileBodyScrollLock } from '../../utils/bodyScrollLock';
 import { useSummaryCardStyle } from '../../utils/useSummaryCardStyle';
+import { useThemePalette } from '../../utils/useThemePalette';
 
 function Workspace() {
   const { personal, warning } = useTenantSettings();
@@ -24,6 +26,7 @@ function Workspace() {
   const { pathname } = useLocation();
   const reducedMotion = useReducedMotion();
   const [summaryCardStyle] = useSummaryCardStyle();
+  const [themePalette] = useThemePalette();
   // Match Sabab SIS: one entrance on module changes, not on tab/query changes.
   const moduleKey = pathname.split('/').filter(Boolean)[1] ?? 'dashboard';
   // Screen readers need the actual document language, not just translated labels.
@@ -44,6 +47,7 @@ function Workspace() {
         <div
           data-density={personal.density}
           data-card-style={summaryCardStyle}
+          data-palette={themePalette}
           className="erp-workspace flex min-h-screen w-full bg-background"
         >
           <a href="#erp-main" onClick={event=>{event.preventDefault();document.getElementById('erp-main')?.focus();}} className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[200] focus:rounded-md focus:bg-card focus:p-3 focus:text-ink">{text('Skip to workspace','কাজের জায়গায় যান')}</a>
