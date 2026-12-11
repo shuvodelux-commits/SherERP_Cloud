@@ -981,8 +981,8 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
 
         {tab === 'transactions' && (
           <>
-            <div data-finance-loans-toolbar="" className="-mr-2 grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 border-b border-border p-3 lg:mr-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,270px)]">
-              <div className="relative min-w-0 lg:max-w-md">
+            <div data-finance-loans-toolbar="" data-erp-one-line-toolbar="" className="-mr-2 grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 border-b border-border p-3 lg:mr-0 lg:grid-cols-[minmax(0,1fr)_minmax(0,270px)]">
+              <div className="relative min-w-0">
                 <Search className="pointer-events-none absolute z-10 left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
                 <Input aria-label={text('Search finance transaction, party or reference','টাকার লেনদেন, নাম বা নম্বর খুঁজুন')}
                   value={query} onChange={(event) => setQuery(event.target.value)} className="pl-8"

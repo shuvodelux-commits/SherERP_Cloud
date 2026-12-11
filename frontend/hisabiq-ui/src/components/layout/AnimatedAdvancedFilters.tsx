@@ -4,16 +4,17 @@ import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { sababReducedRevealVariants, sababRevealVariants } from '../../motion/sababMotion';
 
 export function AnimatedAdvancedFilters({
-  id, open, children, className = '',
+  id, open, children, className = '', collapsibleOnDesktop = false,
 }: {
   id: string;
   open: boolean;
   children: ReactNode;
   className?: string;
+  collapsibleOnDesktop?: boolean;
 }) {
   const desktop = useMediaQuery('(min-width: 1024px)');
   const reducedMotion = useReducedMotion();
-  const visible = desktop || open;
+  const visible = collapsibleOnDesktop ? open : (desktop || open);
 
   return (
     <div id={id} className="empty:hidden" data-animated-advanced-filters="">
@@ -22,7 +23,7 @@ export function AnimatedAdvancedFilters({
           <motion.div
             key="advanced-filters"
             data-sabab-motion="reveal"
-            initial={desktop || reducedMotion ? false : 'hidden'}
+            initial={(!collapsibleOnDesktop && desktop) || reducedMotion ? false : 'hidden'}
             animate="show"
             exit="exit"
             variants={reducedMotion ? sababReducedRevealVariants : sababRevealVariants}

@@ -1,4 +1,5 @@
 import { Input } from '../Input';
+import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import {
   computeTileLine,
   formatTilePackLabel,
@@ -32,35 +33,31 @@ export function TileQuantityControl({ spec, request, snapshot, price, onChange }
   return (
     <div className="w-full min-w-0 space-y-1.5" data-tile-qty-control>
       <div className="flex flex-wrap items-center gap-1">
-        <div className="inline-flex h-7 shrink-0 rounded-md bg-ink-50 p-0.5 text-[11px]" role="radiogroup" aria-label="Tile input mode">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'area'}
-            onClick={() => emit({
-              mode: 'area',
-              requestedSqft: request.requestedSqft || snapshot?.displaySqft || '16',
-              wastagePct: request.wastagePct ?? '0',
-              fulfillment,
-            })}
-            className={`rounded px-2 font-medium transition-colors ${mode === 'area' ? 'bg-card text-ink shadow-card ring-1 ring-primary' : 'text-ink-500 hover:text-ink'}`}
-          >
-            Sqft
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'pack'}
-            onClick={() => emit({
-              mode: 'pack',
-              boxes: request.boxes ?? snapshot?.boxes ?? 1,
-              extraPieces: request.extraPieces ?? snapshot?.extraPieces ?? 0,
-            })}
-            className={`rounded px-2 font-medium transition-colors ${mode === 'pack' ? 'bg-card text-ink shadow-card ring-1 ring-primary' : 'text-ink-500 hover:text-ink'}`}
-          >
-            {spec.boxUnitName}+Pcs
-          </button>
-        </div>
+        <AnimatedSegmentedSwitch
+          label="Tile input mode"
+          size="xs"
+          value={mode}
+          onChange={(nextMode) => {
+            if (nextMode === 'area') {
+              emit({
+                mode: 'area',
+                requestedSqft: request.requestedSqft || snapshot?.displaySqft || '16',
+                wastagePct: request.wastagePct ?? '0',
+                fulfillment,
+              });
+            } else {
+              emit({
+                mode: 'pack',
+                boxes: request.boxes ?? snapshot?.boxes ?? 1,
+                extraPieces: request.extraPieces ?? snapshot?.extraPieces ?? 0,
+              });
+            }
+          }}
+          options={[
+            { value: 'area', label: 'Sqft' },
+            { value: 'pack', label: `${spec.boxUnitName}+Pcs` }
+          ]}
+        />
 
         {mode === 'area' && (
           <button

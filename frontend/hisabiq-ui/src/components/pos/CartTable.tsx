@@ -1,6 +1,7 @@
 import {unitSymbol} from '../../data/productUnits';
 import {NumericInput} from '../NumericInput';
 import {AppSelect} from '../AppSelect';
+import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {productUnitFactor} from '../../utils/unitChain';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
@@ -315,31 +316,14 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                   <AppSelect label={text('Sale unit for '+l.product.name,'বিক্রির একক: '+l.product.name)}
                     value={l.unit} options={units.map(value=>({value,label:unitSymbol(value)}))} onChange={(next)=>onUpdate(l.key,{unit:next})}/>
                 ) :
-                <div className="flex h-9 rounded-md bg-ink-50 p-0.5" role="radiogroup" aria-label={word("unit")}>
-                    {units.map((u, unitIndex) =>
-                  <button
-                    key={unitSymbol(u)}
-                    type="button"
-                    role="radio" aria-label={u}
-                    aria-checked={l.unit === u}
-                    tabIndex={l.unit === u ? 0 : -1}
-                    onKeyDown={(event) => {
-                      const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-                      if (!step && event.key !== 'Home' && event.key !== 'End') return;
-                      event.preventDefault();
-                      const next = event.key === 'Home' ? 0 : event.key === 'End' ? units.length - 1 : (unitIndex + step + units.length) % units.length;
-                      onUpdate(l.key, { unit: units[next] });
-                      event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-                    }}
-                    onClick={() => onUpdate(l.key, { unit: u })}
-                    className={`flex-1 rounded px-1 text-xs font-medium transition-colors ${
-                    l.unit === u ? 'bg-card text-ink shadow-card ring-1 ring-primary' : 'text-ink-500 hover:text-ink'}`
-                    }>
-                    
-                        {unitSymbol(u)}
-                      </button>
-                  )}
-                  </div> :
+                <AnimatedSegmentedSwitch
+                  label={word("unit")}
+                  value={l.unit}
+                  onChange={(u) => onUpdate(l.key, { unit: u })}
+                  fullWidth
+                  optionClassName="px-1"
+                  options={units.map((u) => ({ value: u, label: unitSymbol(u), ariaLabel: u }))}
+                /> :
 
                 <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
                 }</div>

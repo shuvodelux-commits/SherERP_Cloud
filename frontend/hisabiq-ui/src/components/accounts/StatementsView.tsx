@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowDownToLine, Printer } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../Button';
+import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import { AppDateRangePicker } from '../AppDateRangePicker';
 import { datePreset, type IsoRange } from '../../utils/dateRange';
 import type { Posting } from '../../types/accounting';
@@ -25,6 +26,7 @@ function accountNet(postings: Posting[], accountId: string, from: string, to: st
 
 export function StatementsView({ postings }: { postings: Posting[] }) {
   const {text,language,showHelper}=useUiCopy();
+  const [activePreset, setActivePreset] = useState<'month' | 'quarter' | 'year'>('month');
   const [range, setRange] = useState<IsoRange>(() => datePreset('This month'));
   const { from, to } = range;
   const pnl = useMemo(() => profitAndLoss(postings, {
@@ -38,6 +40,7 @@ export function StatementsView({ postings }: { postings: Posting[] }) {
   const grossProfit = sales - cogs;
 
   const setPreset = (preset: 'month' | 'quarter' | 'year') => {
+    setActivePreset(preset);
     const key = preset === 'month' ? 'This month' : preset === 'quarter' ? 'This quarter' : 'This year';
     setRange(datePreset(key));
   };
@@ -73,11 +76,16 @@ export function StatementsView({ postings }: { postings: Posting[] }) {
   return (
     <div className="p-4">
       <div className="mb-4 flex flex-wrap items-end gap-2">
-        <div className="flex gap-1 rounded-lg border border-border bg-card p-1">
-          <button onClick={() => setPreset('month')} className="rounded-md px-2.5 py-1.5 text-[11px] font-medium text-ink-600 hover:bg-ink-50">{text('This month','এই মাস')}</button>
-          <button onClick={() => setPreset('quarter')} className="rounded-md px-2.5 py-1.5 text-[11px] font-medium text-ink-600 hover:bg-ink-50">{text('Quarter','ত্রৈমাসিক')}</button>
-          <button onClick={() => setPreset('year')} className="rounded-md px-2.5 py-1.5 text-[11px] font-medium text-ink-600 hover:bg-ink-50">{text('Year','এই বছর')}</button>
-        </div>
+        <AnimatedSegmentedSwitch
+          label={text('Statement period','প্রতিবেদনের সময়কাল')}
+          value={activePreset}
+          onChange={setPreset}
+          options={[
+            { value: 'month', label: text('This month','এই মাস') },
+            { value: 'quarter', label: text('Quarter','ত্রৈমাসিক') },
+            { value: 'year', label: text('Year','এই বছর') }
+          ]}
+        />
         <AppDateRangePicker label={text("Financial statements date range","আর্থিক প্রতিবেদনের তারিখ")}
           className="w-full sm:w-[286px]" value={range} onChange={setRange} />
         <div className="ml-auto flex items-center gap-2">

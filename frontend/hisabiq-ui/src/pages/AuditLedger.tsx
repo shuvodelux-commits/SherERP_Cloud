@@ -16,6 +16,7 @@ import {documentLabel} from '../i18n/documentCopy';
 import { StatusBadge } from '../components/StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/Table';
 import { FloatingPanel } from '../components/layout/FloatingPanel';
+import { AnimatedSegmentedSwitch } from '../components/layout/AnimatedSegmentedSwitch';
 import { ActionMenuList, ActionMenuItem, ActionMenuDivider } from '../components/layout/ActionMenu';
 import { AuditDetailsDialog } from '../components/audit/AuditDetailsDialog';
 import { AuditEditDialog } from '../components/audit/AuditEditDialog';
@@ -235,10 +236,15 @@ export function AuditLedger() {
         descriptionBn={liveMode ? 'মূল লেনদেন, সংশোধন ও মুছে ফেলার ইতিহাস যাচাই করুন।' : 'মূল লেনদেন ও পরিবর্তন যাচাই করুন। শুধু প্রিভিউ, আসল খাতায় লেখা হবে না।'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1">
-              <button onClick={() => setEntryDateView('transaction')} className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${entryDateView === 'transaction' ? 'bg-inverse text-white' : 'text-ink-500 hover:bg-ink-50'}`}>{text('Transaction Date','লেনদেনের তারিখ')}</button>
-              <button onClick={() => setEntryDateView('created')} className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${entryDateView === 'created' ? 'bg-inverse text-white' : 'text-ink-500 hover:bg-ink-50'}`}>{text('Created Date','লেখার তারিখ')}</button>
-            </div>
+            <AnimatedSegmentedSwitch
+              label={text('Date basis','তারিখের ধরন')}
+              value={entryDateView}
+              onChange={setEntryDateView}
+              options={[
+                { value: 'transaction', label: text('Transaction Date','লেনদেনের তারিখ') },
+                { value: 'created', label: text('Created Date','লেখার তারিখ') }
+              ]}
+            />
             <Button variant="outline" size="sm" onClick={exportAudit}><ArrowDownToLine className="size-4" /> {text('Export','ডাউনলোড')}</Button>
             <Button variant="outline" size="sm" onClick={printAudit}><Printer className="size-4" /> {text('Print','প্রিন্ট')}</Button>
           </div>

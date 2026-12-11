@@ -4,6 +4,7 @@ import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts
 import React from 'react';
 import { AlertTriangle, ChevronDown, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../Button';
+import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import type { ActionFeedbackState } from '../../hooks/useActionFeedback';
 import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
@@ -154,20 +155,16 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           )}
         </div>
 
-        {props.installment && <div role="group" aria-label={text('Sale type','বিক্রির ধরন')}
-          className="grid grid-cols-2 gap-1 rounded-lg bg-ink-50 p-1 dark:bg-ink-100/10">
-          {(['Regular','Installment'] as const).map(mode=>{
-            const active=props.installment?.mode===mode;
-            return <Button
-              key={mode} type="button" variant={active?'default':'outline'}
-              aria-pressed={active}
-              onClick={()=>props.installment?.onModeChange(mode)}
-              className={'h-9 w-full min-w-0 rounded-md px-1 text-[12px] font-semibold '+
-                (active?'':'border-primary/15 bg-primary/10 text-teal-700 hover:bg-primary/15')}>
-              {mode==='Regular'?text('Regular sale','সাধারণ বিক্রি'):text('Installment sale','কিস্তিতে বিক্রি')}
-            </Button>;
-          })}
-        </div>}
+        {props.installment && <AnimatedSegmentedSwitch
+          label={text('Sale type','বিক্রির ধরন')}
+          value={props.installment.mode}
+          onChange={(mode) => props.installment?.onModeChange(mode)}
+          fullWidth
+          options={[
+            { value: 'Regular', label: text('Regular sale','সাধারণ বিক্রি') },
+            { value: 'Installment', label: text('Installment sale','কিস্তিতে বিক্রি') }
+          ]}
+        />}
 
         <section className="rounded-lg border border-border bg-ink-50/50 dark:bg-ink-100/5">
           <button type="button" data-testid="pos-invoice-details-toggle"
@@ -235,27 +232,16 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <div className="flex items-center justify-between gap-3 text-sm text-ink-700">
           <span>{word("discount")}</span>
           <div className="flex items-center gap-1">
-            <div className="flex h-9 rounded-md bg-ink-50 p-0.5" role="radiogroup" aria-label={word("discount")}>
-              {(['amount', 'percent'] as DiscountMode[]).map((mode, modeIndex, modes) => (
-                <button
-                  key={mode}
-                  role="radio"
-                  aria-checked={discountMode === mode}
-                  tabIndex={discountMode === mode ? 0 : -1}
-                  onKeyDown={(event) => {
-                    const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-                    if (!step && event.key !== 'Home' && event.key !== 'End') return;
-                    event.preventDefault();
-                    const next = event.key === 'Home' ? 0 : event.key === 'End' ? modes.length - 1 : (modeIndex + step + modes.length) % modes.length;
-                    props.onDiscountMode(modes[next]);
-                    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
-                  }}
-                  onClick={() => props.onDiscountMode(mode)}
-                  className={`w-7 rounded text-xs font-medium ${discountMode === mode ? 'bg-card text-ink shadow-card' : 'text-ink-500'}`}>
-                  {mode === 'amount' ? '৳' : '%'}
-                </button>
-              ))}
-            </div>
+            <AnimatedSegmentedSwitch
+              label={word("discount")}
+              value={discountMode}
+              onChange={props.onDiscountMode}
+              optionClassName="w-7 px-0"
+              options={[
+                { value: 'amount', label: '৳', ariaLabel: '৳' },
+                { value: 'percent', label: '%', ariaLabel: '%' }
+              ]}
+            />
             <NumericInput
               aria-label={word("discount")}
               value={props.discount}

@@ -2,6 +2,7 @@ import {NumericInput} from '../NumericInput';
 import React from 'react';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../Button';
+import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
 import type { PurchaseDiscountMode } from '../../utils/purchaseCheckout';
@@ -119,16 +120,17 @@ export function PurchasePaymentPanel(props: Props) {
         {!props.hideDiscount && <div className="flex items-center justify-between gap-3 text-[13px] text-ink-700">
           <span>{word('discount')} {showHelper&&<span className="font-bn text-xs text-ink-500">· ছাড়</span>}</span>
           <div className="flex items-center gap-1">
-            <div className="flex h-8 rounded-md bg-ink-50 p-0.5" role="radiogroup" aria-label={text("Discount type","ছাড়ের ধরন")}>
-              {(['amount', 'percent'] as PurchaseDiscountMode[]).map((mode) => (
-                <button key={mode} type="button" role="radio" aria-label={mode === 'amount' ? '৳' : '%'}
-                  aria-checked={discountMode === mode} onClick={() => props.onDiscountMode(mode)}
-                  className={'w-7 rounded text-xs font-medium ' +
-                    (discountMode === mode ? 'bg-card text-ink shadow-card' : 'text-ink-500')}>
-                  {mode === 'amount' ? '৳' : '%'}
-                </button>
-              ))}
-            </div>
+            <AnimatedSegmentedSwitch
+              label={text("Discount type","ছাড়ের ধরন")}
+              size="sm"
+              value={discountMode}
+              onChange={props.onDiscountMode}
+              optionClassName="w-7 px-0"
+              options={[
+                { value: 'amount', label: '৳', ariaLabel: '৳' },
+                { value: 'percent', label: '%', ariaLabel: '%' }
+              ]}
+            />
             <NumericInput aria-label={word("discount")} value={props.discount}
               onChange={(event) => props.onDiscount(event.target.value.replace(/[^\d.]/g, ''))}
               placeholder="0" inputMode="decimal"

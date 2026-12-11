@@ -5,6 +5,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, PackagePlus, Plus, S
 import { Button } from '../Button';
 import { FormSelect } from '../FormSelect';
 import { AppSelect } from '../AppSelect';
+import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import { Input } from '../Input';
 import { ProductThumb } from '../ProductThumb';
 import { ProductCombobox } from '../pos/ProductCombobox';
@@ -179,16 +180,14 @@ export function PurchaseCart({
                         <AppSelect label={'Unit for ' + product.name} value={line.costUnit}
                           options={unitOptions(product).map(value=>({value,label:unitSymbol(value)}))} onChange={(unit) => onCostUnitChange(line, unit)} />
                       ) : (
-                      <div className="flex h-9 rounded-md bg-ink-50 p-0.5" role="radiogroup" aria-label={'Unit for ' + product.name}>
-                        {unitOptions(product).map((unit) => (
-                          <button key={unit} type="button" role="radio" aria-label={unit} aria-checked={line.costUnit === unit}
-                            onClick={() => onCostUnitChange(line, unit)}
-                            className={'flex-1 rounded px-1 text-xs font-medium transition-colors ' +
-                              (line.costUnit === unit ? 'bg-card text-ink shadow-card ring-1 ring-primary' : 'text-ink-500 hover:text-ink')}>
-                            {unitSymbol(unit)}
-                          </button>
-                        ))}
-                      </div>
+                      <AnimatedSegmentedSwitch
+                        label={'Unit for ' + product.name}
+                        value={line.costUnit}
+                        onChange={(unit) => onCostUnitChange(line, unit)}
+                        fullWidth
+                        optionClassName="px-1"
+                        options={unitOptions(product).map((unit) => ({ value: unit, label: unitSymbol(unit), ariaLabel: unit }))}
+                      />
                       )
                     ) : <span className="px-2 text-sm text-ink-600" title={product.unit}>{unitSymbol(product.unit)}</span>}</div>
                     <div data-cart-field="Unit cost · ক্রয়মূল্য"><div className="relative">

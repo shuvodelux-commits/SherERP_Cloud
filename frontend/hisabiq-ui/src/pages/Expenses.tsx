@@ -250,9 +250,9 @@ export function Expenses() {
 
         {tab === 'expenses' && (
           <>
-            <div data-expenses-filter-toolbar="" className="space-y-2 border-b border-border p-3">
-              <div className="grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 lg:flex lg:items-center">
-                <div className="relative min-w-0 flex-1 lg:max-w-md">
+            <div data-expenses-filter-toolbar="" data-erp-one-line-toolbar="" className="border-b border-border p-3">
+              <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+                <div className="relative min-w-0 flex-1">
                   <Search className="pointer-events-none absolute z-10 left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
                   <Input
                     aria-label={text("Search expense, payee, category or reference","খরচ, প্রাপক, ধরন বা রেফারেন্স খুঁজুন")}
@@ -262,20 +262,22 @@ export function Expenses() {
                     placeholder={text("Search expense, payee, category or reference","খরচ, প্রাপক, ধরন বা রেফারেন্স খুঁজুন")}
                   />
                 </div>
-                <Button type="button" variant="outline" size="icon"
-                  aria-label={text('Advanced filters','আরও ফিল্টার') + (activeFilterCount ? ' (' + activeFilterCount + ')' : '')}
-                  aria-controls="expenses-advanced-filters" aria-expanded={showFilters}
-                  onClick={() => setShowFilters(open => !open)}
-                  className={'relative size-9 shrink-0 rounded-md lg:hidden ' + (activeFilterCount ? 'border-teal-500 text-teal-700' : 'text-ink-500')}>
-                  <Filter className="size-4" aria-hidden="true" />
-                  {activeFilterCount > 0 && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-teal-500" />}
-                </Button>
-                <Button variant="outline" size="sm" className="col-span-2 justify-self-end lg:ml-auto" onClick={() => exportExpenses(filteredExpenses, 'hisabiq-expenses.csv')}>
-                  <ArrowDownToLine className="size-4" /> {text('Export','ডাউনলোড')}
-                </Button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button type="button" variant="outline" size="icon"
+                    aria-label={text('Advanced filters','আরও ফিল্টার') + (activeFilterCount ? ' (' + activeFilterCount + ')' : '')}
+                    aria-controls="expenses-advanced-filters" aria-expanded={showFilters}
+                    onClick={() => setShowFilters(open => !open)}
+                    className={'relative size-9 shrink-0 rounded-md ' + (activeFilterCount ? 'border-teal-500 text-teal-700' : 'text-ink-500')}>
+                    <Filter className="size-4" aria-hidden="true" />
+                    {activeFilterCount > 0 && <span aria-hidden="true" className="absolute right-1 top-1 size-1.5 rounded-full bg-teal-500" />}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => exportExpenses(filteredExpenses, 'hisabiq-expenses.csv')}>
+                    <ArrowDownToLine className="size-4" /> {text('Export','ডাউনলোড')}
+                  </Button>
+                </div>
               </div>
-              <AnimatedAdvancedFilters id="expenses-advanced-filters" open={showFilters}
-                className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 lg:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,1fr)]">
+              <AnimatedAdvancedFilters id="expenses-advanced-filters" open={showFilters} collapsibleOnDesktop
+                className="mt-2 grid grid-cols-1 gap-2 border-t border-border pt-2 min-[360px]:grid-cols-2 lg:grid-cols-4">
                 <FormSelect aria-label={text("Expense category filter","খরচের ধরন বাছুন")} className="min-w-0 w-full" value={categoryFilter} onChange={e => setCategoryFilter(e.target.value)} options={[{value:'All categories',label:text('All categories','সব ধরন')},...new Set([...categories.map(c => c.name), ...expenses.map(e => e.category)])]} />
                 <FormSelect aria-label={text("Expense payee filter","টাকা প্রাপক বাছুন")} className="min-w-0 w-full" value={payeeFilter} onChange={e => setPayeeFilter(e.target.value)} options={[{value:'All payees',label:text('All payees','সব প্রাপক')},...new Set([...payees.map(p => p.name), ...expenses.map(e => e.payee)])]} />
                 <FormSelect aria-label={text("Expense payment filter","খরচের মাধ্যম বাছুন")} className="min-w-0 w-full" value={methodFilter} onChange={e => setMethodFilter(e.target.value)} options={['All payment methods', ...expensePaymentMethods].map(v=>({value:v,label:text(v,v==='All payment methods'?'সব মাধ্যম':v==='Cash'?'ক্যাশ':v==='Bank'?'ব্যাংক':v==='Card'?'কার্ড':v==='Mobile Banking'?'মোবাইল ব্যাংকিং':v)}))} />

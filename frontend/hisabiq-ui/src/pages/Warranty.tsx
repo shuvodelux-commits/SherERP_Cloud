@@ -972,8 +972,8 @@ export function Warranty() {
           ))}
         </MotionTabList>
 
-        <div className="flex flex-col gap-2 border-b border-border p-3 lg:flex-row lg:items-center">
-          <div className="relative min-w-0 flex-1 lg:max-w-lg">
+        <div data-erp-one-line-toolbar="" className="flex flex-col gap-2 border-b border-border p-3 sm:flex-row sm:items-center">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute z-10 left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
             <Input
               value={query}
@@ -985,14 +985,14 @@ export function Warranty() {
           </div>
           <FormSelect
             aria-label={wl("Status")}
-            className="w-full lg:w-44"
+            className="w-full sm:w-44"
             value={status}
             onChange={(event) => setStatus(event.target.value)}
             options={warrantyOptions(language,['All status', ...Object.keys(statusLabels)])}
           />
           <FormSelect
             aria-label={wl("Route")}
-            className="w-full lg:w-40"
+            className="w-full sm:w-40"
             value={route}
             onChange={(event) => setRoute(event.target.value)}
             options={warrantyOptions(language,['All routes', 'In-house', 'Supplier', 'Manufacturer'])}

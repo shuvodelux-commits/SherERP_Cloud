@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 import { Button } from '../components/Button';
 import { FeedbackState } from '../components/FeedbackState';
 import { PageHeader } from '../components/PageHeader';
+import { AnimatedSegmentedSwitch } from '../components/layout/AnimatedSegmentedSwitch';
 import { isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 import {useUiCopy} from '../i18n/useUiCopy';
 import { StatusBadge } from '../components/StatusBadge';
@@ -167,18 +168,15 @@ export function Accounts() {
         descriptionBn="ভাউচার, খাতা ও আর্থিক প্রতিবেদন — দৈনিক টাকা লেনদেনের আলাদা হিসাব।"
         actions={
           <>
-            <div className="flex items-center gap-1 rounded-lg border border-border bg-card p-1" aria-label={text("Terminology preference","হিসাবের ভাষার ধরন")}>
-              <button
-                onClick={() => setTerminologyMode('simple')}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${terminologyMode === 'simple' ? 'bg-inverse text-white' : 'text-ink-500 hover:bg-ink-50'}`}>
-                {text('Simple','সহজ')}
-              </button>
-              <button
-                onClick={() => setTerminologyMode('accounting')}
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium ${terminologyMode === 'accounting' ? 'bg-inverse text-white' : 'text-ink-500 hover:bg-ink-50'}`}>
-                {text('Accounting','হিসাববিজ্ঞান')}
-              </button>
-            </div>
+            <AnimatedSegmentedSwitch
+              label={text("Terminology preference","হিসাবের ভাষার ধরন")}
+              value={terminologyMode}
+              onChange={setTerminologyMode}
+              options={[
+                { value: 'simple', label: text('Simple','সহজ') },
+                { value: 'accounting', label: text('Accounting','হিসাববিজ্ঞান') }
+              ]}
+            />
             <Button variant="outline" size="sm" onClick={() => setOpeningOpen(true)}>
               <Plus className="size-4" /> {text('Opening balance','শুরুর জের')}
             </Button>
