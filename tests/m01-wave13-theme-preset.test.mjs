@@ -25,7 +25,7 @@ test('Wave 13 Shadcn Cobalt Neutral (b1ZOMGTQW) theme preset: palette store, Top
   assert.match(css, /:root\.dark\[data-palette="cobalt"\]/);
   assert.match(css, /--color-primary:\s*20 71 230;/);
   assert.match(css, /--color-background:\s*255 255 255;/);
-  assert.match(css, /--color-background:\s*10 10 10;/);
+  assert.match(css, /--color-background:\s*24 24 27;/);
 
   // 4. Behavioral persistence & DOM dataset sync test
   const store = new Map();
