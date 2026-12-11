@@ -814,7 +814,7 @@ export function Pos() {
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           {moduleSettingsAction}
-          <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 md:flex">
+          <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 xl:flex">
             <Keyboard className="size-3.5" aria-hidden="true" />
             {[
             ['F2', text('Search','খুঁজুন')],

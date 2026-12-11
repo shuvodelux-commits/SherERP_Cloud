@@ -7,20 +7,25 @@ const readUi = (rel) => readFileSync(
   'utf8',
 );
 
-test('Wave 15 compact POS module layout: tightened header, cart density, unclipped switchers, and plain compact Total payable', () => {
+test('Wave 15 compact POS module layout: hybrid unit pricing (2-unit unclipped switcher + 3+ unit joined price-unit), compact header & plain Total payable', () => {
   const pos = readUi('pages/Pos.tsx');
   assert.match(pos, /data-pos-compact=""/);
   assert.match(pos, /space-y-2\.5/);
   assert.match(pos, /grid-cols-2 gap-1\.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5/);
   assert.match(pos, /ProductThumb src=\{p\.image\} size=\{32\}/);
+  assert.match(pos, /text-ink-500 xl:flex/);
 
   const cart = readUi('components/pos/CartTable.tsx');
   assert.match(cart, /px-2\.5 py-1/);
   assert.match(cart, /ProductThumb src=\{l\.product\.image\} size=\{28\}/);
+  assert.match(cart, /data-pos-joined-price-unit=""/);
+  assert.match(cart, /data-pos-hybrid-unit-label=""/);
+  assert.match(cart, /optionClassName="px-1\.5 text-\[11px\]"/);
 
   const switcher = readUi('components/layout/AnimatedSegmentedSwitch.tsx');
   assert.match(switcher, /hasCustomPx/);
   assert.match(switcher, /hasCustomText/);
+  assert.match(switcher, /fullWidth \? 'relative z-\[1\] truncate' : 'relative z-\[1\]'/);
 
   const checkout = readUi('components/pos/CheckoutPanel.tsx');
   assert.match(checkout, /data-pos-summary-strip=""/);
@@ -35,6 +40,6 @@ test('Wave 15 compact POS module layout: tightened header, cart density, unclipp
 
   const css = readUi('index.css');
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
-  assert.match(css, /minmax\(92px,\s*106px\)/);
+  assert.match(css, /var\(--cart-quantity-width,\s*144px\)\s*104px/);
   assert.match(css, /padding-top:\s*4px;\s*padding-bottom:\s*4px;/);
 });

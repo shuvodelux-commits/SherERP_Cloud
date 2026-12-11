@@ -93,7 +93,7 @@ export function AnimatedSegmentedSwitch<T extends string>({
                     transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.7 }}
                   />
                 )}
-                <span className="relative z-[1] truncate">{option.label}</span>
+                <span className={fullWidth ? 'relative z-[1] truncate' : 'relative z-[1]'}>{option.label}</span>
               </button>
             );
           })}

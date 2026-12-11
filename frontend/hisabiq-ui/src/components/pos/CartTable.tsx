@@ -302,42 +302,67 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                   onPrimaryEnter={()=>{if(factor>1){secondaryQtyRefs.current[l.key]?.focus();secondaryQtyRefs.current[l.key]?.select();}else searchRef.current?.focus();}}
                   onSecondaryBlur={()=>commitSecondary(l,false)}
                   onSecondaryEnter={()=>commitSecondary(l,true)}/>}</div>
-                <div data-cart-field={word('priceIn')}>{l.product.tileSpec?.enabled ? (
-                  <AppSelect label={text('Billing unit for ' + l.product.name, 'বিলিং একক: ' + l.product.name)}
+                <div data-cart-field={word('priceIn')}>{l.product.tileSpec?.enabled || units.length > 2 ? (
+                  <span data-pos-hybrid-unit-label="" className="px-2 text-xs font-medium text-ink-500" title={l.unit}>
+                    {l.product.tileSpec?.enabled
+                      ? (l.unit === 'Box' ? (l.product.tileSpec.boxUnitName || 'Box') : l.unit)
+                      : unitSymbol(l.unit)}
+                  </span>
+                ) : units.length === 2 ? (
+                  <AnimatedSegmentedSwitch
+                    label={word("unit")}
                     value={l.unit}
-                    options={[
-                      { value: 'Sqft', label: 'Sqft' },
-                      { value: 'Box', label: l.product.tileSpec.boxUnitName || 'Box' },
-                      { value: 'Pcs', label: 'Pcs' },
-                    ]}
-                    onChange={(next) => onUpdate(l.key, { unit: next })} />
-                ) : units.length > 1 ?
-                units.length > 2 ? (
-                  <AppSelect label={text('Sale unit for '+l.product.name,'বিক্রির একক: '+l.product.name)}
-                    value={l.unit} options={units.map(value=>({value,label:unitSymbol(value)}))} onChange={(next)=>onUpdate(l.key,{unit:next})}/>
-                ) :
-                <AnimatedSegmentedSwitch
-                  label={word("unit")}
-                  value={l.unit}
-                  onChange={(u) => onUpdate(l.key, { unit: u })}
-                  fullWidth
-                  optionClassName="px-1"
-                  options={units.map((u) => ({ value: u, label: unitSymbol(u), ariaLabel: u }))}
-                /> :
-
-                <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
-                }</div>
+                    onChange={(u) => onUpdate(l.key, { unit: u })}
+                    optionClassName="px-1.5 text-[11px]"
+                    options={units.map((u) => ({ value: u, label: unitSymbol(u), ariaLabel: u }))}
+                  />
+                ) : (
+                  <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
+                )}</div>
                 <div data-cart-field={word('price')}><div data-pos-price-field className="relative flex min-w-0 items-center gap-1">
-                  <div className="relative min-w-0 flex-1">
-                    <span className="pointer-events-none absolute left-2 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">৳</span>
-                    <NumericInput stepperCompact
-                      aria-label={text(`Price for ${l.product.name}`, `দাম: ${l.product.name}`)}
-                      value={l.price}
-                      inputMode="decimal"
-                      onChange={(e) => onUpdate(l.key, { price: e.target.value })}
-                      onKeyDown={backToSearch}
-                      className={`${cellInput} pl-6 pr-2`} />
-                  </div>
+                  {l.product.tileSpec?.enabled || units.length > 2 ? (
+                    <div data-pos-joined-price-unit="" className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-card focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20">
+                      <div className="relative min-w-0 flex-1">
+                        <span className="pointer-events-none absolute left-2 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                        <NumericInput stepperCompact
+                          aria-label={text(`Price for ${l.product.name}`, `দাম: ${l.product.name}`)}
+                          value={l.price}
+                          inputMode="decimal"
+                          onChange={(e) => onUpdate(l.key, { price: e.target.value })}
+                          onKeyDown={backToSearch}
+                          className="h-full w-full !rounded-none !border-0 !bg-transparent !shadow-none pl-5 pr-1 text-right text-sm text-ink focus:outline-none" />
+                      </div>
+                      <div className="w-[66px] shrink-0 border-l border-border bg-ink-50/50">
+                        <AppSelect
+                          compact
+                          label={l.product.tileSpec?.enabled
+                            ? text('Billing unit for ' + l.product.name, 'বিলিং একক: ' + l.product.name)
+                            : text('Sale unit for ' + l.product.name, 'বিক্রির একক: ' + l.product.name)}
+                          value={l.unit}
+                          options={l.product.tileSpec?.enabled
+                            ? [
+                                { value: 'Sqft', label: 'Sqft' },
+                                { value: 'Box', label: l.product.tileSpec.boxUnitName || 'Box' },
+                                { value: 'Pcs', label: 'Pcs' },
+                              ]
+                            : units.map(value => ({ value, label: unitSymbol(value) }))}
+                          onChange={(next) => onUpdate(l.key, { unit: next })}
+                          className="h-full [&>button]:h-full [&>button]:rounded-none [&>button]:border-0 [&>button]:bg-transparent [&>button]:px-1.5 [&>button]:text-[11px]"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="relative min-w-0 flex-1">
+                      <span className="pointer-events-none absolute left-2 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                      <NumericInput stepperCompact
+                        aria-label={text(`Price for ${l.product.name}`, `দাম: ${l.product.name}`)}
+                        value={l.price}
+                        inputMode="decimal"
+                        onChange={(e) => onUpdate(l.key, { price: e.target.value })}
+                        onKeyDown={backToSearch}
+                        className={`${cellInput} pl-6 pr-2`} />
+                    </div>
+                  )}
                   <button
                     type="button"
                     data-pos-cost-eye
