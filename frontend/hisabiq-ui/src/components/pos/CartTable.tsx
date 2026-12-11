@@ -5,7 +5,7 @@ import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {productUnitFactor} from '../../utils/unitChain';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
-import { AlertTriangle, Eye, GripVertical, ScanLine, X } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, GripVertical, ScanLine, X } from 'lucide-react';
 import { ProductCombobox } from './ProductCombobox';
 import { TileQuantityControl } from './TileQuantityControl';
 import { CompoundQuantityInput } from '../transactions/CompoundQuantityInput';
@@ -329,7 +329,8 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                 ) : (
                   <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
                 )}</div>
-                <div data-cart-field={word('price')}><div data-pos-price-field className="relative flex min-w-0 items-center gap-1">
+                <div data-cart-field={word('price')}><div data-pos-price-field className="min-w-0 space-y-1">
+                  <div className="flex min-w-0 items-center gap-1">
                   {l.product.tileSpec?.enabled || units.length > 2 ? (
                     <div data-pos-joined-price-unit="" className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-card focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20">
                       <div className="relative min-w-0 flex-1">
@@ -379,19 +380,23 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                     aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
                     aria-pressed={revealedPurchase === l.key}
                     onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
-                    className="flex size-6 shrink-0 items-center justify-center rounded text-helper hover:bg-ink-50 hover:text-teal-700">
-                    <Eye className="size-3.5" />
+                    className={`flex size-6 shrink-0 items-center justify-center rounded transition-colors ${
+                      revealedPurchase === l.key
+                        ? 'bg-primary/10 text-primary'
+                        : 'text-helper hover:bg-ink-50 hover:text-teal-700'
+                    }`}>
+                    {revealedPurchase === l.key ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                   </button>
-                  {revealedPurchase === l.key &&
-                  <div className="absolute right-0 top-full z-30 mt-1 w-max max-w-[min(300px,calc(100vw-16px))] whitespace-normal break-words rounded-md border border-border bg-card px-2 py-1.5 text-[11px] text-ink-600 shadow-pop">
+                  </div>
+                  {revealedPurchase === l.key && (
+                    <div data-pos-cost-inline="" data-table-helper="" className="px-1 text-right text-[11px] leading-snug text-ink-500">
                       {l.product.kind==='Bundle'
-                       ?<><span className="font-medium">{text('Package cost','প্যাকেজের কেনা খরচ')} · {text('estimated','আনুমানিক')}</span><span className="block">{taka(purchasePrice,purchasePrice%1?2:0)}/Set</span>
-                         <span className="block text-ink-400">{text('Current component lots; not realized sale cost','বর্তমান পণ্যের লট; বিক্রির চূড়ান্ত খরচ নয়')}</span>
-                         {bundleCost&&!bundleCost.costFromAvailableLots&&<span className="block text-warning">{text('Some component cost uses catalog estimate','কিছু পণ্যের আনুমানিক দাম ধরা হয়েছে')}</span>}
-                         {bundleCostPending&&<span role="note" className="block font-medium text-warning">{text('Sourced component cost is pending — profit is not final','পণ্যের কেনা দাম বাকি — লাভ এখনও নিশ্চিত নয়')}</span>}</>
-                       :<>{word('cost')} {taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}/{l.unit}</>}
+                       ?<><span className="font-medium text-ink-600">{text('Package cost','প্যাকেজের কেনা খরচ')} · {taka(purchasePrice,purchasePrice%1?2:0)}/Set</span>
+                         {bundleCost&&!bundleCost.costFromAvailableLots&&<span className="block text-warning">{text('Uses catalog estimate','আনুমানিক দাম ধরা হয়েছে')}</span>}
+                         {bundleCostPending&&<span role="note" className="block font-medium text-warning">{text('Sourced cost pending','কেনা দাম বাকি')}</span>}</>
+                       :<span className="tabular-nums">{word('cost')} <strong className="font-medium text-ink-700">{taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}</strong>/{unitSymbol(l.unit)}</span>}
                     </div>
-                  }
+                  )}
                 </div></div>
                 <span data-pos-line-total data-cart-field={word('total')} className="text-right text-sm font-semibold text-ink">
                   ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
