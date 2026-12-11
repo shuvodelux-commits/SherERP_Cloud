@@ -5,7 +5,7 @@ import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {productUnitFactor} from '../../utils/unitChain';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
-import { AlertTriangle, Eye, EyeOff, GripVertical, ScanLine, X } from 'lucide-react';
+import { AlertTriangle, Eye, GripVertical, ScanLine, X } from 'lucide-react';
 import { ProductCombobox } from './ProductCombobox';
 import { TileQuantityControl } from './TileQuantityControl';
 import { CompoundQuantityInput } from '../transactions/CompoundQuantityInput';
@@ -126,6 +126,11 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const secondaryQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [revealedPurchase, setRevealedPurchase] = useState<string | null>(null);
+  useEffect(() => {
+    if (!revealedPurchase) return;
+    const timer = window.setTimeout(() => setRevealedPurchase(null), 250);
+    return () => window.clearTimeout(timer);
+  }, [revealedPurchase]);
   const [serialLine, setSerialLine] = useState<CartLine | null>(null);
   const [shortageLine, setShortageLine] = useState<CartLine | null>(null);
   const [shortageComponent,setShortageComponent]=useState<{lineKey:string;productId:string}|null>(null);
@@ -192,8 +197,6 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
               : null;
             const recipe=l.product.kind==='Bundle'&&l.bundleRevision?getBundleVersion(l.product.id,l.bundleRevision):undefined;
             const bundleCost=recipe?priceBundleComponents(recipe.components,catalog,availableStockLots(),l.product.sellPrice):null;
-            const bundleCostPending=l.product.kind==='Bundle'&&Object.values(l.bundleSources??{}).some(source=>
-              source.mode==='Negative'||(source.mode==='Vendor'&&source.unitCost===null));
             const bundleAvailable=recipe?getBundleProjection(recipe,catalog,availableStockLots()).availableSets:0;
             const purchasePrice = l.product.kind==='Bundle' ? bundleCost?.componentPurchaseCost ?? 0 : factor > 1 ? l.product.purchasePrice * factor : l.product.purchasePrice;
             const units = unitsFor(l.product);
@@ -329,8 +332,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                 ) : (
                   <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
                 )}</div>
-                <div data-cart-field={word('price')}><div data-pos-price-field className="min-w-0 space-y-1">
-                  <div className="flex min-w-0 items-center gap-1">
+                <div data-cart-field={word('price')}><div data-pos-price-field className="relative flex min-w-0 items-center gap-1">
                   {l.product.tileSpec?.enabled || units.length > 2 ? (
                     <div data-pos-joined-price-unit="" className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-card focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20">
                       <div className="relative min-w-0 flex-1">
@@ -374,29 +376,27 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                         className={`${cellInput} pl-6 pr-2`} />
                     </div>
                   )}
-                  <button
-                    type="button"
-                    data-pos-cost-eye
-                    aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
-                    aria-pressed={revealedPurchase === l.key}
-                    onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
-                    className={`flex size-6 shrink-0 items-center justify-center rounded transition-colors ${
-                      revealedPurchase === l.key
-                        ? 'bg-primary/10 text-primary'
-                        : 'text-helper hover:bg-ink-50 hover:text-teal-700'
-                    }`}>
-                    {revealedPurchase === l.key ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                  </button>
+                  <div className="relative flex size-6 shrink-0 items-center justify-center">
+                    <button
+                      type="button"
+                      data-pos-cost-eye
+                      aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
+                      aria-pressed={revealedPurchase === l.key}
+                      onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
+                      className={`flex size-6 shrink-0 items-center justify-center rounded text-helper transition-colors hover:bg-ink-50 hover:text-teal-700 ${revealedPurchase === l.key ? 'opacity-0' : ''}`}>
+                      <Eye className="size-3.5" />
+                    </button>
+                    {revealedPurchase === l.key && (
+                      <span
+                        data-pos-cost-peek=""
+                        role="status"
+                        aria-live="polite"
+                        className="pointer-events-none absolute right-0 top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink shadow-card"
+                      >
+                        {taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}
+                      </span>
+                    )}
                   </div>
-                  {revealedPurchase === l.key && (
-                    <div data-pos-cost-inline="" data-table-helper="" className="px-1 text-right text-[11px] leading-snug text-ink-500">
-                      {l.product.kind==='Bundle'
-                       ?<><span className="font-medium text-ink-600">{text('Package cost','প্যাকেজের কেনা খরচ')} · {taka(purchasePrice,purchasePrice%1?2:0)}/Set</span>
-                         {bundleCost&&!bundleCost.costFromAvailableLots&&<span className="block text-warning">{text('Uses catalog estimate','আনুমানিক দাম ধরা হয়েছে')}</span>}
-                         {bundleCostPending&&<span role="note" className="block font-medium text-warning">{text('Sourced cost pending','কেনা দাম বাকি')}</span>}</>
-                       :<span className="tabular-nums">{word('cost')} <strong className="font-medium text-ink-700">{taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}</strong>/{unitSymbol(l.unit)}</span>}
-                    </div>
-                  )}
                 </div></div>
                 <span data-pos-line-total data-cart-field={word('total')} className="text-right text-sm font-semibold text-ink">
                   ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}

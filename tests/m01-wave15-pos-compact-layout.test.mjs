@@ -22,7 +22,9 @@ test('Wave 15 compact POS module layout: Title Case cart header, snug switchers,
   assert.match(cart, /data-pos-joined-price-unit=""/);
   assert.match(cart, /data-pos-tile-qty-readout=""/);
   assert.match(cart, /data-pos-hybrid-unit-label=""/);
-  assert.match(cart, /data-pos-cost-inline=""/);
+  assert.match(cart, /data-pos-cost-peek=""/);
+  assert.match(cart, /setTimeout\(\(\) => setRevealedPurchase\(null\), 250\)/);
+  assert.doesNotMatch(cart, /data-pos-cost-inline=""/);
   assert.doesNotMatch(cart, /absolute right-0 top-full z-30/);
   assert.match(cart, /optionClassName="px-1\.5 text-\[11px\]"/);
   assert.doesNotMatch(cart, /data-cart-header[^>]*uppercase/);
