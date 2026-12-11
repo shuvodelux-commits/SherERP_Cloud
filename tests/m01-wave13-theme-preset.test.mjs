@@ -8,21 +8,25 @@ const readUi = (rel) => readFileSync(
 );
 
 test('Wave 13 Shadcn Cobalt Neutral (b1ZOMGTQW) theme preset: palette store, TopBar switcher, and Light/Dark CSS token overrides', async () => {
-  // 1. ThemePicker exposes Color theme switcher (HisabIQ Teal vs Cobalt Neutral)
+  // 1. ThemePicker exposes Color theme switcher (HisabIQ Teal, Cobalt Neutral, Corporate Blue)
   const picker = readUi('components/layout/ThemePicker.tsx');
   assert.match(picker, /useThemePalette/);
   assert.match(picker, /data-theme-palette-picker/);
   assert.match(picker, /Cobalt Neutral/);
+  assert.match(picker, /Corporate Blue/);
 
   // 2. AppShell imports theme-presets.css and syncs palette
   const appShell = readUi('components/layout/AppShell.tsx');
   assert.match(appShell, /import ['"]\.\.\/\.\.\/styles\/theme-presets\.css['"]/);
   assert.match(appShell, /useThemePalette/);
 
-  // 3. theme-presets.css defines Light and Dark RGB-channel overrides for data-palette="cobalt"
+  // 3. theme-presets.css defines Light and Dark RGB-channel overrides for cobalt & corporate presets
   const css = readUi('styles/theme-presets.css');
   assert.match(css, /:root\[data-palette="cobalt"\]/);
   assert.match(css, /:root\.dark\[data-palette="cobalt"\]/);
+  assert.match(css, /:root\[data-palette="corporate"\]/);
+  assert.match(css, /:root\.dark\[data-palette="corporate"\]/);
+  assert.match(css, /--radius:\s*0\.45rem;/);
   assert.match(css, /--color-primary:\s*20 71 230;/);
   assert.match(css, /--color-background:\s*255 255 255;/);
   assert.match(css, /--color-background:\s*24 24 27;/);

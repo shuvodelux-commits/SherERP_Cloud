@@ -1,13 +1,17 @@
-export type ThemePalette = 'default' | 'cobalt';
+export type ThemePalette = 'default' | 'cobalt' | 'corporate';
 
 const STORAGE_KEY = 'hisabiq-theme-palette-v1';
+const VALID_PALETTES: readonly ThemePalette[] = ['default', 'cobalt', 'corporate'];
 const listeners = new Set<() => void>();
+
+function normalizePalette(raw: unknown): ThemePalette {
+  return VALID_PALETTES.includes(raw as ThemePalette) ? (raw as ThemePalette) : 'default';
+}
 
 function readStoredPalette(): ThemePalette {
   if (typeof window === 'undefined') return 'default';
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw === 'cobalt' ? 'cobalt' : 'default';
+    return normalizePalette(window.localStorage.getItem(STORAGE_KEY));
   } catch {
     return 'default';
   }
@@ -32,7 +36,7 @@ export function getThemePalette(): ThemePalette {
 }
 
 export function setThemePalette(next: ThemePalette): void {
-  const normalized: ThemePalette = next === 'cobalt' ? 'cobalt' : 'default';
+  const normalized: ThemePalette = normalizePalette(next);
   if (normalized === currentPalette) {
     syncDomPalette(normalized);
     return;
