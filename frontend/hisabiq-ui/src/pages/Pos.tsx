@@ -806,15 +806,15 @@ export function Pos() {
     else setCompletedLifecycle(source);
   };
   return (
-    <div className="pos-screen mx-auto max-w-[1440px] min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div data-pos-compact="" className="pos-screen mx-auto max-w-[1440px] min-w-0 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
-          <h1 className="text-xl font-semibold tracking-tight">{text(pageTitle,pageTitleBn)}</h1>
-          {showHelper && <span className="font-bn text-sm text-ink-500">{pageTitleBn}</span>}
+          <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{text(pageTitle,pageTitleBn)}</h1>
+          {showHelper && <span className="font-bn text-xs text-ink-500 sm:text-sm">{pageTitleBn}</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {moduleSettingsAction}
-          <div className="hidden items-center gap-3 rounded-lg border border-border bg-card px-3 py-1.5 text-[11.5px] text-ink-500 md:flex">
+          <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 md:flex">
             <Keyboard className="size-3.5" aria-hidden="true" />
             {[
             ['F2', text('Search','খুঁজুন')],
@@ -923,8 +923,8 @@ export function Pos() {
         </div>
       )}
 
-      <div data-pos-layout className="pos-columns grid min-w-0 grid-cols-1 gap-4">
-        <div className="min-w-0 space-y-4">
+      <div data-pos-layout className="pos-columns grid min-w-0 grid-cols-1 gap-3">
+        <div className="min-w-0 space-y-2.5">
           <CartTable
             lines={cart.lines}
             lastAdded={cart.lastAdded}
@@ -937,23 +937,23 @@ export function Pos() {
           
 
           <section aria-labelledby="quick-items">
-            <div className="mb-2 flex items-center justify-between">
-              <h2 id="quick-items" className="text-sm font-semibold text-ink">
-                {text('Quick items','দ্রুত যোগ')}{showHelper && <span className="font-bn font-normal text-ink-500"> · দ্রুত যোগ</span>}
+            <div className="mb-1.5 flex items-center justify-between">
+              <h2 id="quick-items" className="text-xs font-semibold uppercase tracking-wider text-ink-600">
+                {text('Quick items','দ্রুত যোগ')}{showHelper && <span className="font-bn font-normal normal-case tracking-normal text-ink-500"> · দ্রুত যোগ</span>}
               </h2>
-              <span className="text-xs text-ink-500">{text('Tap to add','যোগ করতে চাপুন')}</span>
+              <span className="text-[11px] text-ink-500">{text('Tap to add','যোগ করতে চাপুন')}</span>
             </div>
-            <div className="grid grid-cols-1 gap-2 min-[375px]:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+            <div className="grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
               {getQuickItems(previewCatalog).map((p) =>
               <button
                 key={p.id}
                 onClick={() => cart.addProduct(p)}
-                className="group flex items-center gap-2.5 rounded-xl border border-border bg-card p-2.5 text-left shadow-card transition-colors hover:border-teal-300 hover:bg-teal-50/40 active:scale-[0.99]">
+                className="group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-left shadow-card transition-colors hover:border-teal-300 hover:bg-teal-50/40 active:scale-[0.99]">
                 
-                  <ProductThumb src={p.image} size={40} />
+                  <ProductThumb src={p.image} size={32} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] font-medium text-ink">{p.name}</span>
-                    <span className="flex flex-wrap gap-x-1 text-xs text-ink-500">
+                    <span className="block truncate text-[12.5px] font-medium leading-tight text-ink">{p.name}</span>
+                    <span className="flex flex-wrap gap-x-1 text-[11px] text-ink-500">
                       {(() => {
                         const offer = activeOfferFor(p.id, productOffers);
                         const displayUnit = p.stockViewUnit ?? p.altUnit?.unit ?? p.unit;

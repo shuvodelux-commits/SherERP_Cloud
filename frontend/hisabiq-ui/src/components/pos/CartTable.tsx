@@ -74,7 +74,7 @@ function SortableCartRow({
       dragMomentum={false}
       data-testid="pos-cart-row" data-cart-row="sale" data-compound={productUnitFactor(line.product,line.unit)>1}
       data-line-key={line.key}
-      className={`${rowGrid} relative bg-card px-3 py-1.5`}
+      className={`${rowGrid} relative bg-card px-2.5 py-1`}
       initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={reduceMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
@@ -169,7 +169,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
       tabIndex={cartOverflows ? 0 : undefined}
       className="overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-      <div data-cart-header className={`${activeGrid} border-b border-border px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-ink-400`}>
+      <div data-cart-header className={`${activeGrid} border-b border-border px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-ink-400`}>
         <span className="text-right">#</span>
         <span>{word('product')}</span>
         <span className="text-right">{word("quantity")}</span>
@@ -203,10 +203,10 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
             const staleRecipe=l.product.kind==='Bundle'&&(!recipe||getBundleVersion(l.product.id)?.revision!==l.bundleRevision);
             return (
               <SortableCartRow key={l.key} line={l} index={i} count={lines.length} onMove={onMove} rowGrid={activeGrid}>
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <ProductThumb src={l.product.image} size={32} />
+                <div className="flex min-w-0 items-center gap-2">
+                  <ProductThumb src={l.product.image} size={28} />
                   <div className="min-w-0">
-                    <p className="truncate text-[13.5px] font-medium text-ink">{l.product.name}</p>
+                    <p className="truncate text-[13px] font-medium leading-tight text-ink">{l.product.name}</p>
                     <p data-table-helper="" title={`${l.product.nameBn ?? ''} · ${l.product.category} · ${formatStock(l.product)}`} className="truncate text-[11px] text-ink-500">
                       {language!=='English' && l.product.nameBn && <span className="font-bn">{l.product.nameBn} · </span>}
                       {l.product.category}{l.product.kind==='Bundle'?text(` · Package · ${bundleAvailable} Set available`,` · প্যাকেজ · ${bundleAvailable} Set পাওয়া যায়`):l.product.kind === 'Service' ? ` · ${word('service')}` : l.product.expiry?.enabled ? ` · ${word('sellable')} ${formatStock({ ...l.product, stock: productStockBreakdown(l.product, stockLots).sellable })}` : ` · ${word('stock')} ${formatStock(l.product)}`}
@@ -374,7 +374,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
           })}
           </AnimatePresence>
         </Reorder.Group>
-        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-3 py-2`}>
+        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-2.5 py-1.5`}>
           <span className="pr-3 text-right text-sm text-teal-600">{lines.length + 1}.</span>
           <ProductCombobox localizeMetadata posKeyboardSafety ref={searchRef} products={catalog} onSelect={onAdd} />
           <span className="pr-2 text-right text-sm text-helper">{word("qty")}</span>
@@ -387,7 +387,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
       </div>
 
       {lines.length === 0 &&
-      <p className="border-t border-border px-4 py-6 text-center text-sm text-ink-500">
+      <p className="border-t border-border px-4 py-4 text-center text-sm text-ink-500">
           {word("cartEmpty")}
         </p>
       }

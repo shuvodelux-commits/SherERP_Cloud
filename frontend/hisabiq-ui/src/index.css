@@ -231,10 +231,10 @@
 /* Two columns only when there is enough room for a real table beside checkout. */
 @container pos-screen (min-width: 1056px) {
   [data-pos-layout] {
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 332px;
     align-items: start;
   }
-  [data-pos-checkout] { position: sticky; top: 72px; align-self: start; }
+  [data-pos-checkout] { position: sticky; top: 64px; align-self: start; }
   [data-pos-checkout] [data-pos-customer-fields] { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -247,7 +247,7 @@
     gap: 6px;
   }
   [data-cart-kind="sale"] [data-cart-header] { display: grid; }
-  [data-cart-kind="sale"] [data-cart-row] { padding-top: 6px; padding-bottom: 6px; }
+  [data-cart-kind="sale"] [data-cart-row] { padding-top: 4px; padding-bottom: 4px; }
   [data-cart-kind="sale"] [data-cart-row] > * { grid-column: auto; grid-row: auto; }
   [data-cart-kind="sale"] [data-cart-row] > [data-cart-field] { display: contents; }
   [data-cart-kind="sale"] [data-cart-row] > [data-cart-field]::before { content: none; }

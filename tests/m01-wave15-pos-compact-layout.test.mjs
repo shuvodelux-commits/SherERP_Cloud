@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const readUi = (rel) => readFileSync(
+  new URL(`../frontend/hisabiq-ui/src/${rel}`, import.meta.url),
+  'utf8',
+);
+
+test('Wave 15 compact POS module layout: tightened header, cart density, quick items grid, and above-the-fold checkout panel', () => {
+  const pos = readUi('pages/Pos.tsx');
+  assert.match(pos, /data-pos-compact=""/);
+  assert.match(pos, /space-y-2\.5/);
+  assert.match(pos, /grid-cols-2 gap-1\.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5/);
+  assert.match(pos, /ProductThumb src=\{p\.image\} size=\{32\}/);
+
+  const cart = readUi('components/pos/CartTable.tsx');
+  assert.match(cart, /px-2\.5 py-1/);
+  assert.match(cart, /ProductThumb src=\{l\.product\.image\} size=\{28\}/);
+
+  const checkout = readUi('components/pos/CheckoutPanel.tsx');
+  assert.match(checkout, /data-pos-summary-strip=""/);
+  assert.match(checkout, /grid grid-cols-3 gap-1\.5 rounded-lg bg-ink-50/);
+  assert.match(checkout, /text-2xl font-semibold leading-tight tracking-tight/);
+  assert.match(checkout, /h-10 w-full gap-2 px-3 text-sm font-semibold/);
+
+  const css = readUi('index.css');
+  assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
+  assert.match(css, /padding-top:\s*4px;\s*padding-bottom:\s*4px;/);
+});
