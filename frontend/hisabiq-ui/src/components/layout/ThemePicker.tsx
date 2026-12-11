@@ -13,7 +13,6 @@ const options = [
 
 const paletteOptions: Array<{ value: ThemePalette; label: string; labelBn: string; swatch: string }> = [
   { value: 'default', label: 'HisabIQ Teal', labelBn: 'হিসাবআইকিউ টিল', swatch: 'rgb(13 124 116)' },
-  { value: 'cobalt', label: 'Cobalt Neutral', labelBn: 'কোবাল্ট নীল', swatch: 'rgb(20 71 230)' },
   { value: 'corporate', label: 'Corporate Blue', labelBn: 'কর্পোরেট নীল', swatch: 'rgb(29 78 216)' },
   { value: 'zinc', label: 'Zinc Neutral', labelBn: 'জিঙ্ক নিউট্রাল', swatch: 'rgb(24 24 27)' }
 ];

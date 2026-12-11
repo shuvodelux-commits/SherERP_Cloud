@@ -7,24 +7,23 @@ const readUi = (rel) => readFileSync(
   'utf8',
 );
 
-test('Wave 13 Shadcn Cobalt Neutral (b1ZOMGTQW) theme preset: palette store, TopBar switcher, and Light/Dark CSS token overrides', async () => {
-  // 1. ThemePicker exposes Color theme switcher (HisabIQ Teal, Cobalt Neutral, Corporate Blue)
+test('Wave 13 Shadcn theme presets (Corporate Blue & Zinc Neutral): palette store, TopBar switcher, and Light/Dark CSS token overrides', async () => {
+  // 1. ThemePicker exposes Color theme switcher (HisabIQ Teal, Corporate Blue, Zinc Neutral) with only one blue
   const picker = readUi('components/layout/ThemePicker.tsx');
   assert.match(picker, /useThemePalette/);
   assert.match(picker, /data-theme-palette-picker/);
-  assert.match(picker, /Cobalt Neutral/);
   assert.match(picker, /Corporate Blue/);
   assert.match(picker, /Zinc Neutral/);
+  assert.doesNotMatch(picker, /Cobalt Neutral/);
 
   // 2. AppShell imports theme-presets.css and syncs palette
   const appShell = readUi('components/layout/AppShell.tsx');
   assert.match(appShell, /import ['"]\.\.\/\.\.\/styles\/theme-presets\.css['"]/);
   assert.match(appShell, /useThemePalette/);
 
-  // 3. theme-presets.css defines Light and Dark RGB-channel overrides for cobalt, corporate & zinc presets
+  // 3. theme-presets.css defines Light and Dark RGB-channel overrides for corporate & zinc presets
   const css = readUi('styles/theme-presets.css');
-  assert.match(css, /:root\[data-palette="cobalt"\]/);
-  assert.match(css, /:root\.dark\[data-palette="cobalt"\]/);
+  assert.doesNotMatch(css, /:root\[data-palette="cobalt"\]/);
   assert.match(css, /:root\[data-palette="corporate"\]/);
   assert.match(css, /:root\.dark\[data-palette="corporate"\]/);
   assert.match(css, /:root\[data-palette="zinc"\]/);
@@ -53,16 +52,22 @@ test('Wave 13 Shadcn Cobalt Neutral (b1ZOMGTQW) theme preset: palette store, Top
 
     let notified = 0;
     const unsub = mod.subscribeThemePalette(() => { notified += 1; });
-    mod.setThemePalette('cobalt');
-    assert.equal(mod.getThemePalette(), 'cobalt');
-    assert.equal(mockDoc.documentElement.dataset.palette, 'cobalt');
-    assert.equal(store.get('hisabiq-theme-palette-v1'), 'cobalt');
+    mod.setThemePalette('corporate');
+    assert.equal(mod.getThemePalette(), 'corporate');
+    assert.equal(mockDoc.documentElement.dataset.palette, 'corporate');
+    assert.equal(store.get('hisabiq-theme-palette-v1'), 'corporate');
     assert.equal(notified, 1);
+
+    mod.setThemePalette('zinc');
+    assert.equal(mod.getThemePalette(), 'zinc');
+    assert.equal(mockDoc.documentElement.dataset.palette, 'zinc');
+    assert.equal(store.get('hisabiq-theme-palette-v1'), 'zinc');
+    assert.equal(notified, 2);
 
     mod.setThemePalette('default');
     assert.equal(mod.getThemePalette(), 'default');
     assert.equal(mockDoc.documentElement.dataset.palette, undefined);
-    assert.equal(notified, 2);
+    assert.equal(notified, 3);
     unsub();
   } finally {
     globalThis.window = prevWin;
