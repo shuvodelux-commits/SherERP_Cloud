@@ -259,3 +259,128 @@
 :root[data-palette="corporate"] .rounded-md {
   border-radius: 0.35rem;
 }
+
+/* Shadcn Zinc Neutral theme preset: Monochrome Zinc with crisp black/white primary & vivid charts (0.5rem radius) */
+:root[data-palette="zinc"],
+:root[data-palette="zinc"] .theme-light {
+  --color-background: 255 255 255;
+  --color-foreground: 9 9 11;
+  --color-card: 255 255 255;
+  --color-popover: 255 255 255;
+  --color-primary: 24 24 27;
+  --color-primary-hover: 39 39 42;
+  --color-primary-foreground: 250 250 250;
+  --color-secondary: 244 244 245;
+  --color-muted: 244 244 245;
+  --color-muted-foreground: 113 113 122;
+  --color-helper: 113 113 122;
+  --color-accent: 244 244 245;
+  --color-accent-foreground: 24 24 27;
+  --color-border: 228 228 231;
+  --color-input: 228 228 231;
+  --color-ring: 24 24 27;
+  --color-inverse: 24 24 27;
+  --color-inverse-foreground: 250 250 250;
+  --color-ink: 9 9 11;
+  --color-ink-900: 9 9 11;
+  --color-ink-800: 24 24 27;
+  --color-ink-700: 39 39 42;
+  --color-ink-600: 63 63 70;
+  --color-ink-500: 113 113 122;
+  --color-ink-400: 161 161 170;
+  --color-ink-300: 212 212 216;
+  --color-ink-200: 228 228 231;
+  --color-ink-100: 244 244 245;
+  --color-ink-50: 250 250 250;
+  /* Map accent teal tokens onto monochrome Zinc so tabs, badges, links, and focus rings stay clean neutral */
+  --color-teal: 24 24 27;
+  --color-teal-900: 9 9 11;
+  --color-teal-800: 24 24 27;
+  --color-teal-700: 24 24 27;
+  --color-teal-600: 39 39 42;
+  --color-teal-500: 63 63 70;
+  --color-teal-400: 113 113 122;
+  --color-teal-300: 161 161 170;
+  --color-teal-200: 212 212 216;
+  --color-teal-100: 228 228 231;
+  --color-teal-50: 244 244 245;
+  --color-mint: 113 113 122;
+  --color-danger: 239 68 68;
+  --color-danger-bg: 254 242 242;
+  --color-danger-solid: 239 68 68;
+  --color-chart-1: 231 110 80;
+  --color-chart-2: 42 157 144;
+  --color-chart-3: 39 71 84;
+  --color-chart-4: 232 196 104;
+  --color-chart-5: 244 164 98;
+  --color-chart-6: 113 113 122;
+  --sidebar: rgb(250 250 250);
+  --sidebar-primary: rgb(24 24 27);
+  --sidebar-primary-foreground: rgb(250 250 250);
+  --sidebar-accent: rgb(244 244 245);
+  --sidebar-accent-foreground: rgb(24 24 27);
+  --sidebar-border: rgb(228 228 231);
+  --sidebar-ring: rgb(24 24 27);
+  --radius: 0.5rem;
+}
+
+:root.dark[data-palette="zinc"] {
+  --color-background: 24 24 27;
+  --color-foreground: 250 250 250;
+  --color-card: 32 32 37;
+  --color-popover: 32 32 37;
+  --color-primary: 250 250 250;
+  --color-primary-hover: 228 228 231;
+  --color-primary-foreground: 24 24 27;
+  --color-secondary: 44 44 51;
+  --color-muted: 44 44 51;
+  --color-muted-foreground: 161 161 170;
+  --color-helper: 161 161 170;
+  --color-accent: 44 44 51;
+  --color-accent-foreground: 250 250 250;
+  --color-border: 58 58 66;
+  --color-input: 74 74 84;
+  --color-ring: 212 212 216;
+  --color-inverse: 250 250 250;
+  --color-inverse-foreground: 24 24 27;
+  --color-ink: 250 250 250;
+  --color-ink-900: 250 250 250;
+  --color-ink-800: 228 228 231;
+  --color-ink-700: 212 212 216;
+  --color-ink-600: 185 185 196;
+  --color-ink-500: 161 161 170;
+  --color-ink-400: 135 135 148;
+  --color-ink-300: 96 96 108;
+  --color-ink-200: 63 63 70;
+  --color-ink-100: 44 44 51;
+  --color-ink-50: 39 39 44;
+  --color-teal: 244 244 245;
+  --color-teal-900: 250 250 250;
+  --color-teal-800: 244 244 245;
+  --color-teal-700: 228 228 231;
+  --color-teal-600: 212 212 216;
+  --color-teal-500: 161 161 170;
+  --color-teal-400: 161 161 170;
+  --color-teal-300: 113 113 122;
+  --color-teal-200: 82 82 91;
+  --color-teal-100: 63 63 70;
+  --color-teal-50: 44 44 51;
+  --color-mint: 212 212 216;
+  --color-danger: 248 113 113;
+  --color-danger-bg: 69 26 29;
+  --color-danger-solid: 185 28 28;
+  --color-chart-1: 38 98 217;
+  --color-chart-2: 46 184 138;
+  --color-chart-3: 232 140 48;
+  --color-chart-4: 175 87 219;
+  --color-chart-5: 226 54 112;
+  --color-chart-6: 161 161 170;
+  --sidebar: rgb(28 28 33);
+  --sidebar-primary: rgb(250 250 250);
+  --sidebar-primary-foreground: rgb(24 24 27);
+  --sidebar-accent: rgb(44 44 51);
+  --sidebar-accent-foreground: rgb(250 250 250);
+  --sidebar-border: rgb(58 58 66);
+  --sidebar-ring: rgb(212 212 216);
+  --radius: 0.5rem;
+}
