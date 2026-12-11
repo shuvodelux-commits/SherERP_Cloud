@@ -16,7 +16,8 @@ test('Wave 15 compact POS module layout: Title Case cart header, snug switchers,
   assert.match(pos, /text-ink-500 xl:flex/);
 
   const cart = readUi('components/pos/CartTable.tsx');
-  assert.match(cart, /px-2\.5 py-1/);
+  assert.match(cart, /px-3\.5 py-1\.5/);
+  assert.match(cart, /px-3\.5 py-2\.5/);
   assert.match(cart, /ProductThumb src=\{l\.product\.image\} size=\{28\}/);
   assert.match(cart, /data-pos-joined-price-unit=""/);
   assert.match(cart, /data-pos-tile-qty-readout=""/);
@@ -40,7 +41,7 @@ test('Wave 15 compact POS module layout: Title Case cart header, snug switchers,
   const checkout = readUi('components/pos/CheckoutPanel.tsx');
   assert.match(checkout, /data-pos-summary-strip=""/);
   assert.match(checkout, /grid grid-cols-3 gap-1\.5 rounded-lg bg-ink-50/);
-  assert.match(checkout, /data-pos-payable className="border-y border-border px-2\.5 py-2 text-ink"/);
+  assert.match(checkout, /data-pos-payable className="border-y border-primary\/20 bg-primary\/\[0\.08\] px-3 py-2\.5 text-ink"/);
   assert.match(checkout, /AmountInWordsDisplay amount=\{totals\.total\} variant="plain"/);
   assert.match(checkout, /optionClassName="w-8 px-0"/);
   assert.match(checkout, /h-10 w-full gap-2 px-3 text-sm font-semibold/);
@@ -50,7 +51,7 @@ test('Wave 15 compact POS module layout: Title Case cart header, snug switchers,
 
   const css = readUi('index.css');
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
-  assert.match(css, /var\(--cart-quantity-width,\s*144px\)\s*104px/);
+  assert.match(css, /44px minmax\(130px, 1fr\) var\(--cart-quantity-width, 144px\) 104px/);
   assert.match(css, /\[data-cart-kind="sale"\]:has\(\[data-tile-qty-control\]\)\s*\{\s*--cart-quantity-width:\s*224px;\s*\}/);
-  assert.match(css, /padding-top:\s*4px;\s*padding-bottom:\s*4px;/);
+  assert.match(css, /padding-top:\s*6px;\s*padding-bottom:\s*6px;/);
 });

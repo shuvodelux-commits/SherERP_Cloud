@@ -256,12 +256,12 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <Row muted label={language === "Bangla" ? (totals.roundingLabel ? "রাউন্ডিং" : word("rounding")) : (totals.roundingLabel || word("rounding"))} value={`${totals.rounding >= 0 ? '+' : '−'}৳${formatNumber(Math.abs(totals.rounding), totals.rounding % 1 ? 2 : 0)}`} />
       </div>
 
-      <div data-pos-payable className="border-y border-border px-2.5 py-2 text-ink">
+      <div data-pos-payable className="border-y border-primary/20 bg-primary/[0.08] px-3 py-2.5 text-ink">
         <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[13px] font-medium text-ink-600">
-            {word("totalPayable")} {showHelper && <span className="font-bn text-xs font-normal text-ink-500">· মোট</span>}
+          <span className="text-[13px] font-semibold text-primary">
+            {word("totalPayable")} {showHelper && <span className="font-bn text-xs font-normal text-primary/75">· মোট</span>}
           </span>
-          <p className="text-right text-xl font-bold leading-tight tracking-tight text-ink">{taka(totals.total)}</p>
+          <p className="text-right text-xl font-bold leading-tight tracking-tight text-primary">{taka(totals.total)}</p>
         </div>
         <AmountInWordsDisplay amount={totals.total} variant="plain" language={language} label={text('In words','কথায়')} />
       </div>

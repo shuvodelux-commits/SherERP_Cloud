@@ -45,8 +45,8 @@ type CartTableProps = {
   searchRef: React.RefObject<HTMLInputElement>;
 };
 
-const defaultGrid = 'grid min-w-0 grid-cols-[36px_minmax(130px,1fr)_160px_96px_164px_108px_28px] items-center gap-1.5';
-const tileGrid = 'grid min-w-0 grid-cols-[36px_minmax(140px,1fr)_224px_96px_152px_104px_28px] items-center gap-1.5';
+const defaultGrid = 'grid min-w-0 grid-cols-[44px_minmax(130px,1fr)_160px_96px_164px_108px_28px] items-center gap-1.5';
+const tileGrid = 'grid min-w-0 grid-cols-[44px_minmax(140px,1fr)_224px_96px_152px_104px_28px] items-center gap-1.5';
 
 const cellInput =
 'h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-sm text-ink hover:border-border focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20';
@@ -74,7 +74,7 @@ function SortableCartRow({
       dragMomentum={false}
       data-testid="pos-cart-row" data-cart-row="sale" data-compound={productUnitFactor(line.product,line.unit)>1}
       data-line-key={line.key}
-      className={`${rowGrid} relative bg-card px-2.5 py-1`}
+      className={`${rowGrid} relative bg-card px-3.5 py-1.5`}
       initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={reduceMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
@@ -82,8 +82,8 @@ function SortableCartRow({
       data-cart-motion={reduceMotion ? 'reduced' : 'normal'}
       whileDrag={{ zIndex: 20, boxShadow: '0 4px 16px rgba(15, 23, 42, 0.13)' }}
     >
-      <div className="flex items-center justify-end gap-1">
-        <span className="text-right text-sm text-ink-400">{index + 1}.</span>
+      <div className="flex items-center justify-start gap-0.5">
+        <span className="min-w-[16px] text-left text-xs font-medium tabular-nums text-ink-400">{index + 1}.</span>
         <button
           type="button"
           data-testid="pos-drag-handle"
@@ -98,7 +98,7 @@ function SortableCartRow({
             onMove(line.key, event.key === 'ArrowUp' ? -1 : 1);
           }}
           style={{ touchAction: 'none' }}
-          className="flex size-7 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500"
+          className="flex size-6 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500"
         >
           <GripVertical className="size-4" aria-hidden="true" />
         </button>
@@ -169,8 +169,8 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
       tabIndex={cartOverflows ? 0 : undefined}
       className="overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-      <div data-cart-header className={`${activeGrid} border-b border-border px-2.5 py-1.5 text-xs font-medium text-ink-500`}>
-        <span className="text-right">#</span>
+      <div data-cart-header className={`${activeGrid} border-b border-border px-3.5 py-2.5 text-xs font-medium text-ink-500`}>
+        <span className="text-left">#</span>
         <span>{word('product')}</span>
         <span className="text-right">{word('qty')}</span>
         <span>{word('priceIn')}</span>
@@ -409,8 +409,8 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
           })}
           </AnimatePresence>
         </Reorder.Group>
-        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-2.5 py-1.5`}>
-          <span className="pr-3 text-right text-sm text-teal-600">{lines.length + 1}.</span>
+        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-3.5 py-2`}>
+          <span className="text-left text-xs font-medium tabular-nums text-teal-600">{lines.length + 1}.</span>
           <ProductCombobox localizeMetadata posKeyboardSafety ref={searchRef} products={catalog} onSelect={onAdd} />
           <span className="pr-2 text-right text-sm text-helper">{word("qty")}</span>
           <span className="px-2 text-sm text-helper">{word("unit")}</span>

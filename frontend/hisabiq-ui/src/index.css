@@ -243,11 +243,11 @@
   [data-cart-kind="sale"] [data-cart-header],
   [data-cart-kind="sale"] [data-cart-row],
   [data-cart-kind="sale"] [data-cart-add] {
-    grid-template-columns: 36px minmax(130px, 1fr) minmax(150px, 168px) minmax(92px, 106px) minmax(158px, 174px) minmax(104px, 126px) 28px;
+    grid-template-columns: 44px minmax(130px, 1fr) minmax(150px, 168px) minmax(92px, 106px) minmax(158px, 174px) minmax(104px, 126px) 28px;
     gap: 6px;
   }
   [data-cart-kind="sale"] [data-cart-header] { display: grid; }
-  [data-cart-kind="sale"] [data-cart-row] { padding-top: 4px; padding-bottom: 4px; }
+  [data-cart-kind="sale"] [data-cart-row] { padding-top: 6px; padding-bottom: 6px; }
   [data-cart-kind="sale"] [data-cart-row] > * { grid-column: auto; grid-row: auto; }
   [data-cart-kind="sale"] [data-cart-row] > [data-cart-field] { display: contents; }
   [data-cart-kind="sale"] [data-cart-row] > [data-cart-field]::before { content: none; }
@@ -843,7 +843,7 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
 [data-cart-kind]:has([data-unit-count="4"]) { --cart-quantity-width: 304px; }
 @container pos-cart (min-width: 1000px) {
   [data-cart-kind="sale"]:has([data-multi-quantity]) :is([data-cart-header], [data-cart-row], [data-cart-add]) {
-    grid-template-columns: 36px minmax(130px, 1fr) var(--cart-quantity-width) 104px minmax(174px, 196px) 108px 28px;
+    grid-template-columns: 44px minmax(130px, 1fr) var(--cart-quantity-width) 104px minmax(174px, 196px) 108px 28px;
   }
 }
 @container purchase-cart (min-width: 1080px) {
@@ -896,8 +896,8 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
   :root [data-cart-kind="sale"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
     /* Routine two-unit rows fit the desktop cart with unclipped 2-unit switchers.
        Wider 3/4-unit chains retain their larger quantity budget and scroll inside the cart. */
-    min-width: calc(648px + var(--cart-quantity-width, 144px)) !important;
-    grid-template-columns: 36px minmax(130px, 1fr) var(--cart-quantity-width, 144px) 104px minmax(160px, 184px) minmax(72px, max-content) 28px;
+    min-width: calc(656px + var(--cart-quantity-width, 144px)) !important;
+    grid-template-columns: 44px minmax(130px, 1fr) var(--cart-quantity-width, 144px) 104px minmax(160px, 184px) minmax(72px, max-content) 28px;
   }
   :root [data-cart-kind="purchase"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
     min-width: calc(752px + var(--cart-quantity-width, 162px)) !important;
@@ -907,7 +907,7 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
     grid-template-rows: auto; gap: 6px; align-items: center;
   }
   :root :is([data-cart-kind="sale"], [data-cart-kind="purchase"]) [data-cart-header] { display: grid; }
-  :root :is([data-cart-kind="sale"], [data-cart-kind="purchase"]) [data-cart-row] { padding-top: 4px; padding-bottom: 4px; }
+  :root :is([data-cart-kind="sale"], [data-cart-kind="purchase"]) [data-cart-row] { padding-top: 6px; padding-bottom: 6px; }
   :root :is([data-cart-kind="sale"], [data-cart-kind="purchase"]) [data-cart-row] > :nth-child(n) { grid-column: auto; grid-row: auto; }
   :root :is([data-cart-kind="sale"], [data-cart-kind="purchase"]) [data-cart-row] > [data-cart-field] { display: contents; }
   :root :is([data-cart-kind="sale"], [data-cart-kind="purchase"]) [data-cart-row] > [data-cart-field]::before { content: none; display: none; }
