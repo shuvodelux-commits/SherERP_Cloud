@@ -13,27 +13,25 @@ test('Wave 13 Shadcn theme presets (Corporate Blue & Zinc Neutral): palette stor
   assert.match(picker, /useThemePalette/);
   assert.match(picker, /data-theme-palette-picker/);
   assert.match(picker, /Corporate Blue/);
-  assert.match(picker, /Slate Blue/);
   assert.match(picker, /Zinc Neutral/);
   assert.doesNotMatch(picker, /Cobalt Neutral/);
+  assert.doesNotMatch(picker, /Slate Blue/);
 
   // 2. AppShell imports theme-presets.css and syncs palette
   const appShell = readUi('components/layout/AppShell.tsx');
   assert.match(appShell, /import ['"]\.\.\/\.\.\/styles\/theme-presets\.css['"]/);
   assert.match(appShell, /useThemePalette/);
 
-  // 3. theme-presets.css defines Light and Dark RGB-channel overrides for corporate, slate-blue & zinc presets
+  // 3. theme-presets.css defines Light and Dark RGB-channel overrides for corporate & zinc presets
   const css = readUi('styles/theme-presets.css');
   assert.doesNotMatch(css, /:root\[data-palette="cobalt"\]/);
+  assert.doesNotMatch(css, /:root\[data-palette="slate-blue"\]/);
   assert.match(css, /:root\[data-palette="corporate"\]/);
   assert.match(css, /:root\.dark\[data-palette="corporate"\]/);
-  assert.match(css, /:root\[data-palette="slate-blue"\]/);
-  assert.match(css, /:root\.dark\[data-palette="slate-blue"\]/);
   assert.match(css, /:root\[data-palette="zinc"\]/);
   assert.match(css, /:root\.dark\[data-palette="zinc"\]/);
   assert.match(css, /--radius:\s*0\.45rem;/);
   assert.match(css, /--color-primary:\s*20 71 230;/);
-  assert.match(css, /--color-primary:\s*37 99 235;/);
   assert.match(css, /--color-primary:\s*24 24 27;/);
   assert.match(css, /--color-background:\s*255 255 255;/);
   assert.match(css, /--color-background:\s*24 24 27;/);
