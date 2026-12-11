@@ -74,27 +74,27 @@ export function AuditFilters({
   );
 
   return (
-    <div className="space-y-2 border-b border-border p-3">
-      <div data-audit-filter-bar="" className="-mr-2 grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,265px)_36px] lg:mr-0 lg:grid-cols-[minmax(0,1fr)_265px]">
-        <div className="relative min-w-0 lg:max-w-md">
+    <div data-erp-one-line-toolbar="" className="border-b border-border p-3">
+      <div data-audit-filter-bar="" className="grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 md:flex md:flex-nowrap md:items-center">
+        <div className="relative min-w-0 md:flex-1">
           <Search className="pointer-events-none absolute z-10 left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" aria-hidden="true" />
           <Input aria-label={text('Search audit transactions','অডিট লেনদেন খুঁজুন')}
             value={value.search} onChange={(event) => patch({ search: event.target.value })}
             className="pl-8" placeholder={text('Search invoice, voucher, party, account, reference or amount','বিল, ভাউচার, নাম, হিসাব, নম্বর বা টাকা খুঁজুন')} />
         </div>
         {filterToggle('md:hidden')}
-        <div data-audit-date="" className="col-span-2 min-w-0 md:col-span-1">
+        <div data-audit-date="" className="col-span-2 min-w-0 md:w-[265px] md:shrink-0">
           <AppDateRangePicker label={text(
             dateView === 'transaction' ? 'Audit transaction date range' : 'Audit created date range',
             dateView === 'transaction' ? 'লেনদেনের তারিখ' : 'লেখার তারিখ'
           )} className="w-full" value={{ from: value.from, to: value.to }}
             onChange={(range) => patch(range)} />
         </div>
-        {filterToggle('hidden md:inline-flex lg:hidden')}
+        {filterToggle('hidden md:inline-flex')}
       </div>
 
       <div id="audit-more-filters" data-audit-advanced-filters=""
-        className={(showMore ? 'grid ' : 'hidden ') + 'grid-cols-1 gap-2 min-[360px]:grid-cols-2 md:grid-cols-4 lg:grid xl:grid-cols-7'}>
+        className={(showMore ? 'mt-2 grid border-t border-border pt-2 ' : 'hidden ') + 'grid-cols-1 gap-2 min-[360px]:grid-cols-2 md:grid-cols-4 xl:grid-cols-7'}>
         <AppSelect label={text('Party','পক্ষ')} className="min-w-0" value={value.party} onChange={(next) => patch({ party: next })} options={[{value:'All parties',label:text('All parties','সব পক্ষ')},...parties]} />
         <AppSelect label={text('Account','হিসাব')} className="min-w-0" value={value.account} onChange={(next) => patch({ account: next })} options={[{value:'All accounts',label:text('All accounts','সব হিসাব')},...accounts]} />
         <AppSelect label={text('Posted by','যিনি লিখেছেন')} className="min-w-0" value={value.postedBy} onChange={(next) => patch({ postedBy: next })} options={[{value:'All posters',label:text('All posters','সব ব্যবহারকারী')},...postedBy]} />

@@ -59,24 +59,25 @@ export function DaybookFilters({
   );
 
   return (
-    <div className="space-y-2 border-b border-border p-3">
-      <div data-daybook-filter-bar="" className="-mr-2 grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,265px)_36px] lg:mr-0 lg:grid-cols-[minmax(0,1fr)_265px]">
-        <div className="relative min-w-0 lg:max-w-md">
+    <div data-erp-one-line-toolbar="" className="border-b border-border p-3">
+      <div data-daybook-filter-bar="" className="grid grid-cols-[minmax(0,1fr)_36px] items-center gap-2 md:flex md:flex-nowrap md:items-center">
+        <div className="relative min-w-0 md:flex-1">
           <Search className="pointer-events-none absolute z-10 left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
           <Input aria-label={text('Search transaction, party, reference or amount','লেনদেন, নাম, নম্বর বা টাকা খুঁজুন')}
             value={value.search} onChange={(event) => set('search', event.target.value)}
             className="pl-8" placeholder={text('Search transaction, party, reference or amount','লেনদেন, নাম, নম্বর বা টাকা খুঁজুন')} />
         </div>
         {filterToggle('md:hidden')}
-        <AppDateRangePicker label={text('Daybook date range','দৈনিক খাতার তারিখ')} className="col-span-2 w-full md:col-span-1"
+        <AppDateRangePicker label={text('Daybook date range','দৈনিক খাতার তারিখ')} className="col-span-2 w-full md:w-[265px] md:shrink-0"
           value={{ from: value.from, to: value.to }}
           onChange={({ from, to }) => onChange({ ...value, from, to })} />
-        {filterToggle('hidden md:inline-flex lg:hidden')}
+        {filterToggle('hidden md:inline-flex')}
       </div>
       <AnimatedAdvancedFilters
         id="daybook-advanced-filters"
         open={mobileFiltersOpen}
-        className="grid grid-cols-1 gap-2 min-[360px]:grid-cols-2 md:grid-cols-4">
+        collapsibleOnDesktop
+        className="mt-2 grid grid-cols-1 gap-2 border-t border-border pt-2 min-[360px]:grid-cols-2 md:grid-cols-4">
         <AppSelect label={text('Transaction type','লেনদেনের ধরন')} className="min-w-0" value={value.type} onChange={(type) => set('type', type)} options={[{value:'All types',label:text('All types','সব ধরন')},...types.map(v=>({value:v,label:text(v,typeBn[v]??v)}))]} />
         <AppSelect label={text('Account','হিসাব')} className="min-w-0" value={value.account} onChange={(account) => set('account', account)} options={[{value:'All accounts',label:text('All accounts','সব হিসাব')},...accounts]} />
         <AppSelect label={text('Posted by','যিনি লিখেছেন')} className="min-w-0" value={value.user} onChange={(user) => set('user', user)} options={[{value:'All users',label:text('All users','সব ব্যবহারকারী')},...users]} />

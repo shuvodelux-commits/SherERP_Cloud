@@ -6,6 +6,7 @@ import {Input} from '../Input';
 import {ProductThumb} from '../ProductThumb';
 import {QuickAddSelect} from '../QuickAddSelect';
 import {AppSelect} from '../AppSelect';
+import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {productUnitFactor} from '../../utils/unitChain';
 import {unitsFor} from '../../utils/units';
 import {ProductCombobox} from '../pos/ProductCombobox';
@@ -206,12 +207,14 @@ export function BundleEditor({initialProduct=null,catalog,onSave,onCancel}:Bundl
          {units.length>1?units.length>2?(
           <AppSelect label={'Unit for '+product.name} value={row.unit}
             options={units} onChange={unit=>selectUnit(index,product,row,unit)}/>
-         ):<div role="radiogroup" aria-label={'Unit for '+product.name}
-           className="flex h-9 min-w-0 rounded-md bg-ink-50 p-0.5">
-          {units.map(u=><button key={u} type="button" role="radio" aria-checked={row.unit===u}
-            onClick={()=>selectUnit(index,product,row,u)}
-            className={'min-w-0 flex-1 rounded px-1 text-[11px] font-medium '+(row.unit===u?'bg-card text-ink shadow-card ring-1 ring-primary':'text-ink-500 hover:text-ink')}>{u}</button>)}
-         </div>:<span className="px-2 text-sm text-ink-600">{row.unit}</span>}
+         ):<AnimatedSegmentedSwitch
+           label={'Unit for '+product.name}
+           value={row.unit}
+           onChange={u=>selectUnit(index,product,row,u)}
+           fullWidth
+           optionClassName="px-1 text-[11px]"
+           options={units.map(u=>({value:u,label:u}))}
+         />:<span className="px-2 text-sm text-ink-600">{row.unit}</span>}
         </div>
         <div data-cart-field="Price · দাম" className="min-w-0">
          <div className="relative flex min-w-0 items-center gap-1">

@@ -3,6 +3,7 @@ import { Lock, Unlock, Wallet } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
+import { AnimatedSegmentedSwitch } from './AnimatedSegmentedSwitch';
 import { Input } from '../Input';
 import { useCashSession } from '../../contexts/CashSessionContext';
 import { denominations } from '../../data/finance';
@@ -121,10 +122,15 @@ export function CashSessionDialog() {
         {sessionDate!==businessDate&&<p role="status" className="text-sm text-warning">{text('Earlier cash session is still open. Count and close it before starting a new day.','আগের দিনের ক্যাশ সেশন চালু। নতুন দিন শুরুর আগে গুনে বন্ধ করুন।')} {sessionDate}</p>}
         {!canClose&&<p role="status">{text('Cash count / close permission is required.','ক্যাশ গোনা / বন্ধ করার অনুমতি প্রয়োজন।')}</p>}
         {(failure||error)&&<p role="alert" className="text-sm text-danger">{failure||error}</p>}
-        <div className="flex flex-wrap gap-2" role="group" aria-label={text('How to count cash','ক্যাশ গোনার পদ্ধতি')} >
-          <Button variant={countMode==='total'?'default':'outline'} aria-pressed={countMode==='total'} onClick={()=>setCountMode('total')}>{text('Enter total','মোট টাকা লিখুন')}{showHelper && <span className="font-bn"> · মোট টাকা</span>}</Button>
-          <Button variant={countMode==='notes'?'default':'outline'} aria-pressed={countMode==='notes'} onClick={()=>setCountMode('notes')}>{text('Count notes','নোট গুনুন')}{showHelper && <span className="font-bn"> · নোট গুনুন</span>}</Button>
-        </div>
+        <AnimatedSegmentedSwitch
+          label={text('How to count cash','ক্যাশ গোনার পদ্ধতি')}
+          value={countMode}
+          onChange={setCountMode}
+          options={[
+            { value: 'total', label: <>{text('Enter total','মোট টাকা লিখুন')}{showHelper && <span className="font-bn"> · মোট টাকা</span>}</> },
+            { value: 'notes', label: <>{text('Count notes','নোট গুনুন')}{showHelper && <span className="font-bn"> · নোট গুনুন</span>}</> }
+          ]}
+        />
         <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
           <div>
             {countMode==='total'?<label className="block text-sm font-medium text-ink">{text('Cash counted','হাতে গোনা টাকা')}{showHelper && <span className="font-bn font-normal text-ink-500"> · হাতে গোনা টাকা</span>}

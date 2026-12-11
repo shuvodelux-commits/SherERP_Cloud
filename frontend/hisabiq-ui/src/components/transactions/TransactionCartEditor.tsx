@@ -3,6 +3,7 @@ import {NumericInput} from '../NumericInput';
 import React, {useEffect,useRef} from 'react';
 import {ArrowDown,ArrowUp,X} from 'lucide-react';
 import {ProductCombobox} from '../pos/ProductCombobox';
+import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {CompoundQuantityInput} from './CompoundQuantityInput';
 import {normalizeCompoundQuantity} from '../../utils/posQuantity';
 import {ProductThumb} from '../ProductThumb';
@@ -90,9 +91,13 @@ export function TransactionCartEditor<L extends EditableTransactionLine>({mode,p
         secondaryQuantity:Number(normalized.secondaryQty||0),unitFactor:factor} as Partial<L>);
        searchRef.current?.focus();
       }}/></div>
-     <div data-cart-field="Price in · একক">{product?.altUnit ? <div className="flex h-9 min-w-0 rounded-md bg-ink-50 p-0.5" role="radiogroup" aria-label={inputPrefix+'Unit row '+(i+1)}>
-       {[product.altUnit.unit,product.unit].map(unit=><button key={unit} type="button" role="radio" aria-label={unit}
-        aria-checked={line.unit===unit} disabled={!canChange} onClick={()=>{
+     <div data-cart-field="Price in · একক">{product?.altUnit ? <AnimatedSegmentedSwitch
+       label={inputPrefix+'Unit row '+(i+1)}
+       value={line.unit}
+       disabled={!canChange}
+       fullWidth
+       optionClassName="px-1 text-[12px]"
+       onChange={(unit)=>{
          if(unit===line.unit)return;
          const oldFactor=line.unit===product.altUnit!.unit?product.altUnit!.factor:1;
          const nextFactor=unit===product.altUnit!.unit?product.altUnit!.factor:1;
@@ -101,10 +106,9 @@ export function TransactionCartEditor<L extends EditableTransactionLine>({mode,p
          const nextPrice=Math.abs(line.price-configuredOld)<0.0001?configuredNew:line.price/oldFactor*nextFactor;
          onUpdate(line.id,{unit,quantity:line.quantity,secondaryQuantity:0,unitFactor:nextFactor,
           price:Number(nextPrice.toFixed(4))} as Partial<L>);
-        }} className={'min-w-0 flex-1 rounded px-1 text-[12px] font-medium transition-colors '+(line.unit===unit?'bg-card text-ink shadow-card ring-1 ring-primary':'text-ink-500 hover:text-ink')}>
-         {unitSymbol(unit)}
-       </button>)}
-      </div> : <span className="px-2 text-sm text-ink-600" title={line.unit}>{unitSymbol(line.unit)}</span>}</div>
+       }}
+       options={[product.altUnit.unit,product.unit].map(unit=>({value:unit,label:unitSymbol(unit),ariaLabel:unit}))}
+      /> : <span className="px-2 text-sm text-ink-600" title={line.unit}>{unitSymbol(line.unit)}</span>}</div>
      <div data-cart-field="Price · দাম"><div className="relative"><span data-table-helper="" className="pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2 text-xs text-ink-400">৳</span>
       <NumericInput aria-label={inputPrefix+'Price row '+(i+1)} type="number" min="0" step="any" inputMode="decimal"
        disabled={!canChange} value={line.price} onChange={event=>onUpdate(line.id,{price:Number(event.target.value)} as Partial<L>)}

@@ -82,9 +82,9 @@ export function Modal({title,children,onClose,footer,wide=false}:{title:string;c
 
 export function Segmented({options,value,onChange,label}:{options:{id:string;label:string}[];value:string;onChange:(id:string)=>void;label:string}){
   const reduced=useReducedMotion();const scope=React.useId();
-  return <LayoutGroup id={scope}><div role="radiogroup" aria-label={label} className="inline-flex items-center gap-1 rounded-lg border border-border bg-card p-1">
-    {options.map(o=>{const active=o.id===value;return <button key={o.id} type="button" role="radio" aria-checked={active} onClick={()=>onChange(o.id)} className={'relative rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/40 '+(active?'text-white':'text-ink-500 hover:bg-ink-50 hover:text-ink')}>
-      {active&&<motion.span aria-hidden="true" layoutId={reduced?undefined:'segmented-active'} transition={{duration:0.2,ease:MOTION_EASE}} className="absolute inset-0 rounded-md bg-inverse"/>}
-      <span className="relative">{o.label}</span></button>})}
+  return <LayoutGroup id={scope}><div role="radiogroup" aria-label={label} data-sabab-segmented="" className="inline-flex h-9 shrink-0 items-center gap-0.5 rounded-md border border-border bg-card p-[3px]">
+    {options.map(o=>{const active=o.id===value;return <button key={o.id} type="button" role="radio" aria-checked={active} onClick={()=>onChange(o.id)} className={'relative inline-flex h-full items-center justify-center whitespace-nowrap rounded-[5px] px-2.5 text-xs font-medium leading-none transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 '+(active?'text-inverse-foreground':'text-ink-500 hover:text-ink')}>
+      {active&&<motion.span aria-hidden="true" data-sabab-segmented-thumb="" layoutId={reduced?undefined:'segmented-active'} transition={reduced?{duration:0}:{type:'spring',stiffness:520,damping:38,mass:0.7}} className="pointer-events-none absolute inset-0 rounded-[5px] bg-inverse"/>}
+      <span className="relative z-[1]">{o.label}</span></button>})}
   </div></LayoutGroup>}
 
