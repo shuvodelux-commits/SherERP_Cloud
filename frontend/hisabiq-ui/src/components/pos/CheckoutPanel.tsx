@@ -236,7 +236,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
               label={word("discount")}
               value={discountMode}
               onChange={props.onDiscountMode}
-              optionClassName="w-7 px-0"
+              optionClassName="w-8 px-0"
               options={[
                 { value: 'amount', label: '৳', ariaLabel: '৳' },
                 { value: 'percent', label: '%', ariaLabel: '%' }
@@ -256,14 +256,14 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <Row muted label={language === "Bangla" ? (totals.roundingLabel ? "রাউন্ডিং" : word("rounding")) : (totals.roundingLabel || word("rounding"))} value={`${totals.rounding >= 0 ? '+' : '−'}৳${formatNumber(Math.abs(totals.rounding), totals.rounding % 1 ? 2 : 0)}`} />
       </div>
 
-      <div data-pos-payable className="mx-2.5 rounded-lg border border-teal-200/80 bg-teal-50/50 px-3 py-2 text-ink">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-          <span className="text-[12.5px] font-medium text-ink-600">
-            {word("totalPayable")} {showHelper && <span className="font-bn">· মোট</span>}
+      <div data-pos-payable className="border-y border-border px-2.5 py-2 text-ink">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-[13px] font-medium text-ink-600">
+            {word("totalPayable")} {showHelper && <span className="font-bn text-xs font-normal text-ink-500">· মোট</span>}
           </span>
-          <p className="ml-auto text-right text-2xl font-semibold leading-tight tracking-tight">{taka(totals.total)}</p>
+          <p className="text-right text-xl font-bold leading-tight tracking-tight text-ink">{taka(totals.total)}</p>
         </div>
-        <AmountInWordsDisplay amount={totals.total} variant="compact" language={language} label={text('In words','কথায়')} />
+        <AmountInWordsDisplay amount={totals.total} variant="plain" language={language} label={text('In words','কথায়')} />
       </div>
 
       {props.installment?.mode==='Installment' && <div className="px-2.5 pt-2.5">

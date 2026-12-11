@@ -243,7 +243,7 @@
   [data-cart-kind="sale"] [data-cart-header],
   [data-cart-kind="sale"] [data-cart-row],
   [data-cart-kind="sale"] [data-cart-add] {
-    grid-template-columns: 36px minmax(130px, 1fr) minmax(150px, 168px) minmax(78px, 92px) minmax(164px, 180px) minmax(108px, 130px) 28px;
+    grid-template-columns: 36px minmax(130px, 1fr) minmax(150px, 168px) minmax(92px, 106px) minmax(158px, 174px) minmax(104px, 126px) 28px;
     gap: 6px;
   }
   [data-cart-kind="sale"] [data-cart-header] { display: grid; }

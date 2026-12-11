@@ -45,7 +45,7 @@ type CartTableProps = {
   searchRef: React.RefObject<HTMLInputElement>;
 };
 
-const defaultGrid = 'grid min-w-0 grid-cols-[36px_minmax(130px,1fr)_160px_88px_168px_112px_28px] items-center gap-1.5';
+const defaultGrid = 'grid min-w-0 grid-cols-[36px_minmax(130px,1fr)_160px_96px_164px_108px_28px] items-center gap-1.5';
 const tileGrid = 'grid min-w-0 grid-cols-[36px_minmax(140px,1fr)_224px_96px_152px_104px_28px] items-center gap-1.5';
 
 const cellInput =

@@ -7,7 +7,7 @@ const readUi = (rel) => readFileSync(
   'utf8',
 );
 
-test('Wave 15 compact POS module layout: tightened header, cart density, quick items grid, and above-the-fold checkout panel', () => {
+test('Wave 15 compact POS module layout: tightened header, cart density, unclipped switchers, and plain compact Total payable', () => {
   const pos = readUi('pages/Pos.tsx');
   assert.match(pos, /data-pos-compact=""/);
   assert.match(pos, /space-y-2\.5/);
@@ -18,13 +18,23 @@ test('Wave 15 compact POS module layout: tightened header, cart density, quick i
   assert.match(cart, /px-2\.5 py-1/);
   assert.match(cart, /ProductThumb src=\{l\.product\.image\} size=\{28\}/);
 
+  const switcher = readUi('components/layout/AnimatedSegmentedSwitch.tsx');
+  assert.match(switcher, /hasCustomPx/);
+  assert.match(switcher, /hasCustomText/);
+
   const checkout = readUi('components/pos/CheckoutPanel.tsx');
   assert.match(checkout, /data-pos-summary-strip=""/);
   assert.match(checkout, /grid grid-cols-3 gap-1\.5 rounded-lg bg-ink-50/);
-  assert.match(checkout, /text-2xl font-semibold leading-tight tracking-tight/);
+  assert.match(checkout, /data-pos-payable className="border-y border-border px-2\.5 py-2 text-ink"/);
+  assert.match(checkout, /AmountInWordsDisplay amount=\{totals\.total\} variant="plain"/);
+  assert.match(checkout, /optionClassName="w-8 px-0"/);
   assert.match(checkout, /h-10 w-full gap-2 px-3 text-sm font-semibold/);
+
+  const words = readUi('components/AmountInWordsDisplay.tsx');
+  assert.match(words, /plain:\s*\{/);
 
   const css = readUi('index.css');
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
+  assert.match(css, /minmax\(92px,\s*106px\)/);
   assert.match(css, /padding-top:\s*4px;\s*padding-bottom:\s*4px;/);
 });
