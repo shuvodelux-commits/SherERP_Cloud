@@ -1,7 +1,7 @@
-export type ThemePalette = 'default' | 'corporate' | 'zinc';
+export type ThemePalette = 'default' | 'corporate' | 'slate-blue' | 'zinc';
 
 const STORAGE_KEY = 'hisabiq-theme-palette-v1';
-const VALID_PALETTES: readonly ThemePalette[] = ['default', 'corporate', 'zinc'];
+const VALID_PALETTES: readonly ThemePalette[] = ['default', 'corporate', 'slate-blue', 'zinc'];
 const listeners = new Set<() => void>();
 
 function normalizePalette(raw: unknown): ThemePalette {
