@@ -25,7 +25,10 @@ test('Wave 15 compact POS module layout: Title Case cart header, snug switchers,
   assert.doesNotMatch(cart, /data-cart-header[^>]*uppercase/);
 
   const tile = readUi('components/pos/TileQuantityControl.tsx');
+  assert.match(tile, /flex h-9 w-full min-w-0 items-center gap-1/);
   assert.match(tile, /data-numeric-joined/);
+  assert.match(tile, /data-tile-options-trigger=""/);
+  assert.match(tile, /FloatingPanel/);
   assert.match(tile, /data-tile-qty-summary/);
 
   const switcher = readUi('components/layout/AnimatedSegmentedSwitch.tsx');
