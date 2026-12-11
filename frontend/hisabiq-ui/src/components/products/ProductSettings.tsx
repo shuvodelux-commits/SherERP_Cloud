@@ -1,6 +1,5 @@
 import {SourceDeleteAction} from '../../deletion/SourceDeleteAction';
 import { MotionTabList, MotionTabIndicator } from '../../motion/MotionTabList';
-import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import React, { useState } from 'react';
