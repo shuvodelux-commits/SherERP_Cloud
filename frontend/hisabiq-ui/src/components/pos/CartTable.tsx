@@ -126,9 +126,10 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const secondaryQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [revealedPurchase, setRevealedPurchase] = useState<string | null>(null);
+  const [hoveredPurchase, setHoveredPurchase] = useState<string | null>(null);
   useEffect(() => {
     if (!revealedPurchase) return;
-    const timer = window.setTimeout(() => setRevealedPurchase(null), 250);
+    const timer = window.setTimeout(() => setRevealedPurchase(null), 1500);
     return () => window.clearTimeout(timer);
   }, [revealedPurchase]);
   const [serialLine, setSerialLine] = useState<CartLine | null>(null);
@@ -376,22 +377,26 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                         className={`${cellInput} pl-6 pr-2`} />
                     </div>
                   )}
-                  <div className="relative flex size-6 shrink-0 items-center justify-center">
+                  <div
+                    className="relative flex size-6 shrink-0 items-center justify-center"
+                    onMouseEnter={() => setHoveredPurchase(l.key)}
+                    onMouseLeave={() => setHoveredPurchase((current) => current === l.key ? null : current)}
+                  >
                     <button
                       type="button"
                       data-pos-cost-eye
                       aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
-                      aria-pressed={revealedPurchase === l.key}
+                      aria-pressed={revealedPurchase === l.key || hoveredPurchase === l.key}
                       onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
-                      className={`flex size-6 shrink-0 items-center justify-center rounded text-helper transition-colors hover:bg-ink-50 hover:text-teal-700 ${revealedPurchase === l.key ? 'opacity-0' : ''}`}>
+                      className={`flex size-6 shrink-0 items-center justify-center rounded text-helper transition-colors hover:bg-ink-50 hover:text-teal-700 ${revealedPurchase === l.key || hoveredPurchase === l.key ? 'opacity-0' : ''}`}>
                       <Eye className="size-3.5" />
                     </button>
-                    {revealedPurchase === l.key && (
+                    {(revealedPurchase === l.key || hoveredPurchase === l.key) && (
                       <span
                         data-pos-cost-peek=""
                         role="status"
                         aria-live="polite"
-                        className="pointer-events-none absolute right-0 top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink shadow-card"
+                        className="pointer-events-none absolute left-0 top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink shadow-card"
                       >
                         {taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}
                       </span>
