@@ -23,6 +23,7 @@ import { deleteOwnerRecord } from '../src/db/m03-owner-delete-engine.js';
 import { completeOwnerPurchaseReturn, completeOwnerReturnBatch } from '../src/db/m03-owner-returns-edits.js';
 import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.js';
 import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.js';
+import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 
 function createRouteInvoker(h, { enabled = true, authed = true } = {}) {
   const routes = [];
@@ -794,7 +795,7 @@ test('Workflow 5: Product status, Lots + Cost Correction, Stock History filterin
 
 test('Workflow 6: Cross-module Inventory & Financial Lifecycle (Opening -> Purchase -> Sale -> Edit Stock -> Purchase Return -> Sales Return -> Analytics Snapshot)', async () => {
   const h = await openRealOwnerShopDb();
-  const TODAY = new Date().toISOString().slice(0, 10);
+  const TODAY = dhakaTodayIso();
   try {
     const cs = h.seedOpenCashSession();
     const supId = h.seedSupplier({ name: 'Mir Ceramic Depot' });

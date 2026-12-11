@@ -20,6 +20,7 @@ import {
   deleteOwnerParty,
 } from '../src/db/m03-owner-parties-write.js';
 import { addOwnerFinanceTransaction } from '../src/db/m03-owner-expense-finance.js';
+import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 import {
   normalizePartyDirectory,
   partyIconSvg,
@@ -53,7 +54,7 @@ test('Party UI helpers export crisp SVG icons for every action and role-specific
 
 test('Workflow 1: Persistent Party Notes CRUD (add, edit, delete) + chronological Ledger timeline weaving', async () => {
   const h = await openRealOwnerShopDb();
-  const TODAY = new Date().toISOString().slice(0, 10);
+  const TODAY = dhakaTodayIso();
   try {
     h.seedOpenCashSession();
     const created = await createOwnerParty(h.scope, {
@@ -155,7 +156,7 @@ test('Workflow 1: Persistent Party Notes CRUD (add, edit, delete) + chronologica
 
 test('Workflow 2: Role-specific Opening Balances (Customer, Supplier, Owner, Lender, Borrower, Vendor, Payee guard) & Party Delete lifecycle', async () => {
   const h = await openRealOwnerShopDb();
-  const TODAY = new Date().toISOString().slice(0, 10);
+  const TODAY = dhakaTodayIso();
   try {
     h.seedOpenCashSession();
 
