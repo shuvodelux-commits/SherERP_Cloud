@@ -12,8 +12,9 @@ import { readOwnerPartiesDirectory, readOwnerPartyDetail, readOwnerPartyRoleLedg
 import { createOwnerParty, updateOwnerParty, searchOwnerPartyMatches } from '../src/db/m03-owner-parties-write.js';
 import { registerOwnerPartiesRoutes } from '../src/modules/m03-owner-parties-routes.js';
 import { normalizePartyDirectory } from '../src/ui/hisabiq/party-workspace.mjs';
+import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = dhakaTodayIso();
 
 test('Slice 1 RED/GREEN: migration 0026_owner_party_profiles.sql exists, is idempotent, and preserves CLEAN_SOURCE for legacy Supplier/Customer creators', async () => {
   const migPath = 'staging-migrations/shop-owner-write/0026_owner_party_profiles.sql';

@@ -44,8 +44,9 @@ import { projectCashBankReport } from '../src/modules/cash-bank-report-read.js';
 import { projectProfitReport } from '../src/modules/profit-report-read.js';
 import { projectBalanceSheetReport } from '../src/modules/balance-sheet-report-read.js';
 import { registerOwnerAnalyticsRoutes } from '../src/modules/m09-owner-analytics-routes.js';
+import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 
-const TODAY = new Date().toISOString().slice(0, 10);
+const TODAY = dhakaTodayIso();
 
 test('PR 3.6 RED/GREEN: loadOwnerOperationalSnapshot wires live Expenses, Bank, Unified Cash, Purchase Returns, Finance, Customers, and Vendors into Dashboard, DayBook, and all 6 Reports', async () => {
   const h = await openRealOwnerShopDb();
