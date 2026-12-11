@@ -231,10 +231,10 @@
 /* Two columns only when there is enough room for a real table beside checkout. */
 @container pos-screen (min-width: 1056px) {
   [data-pos-layout] {
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 332px;
     align-items: start;
   }
-  [data-pos-checkout] { position: sticky; top: 72px; align-self: start; }
+  [data-pos-checkout] { position: sticky; top: 64px; align-self: start; }
   [data-pos-checkout] [data-pos-customer-fields] { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -243,7 +243,7 @@
   [data-cart-kind="sale"] [data-cart-header],
   [data-cart-kind="sale"] [data-cart-row],
   [data-cart-kind="sale"] [data-cart-add] {
-    grid-template-columns: 36px minmax(130px, 1fr) minmax(150px, 168px) minmax(78px, 92px) minmax(164px, 180px) minmax(108px, 130px) 28px;
+    grid-template-columns: 44px minmax(130px, 1fr) minmax(150px, 168px) minmax(92px, 106px) minmax(158px, 174px) minmax(104px, 126px) 28px;
     gap: 6px;
   }
   [data-cart-kind="sale"] [data-cart-header] { display: grid; }
@@ -839,10 +839,11 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
 /* Multi-unit quantities keep the same joined field as two units. Give each
    number room for its stepper; narrower carts put the entire field on one row. */
 [data-cart-kind]:has([data-multi-quantity]) { --cart-quantity-width: 228px; }
+[data-cart-kind="sale"]:has([data-tile-qty-control]) { --cart-quantity-width: 224px; }
 [data-cart-kind]:has([data-unit-count="4"]) { --cart-quantity-width: 304px; }
 @container pos-cart (min-width: 1000px) {
   [data-cart-kind="sale"]:has([data-multi-quantity]) :is([data-cart-header], [data-cart-row], [data-cart-add]) {
-    grid-template-columns: 36px minmax(130px, 1fr) var(--cart-quantity-width) 88px minmax(164px, 180px) 112px 28px;
+    grid-template-columns: 44px minmax(130px, 1fr) var(--cart-quantity-width) 104px minmax(174px, 196px) 108px 28px;
   }
 }
 @container purchase-cart (min-width: 1080px) {
@@ -893,10 +894,10 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
    controls cannot fit; phone layouts continue to use compact stacked rows. */
 @media (min-width: 768px) {
   :root [data-cart-kind="sale"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
-    /* Routine two-unit rows fit the desktop cart. Wider 3/4-unit chains
-       retain their larger quantity budget and scroll inside the cart. */
-    min-width: calc(616px + var(--cart-quantity-width, 144px)) !important;
-    grid-template-columns: 36px minmax(130px, 1fr) var(--cart-quantity-width, 144px) 64px 160px minmax(72px, max-content) 28px;
+    /* Routine two-unit rows fit the desktop cart with unclipped 2-unit switchers.
+       Wider 3/4-unit chains retain their larger quantity budget and scroll inside the cart. */
+    min-width: calc(656px + var(--cart-quantity-width, 144px)) !important;
+    grid-template-columns: 44px minmax(130px, 1fr) var(--cart-quantity-width, 144px) 104px minmax(160px, 184px) minmax(72px, max-content) 28px;
   }
   :root [data-cart-kind="purchase"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
     min-width: calc(752px + var(--cart-quantity-width, 162px)) !important;

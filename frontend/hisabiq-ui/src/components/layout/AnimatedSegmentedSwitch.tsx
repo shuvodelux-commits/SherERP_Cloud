@@ -45,8 +45,12 @@ export function AnimatedSegmentedSwitch<T extends string>({
   };
 
   const sizeTrack = size === 'xs' ? 'h-7' : size === 'sm' ? 'h-8' : 'h-9';
-  const sizeButton = size === 'xs' ? 'px-2 text-[11px]' : size === 'sm' ? 'px-2 text-xs' : 'px-2.5 text-xs';
-  const layoutClass = fullWidth ? 'grid w-full min-w-0' : 'inline-flex shrink-0';
+  const hasCustomPx = /\bpx-/.test(optionClassName);
+  const hasCustomText = /\btext-(?:\[|xs|sm|base|lg)/.test(optionClassName);
+  const defaultPx = hasCustomPx ? '' : size === 'xs' ? 'px-2' : size === 'sm' ? 'px-2' : 'px-2.5';
+  const defaultText = hasCustomText ? '' : size === 'xs' ? 'text-[11px]' : 'text-xs';
+  const sizeButton = `${defaultPx} ${defaultText}`.trim();
+  const layoutClass = fullWidth ? 'grid w-full min-w-0' : 'inline-flex w-fit shrink-0 justify-self-start';
 
   return (
     <MotionConfig reducedMotion="user">
@@ -89,7 +93,7 @@ export function AnimatedSegmentedSwitch<T extends string>({
                     transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.7 }}
                   />
                 )}
-                <span className="relative z-[1] truncate">{option.label}</span>
+                <span className={fullWidth ? 'relative z-[1] truncate' : 'relative z-[1]'}>{option.label}</span>
               </button>
             );
           })}

@@ -45,8 +45,8 @@ type CartTableProps = {
   searchRef: React.RefObject<HTMLInputElement>;
 };
 
-const defaultGrid = 'grid min-w-0 grid-cols-[36px_minmax(130px,1fr)_160px_88px_168px_112px_28px] items-center gap-1.5';
-const tileGrid = 'grid min-w-0 grid-cols-[36px_minmax(140px,1fr)_224px_96px_152px_104px_28px] items-center gap-1.5';
+const defaultGrid = 'grid min-w-0 grid-cols-[44px_minmax(130px,1fr)_160px_96px_164px_108px_28px] items-center gap-1.5';
+const tileGrid = 'grid min-w-0 grid-cols-[44px_minmax(140px,1fr)_224px_96px_152px_104px_28px] items-center gap-1.5';
 
 const cellInput =
 'h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-sm text-ink hover:border-border focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20';
@@ -74,7 +74,7 @@ function SortableCartRow({
       dragMomentum={false}
       data-testid="pos-cart-row" data-cart-row="sale" data-compound={productUnitFactor(line.product,line.unit)>1}
       data-line-key={line.key}
-      className={`${rowGrid} relative bg-card px-3 py-1.5`}
+      className={`${rowGrid} relative bg-card px-3.5 py-1.5`}
       initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={reduceMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
@@ -82,8 +82,8 @@ function SortableCartRow({
       data-cart-motion={reduceMotion ? 'reduced' : 'normal'}
       whileDrag={{ zIndex: 20, boxShadow: '0 4px 16px rgba(15, 23, 42, 0.13)' }}
     >
-      <div className="flex items-center justify-end gap-1">
-        <span className="text-right text-sm text-ink-400">{index + 1}.</span>
+      <div className="flex items-center justify-start gap-0.5">
+        <span className="min-w-[16px] text-left text-xs font-medium tabular-nums text-ink-400">{index + 1}.</span>
         <button
           type="button"
           data-testid="pos-drag-handle"
@@ -98,7 +98,7 @@ function SortableCartRow({
             onMove(line.key, event.key === 'ArrowUp' ? -1 : 1);
           }}
           style={{ touchAction: 'none' }}
-          className="flex size-7 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500"
+          className="flex size-6 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500"
         >
           <GripVertical className="size-4" aria-hidden="true" />
         </button>
@@ -126,6 +126,12 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const secondaryQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [revealedPurchase, setRevealedPurchase] = useState<string | null>(null);
+  const [hoveredPurchase, setHoveredPurchase] = useState<string | null>(null);
+  useEffect(() => {
+    if (!revealedPurchase) return;
+    const timer = window.setTimeout(() => setRevealedPurchase(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [revealedPurchase]);
   const [serialLine, setSerialLine] = useState<CartLine | null>(null);
   const [shortageLine, setShortageLine] = useState<CartLine | null>(null);
   const [shortageComponent,setShortageComponent]=useState<{lineKey:string;productId:string}|null>(null);
@@ -169,14 +175,14 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
       tabIndex={cartOverflows ? 0 : undefined}
       className="overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-      <div data-cart-header className={`${activeGrid} border-b border-border px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-ink-400`}>
-        <span className="text-right">#</span>
+      <div data-cart-header className={`${activeGrid} border-b border-border px-3.5 py-2.5 text-xs font-medium text-ink-500`}>
+        <span className="text-left">#</span>
         <span>{word('product')}</span>
-        <span className="text-right">{word("quantity")}</span>
+        <span className="text-right">{word('qty')}</span>
         <span>{word('priceIn')}</span>
-        <span className="text-right">{word("price")}</span>
-        <span className="text-right">{word("total")}</span>
-        <span className="sr-only">{word("remove")}</span>
+        <span className="text-right">{word('price')}</span>
+        <span className="text-right">{word('total')}</span>
+        <span className="sr-only">{word('remove')}</span>
       </div>
 
       <div data-testid="pos-cart">
@@ -192,8 +198,6 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
               : null;
             const recipe=l.product.kind==='Bundle'&&l.bundleRevision?getBundleVersion(l.product.id,l.bundleRevision):undefined;
             const bundleCost=recipe?priceBundleComponents(recipe.components,catalog,availableStockLots(),l.product.sellPrice):null;
-            const bundleCostPending=l.product.kind==='Bundle'&&Object.values(l.bundleSources??{}).some(source=>
-              source.mode==='Negative'||(source.mode==='Vendor'&&source.unitCost===null));
             const bundleAvailable=recipe?getBundleProjection(recipe,catalog,availableStockLots()).availableSets:0;
             const purchasePrice = l.product.kind==='Bundle' ? bundleCost?.componentPurchaseCost ?? 0 : factor > 1 ? l.product.purchasePrice * factor : l.product.purchasePrice;
             const units = unitsFor(l.product);
@@ -203,10 +207,10 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
             const staleRecipe=l.product.kind==='Bundle'&&(!recipe||getBundleVersion(l.product.id)?.revision!==l.bundleRevision);
             return (
               <SortableCartRow key={l.key} line={l} index={i} count={lines.length} onMove={onMove} rowGrid={activeGrid}>
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <ProductThumb src={l.product.image} size={32} />
+                <div className="flex min-w-0 items-center gap-2">
+                  <ProductThumb src={l.product.image} size={28} />
                   <div className="min-w-0">
-                    <p className="truncate text-[13.5px] font-medium text-ink">{l.product.name}</p>
+                    <p className="truncate text-[13px] font-medium leading-tight text-ink">{l.product.name}</p>
                     <p data-table-helper="" title={`${l.product.nameBn ?? ''} · ${l.product.category} · ${formatStock(l.product)}`} className="truncate text-[11px] text-ink-500">
                       {language!=='English' && l.product.nameBn && <span className="font-bn">{l.product.nameBn} · </span>}
                       {l.product.category}{l.product.kind==='Bundle'?text(` · Package · ${bundleAvailable} Set available`,` · প্যাকেজ · ${bundleAvailable} Set পাওয়া যায়`):l.product.kind === 'Service' ? ` · ${word('service')}` : l.product.expiry?.enabled ? ` · ${word('sellable')} ${formatStock({ ...l.product, stock: productStockBreakdown(l.product, stockLots).sellable })}` : ` · ${word('stock')} ${formatStock(l.product)}`}
@@ -303,60 +307,101 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                   onSecondaryBlur={()=>commitSecondary(l,false)}
                   onSecondaryEnter={()=>commitSecondary(l,true)}/>}</div>
                 <div data-cart-field={word('priceIn')}>{l.product.tileSpec?.enabled ? (
-                  <AppSelect label={text('Billing unit for ' + l.product.name, 'বিলিং একক: ' + l.product.name)}
-                    value={l.unit}
-                    options={[
-                      { value: 'Sqft', label: 'Sqft' },
-                      { value: 'Box', label: l.product.tileSpec.boxUnitName || 'Box' },
-                      { value: 'Pcs', label: 'Pcs' },
-                    ]}
-                    onChange={(next) => onUpdate(l.key, { unit: next })} />
-                ) : units.length > 1 ?
-                units.length > 2 ? (
-                  <AppSelect label={text('Sale unit for '+l.product.name,'বিক্রির একক: '+l.product.name)}
-                    value={l.unit} options={units.map(value=>({value,label:unitSymbol(value)}))} onChange={(next)=>onUpdate(l.key,{unit:next})}/>
-                ) :
-                <AnimatedSegmentedSwitch
-                  label={word("unit")}
-                  value={l.unit}
-                  onChange={(u) => onUpdate(l.key, { unit: u })}
-                  fullWidth
-                  optionClassName="px-1"
-                  options={units.map((u) => ({ value: u, label: unitSymbol(u), ariaLabel: u }))}
-                /> :
-
-                <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
-                }</div>
-                <div data-cart-field={word('price')}><div data-pos-price-field className="relative flex min-w-0 items-center gap-1">
-                  <div className="relative min-w-0 flex-1">
-                    <span className="pointer-events-none absolute left-2 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">৳</span>
-                    <NumericInput stepperCompact
-                      aria-label={text(`Price for ${l.product.name}`, `দাম: ${l.product.name}`)}
-                      value={l.price}
-                      inputMode="decimal"
-                      onChange={(e) => onUpdate(l.key, { price: e.target.value })}
-                      onKeyDown={backToSearch}
-                      className={`${cellInput} pl-6 pr-2`} />
+                  <div data-pos-tile-qty-readout="" className="min-w-0 px-1 text-right leading-tight"
+                    title={l.tileSnapshot ? `${l.tileSnapshot.boxes} ${l.tileSnapshot.boxUnitName} ${l.tileSnapshot.extraPieces} Pcs (${l.tileSnapshot.pieces} Pcs) · ${l.tileSnapshot.displaySqft} Sqft` : l.unit}>
+                    <span className="block truncate text-xs font-semibold tabular-nums text-ink">
+                      {l.tileSnapshot ? `${l.tileSnapshot.displaySqft} Sqft` : l.unit}
+                    </span>
+                    {l.tileSnapshot && (
+                      <span data-table-helper="" className="block truncate text-[10.5px] text-ink-500">
+                        {l.tileSnapshot.boxes} {l.tileSnapshot.boxUnitName} {l.tileSnapshot.extraPieces} Pc
+                      </span>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    data-pos-cost-eye
-                    aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
-                    aria-pressed={revealedPurchase === l.key}
-                    onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
-                    className="flex size-6 shrink-0 items-center justify-center rounded text-helper hover:bg-ink-50 hover:text-teal-700">
-                    <Eye className="size-3.5" />
-                  </button>
-                  {revealedPurchase === l.key &&
-                  <div className="absolute right-0 top-full z-30 mt-1 w-max max-w-[min(300px,calc(100vw-16px))] whitespace-normal break-words rounded-md border border-border bg-card px-2 py-1.5 text-[11px] text-ink-600 shadow-pop">
-                      {l.product.kind==='Bundle'
-                       ?<><span className="font-medium">{text('Package cost','প্যাকেজের কেনা খরচ')} · {text('estimated','আনুমানিক')}</span><span className="block">{taka(purchasePrice,purchasePrice%1?2:0)}/Set</span>
-                         <span className="block text-ink-400">{text('Current component lots; not realized sale cost','বর্তমান পণ্যের লট; বিক্রির চূড়ান্ত খরচ নয়')}</span>
-                         {bundleCost&&!bundleCost.costFromAvailableLots&&<span className="block text-warning">{text('Some component cost uses catalog estimate','কিছু পণ্যের আনুমানিক দাম ধরা হয়েছে')}</span>}
-                         {bundleCostPending&&<span role="note" className="block font-medium text-warning">{text('Sourced component cost is pending — profit is not final','পণ্যের কেনা দাম বাকি — লাভ এখনও নিশ্চিত নয়')}</span>}</>
-                       :<>{word('cost')} {taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}/{l.unit}</>}
+                ) : units.length > 2 ? (
+                  <span data-pos-hybrid-unit-label="" className="px-2 text-xs font-medium text-ink-500" title={l.unit}>
+                    {unitSymbol(l.unit)}
+                  </span>
+                ) : units.length === 2 ? (
+                  <AnimatedSegmentedSwitch
+                    label={word("unit")}
+                    value={l.unit}
+                    onChange={(u) => onUpdate(l.key, { unit: u })}
+                    optionClassName="px-1.5 text-[11px]"
+                    options={units.map((u) => ({ value: u, label: unitSymbol(u), ariaLabel: u }))}
+                  />
+                ) : (
+                  <span className="px-2 text-sm text-ink-600" title={l.unit}>{unitSymbol(l.unit)}</span>
+                )}</div>
+                <div data-cart-field={word('price')}><div data-pos-price-field className="relative flex min-w-0 items-center gap-1">
+                  {l.product.tileSpec?.enabled || units.length > 2 ? (
+                    <div data-pos-joined-price-unit="" className="flex h-9 min-w-0 flex-1 overflow-hidden rounded-md border border-border bg-card focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20">
+                      <div className="relative min-w-0 flex-1">
+                        <span className="pointer-events-none absolute left-2 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                        <NumericInput stepperCompact
+                          aria-label={text(`Price for ${l.product.name}`, `দাম: ${l.product.name}`)}
+                          value={l.price}
+                          inputMode="decimal"
+                          onChange={(e) => onUpdate(l.key, { price: e.target.value })}
+                          onKeyDown={backToSearch}
+                          className="h-full w-full !rounded-none !border-0 !bg-transparent !shadow-none pl-5 pr-1 text-right text-sm text-ink focus:outline-none" />
+                      </div>
+                      <div className="w-[66px] shrink-0 border-l border-border bg-ink-50/50">
+                        <AppSelect
+                          compact
+                          label={l.product.tileSpec?.enabled
+                            ? text('Billing unit for ' + l.product.name, 'বিলিং একক: ' + l.product.name)
+                            : text('Sale unit for ' + l.product.name, 'বিক্রির একক: ' + l.product.name)}
+                          value={l.unit}
+                          options={l.product.tileSpec?.enabled
+                            ? [
+                                { value: 'Sqft', label: 'Sqft' },
+                                { value: 'Box', label: l.product.tileSpec.boxUnitName || 'Box' },
+                                { value: 'Pcs', label: 'Pcs' },
+                              ]
+                            : units.map(value => ({ value, label: unitSymbol(value) }))}
+                          onChange={(next) => onUpdate(l.key, { unit: next })}
+                          className="h-full [&>button]:h-full [&>button]:rounded-none [&>button]:border-0 [&>button]:bg-transparent [&>button]:px-1.5 [&>button]:text-[11px]"
+                        />
+                      </div>
                     </div>
-                  }
+                  ) : (
+                    <div className="relative min-w-0 flex-1">
+                      <span className="pointer-events-none absolute left-2 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                      <NumericInput stepperCompact
+                        aria-label={text(`Price for ${l.product.name}`, `দাম: ${l.product.name}`)}
+                        value={l.price}
+                        inputMode="decimal"
+                        onChange={(e) => onUpdate(l.key, { price: e.target.value })}
+                        onKeyDown={backToSearch}
+                        className={`${cellInput} pl-6 pr-2`} />
+                    </div>
+                  )}
+                  <div
+                    className="relative flex size-6 shrink-0 items-center justify-center"
+                    onMouseEnter={() => setHoveredPurchase(l.key)}
+                    onMouseLeave={() => setHoveredPurchase((current) => current === l.key ? null : current)}
+                  >
+                    <button
+                      type="button"
+                      data-pos-cost-eye
+                      aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
+                      aria-pressed={revealedPurchase === l.key || hoveredPurchase === l.key}
+                      onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
+                      className={`flex size-6 shrink-0 items-center justify-center rounded text-helper transition-colors hover:bg-ink-50 hover:text-teal-700 ${revealedPurchase === l.key || hoveredPurchase === l.key ? 'opacity-0' : ''}`}>
+                      <Eye className="size-3.5" />
+                    </button>
+                    {(revealedPurchase === l.key || hoveredPurchase === l.key) && (
+                      <span
+                        data-pos-cost-peek=""
+                        role="status"
+                        aria-live="polite"
+                        className="pointer-events-none absolute left-0 top-1/2 z-20 -translate-y-1/2 whitespace-nowrap rounded border border-border bg-card px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink shadow-card"
+                      >
+                        {taka(purchasePrice, purchasePrice % 1 ? 2 : 0)}
+                      </span>
+                    )}
+                  </div>
                 </div></div>
                 <span data-pos-line-total data-cart-field={word('total')} className="text-right text-sm font-semibold text-ink">
                   ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
@@ -374,8 +419,8 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
           })}
           </AnimatePresence>
         </Reorder.Group>
-        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-3 py-2`}>
-          <span className="pr-3 text-right text-sm text-teal-600">{lines.length + 1}.</span>
+        <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-3.5 py-2`}>
+          <span className="text-left text-xs font-medium tabular-nums text-teal-600">{lines.length + 1}.</span>
           <ProductCombobox localizeMetadata posKeyboardSafety ref={searchRef} products={catalog} onSelect={onAdd} />
           <span className="pr-2 text-right text-sm text-helper">{word("qty")}</span>
           <span className="px-2 text-sm text-helper">{word("unit")}</span>
@@ -387,7 +432,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
       </div>
 
       {lines.length === 0 &&
-      <p className="border-t border-border px-4 py-6 text-center text-sm text-ink-500">
+      <p className="border-t border-border px-4 py-4 text-center text-sm text-ink-500">
           {word("cartEmpty")}
         </p>
       }

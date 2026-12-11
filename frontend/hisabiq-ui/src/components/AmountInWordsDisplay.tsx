@@ -14,7 +14,7 @@ export function AmountInWordsDisplay({
   language = 'Bangla',
 }: {
   amount: number;
-  variant?: 'default' | 'compact' | 'inverse' | 'receipt';
+  variant?: 'default' | 'compact' | 'plain' | 'inverse' | 'receipt';
   label?: ReactNode;
   language?: UiLanguage;
   className?: string;
@@ -32,6 +32,11 @@ export function AmountInWordsDisplay({
       label: 'text-[11px] font-semibold text-teal-800',
       value: 'text-[14px] font-semibold leading-[1.55] text-ink sm:text-[15px]',
     },
+    plain: {
+      container: 'mt-1 px-0 py-0',
+      label: 'sr-only',
+      value: 'text-[11.5px] font-medium leading-snug text-ink-600',
+    },
     inverse: {
       container: 'rounded-lg border border-white/20 bg-white/10 px-3 py-2.5',
       label: 'text-[12px] font-medium text-white/75',
@@ -46,13 +51,13 @@ export function AmountInWordsDisplay({
 
   return (
     <div data-testid="amount-in-words" data-amount-words-variant={variant}
-      className={`mt-2 w-full min-w-0 max-w-full text-left ${styles.container} ${className}`}>
+      className={`${variant === 'plain' ? 'mt-1' : 'mt-2'} w-full min-w-0 max-w-full text-left ${styles.container} ${className}`}>
       <p className={styles.label}>{label}</p>
       <p lang={language === "Bangla" ? "bn" : "en"} aria-live="polite" aria-atomic="true"
-        className={`${language === "Bangla" ? "font-bn" : ""} mt-1 min-w-0 whitespace-normal break-words [overflow-wrap:anywhere] ${styles.value}`}>
+        className={`${language === "Bangla" ? "font-bn" : ""} ${variant === 'plain' ? 'mt-0' : 'mt-1'} min-w-0 whitespace-normal break-words [overflow-wrap:anywhere] ${styles.value}`}>
         {amountInWords(amount, language === "Bangla" ? "Bangla" : "English")}
       </p>
-      {language === 'English + Bangla' && <p lang="bn" className="font-bn mt-1 text-[11px] leading-relaxed text-ink-600">{amountInWords(amount)}</p>}
+      {language === 'English + Bangla' && <p lang="bn" className={`font-bn ${variant === 'plain' ? 'mt-0.5 text-[10.5px] leading-snug text-ink-500' : 'mt-1 text-[11px] leading-relaxed text-ink-600'}`}>{amountInWords(amount)}</p>}
     </div>
   );
 }
