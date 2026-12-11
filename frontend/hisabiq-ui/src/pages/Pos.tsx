@@ -938,8 +938,8 @@ export function Pos() {
 
           <section aria-labelledby="quick-items">
             <div className="mb-1.5 flex items-center justify-between">
-              <h2 id="quick-items" className="text-xs font-semibold uppercase tracking-wider text-ink-600">
-                {text('Quick items','দ্রুত যোগ')}{showHelper && <span className="font-bn font-normal normal-case tracking-normal text-ink-500"> · দ্রুত যোগ</span>}
+              <h2 id="quick-items" className="text-[13px] font-semibold text-ink">
+                {text('Quick items','দ্রুত যোগ')}{showHelper && <span className="font-bn font-normal text-ink-500"> · দ্রুত যোগ</span>}
               </h2>
               <span className="text-[11px] text-ink-500">{text('Tap to add','যোগ করতে চাপুন')}</span>
             </div>
