@@ -1,4 +1,3 @@
-import { Input } from '../Input';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import {
   computeTileLine,
@@ -31,105 +30,114 @@ export function TileQuantityControl({ spec, request, snapshot, price, onChange }
   const fulfillment: TileFulfillment = request.fulfillment ?? spec.defaultFulfillment ?? 'loose';
 
   return (
-    <div className="w-full min-w-0 space-y-1.5" data-tile-qty-control>
-      <div className="flex flex-wrap items-center gap-1">
-        <AnimatedSegmentedSwitch
-          label="Tile input mode"
-          size="xs"
-          value={mode}
-          onChange={(nextMode) => {
-            if (nextMode === 'area') {
-              emit({
-                mode: 'area',
-                requestedSqft: request.requestedSqft || snapshot?.displaySqft || '16',
-                wastagePct: request.wastagePct ?? '0',
-                fulfillment,
-              });
-            } else {
-              emit({
-                mode: 'pack',
-                boxes: request.boxes ?? snapshot?.boxes ?? 1,
-                extraPieces: request.extraPieces ?? snapshot?.extraPieces ?? 0,
-              });
-            }
-          }}
-          options={[
-            { value: 'area', label: 'Sqft' },
-            { value: 'pack', label: `${spec.boxUnitName}+Pcs` }
-          ]}
-        />
-
-        {mode === 'area' && (
-          <button
-            type="button"
-            title="Toggle loose pieces vs full box rounding"
-            onClick={() => emit({ fulfillment: fulfillment === 'loose' ? 'box-only' : 'loose' })}
-            className="h-7 shrink-0 rounded-md border border-ink-200 bg-card px-1.5 text-[10.5px] font-medium text-ink-700 hover:border-teal-400"
-          >
-            {fulfillment === 'box-only' ? `${spec.boxUnitName} only` : 'Loose'}
-          </button>
-        )}
-      </div>
-
+    <div className="w-full min-w-0 space-y-1" data-tile-qty-control>
       {mode === 'area' ? (
-        <div className="flex min-w-0 items-center gap-1">
-          <div className="relative min-w-0 flex-1">
-            <Input
-              aria-label="Requested Sqft"
-              inputMode="decimal"
-              value={request.requestedSqft ?? ''}
-              placeholder="Sqft"
-              onChange={(e) => emit({ requestedSqft: e.target.value.replace(/[^\d.]/g, '') })}
-              className="h-8 pr-10 text-right text-xs"
-            />
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-400">Sqft</span>
-          </div>
-          <div className="inline-flex h-8 shrink-0 items-center rounded-md border border-ink-200 bg-card px-1.5 text-[10.5px]">
-            <span className="mr-0.5 text-ink-400">+</span>
+        <div
+          data-numeric-joined
+          className="flex h-9 w-full min-w-0 items-stretch overflow-hidden rounded-md border border-input bg-card focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20"
+        >
+          <input
+            aria-label="Requested Sqft"
+            inputMode="decimal"
+            value={request.requestedSqft ?? ''}
+            placeholder="0"
+            onChange={(e) => emit({ requestedSqft: e.target.value.replace(/[^\d.]/g, '') })}
+            className="h-full min-w-0 flex-1 bg-transparent px-2 text-right text-sm font-medium tabular-nums text-ink outline-none"
+          />
+          <span className="flex shrink-0 items-center border-l border-border bg-ink-50/60 px-1.5 text-[11px] font-medium text-ink-500">
+            Sqft
+          </span>
+          <div className="flex shrink-0 items-center border-l border-border bg-ink-50/40 px-1 text-[11px] text-ink-500">
+            <span>+</span>
             <input
               aria-label="Wastage percent"
               inputMode="decimal"
               value={request.wastagePct ?? '0'}
               onChange={(e) => emit({ wastagePct: e.target.value.replace(/[^\d.]/g, '') })}
-              className="w-7 bg-transparent text-right text-xs text-ink outline-none"
+              className="w-7 bg-transparent px-0.5 text-right text-xs font-medium tabular-nums text-ink outline-none"
             />
-            <span className="text-ink-400">%</span>
+            <span>%</span>
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-1">
-          <div className="relative min-w-0">
-            <Input
-              aria-label={`${spec.boxUnitName} quantity`}
-              inputMode="numeric"
-              value={String(request.boxes ?? 0)}
-              onChange={(e) => emit({ boxes: Math.max(0, parseInt(e.target.value.replace(/[^\d]/g, '') || '0', 10)) })}
-              className="h-8 pr-9 text-right text-xs"
-            />
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-400">{spec.boxUnitName}</span>
-          </div>
-          <div className="relative min-w-0">
-            <Input
-              aria-label="Extra pieces"
-              inputMode="numeric"
-              value={String(request.extraPieces ?? 0)}
-              onChange={(e) => emit({ extraPieces: Math.max(0, parseInt(e.target.value.replace(/[^\d]/g, '') || '0', 10)) })}
-              className="h-8 pr-8 text-right text-xs"
-            />
-            <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-400">Pcs</span>
-          </div>
+        <div
+          data-numeric-joined
+          className="flex h-9 w-full min-w-0 items-stretch overflow-hidden rounded-md border border-input bg-card focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/20"
+        >
+          <input
+            aria-label={`${spec.boxUnitName} quantity`}
+            inputMode="numeric"
+            value={String(request.boxes ?? 0)}
+            onChange={(e) => emit({ boxes: Math.max(0, parseInt(e.target.value.replace(/[^\d]/g, '') || '0', 10)) })}
+            className="h-full min-w-0 flex-1 bg-transparent px-2 text-right text-sm font-medium tabular-nums text-ink outline-none"
+          />
+          <span className="flex shrink-0 items-center border-x border-border bg-ink-50/60 px-1.5 text-[11px] font-medium text-ink-500">
+            {spec.boxUnitName}
+          </span>
+          <input
+            aria-label="Extra pieces"
+            inputMode="numeric"
+            value={String(request.extraPieces ?? 0)}
+            onChange={(e) => emit({ extraPieces: Math.max(0, parseInt(e.target.value.replace(/[^\d]/g, '') || '0', 10)) })}
+            className="h-full min-w-0 flex-1 bg-transparent px-2 text-right text-sm font-medium tabular-nums text-ink outline-none"
+          />
+          <span className="flex shrink-0 items-center border-l border-border bg-ink-50/60 px-1.5 text-[11px] font-medium text-ink-500">
+            Pcs
+          </span>
         </div>
       )}
 
-      {snapshot && (
-        <p
-          className="truncate text-[10.5px] leading-tight text-teal-800"
-          title={`${formatTilePackLabel(snapshot.boxes, snapshot.extraPieces, snapshot.boxUnitName)} (${snapshot.pieces} Pcs) · ${snapshot.displaySqft} Sqft`}
-          data-tile-qty-summary
-        >
-          {formatTilePackLabel(snapshot.boxes, snapshot.extraPieces, snapshot.boxUnitName)} ({snapshot.pieces} Pcs) · <strong>{snapshot.displaySqft} Sqft</strong>
-        </p>
-      )}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
+          <AnimatedSegmentedSwitch
+            label="Tile input mode"
+            size="xs"
+            value={mode}
+            optionClassName="px-1.5 text-[10.5px]"
+            onChange={(nextMode) => {
+              if (nextMode === 'area') {
+                emit({
+                  mode: 'area',
+                  requestedSqft: request.requestedSqft || snapshot?.displaySqft || '16',
+                  wastagePct: request.wastagePct ?? '0',
+                  fulfillment,
+                });
+              } else {
+                emit({
+                  mode: 'pack',
+                  boxes: request.boxes ?? snapshot?.boxes ?? 1,
+                  extraPieces: request.extraPieces ?? snapshot?.extraPieces ?? 0,
+                });
+              }
+            }}
+            options={[
+              { value: 'area', label: 'Sqft' },
+              { value: 'pack', label: `${spec.boxUnitName}+Pcs` }
+            ]}
+          />
+
+          {mode === 'area' && (
+            <button
+              type="button"
+              title="Toggle loose pieces vs full box rounding"
+              onClick={() => emit({ fulfillment: fulfillment === 'loose' ? 'box-only' : 'loose' })}
+              className="h-7 shrink-0 rounded-md border border-border bg-card px-1.5 text-[10.5px] font-medium text-ink-600 hover:border-teal-400 hover:text-ink"
+            >
+              {fulfillment === 'box-only' ? `${spec.boxUnitName} only` : 'Loose'}
+            </button>
+          )}
+        </div>
+
+        {snapshot && (
+          <span
+            className="min-w-0 truncate text-right text-[10.5px] font-medium tabular-nums text-ink-500"
+            title={`${formatTilePackLabel(snapshot.boxes, snapshot.extraPieces, snapshot.boxUnitName)} (${snapshot.pieces} Pcs) · ${snapshot.displaySqft} Sqft`}
+            data-tile-qty-summary
+          >
+            {snapshot.pieces} Pcs
+          </span>
+        )}
+      </div>
     </div>
   );
 }

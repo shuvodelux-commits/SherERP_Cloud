@@ -839,6 +839,7 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
 /* Multi-unit quantities keep the same joined field as two units. Give each
    number room for its stepper; narrower carts put the entire field on one row. */
 [data-cart-kind]:has([data-multi-quantity]) { --cart-quantity-width: 228px; }
+[data-cart-kind="sale"]:has([data-tile-qty-control]) { --cart-quantity-width: 224px; }
 [data-cart-kind]:has([data-unit-count="4"]) { --cart-quantity-width: 304px; }
 @container pos-cart (min-width: 1000px) {
   [data-cart-kind="sale"]:has([data-multi-quantity]) :is([data-cart-header], [data-cart-row], [data-cart-add]) {

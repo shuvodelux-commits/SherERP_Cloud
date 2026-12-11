@@ -7,7 +7,7 @@ const readUi = (rel) => readFileSync(
   'utf8',
 );
 
-test('Wave 15 compact POS module layout: hybrid unit pricing (2-unit unclipped switcher + 3+ unit joined price-unit), compact header & plain Total payable', () => {
+test('Wave 15 compact POS module layout: Title Case cart header, snug switchers, invoice-aligned tiles control & plain Total payable', () => {
   const pos = readUi('pages/Pos.tsx');
   assert.match(pos, /data-pos-compact=""/);
   assert.match(pos, /space-y-2\.5/);
@@ -19,12 +19,19 @@ test('Wave 15 compact POS module layout: hybrid unit pricing (2-unit unclipped s
   assert.match(cart, /px-2\.5 py-1/);
   assert.match(cart, /ProductThumb src=\{l\.product\.image\} size=\{28\}/);
   assert.match(cart, /data-pos-joined-price-unit=""/);
+  assert.match(cart, /data-pos-tile-qty-readout=""/);
   assert.match(cart, /data-pos-hybrid-unit-label=""/);
   assert.match(cart, /optionClassName="px-1\.5 text-\[11px\]"/);
+  assert.doesNotMatch(cart, /data-cart-header[^>]*uppercase/);
+
+  const tile = readUi('components/pos/TileQuantityControl.tsx');
+  assert.match(tile, /data-numeric-joined/);
+  assert.match(tile, /data-tile-qty-summary/);
 
   const switcher = readUi('components/layout/AnimatedSegmentedSwitch.tsx');
   assert.match(switcher, /hasCustomPx/);
   assert.match(switcher, /hasCustomText/);
+  assert.match(switcher, /inline-flex w-fit shrink-0 justify-self-start/);
   assert.match(switcher, /fullWidth \? 'relative z-\[1\] truncate' : 'relative z-\[1\]'/);
 
   const checkout = readUi('components/pos/CheckoutPanel.tsx');
@@ -41,5 +48,6 @@ test('Wave 15 compact POS module layout: hybrid unit pricing (2-unit unclipped s
   const css = readUi('index.css');
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
   assert.match(css, /var\(--cart-quantity-width,\s*144px\)\s*104px/);
+  assert.match(css, /\[data-cart-kind="sale"\]:has\(\[data-tile-qty-control\]\)\s*\{\s*--cart-quantity-width:\s*224px;\s*\}/);
   assert.match(css, /padding-top:\s*4px;\s*padding-bottom:\s*4px;/);
 });

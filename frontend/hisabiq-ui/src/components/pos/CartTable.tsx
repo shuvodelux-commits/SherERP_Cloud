@@ -169,14 +169,14 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
       tabIndex={cartOverflows ? 0 : undefined}
       className="overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-      <div data-cart-header className={`${activeGrid} border-b border-border px-2.5 py-1.5 text-[11px] font-medium uppercase tracking-wider text-ink-400`}>
+      <div data-cart-header className={`${activeGrid} border-b border-border px-2.5 py-1.5 text-xs font-medium text-ink-500`}>
         <span className="text-right">#</span>
         <span>{word('product')}</span>
-        <span className="text-right">{word("quantity")}</span>
+        <span className="text-right">{word('qty')}</span>
         <span>{word('priceIn')}</span>
-        <span className="text-right">{word("price")}</span>
-        <span className="text-right">{word("total")}</span>
-        <span className="sr-only">{word("remove")}</span>
+        <span className="text-right">{word('price')}</span>
+        <span className="text-right">{word('total')}</span>
+        <span className="sr-only">{word('remove')}</span>
       </div>
 
       <div data-testid="pos-cart">
@@ -302,11 +302,21 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                   onPrimaryEnter={()=>{if(factor>1){secondaryQtyRefs.current[l.key]?.focus();secondaryQtyRefs.current[l.key]?.select();}else searchRef.current?.focus();}}
                   onSecondaryBlur={()=>commitSecondary(l,false)}
                   onSecondaryEnter={()=>commitSecondary(l,true)}/>}</div>
-                <div data-cart-field={word('priceIn')}>{l.product.tileSpec?.enabled || units.length > 2 ? (
+                <div data-cart-field={word('priceIn')}>{l.product.tileSpec?.enabled ? (
+                  <div data-pos-tile-qty-readout="" className="min-w-0 px-1 text-right leading-tight"
+                    title={l.tileSnapshot ? `${l.tileSnapshot.boxes} ${l.tileSnapshot.boxUnitName} ${l.tileSnapshot.extraPieces} Pcs (${l.tileSnapshot.pieces} Pcs) · ${l.tileSnapshot.displaySqft} Sqft` : l.unit}>
+                    <span className="block truncate text-xs font-semibold tabular-nums text-ink">
+                      {l.tileSnapshot ? `${l.tileSnapshot.displaySqft} Sqft` : l.unit}
+                    </span>
+                    {l.tileSnapshot && (
+                      <span data-table-helper="" className="block truncate text-[10.5px] text-ink-500">
+                        {l.tileSnapshot.boxes} {l.tileSnapshot.boxUnitName} {l.tileSnapshot.extraPieces} Pc
+                      </span>
+                    )}
+                  </div>
+                ) : units.length > 2 ? (
                   <span data-pos-hybrid-unit-label="" className="px-2 text-xs font-medium text-ink-500" title={l.unit}>
-                    {l.product.tileSpec?.enabled
-                      ? (l.unit === 'Box' ? (l.product.tileSpec.boxUnitName || 'Box') : l.unit)
-                      : unitSymbol(l.unit)}
+                    {unitSymbol(l.unit)}
                   </span>
                 ) : units.length === 2 ? (
                   <AnimatedSegmentedSwitch

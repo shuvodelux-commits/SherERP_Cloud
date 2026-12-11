@@ -50,7 +50,7 @@ export function AnimatedSegmentedSwitch<T extends string>({
   const defaultPx = hasCustomPx ? '' : size === 'xs' ? 'px-2' : size === 'sm' ? 'px-2' : 'px-2.5';
   const defaultText = hasCustomText ? '' : size === 'xs' ? 'text-[11px]' : 'text-xs';
   const sizeButton = `${defaultPx} ${defaultText}`.trim();
-  const layoutClass = fullWidth ? 'grid w-full min-w-0' : 'inline-flex shrink-0';
+  const layoutClass = fullWidth ? 'grid w-full min-w-0' : 'inline-flex w-fit shrink-0 justify-self-start';
 
   return (
     <MotionConfig reducedMotion="user">
