@@ -56,7 +56,7 @@ export function registerPublicSignupRoutes(
     }
   }
 
-  // Public Business Signup HTML page (origin-agnostic, English + Bangla helper text)
+  // Public Business Signup HTML page (origin-agnostic, English + Bangla toggle + 6-digit Gmail OTP)
   app.get('/signup', protectLogin, async c => {
     if (!signupEnabled(c)) return c.notFound();
     c.header('Cache-Control', 'no-store');
@@ -156,6 +156,7 @@ export function registerPublicSignupRoutes(
       if (!delivery.sent) {
         return c.json({
           success: false,
+          otpProviderDisabled: delivery.skipped === true,
           message: delivery.skipped
             ? 'Email verification is not enabled yet. Set EMAIL_PROVIDER=resend and RESEND_API_KEY.'
             : 'Could not send verification email. Please try again.',
@@ -195,6 +196,7 @@ export function registerPublicSignupRoutes(
       if (!delivery.sent) {
         return c.json({
           success: false,
+          otpProviderDisabled: delivery.skipped === true,
           message: delivery.skipped
             ? 'Email recovery is not enabled yet. Set EMAIL_PROVIDER=resend and RESEND_API_KEY.'
             : 'Could not send recovery code. Please try again.',
@@ -250,33 +252,38 @@ export function registerPublicSignupRoutes(
     try {
       if (c.env?.CONTROL_DB?.prepare) {
         const listed = await c.env.CONTROL_DB.prepare(`
-          SELECT b.shop_id, b.business_name, p.binding_key
+          SELECT b.shop_id, r.display_name, p.binding_key
           FROM platform_shop_bindings b
+          JOIN platform_shop_reservations r ON r.shop_id = b.shop_id
           LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
           LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
           WHERE (a.enabled IS NULL OR a.enabled = 1)
           LIMIT 100
         `).all().catch(() => null);
         for (const row of listed?.results ?? []) {
-          const shopDb = row.binding_key ? c.env?.[row.binding_key] : c.env?.PILOT_SHOP_DB;
+          const shopDb = row.binding_key
+            ? c.env?.[row.binding_key]
+            : (c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB);
           if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
           const found = await shopDb.prepare(
             `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
           ).bind(phoneKey).first().catch(() => null);
           if (found) {
             seen.add(row.shop_id);
-            matches.push({ shopId: row.shop_id, shopName: String(row.business_name || row.shop_id) });
+            matches.push({ shopId: row.shop_id, shopName: String(row.display_name || row.shop_id) });
           }
         }
       }
-      if (matches.length === 0 && c.env?.PILOT_SHOP_DB?.prepare && typeof c.env?.PILOT_SHOP_ID === 'string') {
-        const found = await c.env.PILOT_SHOP_DB.prepare(
+      const pilotDb = c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB;
+      const pilotId = c.env?.PLATFORM_PILOT_SHOP_ID || c.env?.PILOT_SHOP_ID;
+      if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim()) {
+        const found = await pilotDb.prepare(
           `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
         ).bind(phoneKey).first().catch(() => null);
         if (found) {
           matches.push({
-            shopId: c.env.PILOT_SHOP_ID,
-            shopName: String(c.env.PILOT_SHOP_NAME || 'Shop'),
+            shopId: pilotId.trim(),
+            shopName: String(c.env?.PILOT_SHOP_NAME || 'Shop'),
           });
         }
       }

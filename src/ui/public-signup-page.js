@@ -1,7 +1,8 @@
 /**
- * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, Bangladesh-first 1-step registration).
- * Collects ONLY Business Name, Bangladeshi Business Category, Owner Gmail, and
- * BD Mobile Number -> submits same-origin POST /api/owner/signup.
+ * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, Bangladesh-first 1-step registration + 6-digit Gmail OTP).
+ * Collects Business Name, Bangladeshi Business Category, Owner Gmail, and BD Mobile Number,
+ * verifies 6-digit Gmail OTP via /api/owner/signup/otp/send when Resend/email provider is active,
+ * then submits same-origin POST /api/owner/signup.
  */
 import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.js';
 
@@ -61,7 +62,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
     .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; }
     .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; }
     .auth-form-panel { padding:24px 32px 32px; align-self:center; min-width:0; }
-    .auth-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:20px; }
+    .auth-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:18px; }
     .auth-mode-tabs {
       display:inline-flex; align-items:center; gap:2px; padding:3px;
       border-radius:8px; border:1px solid var(--border); background:var(--subtle);
@@ -70,6 +71,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       min-height:30px; padding:4px 12px; border:0; border-radius:6px;
       background:transparent; color:var(--muted); font:inherit; font-size:12.5px; font-weight:600;
       text-decoration:none; display:inline-flex; align-items:center; white-space:nowrap;
+      transition:background-color 180ms cubic-bezier(.22,1,.36,1), color 150ms ease;
     }
     .auth-mode-tab.is-active { background:var(--ink); color:#fff; }
     .auth-mode-tab:not(.is-active):hover { color:var(--ink); }
@@ -83,8 +85,8 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
     }
     .lang-btn.is-active { background:var(--ink); color:#fff; }
     h1 { margin:0 0 6px; font-size:22px; line-height:1.3; font-weight:650; letter-spacing:-.02em; }
-    .sub { margin:0 0 16px; font-size:13px; color:var(--muted); line-height:1.5; }
-    .field { margin-bottom:12px; }
+    .sub { margin:0 0 14px; font-size:13px; color:var(--muted); line-height:1.5; }
+    .field { margin-bottom:11px; }
     label { display:block; font-size:13px; font-weight:500; margin:0 0 5px; color:var(--ink); }
     input, select {
       width:100%; min-height:40px; padding:8px 12px; font:inherit; font-size:14px;
@@ -104,6 +106,29 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
     }
     .bd-phone-field input { border:0; border-radius:0; box-shadow:none; min-height:38px; }
     .bd-phone-field input:focus { box-shadow:none; }
+    .pin-field { position:relative; }
+    .pin-real-input {
+      position:absolute; inset:0; z-index:2; width:100%; height:44px; min-height:44px;
+      margin:0; padding:0; border:0; background:transparent; color:transparent; caret-color:transparent;
+      box-shadow:none; font-size:16px;
+    }
+    .pin-real-input::placeholder { color:transparent; opacity:0; }
+    .pin-real-input:focus { box-shadow:none; border:0; }
+    .pin-slots { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:6px; }
+    .pin-slots span {
+      display:grid; place-items:center; height:44px; border:1px solid var(--input-border);
+      border-radius:8px; background:#fff; color:var(--ink); font-size:18px; font-weight:600;
+      font-variant-numeric:tabular-nums; transition:border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .pin-field:focus-within .pin-slots span[data-current="true"] {
+      border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-soft);
+    }
+    .otp-row { display:flex; align-items:center; justify-content:space-between; margin-top:6px; font-size:12px; color:var(--muted); }
+    .otp-resend {
+      border:0; background:transparent; color:var(--primary); font:inherit; font-size:12px;
+      font-weight:600; cursor:pointer; padding:2px 4px;
+    }
+    .otp-resend:hover { text-decoration:underline; }
     button[type="submit"] {
       width:100%; min-height:42px; margin-top:6px; border:1px solid var(--primary); border-radius:8px;
       background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
@@ -111,7 +136,8 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
     }
     button[type="submit"]:hover:not(:disabled) { background:var(--primary-hover); }
     button[type="submit"]:disabled { opacity:.65; cursor:wait; }
-    .error { margin:12px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
+    .error { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
+    .info { margin:10px 0 0; padding:9px 12px; border-radius:8px; background:var(--subtle); border:1px solid var(--border); color:var(--ink); font-size:12.5px; }
     .success-box { padding:16px; border-radius:10px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); }
     .success-box h2 { margin:0 0 6px; font-size:18px; }
     .success-box p { margin:4px 0; font-size:13.5px; line-height:1.5; }
@@ -174,7 +200,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
 
         <section id="signup-view">
           <h1 data-i18n="heading">Create account</h1>
-          <p class="sub" data-i18n="sub">Approval link will be sent to your Gmail.</p>
+          <p class="sub" data-i18n="sub">Verify your Gmail with a 6-digit code to register.</p>
           <form id="signup-form" novalidate>
             <div class="field">
               <label for="signup-business" data-i18n="bizLabel">Business Name</label>
@@ -202,8 +228,23 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
               <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
             </div>
 
+            <div id="signup-otp-wrap" class="field" hidden>
+              <label for="signup-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
+              <div class="pin-field">
+                <input id="signup-otp-code" class="pin-real-input" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code">
+                <div id="signup-otp-slots" class="pin-slots" aria-hidden="true">
+                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+              <div class="otp-row">
+                <span data-i18n="otpSentHint">Check your Gmail inbox</span>
+                <button id="signup-otp-resend" class="otp-resend" type="button" data-i18n="resendBtn">Resend code</button>
+              </div>
+            </div>
+
             <button id="signup-submit" type="submit" data-i18n="submitBtn">Create Account</button>
           </form>
+          <p id="signup-info" class="info" role="status" aria-live="polite" hidden></p>
           <p id="signup-error" class="error" role="alert" hidden></p>
           <a class="footer-link" href="/" data-i18n="haveAccount">Already have an account? Sign in</a>
         </section>
@@ -224,9 +265,15 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       var form = document.getElementById('signup-form');
       var btn = document.getElementById('signup-submit');
       var err = document.getElementById('signup-error');
+      var info = document.getElementById('signup-info');
       var view = document.getElementById('signup-view');
       var done = document.getElementById('signup-done');
       var summary = document.getElementById('signup-summary');
+      var otpWrap = document.getElementById('signup-otp-wrap');
+      var otpInput = document.getElementById('signup-otp-code');
+      var otpSlots = document.getElementById('signup-otp-slots');
+      var resendBtn = document.getElementById('signup-otp-resend');
+      var otpChallengeToken = '';
 
       function toLatinDigits(v) {
         return String(v || '').replace(/[০-৯]/g, function (d) { return String('০১২৩৪৫৬৭৮৯'.indexOf(d)); });
@@ -237,23 +284,37 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         if (/^1[3-9]\\d{8}$/.test(c)) return '0' + c;
         return c;
       }
+      function syncOtpSlots() {
+        var raw = toLatinDigits(otpInput.value).replace(/\\D/g, '').slice(0, 6);
+        if (otpInput.value !== raw) otpInput.value = raw;
+        var cursor = Math.min(otpInput.selectionStart || raw.length, 5);
+        for (var i = 0; i < otpSlots.children.length; i++) {
+          otpSlots.children[i].textContent = raw[i] || '';
+          otpSlots.children[i].dataset.current = String(i === cursor);
+        }
+      }
+      ['input', 'keyup', 'click', 'focus'].forEach(function (ev) {
+        otpInput.addEventListener(ev, syncOtpSlots);
+      });
 
       var dict = {
         en: {
           brandDesc: 'Sales, stock, dues and cash — in one calm place.',
           tabSignIn: 'Sign in', tabRegister: 'Register', heading: 'Create account',
-          sub: 'Approval link will be sent to your Gmail.', bizLabel: 'Business Name',
+          sub: 'Verify your Gmail with a 6-digit code to register.', bizLabel: 'Business Name',
           mobileLabel: 'Mobile', catLabel: 'Category', catPlaceholder: 'Select category',
-          gmailLabel: 'Owner Gmail', submitBtn: 'Create Account',
+          gmailLabel: 'Owner Gmail', otpLabel: '6-digit Gmail code', otpSentHint: 'Check your Gmail inbox',
+          resendBtn: 'Resend code', submitBtn: 'Create Account', verifyBtn: 'Verify & Create Account',
           haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
           doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In'
         },
         bn: {
           brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
           tabSignIn: 'সাইন ইন', tabRegister: 'রেজিস্ট্রেশন', heading: 'নতুন অ্যাকাউন্ট',
-          sub: 'অনুমোদনের লিংক আপনার জিমেইলে পাঠানো হবে।', bizLabel: 'ব্যবসার নাম',
+          sub: 'নিবন্ধনের জন্য জিমেইলে ৬ সংখ্যার কোড যাচাই করুন।', bizLabel: 'ব্যবসার নাম',
           mobileLabel: 'মোবাইল নম্বর', catLabel: 'ব্যবসার ধরন', catPlaceholder: 'ধরন নির্বাচন করুন',
-          gmailLabel: 'মালিকের জিমেইল', submitBtn: 'অ্যাকাউন্ট খুলুন',
+          gmailLabel: 'মালিকের জিমেইল', otpLabel: '৬ সংখ্যার জিমেইল কোড', otpSentHint: 'আপনার জিমেইল ইনবক্স দেখুন',
+          resendBtn: 'আবার কোড পাঠান', submitBtn: 'অ্যাকাউন্ট খুলুন', verifyBtn: 'যাচাই ও অ্যাকাউন্ট খুলুন',
           haveAccount: 'আগেই অ্যাকাউন্ট আছে? সাইন ইন করুন', doneTitle: 'আবেদন জমা হয়েছে',
           doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান'
         }
@@ -268,6 +329,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
             var k = node.dataset.i18n;
             if (k && copy[k]) node.textContent = copy[k];
           });
+          btn.textContent = otpChallengeToken ? copy.verifyBtn : copy.submitBtn;
           document.querySelectorAll('[data-lang]').forEach(function (b) {
             var on = b.dataset.lang === activeLang;
             b.classList.toggle('is-active', on);
@@ -276,14 +338,64 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         });
       });
 
-      function showError(msg) {
-        err.textContent = msg;
-        err.hidden = !msg;
+      function showError(msg) { err.textContent = msg; err.hidden = !msg; }
+      function showInfo(msg) { info.textContent = msg; info.hidden = !msg; }
+
+      async function requestOtp(payload) {
+        var res = await fetch('/api/owner/signup/otp/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ gmail: payload.gmail, businessName: payload.businessName }),
+          credentials: 'same-origin',
+          cache: 'no-store'
+        });
+        var data = await res.json().catch(function () { return {}; });
+        return { ok: res.ok, status: res.status, data: data };
       }
+
+      async function submitSignup(payload) {
+        var res = await fetch('/api/owner/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(payload),
+          credentials: 'same-origin',
+          cache: 'no-store'
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (!res.ok || data.success !== true) {
+          return showError(data.message || 'Could not submit application. Please check your details and try again.');
+        }
+        view.hidden = true;
+        done.hidden = false;
+        summary.textContent = data.data.businessName + ' (' + data.data.businessCategory + ') · ' + data.data.gmail + ' · ' + data.data.mobileKey;
+      }
+
+      resendBtn.addEventListener('click', async function () {
+        showError('');
+        var gmail = document.getElementById('signup-gmail').value.trim();
+        var businessName = document.getElementById('signup-business').value.trim();
+        if (!/@gmail\\.com$/i.test(gmail)) return showError('Enter a valid @gmail.com address.');
+        resendBtn.disabled = true;
+        try {
+          var out = await requestOtp({ gmail: gmail, businessName: businessName });
+          if (out.ok && out.data && out.data.data && out.data.data.challengeToken) {
+            otpChallengeToken = out.data.data.challengeToken;
+            otpInput.value = '';
+            syncOtpSlots();
+            showInfo('New 6-digit code sent to ' + gmail);
+            otpInput.focus();
+          } else {
+            showError((out.data && out.data.message) || 'Could not resend code.');
+          }
+        } finally {
+          resendBtn.disabled = false;
+        }
+      });
 
       form.addEventListener('submit', async function (event) {
         event.preventDefault();
         showError('');
+        showInfo('');
         var payload = {
           businessName: document.getElementById('signup-business').value.trim(),
           businessCategory: document.getElementById('signup-category').value.trim(),
@@ -296,27 +408,34 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         if (!/^01[3-9]\\d{8}$/.test(payload.mobile)) return showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
 
         btn.disabled = true;
-        btn.textContent = activeLang === 'bn' ? 'জমা হচ্ছে…' : 'Submitting…';
+        btn.textContent = activeLang === 'bn' ? 'অপেক্ষা করুন…' : 'Please wait…';
         try {
-          var res = await fetch('/api/owner/signup', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify(payload),
-            credentials: 'same-origin',
-            cache: 'no-store'
-          });
-          var data = await res.json().catch(function () { return {}; });
-          if (!res.ok || data.success !== true) {
-            return showError(data.message || 'Could not submit application. Please check your details and try again.');
+          if (!otpChallengeToken) {
+            var otpRes = await requestOtp(payload);
+            if (otpRes.ok && otpRes.data && otpRes.data.data && otpRes.data.data.challengeToken) {
+              otpChallengeToken = otpRes.data.data.challengeToken;
+              otpWrap.hidden = false;
+              syncOtpSlots();
+              showInfo('6-digit code sent to ' + payload.gmail);
+              otpInput.focus();
+              return;
+            }
+            if (otpRes.data && otpRes.data.otpProviderDisabled === true) {
+              await submitSignup(payload);
+              return;
+            }
+            return showError((otpRes.data && otpRes.data.message) || 'Could not send 6-digit Gmail code.');
           }
-          view.hidden = true;
-          done.hidden = false;
-          summary.textContent = data.data.businessName + ' (' + data.data.businessCategory + ') · ' + data.data.gmail + ' · ' + data.data.mobileKey;
+          var code = toLatinDigits(otpInput.value).replace(/\\D/g, '').trim();
+          if (!/^[0-9]{6}$/.test(code)) return showError('Enter the 6-digit verification code sent to your Gmail.');
+          payload.otpChallengeToken = otpChallengeToken;
+          payload.otpCode = code;
+          await submitSignup(payload);
         } catch (_e) {
           showError('Network error. Please try again.');
         } finally {
           btn.disabled = false;
-          btn.textContent = dict[activeLang].submitBtn;
+          btn.textContent = otpChallengeToken ? dict[activeLang].verifyBtn : dict[activeLang].submitBtn;
         }
       });
     })();
