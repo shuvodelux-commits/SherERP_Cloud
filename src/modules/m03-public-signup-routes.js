@@ -1,16 +1,18 @@
 /**
- * M03 Phase 2: Flag-gated Public Business Signup HTTP routes.
+ * M03 Phase 2: Flag-gated Public Business Signup, 6-Digit Gmail OTP & Staff Shop Resolver routes.
  *
  * Mounted on the Owner Worker via registerOwnerStaffAuthRoutes so `/signup` and
- * `/api/owner/signup` share the exact HTTPS/Origin/no-query-string middleware
+ * `/api/owner/signup*` share the exact HTTPS/Origin/no-query-string middleware
  * boundary (`protectLogin`) without modifying any existing Owner login flow.
  *
- * Remains 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
+ * Signup routes remain 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  */
 import {
   BD_BUSINESS_CATEGORIES,
   submitBusinessSignup,
 } from '../auth/platform-signup-requests.js';
+import { issueEmailOtp, verifyEmailOtp } from '../auth/platform-email-otp.js';
+import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
 const SIGNUP_PAGE_CSP = [
@@ -22,6 +24,14 @@ const SIGNUP_PAGE_CSP = [
   "style-src 'unsafe-inline'",
   "connect-src 'self'",
 ].join('; ');
+
+function normalizeBdMobile(raw) {
+  if (typeof raw !== 'string') return null;
+  const latin = raw.replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).trim().replace(/[\s-]/g, '');
+  if (/^\+?8801[3-9]\d{8}$/.test(latin)) return latin.replace(/^\+?880/, '0');
+  if (/^1[3-9]\d{8}$/.test(latin)) return `0${latin}`;
+  return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
+}
 
 export function registerPublicSignupRoutes(
   app,
@@ -84,6 +94,18 @@ export function registerPublicSignupRoutes(
       return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
     }
 
+    if (body.otpChallengeToken || body.otpCode) {
+      const otpCheck = await verifyEmailOtp(c.env?.CONTROL_DB, {
+        challengeToken: body.otpChallengeToken,
+        gmail: body.gmail,
+        purpose: 'signup',
+        otpCode: body.otpCode,
+      });
+      if (!otpCheck.verified) {
+        return c.json({ success: false, message: otpCheck.message }, otpCheck.status || 401);
+      }
+    }
+
     try {
       const result = await submitBusinessSignup(c.env?.CONTROL_DB, body);
       if (result.status === 'created') {
@@ -109,6 +131,158 @@ export function registerPublicSignupRoutes(
       return c.json({ success: false, message: 'Signup intake temporarily unavailable.' }, 503);
     } catch {
       return c.json({ success: false, message: 'Signup intake temporarily unavailable.' }, 503);
+    }
+  });
+
+  // 6-digit Gmail OTP for Registration (sent via Resend / configured EMAIL_PROVIDER)
+  app.post('/api/owner/signup/otp/send', protectLogin, limitBody, async c => {
+    if (!signupEnabled(c)) return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    try {
+      const issued = await issueEmailOtp(c.env?.CONTROL_DB, {
+        gmail: body.gmail,
+        purpose: 'signup',
+      });
+      if (!issued.ok) {
+        return c.json({ success: false, message: issued.message }, issued.status || 400);
+      }
+      const delivery = await sendOtpEmail(c.env, {
+        to: issued.gmail,
+        otpCode: issued.otpCode,
+        purpose: 'signup',
+        businessName: body.businessName,
+      });
+      if (!delivery.sent) {
+        return c.json({
+          success: false,
+          message: delivery.skipped
+            ? 'Email verification is not enabled yet. Set EMAIL_PROVIDER=resend and RESEND_API_KEY.'
+            : 'Could not send verification email. Please try again.',
+        }, 503);
+      }
+      return c.json({
+        success: true,
+        data: {
+          challengeToken: issued.challengeToken,
+          gmail: issued.gmail,
+          expiresInSeconds: issued.expiresInSeconds,
+        },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Could not send verification code.' }, 503);
+    }
+  });
+
+  // 6-digit Gmail OTP for Owner Password / PIN Recovery
+  app.post('/api/owner/recovery/otp/send', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_LOGIN_ENABLED !== 'true') return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    try {
+      const issued = await issueEmailOtp(c.env?.CONTROL_DB, {
+        gmail: body.gmail,
+        purpose: 'recovery',
+      });
+      if (!issued.ok) {
+        return c.json({ success: false, message: issued.message }, issued.status || 400);
+      }
+      const delivery = await sendOtpEmail(c.env, {
+        to: issued.gmail,
+        otpCode: issued.otpCode,
+        purpose: 'recovery',
+      });
+      if (!delivery.sent) {
+        return c.json({
+          success: false,
+          message: delivery.skipped
+            ? 'Email recovery is not enabled yet. Set EMAIL_PROVIDER=resend and RESEND_API_KEY.'
+            : 'Could not send recovery code. Please try again.',
+        }, 503);
+      }
+      return c.json({
+        success: true,
+        data: {
+          challengeToken: issued.challengeToken,
+          gmail: issued.gmail,
+          expiresInSeconds: issued.expiresInSeconds,
+        },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Could not send recovery code.' }, 503);
+    }
+  });
+
+  app.post('/api/owner/recovery/otp/verify', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_LOGIN_ENABLED !== 'true') return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    try {
+      const verified = await verifyEmailOtp(c.env?.CONTROL_DB, {
+        challengeToken: body.challengeToken,
+        gmail: body.gmail,
+        purpose: 'recovery',
+        otpCode: body.otpCode,
+      });
+      if (!verified.verified) {
+        return c.json({ success: false, message: verified.message }, verified.status || 401);
+      }
+      return c.json({
+        success: true,
+        data: { verified: true, gmail: verified.gmail },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Could not verify recovery code.' }, 503);
+    }
+  });
+
+  // Mobile-only Staff Shop Resolver (avoids forcing staff to memorize 36-char Shop UUIDs)
+  app.post('/api/owner/staff/resolve-shop', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_STAFF_LOGIN_ENABLED !== 'true') return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    const phoneKey = normalizeBdMobile(body.mobile);
+    if (!phoneKey) {
+      return c.json({ success: false, message: 'Enter a valid Bangladesh mobile number.' }, 400);
+    }
+    const matches = [];
+    const seen = new Set();
+    try {
+      if (c.env?.CONTROL_DB?.prepare) {
+        const listed = await c.env.CONTROL_DB.prepare(`
+          SELECT b.shop_id, b.business_name, p.binding_key
+          FROM platform_shop_bindings b
+          LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
+          LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
+          WHERE (a.enabled IS NULL OR a.enabled = 1)
+          LIMIT 100
+        `).all().catch(() => null);
+        for (const row of listed?.results ?? []) {
+          const shopDb = row.binding_key ? c.env?.[row.binding_key] : c.env?.PILOT_SHOP_DB;
+          if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
+          const found = await shopDb.prepare(
+            `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
+          ).bind(phoneKey).first().catch(() => null);
+          if (found) {
+            seen.add(row.shop_id);
+            matches.push({ shopId: row.shop_id, shopName: String(row.business_name || row.shop_id) });
+          }
+        }
+      }
+      if (matches.length === 0 && c.env?.PILOT_SHOP_DB?.prepare && typeof c.env?.PILOT_SHOP_ID === 'string') {
+        const found = await c.env.PILOT_SHOP_DB.prepare(
+          `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
+        ).bind(phoneKey).first().catch(() => null);
+        if (found) {
+          matches.push({
+            shopId: c.env.PILOT_SHOP_ID,
+            shopName: String(c.env.PILOT_SHOP_NAME || 'Shop'),
+          });
+        }
+      }
+      return c.json({ success: true, shops: matches }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Shop lookup unavailable.' }, 503);
     }
   });
 }
