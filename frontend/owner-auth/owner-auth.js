@@ -1,12 +1,128 @@
 const byId=id=>document.getElementById(id);
-const panels=[...document.querySelectorAll('main > section')];
+const panels=[...document.querySelectorAll('[data-auth-panel]')];
 const status=byId('status');
 const mount=byId('google-button');
 const invite=byId('invite-code');
 const cancel=byId('cancel-google');
+
+const toLatinDigits=value=>String(value??'').replace(/[০-৯]/g,d=>String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+const normalizeBdMobile=value=>{
+  const cleaned=toLatinDigits(value).trim().replace(/[\s-]/g,'');
+  if(/^\+?8801[3-9]\d{8}$/.test(cleaned))return cleaned.replace(/^\+?880/,'0');
+  if(/^1[3-9]\d{8}$/.test(cleaned))return '0'+cleaned;
+  return cleaned;
+};
+
+const i18n={
+  en:{
+    brandDesc:'Sales, stock, dues and cash — in one calm place.',
+    tabSignIn:'Sign in',tabRegister:'Register',ownerSignIn:'Shop Owner sign-in',
+    gmailHelp:'Use the Gmail address your Super Admin approved for this shop.',
+    or:'or',quickPin:'Quick PIN',staffSignIn:'Staff sign-in',acceptInvite:'Accept invitation',
+    forgotLink:'Forgot PIN or password?',quickPinTitle:'Quick PIN',
+    quickPinHint:'Enter mobile and 6-digit PIN.',mobileLabel:'Mobile',pinLabel:'6-digit PIN',
+    signInBtn:'Sign in',backBtn:'Back',setPinTitle:'Set Quick PIN',deviceLabel:'Device name',
+    savePinBtn:'Save PIN',inviteCodeLabel:'Owner invitation code',continueSetupBtn:'Continue setup',
+    shopIdLabel:'Shop ID',selectShopLabel:'Select shop',passwordLabel:'Password',
+    activateStaffBtn:'Activate staff account',forgotPasswordLink:'Forgot password?',
+    activateStaffTitle:'Activate staff',activationCodeLabel:'Activation code',
+    newPasswordLabel:'New password',activateBtn:'Activate',recoveryTitle:'Recovery',
+    recoverySub:'Enter your Owner Gmail to receive a 6-digit recovery code.',
+    gmailLabel:'Owner Gmail',otpLabel:'6-digit Gmail code',sendCodeBtn:'Send 6-digit code',
+    verifyCodeBtn:'Verify 6-digit code',signInGoogleBtn:'Sign in with Google',
+    googleTitle:'Continue with Google',cancelBtn:'Cancel',setupPinBtn:'Set up Quick PIN',
+    signOutBtn:'Sign out',
+  },
+  bn:{
+    brandDesc:'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
+    tabSignIn:'সাইন ইন',tabRegister:'রেজিস্ট্রেশন',ownerSignIn:'দোকান মালিক সাইন ইন',
+    gmailHelp:'সুপার অ্যাডমিনের অনুমোদিত জিমেইল দিয়ে সাইন ইন করুন।',
+    or:'অথবা',quickPin:'কুইক পিন',staffSignIn:'স্টাফ সাইন ইন',acceptInvite:'ইনভাইট গ্রহণ করুন',
+    forgotLink:'পিন বা পাসওয়ার্ড ভুলে গেছেন?',quickPinTitle:'কুইক পিন',
+    quickPinHint:'মোবাইল নম্বর ও ৬ সংখ্যার পিন দিন।',mobileLabel:'মোবাইল নম্বর',pinLabel:'৬ সংখ্যার পিন',
+    signInBtn:'সাইন ইন',backBtn:'ফিরে যান',setPinTitle:'কুইক পিন সেট করুন',deviceLabel:'ডিভাইসের নাম',
+    savePinBtn:'পিন সেভ করুন',inviteCodeLabel:'মালিক ইনভাইট কোড',continueSetupBtn:'পরবর্তী ধাপ',
+    shopIdLabel:'শপ আইডি',selectShopLabel:'দোকান বাছুন',passwordLabel:'পাসওয়ার্ড',
+    activateStaffBtn:'স্টাফ অ্যাকাউন্ট চালু করুন',forgotPasswordLink:'পাসওয়ার্ড ভুলে গেছেন?',
+    activateStaffTitle:'স্টাফ চালু করুন',activationCodeLabel:'অ্যাক্টিভেশন কোড',
+    newPasswordLabel:'নতুন পাসওয়ার্ড',activateBtn:'চালু করুন',recoveryTitle:'অ্যাকাউন্ট রিকভারি',
+    recoverySub:'৬ সংখ্যার রিকভারি কোড পেতে মালিকের জিমেইল দিন।',
+    gmailLabel:'মালিকের জিমেইল',otpLabel:'৬ সংখ্যার জিমেইল কোড',sendCodeBtn:'৬ সংখ্যার কোড পাঠান',
+    verifyCodeBtn:'কোড যাচাই করুন',signInGoogleBtn:'Google দিয়ে সাইন ইন',
+    googleTitle:'Google দিয়ে চালিয়ে যান',cancelBtn:'বাতিল',setupPinBtn:'কুইক পিন সেট করুন',
+    signOutBtn:'সাইন আউট',
+  },
+};
+
+let activeLang='en';
+function applyLang(lang){
+  activeLang=lang==='bn'?'bn':'en';
+  const dict=i18n[activeLang];
+  document.documentElement.lang=activeLang;
+  for(const el of document.querySelectorAll('[data-i18n]')){
+    const key=el.dataset.i18n;
+    if(key&&dict[key])el.textContent=dict[key];
+  }
+  const startBtn=byId('start-login');
+  if(startBtn){
+    if(activeLang==='bn')startBtn.textContent=gmailMode?'Google দিয়ে সাইন ইন':'সাইন ইন শুরু করুন';
+    else startBtn.textContent=gmailMode?'Sign in with Google':'Start sign-in';
+  }
+  for(const btn of document.querySelectorAll('[data-lang]')){
+    const active=btn.dataset.lang===activeLang;
+    btn.classList.toggle('is-active',active);
+    btn.setAttribute('aria-pressed',String(active));
+  }
+}
+
+for(const btn of document.querySelectorAll('[data-lang]')){
+  btn.addEventListener('click',()=>applyLang(btn.dataset.lang));
+}
+
+function syncPinSlots(inputId,slotsId,masked=true){
+  const input=byId(inputId);
+  const slots=byId(slotsId);
+  if(!input||!slots)return;
+  const raw=toLatinDigits(input.value).replace(/\D/g,'').slice(0,6);
+  if(input.value!==raw)input.value=raw;
+  const cursor=Math.min(input.selectionStart??raw.length,5);
+  const cells=slots.children;
+  for(let i=0;i<cells.length;i++){
+    cells[i].textContent=raw[i]?(masked?'•':raw[i]):'';
+    cells[i].dataset.current=String(i===cursor);
+  }
+}
+
+for(const [inputId,slotsId,masked] of [
+  ['quick-pin-code','quick-pin-slots',true],
+  ['setup-pin-code','setup-pin-slots',true],
+  ['recovery-otp-code','recovery-otp-slots',false],
+]){
+  const el=byId(inputId);
+  if(!el)continue;
+  const update=()=>syncPinSlots(inputId,slotsId,masked);
+  el.addEventListener('input',update);
+  el.addEventListener('keyup',update);
+  el.addEventListener('click',update);
+  el.addEventListener('focus',update);
+}
+
+for(const btn of document.querySelectorAll('[data-pw-toggle]')){
+  btn.addEventListener('click',()=>{
+    const target=byId(btn.dataset.pwToggle);
+    if(!target)return;
+    const showing=target.type==='text';
+    target.type=showing?'password':'text';
+    btn.setAttribute('aria-pressed',String(!showing));
+    btn.setAttribute('aria-label',showing?'Show password':'Hide password');
+    btn.textContent=showing?'Show':'Hide';
+  });
+}
+
 let generation=0;
 let sdk;
 let activeSessionKind='owner';
+let recoveryChallengeToken='';
 const gmailMode=document.body.dataset.gmailSignin==='enabled';
 let staffLoginEnabled=document.body.dataset.staffLogin==='enabled';
 let quickPinEnabled=document.body.dataset.quickPin==='enabled';
@@ -20,10 +136,19 @@ function applyCapabilities(caps){
   if(caps.publicSignupEnabled===true)publicSignupEnabled=true;
   const openStaff=byId('open-staff-login');
   if(openStaff)openStaff.hidden=!staffLoginEnabled;
+  const inlinePin=byId('inline-pin-section');
+  if(inlinePin)inlinePin.hidden=!quickPinEnabled;
   const openQuickPin=byId('open-quick-pin');
-  if(openQuickPin)openQuickPin.hidden=!quickPinEnabled;
+  if(openQuickPin)openQuickPin.hidden=true;
+  const startBtn=byId('start-login');
+  if(startBtn&&quickPinEnabled){
+    startBtn.classList.remove('primary');
+    startBtn.classList.add('secondary');
+  }
   const openSignup=byId('open-public-signup');
   if(openSignup)openSignup.hidden=!publicSignupEnabled;
+  const modeTabs=byId('auth-mode-tabs');
+  if(modeTabs)modeTabs.hidden=!publicSignupEnabled;
   const openPinSetup=byId('open-quick-pin-setup');
   if(openPinSetup)openPinSetup.hidden=!quickPinEnabled||activeSessionKind!=='owner';
   const hint=byId('quick-pin-hint');
@@ -46,16 +171,33 @@ function loadCapabilitiesOnce(){
 function show(view,message=''){
   generation++;
   invite.value='';
+  recoveryChallengeToken='';
   const staffPw=byId('staff-password');
   const activateCode=byId('activate-code');
   const activatePw=byId('activate-password');
   const quickPinCode=byId('quick-pin-code');
   const setupPinCode=byId('setup-pin-code');
+  const recOtp=byId('recovery-otp-code');
+  const recWrap=byId('recovery-otp-wrap');
+  const recSubmit=byId('recovery-otp-submit');
   if(staffPw)staffPw.value='';
   if(activateCode)activateCode.value='';
   if(activatePw)activatePw.value='';
   if(quickPinCode)quickPinCode.value='';
   if(setupPinCode)setupPinCode.value='';
+  if(recOtp)recOtp.value='';
+  if(recWrap)recWrap.hidden=true;
+  if(recSubmit)recSubmit.textContent=i18n[activeLang].sendCodeBtn;
+  syncPinSlots('quick-pin-code','quick-pin-slots',true);
+  syncPinSlots('setup-pin-code','setup-pin-slots',true);
+  syncPinSlots('recovery-otp-code','recovery-otp-slots',false);
+  for(const btn of document.querySelectorAll('[data-pw-toggle]')){
+    const target=byId(btn.dataset.pwToggle);
+    if(target)target.type='password';
+    btn.setAttribute('aria-pressed','false');
+    btn.setAttribute('aria-label','Show password');
+    btn.textContent='Show';
+  }
   if(view!=='signed-in'&&view!=='quick-pin-setup'){
     byId('dashboard-bootstrap').hidden=true;
     byId('dashboard-shop-name').textContent='';
@@ -188,8 +330,9 @@ byId('invite-form').addEventListener('submit',event=>{
   event.preventDefault();
   startGoogle('setup',invite.value);
 });
+byId('tab-signin')?.addEventListener('click',()=>show('login'));
 byId('open-public-signup')?.addEventListener('click',()=>{window.location.assign('/signup');});
-byId('open-quick-pin')?.addEventListener('click',()=>show('quick-pin-login'));
+byId('open-quick-pin')?.addEventListener('click',()=>show('login'));
 byId('back-quick-pin')?.addEventListener('click',()=>show('login'));
 byId('open-quick-pin-setup')?.addEventListener('click',()=>show('quick-pin-setup'));
 byId('back-quick-pin-setup')?.addEventListener('click',()=>show('signed-in'));
@@ -200,12 +343,12 @@ byId('quick-pin-form')?.addEventListener('submit',async event=>{
   status.textContent='Verifying PIN…';
   try{
     await api('/quick-login','POST',{
-      mobile:byId('quick-pin-mobile').value.trim(),
-      pin:byId('quick-pin-code').value.trim(),
+      mobile:normalizeBdMobile(byId('quick-pin-mobile').value),
+      pin:toLatinDigits(byId('quick-pin-code').value).trim(),
     });
     showSession(await api('/auth/session','GET'));
   }catch(error){
-    show('quick-pin-login',error.message==='429'
+    show('login',error.message==='429'
       ?'Too many incorrect PIN attempts. Try again in 15 minutes.'
       :'Quick login denied. Check your mobile/PIN or sign in with Google.');
   }finally{
@@ -219,8 +362,8 @@ byId('quick-pin-setup-form')?.addEventListener('submit',async event=>{
   status.textContent='Saving Quick PIN…';
   try{
     await api('/trusted-device/setup','POST',{
-      mobile:byId('setup-pin-mobile').value.trim(),
-      pin:byId('setup-pin-code').value.trim(),
+      mobile:normalizeBdMobile(byId('setup-pin-mobile').value),
+      pin:toLatinDigits(byId('setup-pin-code').value).trim(),
       deviceLabel:byId('setup-pin-label').value.trim(),
     });
     show('signed-in','Quick PIN saved and this device is now trusted for 30 days.');
@@ -236,20 +379,79 @@ byId('open-staff-login')?.addEventListener('click',()=>show('staff-login'));
 byId('back-staff-login')?.addEventListener('click',()=>show('login'));
 byId('open-staff-activate')?.addEventListener('click',()=>show('staff-activate'));
 byId('back-staff-activate')?.addEventListener('click',()=>show('staff-login'));
+byId('open-recovery')?.addEventListener('click',()=>show('recovery'));
+byId('staff-forgot-btn')?.addEventListener('click',()=>show('recovery'));
+byId('back-recovery')?.addEventListener('click',()=>show('login'));
+byId('recovery-google-btn')?.addEventListener('click',()=>startGoogle('login'));
+byId('recovery-otp-form')?.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const btn=byId('recovery-otp-submit');
+  const gmail=byId('recovery-gmail').value.trim();
+  const otpWrap=byId('recovery-otp-wrap');
+  const otpInput=byId('recovery-otp-code');
+  btn.disabled=true;
+  try{
+    if(!recoveryChallengeToken){
+      status.textContent='Sending 6-digit code…';
+      const res=await api('/recovery/otp/send','POST',{gmail});
+      recoveryChallengeToken=res.data.challengeToken;
+      if(otpWrap)otpWrap.hidden=false;
+      btn.textContent=i18n[activeLang].verifyCodeBtn;
+      status.textContent='6-digit code sent to '+gmail;
+      otpInput?.focus();
+    }else{
+      status.textContent='Verifying code…';
+      await api('/recovery/otp/verify','POST',{
+        gmail,
+        challengeToken:recoveryChallengeToken,
+        otpCode:toLatinDigits(otpInput.value).trim(),
+      });
+      show('login','Gmail verified. Sign in with Google to reset your Quick PIN.');
+    }
+  }catch{
+    status.textContent=recoveryChallengeToken
+      ?'Invalid or expired 6-digit code. Try again.'
+      :'Could not send recovery code. Check your Gmail or sign in with Google.';
+  }finally{
+    btn.disabled=false;
+  }
+});
 byId('staff-login-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('staff-login-submit');
+  const mobile=normalizeBdMobile(byId('staff-mobile').value);
+  const password=byId('staff-password').value;
+  const shopSelect=byId('staff-shop-select');
+  const shopWrap=byId('staff-shop-picker-wrap');
+  const shopHidden=byId('staff-shop-id');
+  let selectedShopId=(shopSelect&&!shopWrap.hidden?shopSelect.value:shopHidden.value).trim();
   btn.disabled=true;
   status.textContent='Signing in…';
   try{
+    if(!selectedShopId){
+      const resolved=await api('/staff/resolve-shop','POST',{mobile});
+      const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
+      if(shops.length>1){
+        shopSelect.replaceChildren(...shops.map(item=>{
+          const opt=document.createElement('option');
+          opt.value=item.shopId;
+          opt.textContent=item.shopName;
+          return opt;
+        }));
+        shopWrap.hidden=false;
+        status.textContent='Select your shop and click Sign in.';
+        return;
+      }
+      if(shops.length===1)selectedShopId=shops[0].shopId;
+    }
     const response=await api('/staff/login','POST',{
-      selectedShopId:byId('staff-shop-id').value.trim(),
-      mobile:byId('staff-mobile').value.trim(),
-      password:byId('staff-password').value,
+      ...(selectedShopId?{selectedShopId}:{}),
+      mobile,
+      password,
     });
     showStaffSession(response.data);
   }catch(error){
-    show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid Shop ID, mobile, or password.');
+    show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid mobile or password.');
   }finally{
     btn.disabled=false;
   }
