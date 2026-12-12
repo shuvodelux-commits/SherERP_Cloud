@@ -3,101 +3,210 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SherERP Cloud · Shop Owner sign-in</title>
+  <title>HisabIQ · Shop Owner &amp; Staff Sign-In</title>
   <link rel="stylesheet" href="/owner-auth.css">
   <script src="/owner-auth.js" defer></script>
 </head>
 <body>
-  <main class="login-card">
-    <header class="login-brand">SherERP Cloud</header>
-    <p id="status" role="status" aria-live="polite">Checking session…</p>
-    <section id="login" hidden>
-      <h1 tabindex="-1">Shop Owner sign-in</h1>
-      <p id="gmail-signin-help" hidden>Use the Gmail address your Super Admin approved for this shop.</p>
-      <button id="start-login" class="primary" type="button">Start sign-in</button>
-      <button id="open-quick-pin" class="secondary" type="button" hidden>Quick PIN sign-in</button>
-      <button id="open-setup" class="secondary" type="button" hidden>Accept invitation</button>
-      <button id="open-staff-login" class="secondary" type="button" hidden>Staff sign-in</button>
-      <button id="open-public-signup" class="secondary" type="button" hidden>Create a business account</button>
-    </section>
-    <section id="quick-pin-login" hidden>
-      <h1 tabindex="-1">Quick PIN sign-in</h1>
-      <p id="quick-pin-hint">Enter your mobile number and 6-digit PIN on this trusted device.</p>
-      <form id="quick-pin-form">
-        <label for="quick-pin-mobile">Mobile number</label>
-        <input id="quick-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
-        <label for="quick-pin-code">6-digit PIN</label>
-        <input id="quick-pin-code" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="off" placeholder="••••••">
-        <button id="quick-pin-submit" class="primary" type="submit">Sign in with PIN</button>
-      </form>
-      <button id="back-quick-pin" class="secondary" type="button">Back to Google sign-in</button>
-    </section>
-    <section id="quick-pin-setup" hidden>
-      <h1 tabindex="-1">Trust this device &amp; set PIN</h1>
-      <p>Set a 6-digit quick login PIN for fast sign-in on this device.</p>
-      <form id="quick-pin-setup-form">
-        <label for="setup-pin-mobile">Owner mobile number</label>
-        <input id="setup-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
-        <label for="setup-pin-code">Choose 6-digit PIN</label>
-        <input id="setup-pin-code" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="new-password" placeholder="6 digits">
-        <label for="setup-pin-label">Device name</label>
-        <input id="setup-pin-label" type="text" required maxlength="120" autocomplete="off" placeholder="e.g. Shop Counter Phone">
-        <button id="quick-pin-setup-submit" class="primary" type="submit">Save PIN &amp; trust device</button>
-      </form>
-      <button id="back-quick-pin-setup" class="secondary" type="button">Back</button>
-    </section>
-    <section id="setup" hidden>
-      <h1 tabindex="-1">Accept Owner invitation</h1>
-      <form id="invite-form">
-        <label for="invite-code">Owner invitation code</label>
-        <input id="invite-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false">
-        <button class="primary" type="submit">Continue setup</button>
-      </form>
-      <button id="back-setup" class="secondary" type="button">Back to sign-in</button>
-    </section>
-    <section id="staff-login" hidden>
-      <h1 tabindex="-1">Shop Staff sign-in</h1>
-      <form id="staff-login-form">
-        <label for="staff-shop-id">Business Shop ID</label>
-        <input id="staff-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
-        <label for="staff-mobile">Mobile number</label>
-        <input id="staff-mobile" type="tel" required maxlength="40" autocomplete="username" placeholder="017XXXXXXXX">
-        <label for="staff-password">Password</label>
-        <input id="staff-password" type="password" required minlength="8" maxlength="1024" autocomplete="current-password">
-        <button id="staff-login-submit" class="primary" type="submit">Sign in as staff</button>
-      </form>
-      <button id="open-staff-activate" class="secondary" type="button">Activate staff account</button>
-      <button id="back-staff-login" class="secondary" type="button">Back to Owner sign-in</button>
-    </section>
-    <section id="staff-activate" hidden>
-      <h1 tabindex="-1">Activate staff account</h1>
-      <form id="staff-activate-form">
-        <label for="activate-shop-id">Business Shop ID</label>
-        <input id="activate-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
-        <label for="activate-code">Staff activation code</label>
-        <input id="activate-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false">
-        <label for="activate-password">Choose your password (8+ characters)</label>
-        <input id="activate-password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password">
-        <button id="staff-activate-submit" class="primary" type="submit">Activate account</button>
-      </form>
-      <button id="back-staff-activate" class="secondary" type="button">Back to staff sign-in</button>
-    </section>
-    <section id="google" hidden>
-      <h1 tabindex="-1">Continue with Google</h1>
-      <div id="google-button"></div>
-      <button id="cancel-google" class="secondary" type="button">Cancel</button>
-    </section>
-    <section id="signed-in" hidden>
-      <h1 tabindex="-1">Signed in as Shop Owner</h1>
-      <div id="dashboard-bootstrap" hidden>
-        <h2 id="dashboard-shop-name"></h2>
-        <p>Business data is not connected to this dashboard yet.</p>
+  <div class="auth-shell">
+    <main class="login-card">
+      <header class="auth-brand">
+        <div aria-hidden="true" class="auth-ledger">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <i></i><i></i>
+        </div>
+        <div class="auth-brand-top">
+          <div class="login-brand">
+            <svg width="32" height="32" viewBox="0 0 40 40" role="img" aria-label="HisabIQ">
+              <rect width="40" height="40" rx="10" fill="#FFFFFF" />
+              <rect x="10.5" y="9.5" width="4.5" height="21" rx="1.4" fill="#0B1A2C" />
+              <rect x="25" y="17" width="4.5" height="13.5" rx="1.4" fill="#0B1A2C" />
+              <rect x="10.5" y="18.4" width="19" height="3.6" rx="1" fill="#0B1A2C" />
+              <rect x="15" y="25" width="10" height="1.6" rx="0.8" fill="#0B1A2C" opacity="0.55" />
+              <circle cx="27.25" cy="11.6" r="2.6" fill="#0D7C74" />
+            </svg>
+            <span>Hisab<span class="brand-iq">IQ</span></span>
+          </div>
+        </div>
+        <div class="auth-brand-copy">
+          <p lang="bn" class="auth-tagline">সহজ হিসাব,<br class="auth-desktop-break"> স্মার্ট ব্যবসা</p>
+          <p class="auth-brand-description">Sales, stock, dues and cash — in one calm place.</p>
+          <div class="auth-brand-badges">
+            <span class="auth-brand-badge">POS &amp; Stock</span>
+            <span class="auth-brand-badge">Party Ledgers</span>
+            <span class="auth-brand-badge">Cash &amp; Reports</span>
+          </div>
+        </div>
+      </header>
+
+      <div class="auth-form-panel">
+        <p id="status" role="status" aria-live="polite">Checking session…</p>
+
+        <section id="login" data-auth-panel hidden>
+          <h1 tabindex="-1">Shop Owner sign-in</h1>
+          <p class="auth-subtitle">Welcome back · <span lang="bn" class="bn-helper">আবার স্বাগতম</span></p>
+          <p id="gmail-signin-help" hidden>Use the Gmail address your Super Admin approved for this shop.</p>
+          <button id="start-login" class="primary" type="button">Start sign-in</button>
+          <div class="auth-actions-stack">
+            <button id="open-quick-pin" class="secondary" type="button" hidden>Quick PIN sign-in</button>
+            <button id="open-staff-login" class="secondary" type="button" hidden>Staff sign-in</button>
+            <button id="open-setup" class="secondary" type="button" hidden>Accept invitation</button>
+            <button id="open-public-signup" class="secondary" type="button" hidden>Create a business account</button>
+          </div>
+          <button id="open-recovery" class="ghost-link" type="button">Forgot password or need recovery?</button>
+        </section>
+
+        <section id="quick-pin-login" data-auth-panel hidden>
+          <h1 tabindex="-1">Quick PIN sign-in</h1>
+          <p id="quick-pin-hint">Enter your mobile number and 6-digit PIN on this trusted device.</p>
+          <form id="quick-pin-form">
+            <div class="field">
+              <label for="quick-pin-mobile">Mobile number <span lang="bn" class="bn-helper">· মোবাইল নম্বর</span></label>
+              <input id="quick-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
+            </div>
+            <div class="field">
+              <label for="quick-pin-code">6-digit PIN <span lang="bn" class="bn-helper">· ৬ সংখ্যার পিন</span></label>
+              <div class="pin-field">
+                <input id="quick-pin-code" class="pin-real-input" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="off" placeholder="••••••">
+                <div id="quick-pin-slots" class="pin-slots" aria-hidden="true">
+                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+            <button id="quick-pin-submit" class="primary" type="submit">Sign in with PIN</button>
+          </form>
+          <button id="back-quick-pin" class="secondary" type="button">Back to Google sign-in</button>
+        </section>
+
+        <section id="quick-pin-setup" data-auth-panel hidden>
+          <h1 tabindex="-1">Trust this device &amp; set PIN</h1>
+          <p>Set a 6-digit quick login PIN for fast sign-in on this device.</p>
+          <form id="quick-pin-setup-form">
+            <div class="field">
+              <label for="setup-pin-mobile">Owner mobile number</label>
+              <input id="setup-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
+            </div>
+            <div class="field">
+              <label for="setup-pin-code">Choose 6-digit PIN</label>
+              <div class="pin-field">
+                <input id="setup-pin-code" class="pin-real-input" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="new-password" placeholder="6 digits">
+                <div id="setup-pin-slots" class="pin-slots" aria-hidden="true">
+                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="setup-pin-label">Device name</label>
+              <input id="setup-pin-label" type="text" required maxlength="120" autocomplete="off" placeholder="e.g. Shop Counter Phone">
+            </div>
+            <button id="quick-pin-setup-submit" class="primary" type="submit">Save PIN &amp; trust device</button>
+          </form>
+          <button id="back-quick-pin-setup" class="secondary" type="button">Back</button>
+        </section>
+
+        <section id="setup" data-auth-panel hidden>
+          <h1 tabindex="-1">Accept Owner invitation</h1>
+          <p class="auth-subtitle">Paste the 64-character invitation code provided by your administrator.</p>
+          <form id="invite-form">
+            <div class="field">
+              <label for="invite-code">Owner invitation code</label>
+              <input id="invite-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="64-character invitation code">
+            </div>
+            <button class="primary" type="submit">Continue setup</button>
+          </form>
+          <button id="back-setup" class="secondary" type="button">Back to sign-in</button>
+        </section>
+
+        <section id="staff-login" data-auth-panel hidden>
+          <h1 tabindex="-1">Shop Staff sign-in</h1>
+          <p class="auth-subtitle">Sign in with your Business Shop ID, mobile number and password.</p>
+          <form id="staff-login-form">
+            <div class="field">
+              <label for="staff-shop-id">Business Shop ID</label>
+              <input id="staff-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
+            </div>
+            <div class="field">
+              <label for="staff-mobile">Mobile number <span lang="bn" class="bn-helper">· মোবাইল নম্বর</span></label>
+              <input id="staff-mobile" type="tel" required maxlength="40" autocomplete="username" placeholder="017XXXXXXXX">
+            </div>
+            <div class="field">
+              <label for="staff-password">Password <span lang="bn" class="bn-helper">· পাসওয়ার্ড</span></label>
+              <div class="input-wrap">
+                <input id="staff-password" type="password" required minlength="8" maxlength="1024" autocomplete="current-password">
+                <button type="button" class="pw-toggle" data-pw-toggle="staff-password" aria-label="Show password" aria-pressed="false">Show</button>
+              </div>
+            </div>
+            <button id="staff-login-submit" class="primary" type="submit">Sign in as staff</button>
+          </form>
+          <button id="open-staff-activate" class="secondary" type="button">Activate staff account</button>
+          <button id="staff-forgot-btn" class="ghost-link" type="button">Forgot password?</button>
+          <button id="back-staff-login" class="secondary" type="button">Back to Owner sign-in</button>
+        </section>
+
+        <section id="staff-activate" data-auth-panel hidden>
+          <h1 tabindex="-1">Activate staff account</h1>
+          <p class="auth-subtitle">Enter the activation code from your shop owner and choose a strong password.</p>
+          <form id="staff-activate-form">
+            <div class="field">
+              <label for="activate-shop-id">Business Shop ID</label>
+              <input id="activate-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="xxxxxxxx-xxxx-4xxx-xxxx-xxxxxxxxxxxx">
+            </div>
+            <div class="field">
+              <label for="activate-code">Staff activation code</label>
+              <input id="activate-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="activate-password">Choose your password (8+ characters)</label>
+              <div class="input-wrap">
+                <input id="activate-password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password">
+                <button type="button" class="pw-toggle" data-pw-toggle="activate-password" aria-label="Show password" aria-pressed="false">Show</button>
+              </div>
+            </div>
+            <button id="staff-activate-submit" class="primary" type="submit">Activate account</button>
+          </form>
+          <button id="back-staff-activate" class="secondary" type="button">Back to staff sign-in</button>
+        </section>
+
+        <section id="recovery" data-auth-panel hidden>
+          <h1 tabindex="-1">Account recovery</h1>
+          <p class="auth-subtitle">Recover access safely · <span lang="bn" class="bn-helper">নিরাপদে অ্যাকাউন্ট পুনরুদ্ধার</span></p>
+          <div class="recovery-card">
+            <h2>Shop Owner (Google / Quick PIN)</h2>
+            <p>Forgot your Quick PIN? Sign in directly with your approved Google account to reset your device PIN. Lost access to your Gmail? Contact your platform administrator for verified owner recovery.</p>
+          </div>
+          <div class="recovery-card">
+            <h2>Shop Staff (Password Reset)</h2>
+            <p>Ask your Shop Owner to issue a fresh 64-character staff reset / activation code in Settings → Team, then set your new password using Activate staff account.</p>
+          </div>
+          <button id="recovery-google-btn" class="primary" type="button">Sign in with Google</button>
+          <button id="recovery-activate-btn" class="secondary" type="button">Reset with staff activation code</button>
+          <button id="back-recovery" class="secondary" type="button">Back to sign-in</button>
+        </section>
+
+        <section id="google" data-auth-panel hidden>
+          <h1 tabindex="-1">Continue with Google</h1>
+          <p class="auth-subtitle">Verify your identity with your approved Google account.</p>
+          <div id="google-button"></div>
+          <button id="cancel-google" class="secondary" type="button">Cancel</button>
+        </section>
+
+        <section id="signed-in" data-auth-panel hidden>
+          <h1 tabindex="-1">Signed in as Shop Owner</h1>
+          <div id="dashboard-bootstrap" hidden>
+            <h2 id="dashboard-shop-name"></h2>
+            <p>Business data is not connected to this dashboard yet.</p>
+          </div>
+          <p id="shop-reference"></p>
+          <button id="open-quick-pin-setup" class="secondary" type="button" hidden>Set up Quick PIN &amp; trust device</button>
+          <button id="sign-out" class="primary" type="button">Sign out</button>
+        </section>
+
+        <noscript><p>Enable JavaScript to sign in.</p></noscript>
       </div>
-      <p id="shop-reference"></p>
-      <button id="open-quick-pin-setup" class="secondary" type="button" hidden>Set up Quick PIN &amp; trust device</button>
-      <button id="sign-out" class="primary" type="button">Sign out</button>
-    </section>
-    <noscript><p>Enable JavaScript to sign in.</p></noscript>
-  </main>
+    </main>
+  </div>
 </body>
 </html>

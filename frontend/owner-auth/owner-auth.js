@@ -1,9 +1,45 @@
 const byId=id=>document.getElementById(id);
-const panels=[...document.querySelectorAll('main > section')];
+const panels=[...document.querySelectorAll('[data-auth-panel]')];
 const status=byId('status');
 const mount=byId('google-button');
 const invite=byId('invite-code');
 const cancel=byId('cancel-google');
+
+function syncPinSlots(inputId,slotsId){
+  const input=byId(inputId);
+  const slots=byId(slotsId);
+  if(!input||!slots)return;
+  const raw=input.value.replace(/\D/g,'').slice(0,6);
+  if(input.value!==raw)input.value=raw;
+  const cursor=Math.min(input.selectionStart??raw.length,5);
+  const cells=slots.children;
+  for(let i=0;i<cells.length;i++){
+    cells[i].textContent=raw[i]?'•':'';
+    cells[i].dataset.current=String(i===cursor);
+  }
+}
+
+for(const [inputId,slotsId] of [['quick-pin-code','quick-pin-slots'],['setup-pin-code','setup-pin-slots']]){
+  const el=byId(inputId);
+  if(!el)continue;
+  const update=()=>syncPinSlots(inputId,slotsId);
+  el.addEventListener('input',update);
+  el.addEventListener('keyup',update);
+  el.addEventListener('click',update);
+  el.addEventListener('focus',update);
+}
+
+for(const btn of document.querySelectorAll('[data-pw-toggle]')){
+  btn.addEventListener('click',()=>{
+    const target=byId(btn.dataset.pwToggle);
+    if(!target)return;
+    const showing=target.type==='text';
+    target.type=showing?'password':'text';
+    btn.setAttribute('aria-pressed',String(!showing));
+    btn.setAttribute('aria-label',showing?'Show password':'Hide password');
+    btn.textContent=showing?'Show':'Hide';
+  });
+}
 let generation=0;
 let sdk;
 let activeSessionKind='owner';
@@ -56,6 +92,15 @@ function show(view,message=''){
   if(activatePw)activatePw.value='';
   if(quickPinCode)quickPinCode.value='';
   if(setupPinCode)setupPinCode.value='';
+  syncPinSlots('quick-pin-code','quick-pin-slots');
+  syncPinSlots('setup-pin-code','setup-pin-slots');
+  for(const btn of document.querySelectorAll('[data-pw-toggle]')){
+    const target=byId(btn.dataset.pwToggle);
+    if(target)target.type='password';
+    btn.setAttribute('aria-pressed','false');
+    btn.setAttribute('aria-label','Show password');
+    btn.textContent='Show';
+  }
   if(view!=='signed-in'&&view!=='quick-pin-setup'){
     byId('dashboard-bootstrap').hidden=true;
     byId('dashboard-shop-name').textContent='';
@@ -236,6 +281,11 @@ byId('open-staff-login')?.addEventListener('click',()=>show('staff-login'));
 byId('back-staff-login')?.addEventListener('click',()=>show('login'));
 byId('open-staff-activate')?.addEventListener('click',()=>show('staff-activate'));
 byId('back-staff-activate')?.addEventListener('click',()=>show('staff-login'));
+byId('open-recovery')?.addEventListener('click',()=>show('recovery'));
+byId('staff-forgot-btn')?.addEventListener('click',()=>show('recovery'));
+byId('back-recovery')?.addEventListener('click',()=>show('login'));
+byId('recovery-google-btn')?.addEventListener('click',()=>startGoogle('login'));
+byId('recovery-activate-btn')?.addEventListener('click',()=>show('staff-activate'));
 byId('staff-login-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('staff-login-submit');
