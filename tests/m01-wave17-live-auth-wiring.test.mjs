@@ -55,15 +55,28 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops 
 
   // 2. Real Control D1 + 2 Shop D1s: mobile-only staff shop resolver matches exact display_name
   const controlSql = new DatabaseSync(':memory:');
-  applySqlFile(controlSql, 'staging-migrations/platform-onboarding/0001_shop_reservations.sql');
-  applySqlFile(controlSql, 'staging-migrations/platform-onboarding/0002_shop_bindings.sql');
-  applySqlFile(controlSql, 'staging-migrations/platform-onboarding/0011_control_center_provisioning.sql');
-  applySqlFile(controlSql, 'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql');
-  applySqlFile(controlSql, 'staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql');
+  for (const migration of [
+    'staging-migrations/platform-onboarding/0001_shop_reservations.sql',
+    'staging-migrations/platform-onboarding/0002_shop_bindings.sql',
+    'staging-migrations/platform-onboarding/0003_owner_invitations.sql',
+    'staging-migrations/platform-onboarding/0004_first_shop_owner.sql',
+    'staging-migrations/platform-onboarding/0005_owner_sessions.sql',
+    'staging-migrations/platform-onboarding/0006_owner_login_challenges.sql',
+    'staging-migrations/platform-onboarding/0007_owner_gmail_approvals.sql',
+    'staging-migrations/platform-onboarding/0008_owner_gmail_challenges.sql',
+    'staging-migrations/platform-onboarding/0011_control_center_provisioning.sql',
+    'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql',
+    'staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql',
+  ]) {
+    applySqlFile(controlSql, migration);
+  }
 
   const shop1Sql = new DatabaseSync(':memory:');
+  applySqlFile(shop1Sql, 'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql');
   applySqlFile(shop1Sql, 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql');
+
   const shop2Sql = new DatabaseSync(':memory:');
+  applySqlFile(shop2Sql, 'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql');
   applySqlFile(shop2Sql, 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql');
 
   const shop1Id = '11111111-1111-4111-8111-111111111111';
@@ -78,13 +91,14 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops 
     controlSql.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
       .run(id, dbId, marker, 'admin-test', now);
     controlSql.prepare(`INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, created_by_subject, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-      .run(id, 'owner@gmail.com', marker, 'ready', dbId, binding, 'admin-test', now, now);
+      .run(id, 'owner@gmail.com', marker, 'allocated', dbId, binding, 'admin-test', now, now);
   }
 
-  shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, status, password_hash, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run('u1', 'Karim', '01711223344', 'Cashier', 'Active', null, 1, now, now);
-  shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, status, password_hash, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run('u2', 'Karim', '01711223344', 'Manager', 'Active', null, 1, now, now);
+  const dummyHash = 'a'.repeat(64);
+  shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0001', 'Karim', '01711223344', 'Cashier', dummyHash, 'Active', 1, now, now);
+  shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0002', 'Karim', '01711223344', 'Manager', dummyHash, 'Active', 1, now, now);
 
   const env = {
     OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
