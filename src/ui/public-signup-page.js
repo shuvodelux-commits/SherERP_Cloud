@@ -1,5 +1,5 @@
 /**
- * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, 320px-1440px).
+ * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, Bangladesh-first 1-step registration).
  * Collects ONLY Business Name, Bangladeshi Business Category, Owner Gmail, and
  * BD Mobile Number -> submits same-origin POST /api/owner/signup.
  */
@@ -24,10 +24,10 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Create Account — HisabIQ</title>
+  <title>Register — HisabIQ</title>
   <style>
     :root {
-      --bg:#f6f8fa; --surface:#ffffff; --border:#e2e8f0; --input-border:#cbd5e1;
+      --bg:#f6f8fa; --surface:#ffffff; --subtle:#f1f5f9; --border:#e2e8f0; --input-border:#cbd5e1;
       --ink:#0b1a2c; --muted:#5a6a7e; --primary:#0d7c74; --primary-hover:#0a645d;
       --primary-soft:rgba(13,124,116,.10); --accent-iq:#3dd6b5;
       --danger:#b91c1c; --danger-bg:#fef2f2; --danger-border:#fecaca;
@@ -59,12 +59,31 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
     .login-brand { display:inline-flex; align-items:center; gap:10px; font-weight:700; font-size:20px; letter-spacing:-.03em; color:#fff; }
     .brand-iq { color:var(--accent-iq); }
     .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; }
-    .auth-brand-desc { margin:12px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; }
-    .auth-form-panel { padding:32px; align-self:center; min-width:0; }
-    .back-link { display:inline-flex; align-items:center; gap:6px; margin-bottom:12px; color:var(--muted); font-size:12.5px; text-decoration:none; }
-    .back-link:hover { color:var(--primary); text-decoration:underline; }
+    .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; }
+    .auth-form-panel { padding:24px 32px 32px; align-self:center; min-width:0; }
+    .auth-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:20px; }
+    .auth-mode-tabs {
+      display:inline-flex; align-items:center; gap:2px; padding:3px;
+      border-radius:8px; border:1px solid var(--border); background:var(--subtle);
+    }
+    .auth-mode-tab {
+      min-height:30px; padding:4px 12px; border:0; border-radius:6px;
+      background:transparent; color:var(--muted); font:inherit; font-size:12.5px; font-weight:600;
+      text-decoration:none; display:inline-flex; align-items:center; white-space:nowrap;
+    }
+    .auth-mode-tab.is-active { background:var(--ink); color:#fff; }
+    .auth-mode-tab:not(.is-active):hover { color:var(--ink); }
+    .lang-switch {
+      display:inline-flex; align-items:center; gap:2px; padding:2px;
+      border-radius:7px; border:1px solid var(--border); background:var(--surface); margin-left:auto;
+    }
+    .lang-btn {
+      min-height:26px; padding:2px 8px; border:0; border-radius:5px;
+      background:transparent; color:var(--muted); font:inherit; font-size:11.5px; font-weight:600; cursor:pointer;
+    }
+    .lang-btn.is-active { background:var(--ink); color:#fff; }
     h1 { margin:0 0 6px; font-size:22px; line-height:1.3; font-weight:650; letter-spacing:-.02em; }
-    .sub { margin:0 0 18px; font-size:13px; color:var(--muted); line-height:1.5; }
+    .sub { margin:0 0 16px; font-size:13px; color:var(--muted); line-height:1.5; }
     .field { margin-bottom:12px; }
     label { display:block; font-size:13px; font-weight:500; margin:0 0 5px; color:var(--ink); }
     input, select {
@@ -73,13 +92,25 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       transition:border-color 150ms ease, box-shadow 150ms ease;
     }
     input:focus, select:focus { outline:none; border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
-    button {
+    .bd-phone-field {
+      display:flex; align-items:stretch; min-height:40px; border:1px solid var(--input-border);
+      border-radius:8px; background:#fff; overflow:hidden;
+      transition:border-color 150ms ease, box-shadow 150ms ease;
+    }
+    .bd-phone-field:focus-within { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
+    .bd-phone-prefix {
+      display:inline-flex; align-items:center; padding:0 10px; border-right:1px solid var(--border);
+      background:var(--subtle); color:var(--muted); font-size:13px; font-weight:600; user-select:none;
+    }
+    .bd-phone-field input { border:0; border-radius:0; box-shadow:none; min-height:38px; }
+    .bd-phone-field input:focus { box-shadow:none; }
+    button[type="submit"] {
       width:100%; min-height:42px; margin-top:6px; border:1px solid var(--primary); border-radius:8px;
       background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
       transition:background-color 150ms ease;
     }
-    button:hover:not(:disabled) { background:var(--primary-hover); }
-    button:disabled { opacity:.65; cursor:wait; }
+    button[type="submit"]:hover:not(:disabled) { background:var(--primary-hover); }
+    button[type="submit"]:disabled { opacity:.65; cursor:wait; }
     .error { margin:12px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
     .success-box { padding:16px; border-radius:10px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); }
     .success-box h2 { margin:0 0 6px; font-size:18px; }
@@ -91,11 +122,11 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       body { display:block; padding:0; background:var(--surface); }
       .auth-shell { max-width:480px; margin-inline:auto; }
       main { display:block; border:0; border-radius:0; box-shadow:none; }
-      .auth-brand { min-height:0; padding:20px 16px; gap:10px; }
-      .auth-tagline { font-size:18px; }
+      .auth-brand { min-height:0; padding:18px 16px; gap:10px; }
+      .auth-tagline { font-size:17px; }
       .auth-brand-desc, .auth-desktop-break { display:none; }
-      .auth-form-panel { padding:22px 16px 28px; }
-      input, select, button { min-height:44px; font-size:15px; }
+      .auth-form-panel { padding:18px 16px 26px; }
+      input, select, .bd-phone-field, button[type="submit"] { min-height:44px; font-size:15px; }
     }
   </style>
 </head>
@@ -125,52 +156,65 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         </div>
         <div class="auth-brand-copy">
           <p lang="bn" class="auth-tagline">সহজ হিসাব,<br class="auth-desktop-break"> স্মার্ট ব্যবসা</p>
-          <p class="auth-brand-desc">Sales, stock, dues and cash — in one calm place.</p>
+          <p class="auth-brand-desc" data-i18n="brandDesc">Sales, stock, dues and cash — in one calm place.</p>
         </div>
       </header>
 
       <div class="auth-form-panel">
+        <div class="auth-topbar">
+          <nav class="auth-mode-tabs" aria-label="Authentication mode">
+            <a class="auth-mode-tab" href="/" data-i18n="tabSignIn">Sign in</a>
+            <span class="auth-mode-tab is-active" aria-current="page" data-i18n="tabRegister">Register</span>
+          </nav>
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+            <button type="button" class="lang-btn" data-lang="bn" aria-pressed="false">বাংলা</button>
+          </div>
+        </div>
+
         <section id="signup-view">
-          <a class="back-link" href="/">← Sign in</a>
-          <h1>Create account</h1>
-          <p class="sub">Approval link will be sent to your Gmail.</p>
+          <h1 data-i18n="heading">Create account</h1>
+          <p class="sub" data-i18n="sub">Approval link will be sent to your Gmail.</p>
           <form id="signup-form" novalidate>
             <div class="field">
-              <label for="signup-business">Business Name</label>
-              <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Kathmahal Hardware">
+              <label for="signup-business" data-i18n="bizLabel">Business Name</label>
+              <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware">
             </div>
 
             <div class="field">
-              <label for="signup-category">Category</label>
+              <label for="signup-mobile" data-i18n="mobileLabel">Mobile</label>
+              <div class="bd-phone-field">
+                <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                <input id="signup-mobile" name="mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="signup-category" data-i18n="catLabel">Category</label>
               <select id="signup-category" name="businessCategory" required>
-                <option value="">Select category</option>
+                <option value="" data-i18n="catPlaceholder">Select category</option>
                 ${optionsHtml}
               </select>
             </div>
 
             <div class="field">
-              <label for="signup-gmail">Owner Gmail</label>
+              <label for="signup-gmail" data-i18n="gmailLabel">Owner Gmail</label>
               <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
             </div>
 
-            <div class="field">
-              <label for="signup-mobile">Mobile</label>
-              <input id="signup-mobile" name="mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XXXXXXXX">
-            </div>
-
-            <button id="signup-submit" type="submit">Create Account</button>
+            <button id="signup-submit" type="submit" data-i18n="submitBtn">Create Account</button>
           </form>
           <p id="signup-error" class="error" role="alert" hidden></p>
-          <a class="footer-link" href="/">Already have an account? Sign in</a>
+          <a class="footer-link" href="/" data-i18n="haveAccount">Already have an account? Sign in</a>
         </section>
 
         <section id="signup-done" hidden>
           <div class="success-box" role="status" aria-live="polite">
-            <h2>Application submitted</h2>
-            <p>Check your Gmail for approval.</p>
+            <h2 data-i18n="doneTitle">Application submitted</h2>
+            <p data-i18n="doneBody">Check your Gmail for approval.</p>
             <div class="meta" id="signup-summary"></div>
           </div>
-          <a class="footer-link" href="/">Go to Sign In</a>
+          <a class="footer-link" href="/" data-i18n="goSignIn">Go to Sign In</a>
         </section>
       </div>
     </main>
@@ -184,6 +228,54 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       var done = document.getElementById('signup-done');
       var summary = document.getElementById('signup-summary');
 
+      function toLatinDigits(v) {
+        return String(v || '').replace(/[০-৯]/g, function (d) { return String('০১২৩৪৫৬৭৮৯'.indexOf(d)); });
+      }
+      function normalizeBdMobile(v) {
+        var c = toLatinDigits(v).trim().replace(/[\\s-]/g, '');
+        if (/^\\+?8801[3-9]\\d{8}$/.test(c)) return c.replace(/^\\+?880/, '0');
+        if (/^1[3-9]\\d{8}$/.test(c)) return '0' + c;
+        return c;
+      }
+
+      var dict = {
+        en: {
+          brandDesc: 'Sales, stock, dues and cash — in one calm place.',
+          tabSignIn: 'Sign in', tabRegister: 'Register', heading: 'Create account',
+          sub: 'Approval link will be sent to your Gmail.', bizLabel: 'Business Name',
+          mobileLabel: 'Mobile', catLabel: 'Category', catPlaceholder: 'Select category',
+          gmailLabel: 'Owner Gmail', submitBtn: 'Create Account',
+          haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
+          doneBody: 'Check your Gmail for approval.', goSignIn: 'Go to Sign In'
+        },
+        bn: {
+          brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
+          tabSignIn: 'সাইন ইন', tabRegister: 'রেজিস্ট্রেশন', heading: 'নতুন অ্যাকাউন্ট',
+          sub: 'অনুমোদনের লিংক আপনার জিমেইলে পাঠানো হবে।', bizLabel: 'ব্যবসার নাম',
+          mobileLabel: 'মোবাইল নম্বর', catLabel: 'ব্যবসার ধরন', catPlaceholder: 'ধরন নির্বাচন করুন',
+          gmailLabel: 'মালিকের জিমেইল', submitBtn: 'অ্যাকাউন্ট খুলুন',
+          haveAccount: 'আগেই অ্যাকাউন্ট আছে? সাইন ইন করুন', doneTitle: 'আবেদন জমা হয়েছে',
+          doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান'
+        }
+      };
+      var activeLang = 'en';
+      document.querySelectorAll('[data-lang]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          activeLang = el.dataset.lang === 'bn' ? 'bn' : 'en';
+          var copy = dict[activeLang];
+          document.documentElement.lang = activeLang;
+          document.querySelectorAll('[data-i18n]').forEach(function (node) {
+            var k = node.dataset.i18n;
+            if (k && copy[k]) node.textContent = copy[k];
+          });
+          document.querySelectorAll('[data-lang]').forEach(function (b) {
+            var on = b.dataset.lang === activeLang;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-pressed', String(on));
+          });
+        });
+      });
+
       function showError(msg) {
         err.textContent = msg;
         err.hidden = !msg;
@@ -196,15 +288,15 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
           businessName: document.getElementById('signup-business').value.trim(),
           businessCategory: document.getElementById('signup-category').value.trim(),
           gmail: document.getElementById('signup-gmail').value.trim(),
-          mobile: document.getElementById('signup-mobile').value.trim()
+          mobile: normalizeBdMobile(document.getElementById('signup-mobile').value)
         };
         if (payload.businessName.length < 2) return showError('Enter your business name (at least 2 characters).');
         if (!payload.businessCategory) return showError('Select a business category.');
         if (!/@gmail\\.com$/i.test(payload.gmail)) return showError('Enter a valid @gmail.com address.');
-        if (!payload.mobile) return showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
+        if (!/^01[3-9]\\d{8}$/.test(payload.mobile)) return showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
 
         btn.disabled = true;
-        btn.textContent = 'Submitting…';
+        btn.textContent = activeLang === 'bn' ? 'জমা হচ্ছে…' : 'Submitting…';
         try {
           var res = await fetch('/api/owner/signup', {
             method: 'POST',
@@ -224,7 +316,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
           showError('Network error. Please try again.');
         } finally {
           btn.disabled = false;
-          btn.textContent = 'Create Account';
+          btn.textContent = dict[activeLang].submitBtn;
         }
       });
     })();

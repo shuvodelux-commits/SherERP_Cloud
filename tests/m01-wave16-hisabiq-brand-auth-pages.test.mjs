@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
-test('Wave 16 HisabIQ Brand Guide auth pages: split-card login, 6-slot Quick PIN, Staff, Recovery & Public Signup', () => {
+test('Wave 16 HisabIQ Brand Guide auth pages: Bangladesh-first Login & 1-step Registration with +880, Bangla digits & EN/BN toggle', () => {
   const html = readFileSync(new URL('../frontend/owner-auth/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../frontend/owner-auth/owner-auth.css', import.meta.url), 'utf8');
   const js = readFileSync(new URL('../frontend/owner-auth/owner-auth.js', import.meta.url), 'utf8');
@@ -13,6 +13,9 @@ test('Wave 16 HisabIQ Brand Guide auth pages: split-card login, 6-slot Quick PIN
   assert.match(html, /class="auth-ledger"/);
   assert.match(html, /সহজ হিসাব/);
   assert.match(html, /Hisab<span class="brand-iq">IQ<\/span>/);
+  assert.match(html, /class="auth-mode-tabs"/);
+  assert.match(html, /class="lang-switch"/);
+  assert.match(html, /class="bd-phone-prefix"[^>]*>\+880</);
   assert.match(css, /--ink:\s*#0b1a2c/i);
   assert.match(css, /--primary:\s*#0d7c74/i);
   assert.match(css, /max-width:\s*880px/);
@@ -29,14 +32,18 @@ test('Wave 16 HisabIQ Brand Guide auth pages: split-card login, 6-slot Quick PIN
   assert.match(html, /id="open-recovery"/);
   assert.doesNotMatch(html, /<script(?![^>]*src="\/owner-auth\.js")/i);
   assert.doesNotMatch(js, /localStorage|sessionStorage/);
+  assert.match(js, /normalizeBdMobile/);
+  assert.match(js, /toLatinDigits/);
   assert.match(js, /syncPinSlots/);
   assert.match(js, /data-pw-toggle/);
 
-  // 3. Public Signup page matches the exact HisabIQ Brand Guide split-card
+  // 3. Public Signup page matches the exact Bangladesh-first 1-step HisabIQ Brand Guide split-card
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /class="auth-brand"/);
-  assert.match(signupHtml, /class="auth-ledger"/);
-  assert.match(signupHtml, /সহজ হিসাব/);
+  assert.match(signupHtml, /class="auth-mode-tabs"/);
+  assert.match(signupHtml, /class="lang-switch"/);
+  assert.match(signupHtml, /class="bd-phone-prefix"[^>]*>\+880</);
+  assert.match(signupHtml, /normalizeBdMobile/);
   assert.match(signupHtml, /id="signup-form"/);
   assert.match(signupHtml, /id="signup-done"/);
   assert.match(signupHtml, /\/api\/owner\/signup/);
