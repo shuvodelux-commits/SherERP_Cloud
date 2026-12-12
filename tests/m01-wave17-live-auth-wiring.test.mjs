@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import ownerWorker from '../src/m03-owner-redemption-worker.js';
+import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
+
+const OWNER_ORIGIN = 'https://owner.example.test';
+
+function d1FromSqlite(sqlite) {
+  return {
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            async run() {
+              const res = sqlite.prepare(sql).run(...args);
+              return { success: true, meta: { changes: Number(res?.changes ?? 0) } };
+            },
+            async first() {
+              return sqlite.prepare(sql).get(...args) ?? null;
+            },
+            async all() {
+              return { success: true, results: sqlite.prepare(sql).all(...args) };
+            },
+          };
+        },
+        async all() {
+          return { success: true, results: sqlite.prepare(sql).all() };
+        },
+        async first() {
+          return sqlite.prepare(sql).get() ?? null;
+        },
+      };
+    },
+  };
+}
+
+function applySqlFile(sqlite, relPath) {
+  const raw = readFileSync(new URL(`../${relPath}`, import.meta.url), 'utf8');
+  for (const chunk of raw.split(/--\s*next statement/i)) {
+    const stmt = chunk.trim();
+    if (stmt) sqlite.exec(stmt);
+  }
+}
+
+test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops via real SQLite schema & /signup renders 6-slot Gmail OTP UI', async () => {
+  // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
+  const signupHtml = renderPublicSignupHtml();
+  assert.match(signupHtml, /id="signup-otp-wrap"/);
+  assert.match(signupHtml, /id="signup-otp-slots"/);
+  assert.match(signupHtml, /\/api\/owner\/signup\/otp\/send/);
+  assert.match(signupHtml, /Check your Gmail for administrator approval/i);
+  assert.match(signupHtml, /\.pin-real-input::placeholder\s*\{\s*color:transparent/);
+
+  // 2. Real Control D1 + 2 Shop D1s: mobile-only staff shop resolver matches exact display_name
+  const controlSql = new DatabaseSync(':memory:');
+  for (const migration of [
+    'staging-migrations/platform-onboarding/0001_shop_reservations.sql',
+    'staging-migrations/platform-onboarding/0002_shop_bindings.sql',
+    'staging-migrations/platform-onboarding/0003_owner_invitations.sql',
+    'staging-migrations/platform-onboarding/0004_first_shop_owner.sql',
+    'staging-migrations/platform-onboarding/0005_owner_sessions.sql',
+    'staging-migrations/platform-onboarding/0006_owner_login_challenges.sql',
+    'staging-migrations/platform-onboarding/0007_owner_gmail_approvals.sql',
+    'staging-migrations/platform-onboarding/0008_owner_gmail_challenges.sql',
+    'staging-migrations/platform-onboarding/0011_control_center_provisioning.sql',
+    'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql',
+    'staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql',
+  ]) {
+    applySqlFile(controlSql, migration);
+  }
+
+  const shop1Sql = new DatabaseSync(':memory:');
+  applySqlFile(shop1Sql, 'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql');
+  applySqlFile(shop1Sql, 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql');
+
+  const shop2Sql = new DatabaseSync(':memory:');
+  applySqlFile(shop2Sql, 'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql');
+  applySqlFile(shop2Sql, 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql');
+
+  const shop1Id = '11111111-1111-4111-8111-111111111111';
+  const shop2Id = '22222222-2222-4222-8222-222222222222';
+  const now = Date.now();
+  for (const [id, name, dbId, marker, binding] of [
+    [shop1Id, 'Hossain Hardware', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'SHOP_POOL_01'],
+    [shop2Id, 'Shermohammad Sanitary', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2', 'SHOP_POOL_02'],
+  ]) {
+    controlSql.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(id, crypto.randomUUID(), name, 'admin-test', now);
+    controlSql.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(id, dbId, marker, 'admin-test', now);
+    controlSql.prepare(`
+      INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence)
+      VALUES (?, ?, ?, 'allocated', ?, ?, 'prewarmed-pool-claim')
+    `).run(id, `${binding.toLowerCase()}@gmail.com`, marker, dbId, binding);
+  }
+
+  const dummyHash = 'a'.repeat(64);
+  shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0001', 'Karim', '01711223344', 'Cashier', dummyHash, 'Active', 1, now, now);
+  shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0002', 'Karim', '01711223344', 'Manager', dummyHash, 'Active', 1, now, now);
+
+  const env = {
+    OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
+    PLATFORM_AUTH_ORIGIN: 'https://admin.example.test',
+    PLATFORM_OWNER_CLIENT_ID: '123456.apps.googleusercontent.com',
+    OWNER_LOGIN_ENABLED: 'true',
+    OWNER_STAFF_LOGIN_ENABLED: 'true',
+    OWNER_PUBLIC_SIGNUP_ENABLED: 'true',
+    OWNER_INGRESS: { limit: async () => ({ success: true }) },
+    CONTROL_DB: d1FromSqlite(controlSql),
+    SHOP_POOL_01: d1FromSqlite(shop1Sql),
+    SHOP_POOL_02: d1FromSqlite(shop2Sql),
+  };
+
+  // Bangla digits normalize to 01711223344 and return both shop display names
+  const res = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/resolve-shop`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobile: '০১৭১১-২২৩৩৪৪' }),
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.success, true);
+  assert.equal(body.shops.length, 2);
+  assert.deepEqual(
+    body.shops.map(s => s.shopName).sort(),
+    ['Hossain Hardware', 'Shermohammad Sanitary'],
+  );
+
+  // Disabled email provider returns otpProviderDisabled: true so /signup falls back cleanly
+  const otpRes = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/signup/otp/send`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gmail: 'owner@gmail.com', businessName: 'Hossain Hardware' }),
+    }),
+    env,
+  );
+  assert.equal(otpRes.status, 503);
+  const otpBody = await otpRes.json();
+  assert.equal(otpBody.otpProviderDisabled, true);
+
+  controlSql.close();
+  shop1Sql.close();
+  shop2Sql.close();
+});
