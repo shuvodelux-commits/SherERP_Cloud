@@ -90,8 +90,10 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops 
       .run(id, crypto.randomUUID(), name, 'admin-test', now);
     controlSql.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
       .run(id, dbId, marker, 'admin-test', now);
-    controlSql.prepare(`INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, created_by_subject, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-      .run(id, 'owner@gmail.com', marker, 'allocated', dbId, binding, 'admin-test', now, now);
+    controlSql.prepare(`
+      INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence)
+      VALUES (?, ?, ?, 'allocated', ?, ?, 'prewarmed-pool-claim')
+    `).run(id, `${binding.toLowerCase()}@gmail.com`, marker, dbId, binding);
   }
 
   const dummyHash = 'a'.repeat(64);
