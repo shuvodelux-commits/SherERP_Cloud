@@ -11,7 +11,7 @@ import {
   BD_BUSINESS_CATEGORIES,
   submitBusinessSignup,
 } from '../auth/platform-signup-requests.js';
-import { issueEmailOtp, verifyEmailOtp } from '../auth/platform-email-otp.js';
+import { issueEmailOtp, normalizeGmail, verifyEmailOtp } from '../auth/platform-email-otp.js';
 import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
@@ -31,6 +31,31 @@ function normalizeBdMobile(raw) {
   if (/^\+?8801[3-9]\d{8}$/.test(latin)) return latin.replace(/^\+?880/, '0');
   if (/^1[3-9]\d{8}$/.test(latin)) return `0${latin}`;
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
+}
+
+async function findSignupConflict(controlDb, { gmail, mobileKey }) {
+  if (!controlDb?.prepare) return null;
+  if (gmail) {
+    const byGmail = await controlDb.prepare(
+      `SELECT status FROM platform_signup_requests WHERE gmail = ? AND status IN ('PENDING', 'APPROVED') LIMIT 1`,
+    ).bind(gmail).first().catch(() => null);
+    if (byGmail) {
+      return byGmail.status === 'PENDING'
+        ? `Gmail ${gmail} already has an application awaiting administrator approval.`
+        : `Gmail ${gmail} is already registered for an approved business. Sign in with Google instead.`;
+    }
+  }
+  if (mobileKey) {
+    const byMobile = await controlDb.prepare(
+      `SELECT status FROM platform_signup_requests WHERE mobile_key = ? AND status IN ('PENDING', 'APPROVED') LIMIT 1`,
+    ).bind(mobileKey).first().catch(() => null);
+    if (byMobile) {
+      return byMobile.status === 'PENDING'
+        ? `Mobile number ${mobileKey} already has an application awaiting administrator approval.`
+        : `Mobile number ${mobileKey} is already registered for an approved business. Use a different mobile number or sign in with Google.`;
+    }
+  }
+  return null;
 }
 
 export function registerPublicSignupRoutes(
@@ -127,7 +152,11 @@ export function registerPublicSignupRoutes(
         return c.json({ success: false, message: result.message }, 400);
       }
       if (result.status === 'conflict') {
-        return c.json({ success: false, message: result.message }, 409);
+        const specific = await findSignupConflict(c.env?.CONTROL_DB, {
+          gmail: normalizeGmail(signupPayload.gmail),
+          mobileKey: normalizeBdMobile(signupPayload.mobile),
+        });
+        return c.json({ success: false, message: specific || result.message }, 409);
       }
       return c.json({ success: false, message: 'Signup intake temporarily unavailable.' }, 503);
     } catch {
@@ -141,6 +170,13 @@ export function registerPublicSignupRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
     try {
+      const conflictMsg = await findSignupConflict(c.env?.CONTROL_DB, {
+        gmail: normalizeGmail(body.gmail),
+        mobileKey: normalizeBdMobile(body.mobile),
+      });
+      if (conflictMsg) {
+        return c.json({ success: false, message: conflictMsg }, 409);
+      }
       const issued = await issueEmailOtp(c.env?.CONTROL_DB, {
         gmail: body.gmail,
         purpose: 'signup',

@@ -345,7 +345,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         var res = await fetch('/api/owner/signup/otp/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ gmail: payload.gmail, businessName: payload.businessName }),
+          body: JSON.stringify({ gmail: payload.gmail, mobile: payload.mobile, businessName: payload.businessName }),
           credentials: 'same-origin',
           cache: 'no-store'
         });
@@ -373,11 +373,12 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       resendBtn.addEventListener('click', async function () {
         showError('');
         var gmail = document.getElementById('signup-gmail').value.trim();
+        var mobile = normalizeBdMobile(document.getElementById('signup-mobile').value);
         var businessName = document.getElementById('signup-business').value.trim();
         if (!/@gmail\\.com$/i.test(gmail)) return showError('Enter a valid @gmail.com address.');
         resendBtn.disabled = true;
         try {
-          var out = await requestOtp({ gmail: gmail, businessName: businessName });
+          var out = await requestOtp({ gmail: gmail, mobile: mobile, businessName: businessName });
           if (out.ok && out.data && out.data.data && out.data.data.challengeToken) {
             otpChallengeToken = out.data.data.challengeToken;
             otpInput.value = '';

@@ -49,5 +49,9 @@ export function buildOtpEmail({ otpCode, purpose = 'signup', businessName = '' }
 
 export async function sendOtpEmail(env, { to, otpCode, purpose = 'signup', businessName = '' } = {}, opts = {}) {
   const email = buildOtpEmail({ otpCode, purpose, businessName });
-  return sendPlatformEmail(env, { to, ...email }, opts);
+  const explicitProvider = String(env?.EMAIL_PROVIDER ?? '').trim().toLowerCase();
+  const effectiveEnv = (!explicitProvider && String(env?.RESEND_API_KEY ?? '').trim())
+    ? { ...env, EMAIL_PROVIDER: 'resend' }
+    : env;
+  return sendPlatformEmail(effectiveEnv, { to, ...email }, opts);
 }

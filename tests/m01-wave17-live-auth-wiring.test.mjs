@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
+import { sendOtpEmail } from '../src/notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
@@ -45,7 +46,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP & creates PENDING signup', async () => {
+test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP, distinguishes Gmail vs Mobile conflicts & auto-uses Resend secret', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -148,6 +149,21 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
   const otpBody = await otpRes.json();
   assert.equal(otpBody.otpProviderDisabled, true);
 
+  // Auto-uses Resend when RESEND_API_KEY is present and EMAIL_PROVIDER is unset
+  let resendCalled = false;
+  const sent = await sendOtpEmail(
+    { RESEND_API_KEY: 're_test_key', EMAIL_FROM: 'noreply@myhisabiq.com' },
+    { to: 'newshop@gmail.com', otpCode: '907001', purpose: 'signup', businessName: 'Admi Software Solutions' },
+    {
+      fetchImpl: async url => {
+        resendCalled = String(url).includes('api.resend.com');
+        return new Response(JSON.stringify({ id: 'email_123' }), { status: 200 });
+      },
+    },
+  );
+  assert.equal(resendCalled, true);
+  assert.equal(sent.sent, true);
+
   // OTP-verified POST /api/owner/signup strips otpChallengeToken/otpCode before strict submitBusinessSignup validation
   const issued = await issueEmailOtp(controlDb, { gmail: 'newshop@gmail.com', purpose: 'signup' });
   assert.equal(issued.ok, true);
@@ -171,6 +187,23 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
   assert.equal(signupBody.success, true);
   assert.equal(signupBody.data.status, 'PENDING');
   assert.equal(signupBody.data.businessName, 'Admi Software Solutions');
+
+  // Reusing the same mobile with a brand new Gmail tells the user clearly that the MOBILE number is already used
+  const mobileConflict = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/signup/otp/send`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        gmail: 'different@gmail.com',
+        mobile: '01716303647',
+        businessName: 'Second Shop',
+      }),
+    }),
+    env,
+  );
+  assert.equal(mobileConflict.status, 409);
+  const mobileConflictBody = await mobileConflict.json();
+  assert.match(mobileConflictBody.message, /Mobile number 01716303647/);
 
   controlSql.close();
   shop1Sql.close();
