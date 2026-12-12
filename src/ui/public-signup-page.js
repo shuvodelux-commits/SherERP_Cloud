@@ -211,7 +211,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         <section id="signup-done" hidden>
           <div class="success-box" role="status" aria-live="polite">
             <h2 data-i18n="doneTitle">Application submitted</h2>
-            <p data-i18n="doneBody">Check your Gmail for approval.</p>
+            <p data-i18n="doneBody">Check your Gmail for administrator approval.</p>
             <div class="meta" id="signup-summary"></div>
           </div>
           <a class="footer-link" href="/" data-i18n="goSignIn">Go to Sign In</a>
@@ -246,7 +246,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
           mobileLabel: 'Mobile', catLabel: 'Category', catPlaceholder: 'Select category',
           gmailLabel: 'Owner Gmail', submitBtn: 'Create Account',
           haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
-          doneBody: 'Check your Gmail for approval.', goSignIn: 'Go to Sign In'
+          doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In'
         },
         bn: {
           brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
