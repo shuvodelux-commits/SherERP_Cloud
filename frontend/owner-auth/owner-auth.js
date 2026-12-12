@@ -134,6 +134,8 @@ function applyCapabilities(caps){
   if(altDivider)altDivider.hidden=!(staffLoginEnabled||quickPinEnabled);
   const openSignup=byId('open-public-signup');
   if(openSignup)openSignup.hidden=!publicSignupEnabled;
+  const modeTabs=byId('auth-mode-tabs');
+  if(modeTabs)modeTabs.hidden=!publicSignupEnabled;
   const openPinSetup=byId('open-quick-pin-setup');
   if(openPinSetup)openPinSetup.hidden=!quickPinEnabled||activeSessionKind!=='owner';
   const hint=byId('quick-pin-hint');

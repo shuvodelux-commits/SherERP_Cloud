@@ -22,6 +22,7 @@ test('Wave 16 HisabIQ Brand Guide auth pages: Bangladesh-first Login & 1-step Re
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*minmax\(0,\s*1fr\)/);
 
   // 2. Preserves all gated controls & security invariants (no inline scripts/styles, no browser storage)
+  assert.match(html, /id="auth-mode-tabs"[^>]*hidden/);
   assert.match(html, /id="open-quick-pin"[^>]*hidden/);
   assert.match(html, /id="open-staff-login"[^>]*hidden/);
   assert.match(html, /id="open-public-signup"[^>]*hidden/);
