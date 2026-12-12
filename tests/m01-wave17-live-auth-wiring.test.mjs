@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
+import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
@@ -44,7 +45,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops via real SQLite schema & /signup renders 6-slot Gmail OTP UI', async () => {
+test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP & creates PENDING signup', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -102,6 +103,7 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops 
   shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
     .run('USR-0002', 'Karim', '01711223344', 'Manager', dummyHash, 'Active', 1, now, now);
 
+  const controlDb = d1FromSqlite(controlSql);
   const env = {
     OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
     PLATFORM_AUTH_ORIGIN: 'https://admin.example.test',
@@ -110,7 +112,7 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops 
     OWNER_STAFF_LOGIN_ENABLED: 'true',
     OWNER_PUBLIC_SIGNUP_ENABLED: 'true',
     OWNER_INGRESS: { limit: async () => ({ success: true }) },
-    CONTROL_DB: d1FromSqlite(controlSql),
+    CONTROL_DB: controlDb,
     SHOP_POOL_01: d1FromSqlite(shop1Sql),
     SHOP_POOL_02: d1FromSqlite(shop2Sql),
   };
@@ -138,13 +140,37 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops 
     new Request(`${OWNER_ORIGIN}/api/owner/signup/otp/send`, {
       method: 'POST',
       headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gmail: 'owner@gmail.com', businessName: 'Hossain Hardware' }),
+      body: JSON.stringify({ gmail: 'newshop@gmail.com', businessName: 'Admi Software Solutions' }),
     }),
     env,
   );
   assert.equal(otpRes.status, 503);
   const otpBody = await otpRes.json();
   assert.equal(otpBody.otpProviderDisabled, true);
+
+  // OTP-verified POST /api/owner/signup strips otpChallengeToken/otpCode before strict submitBusinessSignup validation
+  const issued = await issueEmailOtp(controlDb, { gmail: 'newshop@gmail.com', purpose: 'signup' });
+  assert.equal(issued.ok, true);
+  const signupRes = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/signup`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        businessName: 'Admi Software Solutions',
+        businessCategory: 'Computer & IT',
+        gmail: 'newshop@gmail.com',
+        mobile: '01716303647',
+        otpChallengeToken: issued.challengeToken,
+        otpCode: issued.otpCode,
+      }),
+    }),
+    env,
+  );
+  assert.equal(signupRes.status, 201);
+  const signupBody = await signupRes.json();
+  assert.equal(signupBody.success, true);
+  assert.equal(signupBody.data.status, 'PENDING');
+  assert.equal(signupBody.data.businessName, 'Admi Software Solutions');
 
   controlSql.close();
   shop1Sql.close();

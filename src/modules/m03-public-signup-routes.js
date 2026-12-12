@@ -94,12 +94,13 @@ export function registerPublicSignupRoutes(
       return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
     }
 
-    if (body.otpChallengeToken || body.otpCode) {
+    const { otpChallengeToken, otpCode, ...signupPayload } = body;
+    if (otpChallengeToken !== undefined || otpCode !== undefined) {
       const otpCheck = await verifyEmailOtp(c.env?.CONTROL_DB, {
-        challengeToken: body.otpChallengeToken,
-        gmail: body.gmail,
+        challengeToken: otpChallengeToken,
+        gmail: signupPayload.gmail,
         purpose: 'signup',
-        otpCode: body.otpCode,
+        otpCode,
       });
       if (!otpCheck.verified) {
         return c.json({ success: false, message: otpCheck.message }, otpCheck.status || 401);
@@ -107,7 +108,7 @@ export function registerPublicSignupRoutes(
     }
 
     try {
-      const result = await submitBusinessSignup(c.env?.CONTROL_DB, body);
+      const result = await submitBusinessSignup(c.env?.CONTROL_DB, signupPayload);
       if (result.status === 'created') {
         return c.json({
           success: true,
