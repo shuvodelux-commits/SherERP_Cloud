@@ -24,9 +24,11 @@ const i18n={
     signInBtn:'Sign in',backBtn:'Back',setPinTitle:'Set Quick PIN',deviceLabel:'Device name',
     savePinBtn:'Save PIN',inviteCodeLabel:'Owner invitation code',continueSetupBtn:'Continue setup',
     shopIdLabel:'Shop ID',selectShopLabel:'Select shop',passwordLabel:'Password',
-    activateStaffBtn:'Activate staff account',forgotPasswordLink:'Forgot password?',
-    activateStaffTitle:'Activate staff',activationCodeLabel:'Activation code',
-    newPasswordLabel:'New password',activateBtn:'Activate',recoveryTitle:'Recovery',
+    activateStaffBtn:'First time? Set password',forgotPasswordLink:'Forgot password?',
+    activateStaffTitle:'Set staff password',
+    activateStaffSub:'Enter your mobile number and the 6-digit code from your Shop Owner.',
+    activationCodeLabel:'6-digit code',
+    newPasswordLabel:'New password',activateBtn:'Save password',recoveryTitle:'Recovery',
     recoverySub:'Enter your Owner Gmail to receive a 6-digit recovery code.',
     gmailLabel:'Owner Gmail',otpLabel:'6-digit Gmail code',sendCodeBtn:'Send 6-digit code',
     verifyCodeBtn:'Verify 6-digit code',signInGoogleBtn:'Sign in with Google',
@@ -43,9 +45,11 @@ const i18n={
     signInBtn:'সাইন ইন',backBtn:'ফিরে যান',setPinTitle:'কুইক পিন সেট করুন',deviceLabel:'ডিভাইসের নাম',
     savePinBtn:'পিন সেভ করুন',inviteCodeLabel:'মালিক ইনভাইট কোড',continueSetupBtn:'পরবর্তী ধাপ',
     shopIdLabel:'শপ আইডি',selectShopLabel:'দোকান বাছুন',passwordLabel:'পাসওয়ার্ড',
-    activateStaffBtn:'স্টাফ অ্যাকাউন্ট চালু করুন',forgotPasswordLink:'পাসওয়ার্ড ভুলে গেছেন?',
-    activateStaffTitle:'স্টাফ চালু করুন',activationCodeLabel:'অ্যাক্টিভেশন কোড',
-    newPasswordLabel:'নতুন পাসওয়ার্ড',activateBtn:'চালু করুন',recoveryTitle:'অ্যাকাউন্ট রিকভারি',
+    activateStaffBtn:'প্রথমবার? পাসওয়ার্ড সেট করুন',forgotPasswordLink:'পাসওয়ার্ড ভুলে গেছেন?',
+    activateStaffTitle:'স্টাফ পাসওয়ার্ড সেট করুন',
+    activateStaffSub:'আপনার মোবাইল নম্বর এবং দোকান মালিকের দেওয়া ৬ সংখ্যার কোড দিন।',
+    activationCodeLabel:'৬ সংখ্যার কোড',
+    newPasswordLabel:'নতুন পাসওয়ার্ড',activateBtn:'পাসওয়ার্ড সেভ করুন',recoveryTitle:'অ্যাকাউন্ট রিকভারি',
     recoverySub:'৬ সংখ্যার রিকভারি কোড পেতে মালিকের জিমেইল দিন।',
     gmailLabel:'মালিকের জিমেইল',otpLabel:'৬ সংখ্যার জিমেইল কোড',sendCodeBtn:'৬ সংখ্যার কোড পাঠান',
     verifyCodeBtn:'কোড যাচাই করুন',signInGoogleBtn:'Google দিয়ে সাইন ইন',
@@ -189,6 +193,7 @@ function show(view,message='',tone=''){
   const recOtp=byId('recovery-otp-code');
   const recWrap=byId('recovery-otp-wrap');
   const recSubmit=byId('recovery-otp-submit');
+  const actShopWrap=byId('activate-shop-picker-wrap');
   if(staffPw)staffPw.value='';
   if(activateCode)activateCode.value='';
   if(activatePw)activatePw.value='';
@@ -196,6 +201,7 @@ function show(view,message='',tone=''){
   if(setupPinCode)setupPinCode.value='';
   if(recOtp)recOtp.value='';
   if(recWrap)recWrap.hidden=true;
+  if(actShopWrap)actShopWrap.hidden=true;
   if(recSubmit)recSubmit.textContent=i18n[activeLang].sendCodeBtn;
   syncPinSlots('quick-pin-code','quick-pin-slots',true);
   syncPinSlots('setup-pin-code','setup-pin-slots',true);
@@ -418,7 +424,14 @@ byId('back-staff-login')?.addEventListener('click',()=>show('login'));
 byId('open-staff-activate')?.addEventListener('click',()=>show('staff-activate'));
 byId('back-staff-activate')?.addEventListener('click',()=>show('staff-login'));
 byId('open-recovery')?.addEventListener('click',()=>show('recovery'));
-byId('staff-forgot-btn')?.addEventListener('click',()=>show('recovery'));
+byId('staff-forgot-btn')?.addEventListener('click',()=>{
+  setStatus(
+    activeLang==='bn'
+      ?'পাসওয়ার্ড রিসেট করতে বা নতুন ৬ সংখ্যার কোড পেতে আপনার দোকান মালিকের সাথে যোগাযোগ করুন।'
+      :'Ask your Shop Owner to reset your password or give you a new 6-digit code.',
+    'error',
+  );
+});
 byId('back-recovery')?.addEventListener('click',()=>show('login'));
 byId('recovery-google-btn')?.addEventListener('click',()=>startGoogle('login'));
 byId('recovery-otp-form')?.addEventListener('submit',async event=>{
@@ -497,17 +510,49 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
 byId('staff-activate-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('staff-activate-submit');
+  const mobile=normalizeBdMobile(byId('activate-mobile').value);
+  const rawCode=toLatinDigits(byId('activate-code').value).trim();
+  const password=byId('activate-password').value;
+  const shopSelect=byId('activate-shop-select');
+  const shopWrap=byId('activate-shop-picker-wrap');
+  const shopHidden=byId('activate-shop-id');
+  let selectedShopId=(shopSelect&&!shopWrap.hidden?shopSelect.value:shopHidden.value).trim();
   btn.disabled=true;
-  setStatus('Activating account…');
+  setStatus('Saving password…');
   try{
-    await api('/staff/activate','POST',{
-      selectedShopId:byId('activate-shop-id').value.trim(),
-      activationToken:byId('activate-code').value.trim(),
-      password:byId('activate-password').value,
-    });
-    show('staff-login','Account activated. Sign in with your mobile and new password.','success');
+    if(!selectedShopId){
+      const resolved=await api('/staff/resolve-shop','POST',{mobile});
+      const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
+      if(shops.length>1){
+        shopSelect.replaceChildren(...shops.map(item=>{
+          const opt=document.createElement('option');
+          opt.value=item.shopId;
+          opt.textContent=item.shopName;
+          return opt;
+        }));
+        shopWrap.hidden=false;
+        setStatus('Select your shop and click Save password.');
+        return;
+      }
+      if(shops.length===1)selectedShopId=shops[0].shopId;
+    }
+    if(/^[a-f0-9]{64}$/i.test(rawCode)){
+      await api('/staff/activate','POST',{
+        selectedShopId,
+        activationToken:rawCode.toLowerCase(),
+        password,
+      });
+    }else{
+      await api('/staff/simple-activate','POST',{
+        mobile,
+        ...(selectedShopId?{selectedShopId}:{}),
+        code:rawCode,
+        password,
+      });
+    }
+    show('staff-login','Password saved. Sign in with your mobile and password.','success');
   }catch{
-    show('staff-activate','Could not activate account. Check your Shop ID, code, and password.','error');
+    show('staff-activate','Invalid mobile or 6-digit code. Ask your Shop Owner for a fresh code.','error');
   }finally{
     btn.disabled=false;
   }
