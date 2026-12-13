@@ -13,6 +13,8 @@ import {
 } from '../auth/platform-signup-requests.js';
 import { verifyGoogleLoginIdToken } from '../auth/google-id-token.js';
 import { issueEmailOtp, normalizeGmail, verifyEmailOtp } from '../auth/platform-email-otp.js';
+import { consumeStaffActivationCode } from '../auth/platform-staff-simple-code.js';
+import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
 import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
@@ -32,6 +34,54 @@ function normalizeBdMobile(raw) {
   if (/^\+?8801[3-9]\d{8}$/.test(latin)) return latin.replace(/^\+?880/, '0');
   if (/^1[3-9]\d{8}$/.test(latin)) return `0${latin}`;
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
+}
+
+async function resolveStaffShopsByMobile(env, phoneKey) {
+  const matches = [];
+  const seen = new Set();
+  if (env?.CONTROL_DB?.prepare) {
+    const listed = await env.CONTROL_DB.prepare(`
+      SELECT b.shop_id, r.display_name, p.binding_key
+      FROM platform_shop_bindings b
+      JOIN platform_shop_reservations r ON r.shop_id = b.shop_id
+      LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
+      LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
+      WHERE (a.enabled IS NULL OR a.enabled = 1)
+      LIMIT 100
+    `).all().catch(() => null);
+    for (const row of listed?.results ?? []) {
+      const shopDb = row.binding_key
+        ? env?.[row.binding_key]
+        : (env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB);
+      if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
+      const found = await shopDb.prepare(
+        `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
+      ).bind(phoneKey).first().catch(() => null);
+      if (found) {
+        seen.add(row.shop_id);
+        matches.push({
+          shopId: row.shop_id,
+          shopName: String(row.display_name || row.shop_id),
+          shopDb,
+        });
+      }
+    }
+  }
+  const pilotDb = env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB;
+  const pilotId = env?.PLATFORM_PILOT_SHOP_ID || env?.PILOT_SHOP_ID;
+  if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim()) {
+    const found = await pilotDb.prepare(
+      `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
+    ).bind(phoneKey).first().catch(() => null);
+    if (found) {
+      matches.push({
+        shopId: pilotId.trim(),
+        shopName: String(env?.PILOT_SHOP_NAME || 'Shop'),
+        shopDb: pilotDb,
+      });
+    }
+  }
+  return matches;
 }
 
 export async function lookupOwnerApprovalStatus(controlDb, rawGmail) {
@@ -357,49 +407,73 @@ export function registerPublicSignupRoutes(
     if (!phoneKey) {
       return c.json({ success: false, message: 'Enter a valid Bangladesh mobile number.' }, 400);
     }
-    const matches = [];
-    const seen = new Set();
     try {
-      if (c.env?.CONTROL_DB?.prepare) {
-        const listed = await c.env.CONTROL_DB.prepare(`
-          SELECT b.shop_id, r.display_name, p.binding_key
-          FROM platform_shop_bindings b
-          JOIN platform_shop_reservations r ON r.shop_id = b.shop_id
-          LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
-          LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
-          WHERE (a.enabled IS NULL OR a.enabled = 1)
-          LIMIT 100
-        `).all().catch(() => null);
-        for (const row of listed?.results ?? []) {
-          const shopDb = row.binding_key
-            ? c.env?.[row.binding_key]
-            : (c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB);
-          if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
-          const found = await shopDb.prepare(
-            `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
-          ).bind(phoneKey).first().catch(() => null);
-          if (found) {
-            seen.add(row.shop_id);
-            matches.push({ shopId: row.shop_id, shopName: String(row.display_name || row.shop_id) });
-          }
-        }
-      }
-      const pilotDb = c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB;
-      const pilotId = c.env?.PLATFORM_PILOT_SHOP_ID || c.env?.PILOT_SHOP_ID;
-      if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim()) {
-        const found = await pilotDb.prepare(
-          `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
-        ).bind(phoneKey).first().catch(() => null);
-        if (found) {
-          matches.push({
-            shopId: pilotId.trim(),
-            shopName: String(c.env?.PILOT_SHOP_NAME || 'Shop'),
-          });
-        }
-      }
-      return c.json({ success: true, shops: matches }, 200);
+      const matches = await resolveStaffShopsByMobile(c.env, phoneKey);
+      return c.json({
+        success: true,
+        shops: matches.map(({ shopId, shopName }) => ({ shopId, shopName })),
+      }, 200);
     } catch {
       return c.json({ success: false, message: 'Shop lookup unavailable.' }, 503);
+    }
+  });
+
+  // Simplified Staff Password Setup / Activation (Mobile + 6-Digit Code + New Password — zero Shop UUID)
+  app.post('/api/owner/staff/simple-activate', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_STAFF_LOGIN_ENABLED !== 'true') return c.notFound();
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    const phoneKey = normalizeBdMobile(body.mobile);
+    if (!phoneKey) {
+      return c.json({ success: false, message: 'Enter a valid Bangladesh mobile number.' }, 400);
+    }
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (password.length < 8 || password.length > 1024) {
+      return c.json({ success: false, message: 'Password must be at least 8 characters.' }, 400);
+    }
+    try {
+      const matches = await resolveStaffShopsByMobile(c.env, phoneKey);
+      if (matches.length === 0) {
+        return c.json({ success: false, message: 'No active staff account found for this mobile number.' }, 404);
+      }
+      const requestedShopId = typeof body.selectedShopId === 'string' ? body.selectedShopId.trim() : '';
+      let target = requestedShopId ? matches.find(m => m.shopId === requestedShopId) : null;
+      if (!target) {
+        if (matches.length > 1) {
+          return c.json({
+            success: false,
+            message: 'Select your shop first.',
+            shops: matches.map(({ shopId, shopName }) => ({ shopId, shopName })),
+          }, 409);
+        }
+        target = matches[0];
+      }
+
+      const verified = await consumeStaffActivationCode(c.env?.CONTROL_DB, {
+        shopId: target.shopId,
+        mobile: phoneKey,
+        code: body.code,
+      });
+      if (!verified.verified) {
+        return c.json({ success: false, message: verified.message }, verified.status || 401);
+      }
+
+      const passwordHash = await hashOwnerStaffPassword(password);
+      const updated = await target.shopDb.prepare(
+        `UPDATE owner_staff_users
+         SET password_hash = ?, auth_version = auth_version + 1, updated_at_ms = ?
+         WHERE mobile = ? AND status = 'Active'`,
+      ).bind(passwordHash, Date.now(), phoneKey).run();
+
+      if ((updated?.meta?.changes ?? 0) < 1) {
+        return c.json({ success: false, message: 'Could not update staff password.' }, 500);
+      }
+      return c.json({
+        success: true,
+        data: { activated: true, shopId: target.shopId, mobile: phoneKey },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Staff activation temporarily unavailable.' }, 503);
     }
   });
 }

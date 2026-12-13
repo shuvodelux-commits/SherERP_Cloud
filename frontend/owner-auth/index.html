@@ -158,21 +158,30 @@
             <input id="staff-shop-id" type="hidden" value="">
             <button id="staff-login-submit" class="primary" type="submit" data-i18n="signInBtn">Sign in</button>
           </form>
-          <button id="open-staff-activate" class="secondary" type="button" data-i18n="activateStaffBtn">Activate staff account</button>
+          <button id="open-staff-activate" class="secondary" type="button" data-i18n="activateStaffBtn">First time? Set password</button>
           <button id="staff-forgot-btn" class="ghost-link" type="button" data-i18n="forgotPasswordLink">Forgot password?</button>
           <button id="back-staff-login" class="secondary" type="button" data-i18n="backBtn">Back</button>
         </section>
 
         <section id="staff-activate" data-auth-panel hidden>
-          <h1 tabindex="-1" data-i18n="activateStaffTitle">Activate staff</h1>
+          <h1 tabindex="-1" data-i18n="activateStaffTitle">Set staff password</h1>
+          <p data-i18n="activateStaffSub">Enter your mobile number and the 6-digit code from your Shop Owner.</p>
           <form id="staff-activate-form">
             <div class="field">
-              <label for="activate-shop-id" data-i18n="shopIdLabel">Shop ID</label>
-              <input id="activate-shop-id" type="text" required maxlength="36" autocomplete="off" spellcheck="false" placeholder="Shop UUID">
+              <label for="activate-mobile" data-i18n="mobileLabel">Mobile</label>
+              <div class="bd-phone-field">
+                <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                <input id="activate-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+              </div>
             </div>
+            <div id="activate-shop-picker-wrap" class="field" hidden>
+              <label for="activate-shop-select" data-i18n="selectShopLabel">Select shop</label>
+              <select id="activate-shop-select"></select>
+            </div>
+            <input id="activate-shop-id" type="hidden" value="">
             <div class="field">
-              <label for="activate-code" data-i18n="activationCodeLabel">Activation code</label>
-              <input id="activate-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="64-character code">
+              <label for="activate-code" data-i18n="activationCodeLabel">6-digit code</label>
+              <input id="activate-code" type="text" inputmode="numeric" required minlength="6" maxlength="64" autocomplete="one-time-code" spellcheck="false" placeholder="6-digit code from Owner">
             </div>
             <div class="field">
               <label for="activate-password" data-i18n="newPasswordLabel">New password</label>
@@ -181,7 +190,7 @@
                 <button type="button" class="pw-toggle" data-pw-toggle="activate-password" aria-label="Show password" aria-pressed="false">Show</button>
               </div>
             </div>
-            <button id="staff-activate-submit" class="primary" type="submit" data-i18n="activateBtn">Activate</button>
+            <button id="staff-activate-submit" class="primary" type="submit" data-i18n="activateBtn">Save password</button>
           </form>
           <button id="back-staff-activate" class="secondary" type="button" data-i18n="backBtn">Back</button>
         </section>

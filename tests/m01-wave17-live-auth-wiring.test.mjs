@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import { lookupOwnerApprovalStatus } from '../src/modules/m03-public-signup-routes.js';
 import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
+import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.js';
+import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.js';
 import { sendOtpEmail } from '../src/notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
@@ -47,7 +49,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP, distinguishes Gmail vs Mobile conflicts & reports exact admin approval status', async () => {
+test('Wave 17: /api/owner/staff/resolve-shop, simplified 6-digit staff activation (zero Shop UUID), /signup OTP & admin approval status', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -56,8 +58,14 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
   assert.match(signupHtml, /Check your Gmail for administrator approval/i);
   assert.match(signupHtml, /\.pin-real-input::placeholder\s*\{\s*color:transparent/);
 
+  const ownerAuthHtml = readFileSync(new URL('../frontend/owner-auth/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(ownerAuthHtml, /placeholder="Shop UUID"/);
+  assert.match(ownerAuthHtml, /id="activate-mobile"/);
+  assert.match(ownerAuthHtml, /id="activate-shop-picker-wrap"/);
+
   const ownerAuthJs = readFileSync(new URL('../frontend/owner-auth/owner-auth.js', import.meta.url), 'utf8');
   assert.match(ownerAuthJs, /\/signup\/status/);
+  assert.match(ownerAuthJs, /\/staff\/simple-activate/);
   assert.match(ownerAuthJs, /formatApprovalFailure/);
 
   // 2. Real Control D1 + 2 Shop D1s: mobile-only staff shop resolver matches exact display_name
@@ -108,6 +116,8 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
     .run('USR-0001', 'Karim', '01711223344', 'Cashier', dummyHash, 'Active', 1, now, now);
   shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
     .run('USR-0002', 'Karim', '01711223344', 'Manager', dummyHash, 'Active', 1, now, now);
+  shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0003', 'Rahim', '01819223344', 'Cashier', dummyHash, 'Active', 1, now, now);
 
   const controlDb = d1FromSqlite(controlSql);
   const env = {
@@ -140,6 +150,47 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
     body.shops.map(s => s.shopName).sort(),
     ['Hossain Hardware', 'Shermohammad Sanitary'],
   );
+
+  // Simplified 6-digit staff activation: no Shop UUID needed for single-shop staff, supports Bangla digits & rejects replay
+  const staffCode = await issueStaffActivationCode(controlDb, { shopId: shop1Id, mobile: '01819223344' });
+  assert.equal(staffCode.ok, true);
+  assert.match(staffCode.code, /^[0-9]{6}$/);
+  const bnCode = staffCode.code.replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  const simpleAct = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/simple-activate`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mobile: '০১৮১৯-২২৩৩৪৪',
+        code: bnCode,
+        password: 'StaffNewPassword#2026',
+      }),
+    }),
+    env,
+  );
+  assert.equal(simpleAct.status, 200);
+  const simpleActBody = await simpleAct.json();
+  assert.equal(simpleActBody.success, true);
+  assert.equal(simpleActBody.data.shopId, shop1Id);
+
+  const updatedStaff = shop1Sql.prepare(`SELECT password_hash, auth_version FROM owner_staff_users WHERE mobile = ?`).get('01819223344');
+  assert.equal(updatedStaff.auth_version, 2);
+  assert.equal(await verifyOwnerStaffPassword('StaffNewPassword#2026', updatedStaff.password_hash), true);
+
+  // Replay of consumed 6-digit code fails closed (401)
+  const replayAct = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/simple-activate`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mobile: '01819223344',
+        code: staffCode.code,
+        password: 'AnotherPassword#2026',
+      }),
+    }),
+    env,
+  );
+  assert.equal(replayAct.status, 401);
 
   // Disabled email provider returns otpProviderDisabled: true so /signup falls back cleanly
   const otpRes = await ownerWorker.fetch(
