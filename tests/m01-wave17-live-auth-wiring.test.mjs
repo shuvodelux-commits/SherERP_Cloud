@@ -49,7 +49,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17: /api/owner/staff/resolve-shop, simplified 6-digit staff activation (zero Shop UUID), /signup OTP & admin approval status', async () => {
+test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile numbers, simplified 6-digit staff activation (zero Shop UUID), /signup OTP & admin approval status', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -112,12 +112,13 @@ test('Wave 17: /api/owner/staff/resolve-shop, simplified 6-digit staff activatio
   }
 
   const dummyHash = 'a'.repeat(64);
+  // Shop 1 stores canonical 017..., Shop 2 stores +88017... with dash — both must resolve cleanly
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
     .run('USR-0001', 'Karim', '01711223344', 'Cashier', dummyHash, 'Active', 1, now, now);
   shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run('USR-0002', 'Karim', '01711223344', 'Manager', dummyHash, 'Active', 1, now, now);
+    .run('USR-0002', 'Karim', '+880 1711-223344', 'Manager', dummyHash, 'Active', 1, now, now);
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run('USR-0003', 'Rahim', '01819223344', 'Cashier', dummyHash, 'Active', 1, now, now);
+    .run('USR-0003', 'Rahim', '+880 1819-223344', 'Cashier', dummyHash, 'Active', 1, now, now);
 
   const controlDb = d1FromSqlite(controlSql);
   const env = {
@@ -151,7 +152,7 @@ test('Wave 17: /api/owner/staff/resolve-shop, simplified 6-digit staff activatio
     ['Hossain Hardware', 'Shermohammad Sanitary'],
   );
 
-  // Simplified 6-digit staff activation: no Shop UUID needed for single-shop staff, supports Bangla digits & rejects replay
+  // Simplified 6-digit staff activation: works even when DB stores +880 1819-223344, supports Bangla digits & rejects replay
   const staffCode = await issueStaffActivationCode(controlDb, { shopId: shop1Id, mobile: '01819223344' });
   assert.equal(staffCode.ok, true);
   assert.match(staffCode.code, /^[0-9]{6}$/);
@@ -173,7 +174,7 @@ test('Wave 17: /api/owner/staff/resolve-shop, simplified 6-digit staff activatio
   assert.equal(simpleActBody.success, true);
   assert.equal(simpleActBody.data.shopId, shop1Id);
 
-  const updatedStaff = shop1Sql.prepare(`SELECT password_hash, auth_version FROM owner_staff_users WHERE mobile = ?`).get('01819223344');
+  const updatedStaff = shop1Sql.prepare(`SELECT password_hash, auth_version FROM owner_staff_users WHERE user_id = ?`).get('USR-0003');
   assert.equal(updatedStaff.auth_version, 2);
   assert.equal(await verifyOwnerStaffPassword('StaffNewPassword#2026', updatedStaff.password_hash), true);
 
