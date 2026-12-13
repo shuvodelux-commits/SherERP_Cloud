@@ -7,16 +7,24 @@
  *
  * Signup routes remain 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  */
+import { getCookie } from 'hono/cookie';
 import {
   BD_BUSINESS_CATEGORIES,
   submitBusinessSignup,
 } from '../auth/platform-signup-requests.js';
 import { verifyGoogleLoginIdToken } from '../auth/google-id-token.js';
 import { issueEmailOtp, normalizeGmail, verifyEmailOtp } from '../auth/platform-email-otp.js';
-import { consumeStaffActivationCode } from '../auth/platform-staff-simple-code.js';
+import {
+  consumeStaffActivationCode,
+  issueStaffActivationCode,
+} from '../auth/platform-staff-simple-code.js';
+import { OWNER_SESSION_FRESH_SQL } from '../auth/platform-owner-session-deadline.js';
+import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
 import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
+
+const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
 
 const SIGNUP_PAGE_CSP = [
   "default-src 'none'",
@@ -50,6 +58,33 @@ async function hasActiveStaffMobile(shopDb, phoneKey) {
      LIMIT 1`,
   ).bind(phoneKey, intlPlus, intlNoPlus, phoneKey, intlPlus, intlNoPlus).first().catch(() => null);
   return Boolean(found);
+}
+
+async function resolveAuthenticatedOwnerShop(c) {
+  const token = getCookie(c, OWNER_SESSION_COOKIE);
+  if (typeof token !== 'string' || token.length < 32 || !c.env?.CONTROL_DB?.prepare) return null;
+  const tokenHash = await hashOpaqueSessionToken(token).catch(() => null);
+  if (!tokenHash) return null;
+  const row = await c.env.CONTROL_DB.prepare(`
+    SELECT s.shop_id, r.display_name, p.binding_key
+    FROM platform_shop_owner_sessions s
+    JOIN platform_shop_owner_access a ON a.shop_id = s.shop_id AND a.enabled = 1
+    JOIN platform_shop_bindings b ON b.shop_id = s.shop_id
+    JOIN platform_shop_reservations r ON r.shop_id = s.shop_id
+    LEFT JOIN platform_shop_provisioning p ON p.shop_id = s.shop_id
+    WHERE s.token_hash = ? AND ${OWNER_SESSION_FRESH_SQL}
+    LIMIT 1
+  `).bind(tokenHash).first().catch(() => null);
+  if (!row?.shop_id) return null;
+  const shopDb = row.binding_key
+    ? c.env?.[row.binding_key]
+    : (c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB);
+  if (!shopDb?.prepare) return null;
+  return {
+    shopId: String(row.shop_id),
+    shopName: String(row.display_name || 'HisabIQ Shop'),
+    shopDb,
+  };
 }
 
 async function resolveStaffShopsByMobile(env, phoneKey) {
@@ -425,6 +460,58 @@ export function registerPublicSignupRoutes(
       }, 200);
     } catch {
       return c.json({ success: false, message: 'Shop lookup unavailable.' }, 503);
+    }
+  });
+
+  // Authenticated Shop Owner issues a 6-digit numeric activation/reset code for an active staff member in THEIR OWN shop
+  app.post('/api/owner/staff/code', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_STAFF_LOGIN_ENABLED !== 'true') return c.notFound();
+    const ownerShop = await resolveAuthenticatedOwnerShop(c);
+    if (!ownerShop) {
+      return c.json({ success: false, message: 'Owner session required.' }, 401);
+    }
+    const body = await readJson(c);
+    if (!body) {
+      return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    }
+    const phoneKey = normalizeBdMobile(body.mobile);
+    if (!phoneKey) {
+      return c.json({ success: false, message: 'Enter a valid Bangladesh mobile number.' }, 400);
+    }
+    try {
+      const existsInOwnShop = await hasActiveStaffMobile(ownerShop.shopDb, phoneKey);
+      if (!existsInOwnShop) {
+        return c.json({ success: false, message: 'No active staff member with this mobile number in your shop.' }, 404);
+      }
+      const issued = await issueStaffActivationCode(c.env?.CONTROL_DB, {
+        shopId: ownerShop.shopId,
+        mobile: phoneKey,
+      });
+      if (!issued.ok) {
+        return c.json({ success: false, message: issued.message }, issued.status || 400);
+      }
+      const loginOrigin = String(c.env?.OWNER_AUTH_ORIGIN || '').trim();
+      const whatsappText = [
+        `HisabIQ (${ownerShop.shopName})`,
+        `Mobile: ${issued.mobile}`,
+        `6-Digit Code: ${issued.code} (valid 10 min)`,
+        loginOrigin ? `Sign in: ${loginOrigin}` : '',
+        'Tap "Staff sign-in" -> "First time? Set password" to set your password.',
+      ].filter(Boolean).join('\n');
+      c.header('Cache-Control', 'no-store');
+      return c.json({
+        success: true,
+        data: {
+          code: issued.code,
+          shopId: ownerShop.shopId,
+          shopName: ownerShop.shopName,
+          mobile: issued.mobile,
+          expiresInSeconds: issued.expiresInSeconds,
+          whatsappText,
+        },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Could not generate staff code.' }, 503);
     }
   });
 

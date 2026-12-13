@@ -6,6 +6,7 @@ import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import { lookupOwnerApprovalStatus } from '../src/modules/m03-public-signup-routes.js';
 import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
 import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
 import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.js';
 import { sendOtpEmail } from '../src/notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
@@ -49,7 +50,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile numbers, simplified 6-digit staff activation (zero Shop UUID), /signup OTP & admin approval status', async () => {
+test('Wave 17/18/19: staff shop resolver, owner-issued 6-digit staff code with shop isolation, simplified activation, /signup OTP & admin approval status', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -67,6 +68,10 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
   assert.match(ownerAuthJs, /\/signup\/status/);
   assert.match(ownerAuthJs, /\/staff\/simple-activate/);
   assert.match(ownerAuthJs, /formatApprovalFailure/);
+
+  const staffCodeBtnTsx = readFileSync(new URL('../frontend/hisabiq-ui/src/features/auth/StaffCodeGeneratorButton.tsx', import.meta.url), 'utf8');
+  assert.match(staffCodeBtnTsx, /\/api\/owner\/staff\/code/);
+  assert.match(staffCodeBtnTsx, /Copy for WhatsApp/);
 
   // 2. Real Control D1 + 2 Shop D1s: mobile-only staff shop resolver matches exact display_name
   const controlSql = new DatabaseSync(':memory:');
@@ -111,6 +116,25 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     `).run(id, `${binding.toLowerCase()}@gmail.com`, marker, dbId, binding);
   }
 
+  // Seed an active Shop 1 Owner session to prove POST /api/owner/staff/code auth & cross-shop isolation
+  const owner1InviteHash = '1'.repeat(64);
+  const owner1SessionToken = createOpaqueSessionToken();
+  const owner1SessionHash = await hashOpaqueSessionToken(owner1SessionToken);
+  controlSql.prepare(
+    `INSERT INTO platform_owner_invitations(token_hash, shop_id, created_by_subject, created_at_ms, expires_at_ms, redeemed_at_ms)
+     VALUES (?, ?, 'admin-test', ?, ?, ?)`,
+  ).run(owner1InviteHash, shop1Id, now - 10_000, now + 60_000, now - 5_000);
+  controlSql.prepare(
+    `INSERT INTO platform_first_shop_owners(shop_id, issuer, subject, invitation_token_hash, redeemed_at_ms)
+     VALUES (?, 'https://accounts.google.com', 'owner-sub-1', ?, ?)`,
+  ).run(shop1Id, owner1InviteHash, now - 5_000);
+  controlSql.prepare(
+    `INSERT INTO platform_shop_owner_access(shop_id, enabled) VALUES (?, 1)`,
+  ).run(shop1Id);
+  controlSql.prepare(
+    `INSERT INTO platform_shop_owner_sessions(shop_id, token_hash, issued_at_ms) VALUES (?, ?, ?)`,
+  ).run(shop1Id, owner1SessionHash, now - 1_000);
+
   const dummyHash = 'a'.repeat(64);
   // Shop 1 stores canonical 017..., Shop 2 stores +88017... with dash — both must resolve cleanly
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
@@ -119,6 +143,8 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     .run('USR-0002', 'Karim', '+880 1711-223344', 'Manager', dummyHash, 'Active', 1, now, now);
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
     .run('USR-0003', 'Rahim', '+880 1819-223344', 'Cashier', dummyHash, 'Active', 1, now, now);
+  shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0004', 'Shop2Only', '01911223344', 'Cashier', dummyHash, 'Active', 1, now, now);
 
   const controlDb = d1FromSqlite(controlSql);
   const env = {
@@ -133,6 +159,53 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     SHOP_POOL_01: d1FromSqlite(shop1Sql),
     SHOP_POOL_02: d1FromSqlite(shop2Sql),
   };
+
+  // Wave 19: Unauthenticated POST /api/owner/staff/code fails closed (401)
+  const unauthCodeRes = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/code`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobile: '01819223344' }),
+    }),
+    env,
+  );
+  assert.equal(unauthCodeRes.status, 401);
+
+  // Wave 19: Shop 1 Owner CANNOT issue a 6-digit code for a staff member who only belongs to Shop 2 (404 isolation)
+  const crossShopCodeRes = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/code`, {
+      method: 'POST',
+      headers: {
+        Origin: OWNER_ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: `__Host-shererp-owner-session=${owner1SessionToken}`,
+      },
+      body: JSON.stringify({ mobile: '01911223344' }),
+    }),
+    env,
+  );
+  assert.equal(crossShopCodeRes.status, 404);
+
+  // Wave 19: Shop 1 Owner issues a 6-digit code for Shop 1 staff and staff activates end-to-end without Shop UUID
+  const ownerCodeRes = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/code`, {
+      method: 'POST',
+      headers: {
+        Origin: OWNER_ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: `__Host-shererp-owner-session=${owner1SessionToken}`,
+      },
+      body: JSON.stringify({ mobile: '০১৮১৯-২২৩৩৪৪' }),
+    }),
+    env,
+  );
+  assert.equal(ownerCodeRes.status, 200);
+  const ownerCodeBody = await ownerCodeRes.json();
+  assert.equal(ownerCodeBody.success, true);
+  assert.match(ownerCodeBody.data.code, /^[0-9]{6}$/);
+  assert.equal(ownerCodeBody.data.shopName, 'Hossain Hardware');
+  assert.match(ownerCodeBody.data.whatsappText, /Hossain Hardware/);
+  assert.match(ownerCodeBody.data.whatsappText, new RegExp(ownerCodeBody.data.code));
 
   // Bangla digits normalize to 01711223344 and return both shop display names
   const res = await ownerWorker.fetch(
@@ -152,11 +225,8 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     ['Hossain Hardware', 'Shermohammad Sanitary'],
   );
 
-  // Simplified 6-digit staff activation: works even when DB stores +880 1819-223344, supports Bangla digits & rejects replay
-  const staffCode = await issueStaffActivationCode(controlDb, { shopId: shop1Id, mobile: '01819223344' });
-  assert.equal(staffCode.ok, true);
-  assert.match(staffCode.code, /^[0-9]{6}$/);
-  const bnCode = staffCode.code.replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  // Use the Owner-issued 6-digit code (converted to Bangla digits) on /api/owner/staff/simple-activate
+  const bnCode = ownerCodeBody.data.code.replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]);
   const simpleAct = await ownerWorker.fetch(
     new Request(`${OWNER_ORIGIN}/api/owner/staff/simple-activate`, {
       method: 'POST',
@@ -185,13 +255,17 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
       headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mobile: '01819223344',
-        code: staffCode.code,
+        code: ownerCodeBody.data.code,
         password: 'AnotherPassword#2026',
       }),
     }),
     env,
   );
   assert.equal(replayAct.status, 401);
+
+  // Direct service helper still works independently
+  const directCode = await issueStaffActivationCode(controlDb, { shopId: shop1Id, mobile: '01819223344' });
+  assert.equal(directCode.ok, true);
 
   // Disabled email provider returns otpProviderDisabled: true so /signup falls back cleanly
   const otpRes = await ownerWorker.fetch(
