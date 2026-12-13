@@ -79,6 +79,15 @@ for(const btn of document.querySelectorAll('[data-lang]')){
   btn.addEventListener('click',()=>applyLang(btn.dataset.lang));
 }
 
+function setStatus(message='',tone=''){
+  status.textContent=message;
+  if(tone)status.dataset.tone=tone;
+  else delete status.dataset.tone;
+  status.setAttribute('role',tone==='error'?'alert':'status');
+  const gmailHelp=byId('gmail-signin-help');
+  if(gmailHelp)gmailHelp.hidden=!gmailMode||tone==='error';
+}
+
 function syncPinSlots(inputId,slotsId,masked=true){
   const input=byId(inputId);
   const slots=byId(slotsId);
@@ -168,7 +177,7 @@ function loadCapabilitiesOnce(){
     .catch(()=>{});
 }
 
-function show(view,message=''){
+function show(view,message='',tone=''){
   generation++;
   invite.value='';
   recoveryChallengeToken='';
@@ -205,7 +214,7 @@ function show(view,message=''){
   }
   mount.replaceChildren();
   cancel.disabled=false;
-  status.textContent=message;
+  setStatus(message,tone);
   for(const panel of panels)panel.hidden=panel.id!==view;
   byId(view).querySelector('h1').focus();
   if(view==='login')loadCapabilitiesOnce();
@@ -316,14 +325,16 @@ async function startGoogle(mode,inviteCode){
         if(current!==generation||cancel.disabled||typeof result?.credential!=='string')return;
         cancel.disabled=true;
         mount.replaceChildren();
-        status.textContent='Verifying with Google…';
+        setStatus('Verifying with Google…');
         try{
           const response=await api(setup?'/setup':'/auth/login','POST',{credential:result.credential});
           if(response.role!=='Owner')throw new Error('Owner account missing');
-          if(setup)show('login','Invitation accepted. Sign in to continue.');
+          if(setup)show('login','Invitation accepted. Sign in to continue.','success');
           else showSession(await api('/auth/session','GET'));
         }catch{
-          let reason='Could not complete Google verification. Try again.';
+          let reason=activeLang==='bn'
+            ?'এই জিমেইলটি এখনো সুপার অ্যাডমিনের অনুমোদিত নয়। অনুমোদনের পর আবার চেষ্টা করুন।'
+            :'This Gmail is not approved by the Super Admin yet. Please wait for approval or contact support.';
           if(!setup){
             try{
               const check=await api('/signup/status','POST',{credential:result.credential,nonce});
@@ -331,15 +342,15 @@ async function startGoogle(mode,inviteCode){
               if(msg)reason=msg;
             }catch{}
           }
-          show(mode,reason);
+          show(mode,reason,'error');
         }
       },
     });
     google.renderButton(mount,{theme:'outline',size:'large',text:'signin_with',width:Math.min(320,Math.floor(mount.getBoundingClientRect().width))});
-    status.textContent='';
+    setStatus('');
   }catch(error){
     if(current!==generation)return;
-    show(mode,error.message==='429'?'Too many attempts. Try again in a minute.':(gmailMode?'Could not start Google sign-in. Ask your Super Admin to confirm your Gmail approval.':'Could not start Google Sign-In. Check your invitation or try signing in again.'));
+    show(mode,error.message==='429'?'Too many attempts. Try again in a minute.':(gmailMode?'Could not start Google sign-in. Ask your Super Admin to confirm your Gmail approval.':'Could not start Google Sign-In. Check your invitation or try signing in again.'),'error');
   }
 }
 
@@ -367,7 +378,7 @@ byId('quick-pin-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('quick-pin-submit');
   btn.disabled=true;
-  status.textContent='Verifying PIN…';
+  setStatus('Verifying PIN…');
   try{
     await api('/quick-login','POST',{
       mobile:normalizeBdMobile(byId('quick-pin-mobile').value),
@@ -377,7 +388,7 @@ byId('quick-pin-form')?.addEventListener('submit',async event=>{
   }catch(error){
     show('login',error.message==='429'
       ?'Too many incorrect PIN attempts. Try again in 15 minutes.'
-      :'Quick login denied. Check your mobile/PIN or sign in with Google.');
+      :'Quick login denied. Check your mobile/PIN or sign in with Google.','error');
   }finally{
     btn.disabled=false;
   }
@@ -386,18 +397,18 @@ byId('quick-pin-setup-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('quick-pin-setup-submit');
   btn.disabled=true;
-  status.textContent='Saving Quick PIN…';
+  setStatus('Saving Quick PIN…');
   try{
     await api('/trusted-device/setup','POST',{
       mobile:normalizeBdMobile(byId('setup-pin-mobile').value),
       pin:toLatinDigits(byId('setup-pin-code').value).trim(),
       deviceLabel:byId('setup-pin-label').value.trim(),
     });
-    show('signed-in','Quick PIN saved and this device is now trusted for 30 days.');
+    show('signed-in','Quick PIN saved and this device is now trusted for 30 days.','success');
   }catch(error){
     show('quick-pin-setup',error.message==='400'
       ?'Enter a valid BD mobile number and a non-trivial 6-digit PIN.'
-      :'Could not save Quick PIN. Try again.');
+      :'Could not save Quick PIN. Try again.','error');
   }finally{
     btn.disabled=false;
   }
@@ -419,26 +430,26 @@ byId('recovery-otp-form')?.addEventListener('submit',async event=>{
   btn.disabled=true;
   try{
     if(!recoveryChallengeToken){
-      status.textContent='Sending 6-digit code…';
+      setStatus('Sending 6-digit code…');
       const res=await api('/recovery/otp/send','POST',{gmail});
       recoveryChallengeToken=res.data.challengeToken;
       if(otpWrap)otpWrap.hidden=false;
       btn.textContent=i18n[activeLang].verifyCodeBtn;
-      status.textContent='6-digit code sent to '+gmail;
+      setStatus('6-digit code sent to '+gmail,'success');
       otpInput?.focus();
     }else{
-      status.textContent='Verifying code…';
+      setStatus('Verifying code…');
       await api('/recovery/otp/verify','POST',{
         gmail,
         challengeToken:recoveryChallengeToken,
         otpCode:toLatinDigits(otpInput.value).trim(),
       });
-      show('login','Gmail verified. Sign in with Google to reset your Quick PIN.');
+      show('login','Gmail verified. Sign in with Google to reset your Quick PIN.','success');
     }
   }catch{
-    status.textContent=recoveryChallengeToken
+    setStatus(recoveryChallengeToken
       ?'Invalid or expired 6-digit code. Try again.'
-      :'Could not send recovery code. Check your Gmail or sign in with Google.';
+      :'Could not send recovery code. Check your Gmail or sign in with Google.','error');
   }finally{
     btn.disabled=false;
   }
@@ -453,7 +464,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
   const shopHidden=byId('staff-shop-id');
   let selectedShopId=(shopSelect&&!shopWrap.hidden?shopSelect.value:shopHidden.value).trim();
   btn.disabled=true;
-  status.textContent='Signing in…';
+  setStatus('Signing in…');
   try{
     if(!selectedShopId){
       const resolved=await api('/staff/resolve-shop','POST',{mobile});
@@ -466,7 +477,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
           return opt;
         }));
         shopWrap.hidden=false;
-        status.textContent='Select your shop and click Sign in.';
+        setStatus('Select your shop and click Sign in.');
         return;
       }
       if(shops.length===1)selectedShopId=shops[0].shopId;
@@ -478,7 +489,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
     });
     showStaffSession(response.data);
   }catch(error){
-    show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid mobile or password.');
+    show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid mobile or password.','error');
   }finally{
     btn.disabled=false;
   }
@@ -487,16 +498,16 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('staff-activate-submit');
   btn.disabled=true;
-  status.textContent='Activating account…';
+  setStatus('Activating account…');
   try{
     await api('/staff/activate','POST',{
       selectedShopId:byId('activate-shop-id').value.trim(),
       activationToken:byId('activate-code').value.trim(),
       password:byId('activate-password').value,
     });
-    show('staff-login','Account activated. Sign in with your mobile and new password.');
+    show('staff-login','Account activated. Sign in with your mobile and new password.','success');
   }catch{
-    show('staff-activate','Could not activate account. Check your Shop ID, code, and password.');
+    show('staff-activate','Could not activate account. Check your Shop ID, code, and password.','error');
   }finally{
     btn.disabled=false;
   }
@@ -511,7 +522,7 @@ byId('sign-out').addEventListener('click',async event=>{
     byId('shop-reference').textContent='';
     show('login');
   }catch{
-    status.textContent='Could not sign out securely. Try again.';
+    setStatus('Could not sign out securely. Try again.','error');
   }finally{
     button.disabled=false;
   }
@@ -519,9 +530,9 @@ byId('sign-out').addEventListener('click',async event=>{
 api('/auth/session','GET').then(showSession).catch(error=>{
   if(staffLoginEnabled&&error.message==='401'){
     api('/staff/session','GET').then(showStaffSession).catch(staffErr=>{
-      show('login',staffErr.message==='401'?'':'Could not restore your session.');
+      show('login',staffErr.message==='401'?'':'Could not restore your session.',staffErr.message==='401'?'':'error');
     });
     return;
   }
-  show('login',error.message==='401'?'':'Could not restore your session.');
+  show('login',error.message==='401'?'':'Could not restore your session.',error.message==='401'?'':'error');
 });

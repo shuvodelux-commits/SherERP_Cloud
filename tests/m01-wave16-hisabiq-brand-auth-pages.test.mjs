@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
-test('Wave 16 HisabIQ Brand Guide auth pages: Phone + Google on same screen, clean 6-slot PIN, mobile-only Staff & 6-digit Gmail OTP', () => {
+test('Wave 16 HisabIQ Brand Guide auth pages: Phone + Google on same screen, clean 6-slot PIN, red alert banner, mobile-only Staff & 6-digit Gmail OTP', () => {
   const html = readFileSync(new URL('../frontend/owner-auth/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../frontend/owner-auth/owner-auth.css', import.meta.url), 'utf8');
   const js = readFileSync(new URL('../frontend/owner-auth/owner-auth.js', import.meta.url), 'utf8');
 
-  // 1. HisabIQ Brand Guide split-card & SVG mark + Bangla tagline
+  // 1. HisabIQ Brand Guide split-card & SVG mark + Bangla tagline + red error alert styling
   assert.match(html, /class="auth-brand"/);
   assert.match(html, /class="auth-ledger"/);
   assert.match(html, /সহজ হিসাব/);
@@ -20,6 +20,7 @@ test('Wave 16 HisabIQ Brand Guide auth pages: Phone + Google on same screen, cle
   assert.match(css, /--primary:\s*#0d7c74/i);
   assert.match(css, /max-width:\s*880px/);
   assert.match(css, /\.pin-real-input::placeholder\s*\{\s*color:\s*transparent/);
+  assert.match(css, /#status\[data-tone="error"\]/);
 
   // 2. Preserves all gated controls & security invariants (no placeholder bleed, no inline scripts, no browser storage)
   assert.match(html, /id="auth-mode-tabs"[^>]*hidden/);
@@ -38,6 +39,7 @@ test('Wave 16 HisabIQ Brand Guide auth pages: Phone + Google on same screen, cle
   assert.match(js, /\/staff\/resolve-shop/);
   assert.match(js, /\/recovery\/otp\/send/);
   assert.match(js, /\/recovery\/otp\/verify/);
+  assert.match(js, /status\.dataset\.tone/);
   assert.match(js, /normalizeBdMobile/);
   assert.match(js, /toLatinDigits/);
   assert.match(js, /syncPinSlots/);
