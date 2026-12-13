@@ -11,6 +11,7 @@ import {
   BD_BUSINESS_CATEGORIES,
   submitBusinessSignup,
 } from '../auth/platform-signup-requests.js';
+import { verifyGoogleLoginIdToken } from '../auth/google-id-token.js';
 import { issueEmailOtp, normalizeGmail, verifyEmailOtp } from '../auth/platform-email-otp.js';
 import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
@@ -31,6 +32,58 @@ function normalizeBdMobile(raw) {
   if (/^\+?8801[3-9]\d{8}$/.test(latin)) return latin.replace(/^\+?880/, '0');
   if (/^1[3-9]\d{8}$/.test(latin)) return `0${latin}`;
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
+}
+
+export async function lookupOwnerApprovalStatus(controlDb, rawGmail) {
+  const gmail = normalizeGmail(rawGmail);
+  if (!gmail || !controlDb?.prepare) {
+    return {
+      status: 'NOT_REGISTERED',
+      businessName: '',
+      message: 'This Gmail is not approved for any shop yet. Please register first or contact your Super Admin.',
+    };
+  }
+  const latest = await controlDb.prepare(
+    `SELECT status, business_name FROM platform_signup_requests
+     WHERE gmail = ?
+     ORDER BY created_at_ms DESC
+     LIMIT 1`,
+  ).bind(gmail).first().catch(() => null);
+
+  if (latest?.status === 'PENDING') {
+    const biz = String(latest.business_name || '').trim();
+    return {
+      status: 'PENDING',
+      businessName: biz,
+      message: biz
+        ? `Your registration for "${biz}" is waiting for Super Admin approval. You cannot sign in until approved.`
+        : 'Your registration is waiting for Super Admin approval. You cannot sign in until approved.',
+    };
+  }
+  if (latest?.status === 'REJECTED') {
+    return {
+      status: 'REJECTED',
+      businessName: String(latest.business_name || '').trim(),
+      message: 'Your registration was not approved by the administrator. Please contact support.',
+    };
+  }
+
+  const approved = await controlDb.prepare(
+    `SELECT shop_id FROM platform_owner_gmail_approvals WHERE email = ? LIMIT 1`,
+  ).bind(gmail).first().catch(() => null);
+  if (approved || latest?.status === 'APPROVED') {
+    return {
+      status: 'APPROVED',
+      businessName: String(latest?.business_name || '').trim(),
+      message: 'Your account is approved, but Google sign-in could not be completed. Please try again.',
+    };
+  }
+
+  return {
+    status: 'NOT_REGISTERED',
+    businessName: '',
+    message: 'This Gmail is not approved for any shop yet. Please register first or contact your Super Admin.',
+  };
 }
 
 async function findSignupConflict(controlDb, { gmail, mobileKey }) {
@@ -99,6 +152,26 @@ export function registerPublicSignupRoutes(
     if (!signupEnabled(c)) return c.notFound();
     c.header('Cache-Control', 'no-store');
     return c.json({ success: true, categories: BD_BUSINESS_CATEGORIES }, 200);
+  });
+
+  // Cryptographically verified Gmail approval status check (used when Google sign-in is rejected before admin approval)
+  app.post('/api/owner/signup/status', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_LOGIN_ENABLED !== 'true') return c.notFound();
+    const body = await readJson(c);
+    if (!body || typeof body.credential !== 'string' || typeof body.nonce !== 'string' || body.nonce.length < 16) {
+      return c.json({ success: false, message: 'Valid Google credential and nonce are required.' }, 400);
+    }
+    const verified = await verifyGoogleLoginIdToken({
+      token: body.credential,
+      clientId: c.env?.PLATFORM_OWNER_CLIENT_ID,
+      expectedNonce: body.nonce,
+      requireGmail: true,
+    });
+    if (!verified?.email) {
+      return c.json({ success: false, message: 'Google verification failed.' }, 401);
+    }
+    const info = await lookupOwnerApprovalStatus(c.env?.CONTROL_DB, verified.email);
+    return c.json({ success: true, data: info }, 200);
   });
 
   // Public signup submission -> CONTROL_DB platform_signup_requests (PENDING)

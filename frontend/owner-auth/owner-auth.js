@@ -221,6 +221,25 @@ async function api(path,method='POST',data){
   return response.json();
 }
 
+function formatApprovalFailure(info){
+  if(!info||typeof info!=='object')return '';
+  const biz=typeof info.businessName==='string'?info.businessName.trim():'';
+  if(activeLang==='bn'){
+    if(info.status==='PENDING'){
+      return biz
+        ?'"'+biz+'"-এর নিবন্ধন এখনো সুপার অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে। অনুমোদনের পর সাইন ইন করতে পারবেন।'
+        :'আপনার নিবন্ধন এখনো সুপার অ্যাডমিনের অনুমোদনের অপেক্ষায় আছে। অনুমোদনের পর সাইন ইন করতে পারবেন।';
+    }
+    if(info.status==='REJECTED'){
+      return 'আপনার নিবন্ধনটি অ্যাডমিন অনুমোদন করেননি। অনুগ্রহ করে সাপোর্টে যোগাযোগ করুন।';
+    }
+    if(info.status==='NOT_REGISTERED'){
+      return 'এই জিমেইলটি এখনো কোনো দোকানের জন্য অনুমোদিত নয়। আগে রেজিস্ট্রেশন করুন বা অ্যাডমিনের সাথে যোগাযোগ করুন।';
+    }
+  }
+  return typeof info.message==='string'?info.message:'';
+}
+
 function googleSdk(){
   if(sdk)return sdk;
   sdk=new Promise((resolve,reject)=>{
@@ -304,7 +323,15 @@ async function startGoogle(mode,inviteCode){
           if(setup)show('login','Invitation accepted. Sign in to continue.');
           else showSession(await api('/auth/session','GET'));
         }catch{
-          show(mode,'Could not complete Google verification. Try again.');
+          let reason='Could not complete Google verification. Try again.';
+          if(!setup){
+            try{
+              const check=await api('/signup/status','POST',{credential:result.credential,nonce});
+              const msg=formatApprovalFailure(check?.data);
+              if(msg)reason=msg;
+            }catch{}
+          }
+          show(mode,reason);
         }
       },
     });

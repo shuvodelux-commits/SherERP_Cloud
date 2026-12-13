@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
+import { lookupOwnerApprovalStatus } from '../src/modules/m03-public-signup-routes.js';
 import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
 import { sendOtpEmail } from '../src/notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
@@ -46,7 +47,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP, distinguishes Gmail vs Mobile conflicts & auto-uses Resend secret', async () => {
+test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP, distinguishes Gmail vs Mobile conflicts & reports exact admin approval status', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -54,6 +55,10 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
   assert.match(signupHtml, /\/api\/owner\/signup\/otp\/send/);
   assert.match(signupHtml, /Check your Gmail for administrator approval/i);
   assert.match(signupHtml, /\.pin-real-input::placeholder\s*\{\s*color:transparent/);
+
+  const ownerAuthJs = readFileSync(new URL('../frontend/owner-auth/owner-auth.js', import.meta.url), 'utf8');
+  assert.match(ownerAuthJs, /\/signup\/status/);
+  assert.match(ownerAuthJs, /formatApprovalFailure/);
 
   // 2. Real Control D1 + 2 Shop D1s: mobile-only staff shop resolver matches exact display_name
   const controlSql = new DatabaseSync(':memory:');
@@ -204,6 +209,28 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
   assert.equal(mobileConflict.status, 409);
   const mobileConflictBody = await mobileConflict.json();
   assert.match(mobileConflictBody.message, /Mobile number 01716303647/);
+
+  // Approval status lookup clearly explains PENDING vs NOT_REGISTERED without allowing unauthenticated enumeration
+  const pendingStatus = await lookupOwnerApprovalStatus(controlDb, 'newshop@gmail.com');
+  assert.equal(pendingStatus.status, 'PENDING');
+  assert.equal(pendingStatus.businessName, 'Admi Software Solutions');
+  assert.match(pendingStatus.message, /Admi Software Solutions/);
+  assert.match(pendingStatus.message, /waiting for Super Admin approval/i);
+
+  const unregisteredStatus = await lookupOwnerApprovalStatus(controlDb, 'unknown.user@gmail.com');
+  assert.equal(unregisteredStatus.status, 'NOT_REGISTERED');
+  assert.match(unregisteredStatus.message, /not approved for any shop yet/i);
+
+  // /api/owner/signup/status fails closed (401) on unverified Google credentials
+  const unauthStatus = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/signup/status`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'invalid.jwt.token', nonce: '1234567890abcdef1234567890abcdef' }),
+    }),
+    env,
+  );
+  assert.equal(unauthStatus.status, 401);
 
   controlSql.close();
   shop1Sql.close();
