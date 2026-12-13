@@ -18,15 +18,19 @@ const i18n={
     brandDesc:'Sales, stock, dues and cash — in one calm place.',
     tabSignIn:'Sign in',tabRegister:'Register',ownerSignIn:'Shop Owner sign-in',
     gmailHelp:'Use the Gmail address your Super Admin approved for this shop.',
-    or:'or',quickPin:'Quick PIN',staffSignIn:'Staff sign-in',acceptInvite:'Accept invitation',
+    or:'or',quickPin:'Quick PIN',staffSignIn:'Staff sign-in',
+    staffLoginSub:'Sign in with the mobile number and password set by your Shop Owner.',
+    acceptInvite:'Accept invitation',
     forgotLink:'Forgot PIN or password?',quickPinTitle:'Quick PIN',
     quickPinHint:'Enter mobile and 6-digit PIN.',mobileLabel:'Mobile',pinLabel:'6-digit PIN',
     signInBtn:'Sign in',backBtn:'Back',setPinTitle:'Set Quick PIN',deviceLabel:'Device name',
     savePinBtn:'Save PIN',inviteCodeLabel:'Owner invitation code',continueSetupBtn:'Continue setup',
     shopIdLabel:'Shop ID',selectShopLabel:'Select shop',passwordLabel:'Password',
-    activateStaffBtn:'Activate staff account',forgotPasswordLink:'Forgot password?',
-    activateStaffTitle:'Activate staff',activationCodeLabel:'Activation code',
-    newPasswordLabel:'New password',activateBtn:'Activate',recoveryTitle:'Recovery',
+    activateStaffBtn:'Have an activation code? Set password',forgotPasswordLink:'Forgot password?',
+    activateStaffTitle:'Set staff password',
+    activateStaffSub:'Enter your mobile number and the code from your Shop Owner. Your shop is found automatically.',
+    activationCodeLabel:'Activation code',
+    newPasswordLabel:'New password',activateBtn:'Set password & activate',recoveryTitle:'Recovery',
     recoverySub:'Enter your Owner Gmail to receive a 6-digit recovery code.',
     gmailLabel:'Owner Gmail',otpLabel:'6-digit Gmail code',sendCodeBtn:'Send 6-digit code',
     verifyCodeBtn:'Verify 6-digit code',signInGoogleBtn:'Sign in with Google',
@@ -37,15 +41,19 @@ const i18n={
     brandDesc:'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
     tabSignIn:'সাইন ইন',tabRegister:'রেজিস্ট্রেশন',ownerSignIn:'দোকান মালিক সাইন ইন',
     gmailHelp:'সুপার অ্যাডমিনের অনুমোদিত জিমেইল দিয়ে সাইন ইন করুন।',
-    or:'অথবা',quickPin:'কুইক পিন',staffSignIn:'স্টাফ সাইন ইন',acceptInvite:'ইনভাইট গ্রহণ করুন',
+    or:'অথবা',quickPin:'কুইক পিন',staffSignIn:'স্টাফ সাইন ইন',
+    staffLoginSub:'দোকান মালিকের দেওয়া মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে সাইন ইন করুন।',
+    acceptInvite:'ইনভাইট গ্রহণ করুন',
     forgotLink:'পিন বা পাসওয়ার্ড ভুলে গেছেন?',quickPinTitle:'কুইক পিন',
     quickPinHint:'মোবাইল নম্বর ও ৬ সংখ্যার পিন দিন।',mobileLabel:'মোবাইল নম্বর',pinLabel:'৬ সংখ্যার পিন',
     signInBtn:'সাইন ইন',backBtn:'ফিরে যান',setPinTitle:'কুইক পিন সেট করুন',deviceLabel:'ডিভাইসের নাম',
     savePinBtn:'পিন সেভ করুন',inviteCodeLabel:'মালিক ইনভাইট কোড',continueSetupBtn:'পরবর্তী ধাপ',
     shopIdLabel:'শপ আইডি',selectShopLabel:'দোকান বাছুন',passwordLabel:'পাসওয়ার্ড',
-    activateStaffBtn:'স্টাফ অ্যাকাউন্ট চালু করুন',forgotPasswordLink:'পাসওয়ার্ড ভুলে গেছেন?',
-    activateStaffTitle:'স্টাফ চালু করুন',activationCodeLabel:'অ্যাক্টিভেশন কোড',
-    newPasswordLabel:'নতুন পাসওয়ার্ড',activateBtn:'চালু করুন',recoveryTitle:'অ্যাকাউন্ট রিকভারি',
+    activateStaffBtn:'অ্যাক্টিভেশন কোড আছে? পাসওয়ার্ড সেট করুন',forgotPasswordLink:'পাসওয়ার্ড ভুলে গেছেন?',
+    activateStaffTitle:'স্টাফ পাসওয়ার্ড সেট করুন',
+    activateStaffSub:'আপনার মোবাইল নম্বর ও দোকান মালিকের কোড দিন। দোকান স্বয়ংক্রিয়ভাবে খুঁজে পাওয়া যাবে।',
+    activationCodeLabel:'অ্যাক্টিভেশন কোড',
+    newPasswordLabel:'নতুন পাসওয়ার্ড',activateBtn:'পাসওয়ার্ড সেট ও চালু করুন',recoveryTitle:'অ্যাকাউন্ট রিকভারি',
     recoverySub:'৬ সংখ্যার রিকভারি কোড পেতে মালিকের জিমেইল দিন।',
     gmailLabel:'মালিকের জিমেইল',otpLabel:'৬ সংখ্যার জিমেইল কোড',sendCodeBtn:'৬ সংখ্যার কোড পাঠান',
     verifyCodeBtn:'কোড যাচাই করুন',signInGoogleBtn:'Google দিয়ে সাইন ইন',
@@ -189,6 +197,8 @@ function show(view,message='',tone=''){
   const recOtp=byId('recovery-otp-code');
   const recWrap=byId('recovery-otp-wrap');
   const recSubmit=byId('recovery-otp-submit');
+  const actShopWrap=byId('activate-shop-picker-wrap');
+  const staffShopWrap=byId('staff-shop-picker-wrap');
   if(staffPw)staffPw.value='';
   if(activateCode)activateCode.value='';
   if(activatePw)activatePw.value='';
@@ -196,6 +206,8 @@ function show(view,message='',tone=''){
   if(setupPinCode)setupPinCode.value='';
   if(recOtp)recOtp.value='';
   if(recWrap)recWrap.hidden=true;
+  if(actShopWrap)actShopWrap.hidden=true;
+  if(staffShopWrap)staffShopWrap.hidden=true;
   if(recSubmit)recSubmit.textContent=i18n[activeLang].sendCodeBtn;
   syncPinSlots('quick-pin-code','quick-pin-slots',true);
   syncPinSlots('setup-pin-code','setup-pin-slots',true);
@@ -415,7 +427,12 @@ byId('quick-pin-setup-form')?.addEventListener('submit',async event=>{
 });
 byId('open-staff-login')?.addEventListener('click',()=>show('staff-login'));
 byId('back-staff-login')?.addEventListener('click',()=>show('login'));
-byId('open-staff-activate')?.addEventListener('click',()=>show('staff-activate'));
+byId('open-staff-activate')?.addEventListener('click',()=>{
+  const staffMobile=byId('staff-mobile')?.value?.trim()||'';
+  const activateMobile=byId('activate-mobile');
+  if(activateMobile&&staffMobile&&!activateMobile.value)activateMobile.value=staffMobile;
+  show('staff-activate');
+});
 byId('back-staff-activate')?.addEventListener('click',()=>show('staff-login'));
 byId('open-recovery')?.addEventListener('click',()=>show('recovery'));
 byId('staff-forgot-btn')?.addEventListener('click',()=>show('recovery'));
@@ -463,12 +480,25 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
   const shopWrap=byId('staff-shop-picker-wrap');
   const shopHidden=byId('staff-shop-id');
   let selectedShopId=(shopSelect&&!shopWrap.hidden?shopSelect.value:shopHidden.value).trim();
+  if(!/^01[3-9]\d{8}$/.test(mobile)){
+    setStatus(activeLang==='bn'?'সঠিক বাংলাদেশি মোবাইল নম্বর দিন।':'Enter a valid Bangladesh mobile number.','error');
+    return;
+  }
   btn.disabled=true;
   setStatus('Signing in…');
   try{
     if(!selectedShopId){
       const resolved=await api('/staff/resolve-shop','POST',{mobile});
       const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
+      if(shops.length===0){
+        setStatus(
+          activeLang==='bn'
+            ?'এই মোবাইল নম্বরে কোনো স্টাফ অ্যাকাউন্ট পাওয়া যায়নি। দোকান মালিককে Settings → Team থেকে যুক্ত করতে বলুন।'
+            :'No staff account found for this mobile number. Ask your Shop Owner to add you in Settings → Team.',
+          'error',
+        );
+        return;
+      }
       if(shops.length>1){
         shopSelect.replaceChildren(...shops.map(item=>{
           const opt=document.createElement('option');
@@ -477,13 +507,13 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
           return opt;
         }));
         shopWrap.hidden=false;
-        setStatus('Select your shop and click Sign in.');
+        setStatus(activeLang==='bn'?'আপনার দোকান বাছুন এবং আবার সাইন ইন চাপুন।':'Select your shop and click Sign in.');
         return;
       }
-      if(shops.length===1)selectedShopId=shops[0].shopId;
+      selectedShopId=shops[0].shopId;
     }
     const response=await api('/staff/login','POST',{
-      ...(selectedShopId?{selectedShopId}:{}),
+      selectedShopId,
       mobile,
       password,
     });
@@ -497,17 +527,55 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
 byId('staff-activate-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('staff-activate-submit');
+  const mobile=normalizeBdMobile(byId('activate-mobile').value);
+  const activationToken=byId('activate-code').value.trim();
+  const password=byId('activate-password').value;
+  const shopSelect=byId('activate-shop-select');
+  const shopWrap=byId('activate-shop-picker-wrap');
+  const shopHidden=byId('activate-shop-id');
+  let selectedShopId=(shopSelect&&!shopWrap.hidden?shopSelect.value:shopHidden.value).trim();
+  if(!/^01[3-9]\d{8}$/.test(mobile)){
+    setStatus(activeLang==='bn'?'সঠিক বাংলাদেশি মোবাইল নম্বর দিন।':'Enter a valid Bangladesh mobile number.','error');
+    return;
+  }
   btn.disabled=true;
   setStatus('Activating account…');
   try{
+    if(!selectedShopId){
+      const resolved=await api('/staff/resolve-shop','POST',{mobile});
+      const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
+      if(shops.length===0){
+        setStatus(
+          activeLang==='bn'
+            ?'এই মোবাইল নম্বরে কোনো স্টাফ অ্যাকাউন্ট পাওয়া যায়নি। দোকান মালিককে Settings → Team থেকে যুক্ত করতে বলুন।'
+            :'No staff account found for this mobile number. Ask your Shop Owner to add you in Settings → Team.',
+          'error',
+        );
+        return;
+      }
+      if(shops.length>1){
+        shopSelect.replaceChildren(...shops.map(item=>{
+          const opt=document.createElement('option');
+          opt.value=item.shopId;
+          opt.textContent=item.shopName;
+          return opt;
+        }));
+        shopWrap.hidden=false;
+        setStatus(activeLang==='bn'?'আপনার দোকান বাছুন এবং আবার চাপুন।':'Select your shop and tap Activate again.');
+        return;
+      }
+      selectedShopId=shops[0].shopId;
+    }
     await api('/staff/activate','POST',{
-      selectedShopId:byId('activate-shop-id').value.trim(),
-      activationToken:byId('activate-code').value.trim(),
-      password:byId('activate-password').value,
+      selectedShopId,
+      activationToken,
+      password,
     });
-    show('staff-login','Account activated. Sign in with your mobile and new password.','success');
+    const staffMobile=byId('staff-mobile');
+    if(staffMobile)staffMobile.value=mobile;
+    show('staff-login','Password set. Sign in with your mobile and new password.','success');
   }catch{
-    show('staff-activate','Could not activate account. Check your Shop ID, code, and password.','error');
+    show('staff-activate','Could not activate account. Check your mobile, activation code, and password.','error');
   }finally{
     btn.disabled=false;
   }

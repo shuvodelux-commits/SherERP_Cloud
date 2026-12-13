@@ -47,7 +47,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops, /signup verifies 6-digit OTP, distinguishes Gmail vs Mobile conflicts & reports exact admin approval status', async () => {
+test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile numbers across shops, /signup verifies 6-digit OTP, distinguishes Gmail vs Mobile conflicts & reports exact admin approval status', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -104,10 +104,11 @@ test('Wave 17: /api/owner/staff/resolve-shop resolves active staff across shops,
   }
 
   const dummyHash = 'a'.repeat(64);
+  // Shop 1 stores canonical 017..., Shop 2 stores +88017... with dash — both must resolve cleanly
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
     .run('USR-0001', 'Karim', '01711223344', 'Cashier', dummyHash, 'Active', 1, now, now);
   shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
-    .run('USR-0002', 'Karim', '01711223344', 'Manager', dummyHash, 'Active', 1, now, now);
+    .run('USR-0002', 'Karim', '+880 1711-223344', 'Manager', dummyHash, 'Active', 1, now, now);
 
   const controlDb = d1FromSqlite(controlSql);
   const env = {

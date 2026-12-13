@@ -34,6 +34,22 @@ function normalizeBdMobile(raw) {
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
 }
 
+async function hasActiveStaffMobile(shopDb, phoneKey) {
+  if (!shopDb?.prepare || !phoneKey) return false;
+  const intlPlus = `+88${phoneKey}`;
+  const intlNoPlus = `88${phoneKey}`;
+  const found = await shopDb.prepare(
+    `SELECT 1 FROM owner_staff_users
+     WHERE status = 'Active'
+       AND (
+         mobile IN (?, ?, ?)
+         OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
+       )
+     LIMIT 1`,
+  ).bind(phoneKey, intlPlus, intlNoPlus, phoneKey, intlPlus, intlNoPlus).first().catch(() => null);
+  return Boolean(found);
+}
+
 export async function lookupOwnerApprovalStatus(controlDb, rawGmail) {
   const gmail = normalizeGmail(rawGmail);
   if (!gmail || !controlDb?.prepare) {
@@ -348,7 +364,7 @@ export function registerPublicSignupRoutes(
     }
   });
 
-  // Mobile-only Staff Shop Resolver (avoids forcing staff to memorize 36-char Shop UUIDs)
+  // Mobile-only Staff Shop Resolver (avoids forcing staff to memorize 36-char Shop UUIDs for login or activation)
   app.post('/api/owner/staff/resolve-shop', protectLogin, limitBody, async c => {
     if (c.env?.OWNER_STAFF_LOGIN_ENABLED !== 'true') return c.notFound();
     const body = await readJson(c);
@@ -375,10 +391,7 @@ export function registerPublicSignupRoutes(
             ? c.env?.[row.binding_key]
             : (c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB);
           if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
-          const found = await shopDb.prepare(
-            `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
-          ).bind(phoneKey).first().catch(() => null);
-          if (found) {
+          if (await hasActiveStaffMobile(shopDb, phoneKey)) {
             seen.add(row.shop_id);
             matches.push({ shopId: row.shop_id, shopName: String(row.display_name || row.shop_id) });
           }
@@ -387,10 +400,7 @@ export function registerPublicSignupRoutes(
       const pilotDb = c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB;
       const pilotId = c.env?.PLATFORM_PILOT_SHOP_ID || c.env?.PILOT_SHOP_ID;
       if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim()) {
-        const found = await pilotDb.prepare(
-          `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
-        ).bind(phoneKey).first().catch(() => null);
-        if (found) {
+        if (await hasActiveStaffMobile(pilotDb, phoneKey)) {
           matches.push({
             shopId: pilotId.trim(),
             shopName: String(c.env?.PILOT_SHOP_NAME || 'Shop'),
