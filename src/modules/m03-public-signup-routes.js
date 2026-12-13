@@ -36,6 +36,22 @@ function normalizeBdMobile(raw) {
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
 }
 
+async function hasActiveStaffMobile(shopDb, phoneKey) {
+  if (!shopDb?.prepare || !phoneKey) return false;
+  const intlPlus = `+88${phoneKey}`;
+  const intlNoPlus = `88${phoneKey}`;
+  const found = await shopDb.prepare(
+    `SELECT 1 FROM owner_staff_users
+     WHERE status = 'Active'
+       AND (
+         mobile IN (?, ?, ?)
+         OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
+       )
+     LIMIT 1`,
+  ).bind(phoneKey, intlPlus, intlNoPlus, phoneKey, intlPlus, intlNoPlus).first().catch(() => null);
+  return Boolean(found);
+}
+
 async function resolveStaffShopsByMobile(env, phoneKey) {
   const matches = [];
   const seen = new Set();
@@ -54,10 +70,7 @@ async function resolveStaffShopsByMobile(env, phoneKey) {
         ? env?.[row.binding_key]
         : (env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB);
       if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
-      const found = await shopDb.prepare(
-        `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
-      ).bind(phoneKey).first().catch(() => null);
-      if (found) {
+      if (await hasActiveStaffMobile(shopDb, phoneKey)) {
         seen.add(row.shop_id);
         matches.push({
           shopId: row.shop_id,
@@ -70,10 +83,7 @@ async function resolveStaffShopsByMobile(env, phoneKey) {
   const pilotDb = env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB;
   const pilotId = env?.PLATFORM_PILOT_SHOP_ID || env?.PILOT_SHOP_ID;
   if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim()) {
-    const found = await pilotDb.prepare(
-      `SELECT 1 FROM owner_staff_users WHERE mobile = ? AND status = 'Active' LIMIT 1`,
-    ).bind(phoneKey).first().catch(() => null);
-    if (found) {
+    if (await hasActiveStaffMobile(pilotDb, phoneKey)) {
       matches.push({
         shopId: pilotId.trim(),
         shopName: String(env?.PILOT_SHOP_NAME || 'Shop'),
@@ -398,7 +408,7 @@ export function registerPublicSignupRoutes(
     }
   });
 
-  // Mobile-only Staff Shop Resolver (avoids forcing staff to memorize 36-char Shop UUIDs)
+  // Mobile-only Staff Shop Resolver (avoids forcing staff to memorize 36-char Shop UUIDs for login or activation)
   app.post('/api/owner/staff/resolve-shop', protectLogin, limitBody, async c => {
     if (c.env?.OWNER_STAFF_LOGIN_ENABLED !== 'true') return c.notFound();
     const body = await readJson(c);
@@ -459,11 +469,17 @@ export function registerPublicSignupRoutes(
       }
 
       const passwordHash = await hashOwnerStaffPassword(password);
+      const intlPlus = `+88${phoneKey}`;
+      const intlNoPlus = `88${phoneKey}`;
       const updated = await target.shopDb.prepare(
         `UPDATE owner_staff_users
          SET password_hash = ?, auth_version = auth_version + 1, updated_at_ms = ?
-         WHERE mobile = ? AND status = 'Active'`,
-      ).bind(passwordHash, Date.now(), phoneKey).run();
+         WHERE status = 'Active'
+           AND (
+             mobile IN (?, ?, ?)
+             OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
+           )`,
+      ).bind(passwordHash, Date.now(), phoneKey, intlPlus, intlNoPlus, phoneKey, intlPlus, intlNoPlus).run();
 
       if ((updated?.meta?.changes ?? 0) < 1) {
         return c.json({ success: false, message: 'Could not update staff password.' }, 500);
