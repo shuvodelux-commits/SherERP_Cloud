@@ -136,7 +136,7 @@ test('Security: POST /api/owner/signup enforces OTP when Resend is active, block
       },
     });
 
-    // 1. Bot omitting OTP fields is blocked with 400/401 when email OTP is active
+    // 1. Bot omitting OTP fields is blocked with 400 when email OTP is active
     const bypassAttempt = await ownerWorker.fetch(
       postJson('/api/owner/signup', {
         businessName: 'Bot Spam Mart',
@@ -214,8 +214,8 @@ test('Security: POST /api/owner/recovery/otp/send never emails unregistered Gmai
     const now = Date.now();
     sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
       .run(shopId, crypto.randomUUID(), 'Approved Mart', 'admin-sub', now - 10_000);
-    sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?,?)')
-      .run(shopId, dbId, marker, 'admin-sub', now - 9_000, now - 9_000);
+    sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopId, dbId, marker, 'admin-sub', now - 9_000);
     sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
       .run(shopId, 'approved.owner@gmail.com', 'admin-sub', now - 8_000);
 
@@ -287,6 +287,17 @@ test('Security: Turnstile siteverify enforces token/action/hostname when TURNSTI
     });
     assert.equal(badAction.ok, false);
     assert.equal(badAction.status, 403);
+
+    // Unit check: valid token + matching action + matching hostname -> ok
+    const goodToken = await verifyTurnstileToken(req, { TURNSTILE_SECRET: 'sec_123' }, 'tok_valid', {
+      expectedAction: 'signup',
+      fetchImpl: async () => new Response(JSON.stringify({
+        success: true,
+        action: 'signup',
+        hostname: 'owner.example.test',
+      }), { status: 200 }),
+    });
+    assert.equal(goodToken.ok, true);
 
     // Route check: Turnstile blocks /api/owner/signup/otp/send when secret is configured and token missing
     const tsEnv = ownerEnv(controlDb, {
