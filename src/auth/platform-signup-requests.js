@@ -60,7 +60,7 @@ function hasBootstrapSql(env) {
   );
 }
 
-/** Public signup submission (no session required; caller must rate-limit / Turnstile-gate). */
+/** Public signup submission (no session required; caller must rate-limit / Turnstile-gate / OTP-verify). */
 export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now() } = {}) {
   if (typeof controlDb?.prepare !== 'function' || !Number.isSafeInteger(nowMs) || nowMs <= 0) {
     return { status: 'unavailable', message: 'Signup storage unavailable.' };
@@ -75,15 +75,24 @@ export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now(
   const businessCategory = typeof parsed.businessCategory === 'string' ? parsed.businessCategory.trim() : '';
 
   if (!gmail) return { status: 'invalid', message: 'Enter a valid @gmail.com address.' };
+  if (gmail.includes('+')) {
+    return { status: 'invalid', message: 'Enter your primary @gmail.com address without "+" aliases.' };
+  }
   if (!mobileKey) return { status: 'invalid', message: 'Enter a valid Bangladeshi mobile number (01XXXXXXXXX).' };
   if (!NAME_RE.test(businessName)) return { status: 'invalid', message: 'Enter a valid business name (2–120 characters).' };
   if (!CATEGORY_SET.has(businessCategory)) return { status: 'invalid', message: 'Select a valid business category.' };
 
+  const canonicalLocal = gmail.slice(0, gmail.indexOf('@')).replaceAll('.', '');
+
   const existing = await controlDb.prepare(`
     SELECT signup_id, status FROM platform_signup_requests
-    WHERE (gmail = ? OR mobile_key = ?) AND status IN ('PENDING', 'APPROVED')
+    WHERE (
+      gmail = ?
+      OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?
+      OR mobile_key = ?
+    ) AND status IN ('PENDING', 'APPROVED')
     LIMIT 1
-  `).bind(gmail, mobileKey).first();
+  `).bind(gmail, canonicalLocal, mobileKey).first();
   if (existing) {
     return {
       status: 'conflict',
@@ -101,10 +110,14 @@ export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now(
     SELECT ?, ?, ?, ?, ?, 'PENDING', ?
     WHERE NOT EXISTS(
       SELECT 1 FROM platform_signup_requests
-      WHERE (gmail = ? OR mobile_key = ?) AND status IN ('PENDING', 'APPROVED')
+      WHERE (
+        gmail = ?
+        OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?
+        OR mobile_key = ?
+      ) AND status IN ('PENDING', 'APPROVED')
     )
     RETURNING signup_id
-  `).bind(signupId, gmail, mobileKey, businessName, businessCategory, nowMs, gmail, mobileKey).first();
+  `).bind(signupId, gmail, mobileKey, businessName, businessCategory, nowMs, gmail, canonicalLocal, mobileKey).first();
 
   if (!inserted?.signup_id) {
     return { status: 'conflict', message: 'A signup with this Gmail or mobile already exists.' };

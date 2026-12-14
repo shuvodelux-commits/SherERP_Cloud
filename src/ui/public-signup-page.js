@@ -2,6 +2,7 @@
  * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, Bangladesh-first 1-step registration + 6-digit Gmail OTP).
  * Collects Business Name, Bangladeshi Business Category, Owner Gmail, and BD Mobile Number,
  * verifies 6-digit Gmail OTP via /api/owner/signup/otp/send when Resend/email provider is active,
+ * supports optional Cloudflare Turnstile challenge + honeypot bot trap + 60s resend cooldown,
  * then submits same-origin POST /api/owner/signup.
  */
 import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.js';
@@ -15,17 +16,26 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } = {}) {
+export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, turnstileSiteKey = '' } = {}) {
   const optionsHtml = categories
     .map(cat => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`)
     .join('');
+  const safeSiteKey = /^[A-Za-z0-9_-]{8,128}$/.test(String(turnstileSiteKey || '').trim())
+    ? String(turnstileSiteKey).trim()
+    : '';
+  const turnstileHeadTag = safeSiteKey
+    ? '\n  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
+    : '';
+  const turnstileWidgetHtml = safeSiteKey
+    ? `\n            <div class="field">\n              <div class="cf-turnstile" data-sitekey="${escapeHtml(safeSiteKey)}" data-action="signup" data-theme="light"></div>\n            </div>`
+    : '';
 
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Register — HisabIQ</title>
+  <title>Register — HisabIQ</title>${turnstileHeadTag}
   <style>
     :root {
       --bg:#f6f8fa; --surface:#ffffff; --subtle:#f1f5f9; --border:#e2e8f0; --input-border:#cbd5e1;
@@ -36,6 +46,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
     }
     * { box-sizing:border-box; }
     [hidden] { display:none !important; }
+    .hp-field { position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; opacity:0; pointer-events:none; }
     body {
       margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:24px;
       background:var(--bg); color:var(--ink);
@@ -128,7 +139,8 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       border:0; background:transparent; color:var(--primary); font:inherit; font-size:12px;
       font-weight:600; cursor:pointer; padding:2px 4px;
     }
-    .otp-resend:hover { text-decoration:underline; }
+    .otp-resend:hover:not(:disabled) { text-decoration:underline; }
+    .otp-resend:disabled { opacity:.55; cursor:not-allowed; }
     button[type="submit"] {
       width:100%; min-height:42px; margin-top:6px; border:1px solid var(--primary); border-radius:8px;
       background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
@@ -202,6 +214,11 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
           <h1 data-i18n="heading">Create account</h1>
           <p class="sub" data-i18n="sub">Verify your Gmail with a 6-digit code to register.</p>
           <form id="signup-form" novalidate>
+            <div class="hp-field" aria-hidden="true">
+              <label for="signup-website">Website</label>
+              <input id="signup-website" name="website" type="text" tabindex="-1" autocomplete="off">
+            </div>
+
             <div class="field">
               <label for="signup-business" data-i18n="bizLabel">Business Name</label>
               <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware">
@@ -226,7 +243,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
             <div class="field">
               <label for="signup-gmail" data-i18n="gmailLabel">Owner Gmail</label>
               <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
-            </div>
+            </div>${turnstileWidgetHtml}
 
             <div id="signup-otp-wrap" class="field" hidden>
               <label for="signup-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
@@ -273,7 +290,10 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       var otpInput = document.getElementById('signup-otp-code');
       var otpSlots = document.getElementById('signup-otp-slots');
       var resendBtn = document.getElementById('signup-otp-resend');
+      var honeypotInput = document.getElementById('signup-website');
       var otpChallengeToken = '';
+      var resendTimer = null;
+      var resendRemaining = 0;
 
       function toLatinDigits(v) {
         return String(v || '').replace(/[০-৯]/g, function (d) { return String('০১২৩৪৫৬৭৮৯'.indexOf(d)); });
@@ -283,6 +303,32 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         if (/^\\+?8801[3-9]\\d{8}$/.test(c)) return c.replace(/^\\+?880/, '0');
         if (/^1[3-9]\\d{8}$/.test(c)) return '0' + c;
         return c;
+      }
+      function readTurnstileToken() {
+        var field = form.querySelector('input[name="cf-turnstile-response"]');
+        return field && field.value ? field.value.trim() : '';
+      }
+      function resetTurnstileWidget() {
+        if (window.turnstile && typeof window.turnstile.reset === 'function') {
+          try { window.turnstile.reset(); } catch (_e) {}
+        }
+      }
+      function startResendCooldown(seconds) {
+        if (resendTimer) clearInterval(resendTimer);
+        resendRemaining = Math.max(1, Number(seconds) || 60);
+        resendBtn.disabled = true;
+        resendBtn.textContent = (activeLang === 'bn' ? 'আবার পাঠান (' : 'Resend in ') + resendRemaining + 's' + (activeLang === 'bn' ? ')' : '');
+        resendTimer = setInterval(function () {
+          resendRemaining -= 1;
+          if (resendRemaining <= 0) {
+            clearInterval(resendTimer);
+            resendTimer = null;
+            resendBtn.disabled = false;
+            resendBtn.textContent = dict[activeLang].resendBtn;
+            return;
+          }
+          resendBtn.textContent = (activeLang === 'bn' ? 'আবার পাঠান (' : 'Resend in ') + resendRemaining + 's' + (activeLang === 'bn' ? ')' : '');
+        }, 1000);
       }
       function syncOtpSlots() {
         var raw = toLatinDigits(otpInput.value).replace(/\\D/g, '').slice(0, 6);
@@ -327,7 +373,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
           document.documentElement.lang = activeLang;
           document.querySelectorAll('[data-i18n]').forEach(function (node) {
             var k = node.dataset.i18n;
-            if (k && copy[k]) node.textContent = copy[k];
+            if (k && copy[k] && !(node === resendBtn && resendRemaining > 0)) node.textContent = copy[k];
           });
           btn.textContent = otpChallengeToken ? copy.verifyBtn : copy.submitBtn;
           document.querySelectorAll('[data-lang]').forEach(function (b) {
@@ -342,26 +388,41 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       function showInfo(msg) { info.textContent = msg; info.hidden = !msg; }
 
       async function requestOtp(payload) {
+        var reqBody = {
+          gmail: payload.gmail,
+          mobile: payload.mobile,
+          businessName: payload.businessName,
+          website: honeypotInput ? honeypotInput.value : ''
+        };
+        var turnstileToken = readTurnstileToken();
+        if (turnstileToken) reqBody.turnstileToken = turnstileToken;
         var res = await fetch('/api/owner/signup/otp/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ gmail: payload.gmail, mobile: payload.mobile, businessName: payload.businessName }),
+          body: JSON.stringify(reqBody),
           credentials: 'same-origin',
           cache: 'no-store'
         });
         var data = await res.json().catch(function () { return {}; });
-        return { ok: res.ok, status: res.status, data: data };
+        resetTurnstileWidget();
+        return { ok: res.ok, status: res.status, retryAfter: Number(res.headers.get('Retry-After') || 0), data: data };
       }
 
       async function submitSignup(payload) {
+        var reqBody = Object.assign({}, payload, {
+          website: honeypotInput ? honeypotInput.value : ''
+        });
+        var turnstileToken = readTurnstileToken();
+        if (turnstileToken) reqBody.turnstileToken = turnstileToken;
         var res = await fetch('/api/owner/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(reqBody),
           credentials: 'same-origin',
           cache: 'no-store'
         });
         var data = await res.json().catch(function () { return {}; });
+        resetTurnstileWidget();
         if (!res.ok || data.success !== true) {
           return showError(data.message || 'Could not submit application. Please check your details and try again.');
         }
@@ -371,6 +432,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
       }
 
       resendBtn.addEventListener('click', async function () {
+        if (resendRemaining > 0) return;
         showError('');
         var gmail = document.getElementById('signup-gmail').value.trim();
         var mobile = normalizeBdMobile(document.getElementById('signup-mobile').value);
@@ -384,12 +446,16 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
             otpInput.value = '';
             syncOtpSlots();
             showInfo('New 6-digit code sent to ' + gmail);
+            startResendCooldown(60);
             otpInput.focus();
           } else {
+            if (out.status === 429 && out.retryAfter > 0) startResendCooldown(out.retryAfter);
+            else resendBtn.disabled = false;
             showError((out.data && out.data.message) || 'Could not resend code.');
           }
-        } finally {
+        } catch (_e) {
           resendBtn.disabled = false;
+          showError('Network error. Please try again.');
         }
       });
 
@@ -406,6 +472,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
         if (payload.businessName.length < 2) return showError('Enter your business name (at least 2 characters).');
         if (!payload.businessCategory) return showError('Select a business category.');
         if (!/@gmail\\.com$/i.test(payload.gmail)) return showError('Enter a valid @gmail.com address.');
+        if (payload.gmail.indexOf('+') !== -1) return showError('Enter your primary @gmail.com address without "+" aliases.');
         if (!/^01[3-9]\\d{8}$/.test(payload.mobile)) return showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
 
         btn.disabled = true;
@@ -418,6 +485,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES } =
               otpWrap.hidden = false;
               syncOtpSlots();
               showInfo('6-digit code sent to ' + payload.gmail);
+              startResendCooldown(60);
               otpInput.focus();
               return;
             }

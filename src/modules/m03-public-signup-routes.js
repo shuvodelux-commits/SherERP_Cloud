@@ -5,6 +5,13 @@
  * `/api/owner/signup*` share the exact HTTPS/Origin/no-query-string middleware
  * boundary (`protectLogin`) without modifying any existing Owner login flow.
  *
+ * Security hardening:
+ * - Mandatory Gmail OTP verification on `POST /api/owner/signup` whenever Resend/Brevo is enabled.
+ * - 60-second per-Gmail resend cooldown & 5/day cap (canonicalized across dot/alias tricks).
+ * - Anti-bombing & anti-enumeration on `POST /api/owner/recovery/otp/send` (emails only approved owners).
+ * - Optional Cloudflare Turnstile (`TURNSTILE_SECRET` + `TURNSTILE_SITE_KEY`) & honeypot bot trap.
+ * - Dedicated strict rate limiter (`OWNER_OTP_LIMITER` / `OWNER_SIGNUP_INGRESS`) per IP + target key.
+ *
  * Signup routes remain 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  */
 import { getCookie } from 'hono/cookie';
@@ -13,11 +20,20 @@ import {
   submitBusinessSignup,
 } from '../auth/platform-signup-requests.js';
 import { verifyGoogleLoginIdToken } from '../auth/google-id-token.js';
-import { issueEmailOtp, normalizeGmail, verifyEmailOtp } from '../auth/platform-email-otp.js';
+import {
+  canonicalGmailKey,
+  issueEmailOtp,
+  normalizeGmail,
+  verifyEmailOtp,
+} from '../auth/platform-email-otp.js';
 import {
   consumeStaffActivationCode,
   issueStaffActivationCode,
 } from '../auth/platform-staff-simple-code.js';
+import {
+  resolveTurnstileSiteKey,
+  verifyTurnstileToken,
+} from '../auth/turnstile-verify.js';
 import { OWNER_SESSION_FRESH_SQL } from '../auth/platform-owner-session-deadline.js';
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
@@ -25,8 +41,9 @@ import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
 const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
+const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 
-const SIGNUP_PAGE_CSP = [
+const BASE_SIGNUP_PAGE_CSP = [
   "default-src 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",
@@ -35,6 +52,64 @@ const SIGNUP_PAGE_CSP = [
   "style-src 'unsafe-inline'",
   "connect-src 'self'",
 ].join('; ');
+
+function buildSignupPageCsp(env) {
+  if (!resolveTurnstileSiteKey(env)) return BASE_SIGNUP_PAGE_CSP;
+  return [
+    "default-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'none'",
+    "script-src 'unsafe-inline' https://challenges.cloudflare.com",
+    "style-src 'unsafe-inline'",
+    "frame-src https://challenges.cloudflare.com",
+    "connect-src 'self'",
+  ].join('; ');
+}
+
+function isEmailOtpActive(env) {
+  const explicit = String(env?.EMAIL_PROVIDER ?? '').trim().toLowerCase();
+  if (explicit === 'disabled') return false;
+  if (explicit === 'brevo' || explicit === 'resend') return true;
+  return Boolean(String(env?.RESEND_API_KEY ?? '').trim());
+}
+
+function randomHex(byteCount = 32) {
+  const buf = new Uint8Array(byteCount);
+  crypto.getRandomValues(buf);
+  return [...buf].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hasHoneypotValue(body) {
+  return typeof body?.website === 'string' && body.website.trim().length > 0;
+}
+
+function clientIpKey(c) {
+  const raw = c.req.header('CF-Connecting-IP') ?? '';
+  return CLIENT_IP_RE.test(raw) ? raw.toLowerCase() : 'unidentified';
+}
+
+async function enforceStrictRateLimit(c, bucket, targetKey = '') {
+  const limiter = c.env?.OWNER_OTP_LIMITER ?? c.env?.OWNER_SIGNUP_INGRESS;
+  if (typeof limiter?.limit !== 'function') return null;
+
+  const ipVerdict = await limiter
+    .limit({ key: `ip:${clientIpKey(c)}:${bucket}`.slice(0, 128) })
+    .catch(() => ({ success: false }));
+  if (ipVerdict?.success !== true) {
+    return c.json({ success: false, message: 'Too many requests. Please wait a minute and try again.' }, 429);
+  }
+
+  if (targetKey) {
+    const targetVerdict = await limiter
+      .limit({ key: `target:${bucket}:${targetKey}`.slice(0, 128) })
+      .catch(() => ({ success: false }));
+    if (targetVerdict?.success !== true) {
+      return c.json({ success: false, message: 'Too many requests for this account. Please try again later.' }, 429);
+    }
+  }
+  return null;
+}
 
 function normalizeBdMobile(raw) {
   if (typeof raw !== 'string') return null;
@@ -181,12 +256,38 @@ export async function lookupOwnerApprovalStatus(controlDb, rawGmail) {
   };
 }
 
+async function hasRegisteredOwnerGmail(controlDb, normalizedGmail) {
+  if (!controlDb?.prepare || !normalizedGmail) return false;
+  const canonical = canonicalGmailKey(normalizedGmail);
+  const canonicalLocal = canonical ? canonical.slice(0, canonical.indexOf('@')) : '';
+
+  const approvedRow = await controlDb.prepare(
+    `SELECT 1 FROM platform_owner_gmail_approvals
+     WHERE email = ? OR replace(substr(email, 1, instr(email, '@') - 1), '.', '') = ?
+     LIMIT 1`,
+  ).bind(normalizedGmail, canonicalLocal).first().catch(() => null);
+  if (approvedRow) return true;
+
+  const signupRow = await controlDb.prepare(
+    `SELECT 1 FROM platform_signup_requests
+     WHERE (gmail = ? OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?)
+       AND status = 'APPROVED'
+     LIMIT 1`,
+  ).bind(normalizedGmail, canonicalLocal).first().catch(() => null);
+  return Boolean(signupRow);
+}
+
 async function findSignupConflict(controlDb, { gmail, mobileKey }) {
   if (!controlDb?.prepare) return null;
   if (gmail) {
+    const canonical = canonicalGmailKey(gmail);
+    const canonicalLocal = canonical ? canonical.slice(0, canonical.indexOf('@')) : '';
     const byGmail = await controlDb.prepare(
-      `SELECT status FROM platform_signup_requests WHERE gmail = ? AND status IN ('PENDING', 'APPROVED') LIMIT 1`,
-    ).bind(gmail).first().catch(() => null);
+      `SELECT status FROM platform_signup_requests
+       WHERE (gmail = ? OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?)
+         AND status IN ('PENDING', 'APPROVED')
+       LIMIT 1`,
+    ).bind(gmail, canonicalLocal).first().catch(() => null);
     if (byGmail) {
       return byGmail.status === 'PENDING'
         ? `Gmail ${gmail} already has an application awaiting administrator approval.`
@@ -233,11 +334,13 @@ export function registerPublicSignupRoutes(
   app.get('/signup', protectLogin, async c => {
     if (!signupEnabled(c)) return c.notFound();
     c.header('Cache-Control', 'no-store');
-    c.header('Content-Security-Policy', SIGNUP_PAGE_CSP);
+    c.header('Content-Security-Policy', buildSignupPageCsp(c.env));
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'no-referrer');
-    return c.body(renderPublicSignupHtml(), 200, {
+    return c.body(renderPublicSignupHtml({
+      turnstileSiteKey: resolveTurnstileSiteKey(c.env),
+    }), 200, {
       'Content-Type': 'text/html; charset=utf-8',
     });
   });
@@ -273,22 +376,38 @@ export function registerPublicSignupRoutes(
   app.post('/api/owner/signup', protectLogin, limitBody, async c => {
     if (!signupEnabled(c)) return c.notFound();
 
-    const limiter = c.env?.OWNER_SIGNUP_INGRESS;
-    if (typeof limiter?.limit === 'function') {
-      const key = String(c.req.header('CF-Connecting-IP') || 'signup-ingress').slice(0, 64);
-      const verdict = await limiter.limit({ key }).catch(() => ({ success: false }));
-      if (verdict?.success !== true) {
-        return c.json({ success: false, message: 'Too many signup requests. Please try again later.' }, 429);
-      }
-    }
+    const rateBlocked = await enforceStrictRateLimit(c, 'signup');
+    if (rateBlocked) return rateBlocked;
 
     const body = await readJson(c);
     if (!body) {
       return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
     }
+    if (hasHoneypotValue(body)) {
+      return c.json({ success: false, message: 'Invalid signup submission.' }, 400);
+    }
 
-    const { otpChallengeToken, otpCode, ...signupPayload } = body;
-    if (otpChallengeToken !== undefined || otpCode !== undefined) {
+    const turnstileCheck = await verifyTurnstileToken(
+      c.req.raw,
+      c.env,
+      body.turnstileToken ?? body['cf-turnstile-response'],
+      { expectedAction: 'signup', fetchImpl: c.env?.__TURNSTILE_FETCH_IMPL },
+    );
+    if (!turnstileCheck.ok) {
+      return c.json({ success: false, message: turnstileCheck.message }, turnstileCheck.status);
+    }
+
+    const {
+      otpChallengeToken,
+      otpCode,
+      turnstileToken: _turnstileToken,
+      'cf-turnstile-response': _cfTurnstile,
+      website: _honeypot,
+      ...signupPayload
+    } = body;
+
+    // Enforce Gmail OTP unconditionally whenever an email provider is active (closes OTP-skip bypass).
+    if (isEmailOtpActive(c.env) || otpChallengeToken !== undefined || otpCode !== undefined) {
       const otpCheck = await verifyEmailOtp(c.env?.CONTROL_DB, {
         challengeToken: otpChallengeToken,
         gmail: signupPayload.gmail,
@@ -337,27 +456,64 @@ export function registerPublicSignupRoutes(
     if (!signupEnabled(c)) return c.notFound();
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    if (hasHoneypotValue(body)) {
+      return c.json({ success: false, message: 'Invalid verification request.' }, 400);
+    }
+
+    const normalizedGmail = normalizeGmail(body.gmail);
+    if (!normalizedGmail) {
+      return c.json({ success: false, message: 'Enter a valid @gmail.com address.' }, 400);
+    }
+    if (normalizedGmail.includes('+')) {
+      return c.json({ success: false, message: 'Enter your primary @gmail.com address without "+" aliases.' }, 400);
+    }
+
+    const rateBlocked = await enforceStrictRateLimit(c, 'signup-otp', canonicalGmailKey(normalizedGmail) || '');
+    if (rateBlocked) return rateBlocked;
+
+    const turnstileCheck = await verifyTurnstileToken(
+      c.req.raw,
+      c.env,
+      body.turnstileToken ?? body['cf-turnstile-response'],
+      { expectedAction: 'signup', fetchImpl: c.env?.__TURNSTILE_FETCH_IMPL },
+    );
+    if (!turnstileCheck.ok) {
+      return c.json({ success: false, message: turnstileCheck.message }, turnstileCheck.status);
+    }
+
     try {
       const conflictMsg = await findSignupConflict(c.env?.CONTROL_DB, {
-        gmail: normalizeGmail(body.gmail),
+        gmail: normalizedGmail,
         mobileKey: normalizeBdMobile(body.mobile),
       });
       if (conflictMsg) {
         return c.json({ success: false, message: conflictMsg }, 409);
       }
+      if (!isEmailOtpActive(c.env)) {
+        return c.json({
+          success: false,
+          otpProviderDisabled: true,
+          message: 'Email verification is not enabled yet. Set EMAIL_PROVIDER=resend and RESEND_API_KEY.',
+        }, 503);
+      }
       const issued = await issueEmailOtp(c.env?.CONTROL_DB, {
-        gmail: body.gmail,
+        gmail: normalizedGmail,
         purpose: 'signup',
       });
       if (!issued.ok) {
+        if (issued.retryAfterSeconds) c.header('Retry-After', String(issued.retryAfterSeconds));
         return c.json({ success: false, message: issued.message }, issued.status || 400);
       }
-      const delivery = await sendOtpEmail(c.env, {
-        to: issued.gmail,
-        otpCode: issued.otpCode,
-        purpose: 'signup',
-        businessName: body.businessName,
-      });
+      const delivery = await sendOtpEmail(
+        c.env,
+        {
+          to: issued.gmail,
+          otpCode: issued.otpCode,
+          purpose: 'signup',
+          businessName: body.businessName,
+        },
+        c.env?.__EMAIL_FETCH_IMPL ? { fetchImpl: c.env.__EMAIL_FETCH_IMPL } : {},
+      );
       if (!delivery.sent) {
         return c.json({
           success: false,
@@ -380,24 +536,76 @@ export function registerPublicSignupRoutes(
     }
   });
 
-  // 6-digit Gmail OTP for Owner Password / PIN Recovery
+  // 6-digit Gmail OTP for Owner Password / PIN Recovery (anti-bombing + anti-enumeration)
   app.post('/api/owner/recovery/otp/send', protectLogin, limitBody, async c => {
     if (c.env?.OWNER_LOGIN_ENABLED !== 'true') return c.notFound();
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    if (hasHoneypotValue(body)) {
+      return c.json({ success: false, message: 'Invalid recovery request.' }, 400);
+    }
+
+    const normalizedGmail = normalizeGmail(body.gmail);
+    if (!normalizedGmail) {
+      return c.json({ success: false, message: 'Enter a valid @gmail.com address.' }, 400);
+    }
+    if (normalizedGmail.includes('+')) {
+      return c.json({ success: false, message: 'Enter your primary @gmail.com address without "+" aliases.' }, 400);
+    }
+
+    const rateBlocked = await enforceStrictRateLimit(c, 'recovery-otp', canonicalGmailKey(normalizedGmail) || '');
+    if (rateBlocked) return rateBlocked;
+
+    const turnstileCheck = await verifyTurnstileToken(
+      c.req.raw,
+      c.env,
+      body.turnstileToken ?? body['cf-turnstile-response'],
+      { expectedAction: 'recovery', fetchImpl: c.env?.__TURNSTILE_FETCH_IMPL },
+    );
+    if (!turnstileCheck.ok) {
+      return c.json({ success: false, message: turnstileCheck.message }, turnstileCheck.status);
+    }
+
     try {
+      if (!isEmailOtpActive(c.env)) {
+        return c.json({
+          success: false,
+          otpProviderDisabled: true,
+          message: 'Email recovery is not enabled yet. Set EMAIL_PROVIDER=resend and RESEND_API_KEY.',
+        }, 503);
+      }
+
+      // Only email approved shop owners; return an indistinguishable 200 response for unknown Gmails
+      // to stop third-party inbox bombing and prevent account enumeration.
+      const registered = await hasRegisteredOwnerGmail(c.env?.CONTROL_DB, normalizedGmail);
+      if (!registered) {
+        return c.json({
+          success: true,
+          data: {
+            challengeToken: randomHex(32),
+            gmail: normalizedGmail,
+            expiresInSeconds: 600,
+          },
+        }, 200);
+      }
+
       const issued = await issueEmailOtp(c.env?.CONTROL_DB, {
-        gmail: body.gmail,
+        gmail: normalizedGmail,
         purpose: 'recovery',
       });
       if (!issued.ok) {
+        if (issued.retryAfterSeconds) c.header('Retry-After', String(issued.retryAfterSeconds));
         return c.json({ success: false, message: issued.message }, issued.status || 400);
       }
-      const delivery = await sendOtpEmail(c.env, {
-        to: issued.gmail,
-        otpCode: issued.otpCode,
-        purpose: 'recovery',
-      });
+      const delivery = await sendOtpEmail(
+        c.env,
+        {
+          to: issued.gmail,
+          otpCode: issued.otpCode,
+          purpose: 'recovery',
+        },
+        c.env?.__EMAIL_FETCH_IMPL ? { fetchImpl: c.env.__EMAIL_FETCH_IMPL } : {},
+      );
       if (!delivery.sent) {
         return c.json({
           success: false,
@@ -424,6 +632,8 @@ export function registerPublicSignupRoutes(
     if (c.env?.OWNER_LOGIN_ENABLED !== 'true') return c.notFound();
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+    const rateBlocked = await enforceStrictRateLimit(c, 'recovery-verify', canonicalGmailKey(body.gmail) || '');
+    if (rateBlocked) return rateBlocked;
     try {
       const verified = await verifyEmailOtp(c.env?.CONTROL_DB, {
         challengeToken: body.challengeToken,
@@ -451,6 +661,17 @@ export function registerPublicSignupRoutes(
     const phoneKey = normalizeBdMobile(body.mobile);
     if (!phoneKey) {
       return c.json({ success: false, message: 'Enter a valid Bangladesh mobile number.' }, 400);
+    }
+    const rateBlocked = await enforceStrictRateLimit(c, 'staff-resolve', phoneKey);
+    if (rateBlocked) return rateBlocked;
+    const turnstileCheck = await verifyTurnstileToken(
+      c.req.raw,
+      c.env,
+      body.turnstileToken ?? body['cf-turnstile-response'],
+      { expectedAction: 'staff-resolve', fetchImpl: c.env?.__TURNSTILE_FETCH_IMPL },
+    );
+    if (!turnstileCheck.ok) {
+      return c.json({ success: false, message: turnstileCheck.message }, turnstileCheck.status);
     }
     try {
       const matches = await resolveStaffShopsByMobile(c.env, phoneKey);
@@ -524,6 +745,8 @@ export function registerPublicSignupRoutes(
     if (!phoneKey) {
       return c.json({ success: false, message: 'Enter a valid Bangladesh mobile number.' }, 400);
     }
+    const rateBlocked = await enforceStrictRateLimit(c, 'staff-activate', phoneKey);
+    if (rateBlocked) return rateBlocked;
     const password = typeof body.password === 'string' ? body.password : '';
     if (password.length < 8 || password.length > 1024) {
       return c.json({ success: false, message: 'Password must be at least 8 characters.' }, 400);
