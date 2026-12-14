@@ -13,10 +13,16 @@ import {
 } from '../auth/platform-signup-requests.js';
 import { verifyGoogleLoginIdToken } from '../auth/google-id-token.js';
 import { issueEmailOtp, normalizeGmail, verifyEmailOtp } from '../auth/platform-email-otp.js';
-import { consumeStaffActivationCode } from '../auth/platform-staff-simple-code.js';
+import {
+  consumeStaffActivationCode,
+  issueStaffActivationCode,
+} from '../auth/platform-staff-simple-code.js';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
+import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { sendOtpEmail } from '../notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
+
+const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
 
 const SIGNUP_PAGE_CSP = [
   "default-src 'none'",
@@ -27,6 +33,18 @@ const SIGNUP_PAGE_CSP = [
   "style-src 'unsafe-inline'",
   "connect-src 'self'",
 ].join('; ');
+
+function readCookieValue(cookieHeader, name) {
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === name) {
+      return part.slice(idx + 1).trim();
+    }
+  }
+  return '';
+}
 
 function normalizeBdMobile(raw) {
   if (typeof raw !== 'string') return null;
@@ -425,6 +443,116 @@ export function registerPublicSignupRoutes(
       }, 200);
     } catch {
       return c.json({ success: false, message: 'Shop lookup unavailable.' }, 503);
+    }
+  });
+
+  // Owner-authenticated 6-Digit Staff Code Issuer (zero Shop UUID / zero 64-char hex token)
+  app.post('/api/owner/staff/code', protectLogin, limitBody, async c => {
+    if (c.env?.OWNER_STAFF_LOGIN_ENABLED !== 'true') return c.notFound();
+    const rawSession = readCookieValue(c.req.header('Cookie'), OWNER_SESSION_COOKIE);
+    if (!rawSession || !c.env?.CONTROL_DB?.prepare) {
+      return c.json({ success: false, message: 'Owner sign-in is required.' }, 401);
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Valid JSON payload is required.' }, 400);
+
+    try {
+      const sessionHash = await hashOpaqueSessionToken(rawSession);
+      const ownerSession = await c.env.CONTROL_DB.prepare(`
+        SELECT s.shop_id, r.display_name, p.binding_key
+        FROM platform_shop_owner_sessions s
+        JOIN platform_shop_owner_access a ON a.shop_id = s.shop_id AND a.enabled = 1
+        JOIN platform_shop_reservations r ON r.shop_id = s.shop_id
+        LEFT JOIN platform_shop_provisioning p ON p.shop_id = s.shop_id
+        WHERE s.token_hash = ?
+        LIMIT 1
+      `).bind(sessionHash).first().catch(() => null);
+
+      if (!ownerSession?.shop_id) {
+        return c.json({ success: false, message: 'Owner session is invalid or expired.' }, 401);
+      }
+      const scopedShopId = typeof c.env?.PLATFORM_PILOT_SHOP_ID === 'string'
+        ? c.env.PLATFORM_PILOT_SHOP_ID.trim()
+        : '';
+      if (scopedShopId && scopedShopId !== ownerSession.shop_id) {
+        return c.json({ success: false, message: 'Owner session does not match this shop.' }, 403);
+      }
+
+      const shopDb = ownerSession.binding_key
+        ? c.env?.[ownerSession.binding_key]
+        : (c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB);
+      if (!shopDb?.prepare) {
+        return c.json({ success: false, message: 'Shop database unavailable.' }, 503);
+      }
+
+      const requestedUserId = typeof body.userId === 'string' ? body.userId.trim() : '';
+      const requestedMobile = normalizeBdMobile(body.mobile);
+      if (!requestedUserId && !requestedMobile) {
+        return c.json({ success: false, message: 'Provide staff userId or a valid Bangladesh mobile number.' }, 400);
+      }
+
+      let staffRow = null;
+      if (requestedUserId) {
+        staffRow = await shopDb.prepare(
+          `SELECT user_id, full_name, mobile, role_name FROM owner_staff_users
+           WHERE user_id = ? AND status = 'Active' LIMIT 1`,
+        ).bind(requestedUserId).first().catch(() => null);
+      } else if (requestedMobile) {
+        const intlPlus = `+88${requestedMobile}`;
+        const intlNoPlus = `88${requestedMobile}`;
+        staffRow = await shopDb.prepare(
+          `SELECT user_id, full_name, mobile, role_name FROM owner_staff_users
+           WHERE status = 'Active'
+             AND (
+               mobile IN (?, ?, ?)
+               OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
+             )
+           LIMIT 1`,
+        ).bind(requestedMobile, intlPlus, intlNoPlus, requestedMobile, intlPlus, intlNoPlus).first().catch(() => null);
+      }
+
+      if (!staffRow) {
+        return c.json({ success: false, message: 'Active staff member not found in this shop.' }, 404);
+      }
+
+      const staffMobile = normalizeBdMobile(staffRow.mobile);
+      if (!staffMobile) {
+        return c.json({ success: false, message: 'Staff member does not have a valid Bangladesh mobile number.' }, 400);
+      }
+
+      const issued = await issueStaffActivationCode(c.env.CONTROL_DB, {
+        shopId: ownerSession.shop_id,
+        mobile: staffMobile,
+      });
+      if (!issued.ok) {
+        return c.json({ success: false, message: issued.message }, issued.status || 400);
+      }
+
+      const shopName = String(ownerSession.display_name || 'HisabIQ Shop');
+      const loginUrl = String(c.env?.OWNER_AUTH_ORIGIN || 'https://app.myhisabiq.com');
+      const whatsappText = [
+        `HisabIQ Staff Setup (${shopName})`,
+        `Mobile: ${staffMobile}`,
+        `6-digit code: ${issued.code} (valid 10 min)`,
+        `Sign in: ${loginUrl}`,
+      ].join('\n');
+
+      c.header('Cache-Control', 'no-store');
+      return c.json({
+        success: true,
+        data: {
+          userId: staffRow.user_id,
+          fullName: staffRow.full_name,
+          roleName: staffRow.role_name,
+          mobile: staffMobile,
+          shopName,
+          code: issued.code,
+          expiresInSeconds: issued.expiresInSeconds,
+          whatsappText,
+        },
+      }, 200);
+    } catch {
+      return c.json({ success: false, message: 'Could not generate staff code.' }, 503);
     }
   });
 

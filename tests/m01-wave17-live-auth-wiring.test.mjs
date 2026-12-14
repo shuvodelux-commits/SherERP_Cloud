@@ -5,8 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import { lookupOwnerApprovalStatus } from '../src/modules/m03-public-signup-routes.js';
 import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
-import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.js';
 import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
 import { sendOtpEmail } from '../src/notifications/otp-email-sender.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
@@ -49,7 +49,7 @@ function applySqlFile(sqlite, relPath) {
   }
 }
 
-test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile numbers, simplified 6-digit staff activation (zero Shop UUID), /signup OTP & admin approval status', async () => {
+test('Wave 17–19: Owner issues 6-digit staff code via /api/owner/staff/code -> staff activates with Bangla digits (zero Shop UUID), /signup OTP & admin approval status', async () => {
   // 1. /signup HTML includes 6-slot OTP UI, Resend flow, and preserves administrator approval copy
   const signupHtml = renderPublicSignupHtml();
   assert.match(signupHtml, /id="signup-otp-wrap"/);
@@ -111,6 +111,17 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     `).run(id, `${binding.toLowerCase()}@gmail.com`, marker, dbId, binding);
   }
 
+  // Seed authenticated Owner session for Shop 1 (0005 trigger auto-enables platform_shop_owner_access)
+  const inviteHash1 = 'c'.repeat(64);
+  const ownerSessionToken = createOpaqueSessionToken();
+  const ownerSessionHash = await hashOpaqueSessionToken(ownerSessionToken);
+  controlSql.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+    .run(inviteHash1, shop1Id, 'https://accounts.google.com', 'owner-sub-shop1', 'admin-test', now - 2000, now + 600_000);
+  controlSql.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+    .run(shop1Id, inviteHash1, 'https://accounts.google.com', 'owner-sub-shop1', now - 1500);
+  controlSql.prepare('INSERT INTO platform_shop_owner_sessions(shop_id, token_hash, issued_at_ms) VALUES (?,?,?)')
+    .run(shop1Id, ownerSessionHash, now - 1000);
+
   const dummyHash = 'a'.repeat(64);
   // Shop 1 stores canonical 017..., Shop 2 stores +88017... with dash — both must resolve cleanly
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
@@ -119,6 +130,8 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     .run('USR-0002', 'Karim', '+880 1711-223344', 'Manager', dummyHash, 'Active', 1, now, now);
   shop1Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
     .run('USR-0003', 'Rahim', '+880 1819-223344', 'Cashier', dummyHash, 'Active', 1, now, now);
+  shop2Sql.prepare(`INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run('USR-0099', 'Shop2 Only', '01911002233', 'Cashier', dummyHash, 'Active', 1, now, now);
 
   const controlDb = d1FromSqlite(controlSql);
   const env = {
@@ -152,11 +165,57 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
     ['Hossain Hardware', 'Shermohammad Sanitary'],
   );
 
-  // Simplified 6-digit staff activation: works even when DB stores +880 1819-223344, supports Bangla digits & rejects replay
-  const staffCode = await issueStaffActivationCode(controlDb, { shopId: shop1Id, mobile: '01819223344' });
-  assert.equal(staffCode.ok, true);
-  assert.match(staffCode.code, /^[0-9]{6}$/);
-  const bnCode = staffCode.code.replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]);
+  // Wave 19: Unauthenticated /api/owner/staff/code fails closed (401)
+  const unauthCode = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/code`, {
+      method: 'POST',
+      headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: 'USR-0003' }),
+    }),
+    env,
+  );
+  assert.equal(unauthCode.status, 401);
+
+  // Cross-shop isolation: Shop 1 Owner cannot issue a 6-digit code for Shop 2's staff (404)
+  const crossShopCode = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/code`, {
+      method: 'POST',
+      headers: {
+        Origin: OWNER_ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: `__Host-shererp-owner-session=${ownerSessionToken}`,
+      },
+      body: JSON.stringify({ userId: 'USR-0099' }),
+    }),
+    env,
+  );
+  assert.equal(crossShopCode.status, 404);
+
+  // Authenticated Shop 1 Owner issues 6-digit code + WhatsApp share text (zero Shop UUID)
+  const issuedCodeRes = await ownerWorker.fetch(
+    new Request(`${OWNER_ORIGIN}/api/owner/staff/code`, {
+      method: 'POST',
+      headers: {
+        Origin: OWNER_ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: `__Host-shererp-owner-session=${ownerSessionToken}`,
+      },
+      body: JSON.stringify({ userId: 'USR-0003' }),
+    }),
+    env,
+  );
+  assert.equal(issuedCodeRes.status, 200);
+  const issuedCodeBody = await issuedCodeRes.json();
+  assert.equal(issuedCodeBody.success, true);
+  assert.equal(issuedCodeBody.data.mobile, '01819223344');
+  assert.equal(issuedCodeBody.data.shopName, 'Hossain Hardware');
+  assert.match(issuedCodeBody.data.code, /^[0-9]{6}$/);
+  assert.match(issuedCodeBody.data.whatsappText, /Hossain Hardware/);
+  assert.match(issuedCodeBody.data.whatsappText, new RegExp(issuedCodeBody.data.code));
+  assert.doesNotMatch(issuedCodeBody.data.whatsappText, new RegExp(shop1Id));
+
+  // Full End-to-End Loop: Staff activates using the Owner-issued 6-digit code in Bangla digits (zero Shop UUID)
+  const bnCode = issuedCodeBody.data.code.replace(/[0-9]/g, d => '০১২৩৪৫৬৭৮৯'[Number(d)]);
   const simpleAct = await ownerWorker.fetch(
     new Request(`${OWNER_ORIGIN}/api/owner/staff/simple-activate`, {
       method: 'POST',
@@ -185,7 +244,7 @@ test('Wave 17/18: /api/owner/staff/resolve-shop resolves formatted BD mobile num
       headers: { Origin: OWNER_ORIGIN, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         mobile: '01819223344',
-        code: staffCode.code,
+        code: issuedCodeBody.data.code,
         password: 'AnotherPassword#2026',
       }),
     }),
