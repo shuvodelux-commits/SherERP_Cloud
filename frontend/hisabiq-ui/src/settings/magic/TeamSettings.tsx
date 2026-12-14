@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Lock, Plus } from 'lucide-react';
 import { AppSelect } from '../../components/AppSelect';
+import { StaffCodeGeneratorButton } from '../../features/auth/StaffCodeGeneratorButton';
 import { SettingCard } from '../ui';
 import { Button, Modal } from './invoice/Ui';
 import { useTenantSettings } from '../TenantSettingsProvider';
@@ -605,8 +606,20 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
                   <td className="px-4 py-2"><Tag color={!u.disabled ? 'success' : 'neutral'}>{!u.disabled ? 'Active' : 'Inactive'}</Tag></td>
                   <td className="px-4 py-2 text-right">
                     {ownerEditable && (
-                      <div className="inline-flex items-center gap-1">
-                        <Button kind="ghost" disabled={busy} onClick={() => void handleReissueInvite(u)}>Code</Button>
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {!u.disabled && u.phone ? (
+                          <StaffCodeGeneratorButton
+                            mobile={u.phone}
+                            staffName={u.name}
+                            disabled={busy}
+                            onGenerated={(res) => {
+                              setErrorMsg('');
+                              setStatusMsg(`6-digit code ready for ${u.name} (${res.code}, valid 10 min).`);
+                            }}
+                          />
+                        ) : (
+                          <Button kind="ghost" disabled={busy} onClick={() => void handleReissueInvite(u)}>Code</Button>
+                        )}
                         <Button kind="ghost" disabled={busy} onClick={() => { setErrorMsg(''); setEditUser({ id: u.id, name: u.name, mobile: u.phone, role: u.roleName, active: !u.disabled, newPassword: '' }); }}>Edit</Button>
                       </div>
                     )}
