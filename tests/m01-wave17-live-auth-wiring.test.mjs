@@ -120,17 +120,10 @@ test('Wave 17/18/19: staff shop resolver, owner-issued 6-digit staff code with s
   const owner1InviteHash = '1'.repeat(64);
   const owner1SessionToken = createOpaqueSessionToken();
   const owner1SessionHash = await hashOpaqueSessionToken(owner1SessionToken);
-  controlSql.prepare(
-    `INSERT INTO platform_owner_invitations(token_hash, shop_id, created_by_subject, created_at_ms, expires_at_ms, redeemed_at_ms)
-     VALUES (?, ?, 'admin-test', ?, ?, ?)`,
-  ).run(owner1InviteHash, shop1Id, now - 10_000, now + 60_000, now - 5_000);
-  controlSql.prepare(
-    `INSERT INTO platform_first_shop_owners(shop_id, issuer, subject, invitation_token_hash, redeemed_at_ms)
-     VALUES (?, 'https://accounts.google.com', 'owner-sub-1', ?, ?)`,
-  ).run(shop1Id, owner1InviteHash, now - 5_000);
-  controlSql.prepare(
-    `INSERT INTO platform_shop_owner_access(shop_id, enabled) VALUES (?, 1)`,
-  ).run(shop1Id);
+  controlSql.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+    .run(owner1InviteHash, shop1Id, 'https://accounts.google.com', 'owner-sub-1', 'admin-test', now - 10_000, now + 60_000);
+  controlSql.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+    .run(shop1Id, owner1InviteHash, 'https://accounts.google.com', 'owner-sub-1', now - 5_000);
   controlSql.prepare(
     `INSERT INTO platform_shop_owner_sessions(shop_id, token_hash, issued_at_ms) VALUES (?, ?, ?)`,
   ).run(shop1Id, owner1SessionHash, now - 1_000);
