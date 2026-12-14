@@ -3,12 +3,21 @@
  *
  * Supports registration (`purpose = 'signup'`) and account recovery (`purpose = 'recovery'`)
  * using the existing `platform_otp_challenges` table (channel='email', 10-minute TTL,
- * max 5 attempts, single-use atomic consumption).
+ * max 5 attempts, single-use atomic consumption, 60-second resend cooldown, and
+ * 5-email per 24-hour cap keyed by dot/alias-canonicalized Gmail).
  */
 const GMAIL_RE = /^[a-z0-9._%+-]{1,64}@gmail\.com$/;
+const CANONICAL_LOCAL_RE = /^[a-z0-9_%-]{1,64}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const OTP6_RE = /^[0-9]{6}$/;
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes (within CHECK <= 600000)
+
+export const EMAIL_OTP_LIMITS = Object.freeze({
+  ttlMs: OTP_TTL_MS,
+  cooldownMs: 60 * 1000,
+  dailyWindowMs: 24 * 60 * 60 * 1000,
+  maxPerDay: 5,
+});
 
 function toHex(bytes) {
   return [...new Uint8Array(bytes)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -37,30 +46,91 @@ export function normalizeGmail(raw) {
   return GMAIL_RE.test(cleaned) ? cleaned : null;
 }
 
+/**
+ * Strips Gmail dot-variations and `+alias` tags into a canonical key so a single
+ * Gmail inbox cannot bypass resend cooldowns, daily OTP caps, or duplicate-signup checks.
+ */
+export function canonicalGmailKey(raw) {
+  const normalized = normalizeGmail(raw);
+  if (!normalized) return null;
+  const localPart = normalized.slice(0, normalized.indexOf('@'));
+  const withoutPlus = localPart.split('+')[0];
+  const canonicalLocal = withoutPlus.replaceAll('.', '');
+  if (!CANONICAL_LOCAL_RE.test(canonicalLocal)) return null;
+  return `${canonicalLocal}@gmail.com`;
+}
+
 export function normalizeOtpCode(raw) {
   if (typeof raw !== 'string' && typeof raw !== 'number') return null;
   const latin = String(raw).replace(/[০-৯]/g, d => String('০১২৩৪৫৬৭৮৯'.indexOf(d))).trim();
   return OTP6_RE.test(latin) ? latin : null;
 }
 
-export async function issueEmailOtp(controlDb, { gmail, purpose = 'signup', nowMs = Date.now() } = {}) {
+export async function issueEmailOtp(
+  controlDb,
+  { gmail, purpose = 'signup', nowMs = Date.now(), enforceLimits = true } = {},
+) {
   if (!controlDb?.prepare) return { ok: false, status: 503, message: 'OTP database unavailable.' };
   const normalizedGmail = normalizeGmail(gmail);
-  if (!normalizedGmail) return { ok: false, status: 400, message: 'Enter a valid @gmail.com address.' };
+  const canonicalKey = canonicalGmailKey(normalizedGmail);
+  if (!normalizedGmail || !canonicalKey) {
+    return { ok: false, status: 400, message: 'Enter a valid @gmail.com address.' };
+  }
   const safePurpose = purpose === 'recovery' ? 'recovery' : 'signup';
-  const destinationKey = `${safePurpose}:${normalizedGmail}`.slice(0, 128);
+  const destinationKey = `${safePurpose}:${canonicalKey}`.slice(0, 128);
+  const issuedAtMs = Number(nowMs);
+  if (!Number.isSafeInteger(issuedAtMs) || issuedAtMs <= 0) {
+    return { ok: false, status: 400, message: 'Invalid OTP timestamp.' };
+  }
+
+  if (enforceLimits) {
+    const windowStartMs = issuedAtMs - EMAIL_OTP_LIMITS.dailyWindowMs;
+    const recent = await controlDb.prepare(
+      `SELECT MAX(issued_at_ms) AS last_issued_ms, COUNT(*) AS sent_24h
+       FROM platform_otp_challenges
+       WHERE channel = 'email' AND destination_key = ? AND issued_at_ms > ?`,
+    ).bind(destinationKey, windowStartMs).first();
+
+    if (recent?.last_issued_ms !== null && recent?.last_issued_ms !== undefined) {
+      const elapsedMs = issuedAtMs - Number(recent.last_issued_ms);
+      if (elapsedMs >= 0 && elapsedMs < EMAIL_OTP_LIMITS.cooldownMs) {
+        const retryAfterSeconds = Math.max(1, Math.ceil((EMAIL_OTP_LIMITS.cooldownMs - elapsedMs) / 1000));
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSeconds,
+          message: `Please wait ${retryAfterSeconds}s before requesting another verification code.`,
+        };
+      }
+    }
+    if (Number(recent?.sent_24h ?? 0) >= EMAIL_OTP_LIMITS.maxPerDay) {
+      return {
+        ok: false,
+        status: 429,
+        retryAfterSeconds: 3600,
+        message: 'Daily verification code limit reached for this Gmail. Please try again tomorrow.',
+      };
+    }
+  }
 
   const challengeToken = randomHex(32);
   const challengeHash = await sha256Hex(challengeToken);
   const otpCode = randomOtp6();
   const codeHash = await sha256Hex(`${challengeHash}:${otpCode}`);
-  const issuedAtMs = Number(nowMs);
   const expiresAtMs = issuedAtMs + OTP_TTL_MS;
 
+  // Invalidate prior unconsumed codes WITHOUT deleting recent rows so 24h cap & cooldown persist.
+  await controlDb.prepare(
+    `UPDATE platform_otp_challenges
+     SET consumed_at_ms = CASE WHEN ? >= issued_at_ms THEN ? ELSE issued_at_ms END
+     WHERE channel = 'email' AND destination_key = ? AND consumed_at_ms IS NULL`,
+  ).bind(issuedAtMs, issuedAtMs, destinationKey).run();
+
+  // Prune stale rows older than 24h for this destination to prevent unbounded table growth.
   await controlDb.prepare(
     `DELETE FROM platform_otp_challenges
-     WHERE channel = 'email' AND destination_key = ? AND consumed_at_ms IS NULL`,
-  ).bind(destinationKey).run();
+     WHERE channel = 'email' AND destination_key = ? AND issued_at_ms <= ?`,
+  ).bind(destinationKey, issuedAtMs - EMAIL_OTP_LIMITS.dailyWindowMs).run();
 
   await controlDb.prepare(
     `INSERT INTO platform_otp_challenges(
@@ -72,6 +142,7 @@ export async function issueEmailOtp(controlDb, { gmail, purpose = 'signup', nowM
   return {
     ok: true,
     gmail: normalizedGmail,
+    canonicalGmail: canonicalKey,
     purpose: safePurpose,
     challengeToken,
     otpCode,
@@ -85,14 +156,15 @@ export async function verifyEmailOtp(
 ) {
   if (!controlDb?.prepare) return { verified: false, status: 503, message: 'OTP database unavailable.' };
   const normalizedGmail = normalizeGmail(gmail);
+  const canonicalKey = canonicalGmailKey(normalizedGmail);
   const code = normalizeOtpCode(otpCode);
   const token = typeof challengeToken === 'string' ? challengeToken.trim().toLowerCase() : '';
-  if (!normalizedGmail || !code || !HEX64_RE.test(token)) {
+  if (!normalizedGmail || !canonicalKey || !code || !HEX64_RE.test(token)) {
     return { verified: false, status: 400, message: 'Enter a valid 6-digit verification code.' };
   }
 
   const safePurpose = purpose === 'recovery' ? 'recovery' : 'signup';
-  const destinationKey = `${safePurpose}:${normalizedGmail}`.slice(0, 128);
+  const destinationKey = `${safePurpose}:${canonicalKey}`.slice(0, 128);
   const challengeHash = await sha256Hex(token);
 
   const row = await controlDb.prepare(
@@ -132,5 +204,5 @@ export async function verifyEmailOtp(
     return { verified: false, status: 401, message: 'Verification code is no longer valid.' };
   }
 
-  return { verified: true, gmail: normalizedGmail, purpose: safePurpose };
+  return { verified: true, gmail: normalizedGmail, canonicalGmail: canonicalKey, purpose: safePurpose };
 }
