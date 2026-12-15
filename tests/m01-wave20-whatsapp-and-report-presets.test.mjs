@@ -155,4 +155,30 @@ test('Wave 20: 1-click Daily, Weekly, Monthly, Yearly & Custom report period pre
   );
   assert.match(presetBarSrc, /QUICK_REPORT_PRESETS/);
   assert.match(presetBarSrc, /role="tablist"/);
+
+  // Wave 20B: verify live mounting in PartyStatementDialog, MagicReportsView & AppDateRangePicker
+  const partyDialogSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/parties/PartyStatementDialog.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(partyDialogSrc, /PartyWhatsAppShareButton/);
+
+  const reportsViewSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/reports/magicpatterns/MagicReportsView.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(reportsViewSrc, /QuickPeriodPresetBar/);
+  assert.match(reportsViewSrc, /resolveQuickReportRange/);
+
+  const datePickerSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/AppDateRangePicker.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(datePickerSrc, /'This year'/);
+
+  const datePickerCopySrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/i18n/datePickerCopy.ts', import.meta.url),
+    'utf8',
+  );
+  assert.match(datePickerCopySrc, /'This year':'এই বছর'/);
 });

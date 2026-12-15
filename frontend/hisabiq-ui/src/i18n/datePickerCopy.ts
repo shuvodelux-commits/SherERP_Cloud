@@ -9,7 +9,8 @@ export const datePresetBn:Record<string,string>={
  'Last 7 days':'গত ৭ দিন',
  'This week':'এই সপ্তাহ',
  'This month':'এই মাস',
- 'Last month':'গত মাস'
+ 'Last month':'গত মাস',
+ 'This year':'এই বছর'
 };
 export const weekdaysBn=['সোম','মঙ্গল','বুধ','বৃহ','শুক্র','শনি','রবি'] as const;
 const banglaGregorian='bn-BD-u-ca-gregory';

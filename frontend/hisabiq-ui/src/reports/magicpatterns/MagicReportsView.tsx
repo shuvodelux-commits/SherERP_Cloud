@@ -15,8 +15,13 @@ import { ProfitReport } from './components/reports/premium/ProfitReport';
 import { BuyingReport } from './components/reports/premium/BuyingReport';
 import { CashflowReport } from './components/reports/premium/CashflowReport';
 import { CustomersReport } from './components/reports/premium/CustomersReport';
-import { addDays, longDate, presetLabels } from './utils/reports/period';
-import type { PeriodPreset } from './types/reports';
+import { longDate } from './utils/reports/period';
+import { QuickPeriodPresetBar } from './components/reports/QuickPeriodPresetBar';
+import {
+  detectQuickReportPreset,
+  resolveQuickReportRange,
+  type QuickReportPreset,
+} from './utils/reports/reportPeriodPresets';
 import { resolveMagicEvidence } from './evidence';
 
 type Props={screen:ReportScreen;data:ReportData;filters:ReportFilters;onFilters:(f:ReportFilters)=>void;onDetail:(r:ReportRow)=>void;onReport:(k:ReportKey)=>void;onScreen:(s:ReportScreen)=>void;scopeKey:string};
@@ -32,7 +37,7 @@ export function evidenceKey(screen:ReportScreen,label:string):ReportKey {
  return screen==='profit'?'product-profit':screen==='buying'?'reorder':screen==='stock'?'stock':screen==='dues'?'receivables':screen==='money'?'cash-book':screen==='customers'?'customer-sales':'sales-register';
 }
 export function MagicReportsView({screen,data,filters,onFilters,onDetail,onReport,onScreen,scopeKey}:Props){
- const {text}=useUiCopy();
+ const {text,language}=useUiCopy();
  const {core,period}=useReportsCore(data,filters);
  const [settings,setSettings]=useState(defaultPremiumSettings);
  const [manualRange,setManualRange]=useState(false);
@@ -54,26 +59,20 @@ export function MagicReportsView({screen,data,filters,onFilters,onDetail,onRepor
   }
   evidence({report:evidenceKey(screen,label),label});
  },[evidence,onDetail,screen,settings]);
- const changePreset=(next:PeriodPreset)=>{
+ const changePreset=(next:QuickReportPreset)=>{
   if(next==='custom'){setManualRange(true);return;}
   setManualRange(false);
-  let from=data.asOf;
-  if(next==='7d')from=addDays(data.asOf,-6);
-  else if(next==='30d')from=addDays(data.asOf,-29);
-  else if(next==='90d')from=addDays(data.asOf,-89);
-  else if(next==='month')from=data.asOf.slice(0,8)+'01';
-  onFilters({...filters,from,to:data.asOf});
+  const resolved=resolveQuickReportRange(next,data.asOf,filters.from,filters.to);
+  onFilters({...filters,from:resolved.from,to:resolved.to});
  };
- const days=filters.from&&filters.to?Math.round((Date.parse(filters.to)-Date.parse(filters.from))/86400000)+1:30;
- const preset:PeriodPreset=manualRange?'custom':filters.from===data.asOf&&filters.to===data.asOf?'today':days===7?'7d':days===30?'30d':days===90?'90d':filters.from===data.asOf.slice(0,8)+'01'?'month':'custom';
+ const preset:QuickReportPreset=manualRange?'custom':detectQuickReportPreset(filters.from,filters.to,data.asOf);
  return <div className="min-w-0 space-y-4" data-magic-patterns-reports={screen}>
    <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500" data-magic-period-strip="">
     {dateScreen.has(screen)?<>
-     <label className="flex items-center gap-2"><CalendarDays className="size-4" aria-hidden="true"/>
-      <span className="sr-only">{text('Period','সময়কাল')}</span>
-      <select aria-label={text('Report period','রিপোর্টের সময়কাল')} className="h-9 rounded-lg border border-border bg-card px-2 text-[13px] text-ink" value={preset} onChange={event=>changePreset(event.target.value as PeriodPreset)}>
-       {(['today','7d','month','30d','90d','custom'] as const).map(p=><option key={p} value={p}>{presetLabels[p]}</option>)}
-      </select></label>
+     <div className="flex flex-wrap items-center gap-2">
+      <CalendarDays className="size-4 shrink-0" aria-hidden="true"/>
+      <QuickPeriodPresetBar value={preset} onChange={changePreset} language={language==='Bangla'?'bn':'en'}/>
+     </div>
      {preset==='custom'&&<>
       <input aria-label={text('From date','শুরুর তারিখ')} type="date" max={data.asOf} value={filters.from} className="h-9 rounded-lg border border-border bg-card px-2 text-[13px]" onChange={event=>onFilters({...filters,from:event.target.value})}/>
       <input aria-label={text('To date','শেষ তারিখ')} type="date" max={data.asOf} value={filters.to} className="h-9 rounded-lg border border-border bg-card px-2 text-[13px]" onChange={event=>onFilters({...filters,to:event.target.value})}/>

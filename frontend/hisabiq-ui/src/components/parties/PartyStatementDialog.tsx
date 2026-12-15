@@ -5,6 +5,7 @@ import {isSherErpLiveModeActive} from '../../integration/shererp-live-store.ts';
 import {useFinancialDisplay} from '../../financial-display/useFinancialDisplay';
 import {financialContexts,type FinancialContext} from '../../financial-display/model';
 import { PartyClosingBalance } from './PartyClosingBalance';
+import { PartyWhatsAppShareButton } from './PartyWhatsAppShareButton';
 import { Download, Printer } from 'lucide-react';
 import { Button } from '../Button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../Dialog';
@@ -123,6 +124,28 @@ export function PartyStatementDialog({open,onClose,party,statement}:Props){
         <Button variant="outline" onClick={onClose}>{text('Close','বন্ধ করুন')}</Button>
         <Button variant="outline" onClick={download}><Download className="size-4"/> {text('Export CSV','CSV ডাউনলোড')}</Button>
         <Button onClick={()=>window.print()}><Printer className="size-4"/> {text('Print','প্রিন্ট')}</Button>
+        <PartyWhatsAppShareButton
+          statement={{
+            businessName: liveMode ? (language === 'Bangla' ? (biz.nameBn || biz.name) : biz.name) : 'HisabIQ',
+            partyName: language === 'Bangla' ? (party.nameBn || party.name) : party.name,
+            partyPhone: party.phone,
+            relationship: statement.relationship,
+            from: statement.from || '',
+            to: statement.to || businessToday(),
+            openingBalance: statement.openingBalance,
+            periodDebit: statement.periodDebit,
+            periodCredit: statement.periodCredit,
+            closingBalance: statement.closingBalance,
+            language: language === 'Bangla' ? 'bn' : 'en',
+            rows: rows.map(row => ({
+              date: row.date,
+              particulars: row.reference || row.description || row.source,
+              debit: row.debit,
+              credit: row.credit,
+              balance: row.runningBalance,
+            })),
+          }}
+        />
       </div>
     </DialogContent>
   </Dialog>;

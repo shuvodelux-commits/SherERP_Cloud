@@ -18,7 +18,7 @@ type Props = {
   single?: boolean;
 };
 const empty: IsoRange = { from: '', to: '' };
-const presets = ['Today', 'Yesterday', 'Last 7 days', 'This week', 'This month', 'Last month'];
+const presets = ['Today', 'Yesterday', 'Last 7 days', 'This week', 'This month', 'Last month', 'This year'];
 const weekdays = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 function Month({
   first, selected, today, choose, focusDay, language
