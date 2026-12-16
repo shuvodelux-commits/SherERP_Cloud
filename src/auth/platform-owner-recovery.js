@@ -3,7 +3,7 @@
  *
  * Security invariants:
  * - Every mutation requires a live, TOTP-verified Super Admin session cookie
- *   (`CURRENT_PLATFORM_ADMIN_FROM`) checked inside Control D1.
+ *   (`CURRENT_PLATFORM_ADMIN_FROM`) fenced at SQL write time inside Control D1.
  * - Freezing a shop disables `platform_shop_owner_access` (automatically deleting
  *   active `platform_shop_owner_sessions` via 0005 trigger), revokes all trusted
  *   devices & quick PINs, bumps `security_epoch`, and writes an immutable audit row.
@@ -19,12 +19,14 @@ import { buildAccountRecoveryEmail, sendPlatformEmail } from '../notifications/e
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
+const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
 
 async function requireSuperAdmin(controlDb, sessionToken) {
   if (typeof controlDb?.prepare !== 'function') return null;
   const hash = await hashOpaqueSessionToken(sessionToken);
   if (!hash) return null;
-  return controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();
+  const row = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();
+  return row?.subject ? { subject: row.subject, sessionHash: hash } : null;
 }
 
 async function readShopRecoverySnapshot(controlDb, shopId) {
@@ -75,40 +77,46 @@ export async function freezeOwnerShop(
     return { status: 'invalid', message: 'Valid shopId and reason are required.' };
   }
   const admin = await requireSuperAdmin(controlDb, sessionToken);
-  if (!admin?.subject) return { status: 'denied' };
+  if (!admin) return { status: 'denied' };
 
   const snap = await readShopRecoverySnapshot(controlDb, shopId);
   if (!snap) return { status: 'not-found' };
 
   const nextEpoch = snap.currentEpoch + 1;
   const eventId = crypto.randomUUID();
+  const h = admin.sessionHash;
 
-  await controlDb.batch([
-    controlDb.prepare('UPDATE platform_shop_owner_access SET enabled = 0 WHERE shop_id = ?').bind(shopId),
-    controlDb.prepare('DELETE FROM platform_shop_owner_sessions WHERE shop_id = ?').bind(shopId),
+  const results = await controlDb.batch([
+    controlDb.prepare(`UPDATE platform_shop_owner_access SET enabled = 0 WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
+      .bind(shopId, h),
+    controlDb.prepare(`DELETE FROM platform_shop_owner_sessions WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
+      .bind(shopId, h),
     controlDb.prepare(`
       UPDATE platform_shop_trusted_devices
       SET status = 'Revoked', revoked_at_ms = ?
-      WHERE shop_id = ? AND status = 'Active'
-    `).bind(nowMs, shopId),
+      WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+    `).bind(nowMs, shopId, h),
     controlDb.prepare(`
       UPDATE platform_owner_quick_pins
       SET status = 'Revoked', updated_at_ms = ?
-      WHERE shop_id = ? AND status = 'Active'
-    `).bind(nowMs, shopId),
+      WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+    `).bind(nowMs, shopId, h),
     controlDb.prepare(`
       UPDATE platform_owner_identities
       SET security_epoch = ?
-      WHERE shop_id = ? AND status = 'Active'
-    `).bind(nextEpoch, shopId),
+      WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+    `).bind(nextEpoch, shopId, h),
     controlDb.prepare(`
       INSERT INTO platform_owner_recovery_events(
         event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
         new_security_epoch, reason, created_at_ms
       )
-      VALUES (?, ?, 'FREEZE_SHOP', ?, ?, '', ?, ?, ?)
-    `).bind(eventId, shopId, admin.subject, snap.previousGmail, nextEpoch, reason.trim(), nowMs),
+      SELECT ?, ?, 'FREEZE_SHOP', f.subject, ?, '', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+      RETURNING event_id
+    `).bind(eventId, shopId, snap.previousGmail, nextEpoch, reason.trim(), nowMs, h),
   ]);
+
+  if (results[5]?.results?.length !== 1) return { status: 'denied' };
 
   return {
     status: 'frozen',
@@ -133,22 +141,27 @@ export async function unfreezeOwnerShop(
     return { status: 'invalid', message: 'Valid shopId and reason are required.' };
   }
   const admin = await requireSuperAdmin(controlDb, sessionToken);
-  if (!admin?.subject) return { status: 'denied' };
+  if (!admin) return { status: 'denied' };
 
   const snap = await readShopRecoverySnapshot(controlDb, shopId);
   if (!snap) return { status: 'not-found' };
 
   const eventId = crypto.randomUUID();
-  await controlDb.batch([
-    controlDb.prepare('UPDATE platform_shop_owner_access SET enabled = 1 WHERE shop_id = ?').bind(shopId),
+  const h = admin.sessionHash;
+  const results = await controlDb.batch([
+    controlDb.prepare(`UPDATE platform_shop_owner_access SET enabled = 1 WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
+      .bind(shopId, h),
     controlDb.prepare(`
       INSERT INTO platform_owner_recovery_events(
         event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
         new_security_epoch, reason, created_at_ms
       )
-      VALUES (?, ?, 'UNFREEZE_SHOP', ?, ?, ?, ?, ?, ?)
-    `).bind(eventId, shopId, admin.subject, snap.previousGmail, snap.previousGmail, snap.currentEpoch, reason.trim(), nowMs),
+      SELECT ?, ?, 'UNFREEZE_SHOP', f.subject, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+      RETURNING event_id
+    `).bind(eventId, shopId, snap.previousGmail, snap.previousGmail, snap.currentEpoch, reason.trim(), nowMs, h),
   ]);
+
+  if (results[1]?.results?.length !== 1) return { status: 'denied' };
 
   return {
     status: 'unfrozen',
@@ -179,7 +192,7 @@ export async function recoverOwnerAccountGmail(
     return { status: 'invalid', message: 'Valid shopId, @gmail.com address, and reason are required.' };
   }
   const admin = await requireSuperAdmin(controlDb, sessionToken);
-  if (!admin?.subject) return { status: 'denied' };
+  if (!admin) return { status: 'denied' };
 
   const snap = await readShopRecoverySnapshot(controlDb, shopId);
   if (!snap) return { status: 'not-found' };
@@ -187,42 +200,46 @@ export async function recoverOwnerAccountGmail(
   const nextEpoch = snap.currentEpoch + 1;
   const newIdentityId = crypto.randomUUID();
   const eventId = crypto.randomUUID();
+  const h = admin.sessionHash;
 
   const stmts = [
-    controlDb.prepare('DELETE FROM platform_shop_owner_sessions WHERE shop_id = ?').bind(shopId),
+    controlDb.prepare(`DELETE FROM platform_shop_owner_sessions WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
+      .bind(shopId, h),
     controlDb.prepare(`
       UPDATE platform_shop_trusted_devices
       SET status = 'Revoked', revoked_at_ms = ?
-      WHERE shop_id = ? AND status = 'Active'
-    `).bind(nowMs, shopId),
+      WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+    `).bind(nowMs, shopId, h),
     controlDb.prepare(`
       UPDATE platform_owner_quick_pins
       SET status = 'Revoked', updated_at_ms = ?
-      WHERE shop_id = ? AND status = 'Active'
-    `).bind(nowMs, shopId),
+      WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+    `).bind(nowMs, shopId, h),
     controlDb.prepare(`
       UPDATE platform_owner_identities
       SET status = 'Revoked', revoked_at_ms = ?
-      WHERE shop_id = ? AND status = 'Active'
-    `).bind(nowMs, shopId),
+      WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+    `).bind(nowMs, shopId, h),
     controlDb.prepare(`
       INSERT INTO platform_owner_identities(
         identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms
       )
-      VALUES (?, ?, 'google_gmail', ?, ?, 'Active', ?, ?)
+      SELECT ?, ?, 'google_gmail', ?, ?, 'Active', ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
       ON CONFLICT(identity_type, identity_key, shop_id) DO UPDATE SET
         status = 'Active',
         revoked_at_ms = NULL,
         security_epoch = excluded.security_epoch,
         mobile_key = COALESCE(excluded.mobile_key, platform_owner_identities.mobile_key)
-    `).bind(newIdentityId, shopId, cleanGmail, snap.mobileKey, nextEpoch, nowMs),
+      WHERE ${ADMIN_EXISTS_SQL}
+    `).bind(newIdentityId, shopId, cleanGmail, snap.mobileKey, nextEpoch, nowMs, h, h),
     controlDb.prepare(`
       INSERT INTO platform_owner_recovery_events(
         event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
         new_security_epoch, reason, created_at_ms
       )
-      VALUES (?, ?, 'RECOVER_OWNER_GMAIL', ?, ?, ?, ?, ?, ?)
-    `).bind(eventId, shopId, admin.subject, snap.previousGmail, cleanGmail, nextEpoch, reason.trim(), nowMs),
+      SELECT ?, ?, 'RECOVER_OWNER_GMAIL', f.subject, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+      RETURNING event_id
+    `).bind(eventId, shopId, snap.previousGmail, cleanGmail, nextEpoch, reason.trim(), nowMs, h),
   ];
 
   if (snap.hasApprovalRow) {
@@ -230,12 +247,13 @@ export async function recoverOwnerAccountGmail(
       controlDb.prepare(`
         UPDATE platform_owner_gmail_approvals
         SET email = ?, approved_by_subject = ?, approved_at_ms = ?
-        WHERE shop_id = ?
-      `).bind(cleanGmail, admin.subject, nowMs, shopId),
+        WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}
+      `).bind(cleanGmail, admin.subject, nowMs, shopId, h),
     );
   }
 
-  await controlDb.batch(stmts);
+  const results = await controlDb.batch(stmts);
+  if (results[5]?.results?.length !== 1) return { status: 'denied' };
 
   let emailResult = { sent: false, skipped: true, provider: 'disabled' };
   const loginOrigin = env?.OWNER_AUTH_ORIGIN || '';

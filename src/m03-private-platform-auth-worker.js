@@ -330,12 +330,12 @@ app.post('/api/platform/auth/recovery/finish',limitIngress,limitBody,async c=>{
   return c.json({recoveryCompleted:true,codes:result.codes});
 });
 
-app.get('/api/platform/auth/session',async c=>{
+app.get('/api/platform/auth/session',limitIngress,async c=>{
   const session=await validatePlatformSuperAdminSession(c.env.CONTROL_DB,getCookie(c,SESSION_COOKIE));
   return session?signedIn(c):denied(c);
 });
 
-app.post('/api/platform/auth/logout',async c=>{
+app.post('/api/platform/auth/logout',limitIngress,async c=>{
   await signOutPlatformBrowser(c.env.CONTROL_DB,{
     sessionToken:getCookie(c,SESSION_COOKIE),browserToken:getCookie(c,CHALLENGE_COOKIE),
   });
@@ -396,11 +396,11 @@ async function directoryGate(c,next){
   await next();
 }
 
-app.get('/api/platform/shops/list',directoryGate,async c=>
+app.get('/api/platform/shops/list',limitIngress,directoryGate,async c=>
   localProvisioningResponse(c,hostedShopServiceEnabled(c.env)
     ?await listHostedShopSetups(c.env,getCookie(c,SESSION_COOKIE))
     :await listLocalProvisioning(c.env.CONTROL_DB,getCookie(c,SESSION_COOKIE))));
-app.get('/api/platform/shops/setup/:operationId',localProvisioningGate,async c=>
+app.get('/api/platform/shops/setup/:operationId',limitIngress,localProvisioningGate,async c=>
   localProvisioningResponse(c,hostedShopServiceEnabled(c.env)
     ?await readHostedShopSetup(c.env,getCookie(c,SESSION_COOKIE),c.req.param('operationId'))
     :await readLocalProvisioning(c.env.CONTROL_DB,getCookie(c,SESSION_COOKIE),

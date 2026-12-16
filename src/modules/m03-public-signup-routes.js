@@ -11,6 +11,8 @@
  * - Anti-bombing & anti-enumeration on `POST /api/owner/recovery/otp/send` (emails only approved owners).
  * - Optional Cloudflare Turnstile (`TURNSTILE_SECRET` + `TURNSTILE_SITE_KEY`) & honeypot bot trap.
  * - Dedicated strict rate limiter (`OWNER_OTP_LIMITER` / `OWNER_SIGNUP_INGRESS`) per IP + target key.
+ * - Allowlisted `SHOP_POOL_01..09` binding resolution and physical `shop_identity` attestation on
+ *   all multi-shop staff lookup, code issuance, and simplified password activation queries.
  *
  * Signup routes remain 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  */
@@ -42,6 +44,7 @@ import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
 const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
 const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
+const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 
 const BASE_SIGNUP_PAGE_CSP = [
   "default-src 'none'",
@@ -119,6 +122,48 @@ function normalizeBdMobile(raw) {
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
 }
 
+function resolveAllowlistedShopDb(env, row) {
+  if (!env || !row || typeof row.shop_id !== 'string') return null;
+  const rawBinding = typeof row.binding_key === 'string' ? row.binding_key.trim() : '';
+  if (rawBinding) {
+    if (!POOL_BINDING_RE.test(rawBinding) || !Object.hasOwn(env, rawBinding)) {
+      return null;
+    }
+    const poolDb = env[rawBinding];
+    return typeof poolDb?.prepare === 'function' ? poolDb : null;
+  }
+  const pilotDb = env.PLATFORM_PILOT_DB || env.PILOT_SHOP_DB;
+  if (typeof pilotDb?.prepare !== 'function') return null;
+  if (typeof env.PLATFORM_PILOT_SHOP_ID === 'string' && env.PLATFORM_PILOT_SHOP_ID &&
+      row.shop_id !== env.PLATFORM_PILOT_SHOP_ID) {
+    return null;
+  }
+  if (typeof env.PLATFORM_PILOT_D1_ID === 'string' && env.PLATFORM_PILOT_D1_ID &&
+      typeof row.database_id === 'string' && row.database_id !== env.PLATFORM_PILOT_D1_ID) {
+    return null;
+  }
+  return pilotDb;
+}
+
+async function verifyPhysicalShopIdentity(shopDb, { shopId, databaseId, databaseMarker }) {
+  if (typeof shopDb?.prepare !== 'function' || !shopId || !databaseId || !databaseMarker) {
+    return false;
+  }
+  try {
+    const identity = await shopDb.prepare(
+      'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1',
+    ).first();
+    return Boolean(
+      identity &&
+      identity.shop_id === shopId &&
+      identity.database_id === databaseId &&
+      identity.database_marker === databaseMarker,
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function hasActiveStaffMobile(shopDb, phoneKey) {
   if (!shopDb?.prepare || !phoneKey) return false;
   const intlPlus = `+88${phoneKey}`;
@@ -141,7 +186,7 @@ async function resolveAuthenticatedOwnerShop(c) {
   const tokenHash = await hashOpaqueSessionToken(token).catch(() => null);
   if (!tokenHash) return null;
   const row = await c.env.CONTROL_DB.prepare(`
-    SELECT s.shop_id, r.display_name, p.binding_key
+    SELECT s.shop_id, b.database_id, b.database_marker, r.display_name, p.binding_key
     FROM platform_shop_owner_sessions s
     JOIN platform_shop_owner_access a ON a.shop_id = s.shop_id AND a.enabled = 1
     JOIN platform_shop_bindings b ON b.shop_id = s.shop_id
@@ -151,12 +196,18 @@ async function resolveAuthenticatedOwnerShop(c) {
     LIMIT 1
   `).bind(tokenHash).first().catch(() => null);
   if (!row?.shop_id) return null;
-  const shopDb = row.binding_key
-    ? c.env?.[row.binding_key]
-    : (c.env?.PLATFORM_PILOT_DB || c.env?.PILOT_SHOP_DB);
-  if (!shopDb?.prepare) return null;
+  const shopDb = resolveAllowlistedShopDb(c.env, row);
+  if (!shopDb) return null;
+  const verified = await verifyPhysicalShopIdentity(shopDb, {
+    shopId: String(row.shop_id),
+    databaseId: String(row.database_id || ''),
+    databaseMarker: String(row.database_marker || ''),
+  });
+  if (!verified) return null;
   return {
     shopId: String(row.shop_id),
+    databaseId: String(row.database_id),
+    databaseMarker: String(row.database_marker),
     shopName: String(row.display_name || 'HisabIQ Shop'),
     shopDb,
   };
@@ -167,7 +218,7 @@ async function resolveStaffShopsByMobile(env, phoneKey) {
   const seen = new Set();
   if (env?.CONTROL_DB?.prepare) {
     const listed = await env.CONTROL_DB.prepare(`
-      SELECT b.shop_id, r.display_name, p.binding_key
+      SELECT b.shop_id, b.database_id, b.database_marker, r.display_name, p.binding_key
       FROM platform_shop_bindings b
       JOIN platform_shop_reservations r ON r.shop_id = b.shop_id
       LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
@@ -176,14 +227,20 @@ async function resolveStaffShopsByMobile(env, phoneKey) {
       LIMIT 100
     `).all().catch(() => null);
     for (const row of listed?.results ?? []) {
-      const shopDb = row.binding_key
-        ? env?.[row.binding_key]
-        : (env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB);
-      if (!shopDb?.prepare || seen.has(row.shop_id)) continue;
+      const shopDb = resolveAllowlistedShopDb(env, row);
+      if (!shopDb || seen.has(row.shop_id)) continue;
+      const identityOk = await verifyPhysicalShopIdentity(shopDb, {
+        shopId: String(row.shop_id),
+        databaseId: String(row.database_id || ''),
+        databaseMarker: String(row.database_marker || ''),
+      });
+      if (!identityOk) continue;
       if (await hasActiveStaffMobile(shopDb, phoneKey)) {
         seen.add(row.shop_id);
         matches.push({
-          shopId: row.shop_id,
+          shopId: String(row.shop_id),
+          databaseId: String(row.database_id),
+          databaseMarker: String(row.database_marker),
           shopName: String(row.display_name || row.shop_id),
           shopDb,
         });
@@ -192,10 +249,20 @@ async function resolveStaffShopsByMobile(env, phoneKey) {
   }
   const pilotDb = env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB;
   const pilotId = env?.PLATFORM_PILOT_SHOP_ID || env?.PILOT_SHOP_ID;
-  if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim()) {
-    if (await hasActiveStaffMobile(pilotDb, phoneKey)) {
+  const pilotDbId = env?.PLATFORM_PILOT_D1_ID || '';
+  const pilotMarker = env?.PLATFORM_PILOT_MARKER || '';
+  if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim() &&
+      typeof pilotDbId === 'string' && pilotDbId && typeof pilotMarker === 'string' && pilotMarker) {
+    const identityOk = await verifyPhysicalShopIdentity(pilotDb, {
+      shopId: pilotId.trim(),
+      databaseId: pilotDbId,
+      databaseMarker: pilotMarker,
+    });
+    if (identityOk && await hasActiveStaffMobile(pilotDb, phoneKey)) {
       matches.push({
         shopId: pilotId.trim(),
+        databaseId: pilotDbId,
+        databaseMarker: pilotMarker,
         shopName: String(env?.PILOT_SHOP_NAME || 'Shop'),
         shopDb: pilotDb,
       });
@@ -785,11 +852,27 @@ export function registerPublicSignupRoutes(
         `UPDATE owner_staff_users
          SET password_hash = ?, auth_version = auth_version + 1, updated_at_ms = ?
          WHERE status = 'Active'
+           AND EXISTS(
+             SELECT 1 FROM shop_identity
+             WHERE singleton = 1 AND shop_id = ? AND database_id = ? AND database_marker = ?
+           )
            AND (
              mobile IN (?, ?, ?)
              OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
            )`,
-      ).bind(passwordHash, Date.now(), phoneKey, intlPlus, intlNoPlus, phoneKey, intlPlus, intlNoPlus).run();
+      ).bind(
+        passwordHash,
+        Date.now(),
+        target.shopId,
+        target.databaseId,
+        target.databaseMarker,
+        phoneKey,
+        intlPlus,
+        intlNoPlus,
+        phoneKey,
+        intlPlus,
+        intlNoPlus,
+      ).run();
 
       if ((updated?.meta?.changes ?? 0) < 1) {
         return c.json({ success: false, message: 'Could not update staff password.' }, 500);

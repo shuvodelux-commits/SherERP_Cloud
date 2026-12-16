@@ -314,13 +314,25 @@ test('Issue #867 RED/GREEN: Owner issues 15m single-use activation code, staff s
       { authenticated: false },
     );
 
-    // Legacy sha256: reset cannot be used as PBKDF2 login credential
-    assert.equal((await resetOwnerUserPassword(h.scope, { token: h.token, userId: invited.userId, password: 'LegacyPassword123' })).status, 'updated');
+    // Owner password reset stores modern PBKDF2-SHA256 hash and allows login with the new password
+    assert.equal((await resetOwnerUserPassword(h.scope, { token: h.token, userId: invited.userId, password: 'ModernResetPass2026!' })).status, 'updated');
+    const resetHashRow = h.sqlite.prepare('SELECT password_hash FROM owner_staff_users WHERE user_id=?').get(invited.userId);
+    assert.match(resetHashRow.password_hash, /^pbkdf2\$210000\$[0-9a-f]{48}\$[0-9a-f]{64}$/);
+    const afterReset = await loginOwnerStaff(
+      h.scope,
+      { selectedShopId: h.scope.shopId, mobile: '01712345678', password: 'ModernResetPass2026!' },
+      { nowMs: loginNow + 12_000 },
+    );
+    assert.equal(afterReset.authenticated, true);
+
+    // Direct legacy sha256: hash row in D1 is still refused by PBKDF2 login verifier
+    h.sqlite.prepare('UPDATE owner_staff_users SET password_hash=? WHERE user_id=?')
+      .run('sha256:' + 'a'.repeat(64), invited.userId);
     assert.deepEqual(
       await loginOwnerStaff(
         h.scope,
-        { selectedShopId: h.scope.shopId, mobile: '01712345678', password: 'LegacyPassword123' },
-        { nowMs: loginNow + 12_000 },
+        { selectedShopId: h.scope.shopId, mobile: '01712345678', password: 'ModernResetPass2026!' },
+        { nowMs: loginNow + 13_000 },
       ),
       { authenticated: false },
     );

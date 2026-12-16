@@ -105,20 +105,23 @@ test('Wave 17/18/19: staff shop resolver, owner-issued 6-digit staff code with s
   }
 
   const shop1Sql = new DatabaseSync(':memory:');
+  applySqlFile(shop1Sql, 'staging-migrations/shop-identity/0001_shop_identity.sql');
   applySqlFile(shop1Sql, 'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql');
   applySqlFile(shop1Sql, 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql');
 
   const shop2Sql = new DatabaseSync(':memory:');
+  applySqlFile(shop2Sql, 'staging-migrations/shop-identity/0001_shop_identity.sql');
   applySqlFile(shop2Sql, 'staging-migrations/shop-owner-write/0021_owner_staff_and_vendors.sql');
   applySqlFile(shop2Sql, 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql');
 
   const shop1Id = '11111111-1111-4111-8111-111111111111';
   const shop2Id = '22222222-2222-4222-8222-222222222222';
   const now = Date.now();
-  for (const [id, name, dbId, marker, binding] of [
-    [shop1Id, 'Hossain Hardware', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'SHOP_POOL_01'],
-    [shop2Id, 'Shermohammad Sanitary', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2', 'SHOP_POOL_02'],
+  for (const [id, name, dbId, marker, binding, shopSql] of [
+    [shop1Id, 'Hossain Hardware', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'SHOP_POOL_01', shop1Sql],
+    [shop2Id, 'Shermohammad Sanitary', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2', 'SHOP_POOL_02', shop2Sql],
   ]) {
+    shopSql.prepare('INSERT INTO shop_identity VALUES (1,?,?,?)').run(id, dbId, marker);
     controlSql.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
       .run(id, crypto.randomUUID(), name, 'admin-test', now);
     controlSql.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')

@@ -6,8 +6,10 @@
  *
  * Security invariants:
  * - Unknown `/api/owner/*` paths fail closed (`ownerOnly: true`).
- * - Owner-only security/admin endpoints (Owner Google auth, Quick-PIN/trusted
- *   devices, Support audit, Delete Engine, Staff invite/reissue) are NEVER
+ * - Owner-only security/admin/financial-integrity endpoints (Owner Google auth,
+ *   Quick-PIN/trusted devices, Support audit, Delete/Edit Engine, Staff invites,
+ *   audit event writes, recycle-bin restore, historical FIFO cost corrections,
+ *   party/supplier opening balances, and supplier cash payouts) are NEVER
  *   accessible to Staff sessions — even `Administrator` staff.
  * - Module-scoped endpoints require an active, unrevoked Shop D1 staff session
  *   whose role grants the required module + action (`view` | `add` | `edit` | `delete`).
@@ -33,7 +35,7 @@ const MODULE_ALIASES = Object.freeze({
   vendors: ['vendors', 'parties'],
   reports: ['reports', 'analytics', 'daybook'],
   daybook: ['daybook', 'reports', 'cash'],
-  audit: ['audit', 'reports', 'settings'],
+  audit: ['audit'],
   settings: ['settings'],
   users: ['users', 'team', 'settings'],
   roles: ['roles', 'team', 'settings'],
@@ -49,6 +51,7 @@ const OWNER_ONLY_PREFIXES = Object.freeze([
   '/api/owner/edit-engine',
   '/api/owner/users/invite',
   '/api/owner/users/reissue-invite',
+  '/api/owner/products/lots/correct-cost',
 ]);
 
 /**
@@ -175,12 +178,16 @@ export function resolveStaffRouteRequirement(method, pathname) {
     return { ownerOnly: false, module: 'customers', action: isRead ? 'view' : 'add' };
   }
   if (path === '/api/owner/suppliers' || path.startsWith('/api/owner/suppliers/')) {
+    if (path.endsWith('/opening') || path.endsWith('/cash-pay')) {
+      return { ownerOnly: true, module: null, action: null };
+    }
     if (path.endsWith('/update') || path.endsWith('/status')) {
       return { ownerOnly: false, module: 'suppliers', action: 'edit' };
     }
     return { ownerOnly: false, module: 'suppliers', action: isRead ? 'view' : 'add' };
   }
   if (path === '/api/owner/parties' || path.startsWith('/api/owner/parties/')) {
+    if (path.endsWith('/opening')) return { ownerOnly: true, module: null, action: null };
     if (path.endsWith('/delete')) return { ownerOnly: false, module: 'parties', action: 'delete' };
     if (path.endsWith('/update') || path.endsWith('/status')) {
       return { ownerOnly: false, module: 'parties', action: 'edit' };
@@ -223,14 +230,14 @@ export function resolveStaffRouteRequirement(method, pathname) {
     return { ownerOnly: false, module: 'reports', action: 'view' };
   }
   if (path.startsWith('/api/owner/audit/')) {
-    if (path === '/api/owner/audit/events') return { ownerOnly: false, module: 'audit', action: 'add' };
+    if (path === '/api/owner/audit/events') return { ownerOnly: true, module: null, action: null };
     return { ownerOnly: false, module: 'audit', action: 'view' };
   }
   if (path === '/api/owner/recycle-bin') {
     return { ownerOnly: false, module: 'audit', action: 'view' };
   }
   if (path === '/api/owner/recycle-bin/restore') {
-    return { ownerOnly: false, module: 'audit', action: 'edit' };
+    return { ownerOnly: true, module: null, action: null };
   }
 
   // Settings & Invoice Profile

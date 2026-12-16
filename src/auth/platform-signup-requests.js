@@ -416,7 +416,7 @@ export async function bootstrapApprovedPoolShop(env, sessionToken, { shopId } = 
   };
 }
 
-/** Super Admin only: rejects a PENDING signup with an optional reason. */
+/** Super Admin only: rejects a PENDING signup with an optional reason (SQL-fenced against session revocation). */
 export async function rejectBusinessSignup(controlDb, sessionToken, { signupId, reason = '', nowMs = Date.now() } = {}) {
   if (typeof controlDb?.prepare !== 'function') return { status: 'unavailable' };
   if (typeof signupId !== 'string' || !UUID_RE.test(signupId) ||
@@ -435,8 +435,9 @@ export async function rejectBusinessSignup(controlDb, sessionToken, { signupId, 
     UPDATE platform_signup_requests
     SET status = 'REJECTED', rejection_reason = ?, reviewed_by_subject = ?, reviewed_at_ms = ?
     WHERE signup_id = ? AND status = 'PENDING'
+      AND EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})
     RETURNING signup_id
-  `).bind(reason.trim(), admin.subject, nowMs, signupId).first();
+  `).bind(reason.trim(), admin.subject, nowMs, signupId, sessionHash).first();
 
   if (!updated?.signup_id) {
     return { status: 'not-found', message: 'Pending signup not found or already reviewed.' };
