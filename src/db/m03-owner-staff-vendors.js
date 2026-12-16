@@ -1,10 +1,11 @@
 /**
  * M03/M04/M08 Owner Staff Users, Roles & Vendors D1 adapter.
  * Enforces SQL-time shop_identity + shop_owner_write_grant authority, protects
- * the last active Administrator, hashes staff passwords via Web Crypto, and
+ * the last active Administrator, hashes staff passwords via PBKDF2-SHA256, and
  * preserves strictly gross Vendor payable/receivable balances.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
@@ -105,10 +106,7 @@ async function authContext(scope, token) {
 }
 
 async function hashStaffPassword(password) {
-  if (typeof password !== 'string' || password.length < 6 || password.length > 128) return null;
-  const bytes = new TextEncoder().encode('shererp-staff-v1:' + password);
-  const hash = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
-  return 'sha256:' + Array.from(hash, b => b.toString(16).padStart(2, '0')).join('');
+  return hashOwnerStaffPassword(password);
 }
 
 // --- Roles (5) ---
@@ -286,7 +284,7 @@ export async function createOwnerUser(scope, { token, payload } = {}) {
   const role = cleanText(payload?.role ?? payload?.roleName, 80);
   const pwHash = await hashStaffPassword(payload?.password);
   if (!name || !mobile || mobile.replace(/\D/g, '').length < 7 || !role || !pwHash) {
-    return { status: 'invalid', message: 'Valid name, mobile (7+ digits), role, and password (6+ chars) are required.' };
+    return { status: 'invalid', message: 'Valid name, mobile (7+ digits), role, and password (8+ chars) are required.' };
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
@@ -332,7 +330,7 @@ export async function updateOwnerUser(scope, { token, userId, payload } = {}) {
 export async function resetOwnerUserPassword(scope, { token, userId, password } = {}) {
   if (typeof userId !== 'string' || !ID_RE.test(userId)) return { status: 'invalid', message: 'Invalid user ID.' };
   const pwHash = await hashStaffPassword(password);
-  if (!pwHash) return { status: 'invalid', message: 'Password must be 6 to 128 characters.' };
+  if (!pwHash) return { status: 'invalid', message: 'Password must be 8 to 1024 characters.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
@@ -742,7 +740,7 @@ export async function recordOwnerVendorEntry(scope, {
       condBinds.push(it.productId);
     }
   }
-  condClauses.push(AUTH);
+  condClauses.push(auth.sql);
   condBinds.push(...auth.bindings);
 
   const stmts = [

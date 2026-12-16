@@ -3,6 +3,7 @@
  * Flag-gated fail-closed (404 when off); zero URL query string parsing.
  */
 import { bodyLimit } from 'hono/body-limit';
+import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.js';
 import {
   commitOwnerBulkImport,
   previewOwnerBulkImport,
@@ -66,6 +67,14 @@ export function registerOwnerImportDraftsRoutes(
     if (!ctx) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    if (ctx.isStaff === true && body.importKind === 'parties' &&
+        !hasStaffModulePermission(ctx.staffSession, 'parties', 'view')) {
+      return c.json({
+        success: false,
+        code: 'STAFF_PERMISSION_DENIED',
+        message: 'Staff role does not have permission to import or preview parties.',
+      }, 403);
+    }
     try {
       const res = await previewOwnerBulkImport(ctx.scope.shopDb, body);
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
@@ -81,6 +90,14 @@ export function registerOwnerImportDraftsRoutes(
     if (!ctx || !ctx.token) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    if (ctx.isStaff === true && body.importKind === 'parties' &&
+        !hasStaffModulePermission(ctx.staffSession, 'parties', 'add')) {
+      return c.json({
+        success: false,
+        code: 'STAFF_PERMISSION_DENIED',
+        message: 'Staff role does not have permission to import parties.',
+      }, 403);
+    }
     try {
       const res = await commitOwnerBulkImport(ctx.scope, {
         token: ctx.token,
