@@ -71,9 +71,9 @@ export function ProfitReport({ core, period }: { core: ReportsCore; period: Peri
           <div className="relative h-[230px]">
             <ResponsiveContainer width="100%" height="100%">
               <ScatterChart margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
-                <CartesianGrid stroke="#E3E8EE" />
-                <XAxis type="number" dataKey="revenue" name="Sales" tickFormatter={takaCompact} tick={{ fontSize: 11, fill: '#5A6B80' }} tickLine={false} axisLine={false} />
-                <YAxis type="number" dataKey="margin" name="Margin" unit="%" tick={{ fontSize: 11, fill: '#5A6B80' }} tickLine={false} axisLine={false} width={40} />
+                <CartesianGrid stroke="rgb(var(--color-border))" />
+                <XAxis type="number" dataKey="revenue" name="Sales" tickFormatter={takaCompact} tick={{ fontSize: 11, fill: 'rgb(var(--color-ink-500))' }} tickLine={false} axisLine={false} />
+                <YAxis type="number" dataKey="margin" name="Margin" unit="%" tick={{ fontSize: 11, fill: 'rgb(var(--color-ink-500))' }} tickLine={false} axisLine={false} width={40} />
                 <ZAxis type="number" dataKey="profit" range={[40, 600]} />
                 <ReferenceLine y={c.margin ?? 0} stroke="#B7C2CF" strokeDasharray="4 4" />
                 <Tooltip

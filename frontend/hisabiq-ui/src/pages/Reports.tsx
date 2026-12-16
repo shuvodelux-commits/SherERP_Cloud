@@ -243,24 +243,26 @@ export function Reports() {
 
  return <div className="mx-auto max-w-[1440px] space-y-4" data-report-workspace="">
   <PageHeader title={reviewWorkspace?'Business Review':'Reports'} titleBn={reviewWorkspace?'ব্যবসা পর্যালোচনা':'রিপোর্ট'} description={reviewWorkspace?'Monthly and yearly internal audit reports from recorded sources.':'Understand your business. Decide what to buy, collect and improve.'} descriptionBn={reviewWorkspace?'মাসিক ও বার্ষিক অভ্যন্তরীণ অডিট রিপোর্ট':'ব্যবসার অবস্থা বুঝুন। কী কিনবেন, কত আদায় করবেন ও কোথায় উন্নতি করবেন ঠিক করুন।'} actions={<>
-   <Button variant="outline" onClick={()=>{const next=new URLSearchParams(params);if(reviewWorkspace)next.delete('workspace');else next.set('workspace','business-review');setParams(next);}}>
+   <Button size="sm" variant="outline" onClick={()=>{const next=new URLSearchParams(params);if(reviewWorkspace)next.delete('workspace');else next.set('workspace','business-review');setParams(next);}}>
     <FileText className="size-4" aria-hidden="true"/>{reviewWorkspace?text('Back to reports','রিপোর্টে ফিরুন'):text('Audit report','অডিট রিপোর্ট')}
    </Button>
    {!reviewWorkspace&&<>
-   <Button variant="outline" onClick={()=>{setRefresh(v=>v+1);toast(liveMode ? text('Live D1 reports refreshed.','লাইভ D1 রিপোর্ট হালনাগাদ হয়েছে।') : text('Preview records refreshed.','প্রিভিউ রেকর্ড আবার পড়া হয়েছে।'));}} aria-label={text('Refresh reports','রিপোর্ট হালনাগাদ')}><RefreshCw className="size-4" aria-hidden="true"/></Button>
-   <Button variant="outline" onClick={()=>setDialog('save')}><BookmarkPlus className="size-4" aria-hidden="true"/>{text('Save view','ভিউ সংরক্ষণ')}</Button>
-   <Button variant="outline" disabled={!!definition.unavailable && !liveAccountingUnlocked} onClick={()=>print()}><Printer className="size-4" aria-hidden="true"/>{text('Print report','রিপোর্ট প্রিন্ট')}</Button>
-   <Button disabled={!!definition.unavailable && !liveAccountingUnlocked} onClick={exportCsv}><ArrowDownToLine className="size-4" aria-hidden="true"/>{text('Export CSV','সিএসভি নামান')}</Button>
+   <Button size="sm" variant="outline" onClick={()=>{setRefresh(v=>v+1);toast(liveMode ? text('Reports refreshed.','রিপোর্ট হালনাগাদ হয়েছে।') : text('Preview records refreshed.','প্রিভিউ রেকর্ড আবার পড়া হয়েছে।'));}} aria-label={text('Refresh reports','রিপোর্ট হালনাগাদ')}><RefreshCw className="size-4" aria-hidden="true"/></Button>
+   <Button size="sm" variant="outline" onClick={()=>setDialog('save')}><BookmarkPlus className="size-4" aria-hidden="true"/>{text('Save view','ভিউ সংরক্ষণ')}</Button>
+   <Button size="sm" variant="outline" disabled={!!definition.unavailable && !liveAccountingUnlocked} onClick={()=>print()}><Printer className="size-4" aria-hidden="true"/>{text('Print report','রিপোর্ট প্রিন্ট')}</Button>
+   <Button size="sm" disabled={!!definition.unavailable && !liveAccountingUnlocked} onClick={exportCsv}><ArrowDownToLine className="size-4" aria-hidden="true"/>{text('Export CSV','সিএসভি নামান')}</Button>
   </>}
   </>}/>
   {reviewWorkspace?<BusinessReview data={data}/>:<>
-  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-500">
-   <div className="flex flex-wrap items-center gap-2">
-    <StatusBadge tone={liveMode ? 'success' : 'info'}>{liveMode ? text('Live D1','লাইভ D1') : text('Demo data','ডেমো তথ্য')}</StatusBadge>
-    <p>{liveMode ? text('Authoritative Cloudflare D1 shop records','সার্ভারে সংরক্ষিত প্রকৃত দোকানের হিসাব') : text('Current in-browser records · not live accounting','বর্তমান ব্রাউজারের রেকর্ড · লাইভ হিসাব নয়')}</p>
+  {!liveMode && (
+   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-500">
+    <div className="flex flex-wrap items-center gap-2">
+     <StatusBadge tone="info">{text('Demo data','ডেমো তথ্য')}</StatusBadge>
+     <p>{text('Current in-browser records · not live accounting','বর্তমান ব্রাউজারের রেকর্ড · লাইভ হিসাব নয়')}</p>
+    </div>
+    <span>{text('Asia/Dhaka','ঢাকার সময়')} · {data.asOf}</span>
    </div>
-   <span>{text('Asia/Dhaka','ঢাকার সময়')} · {data.asOf}</span>
-  </div>
+  )}
   {storageWarning&&<p role="status" className="text-xs text-warning">{storageWarning}</p>}
 
   <div className="flex min-w-0 items-center border-b border-border" data-reports-main-tabs="">
@@ -284,7 +286,7 @@ export function Reports() {
   <div className={'grid min-w-0 gap-4 '+(!isOverviewTab?'lg:grid-cols-[215px_minmax(0,1fr)]':'')}>
    {!isOverviewTab&&<div className="hidden min-w-0 lg:block"><WorkspaceLibrary title={text('Report library','রিপোর্টের তালিকা')} searchLabel={text('Find a report','রিপোর্ট খুঁজুন')} placeholder={text('Find a report…','রিপোর্ট খুঁজুন…')} search={librarySearch} onSearch={setLibrarySearch} footer={text('33 reports · detailed sources, saved views and exports.','৩৩টি রিপোর্ট · মূল তথ্য, সংরক্ষিত ভিউ ও রপ্তানি।')}>
     {!librarySearch&&<p className="px-2 py-1 text-[11px] text-ink-500">{text(MAIN_REPORT_TABS.find(g=>g.id===activeMainTab)!.en,MAIN_REPORT_TABS.find(g=>g.id===activeMainTab)!.bn)}</p>}
-    <nav className="space-y-0.5">{library.map(r=><button key={r.id} type="button" aria-current={r.id===definition.id?'page':undefined} onClick={()=>{selectReport(r.id);setLibrarySearch('');}} className={'flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary '+(r.id===definition.id?'bg-teal-50 font-medium text-teal-700':'text-ink-600 hover:bg-ink-50')}><span className="min-w-0 flex-1 truncate">{text(r.en,r.bn)}</span>{r.unavailable&&!(liveMode&&(r.id==='profit-loss'||r.id==='balance-sheet'))&&<Info className="size-3 shrink-0 text-ink-400" aria-label={text('Needs source data','মূল তথ্য দরকার')}/>}</button>)}</nav>
+    <nav className="space-y-0.5">{library.map(r=><button key={r.id} type="button" aria-current={r.id===definition.id?'page':undefined} onClick={()=>{selectReport(r.id);setLibrarySearch('');}} className={'flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary '+(r.id===definition.id?'bg-primary/10 font-medium text-primary':'text-ink-600 hover:bg-ink-50')}><span className="min-w-0 flex-1 truncate">{text(r.en,r.bn)}</span>{r.unavailable&&!(liveMode&&(r.id==='profit-loss'||r.id==='balance-sheet'))&&<Info className="size-3 shrink-0 text-ink-400" aria-label={text('Needs source data','মূল তথ্য দরকার')}/>}</button>)}</nav>
     {!library.length&&<p className="p-2 text-xs text-ink-500">{text('No matching reports.','মিলে এমন রিপোর্ট নেই।')}</p>}
    </WorkspaceLibrary></div>}
    <section className="flex min-w-0 flex-col gap-4">
@@ -297,25 +299,22 @@ export function Reports() {
      <>
       <ReportToolbar definition={definition} filters={filters} options={rawOptions} onChange={update} onColumns={()=>setDialog('columns')} onSaved={()=>setDialog('saved')} asOf={data.asOf}/>
       <section className="rounded-xl border border-border bg-card p-5 shadow-card space-y-4" data-d1-profit-loss="">
-       <div className="flex items-center justify-between gap-2">
-        <div>
-         <h3 className="text-base font-semibold text-ink">{text('Authoritative Profit & Loss Statement','প্রকৃত লাভ-ক্ষতির বিবরণী')}</h3>
-         <p className="text-xs text-ink-500">{formatRange(filters)} · {text('Computed on Cloudflare D1 in integer paisa','ক্লাউডফ্লেয়ার D1 থেকে নির্ভুল হিসাব')}</p>
-        </div>
-        <StatusBadge tone="success">{text('Live D1','লাইভ D1')}</StatusBadge>
+       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-3">
+        <h3 className="text-base font-semibold text-ink">{text('Profit & Loss Statement','লাভ-ক্ষতির বিবরণী')}</h3>
+        <p className="text-xs text-ink-500">{formatRange(filters)}</p>
        </div>
        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {([
-         [text('Gross Sales','মোট বিক্রয়'), numField(d1Totals, 'grossSales') ?? 0],
-         [text('Net Revenue','নিট আয়'), numField(d1Totals, 'netRevenue') ?? 0],
-         [text('COGS','পণ্যের খরচ'), numField(d1Totals, 'cogs') ?? 0],
-         [text('Gross Profit','মোট লাভ'), numField(d1Totals, 'grossProfit') ?? 0],
-         [text('Expenses','পরিচালন খরচ'), numField(d1Totals, 'expenses') ?? 0],
-         [text('Net Profit','নিট লাভ'), numField(d1Totals, 'netProfit') ?? 0],
-        ] as const).map(([label, val]) => (
-         <div key={label} className="rounded-lg border border-border bg-ink-50/40 p-3">
-          <dt className="text-[11px] text-ink-500">{label}</dt>
-          <dd className={`mt-1 text-base font-semibold ${val < 0 ? 'text-danger' : 'text-ink'}`}>{val < 0 ? '−' : ''}{taka(Math.abs(val))}</dd>
+         [text('Gross Sales','মোট বিক্রয়'), numField(d1Totals, 'grossSales') ?? 0, false],
+         [text('Net Revenue','নিট আয়'), numField(d1Totals, 'netRevenue') ?? 0, false],
+         [text('COGS','পণ্যের খরচ'), numField(d1Totals, 'cogs') ?? 0, false],
+         [text('Gross Profit','মোট লাভ'), numField(d1Totals, 'grossProfit') ?? 0, true],
+         [text('Expenses','পরিচালন খরচ'), numField(d1Totals, 'expenses') ?? 0, false],
+         [text('Net Profit','নিট লাভ'), numField(d1Totals, 'netProfit') ?? 0, true],
+        ] as const).map(([label, val, highlightPositive]) => (
+         <div key={label} className="rounded-xl border border-border bg-card px-3.5 py-3 shadow-card">
+          <dt className="text-[12px] text-ink-500">{label}</dt>
+          <dd className={`mt-1 text-base font-semibold tabular-nums ${val < 0 ? 'text-danger' : highlightPositive && val > 0 ? 'text-success' : 'text-ink'}`}>{val < 0 ? '−' : ''}{taka(Math.abs(val))}</dd>
          </div>
         ))}
        </dl>
@@ -325,37 +324,34 @@ export function Reports() {
      <>
       <ReportToolbar definition={definition} filters={filters} options={rawOptions} onChange={update} onColumns={()=>setDialog('columns')} onSaved={()=>setDialog('saved')} asOf={data.asOf}/>
       <section className="rounded-xl border border-border bg-card p-5 shadow-card space-y-4" data-d1-balance-sheet="">
-       <div className="flex items-center justify-between gap-2">
-        <div>
-         <h3 className="text-base font-semibold text-ink">{text('Authoritative Balance Sheet','আর্থিক অবস্থার বিবরণী')}</h3>
-         <p className="text-xs text-ink-500">{text('As of','তারিখ পর্যন্ত')} {String(d1Report.data?.asOf ?? filters.to)} · {text('Cloudflare D1 integer-paisa snapshot','ক্লাউডফ্লেয়ার D1 নির্ভুল হিসাব')}</p>
-        </div>
-        <StatusBadge tone="success">{text('Live D1','লাইভ D1')}</StatusBadge>
+       <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-3">
+        <h3 className="text-base font-semibold text-ink">{text('Balance Sheet','আর্থিক অবস্থার বিবরণী')}</h3>
+        <p className="text-xs text-ink-500">{text('As of','তারিখ পর্যন্ত')} {String(d1Report.data?.asOf ?? filters.to)}</p>
        </div>
        <div className="grid gap-4 md:grid-cols-3">
-        <div className="rounded-lg border border-border p-4 space-y-2">
+        <div className="rounded-xl border border-border bg-ink-50/30 p-4 space-y-2.5">
          <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-500">{text('Assets','সম্পদ')}</h4>
-         <div className="flex justify-between text-sm"><span>{text('Cash','ক্যাশ')}</span><strong>{taka(numField(d1Assets, 'cash') ?? 0)}</strong></div>
-         <div className="flex justify-between text-sm"><span>{text('Bank','ব্যাংক')}</span><strong>{taka(numField(d1Assets, 'bank') ?? 0)}</strong></div>
-         <div className="flex justify-between text-sm"><span>{text('Mobile Banking','মোবাইল ব্যাংকিং')}</span><strong>{taka(numField(d1Assets, 'mobileBanking') ?? 0)}</strong></div>
-         <div className="flex justify-between text-sm"><span>{text('Inventory (at cost)','মজুত পণ্য (ক্রয়মূল্য)')}</span><strong>{taka(numField(d1Assets, 'inventory') ?? 0)}</strong></div>
-         <div className="flex justify-between border-t border-border pt-2 text-sm font-semibold"><span>{text('Total Assets','মোট সম্পদ')}</span><span>{taka(numField(d1Assets, 'total') ?? 0)}</span></div>
+         <div className="flex justify-between text-sm"><span className="text-ink-600">{text('Cash','ক্যাশ')}</span><strong className="tabular-nums">{taka(numField(d1Assets, 'cash') ?? 0)}</strong></div>
+         <div className="flex justify-between text-sm"><span className="text-ink-600">{text('Bank','ব্যাংক')}</span><strong className="tabular-nums">{taka(numField(d1Assets, 'bank') ?? 0)}</strong></div>
+         <div className="flex justify-between text-sm"><span className="text-ink-600">{text('Mobile Banking','মোবাইল ব্যাংকিং')}</span><strong className="tabular-nums">{taka(numField(d1Assets, 'mobileBanking') ?? 0)}</strong></div>
+         <div className="flex justify-between text-sm"><span className="text-ink-600">{text('Inventory (at cost)','মজুত পণ্য (ক্রয়মূল্য)')}</span><strong className="tabular-nums">{taka(numField(d1Assets, 'inventory') ?? 0)}</strong></div>
+         <div className="flex justify-between border-t border-border pt-2.5 text-sm font-semibold text-ink"><span>{text('Total Assets','মোট সম্পদ')}</span><span className="tabular-nums">{taka(numField(d1Assets, 'total') ?? 0)}</span></div>
         </div>
-        <div className="rounded-lg border border-border p-4 space-y-2">
+        <div className="rounded-xl border border-border bg-ink-50/30 p-4 space-y-2.5">
          <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-500">{text('Liabilities','দায়')}</h4>
-         <div className="flex justify-between text-sm"><span>{text('Outstanding Loans','বকেয়া ঋণ')}</span><strong>{taka(numField(d1Liabilities, 'outstandingLoan') ?? 0)}</strong></div>
-         <div className="flex justify-between border-t border-border pt-2 text-sm font-semibold"><span>{text('Total Liabilities','মোট দায়')}</span><span>{taka(numField(d1Liabilities, 'total') ?? 0)}</span></div>
+         <div className="flex justify-between text-sm"><span className="text-ink-600">{text('Outstanding Loans','বকেয়া ঋণ')}</span><strong className="tabular-nums">{taka(numField(d1Liabilities, 'outstandingLoan') ?? 0)}</strong></div>
+         <div className="flex justify-between border-t border-border pt-2.5 text-sm font-semibold text-ink"><span>{text('Total Liabilities','মোট দায়')}</span><span className="tabular-nums">{taka(numField(d1Liabilities, 'total') ?? 0)}</span></div>
         </div>
-        <div className="rounded-lg border border-border p-4 space-y-2">
+        <div className="rounded-xl border border-border bg-ink-50/30 p-4 space-y-2.5">
          <h4 className="text-xs font-semibold uppercase tracking-wide text-ink-500">{text('Equity','মূলধন')}</h4>
-         <div className="flex justify-between text-sm"><span>{text('Owner Capital','মালিকের মূলধন')}</span><strong>{taka(numField(d1Equity, 'ownerCapital') ?? 0)}</strong></div>
-         <div className="flex justify-between border-t border-border pt-2 text-sm font-semibold"><span>{text('Total Equity','মোট মূলধন')}</span><span>{taka(numField(d1Equity, 'total') ?? 0)}</span></div>
+         <div className="flex justify-between text-sm"><span className="text-ink-600">{text('Owner Capital','মালিকের মূলধন')}</span><strong className="tabular-nums">{taka(numField(d1Equity, 'ownerCapital') ?? 0)}</strong></div>
+         <div className="flex justify-between border-t border-border pt-2.5 text-sm font-semibold text-ink"><span>{text('Total Equity','মোট মূলধন')}</span><span className="tabular-nums">{taka(numField(d1Equity, 'total') ?? 0)}</span></div>
         </div>
        </div>
       </section>
      </>
     ) : definition.unavailable ? (
-     <section className="rounded-xl border border-border bg-card p-6">
+     <section className="rounded-xl border border-border bg-card p-6 shadow-card">
       <div className="mb-3 flex size-10 items-center justify-center rounded-lg bg-ink-50 text-ink-500"><Search className="size-5" aria-hidden="true"/></div>
       <h3 className="text-sm font-semibold text-ink"><StatusBadge tone="warning">{text('Source data required','মূল তথ্য দরকার')}</StatusBadge></h3><p className="mt-2 max-w-2xl text-sm leading-relaxed text-ink-600">{text(definition.unavailable.en,definition.unavailable.bn)}</p>
       <div className="mt-4 flex flex-wrap gap-2"><Button variant="outline" onClick={()=>selectReport('data-quality')}>{text('Review data completeness','তথ্যের পূর্ণতা দেখুন')}<ArrowRight className="size-4" aria-hidden="true"/></Button>{definition.id==='reconciliation'&&<Button onClick={()=>navigate('/app/reconciliation')}>{text('Open reconciliation','হিসাব মিলানো খুলুন')}</Button>}</div>
@@ -363,24 +359,7 @@ export function Reports() {
     ) : (
      <>
       <ReportToolbar definition={definition} filters={filters} options={rawOptions} onChange={update} onColumns={()=>setDialog('columns')} onSaved={()=>setDialog('saved')} asOf={data.asOf}/>
-      {liveMode && d1Totals && (
-       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-teal-200 bg-teal-50/50 px-3 py-2 text-xs text-teal-900" data-d1-report-summary="">
-        <span className="font-semibold">{text('D1 Verified Totals:','D1 নির্ভুল মোট:')}</span>
-        {numField(d1Totals, 'grossSales', 'totalSales', 'totalPurchases', 'totalValue') !== null && (
-         <span>{text('Total','মোট')}: <strong>{taka(numField(d1Totals, 'grossSales', 'totalSales', 'totalPurchases', 'totalValue') ?? 0)}</strong></span>
-        )}
-        {numField(d1Totals, 'netProfit', 'grossProfit') !== null && (
-         <span>{text('Profit','লাভ')}: <strong>{taka(numField(d1Totals, 'netProfit', 'grossProfit') ?? 0)}</strong></span>
-        )}
-        {numField(d1Totals, 'cashIn', 'totalIn') !== null && (
-         <span>{text('In','জমা')}: <strong>{taka(numField(d1Totals, 'cashIn', 'totalIn') ?? 0)}</strong></span>
-        )}
-        {numField(d1Totals, 'cashOut', 'totalOut') !== null && (
-         <span>{text('Out','খরচ')}: <strong>{taka(numField(d1Totals, 'cashOut', 'totalOut') ?? 0)}</strong></span>
-        )}
-       </div>
-      )}
-      {definition.id==='reorder'&&<section className="rounded-xl border border-border bg-card p-4">
+      {definition.id==='reorder'&&<section className="rounded-xl border border-border bg-card p-4 shadow-card">
        <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-sm font-semibold text-ink">{text('Buying assumptions','ক্রয়ের অনুমান')}</h3><p className="mt-1 text-xs text-ink-500">{text('Assumptions apply in each product’s base unit.','প্রতিটি পণ্যের মূল এককে এই অনুমান প্রযোজ্য।')}</p></div><Button variant="outline" disabled={!suggestedRows.length} onClick={downloadPurchaseList}><ArrowDownToLine className="size-4" aria-hidden="true"/>{text('Download purchase list','ক্রয়ের তালিকা নামান')}</Button></div>
        <div className="mt-3 grid grid-cols-2 gap-3 xl:grid-cols-5">{([
         {key:'leadDays',en:'Lead time (days)',bn:'ডেলিভারির সময় (দিন)'},{key:'reviewDays',en:'Review interval (days)',bn:'পরের পর্যালোচনা (দিন)'},{key:'safety',en:'Safety stock (base units)',bn:'সেফটি স্টক (মূল একক)'},{key:'pack',en:'Purchase pack (base units)',bn:'ক্রয়ের প্যাক (মূল একক)'},{key:'budget',en:'Budget (BDT)',bn:'বাজেট (টাকা)'}

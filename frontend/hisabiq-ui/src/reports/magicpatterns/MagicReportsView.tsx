@@ -1,6 +1,8 @@
-import { useCallback, useState } from 'react';
-import { CalendarDays } from 'lucide-react';
+import { useCallback, useRef, useState } from 'react';
+import { AppDateRangePicker } from '../../components/AppDateRangePicker';
 import { useUiCopy } from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
+import { validDay } from '../model';
 import type { ReportData, ReportFilters, ReportKey, ReportRow, ReportScreen } from '../types';
 import { useReportsCore } from './hooks/useReportsData';
 import { usePremiumInsights, defaultPremiumSettings } from './hooks/usePremiumInsights';
@@ -38,9 +40,11 @@ export function evidenceKey(screen:ReportScreen,label:string):ReportKey {
 }
 export function MagicReportsView({screen,data,filters,onFilters,onDetail,onReport,onScreen,scopeKey}:Props){
  const {text,language}=useUiCopy();
+ const liveMode=isSherErpLiveModeActive();
  const {core,period}=useReportsCore(data,filters);
  const [settings,setSettings]=useState(defaultPremiumSettings);
  const [manualRange,setManualRange]=useState(false);
+ const datePickerWrapRef=useRef<HTMLDivElement>(null);
  const insights=usePremiumInsights(core,settings);
  const evidence=useCallback((req:EvidenceRequest)=>{
   if(req.forecast || (screen==='cashflow'&&req.date&&req.date>data.asOf)){
@@ -60,26 +64,35 @@ export function MagicReportsView({screen,data,filters,onFilters,onDetail,onRepor
   evidence({report:evidenceKey(screen,label),label});
  },[evidence,onDetail,screen,settings]);
  const changePreset=(next:QuickReportPreset)=>{
-  if(next==='custom'){setManualRange(true);return;}
+  if(next==='custom'){
+   setManualRange(true);
+   requestAnimationFrame(()=>{
+    datePickerWrapRef.current?.querySelector<HTMLButtonElement>('[data-hisabiq-select]')?.click();
+   });
+   return;
+  }
   setManualRange(false);
   const resolved=resolveQuickReportRange(next,data.asOf,filters.from,filters.to);
   onFilters({...filters,from:resolved.from,to:resolved.to});
  };
  const preset:QuickReportPreset=manualRange?'custom':detectQuickReportPreset(filters.from,filters.to,data.asOf);
  return <div className="min-w-0 space-y-4" data-magic-patterns-reports={screen}>
-   <div className="flex flex-wrap items-center gap-2 text-xs text-ink-500" data-magic-period-strip="">
+   <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs text-ink-500 shadow-card" data-magic-period-strip="">
     {dateScreen.has(screen)?<>
-     <div className="flex flex-wrap items-center gap-2">
-      <CalendarDays className="size-4 shrink-0" aria-hidden="true"/>
-      <QuickPeriodPresetBar value={preset} onChange={changePreset} language={language==='Bangla'?'bn':'en'}/>
+     <QuickPeriodPresetBar value={preset} onChange={changePreset} language={language==='Bangla'?'bn':'en'}/>
+     <div ref={datePickerWrapRef} className="min-w-[210px] max-w-full">
+      <AppDateRangePicker
+       label={text('Report date range','রিপোর্টের সময়কাল')}
+       value={{from:validDay(filters.from)?filters.from:'',to:validDay(filters.to)?filters.to:''}}
+       onChange={next=>{
+        setManualRange(false);
+        onFilters({...filters,from:next.from,to:next.to});
+       }}
+      />
      </div>
-     {preset==='custom'&&<>
-      <input aria-label={text('From date','শুরুর তারিখ')} type="date" max={data.asOf} value={filters.from} className="h-9 rounded-lg border border-border bg-card px-2 text-[13px]" onChange={event=>onFilters({...filters,from:event.target.value})}/>
-      <input aria-label={text('To date','শেষ তারিখ')} type="date" max={data.asOf} value={filters.to} className="h-9 rounded-lg border border-border bg-card px-2 text-[13px]" onChange={event=>onFilters({...filters,to:event.target.value})}/>
-     </>}
-     <span>{longDate(period.from)} – {longDate(period.to)} · {text('previous-period comparison','আগের সময়ের তুলনা')}</span>
+     <span className="ml-auto text-[11px] text-ink-500">{text('Compared with previous period','আগের সময়ের সাথে তুলনা')}</span>
     </>:<span>{text("Today's position","আজকের অবস্থা")} · {text('As of','হালনাগাদ')} {longDate(core.ds.asOf)} · {text('recent 30 days of sales','শেষ ৩০ দিনের বিক্রয়')}</span>}
-    <span className="ml-auto text-[11px]">{text('Source: HisabIQ preview records','উৎস: হিসাবআইকিউ প্রিভিউ রেকর্ড')}</span>
+    {!liveMode && <span className="ml-auto text-[11px]">{text('Source: HisabIQ preview records','উৎস: হিসাবআইকিউ প্রিভিউ রেকর্ড')}</span>}
    </div>
    {screen==='cashflow'&&!core.ds.accounts.length&&<p role="status" className="rounded-lg border border-warning/20 bg-warning-bg p-2 text-xs text-warning">
     {text('Illustrative forecast: starting cash is assumed zero because reconciled account balances are unavailable. No real transaction is posted.','উদাহরণ পূর্বাভাস: যাচাই করা অ্যাকাউন্টের জের নেই, তাই শুরুর টাকা শূন্য ধরা হয়েছে। কোনো লেনদেন লেখা হয় না।')}
@@ -97,7 +110,7 @@ export function MagicReportsView({screen,data,filters,onFilters,onDetail,onRepor
     {screen==='customers'&&<CustomersReport core={core} period={period}/>}
    </KpiEvidenceContext.Provider></SourceEvidenceContext.Provider>
    <p className="text-xs text-ink-500">
-    <button type="button" className="text-primary hover:underline" onClick={()=>onReport(screen==='buying'?'reorder':screen==='advisor'?'collections':screen==='profit'?'product-profit':screen==='sales'?'sales-register':screen==='stock'?'stock':screen==='dues'?'receivables':screen==='money'?'cash-book':screen==='customers'?'customer-sales':'overview')}>{text('Full source report in library','সব মূল তথ্য রিপোর্ট লাইব্রেরিতে')}</button>
+    <button type="button" className="text-primary hover:underline" onClick={()=>onReport(screen==='buying'?'reorder':screen==='advisor'?'collections':screen==='profit'?'product-profit':screen==='sales'?'sales-register':screen==='stock'?'stock':screen==='dues'?'receivables':screen==='money'?'cash-book':screen==='customers'?'customer-sales':'sales-register')}>{text('Open detailed reports','বিস্তারিত রিপোর্ট দেখুন')}</button>
     {' · '}{text('Historical cost remains unknown where missing; estimates do not post transactions.','পুরনো খরচ না থাকলে অজানাই থাকে; অনুমান থেকে লেনদেন লেখা হয় না।')}
    </p>
   </div>;

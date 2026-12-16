@@ -41,9 +41,9 @@ export function ReportToolbar({definition,filters,options,onChange,onColumns,onS
  </>}>
    {!definition.snapshot&&<AppDateRangePicker label={text('Report date range','রিপোর্টের সময়কাল')} value={{from:validDay(filters.from)?filters.from:'',to:validDay(filters.to)?filters.to:''}} onChange={r=>onChange({...filters,...r})} className="max-w-full"/>}
    {!definition.snapshot&&<div className="flex items-center"><AppSelect label={text('Compare','তুলনা')} value={filters.compare} className="w-40" options={[{value:'none',label:text('No comparison','তুলনা ছাড়া')},{value:'previous',label:text('Previous period','আগের সময়কাল')}]} onChange={v=>onChange({...filters,compare:v==='previous'?'previous':'none'})}/><ReportHelp guide="compare" label={text('Period comparison','সময়ের তুলনা')}/></div>}
-   <Button variant="outline" onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded} aria-controls={id}><SlidersHorizontal className="size-4" aria-hidden="true"/>{text('Filters','ফিল্টার')}{selected.length>0&&<span className="text-primary">({selected.length})</span>}</Button>
-   <Button variant="outline" onClick={onColumns}><Columns3 className="size-4" aria-hidden="true"/>{text('Columns','কলাম')}</Button>
-   <Button variant="outline" onClick={onSaved}><Bookmark className="size-4" aria-hidden="true"/>{text('Saved views','সংরক্ষিত ভিউ')}</Button>
+   <Button size="sm" variant="outline" onClick={()=>setExpanded(v=>!v)} aria-expanded={expanded} aria-controls={id}><SlidersHorizontal className="size-4" aria-hidden="true"/>{text('Filters','ফিল্টার')}{selected.length>0&&<span className="text-primary">({selected.length})</span>}</Button>
+   <Button size="sm" variant="outline" onClick={onColumns}><Columns3 className="size-4" aria-hidden="true"/>{text('Columns','কলাম')}</Button>
+   <Button size="sm" variant="outline" onClick={onSaved}><Bookmark className="size-4" aria-hidden="true"/>{text('Saved views','সংরক্ষিত ভিউ')}</Button>
  </WorkspaceToolbar>;
 }
 

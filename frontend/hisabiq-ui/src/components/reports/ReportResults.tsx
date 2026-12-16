@@ -32,7 +32,7 @@ export function ReportResults({definition,result,filters,onChange,visible,onDeta
 }){
  const {text,language}=useUiCopy(),pages=Math.max(1,Math.ceil(result.rows.length/pageSize)),current=Math.min(page,pages);
  const rows=result.rows.slice((current-1)*pageSize,current*pageSize),columns=definition.columns.filter(k=>visible.includes(k));
- return <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-card" aria-label={text(definition.en,definition.bn)}>
+ return <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-card" aria-label={text(definition.en,definition.bn)}>
   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
    <p className="text-sm font-medium text-ink">{text('Report records','রিপোর্টের রেকর্ড')} <span className="ml-1 text-xs font-normal text-ink-500">({formatNumber(result.rows.length)})</span></p>
    <span className="text-xs text-ink-500">{text(result.basis,result.basisBn)}</span>

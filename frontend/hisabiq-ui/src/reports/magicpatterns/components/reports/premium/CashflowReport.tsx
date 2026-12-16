@@ -59,12 +59,12 @@ export function CashflowReport({ core, insights, settings, onSettings }: Props) 
         <div className="h-[260px]">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={chart} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} stackOffset="sign" onClick={state=>{const d=(state?.activePayload?.[0]?.payload as {date?:string}|undefined)?.date;if(d)sourceEvidence?.({report:"cash-book",label:"Projected cash · "+d,date:d});}}>
-              <CartesianGrid stroke="#E3E8EE" vertical={false} />
-              <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#5A6B80' }} tickLine={false} axisLine={false} minTickGap={20} />
-              <YAxis tick={{ fontSize: 11, fill: '#5A6B80' }} tickLine={false} axisLine={false} tickFormatter={takaCompact} width={56} />
+              <CartesianGrid stroke="rgb(var(--color-border))" vertical={false} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'rgb(var(--color-ink-500))' }} tickLine={false} axisLine={false} minTickGap={20} />
+              <YAxis tick={{ fontSize: 11, fill: 'rgb(var(--color-ink-500))' }} tickLine={false} axisLine={false} tickFormatter={takaCompact} width={56} />
               <Tooltip
                 formatter={(v: number, n: string) => [taka(Math.abs(v)), n === 'balance' ? 'Balance' : n === 'in' ? 'Money in' : 'Money out']}
-                contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E3E8EE' }}
+                contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: 'rgb(var(--color-border))', backgroundColor: 'rgb(var(--color-card))', color: 'rgb(var(--color-ink))' }}
               />
               <Bar dataKey="in" fill="#15803D" fillOpacity={0.35} barSize={6} />
               <Bar dataKey="out" fill="#C0362C" fillOpacity={0.35} barSize={6} />

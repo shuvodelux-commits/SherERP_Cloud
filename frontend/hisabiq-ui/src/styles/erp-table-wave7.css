@@ -292,6 +292,43 @@
   display: none;
 }
 
+/* Reports Overview KPI cards ([data-report-kpi]) & Profit/Loss <dl> KPI strips:
+   Keep the exact same 2-line compact strip styling as Sales, Purchases, Finance, Accounts & Daybook. */
+.erp-workspace[data-card-style="strip"] [data-report-kpi] [data-report-kpi-label] {
+  font-size: 12px;
+  line-height: 16px;
+  color: rgb(var(--color-ink-500));
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] [data-report-kpi] [data-report-kpi-bn],
+.erp-workspace[data-card-style="strip"] [data-report-kpi] [data-report-kpi-footer] {
+  display: none;
+}
+
+.erp-workspace[data-card-style="strip"] [data-report-kpi] [data-report-kpi-value] {
+  margin-top: 2px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input)) > div > dt {
+  font-size: 12px;
+  line-height: 16px;
+  color: rgb(var(--color-ink-500));
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input)) > div > dd {
+  margin-top: 2px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 /* Party Ledger balance card ([data-testid="party-balance-card"]):
    Compacts padding, typography, and verbose helper copy across desktop & responsive layouts. */
 .erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"] {

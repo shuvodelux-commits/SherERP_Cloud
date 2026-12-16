@@ -91,10 +91,10 @@ export function OverviewReport({ core, period, onOpen }: Props) {
           <div className="h-[250px]">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={series} margin={{ top: 8, right: 8, left: 0, bottom: 0 }} onClick={state=>{const day=(state?.activePayload?.[0]?.payload as {key?:string}|undefined)?.key;if(day)sourceEvidence?.({report:"sales-register",label:"Sales & gross profit · "+day,date:day,toDate:period.days>45?(addDays(day,6)>period.to?period.to:addDays(day,6)):day});}}>
-                <CartesianGrid stroke="#E3E8EE" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#5A6B80' }} tickLine={false} axisLine={false} minTickGap={24} />
-                <YAxis tick={{ fontSize: 11, fill: '#5A6B80' }} tickLine={false} axisLine={false} tickFormatter={takaCompact} width={52} />
-                <Tooltip formatter={(v: number, n: string) => [taka(v), n === 'sales' ? 'Sales' : 'Gross profit']} contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: '#E3E8EE' }} />
+                <CartesianGrid stroke="rgb(var(--color-border))" vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'rgb(var(--color-ink-500))' }} tickLine={false} axisLine={false} minTickGap={24} />
+                <YAxis tick={{ fontSize: 11, fill: 'rgb(var(--color-ink-500))' }} tickLine={false} axisLine={false} tickFormatter={takaCompact} width={52} />
+                <Tooltip formatter={(v: number, n: string) => [taka(v), n === 'sales' ? 'Sales' : 'Gross profit']} contentStyle={{ fontSize: 12, borderRadius: 8, borderColor: 'rgb(var(--color-border))', backgroundColor: 'rgb(var(--color-card))', color: 'rgb(var(--color-ink))' }} />
                 <Area type="monotone" dataKey="sales" stroke="#0D7C74" fill="#0D7C74" fillOpacity={0.08} strokeWidth={2} />
                 <Area type="monotone" dataKey="profit" stroke="#15803D" fill="#15803D" fillOpacity={0.05} strokeWidth={1.5} />
               </AreaChart>

@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { MotionTabList, MotionTabIndicator } from '../../motion/MotionTabList';
 import { ReportDetails } from './ReportDetails';
 import { useUiCopy } from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { taka, formatNumber } from '../../utils/currency';
 import { downloadReport, printReport } from '../../utils/reportOutput';
 import { buildBusinessReview, reviewPeriod } from '../../reports/review/businessReview';
@@ -47,6 +48,7 @@ const columns:ReviewMetricKey[]=['netSales','costOfGoods','grossProfit','expense
 type SessionDraft={id:string;period:string;date:string;values:{key:ReviewMetricKey;value:number|null}[]};
 export function BusinessReview({data}:{data:ReportData}){
  const {text,language}=useUiCopy();
+ const liveMode=isSherErpLiveModeActive();
  const [mode,setMode]=useState<ReviewMode>('monthly');
  const [month,setMonth]=useState(data.asOf.slice(0,7));
  const [year,setYear]=useState(data.asOf.slice(0,4));
@@ -64,7 +66,7 @@ export function BusinessReview({data}:{data:ReportData}){
  };
  const printEvidence=(row:ReportRow)=>{
   const evidence=row.children?.length?row.children:[row];
-  if(!printReport({title:row.label,language,subtitle:period+' · Uncertified internal preview',headers:[text('Reference','নম্বর'),text('Date','তারিখ'),text('Amount','মোট')],
+  if(!printReport({title:row.label,language,subtitle:period+(liveMode?' · Internal management review':' · Uncertified internal preview'),headers:[text('Reference','নম্বর'),text('Date','তারিখ'),text('Amount','মোট')],
    rows:evidence.map(r=>[r.label,r.date,typeof r.values.amount==='number'?r.values.amount:'—'])}))
     toast.error(text('Allow print popup and try again.','প্রিন্ট চালু করে আবার চেষ্টা করুন।'));
  };
@@ -119,7 +121,7 @@ export function BusinessReview({data}:{data:ReportData}){
     {mode==='custom'&&<AppDateRangePicker label={text('Date range','সময়কাল')} value={range} onChange={setRange}/>}
     <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-ink-500"><CalendarRange className="size-4"/>{period}</span>
    </div>
-   <p className="text-xs text-ink-500">{text('Owner-facing preview from recorded sources. Not a certified audit, reconciled bank statement or final Profit & Loss.','মূল তথ্য থেকে ব্যবসার নিজের প্রিভিউ। এটি প্রত্যয়িত অডিট, ব্যাংক বিবরণী বা চূড়ান্ত লাভ-ক্ষতির হিসাব নয়।')}</p>
+   <p className="text-xs text-ink-500">{liveMode?text('Internal management summary from recorded business entries. Not a certified external audit.','সংরক্ষিত ব্যবসার লেনদেন থেকে অভ্যন্তরীণ পর্যালোচনা। এটি প্রত্যয়িত বাহ্যিক অডিট নয়।'):text('Owner-facing preview from recorded sources. Not a certified audit, reconciled bank statement or final Profit & Loss.','মূল তথ্য থেকে ব্যবসার নিজের প্রিভিউ। এটি প্রত্যয়িত অডিট, ব্যাংক বিবরণী বা চূড়ান্ত লাভ-ক্ষতির হিসাব নয়।')}</p>
   </section>
   <MotionTabList aria-label={text('Audit report sections','অডিট রিপোর্টের অংশ')} className="flex min-w-0 gap-1 overflow-x-auto border-b border-border">
    {tabs.map(t=><button type="button" role="tab" key={t.key} aria-selected={active===t.key} className={'relative h-9 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium '+(active===t.key?'text-primary':'text-ink-500 hover:text-ink')} onClick={()=>setActive(t.key)}>

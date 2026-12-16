@@ -7,6 +7,7 @@ export function SourceLink({report,label,field,value,date,toDate,children}:{repo
  return <button type="button" className="text-left font-medium text-primary hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={()=>open?.({report,label,field,value,date,toDate})}>{children}</button>;
 }
 import { ArrowDownRight, ArrowUpRight, Info } from 'lucide-react';
+import { useUiCopy } from '../../../../i18n/useUiCopy';
 import type { Tone } from '../../types/reports';
 
 const toneText: Record<Tone, string> = {
@@ -72,21 +73,24 @@ type KpiProps = {
 };
 
 export function Kpi({ label, bn, value, tone = 'neutral', help, footer, onClick }: KpiProps) {
+  const { language, showHelper } = useUiCopy();
   const evidence=useContext(KpiEvidenceContext);
   const click=evidence ? () => { onClick?.(); evidence(label); } : onClick;
+  const primaryLabel = language === 'Bangla' && bn ? bn : label;
+  const showBnSub = Boolean(showHelper && bn && language !== 'Bangla');
   return (
-    <div className={`min-w-0 rounded-xl border border-border bg-card p-3 text-left shadow-card sm:p-4 ${click ? 'transition-colors hover:border-teal-200' : ''}`}>
-      <span className="flex items-center gap-1 text-xs text-ink-600">
+    <div data-report-kpi="" className={`min-w-0 rounded-xl border border-border bg-card p-3 text-left shadow-card sm:p-4 ${click ? 'transition-colors hover:border-primary/30' : ''}`}>
+      <span data-report-kpi-label="" className="flex items-center gap-1 text-xs text-ink-600">
         {click
-          ? <button type="button" onClick={click} className="min-w-0 text-left focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">{label}</button>
-          : label}
+          ? <button type="button" onClick={click} className="min-w-0 text-left focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">{primaryLabel}</button>
+          : primaryLabel}
         {help && <InfoTip text={help} label={`About ${label}`} />}
       </span>
-      {bn && <span className="block font-bn text-[11px] leading-4 text-ink-400">{bn}</span>}
+      {showBnSub && <span data-report-kpi-bn="" className="block font-bn text-[11px] leading-4 text-ink-400">{bn}</span>}
       {click
-        ? <button type="button" onClick={click} aria-label={`View evidence for ${label}: ${value}`} className={`mt-1 block w-full truncate text-left text-xl font-semibold tracking-tight focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${toneText[tone]}`}>{value}</button>
-        : <span className={`mt-1 block truncate text-xl font-semibold tracking-tight ${toneText[tone]}`}>{value}</span>}
-      {footer && <span className="mt-1 block">{footer}</span>}
+        ? <button type="button" data-report-kpi-value="" onClick={click} aria-label={`View evidence for ${label}: ${value}`} className={`mt-1 block w-full truncate text-left text-xl font-semibold tracking-tight tabular-nums focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary ${toneText[tone]}`}>{value}</button>
+        : <span data-report-kpi-value="" className={`mt-1 block truncate text-xl font-semibold tracking-tight tabular-nums ${toneText[tone]}`}>{value}</span>}
+      {footer && <span data-report-kpi-footer="" className="mt-1 block">{footer}</span>}
     </div>
   );
 }
