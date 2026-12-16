@@ -601,6 +601,12 @@
 :root :is(button, [role="button"], .hisabiq-button, input[type="button"], input[type="submit"], input[type="reset"]):not(:where([role="switch"], [role="checkbox"], [role="radio"], [data-numeric-joined] [data-hisabiq-select])) {
   border-radius: var(--erp-control-radius) !important;
 }
+:root :is(button, [role="button"], .hisabiq-button, input[type="button"], input[type="submit"], input[type="reset"]):not(:disabled):not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+:root :is(button, [role="button"], .hisabiq-button, input[type="button"], input[type="submit"], input[type="reset"]):is(:disabled, [aria-disabled="true"]) {
+  cursor: not-allowed;
+}
 :root :is(
   input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]):not([type="color"]):not(.numeric-input-control):not(:where([data-numeric-joined] input, [data-numeric-input] input, [data-slot="input-group"] input)),
   textarea,
