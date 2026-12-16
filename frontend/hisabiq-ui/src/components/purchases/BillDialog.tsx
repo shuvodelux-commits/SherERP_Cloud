@@ -10,7 +10,6 @@ import { Input } from '../Input';
 import { FormSelect } from '../FormSelect';
 import { QuickAddSelect } from '../QuickAddSelect';
 import { PhotoUploader } from '../products/PhotoUploader';
-import { parties } from '../../data/parties';
 import { availableParties, availableExpenseCategories, createPreviewParty, createPreviewExpenseCategory } from '../../data/erpDemoStore';
 import { products } from '../../data/products';
 import { stockLots } from '../../data/productInventory';

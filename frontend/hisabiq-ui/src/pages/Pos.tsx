@@ -23,7 +23,7 @@ import { makePosPaymentRow, posPaymentAccountsByMethod, usePosCart, type CartLin
 import {addDays,addMonths,businessToday,expenseDateIso} from '../utils/dateRange';
 import {generateInstallmentSchedule,type InstallmentScheduleRow} from '../installments/schedule';
 import {validateInstallmentDraft} from '../installments/validateDraft';
-import {allocateNegotiatedInvoiceLines,negotiateInstallmentTotal} from '../installments/pricing';
+import {allocateNegotiatedInvoiceLines} from '../installments/pricing';
 import {createHistoricalInstallmentLines} from '../installments/historicalLines';
 import {recordInstallmentPreview,listInstallmentPreviews,listInstallmentReceipts,listInstallmentLifecycleEvents,type PreviewInstallmentAgreement} from '../data/installmentPreviewStore';
 import type {InstallmentPaymentPreviewEvent} from '../installments/collections';
@@ -35,7 +35,6 @@ import {InstallmentReceivePaymentDialog} from '../components/pos/InstallmentRece
 import {InstallmentAgreementPreview} from '../components/pos/InstallmentAgreementPreview';
 import {InstallmentBreakdownDialog} from '../components/pos/InstallmentBreakdownDialog';
 import {InstallmentCustomerQuickAddDialog} from '../components/pos/InstallmentCustomerQuickAddDialog';
-import { products } from '../data/products';
 import {getOnlineSnapshot,orderTotals,preparePosHandoff} from '../onlineSales/onlineStore';
 import { stockLots } from '../data/productInventory';
 import { productOffers } from '../data/productOffers';
@@ -46,7 +45,7 @@ import {cartFromPreset} from '../utils/salePresets';
 import {validatePosCheckout,type PosCheckoutIssue} from '../utils/posCheckoutValidation';
 import {customerSettlementAsOf} from '../utils/partySettlement';
 import { taka } from '../utils/currency';
-import { compoundLineTotal, parseCompoundQuantity } from '../utils/posQuantity';
+import { parseCompoundQuantity } from '../utils/posQuantity';
 import {productUnitFactor, productUnits} from '../utils/unitChain';
 import {saleLineBaseQty,saleLineTotal,saleLineDescription,freezeSaleLineProfile} from '../utils/posMultiUnit';
 import {freezeInvoiceUnitNames} from '../utils/printUnitQuantity';

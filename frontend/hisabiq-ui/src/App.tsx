@@ -29,7 +29,6 @@ const Dashboard = lazy(() => routeLoaders.dashboard().then(module => ({ default:
 const Pos = lazy(() => routeLoaders.pos().then(module => ({ default: module.Pos })));
 const RecycleBin = lazy(() => routeLoaders.recycleBin().then(module=>({default:module.RecycleBin})));
 const Sales = lazy(() => routeLoaders.sales().then(module => ({ default: module.Sales })));
-const OnlineSales = lazy(() => import('./pages/OnlineSales').then(module => ({ default: module.OnlineSales })));
 const ErpNotifications = lazy(() => routeLoaders.notifications().then(module => ({ default: module.ErpNotifications })));
 const Quotations = lazy(() => routeLoaders.quotations().then(module => ({ default: module.Quotations })));
 const Warranty = lazy(() => routeLoaders.warranty().then(module => ({ default: module.Warranty })));

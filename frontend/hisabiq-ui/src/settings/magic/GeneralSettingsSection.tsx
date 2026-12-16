@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Eye, Lock } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { SettingsToggle } from './SettingsToggle';
 import { AppSelect } from '../../components/AppSelect';
 import { Input, SettingCard, SettingInfoTooltip, SettingsField } from '../ui';
@@ -294,21 +294,6 @@ export function GeneralSettingsSection({
     // No fake "Saved" toast or browser-side fake persistence.
     setFeedback('UI preview only. Saving to the business will be connected after the full Magic UI is approved. No settings were saved.');
   };
-
-  const helper = (field: SettingField, error?: string) => (
-    <span className="mt-1 block text-xs leading-relaxed">
-      {field.bn && <span className="font-bn text-[11px] text-ink-400">{field.bn} · </span>}
-      <span className={error ? 'text-danger' : 'text-ink-500'} role={error ? 'alert' : undefined}>
-        {error || field.helper}
-      </span>
-      {!bridge.connected && field.seenIn && draft[field.key] !== baseline[field.key] && (
-        <span className="mt-0.5 flex items-center gap-1 text-[11px] font-medium text-teal-700">
-          <Eye className="size-3" aria-hidden="true" />
-          Where you'll see this: {field.seenIn} (after reconnection)
-        </span>
-      )}
-    </span>
-  );
 
   const renderField = (field: SettingField) => {
     const id = `magic-setting-${section.id}-${field.key}`;
