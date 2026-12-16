@@ -35,12 +35,26 @@ function Workspace() {
     document.documentElement.lang = language === "Bangla" ? "bn" : "en";
     return () => { document.documentElement.lang = "en"; };
   }, [language]);
-  // Guard against stuck scroll/pointer locks after route changes or interrupted modal exits.
+  // Guard against stuck scroll/pointer locks after route changes, viewport resizes, or interrupted modal exits.
   useEffect(() => {
     reconcileBodyScrollLock();
     const timer = window.setTimeout(() => { reconcileBodyScrollLock(); }, 320);
     return () => window.clearTimeout(timer);
   }, [pathname]);
+  useEffect(() => {
+    const heal = () => { reconcileBodyScrollLock(); };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') reconcileBodyScrollLock();
+    };
+    window.addEventListener('resize', heal);
+    window.addEventListener('focus', heal);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('resize', heal);
+      window.removeEventListener('focus', heal);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
   return (
     <UserPreferencesProvider>
       <CashSessionProvider>

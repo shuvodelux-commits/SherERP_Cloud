@@ -756,10 +756,17 @@ export function TopBar() {
     {createPortal(
       <AnimatePresence>
         {navOpen && (
-          <div data-print-hide className="fixed inset-0 z-[80] lg:hidden" aria-label={text("Mobile navigation overlay","মোবাইল মেনু")}>
-            <motion.div aria-hidden="true" className="absolute inset-0 bg-inverse/45 backdrop-blur-[1px]"
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              transition={{ duration: reducedMotion ? 0 : 0.22, ease: 'easeOut' }}
+          <motion.div
+            key="erp-mobile-nav-overlay"
+            data-print-hide
+            className="fixed inset-0 z-[80] lg:hidden"
+            aria-label={text("Mobile navigation overlay","মোবাইল মেনু")}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0, pointerEvents: 'none' }}
+            transition={{ duration: reducedMotion ? 0 : 0.18, ease: 'easeOut' }}
+          >
+            <div aria-hidden="true" className="absolute inset-0 bg-inverse/45 backdrop-blur-[1px]"
               onClick={closeMobileNav} />
             <motion.aside
               ref={navDialog}
@@ -798,7 +805,7 @@ export function TopBar() {
                 {text("Help & Support","সাহায্য ও সাপোর্ট")}
               </Link>
             </motion.aside>
-          </div>
+          </motion.div>
         )}
       </AnimatePresence>,
       document.body
