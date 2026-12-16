@@ -201,10 +201,11 @@
   background-color: rgb(var(--color-ink-200) / 0.6);
 }
 
-/* 3. Wave 11A: Universal Compact Summary Strip mode ([data-card-style="strip"]) across ALL ERP modules.
+/* 3. Wave 11A + Wave 11B: Universal Compact Summary Strip mode ([data-card-style="strip"]) across ALL ERP modules.
    Transforms every module's KPI summary card grid (Sales, Purchases, Products, Expenses, Daybook,
-   Warranty, Finance, Audit Ledger, Reconciliation, Quotations, Reports) into one clean single-bar strip. */
-.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)),
+   Warranty, Finance, Accounts, Audit Ledger, Reconciliation, Quotations, Reports) into one clean
+   single-bar strip, and compacts the Party Ledger balance card consistently. */
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)),
 .erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input)) {
   display: flex !important;
   flex-wrap: nowrap;
@@ -219,12 +220,12 @@
   box-shadow: 0 1px 2px 0 rgba(11, 26, 44, 0.04);
 }
 
-.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas))::-webkit-scrollbar,
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas))::-webkit-scrollbar,
 .erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input))::-webkit-scrollbar {
   display: none;
 }
 
-.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card,
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card,
 .erp-workspace[data-card-style="strip"] dl.grid.grid-cols-2:not(:has(table, form, input)) > div {
   flex: 1 0 auto;
   min-width: 120px;
@@ -235,14 +236,15 @@
   padding: 0.125rem 1rem !important;
 }
 
-.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card > p:first-of-type {
+/* Standard 2–3 paragraph KPI cards (Sales, Purchases, Products, Expenses, Audit Ledger, Reconciliation, etc.) */
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:not(:has(> div > p)) > p:first-of-type {
   font-size: 12px;
   line-height: 16px;
   color: rgb(var(--color-ink-500));
   white-space: nowrap;
 }
 
-.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card > p:nth-of-type(2) {
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:not(:has(> div > p)) > p:nth-of-type(2) {
   margin-top: 2px;
   font-size: 15px;
   line-height: 22px;
@@ -251,6 +253,74 @@
 }
 
 /* Hide verbose third-line helper subtext in compact strip mode to keep the strip sleek */
-.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> .rounded-xl.border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > .rounded-xl.border.bg-card.shadow-card > p:nth-of-type(n + 3) {
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:not(:has(> div > p)) > p:nth-of-type(n + 3) {
   display: none;
+}
+
+/* Icon-header KPI cards (Daybook, Finance, Accounts):
+   Match the exact 2-line compact strip look of Sales, Purchases, Products, and Expenses. */
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:has(> div > p) > div:first-of-type {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:has(> div > p) > div:first-of-type > svg {
+  display: none;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:has(> div > p) > div:first-of-type > p {
+  font-size: 12px;
+  line-height: 16px;
+  color: rgb(var(--color-ink-500));
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:has(> div > p) > div:first-of-type > p > span.font-bn {
+  display: none;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:has(> div > p) > p:first-of-type {
+  margin-top: 2px;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] .grid.grid-cols-2:has(> div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card):not(:has(table, form, input, select, textarea, [role="tablist"], canvas)) > div:is(.rounded-xl, .rounded-lg).border.bg-card.shadow-card:has(> div > p) > p:nth-of-type(n + 2) {
+  display: none;
+}
+
+/* Party Ledger balance card ([data-testid="party-balance-card"]):
+   Compacts padding, typography, and verbose helper copy across desktop & responsive layouts. */
+.erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"] {
+  padding: 0.5rem 0.875rem !important;
+  border-radius: 0.625rem;
+}
+
+.erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"] :is([data-testid="party-balance-helper"], [data-testid="party-receivable-helper"]) {
+  display: none;
+}
+
+.erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"]:not(:has(> div > p)) > p:first-of-type,
+.erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"]:has(> div > p) > div > p:first-of-type {
+  font-size: 12px !important;
+  line-height: 16px !important;
+  white-space: nowrap;
+}
+
+.erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"]:not(:has(> div > p)) > p:nth-of-type(2),
+.erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"]:has(> div > p) > p:first-of-type {
+  margin-top: 2px !important;
+  font-size: 16px !important;
+  line-height: 22px !important;
+  font-weight: 700 !important;
+  white-space: nowrap;
+}
+
+@media (max-width: 767px) {
+  .erp-workspace[data-card-style="strip"] [data-testid="party-balance-card"]:has(> div > p) > p:first-of-type {
+    margin-top: 0 !important;
+  }
 }

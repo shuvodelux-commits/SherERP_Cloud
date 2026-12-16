@@ -25,7 +25,18 @@ test('Wave 11A summary card style switcher: supports Cards & Compact Strip modes
   assert.match(css, /display:\s*flex\s*!important;/);
   assert.match(css, /p:nth-of-type\(n \+ 3\)/);
 
-  // 4. Behavioral persistence & subscription test
+  // 4. Wave 11B consistency: Finance & Accounts (.rounded-lg div cards), Daybook icon-header cards,
+  //    and Party Ledger balance cards all render cleanly in compact strip mode without hitting POS buttons.
+  assert.match(css, /> div:is\(\.rounded-xl, \.rounded-lg\)\.border\.bg-card\.shadow-card/);
+  assert.match(css, /:not\(:has\(> div > p\)\) > p:first-of-type/);
+  assert.match(css, /:has\(> div > p\) > div:first-of-type > svg\s*\{\s*display:\s*none;/);
+  assert.match(css, /:has\(> div > p\) > div:first-of-type > p\s*\{[\s\S]*font-size:\s*12px;/);
+  assert.match(css, /:has\(> div > p\) > p:first-of-type\s*\{[\s\S]*font-size:\s*15px;[\s\S]*font-weight:\s*700;/);
+  assert.match(css, /:has\(> div > p\) > p:nth-of-type\(n \+ 2\)\s*\{\s*display:\s*none;/);
+  assert.match(css, /\.erp-workspace\[data-card-style="strip"\] \[data-testid="party-balance-card"\]/);
+  assert.match(css, /\[data-testid="party-balance-helper"\], \[data-testid="party-receivable-helper"\]\)\s*\{\s*display:\s*none;/);
+
+  // 5. Behavioral persistence & subscription test
   const store = new Map();
   const prevWin = globalThis.window;
   const prevDoc = globalThis.document;
