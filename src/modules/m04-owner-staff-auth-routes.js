@@ -34,6 +34,7 @@ import { registerOwnerQuotationsChequesRoutes } from './m06-owner-quotations-che
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session';
 export const STAFF_SHOP_COOKIE = '__Host-shererp-staff-shop';
+const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 const STAFF_COOKIE_OPTS = Object.freeze({
   path: '/',
   secure: true,
@@ -41,6 +42,23 @@ const STAFF_COOKIE_OPTS = Object.freeze({
   sameSite: 'Strict',
 });
 const STAFF_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+
+async function enforceStrictStaffLimit(c, bucket) {
+  const limiter = c.env?.OWNER_OTP_LIMITER ?? c.env?.OWNER_SIGNUP_INGRESS;
+  if (typeof limiter?.limit !== 'function') return null;
+  const rawIp = c.req.header('CF-Connecting-IP') ?? '';
+  const ip = CLIENT_IP_RE.test(rawIp) ? rawIp.toLowerCase() : 'unidentified';
+  const verdict = await limiter
+    .limit({ key: `ip:${ip}:${bucket}`.slice(0, 128) })
+    .catch(() => ({ success: false }));
+  if (verdict?.success !== true) {
+    return c.json(
+      { success: false, message: 'Too many attempts. Please wait a minute and try again.' },
+      429,
+    );
+  }
+  return null;
+}
 
 export function registerOwnerStaffAuthRoutes(
   app,
@@ -144,6 +162,8 @@ export function registerOwnerStaffAuthRoutes(
   // Staff self-activation (sets own PBKDF2 password using single-use 15m code)
   app.post('/api/owner/staff/activate', protectLogin, limitBody, async c => {
     if (!staffLoginEnabled(c)) return c.notFound();
+    const rateBlocked = await enforceStrictStaffLimit(c, 'staff-activate-token');
+    if (rateBlocked) return rateBlocked;
     const scope = pilotShopConfiguration(c.env);
     if (!scope) return unavailable(c, 'Shop authentication unavailable.');
     const body = await readJson(c);
@@ -165,6 +185,8 @@ export function registerOwnerStaffAuthRoutes(
   // Staff sign-in (sets dedicated __Host-shererp-staff-session cookie; never leaks token in JSON)
   app.post('/api/owner/staff/login', protectLogin, limitBody, async c => {
     if (!staffLoginEnabled(c)) return c.notFound();
+    const rateBlocked = await enforceStrictStaffLimit(c, 'staff-login');
+    if (rateBlocked) return rateBlocked;
     const scope = pilotShopConfiguration(c.env);
     if (!scope) return unavailable(c, 'Shop authentication unavailable.');
     const body = await readJson(c);

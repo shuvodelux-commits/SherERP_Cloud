@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>HisabIQ · Sign in</title>
   <link rel="stylesheet" href="/owner-auth.css">
   <script src="/owner-auth.js" defer></script>
@@ -157,6 +157,7 @@
               <select id="staff-shop-select"></select>
             </div>
             <input id="staff-shop-id" type="hidden" value="">
+            <div id="staff-login-turnstile-wrap" class="field turnstile-slot" hidden></div>
             <button id="staff-login-submit" class="primary" type="submit" data-i18n="signInBtn">Sign in</button>
           </form>
           <button id="open-staff-activate" class="ghost-link" type="button" data-i18n="activateStaffBtn">First time? Set password</button>
@@ -191,6 +192,7 @@
                 <button type="button" class="pw-toggle" data-pw-toggle="activate-password" aria-label="Show password" aria-pressed="false">Show</button>
               </div>
             </div>
+            <div id="staff-activate-turnstile-wrap" class="field turnstile-slot" hidden></div>
             <button id="staff-activate-submit" class="primary" type="submit" data-i18n="activateBtn">Save password</button>
           </form>
           <button id="back-staff-activate" class="secondary" type="button" data-i18n="backBtn">Back</button>
@@ -200,10 +202,15 @@
           <h1 tabindex="-1" data-i18n="recoveryTitle">Recovery</h1>
           <p data-i18n="recoverySub">Enter your Owner Gmail to receive a 6-digit recovery code.</p>
           <form id="recovery-otp-form">
+            <div class="hp-field" aria-hidden="true">
+              <label for="recovery-website">Website</label>
+              <input id="recovery-website" name="website" type="text" tabindex="-1" autocomplete="off">
+            </div>
             <div class="field">
               <label for="recovery-gmail" data-i18n="gmailLabel">Owner Gmail</label>
               <input id="recovery-gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
             </div>
+            <div id="recovery-turnstile-wrap" class="field turnstile-slot" hidden></div>
             <div id="recovery-otp-wrap" class="field" hidden>
               <label for="recovery-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
               <div class="pin-field">

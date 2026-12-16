@@ -138,19 +138,105 @@ for(const btn of document.querySelectorAll('[data-pw-toggle]')){
 
 let generation=0;
 let sdk;
+let turnstileLoadPromise;
 let activeSessionKind='owner';
 let recoveryChallengeToken='';
 const gmailMode=document.body.dataset.gmailSignin==='enabled';
 let staffLoginEnabled=document.body.dataset.staffLogin==='enabled';
 let quickPinEnabled=document.body.dataset.quickPin==='enabled';
 let publicSignupEnabled=document.body.dataset.publicSignup==='enabled';
+let turnstileSiteKey=typeof document.body.dataset.turnstileSiteKey==='string'
+  ?document.body.dataset.turnstileSiteKey.trim()
+  :'';
 let capabilitiesLoaded=false;
+
+const TURNSTILE_VIEW_CONFIG={
+  recovery:{slotId:'recovery-turnstile-wrap',action:'recovery'},
+  'staff-login':{slotId:'staff-login-turnstile-wrap',action:'staff-resolve'},
+  'staff-activate':{slotId:'staff-activate-turnstile-wrap',action:'staff-resolve'},
+};
+const turnstileWidgets=new Map();
+const turnstileTokens=new Map();
+
+function turnstileSdk(){
+  if(window.turnstile&&typeof window.turnstile.render==='function'){
+    return Promise.resolve(window.turnstile);
+  }
+  if(turnstileLoadPromise)return turnstileLoadPromise;
+  turnstileLoadPromise=new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    const failed=()=>{
+      clearTimeout(timer);
+      script.remove();
+      reject(new Error('Turnstile unavailable'));
+    };
+    const timer=setTimeout(failed,8000);
+    script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async=true;
+    script.defer=true;
+    script.onerror=failed;
+    script.onload=()=>{
+      clearTimeout(timer);
+      if(window.turnstile&&typeof window.turnstile.render==='function')resolve(window.turnstile);
+      else failed();
+    };
+    document.head.append(script);
+  }).catch(error=>{turnstileLoadPromise=undefined;throw error;});
+  return turnstileLoadPromise;
+}
+
+async function mountTurnstileForView(view){
+  const cfg=TURNSTILE_VIEW_CONFIG[view];
+  if(!cfg||!turnstileSiteKey)return;
+  const container=byId(cfg.slotId);
+  if(!container)return;
+  container.hidden=false;
+  const existingId=turnstileWidgets.get(cfg.slotId);
+  try{
+    const ts=await turnstileSdk();
+    if(existingId!==undefined){
+      turnstileTokens.set(cfg.slotId,'');
+      ts.reset(existingId);
+      return;
+    }
+    container.replaceChildren();
+    const widgetId=ts.render(container,{
+      sitekey:turnstileSiteKey,
+      action:cfg.action,
+      theme:'light',
+      callback:token=>{turnstileTokens.set(cfg.slotId,typeof token==='string'?token:'');},
+      'expired-callback':()=>{turnstileTokens.set(cfg.slotId,'');},
+      'error-callback':()=>{turnstileTokens.set(cfg.slotId,'');},
+    });
+    turnstileWidgets.set(cfg.slotId,widgetId);
+  }catch{
+    turnstileTokens.set(cfg.slotId,'');
+  }
+}
+
+function readTurnstileToken(slotId){
+  const stored=turnstileTokens.get(slotId);
+  if(typeof stored==='string'&&stored.trim())return stored.trim();
+  const input=byId(slotId)?.querySelector('input[name="cf-turnstile-response"]');
+  return input&&input.value?input.value.trim():'';
+}
+
+function resetTurnstileSlot(slotId){
+  turnstileTokens.set(slotId,'');
+  const widgetId=turnstileWidgets.get(slotId);
+  if(widgetId!==undefined&&window.turnstile&&typeof window.turnstile.reset==='function'){
+    try{window.turnstile.reset(widgetId);}catch{}
+  }
+}
 
 function applyCapabilities(caps){
   if(!caps||typeof caps!=='object')return;
   if(caps.staffLoginEnabled===true)staffLoginEnabled=true;
   if(caps.quickPinEnabled===true)quickPinEnabled=true;
   if(caps.publicSignupEnabled===true)publicSignupEnabled=true;
+  if(typeof caps.turnstileSiteKey==='string'&&caps.turnstileSiteKey.trim()){
+    turnstileSiteKey=caps.turnstileSiteKey.trim();
+  }
   const openStaff=byId('open-staff-login');
   if(openStaff)openStaff.hidden=!staffLoginEnabled;
   const inlinePin=byId('inline-pin-section');
@@ -230,6 +316,7 @@ function show(view,message='',tone=''){
   for(const panel of panels)panel.hidden=panel.id!==view;
   byId(view).querySelector('h1').focus();
   if(view==='login')loadCapabilitiesOnce();
+  if(TURNSTILE_VIEW_CONFIG[view])mountTurnstileForView(view);
   return generation;
 }
 
@@ -451,11 +538,24 @@ byId('recovery-otp-form')?.addEventListener('submit',async event=>{
   const gmail=byId('recovery-gmail').value.trim();
   const otpWrap=byId('recovery-otp-wrap');
   const otpInput=byId('recovery-otp-code');
+  const honeypot=byId('recovery-website')?.value||'';
+  if(gmail.includes('+')){
+    setStatus('Enter your primary @gmail.com address without "+" aliases.','error');
+    return;
+  }
   btn.disabled=true;
   try{
     if(!recoveryChallengeToken){
+      const turnstileToken=readTurnstileToken('recovery-turnstile-wrap');
+      if(turnstileSiteKey&&!turnstileToken){
+        setStatus('Complete the security verification challenge and try again.','error');
+        return;
+      }
       setStatus('Sending 6-digit code…');
-      const res=await api('/recovery/otp/send','POST',{gmail});
+      const payload={gmail,website:honeypot};
+      if(turnstileToken)payload.turnstileToken=turnstileToken;
+      const res=await api('/recovery/otp/send','POST',payload);
+      resetTurnstileSlot('recovery-turnstile-wrap');
       recoveryChallengeToken=res.data.challengeToken;
       if(otpWrap)otpWrap.hidden=false;
       btn.textContent=i18n[activeLang].verifyCodeBtn;
@@ -470,10 +570,15 @@ byId('recovery-otp-form')?.addEventListener('submit',async event=>{
       });
       show('login','Gmail verified. Sign in with Google to reset your Quick PIN.','success');
     }
-  }catch{
-    setStatus(recoveryChallengeToken
-      ?'Invalid or expired 6-digit code. Try again.'
-      :'Could not send recovery code. Check your Gmail or sign in with Google.','error');
+  }catch(error){
+    if(!recoveryChallengeToken)resetTurnstileSlot('recovery-turnstile-wrap');
+    if(error?.message==='429'){
+      setStatus('Too many recovery requests. Please wait a minute and try again.','error');
+    }else{
+      setStatus(recoveryChallengeToken
+        ?'Invalid or expired 6-digit code. Try again.'
+        :'Could not send recovery code. Check your Gmail or sign in with Google.','error');
+    }
   }finally{
     btn.disabled=false;
   }
@@ -495,7 +600,15 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
   setStatus('Signing in…');
   try{
     if(!selectedShopId){
-      const resolved=await api('/staff/resolve-shop','POST',{mobile});
+      const turnstileToken=readTurnstileToken('staff-login-turnstile-wrap');
+      if(turnstileSiteKey&&!turnstileToken){
+        setStatus('Complete the security verification challenge and try again.','error');
+        return;
+      }
+      const resolvePayload={mobile};
+      if(turnstileToken)resolvePayload.turnstileToken=turnstileToken;
+      const resolved=await api('/staff/resolve-shop','POST',resolvePayload);
+      resetTurnstileSlot('staff-login-turnstile-wrap');
       const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
       if(shops.length===0){
         setStatus(
@@ -526,6 +639,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
     });
     showStaffSession(response.data);
   }catch(error){
+    resetTurnstileSlot('staff-login-turnstile-wrap');
     show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid mobile or password.','error');
   }finally{
     btn.disabled=false;
@@ -549,7 +663,15 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
   setStatus('Saving password…');
   try{
     if(!selectedShopId){
-      const resolved=await api('/staff/resolve-shop','POST',{mobile});
+      const turnstileToken=readTurnstileToken('staff-activate-turnstile-wrap');
+      if(turnstileSiteKey&&!turnstileToken){
+        setStatus('Complete the security verification challenge and try again.','error');
+        return;
+      }
+      const resolvePayload={mobile};
+      if(turnstileToken)resolvePayload.turnstileToken=turnstileToken;
+      const resolved=await api('/staff/resolve-shop','POST',resolvePayload);
+      resetTurnstileSlot('staff-activate-turnstile-wrap');
       const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
       if(shops.length===0){
         setStatus(
@@ -590,8 +712,11 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
     const staffMobile=byId('staff-mobile');
     if(staffMobile)staffMobile.value=mobile;
     show('staff-login','Password saved. Sign in with your mobile and password.','success');
-  }catch{
-    show('staff-activate','Invalid mobile or 6-digit code. Ask your Shop Owner for a fresh code.','error');
+  }catch(error){
+    resetTurnstileSlot('staff-activate-turnstile-wrap');
+    show('staff-activate',error.message==='429'
+      ?'Too many attempts. Please wait a minute and try again.'
+      :'Invalid mobile or 6-digit code. Ask your Shop Owner for a fresh code.','error');
   }finally{
     btn.disabled=false;
   }

@@ -12,6 +12,7 @@
 export const PORTABLE_CONFIG_VERSION = 1;
 export const DEFAULT_ADMIN_RATE_LIMIT_NAMESPACE = '658957';
 export const DEFAULT_OWNER_RATE_LIMIT_NAMESPACE = '658960';
+export const DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE = '658961';
 
 const ACCOUNT_RE = /^[a-f0-9]{32}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -141,6 +142,22 @@ function normalizeCustomDomain(raw) {
   return trimmed;
 }
 
+/** Resolves a distinct Cloudflare Workers Rate Limiting namespace ID for `OWNER_OTP_LIMITER`. */
+export function resolveOwnerOtpNamespaceId(rateLimits) {
+  if (typeof rateLimits?.ownerOtpNamespaceId === 'string' && NAMESPACE_RE.test(rateLimits.ownerOtpNamespaceId)) {
+    return rateLimits.ownerOtpNamespaceId;
+  }
+  const used = new Set([rateLimits?.adminNamespaceId, rateLimits?.ownerNamespaceId]);
+  if (!used.has(DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE)) {
+    return DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE;
+  }
+  let candidate = BigInt(rateLimits?.ownerNamespaceId || DEFAULT_OWNER_RATE_LIMIT_NAMESPACE) + 1n;
+  while (used.has(String(candidate))) {
+    candidate += 1n;
+  }
+  return String(candidate);
+}
+
 /**
  * Validates and normalizes a secret-free portable account deployment config.
  * Rejects malformed IDs, duplicate D1 resources, forbidden worker names,
@@ -259,6 +276,16 @@ export function validatePortableAccountConfig(input) {
   if (!NAMESPACE_RE.test(adminNamespaceId) || !NAMESPACE_RE.test(ownerNamespaceId) || adminNamespaceId === ownerNamespaceId) {
     fail('PORTABLE_CONFIG_RATELIMIT_INVALID');
   }
+  const explicitOtpNamespaceId = typeof input.rateLimits?.ownerOtpNamespaceId === 'string' && input.rateLimits.ownerOtpNamespaceId.trim()
+    ? input.rateLimits.ownerOtpNamespaceId.trim()
+    : '';
+  if (explicitOtpNamespaceId && (
+    !NAMESPACE_RE.test(explicitOtpNamespaceId) ||
+    explicitOtpNamespaceId === adminNamespaceId ||
+    explicitOtpNamespaceId === ownerNamespaceId
+  )) {
+    fail('PORTABLE_CONFIG_RATELIMIT_INVALID');
+  }
 
   const emailProvider = ['brevo', 'resend', 'disabled'].includes(String(input.email?.provider || 'disabled').trim().toLowerCase())
     ? String(input.email?.provider || 'disabled').trim().toLowerCase()
@@ -301,7 +328,11 @@ export function validatePortableAccountConfig(input) {
       pilot: { name: pilotName, id: pilotId, shopId: pilotShopId, marker: pilotMarker },
       pool,
     },
-    rateLimits: { adminNamespaceId, ownerNamespaceId },
+    rateLimits: {
+      adminNamespaceId,
+      ownerNamespaceId,
+      ...(explicitOtpNamespaceId ? { ownerOtpNamespaceId: explicitOtpNamespaceId } : {}),
+    },
     email: { provider: emailProvider, from: emailFrom, fromName: emailFromName },
     provisioningMode,
     smsProvider,
@@ -418,6 +449,7 @@ export function buildPortableAdminConfig(input, { configInWranglerDir = true } =
  * Generates the complete Multi-Shop Owner ERP Wrangler config from a portable
  * account manifest. Automatically wires `src/m03-owner-multi-shop-worker.js`,
  * `CONTROL_DB`, `PLATFORM_PILOT_DB`, `SHOP_POOL_01..0N`, `OWNER_INGRESS`,
+ * `OWNER_OTP_LIMITER` (5 req/60s for auth/OTP abuse protection),
  * `dist-owner` assets, optional custom-domain route, and every Phase 1-5 flag.
  */
 export function buildPortableOwnerConfig(input, { configInWranglerDir = false } = {}) {
@@ -482,6 +514,11 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
         name: 'OWNER_INGRESS',
         namespace_id: cfg.rateLimits.ownerNamespaceId,
         simple: { limit: 120, period: 60 },
+      },
+      {
+        name: 'OWNER_OTP_LIMITER',
+        namespace_id: resolveOwnerOtpNamespaceId(cfg.rateLimits),
+        simple: { limit: 5, period: 60 },
       },
     ],
     vars,
