@@ -175,12 +175,12 @@ export function registerPlatformSignupAdminRoutes(
     return c.json(res, 200);
   });
 
-  // --- Phase 3: Super Admin Shop Freeze, Unfreeze & Owner Account Recovery ---
+  // --- Phase 3 & 7: Super Admin Shop Freeze, Unfreeze & Owner Account Recovery ---
   app.post('/api/platform/shops/freeze', limitIngress, limitBody, async c => {
     if (!recoveryEnabled(c)) return c.notFound();
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string') return c.json({ error: 'Valid shopId is required' }, 400);
-    const res = await freezeOwnerShop(c.env?.CONTROL_DB, getCookie(c, sessionCookie), {
+    const res = await freezeOwnerShop(c.env, getCookie(c, sessionCookie), {
       shopId: body.shopId,
       reason: typeof body.reason === 'string' ? body.reason : 'Suspended by Super Admin',
     });

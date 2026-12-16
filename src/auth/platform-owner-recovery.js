@@ -1,24 +1,32 @@
 /**
- * M03/M04 Phase 3: Super Admin Owner Account Recovery & Shop Freeze Controls.
+ * M03/M04 Phase 3 & 7: Super Admin Owner Account Recovery & Shop Freeze Controls.
  *
  * Security invariants:
  * - Every mutation requires a live, TOTP-verified Super Admin session cookie
  *   (`CURRENT_PLATFORM_ADMIN_FROM`) fenced at SQL write time inside Control D1.
+ * - Whenever an active `platform_owner_grant_claim` exists for the shop, both
+ *   Freeze and Gmail Recovery fence `shop_owner_write_grant` on the allowlisted
+ *   Shop D1 (`PLATFORM_PILOT_DB` or `SHOP_POOL_01..09`) FIRST and fail closed
+ *   if Shop D1 fencing does not succeed, then release `platform_owner_grant_claim`
+ *   inside the SQL-fenced Control D1 batch before removing the Owner session.
  * - Freezing a shop disables `platform_shop_owner_access` (automatically deleting
  *   active `platform_shop_owner_sessions` via 0005 trigger), revokes all trusted
  *   devices & quick PINs, bumps `security_epoch`, and writes an immutable audit row.
  * - Recovering an Owner Gmail bumps `security_epoch`, revokes all prior identities,
- *   sessions, trusted devices, and quick PINs, updates approved Gmail, writes an
- *   immutable `RECOVER_OWNER_GMAIL` audit row, and dispatches the recovery email
- *   via pluggable Brevo/Resend provider.
+ *   sessions, trusted devices, and quick PINs, arms `platform_owner_recovery_overrides`
+ *   (`PENDING_REENROLL`) to eject the superseded `platform_first_shop_owners` Google
+ *   `sub`, updates approved Gmail, writes an immutable `RECOVER_OWNER_GMAIL` audit
+ *   row, and dispatches the recovery email via pluggable Brevo/Resend provider.
  */
 import { normalizeGoogleGmail } from './google-id-token.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
 import { hashOpaqueSessionToken } from './session-token.js';
+import { fenceOwnerWriteGrant } from '../db/shop-owner-write-grant.js';
 import { buildAccountRecoveryEmail, sendPlatformEmail } from '../notifications/email-provider.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
+const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
 
 async function requireSuperAdmin(controlDb, sessionToken) {
@@ -27,6 +35,106 @@ async function requireSuperAdmin(controlDb, sessionToken) {
   if (!hash) return null;
   const row = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();
   return row?.subject ? { subject: row.subject, sessionHash: hash } : null;
+}
+
+async function hasControlTable(controlDb, tableName) {
+  if (typeof controlDb?.prepare !== 'function') return false;
+  try {
+    const row = await controlDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+    ).bind(tableName).first();
+    return row?.name === tableName;
+  } catch {
+    return false;
+  }
+}
+
+function resolveAllowlistedShopDbForRecovery(env, row) {
+  if (!env || !row || typeof row.shop_id !== 'string' || typeof row.database_id !== 'string') {
+    return null;
+  }
+  const bindingKey = typeof row.binding_key === 'string' ? row.binding_key.trim() : '';
+  if (bindingKey) {
+    if (!POOL_BINDING_RE.test(bindingKey) || !Object.hasOwn(env, bindingKey)) {
+      return null;
+    }
+    const poolDb = env[bindingKey];
+    return typeof poolDb?.prepare === 'function' ? poolDb : null;
+  }
+  if (
+    row.shop_id === env.PLATFORM_PILOT_SHOP_ID &&
+    row.database_id === env.PLATFORM_PILOT_D1_ID &&
+    typeof env.PLATFORM_PILOT_DB?.prepare === 'function'
+  ) {
+    return env.PLATFORM_PILOT_DB;
+  }
+  return null;
+}
+
+/**
+ * If an active `platform_owner_grant_claim` exists for `shopId`, fences the
+ * corresponding `shop_owner_write_grant` on the bound Shop D1 before allowing
+ * Control D1 session revocation. Fails closed if the Shop D1 cannot be fenced.
+ */
+async function fenceActiveOwnerWriteGrantIfClaimed(env, controlDb, shopId) {
+  if (!await hasControlTable(controlDb, 'platform_owner_grant_claim')) {
+    return { ok: true, claim: null };
+  }
+  const claim = await controlDb.prepare(`
+    SELECT c.shop_id, c.token_hash, c.generation, b.database_id, b.database_marker
+    FROM platform_owner_grant_claim c
+    JOIN platform_shop_bindings b ON b.shop_id = c.shop_id
+    WHERE c.shop_id = ?
+    LIMIT 1
+  `).bind(shopId).first().catch(() => null);
+  if (!claim) {
+    return { ok: true, claim: null };
+  }
+
+  let bindingKey = '';
+  if (await hasControlTable(controlDb, 'platform_shop_provisioning')) {
+    const prov = await controlDb.prepare(
+      'SELECT binding_key FROM platform_shop_provisioning WHERE shop_id = ? LIMIT 1',
+    ).bind(shopId).first().catch(() => null);
+    if (typeof prov?.binding_key === 'string') bindingKey = prov.binding_key.trim();
+  }
+
+  const shopDb = resolveAllowlistedShopDbForRecovery(env, {
+    shop_id: claim.shop_id,
+    database_id: claim.database_id,
+    binding_key: bindingKey,
+  });
+  if (!shopDb) {
+    return { ok: false, message: 'Bound Shop D1 unavailable to fence active Owner write grant.' };
+  }
+
+  const generation = Number(claim.generation);
+  let fenced = false;
+  try {
+    fenced = await fenceOwnerWriteGrant(
+      shopDb,
+      {
+        shopId: claim.shop_id,
+        databaseId: claim.database_id,
+        databaseMarker: claim.database_marker,
+      },
+      claim.token_hash,
+      generation,
+    );
+  } catch {
+    fenced = false;
+  }
+  if (!fenced) {
+    return { ok: false, message: 'Could not fence active Owner write grant in Shop D1.' };
+  }
+  return {
+    ok: true,
+    claim: {
+      shopId: claim.shop_id,
+      tokenHash: claim.token_hash,
+      generation,
+    },
+  };
 }
 
 async function readShopRecoverySnapshot(controlDb, shopId) {
@@ -62,12 +170,21 @@ async function readShopRecoverySnapshot(controlDb, shopId) {
   };
 }
 
-/** Super Admin only: immediately freezes a shop and revokes all sessions, PINs, and trusted devices. */
+/**
+ * Super Admin only: immediately freezes a shop, fences any active Shop D1 write
+ * grant, and revokes all sessions, PINs, and trusted devices.
+ * Accepts either a Worker `env` (preferred, enables Shop D1 grant fencing) or a
+ * raw `CONTROL_DB` adapter for legacy unit tests without active write-grant claims.
+ */
 export async function freezeOwnerShop(
-  controlDb,
+  controlDbOrEnv,
   sessionToken,
   { shopId, reason = 'Suspended by Super Admin', nowMs = Date.now() } = {},
 ) {
+  const env = typeof controlDbOrEnv?.prepare === 'function'
+    ? { CONTROL_DB: controlDbOrEnv }
+    : (controlDbOrEnv && typeof controlDbOrEnv === 'object' ? controlDbOrEnv : {});
+  const controlDb = env.CONTROL_DB;
   if (typeof controlDb?.prepare !== 'function' || typeof controlDb?.batch !== 'function') {
     return { status: 'unavailable' };
   }
@@ -82,11 +199,25 @@ export async function freezeOwnerShop(
   const snap = await readShopRecoverySnapshot(controlDb, shopId);
   if (!snap) return { status: 'not-found' };
 
+  const grantFence = await fenceActiveOwnerWriteGrantIfClaimed(env, controlDb, shopId);
+  if (!grantFence.ok) {
+    return { status: 'unavailable', message: grantFence.message };
+  }
+
   const nextEpoch = snap.currentEpoch + 1;
   const eventId = crypto.randomUUID();
   const h = admin.sessionHash;
 
-  const results = await controlDb.batch([
+  const stmts = [];
+  if (grantFence.claim) {
+    stmts.push(
+      controlDb.prepare(`
+        DELETE FROM platform_owner_grant_claim
+        WHERE shop_id = ? AND token_hash = ? AND generation = ? AND ${ADMIN_EXISTS_SQL}
+      `).bind(shopId, grantFence.claim.tokenHash, grantFence.claim.generation, h),
+    );
+  }
+  stmts.push(
     controlDb.prepare(`UPDATE platform_shop_owner_access SET enabled = 0 WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
       .bind(shopId, h),
     controlDb.prepare(`DELETE FROM platform_shop_owner_sessions WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
@@ -106,6 +237,9 @@ export async function freezeOwnerShop(
       SET security_epoch = ?
       WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
     `).bind(nextEpoch, shopId, h),
+  );
+  const auditIdx = stmts.length;
+  stmts.push(
     controlDb.prepare(`
       INSERT INTO platform_owner_recovery_events(
         event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
@@ -114,15 +248,20 @@ export async function freezeOwnerShop(
       SELECT ?, ?, 'FREEZE_SHOP', f.subject, ?, '', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
       RETURNING event_id
     `).bind(eventId, shopId, snap.previousGmail, nextEpoch, reason.trim(), nowMs, h),
-  ]);
+  );
 
-  if (results[5]?.results?.length !== 1) return { status: 'denied' };
+  const results = await controlDb.batch(stmts);
+  if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
+    return { status: 'unavailable' };
+  }
+  if (results[auditIdx]?.results?.length !== 1) return { status: 'denied' };
 
   return {
     status: 'frozen',
     shopId,
     eventId,
     securityEpoch: nextEpoch,
+    writeGrantFenced: Boolean(grantFence.claim),
   };
 }
 
@@ -173,8 +312,11 @@ export async function unfreezeOwnerShop(
 
 /**
  * Super Admin only: recovers an Owner account to a verified replacement Gmail.
- * Bumps security_epoch, revokes all old sessions/devices/PINs/identities, updates
- * approved Gmail, logs an immutable recovery event, and dispatches recovery email.
+ * Fences any active Shop D1 write grant before deleting the old Control session,
+ * bumps security_epoch, revokes all old sessions/devices/PINs/identities, arms
+ * `platform_owner_recovery_overrides` (`PENDING_REENROLL`) to eject the old
+ * Google `sub`, updates approved Gmail, logs an immutable recovery event, and
+ * dispatches recovery email.
  */
 export async function recoverOwnerAccountGmail(
   env,
@@ -197,12 +339,29 @@ export async function recoverOwnerAccountGmail(
   const snap = await readShopRecoverySnapshot(controlDb, shopId);
   if (!snap) return { status: 'not-found' };
 
+  const grantFence = await fenceActiveOwnerWriteGrantIfClaimed(env, controlDb, shopId);
+  if (!grantFence.ok) {
+    return { status: 'unavailable', message: grantFence.message };
+  }
+
+  const hasOverrideTable = await hasControlTable(controlDb, 'platform_owner_recovery_overrides');
+  const hasApprovalTable = snap.hasApprovalRow || await hasControlTable(controlDb, 'platform_owner_gmail_approvals');
+
   const nextEpoch = snap.currentEpoch + 1;
   const newIdentityId = crypto.randomUUID();
   const eventId = crypto.randomUUID();
   const h = admin.sessionHash;
 
-  const stmts = [
+  const stmts = [];
+  if (grantFence.claim) {
+    stmts.push(
+      controlDb.prepare(`
+        DELETE FROM platform_owner_grant_claim
+        WHERE shop_id = ? AND token_hash = ? AND generation = ? AND ${ADMIN_EXISTS_SQL}
+      `).bind(shopId, grantFence.claim.tokenHash, grantFence.claim.generation, h),
+    );
+  }
+  stmts.push(
     controlDb.prepare(`DELETE FROM platform_shop_owner_sessions WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
       .bind(shopId, h),
     controlDb.prepare(`
@@ -232,6 +391,9 @@ export async function recoverOwnerAccountGmail(
         mobile_key = COALESCE(excluded.mobile_key, platform_owner_identities.mobile_key)
       WHERE ${ADMIN_EXISTS_SQL}
     `).bind(newIdentityId, shopId, cleanGmail, snap.mobileKey, nextEpoch, nowMs, h, h),
+  );
+  const auditIdx = stmts.length;
+  stmts.push(
     controlDb.prepare(`
       INSERT INTO platform_owner_recovery_events(
         event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
@@ -240,7 +402,28 @@ export async function recoverOwnerAccountGmail(
       SELECT ?, ?, 'RECOVER_OWNER_GMAIL', f.subject, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
       RETURNING event_id
     `).bind(eventId, shopId, snap.previousGmail, cleanGmail, nextEpoch, reason.trim(), nowMs, h),
-  ];
+  );
+
+  if (hasOverrideTable) {
+    stmts.push(
+      controlDb.prepare(`
+        INSERT INTO platform_owner_recovery_overrides(
+          shop_id, recovery_event_id, approved_email, issuer, subject, security_epoch, status, updated_at_ms
+        )
+        SELECT ?, ?, ?, NULL, NULL, ?, 'PENDING_REENROLL', ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          AND EXISTS(SELECT 1 FROM platform_shop_bindings WHERE shop_id = ?)
+        ON CONFLICT(shop_id) DO UPDATE SET
+          recovery_event_id = excluded.recovery_event_id,
+          approved_email = excluded.approved_email,
+          issuer = NULL,
+          subject = NULL,
+          security_epoch = excluded.security_epoch,
+          status = 'PENDING_REENROLL',
+          updated_at_ms = excluded.updated_at_ms
+        WHERE ${ADMIN_EXISTS_SQL}
+      `).bind(shopId, eventId, cleanGmail, nextEpoch, nowMs, h, shopId, h),
+    );
+  }
 
   if (snap.hasApprovalRow) {
     stmts.push(
@@ -250,10 +433,26 @@ export async function recoverOwnerAccountGmail(
         WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}
       `).bind(cleanGmail, admin.subject, nowMs, shopId, h),
     );
+  } else if (hasApprovalTable) {
+    stmts.push(
+      controlDb.prepare(`
+        INSERT INTO platform_owner_gmail_approvals(shop_id, email, approved_by_subject, approved_at_ms)
+        SELECT ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          AND EXISTS(SELECT 1 FROM platform_shop_bindings WHERE shop_id = ?)
+        ON CONFLICT(shop_id) DO UPDATE SET
+          email = excluded.email,
+          approved_by_subject = excluded.approved_by_subject,
+          approved_at_ms = excluded.approved_at_ms
+        WHERE ${ADMIN_EXISTS_SQL}
+      `).bind(shopId, cleanGmail, nowMs, h, shopId, h),
+    );
   }
 
   const results = await controlDb.batch(stmts);
-  if (results[5]?.results?.length !== 1) return { status: 'denied' };
+  if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
+    return { status: 'unavailable' };
+  }
+  if (results[auditIdx]?.results?.length !== 1) return { status: 'denied' };
 
   let emailResult = { sent: false, skipped: true, provider: 'disabled' };
   const loginOrigin = env?.OWNER_AUTH_ORIGIN || '';
@@ -277,6 +476,8 @@ export async function recoverOwnerAccountGmail(
     previousGmail: snap.previousGmail,
     newGmail: cleanGmail,
     securityEpoch: nextEpoch,
+    writeGrantFenced: Boolean(grantFence.claim),
+    subjectRotationArmed: hasOverrideTable,
     email: emailResult,
   };
 }
