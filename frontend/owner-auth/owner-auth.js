@@ -92,8 +92,34 @@ function setStatus(message='',tone=''){
   if(tone)status.dataset.tone=tone;
   else delete status.dataset.tone;
   status.setAttribute('role',tone==='error'?'alert':'status');
+  if(message&&typeof status.scrollIntoView==='function'){
+    try{status.scrollIntoView({block:'nearest',behavior:'smooth'});}catch{}
+  }
   const gmailHelp=byId('gmail-signin-help');
   if(gmailHelp)gmailHelp.hidden=!gmailMode||tone==='error';
+}
+
+function setBtnState(btn,state,label){
+  if(!btn)return;
+  if(state==='idle'){
+    btn.classList.remove('is-loading','is-success');
+    btn.removeAttribute('aria-busy');
+    if(typeof label==='string')btn.textContent=label;
+    return;
+  }
+  if(state==='loading'){
+    btn.classList.remove('is-success');
+    btn.classList.add('is-loading');
+    btn.setAttribute('aria-busy','true');
+    if(typeof label==='string')btn.textContent=label;
+    return;
+  }
+  if(state==='success'){
+    btn.classList.remove('is-loading');
+    btn.classList.add('is-success');
+    btn.removeAttribute('aria-busy');
+    if(typeof label==='string')btn.textContent=label;
+  }
 }
 
 function syncPinSlots(inputId,slotsId,masked=true){
@@ -597,7 +623,8 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
     return;
   }
   btn.disabled=true;
-  setStatus('Signing in…');
+  setBtnState(btn,'loading',activeLang==='bn'?'সাইন ইন হচ্ছে…':'Signing in…');
+  setStatus(activeLang==='bn'?'সাইন ইন হচ্ছে…':'Signing in…');
   try{
     if(!selectedShopId){
       const turnstileToken=readTurnstileToken('staff-login-turnstile-wrap');
@@ -637,12 +664,17 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
       mobile,
       password,
     });
+    setBtnState(btn,'success',activeLang==='bn'?'সাইন ইন সফল ✓':'Signed in ✓');
+    setStatus(activeLang==='bn'?'সাইন ইন সফল! ড্যাশবোর্ড খোলা হচ্ছে…':'Signed in! Opening workspace…','success');
     showStaffSession(response.data);
   }catch(error){
     resetTurnstileSlot('staff-login-turnstile-wrap');
     show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid mobile or password.','error');
   }finally{
     btn.disabled=false;
+    if(!btn.classList.contains('is-success')){
+      setBtnState(btn,'idle',i18n[activeLang].signInBtn);
+    }
   }
 });
 byId('staff-activate-form')?.addEventListener('submit',async event=>{
@@ -660,7 +692,8 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
     return;
   }
   btn.disabled=true;
-  setStatus('Saving password…');
+  setBtnState(btn,'loading',activeLang==='bn'?'পাসওয়ার্ড সেভ হচ্ছে…':'Saving password…');
+  setStatus(activeLang==='bn'?'পাসওয়ার্ড সেভ হচ্ছে…':'Saving password…');
   try{
     if(!selectedShopId){
       const turnstileToken=readTurnstileToken('staff-activate-turnstile-wrap');
@@ -709,9 +742,24 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
         password,
       });
     }
+    setBtnState(btn,'success',activeLang==='bn'?'পাসওয়ার্ড সেভ হয়েছে ✓':'Password saved ✓');
+    setStatus(
+      activeLang==='bn'
+        ?'পাসওয়ার্ড সেভ হয়েছে ✓ এখন মোবাইল ও পাসওয়ার্ড দিয়ে সাইন ইন করুন।'
+        :'Password saved ✓ Sign in with your mobile and password.',
+      'success',
+    );
+    await new Promise(resolve=>setTimeout(resolve,650));
     const staffMobile=byId('staff-mobile');
     if(staffMobile)staffMobile.value=mobile;
-    show('staff-login','Password saved. Sign in with your mobile and password.','success');
+    setBtnState(btn,'idle',i18n[activeLang].activateBtn);
+    show(
+      'staff-login',
+      activeLang==='bn'
+        ?'পাসওয়ার্ড সেভ হয়েছে ✓ এখন আপনার মোবাইল নম্বর ও পাসওয়ার্ড দিয়ে সাইন ইন করুন।'
+        :'Password saved ✓ Sign in with your mobile and password.',
+      'success',
+    );
   }catch(error){
     resetTurnstileSlot('staff-activate-turnstile-wrap');
     show('staff-activate',error.message==='429'
@@ -719,6 +767,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
       :'Invalid mobile or 6-digit code. Ask your Shop Owner for a fresh code.','error');
   }finally{
     btn.disabled=false;
+    setBtnState(btn,'idle',i18n[activeLang].activateBtn);
   }
 });
 byId('sign-out').addEventListener('click',async event=>{

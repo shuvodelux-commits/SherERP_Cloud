@@ -68,10 +68,23 @@ test('Wave 17/18/19: staff shop resolver, owner-issued 6-digit staff code with s
   assert.match(ownerAuthJs, /\/signup\/status/);
   assert.match(ownerAuthJs, /\/staff\/simple-activate/);
   assert.match(ownerAuthJs, /formatApprovalFailure/);
+  assert.match(ownerAuthJs, /setBtnState\(btn,'loading'/);
+  assert.match(ownerAuthJs, /setBtnState\(btn,'success'/);
+
+  const ownerAuthCss = readFileSync(new URL('../frontend/owner-auth/owner-auth.css', import.meta.url), 'utf8');
+  assert.match(ownerAuthCss, /button\.is-loading::before/);
+  assert.match(ownerAuthCss, /button\.is-success/);
 
   const staffCodeBtnTsx = readFileSync(new URL('../frontend/hisabiq-ui/src/features/auth/StaffCodeGeneratorButton.tsx', import.meta.url), 'utf8');
   assert.match(staffCodeBtnTsx, /\/api\/owner\/staff\/code/);
   assert.match(staffCodeBtnTsx, /Copy for WhatsApp/);
+  assert.match(staffCodeBtnTsx, /https:\/\/wa\.me\//);
+
+  const teamSettingsTsx = readFileSync(new URL('../frontend/hisabiq-ui/src/settings/magic/TeamSettings.tsx', import.meta.url), 'utf8');
+  assert.match(teamSettingsTsx, /setSherErpStaffUserStatus\(res\.data\.userId, 'Active'\)/);
+
+  const deployBuilderJs = readFileSync(new URL('../scripts/build-shop-user-deploy.mjs', import.meta.url), 'utf8');
+  assert.match(deployBuilderJs, /'OWNER_STAFF_RBAC_ENABLED'/);
 
   // 2. Real Control D1 + 2 Shop D1s: mobile-only staff shop resolver matches exact display_name
   const controlSql = new DatabaseSync(':memory:');

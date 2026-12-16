@@ -35,6 +35,7 @@ const OWNER_MVP_FLAG_NAMES=Object.freeze([
   'OWNER_PUBLIC_SIGNUP_ENABLED',
   'OWNER_QUICK_PIN_ENABLED',
   'OWNER_STAFF_LOGIN_ENABLED',
+  'OWNER_STAFF_RBAC_ENABLED',
   'OWNER_HISABIQ_UI_DEFAULT_ENABLED'
 ]);
 // Fixed codes identify a failed protected build gate without printing any
