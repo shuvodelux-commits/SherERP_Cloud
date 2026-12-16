@@ -27,7 +27,7 @@ export function QuickPeriodPresetBar({
       aria-label={isBn ? 'রিপোর্টের সময়কাল' : 'Report period'}
       data-testid="quick-report-period-bar"
       className={
-        'inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1 ' +
+        'inline-flex flex-wrap items-center gap-0.5 rounded-md border border-border bg-ink-50/70 p-[3px] ' +
         className
       }
     >
@@ -41,10 +41,10 @@ export function QuickPeriodPresetBar({
             aria-selected={active}
             onClick={() => onChange(option.id)}
             className={
-              'h-7 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500/30 ' +
+              'h-7 rounded-[5px] px-2.5 text-xs font-medium leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 ' +
               (active
-                ? 'bg-teal-700 text-white shadow-sm'
-                : 'text-slate-700 hover:bg-white hover:text-slate-900')
+                ? 'bg-inverse text-inverse-foreground shadow-xs'
+                : 'text-ink-600 hover:bg-card hover:text-ink')
             }
           >
             {isBn ? option.labelBn : option.label}

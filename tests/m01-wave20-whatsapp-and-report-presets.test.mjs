@@ -181,4 +181,27 @@ test('Wave 20: 1-click Daily, Weekly, Monthly, Yearly & Custom report period pre
     'utf8',
   );
   assert.match(datePickerCopySrc, /'This year':'এই বছর'/);
+
+  // Wave 20C: Reports UI cleanup — no internal D1 dev labels, HisabIQ AppDateRangePicker instead of native date inputs,
+  // theme-safe QuickPeriodPresetBar, and compact strip support for Report KPI cards.
+  const reportsPageSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/pages/Reports.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(reportsPageSrc, /Live D1/, 'Reports page must not expose internal "Live D1" copy');
+  assert.doesNotMatch(reportsPageSrc, /D1 Verified Totals:/, 'Reports page must not render "D1 Verified Totals:" strip');
+  assert.doesNotMatch(reportsPageSrc, /Cloudflare D1/, 'Reports page must not expose internal Cloudflare D1 copy');
+  assert.doesNotMatch(reportsPageSrc, /Authoritative Profit|Authoritative Balance/, 'Reports headings should stay clean for owners');
+
+  assert.match(reportsViewSrc, /AppDateRangePicker/, 'MagicReportsView must use HisabIQ AppDateRangePicker');
+  assert.doesNotMatch(reportsViewSrc, /type="date"/, 'MagicReportsView must not use native browser <input type="date">');
+  assert.match(reportsViewSrc, /isSherErpLiveModeActive/, 'MagicReportsView must gate preview source note in live mode');
+
+  assert.doesNotMatch(presetBarSrc, /bg-slate-|border-slate-|text-slate-|bg-teal-700/, 'QuickPeriodPresetBar must use semantic theme tokens');
+
+  const wave7CssSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/styles/erp-table-wave7.css', import.meta.url),
+    'utf8',
+  );
+  assert.match(wave7CssSrc, /\[data-report-kpi\] \[data-report-kpi-value\]/);
 });
