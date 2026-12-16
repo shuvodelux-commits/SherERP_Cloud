@@ -413,11 +413,14 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
       mobile: inviteMobile.trim(),
       roleName: inviteRole || assignableRoleNames[0],
     });
-    setBusy(false);
     if (!res.ok || !res.data) {
+      setBusy(false);
       setErrorMsg(res.message || 'Could not invite staff member.');
       return;
     }
+    const activated = await setSherErpStaffUserStatus(res.data.userId, 'Active');
+    const isNowActive = activated.ok;
+    setBusy(false);
     setUsers(prev => [
       ...prev,
       {
@@ -427,14 +430,22 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
         phone: res.data!.mobile,
         roleId: res.data!.roleName,
         roleName: res.data!.roleName,
-        disabled: true,
+        disabled: !isNowActive,
       },
     ]);
-    setIssuedCode({ label: inviteName.trim(), token: res.data.activationToken, shopId: res.data.shopId });
+    if (!isNowActive) {
+      setIssuedCode({ label: inviteName.trim(), token: res.data.activationToken, shopId: res.data.shopId });
+    } else {
+      setIssuedCode(null);
+    }
     setInviteOpen(false);
     setInviteName('');
     setInviteMobile('');
-    setStatusMsg('Staff invitation created (15-minute single-use code ready below).');
+    setStatusMsg(
+      isNowActive
+        ? `${inviteName.trim()} added as Active. Click "Get 6-Digit Code" to send their login code on WhatsApp.`
+        : 'Staff invitation created (15-minute single-use code ready below).',
+    );
   };
 
   const handleReissueInvite = async (u: SherErpHydratedUser) => {

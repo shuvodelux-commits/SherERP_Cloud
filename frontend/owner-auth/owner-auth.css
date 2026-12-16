@@ -338,7 +338,32 @@ button.ghost-link {
   gap: 8px;
   transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
-button:disabled { opacity: 0.65; cursor: wait; }
+button:disabled { opacity: 0.72; cursor: wait; }
+
+button.is-loading::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: auth-spin 0.7s linear infinite;
+}
+button.is-success {
+  border-color: #15803d !important;
+  background: #16a34a !important;
+  color: #ffffff !important;
+  opacity: 1 !important;
+  cursor: default !important;
+}
+@keyframes auth-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.is-loading::before { animation: none; }
+}
 
 .primary { border: 1px solid var(--primary); background: var(--primary); color: #ffffff; }
 .primary:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
