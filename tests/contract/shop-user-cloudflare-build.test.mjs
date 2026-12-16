@@ -468,11 +468,43 @@ test('M03 Phase 2-4: fails closed on invalid or duplicate SHERERP_SHOP_POOL_BIND
   'OWNER_PUBLIC_SIGNUP_ENABLED',
   'OWNER_QUICK_PIN_ENABLED',
   'OWNER_STAFF_LOGIN_ENABLED',
+  'OWNER_STAFF_RBAC_ENABLED',
   'OWNER_HISABIQ_UI_DEFAULT_ENABLED'
  ]){
   assert.throws(
    ()=>buildShopUserDeployment({...buildEnv(),[flag]:'SECRET_CANARY_VALUE'}),
    error=>error.code==='RELEASE_OWNER_MVP_FLAGS_INVALID'&&!error.message.includes('SECRET_CANARY_VALUE')
+  );
+ }
+});
+
+test('preserves valid custom OWNER_AUTH_ORIGIN, PLATFORM_AUTH_ORIGIN, and OWNER_STAFF_RBAC_ENABLED from Build variables',()=>{
+ const posOrigin='https://pos.example.test';
+ const adminOrigin='https://sadmin.example.test';
+ for(const base of [buildEnv(),devBuildEnv()]){
+  const cfg=buildShopUserDeployment({
+   ...base,
+   OWNER_AUTH_ORIGIN:posOrigin,
+   PLATFORM_AUTH_ORIGIN:adminOrigin,
+   OWNER_STAFF_RBAC_ENABLED:'true'
+  });
+  assert.equal(cfg.vars.OWNER_AUTH_ORIGIN,posOrigin);
+  assert.equal(cfg.vars.PLATFORM_AUTH_ORIGIN,adminOrigin);
+  assert.equal(cfg.vars.OWNER_STAFF_RBAC_ENABLED,'true');
+ }
+ for(const patch of [
+  {OWNER_AUTH_ORIGIN:'http://pos.example.test'},
+  {OWNER_AUTH_ORIGIN:posOrigin+'/'},
+  {OWNER_AUTH_ORIGIN:posOrigin+'/app'},
+  {OWNER_AUTH_ORIGIN:'https://localhost'},
+  {OWNER_AUTH_ORIGIN:'not-a-url'},
+  {PLATFORM_AUTH_ORIGIN:'https://user:pass@sadmin.example.test'},
+  {OWNER_AUTH_ORIGIN:posOrigin,PLATFORM_AUTH_ORIGIN:posOrigin},
+  {OWNER_AUTH_ORIGIN:'https://admin.hisab.workers.dev'}
+ ]){
+  assert.throws(
+   ()=>buildShopUserDeployment({...buildEnv(),...patch}),
+   error=>error.code==='RELEASE_CUSTOM_ORIGINS_INVALID'&&!error.message.includes('example.test')
   );
  }
 });
