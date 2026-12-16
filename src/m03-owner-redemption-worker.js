@@ -158,10 +158,15 @@ app.use('/api/owner/*',async(c,next)=>{
   if(!scope||!await pilotShopIdentityMatches(scope)){
     return c.json({success:false,message:'Staff session unavailable.'},401);
   }
-  const staffSession=await validateOwnerStaffSession(scope,{
-    selectedShopId:scope.shopId,
-    token:staffToken,
-  }).catch(()=>({authenticated:false}));
+  let staffSession;
+  try{
+    staffSession=await validateOwnerStaffSession(scope,{
+      selectedShopId:scope.shopId,
+      token:staffToken,
+    });
+  }catch{
+    return c.json({success:false,message:'Staff session temporarily unavailable.'},503);
+  }
   if(staffSession?.authenticated!==true){
     setCookie(c,STAFF_SESSION_COOKIE,'',{...COOKIE,maxAge:0});
     setCookie(c,STAFF_SHOP_COOKIE,'',{...COOKIE,maxAge:0});
@@ -1043,9 +1048,19 @@ app.get('/m05-products/*',protectLogin,async c=>{
 app.get('/api/owner/app-shell',protectLogin,async c=>{
   if(c.env.OWNER_DASHBOARD_BOOTSTRAP_ENABLED!=='true')return c.notFound();
   const session=await validateOwnerSession(c.env,getCookie(c,SESSION_COOKIE),{dashboard:true});
-  if(!session)return denied(c);
+  const staffSession=!session?c.get('verifiedStaffSession'):null;
+  if(!session&&!staffSession)return denied(c);
+  let shopName=session?.dashboard?.displayName||'';
+  if(!shopName&&staffSession?.shopId&&typeof c.env?.CONTROL_DB?.prepare==='function'){
+    const resRow=await c.env.CONTROL_DB.prepare(
+      'SELECT display_name FROM platform_shop_reservations WHERE shop_id = ? LIMIT 1'
+    ).bind(staffSession.shopId).first().catch(()=>null);
+    if(typeof resRow?.display_name==='string'&&resRow.display_name.trim()){
+      shopName=resRow.display_name.trim();
+    }
+  }
   const source=buildSourceAppShellData({
-    shopName:session.dashboard.displayName,currencySymbol:'',
+    shopName:shopName||'HisabIQ Shop',currencySymbol:'',
   });
   return c.json({success:true,data:source.data});
 });
