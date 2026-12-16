@@ -4,7 +4,7 @@
  *
  * - Signup approval & pool bootstrap routes require `PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true'` (`404` when off).
  * - Owner recovery/freeze routes require `PLATFORM_OWNER_RECOVERY_ENABLED === 'true'` (`404` when off).
- * - Every route requires `limitIngress` and an active Super Admin TOTP cookie
+ * - Every route enforces `limitIngress` and requires an active Super Admin TOTP cookie
  *   (`__Host-shererp-platform-session`) verified against `CONTROL_DB`.
  * - Zero URL query string parsing (filtered reads use POST JSON).
  */

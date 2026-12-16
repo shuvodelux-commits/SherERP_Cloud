@@ -4,7 +4,7 @@
  *
  * Security invariants:
  * - Every write/list admin call requires a live, TOTP-verified Super Admin
- *   session cookie (`CURRENT_PLATFORM_ADMIN_FROM`) checked inside Control D1.
+ *   session cookie (`CURRENT_PLATFORM_ADMIN_FROM`) fenced at SQL write time inside Control D1.
  * - Grant/Revoke writes both `platform_shop_feature_grants` and an immutable
  *   `platform_shop_feature_grant_events` audit row in one atomic `batch`.
  * - Read helper for Owner Worker fails closed (`premiumInvoiceUnlocked: false`)
@@ -21,12 +21,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_DAYS = 3650;
+const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
 
 async function requireSuperAdmin(controlDb, sessionToken) {
   if (typeof controlDb?.prepare !== 'function') return null;
   const hash = await hashOpaqueSessionToken(sessionToken);
   if (!hash) return null;
-  return controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();
+  const row = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();
+  return row?.subject ? { subject: row.subject, sessionHash: hash } : null;
 }
 
 async function hasGrantTable(controlDb) {
@@ -93,7 +95,7 @@ export async function setPlatformShopFeatureGrant(
   }
 
   const admin = await requireSuperAdmin(controlDb, sessionToken);
-  if (!admin?.subject) return { status: 'denied' };
+  if (!admin) return { status: 'denied' };
 
   const shop = await controlDb.prepare(
     'SELECT shop_id, display_name FROM platform_shop_reservations WHERE shop_id = ? LIMIT 1',
@@ -103,12 +105,14 @@ export async function setPlatformShopFeatureGrant(
   const cleanReason = reason.trim() || (enabled ? 'Premium invoice unlocked by Super Admin' : 'Premium invoice revoked by Super Admin');
   const eventId = crypto.randomUUID();
   const action = enabled ? 'GRANT' : 'REVOKE';
+  const h = admin.sessionHash;
 
   const stmts = [
     controlDb.prepare(`
       INSERT INTO platform_shop_feature_grants(
         shop_id, feature_key, enabled, grant_type, expires_at_ms, reason, granted_by, updated_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      )
+      SELECT ?, ?, ?, ?, ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
       ON CONFLICT(shop_id, feature_key) DO UPDATE SET
         enabled = excluded.enabled,
         grant_type = excluded.grant_type,
@@ -116,6 +120,7 @@ export async function setPlatformShopFeatureGrant(
         reason = excluded.reason,
         granted_by = excluded.granted_by,
         updated_at_ms = excluded.updated_at_ms
+      WHERE ${ADMIN_EXISTS_SQL}
     `).bind(
       shopId,
       featureKey,
@@ -123,13 +128,16 @@ export async function setPlatformShopFeatureGrant(
       normalizedGrantType,
       enabled ? expiresAtMs : null,
       cleanReason,
-      admin.subject,
       nowMs,
+      h,
+      h,
     ),
     controlDb.prepare(`
       INSERT INTO platform_shop_feature_grant_events(
         event_id, shop_id, feature_key, action, grant_type, expires_at_ms, actor_subject, reason, created_at_ms
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      )
+      SELECT ?, ?, ?, ?, ?, ?, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+      RETURNING event_id
     `).bind(
       eventId,
       shopId,
@@ -137,15 +145,18 @@ export async function setPlatformShopFeatureGrant(
       action,
       normalizedGrantType,
       enabled ? expiresAtMs : null,
-      admin.subject,
       cleanReason,
       nowMs,
+      h,
     ),
   ];
 
   const results = await controlDb.batch(stmts);
   if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
     return { status: 'unavailable' };
+  }
+  if (results[1]?.results?.length !== 1) {
+    return { status: 'denied' };
   }
 
   return {
