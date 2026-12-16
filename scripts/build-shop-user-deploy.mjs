@@ -46,6 +46,7 @@ const SAFE_CODES=new Set([
   'RELEASE_SHOP_MANIFEST_INVALID','RELEASE_GENERATED_CONFIG_INVALID',
   'RELEASE_PORTABLE_CONFIG_INVALID',
   'RELEASE_SHOP_POOL_INVALID','RELEASE_OWNER_MVP_FLAGS_INVALID',
+  'RELEASE_CUSTOM_ORIGINS_INVALID',
   'RELEASE_MODE_INVALID','RELEASE_COMMIT_PIN_INVALID',
   'RELEASE_COMMIT_PIN_MISMATCH','RELEASE_READINESS_JSON_INVALID',
   'RELEASE_READINESS_PROFILE_MISMATCH','RELEASE_MODE_REQUIRED_FOR_CORE',
@@ -108,6 +109,41 @@ function parseOwnerMvpFlags(env){
     if(raw===undefined||raw===null||raw==='')continue;
     if(raw!=='true'&&raw!=='false')invalid('RELEASE_OWNER_MVP_FLAGS_INVALID');
     entries.push([name,raw]);
+  }
+  return entries;
+}
+
+function isValidHttpsOrigin(raw){
+  if(typeof raw!=='string'||raw.length>255)return false;
+  try{
+    const parsed=new URL(raw);
+    return parsed.protocol==='https:'&&
+      parsed.origin===raw&&
+      !parsed.username&&
+      !parsed.password&&
+      parsed.hostname.includes('.')&&
+      !parsed.hostname.endsWith('.');
+  }catch{
+    return false;
+  }
+}
+
+function parseCustomOrigins(env){
+  const entries=[];
+  let effectiveOwner=SHOP_ORIGIN;
+  let effectiveAdmin=ADMIN_ORIGIN;
+  for(const [name,assign] of [
+    ['OWNER_AUTH_ORIGIN',v=>{effectiveOwner=v;}],
+    ['PLATFORM_AUTH_ORIGIN',v=>{effectiveAdmin=v;}]
+  ]){
+    const raw=env[name];
+    if(raw===undefined||raw===null||raw==='')continue;
+    if(!isValidHttpsOrigin(raw))invalid('RELEASE_CUSTOM_ORIGINS_INVALID');
+    assign(raw);
+    entries.push([name,raw]);
+  }
+  if(entries.length>0&&effectiveOwner===effectiveAdmin){
+    invalid('RELEASE_CUSTOM_ORIGINS_INVALID');
   }
   return entries;
 }
@@ -201,7 +237,8 @@ export function buildShopUserDeployment(env){
     new Set([env.SHERERP_CONTROL_DB_ID,env.SHERERP_SHOP_DB_ID])
   );
   const ownerMvpFlags=parseOwnerMvpFlags(env);
-  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0)
+  const customOrigins=parseCustomOrigins(env);
+  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0||customOrigins.length>0)
     ?{
       ...baseConfig,
       ...(poolBindings.length>0?{main:'src/m03-owner-multi-shop-worker.js'}:{}),
@@ -216,7 +253,8 @@ export function buildShopUserDeployment(env){
       ],
       vars:{
         ...baseConfig.vars,
-        ...Object.fromEntries(ownerMvpFlags)
+        ...Object.fromEntries(ownerMvpFlags),
+        ...Object.fromEntries(customOrigins)
       }
     }
     :baseConfig;
