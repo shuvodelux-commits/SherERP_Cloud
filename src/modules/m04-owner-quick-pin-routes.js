@@ -68,24 +68,28 @@ export function registerOwnerQuickPinRoutes(
   if (typeof app.use === 'function') {
     app.use('/', async (c, next) => {
       await next();
-      if (c.req.method !== 'GET' || !c.res || c.res.status !== 200) return;
+      if (c.req.method !== 'GET' || c.req.path !== '/' || !c.res || c.res.status !== 200) return;
       const siteKey = resolveTurnstileSiteKey(c.env);
       if (!siteKey) return;
       const contentType = c.res.headers.get('Content-Type') || '';
       if (!contentType.includes('text/html')) return;
-      const headers = new Headers(c.res.headers);
-      const currentCsp = headers.get('Content-Security-Policy') || '';
-      if (currentCsp && !currentCsp.includes('challenges.cloudflare.com')) {
-        const updatedCsp = currentCsp
-          .replace(/script-src ([^;]+)/, 'script-src $1 https://challenges.cloudflare.com')
-          .replace(/frame-src ([^;]+)/, 'frame-src $1 https://challenges.cloudflare.com');
-        headers.set('Content-Security-Policy', updatedCsp);
-      }
+      const currentCsp = c.res.headers.get('Content-Security-Policy') || '';
+      const updatedCsp = currentCsp && !currentCsp.includes('challenges.cloudflare.com')
+        ? currentCsp
+            .replace(/script-src ([^;]+)/, 'script-src $1 https://challenges.cloudflare.com')
+            .replace(/frame-src ([^;]+)/, 'frame-src $1 https://challenges.cloudflare.com')
+        : currentCsp;
       const html = await c.res.text();
       const updatedHtml = html.includes('data-turnstile-site-key=')
         ? html
         : html.replace(/<body([^>]*)>/, `<body$1 data-turnstile-site-key="${siteKey}">`);
+      const headers = new Headers(c.res.headers);
+      // Hono's `c.res` setter copies headers from the previous response onto the replacement;
+      // apply updated CSP after reassigning `c.res` so the Turnstile directives persist.
       c.res = new Response(updatedHtml, { status: c.res.status, headers });
+      if (updatedCsp) {
+        c.res.headers.set('Content-Security-Policy', updatedCsp);
+      }
     });
   }
 
