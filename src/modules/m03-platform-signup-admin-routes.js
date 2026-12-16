@@ -4,8 +4,8 @@
  *
  * - Signup approval & pool bootstrap routes require `PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true'` (`404` when off).
  * - Owner recovery/freeze routes require `PLATFORM_OWNER_RECOVERY_ENABLED === 'true'` (`404` when off).
- * - Every route requires an active Super Admin TOTP cookie (`__Host-shererp-platform-session`)
- *   verified against `CONTROL_DB`.
+ * - Every route requires `limitIngress` and an active Super Admin TOTP cookie
+ *   (`__Host-shererp-platform-session`) verified against `CONTROL_DB`.
  * - Zero URL query string parsing (filtered reads use POST JSON).
  */
 import { getCookie } from 'hono/cookie';
@@ -72,7 +72,7 @@ export function registerPlatformSignupAdminRoutes(
   }
 
   // Protected Control Center MVP Approval Queue UI
-  app.get('/control', async c => {
+  app.get('/control', limitIngress, async c => {
     if (!approvalsEnabled(c)) return c.notFound();
     const token = getCookie(c, sessionCookie);
     if (!await hasValidAdminSession(c.env, token)) {
@@ -94,7 +94,7 @@ export function registerPlatformSignupAdminRoutes(
   });
 
   // Unfiltered GET list of recent signup applications
-  app.get('/api/platform/signups', async c => {
+  app.get('/api/platform/signups', limitIngress, async c => {
     if (!approvalsEnabled(c)) return c.notFound();
     const res = await listBusinessSignups(c.env?.CONTROL_DB, getCookie(c, sessionCookie));
     if (res.status === 'denied') return denied(c);
