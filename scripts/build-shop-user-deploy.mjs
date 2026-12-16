@@ -21,7 +21,7 @@ import {buildShopUserCandidate} from './port-p5-shop-user-login.mjs';
 import {buildFirstShopCoreCandidate,buildFirstShopDevelopmentCandidate}
   from './m03-first-shop-core-activation.mjs';
 import {validateCloudflarePreviewConfig} from './check-cloudflare-preview.mjs';
-import {buildPortableOwnerConfig,parsePortableAccountConfigJson}
+import {buildPortableOwnerConfig,DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE,parsePortableAccountConfigJson}
   from './portable-account-config.mjs';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
@@ -60,6 +60,11 @@ const invalid=(code='RELEASE_POLICY_MISMATCH')=>{
 
 function isNonZeroUuid(value){
   return typeof value==='string'&&NON_ZERO_UUID_RE.test(value)&&!/^0+-0+-0+-0+-0+$/.test(value);
+}
+
+function deriveOtpRateLimitNamespace(ownerNamespaceId){
+  const raw=String(ownerNamespaceId??'').trim();
+  return raw===DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE?'658962':DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE;
 }
 
 function parsePoolBindings(raw,usedBindings,usedDbNames,usedDbIds){
@@ -200,6 +205,14 @@ export function buildShopUserDeployment(env){
       ...baseConfig,
       ...(poolBindings.length>0?{main:'src/m03-owner-multi-shop-worker.js'}:{}),
       d1_databases:[...baseConfig.d1_databases,...poolBindings],
+      ratelimits:[
+        ...baseConfig.ratelimits,
+        {
+          name:'OWNER_OTP_LIMITER',
+          namespace_id:deriveOtpRateLimitNamespace(baseConfig.ratelimits[0].namespace_id),
+          simple:{limit:5,period:60}
+        }
+      ],
       vars:{
         ...baseConfig.vars,
         ...Object.fromEntries(ownerMvpFlags)

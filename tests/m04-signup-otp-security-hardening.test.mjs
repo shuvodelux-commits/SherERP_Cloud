@@ -11,6 +11,12 @@ import {
   verifyEmailOtp,
 } from '../src/auth/platform-email-otp.js';
 import { verifyTurnstileToken } from '../src/auth/turnstile-verify.js';
+import {
+  buildPortableOwnerConfig,
+  DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE,
+  PORTABLE_CONFIG_VERSION,
+} from '../scripts/portable-account-config.mjs';
+import { buildShopUserDeployment } from '../scripts/build-shop-user-deploy.mjs';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 const ADMIN_ORIGIN = 'https://admin.example.test';
@@ -334,4 +340,157 @@ test('Security: Turnstile siteverify enforces token/action/hostname when TURNSTI
   } finally {
     close();
   }
+});
+
+test('Security: OWNER_OTP_LIMITER throttles quick-login, staff login, and staff activate; GET / and capabilities expose opt-in Turnstile cleanly', async () => {
+  const { controlDb, close } = openSecurityControlDb();
+  try {
+    const blockedLimiter = { limit: async () => ({ success: false }) };
+    const authEnv = ownerEnv(controlDb, {
+      OWNER_QUICK_PIN_ENABLED: 'true',
+      OWNER_OTP_LIMITER: blockedLimiter,
+    });
+
+    const quickRes = await ownerWorker.fetch(
+      postJson('/api/owner/quick-login', { mobile: '01711223344', pin: '246813' }),
+      authEnv,
+    );
+    assert.equal(quickRes.status, 429);
+
+    const staffLoginRes = await ownerWorker.fetch(
+      postJson('/api/owner/staff/login', { mobile: '01711223344', password: 'Password#123' }),
+      authEnv,
+    );
+    assert.equal(staffLoginRes.status, 429);
+
+    const staffActRes = await ownerWorker.fetch(
+      postJson('/api/owner/staff/activate', {
+        selectedShopId: crypto.randomUUID(),
+        activationToken: 'a'.repeat(64),
+        password: 'Password#123',
+      }),
+      authEnv,
+    );
+    assert.equal(staffActRes.status, 429);
+
+    // GET /api/owner/auth/capabilities omits turnstileSiteKey when unset, returns it when configured
+    const capOff = await ownerWorker.fetch(
+      new Request(`${OWNER_ORIGIN}/api/owner/auth/capabilities`),
+      ownerEnv(controlDb),
+    );
+    assert.equal(capOff.status, 200);
+    const capOffJson = await capOff.json();
+    assert.equal(Object.hasOwn(capOffJson, 'turnstileSiteKey'), false);
+
+    const siteKey = '0x4AAAAAAATestSiteKey9999';
+    const capOn = await ownerWorker.fetch(
+      new Request(`${OWNER_ORIGIN}/api/owner/auth/capabilities`),
+      ownerEnv(controlDb, { TURNSTILE_SITE_KEY: siteKey }),
+    );
+    assert.equal(capOn.status, 200);
+    const capOnJson = await capOn.json();
+    assert.equal(capOnJson.turnstileSiteKey, siteKey);
+
+    // GET / extends CSP and body marker only when TURNSTILE_SITE_KEY is configured
+    const mockAssets = {
+      fetch: async () => new Response('<!doctype html><html><body><h1>Sign in</h1></body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }),
+    };
+    const rootOff = await ownerWorker.fetch(
+      new Request(`${OWNER_ORIGIN}/`),
+      ownerEnv(controlDb, { ASSETS: mockAssets }),
+    );
+    assert.equal(rootOff.status, 200);
+    assert.doesNotMatch(rootOff.headers.get('Content-Security-Policy') || '', /challenges\.cloudflare\.com/);
+    assert.doesNotMatch(await rootOff.text(), /data-turnstile-site-key/);
+
+    const rootOn = await ownerWorker.fetch(
+      new Request(`${OWNER_ORIGIN}/`),
+      ownerEnv(controlDb, { ASSETS: mockAssets, TURNSTILE_SITE_KEY: siteKey }),
+    );
+    assert.equal(rootOn.status, 200);
+    const rootCsp = rootOn.headers.get('Content-Security-Policy') || '';
+    assert.match(rootCsp, /script-src[^;]*https:\/\/challenges\.cloudflare\.com/);
+    assert.match(rootCsp, /frame-src[^;]*https:\/\/challenges\.cloudflare\.com/);
+    assert.match(await rootOn.text(), new RegExp(`data-turnstile-site-key="${siteKey}"`));
+
+    // Static contract check on frontend/owner-auth Turnstile + honeypot wiring
+    const authHtml = readFileSync('frontend/owner-auth/index.html', 'utf8');
+    const authCss = readFileSync('frontend/owner-auth/owner-auth.css', 'utf8');
+    const authJs = readFileSync('frontend/owner-auth/owner-auth.js', 'utf8');
+    assert.match(authHtml, /id="recovery-website"/);
+    assert.match(authHtml, /id="recovery-turnstile-wrap"/);
+    assert.match(authHtml, /id="staff-login-turnstile-wrap"/);
+    assert.match(authHtml, /id="staff-activate-turnstile-wrap"/);
+    assert.match(authCss, /\.hp-field\s*\{/);
+    assert.match(authJs, /challenges\.cloudflare\.com\/turnstile\/v0\/api\.js\?render=explicit/);
+    assert.match(authJs, /turnstileToken/);
+    assert.doesNotMatch(authJs, /localStorage|sessionStorage/);
+  } finally {
+    close();
+  }
+});
+
+test('Security: portable and multi-shop Owner Wrangler configs bind OWNER_OTP_LIMITER (5 req/60s) with distinct namespace ID', () => {
+  const wdev = (worker, sub) => ['https://', worker, '.', sub, '.workers', '.dev'].join('');
+  const portableOwner = buildPortableOwnerConfig({
+    formatVersion: PORTABLE_CONFIG_VERSION,
+    accountId: 'a'.repeat(32),
+    workersSubdomain: 'newtenant',
+    workers: { admin: 'admin', owner: 'shererp' },
+    origins: {
+      admin: wdev('admin', 'newtenant'),
+      owner: wdev('shererp', 'newtenant'),
+    },
+    googleClientId: '1234567890-abcdefg.apps.googleusercontent.com',
+    d1: {
+      control: { name: 'hisabiq-control-db', id: crypto.randomUUID() },
+      pilot: {
+        name: 'hisabiq-shop-001',
+        id: crypto.randomUUID(),
+        shopId: crypto.randomUUID(),
+        marker: crypto.randomUUID(),
+      },
+      pool: [],
+    },
+    rateLimits: { adminNamespaceId: '658957', ownerNamespaceId: '658960' },
+    email: { provider: 'disabled', from: '', fromName: 'HisabIQ' },
+    provisioningMode: 'pool',
+    smsProvider: 'disabled',
+  });
+  assert.equal(portableOwner.ratelimits.length, 2);
+  assert.equal(portableOwner.ratelimits[0].name, 'OWNER_INGRESS');
+  assert.equal(portableOwner.ratelimits[1].name, 'OWNER_OTP_LIMITER');
+  assert.equal(portableOwner.ratelimits[1].namespace_id, DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE);
+  assert.deepEqual(portableOwner.ratelimits[1].simple, { limit: 5, period: 60 });
+  assert.notEqual(portableOwner.ratelimits[0].namespace_id, portableOwner.ratelimits[1].namespace_id);
+
+  // Multi-shop Workers Builds profile binds OWNER_OTP_LIMITER without changing baseline single-shop parity
+  const baseEnv = {
+    WORKERS_CI: '1',
+    WORKERS_CI_BRANCH: 'main',
+    SHERERP_OWNER_LOGIN_RELEASE: 'OWNER_LOGIN_ONLY_APPROVED',
+    SHERERP_ACCOUNT_ID: '0123456789abcdef0123456789abcdef',
+    SHERERP_CONTROL_DB_NAME: 'shop-control',
+    SHERERP_CONTROL_DB_ID: '11111111-1111-4111-8111-111111111111',
+    SHERERP_SHOP_DB_NAME: 'shop-first',
+    SHERERP_SHOP_DB_ID: '22222222-2222-4222-8222-222222222222',
+    SHERERP_SHOP_ID: '33333333-3333-4333-8333-333333333333',
+    SHERERP_SHOP_MARKER: '44444444-4444-4444-8444-444444444444',
+    SHERERP_OWNER_GOOGLE_CLIENT_ID: '123-fixture.apps.googleusercontent.com',
+    SHERERP_OWNER_RATE_LIMIT_NAMESPACE: '654322',
+  };
+  const singleShopCfg = buildShopUserDeployment(baseEnv);
+  assert.equal(singleShopCfg.ratelimits.length, 1);
+
+  const mvpCfg = buildShopUserDeployment({
+    ...baseEnv,
+    OWNER_PUBLIC_SIGNUP_ENABLED: 'true',
+  });
+  assert.equal(mvpCfg.ratelimits.length, 2);
+  assert.equal(mvpCfg.ratelimits[1].name, 'OWNER_OTP_LIMITER');
+  assert.deepEqual(mvpCfg.ratelimits[1].simple, { limit: 5, period: 60 });
+  assert.notEqual(mvpCfg.ratelimits[0].namespace_id, mvpCfg.ratelimits[1].namespace_id);
 });

@@ -4,8 +4,8 @@
  *
  * - Quick-PIN routes remain 404 unless `OWNER_QUICK_PIN_ENABLED === 'true'`.
  * - `GET /api/owner/auth/capabilities` (under `protectLogin`) safely reports
- *   enabled sign-in capabilities and whether the browser holds an HttpOnly
- *   trusted-device cookie without ever exposing token values.
+ *   enabled sign-in capabilities, optional Turnstile site key, and whether the
+ *   browser holds an HttpOnly trusted-device cookie without exposing token values.
  * - Stores the opaque 256-bit device secret exclusively in host-only HttpOnly cookie
  *   `__Host-shererp-trusted-device` (30-day rolling TTL, SameSite=Strict, Secure).
  * - Never returns raw `deviceToken` or `sessionToken` in JSON responses.
@@ -20,10 +20,12 @@ import {
   revokeOwnerTrustedDevice,
   TRUSTED_DEVICE_LIFETIME_MS,
 } from '../auth/m04-owner-trusted-device-pin.js';
+import { resolveTurnstileSiteKey } from '../auth/turnstile-verify.js';
 
 export const TRUSTED_DEVICE_COOKIE = '__Host-shererp-trusted-device';
 export const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
 
+const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 const HOST_COOKIE_OPTS = Object.freeze({
   path: '/',
   secure: true,
@@ -32,6 +34,23 @@ const HOST_COOKIE_OPTS = Object.freeze({
 });
 const DEVICE_MAX_AGE_SECONDS = Math.floor(TRUSTED_DEVICE_LIFETIME_MS / 1000);
 const OWNER_SESSION_MAX_AGE_SECONDS = 12 * 60 * 60;
+
+async function enforceStrictAuthLimit(c, bucket) {
+  const limiter = c.env?.OWNER_OTP_LIMITER ?? c.env?.OWNER_SIGNUP_INGRESS;
+  if (typeof limiter?.limit !== 'function') return null;
+  const rawIp = c.req.header('CF-Connecting-IP') ?? '';
+  const ip = CLIENT_IP_RE.test(rawIp) ? rawIp.toLowerCase() : 'unidentified';
+  const verdict = await limiter
+    .limit({ key: `ip:${ip}:${bucket}`.slice(0, 128) })
+    .catch(() => ({ success: false }));
+  if (verdict?.success !== true) {
+    return c.json(
+      { success: false, message: 'Too many quick login attempts. Please wait a minute and try again.' },
+      429,
+    );
+  }
+  return null;
+}
 
 export function registerOwnerQuickPinRoutes(
   app,
@@ -44,6 +63,31 @@ export function registerOwnerQuickPinRoutes(
   }
 
   const enabled = c => c.env?.OWNER_QUICK_PIN_ENABLED === 'true';
+
+  // Opt-in Turnstile CSP & site-key marker on GET / without touching legacy Worker entrypoint.
+  if (typeof app.use === 'function') {
+    app.use('/', async (c, next) => {
+      await next();
+      if (c.req.method !== 'GET' || !c.res || c.res.status !== 200) return;
+      const siteKey = resolveTurnstileSiteKey(c.env);
+      if (!siteKey) return;
+      const contentType = c.res.headers.get('Content-Type') || '';
+      if (!contentType.includes('text/html')) return;
+      const headers = new Headers(c.res.headers);
+      const currentCsp = headers.get('Content-Security-Policy') || '';
+      if (currentCsp && !currentCsp.includes('challenges.cloudflare.com')) {
+        const updatedCsp = currentCsp
+          .replace(/script-src ([^;]+)/, 'script-src $1 https://challenges.cloudflare.com')
+          .replace(/frame-src ([^;]+)/, 'frame-src $1 https://challenges.cloudflare.com');
+        headers.set('Content-Security-Policy', updatedCsp);
+      }
+      const html = await c.res.text();
+      const updatedHtml = html.includes('data-turnstile-site-key=')
+        ? html
+        : html.replace(/<body([^>]*)>/, `<body$1 data-turnstile-site-key="${siteKey}">`);
+      c.res = new Response(updatedHtml, { status: c.res.status, headers });
+    });
+  }
 
   async function readJson(c) {
     if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -62,11 +106,13 @@ export function registerOwnerQuickPinRoutes(
     c.header('Cache-Control', 'no-store');
     const quickPinEnabled = enabled(c);
     const hasTrustedDevice = quickPinEnabled && Boolean(getCookie(c, TRUSTED_DEVICE_COOKIE));
+    const turnstileSiteKey = resolveTurnstileSiteKey(c.env);
     return c.json({
       quickPinEnabled,
       publicSignupEnabled: c.env?.OWNER_PUBLIC_SIGNUP_ENABLED === 'true',
       staffLoginEnabled: c.env?.OWNER_STAFF_LOGIN_ENABLED === 'true',
       hasTrustedDevice,
+      ...(turnstileSiteKey ? { turnstileSiteKey } : {}),
     }, 200);
   });
 
@@ -118,6 +164,8 @@ export function registerOwnerQuickPinRoutes(
   // Device-bound Quick Login (Trusted Device cookie + BD mobile + 6-digit PIN)
   app.post('/api/owner/quick-login', protectLogin, limitBody, async c => {
     if (!enabled(c)) return c.notFound();
+    const rateBlocked = await enforceStrictAuthLimit(c, 'quick-login');
+    if (rateBlocked) return rateBlocked;
     const deviceToken = getCookie(c, TRUSTED_DEVICE_COOKIE);
     if (!deviceToken) {
       return c.json({ success: false, message: 'This device is not trusted. Sign in with Google first.' }, 401);
