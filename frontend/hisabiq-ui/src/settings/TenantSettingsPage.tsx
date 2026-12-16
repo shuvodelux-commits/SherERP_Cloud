@@ -47,7 +47,6 @@ import {
   SlidersHorizontal,
   Database,
   Save,
-  Settings2,
   CheckCircle2,
   ImagePlus,
   ShieldCheck,
