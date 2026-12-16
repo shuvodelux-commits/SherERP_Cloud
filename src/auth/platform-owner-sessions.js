@@ -11,16 +11,49 @@ const CURRENT_OWNER=`FROM platform_first_shop_owners o
 
 const pilotTuple=({shopId,databaseId,databaseMarker})=>[shopId,databaseId,databaseMarker];
 
+async function readOwnerRecoveryOverride(controlDb,shopId){
+  if(typeof controlDb?.prepare!=='function'||!shopId){
+    return {tableReady:false,override:null};
+  }
+  try{
+    const row=await controlDb.prepare(`
+      SELECT shop_id AS shopId, approved_email AS approvedEmail, issuer, subject, status, security_epoch AS securityEpoch
+      FROM platform_owner_recovery_overrides
+      WHERE shop_id = ?
+      LIMIT 1
+    `).bind(shopId).first();
+    return {tableReady:true,override:row||null};
+  }catch{
+    return {tableReady:false,override:null};
+  }
+}
+
 // Internal service. The caller must pass the result of freshly verifying a
 // Google credential and its server-issued challenge, never browser-supplied claims.
 export async function issueOwnerSession(env,verifiedIdentity,{challengeHash=null,nonce=null}={}){
   if(typeof verifiedIdentity?.issuer!=='string'||typeof verifiedIdentity.subject!=='string')return null;
   const config=pilotShopConfiguration(env);
   if(!config||!await pilotShopIdentityMatches(config))return null;
+  const {tableReady:overrideTableReady,override}=await readOwnerRecoveryOverride(env.CONTROL_DB,config.shopId);
+  if(override){
+    if(override.status!=='ACTIVE'||
+       override.issuer!==verifiedIdentity.issuer||
+       override.subject!==verifiedIdentity.subject){
+      return null;
+    }
+  }
+  const ownerJoin=override
+    ?`${CURRENT_OWNER} JOIN platform_owner_recovery_overrides r ON r.shop_id=o.shop_id AND r.status='ACTIVE'`
+    :CURRENT_OWNER;
+  const ownerSubjectPred=override
+    ?'r.issuer=? AND r.subject=?'
+    :(overrideTableReady
+      ?'o.issuer=? AND o.subject=? AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id=o.shop_id)'
+      :'o.issuer=? AND o.subject=?');
   if(env.OWNER_WRITE_GRANTS_ENABLED==='true'){
-    const previous=await env.CONTROL_DB.prepare(`SELECT s.token_hash ${CURRENT_OWNER}
+    const previous=await env.CONTROL_DB.prepare(`SELECT s.token_hash ${ownerJoin}
       JOIN platform_shop_owner_sessions s ON s.shop_id=o.shop_id
-      WHERE o.shop_id=? AND b.database_id=? AND b.database_marker=? AND o.issuer=? AND o.subject=?
+      WHERE o.shop_id=? AND b.database_id=? AND b.database_marker=? AND ${ownerSubjectPred}
       AND (? IS NULL OR EXISTS(SELECT 1 FROM platform_shop_owner_login_challenges c
         WHERE c.shop_id=o.shop_id AND c.challenge_hash=? AND c.nonce=? AND c.expires_at_ms>${NOW}))`)
       .bind(...pilotTuple(config),verifiedIdentity.issuer,verifiedIdentity.subject,challengeHash,challengeHash,nonce).first();
@@ -30,8 +63,8 @@ export async function issueOwnerSession(env,verifiedIdentity,{challengeHash=null
   const hash=await hashOpaqueSessionToken(token);
   const issued=await env.CONTROL_DB.prepare(`INSERT INTO platform_shop_owner_sessions
     (shop_id,token_hash,issued_at_ms,challenge_hash)
-    SELECT o.shop_id,?,${NOW},? ${CURRENT_OWNER}
-    WHERE o.shop_id=? AND b.database_id=? AND b.database_marker=? AND o.issuer=? AND o.subject=?
+    SELECT o.shop_id,?,${NOW},? ${ownerJoin}
+    WHERE o.shop_id=? AND b.database_id=? AND b.database_marker=? AND ${ownerSubjectPred}
     AND (? IS NULL OR EXISTS(SELECT 1 FROM platform_shop_owner_login_challenges c
       WHERE c.shop_id=o.shop_id AND c.challenge_hash=? AND c.nonce=? AND c.expires_at_ms>${NOW}))
     ON CONFLICT(shop_id) DO UPDATE SET token_hash=excluded.token_hash,
@@ -55,8 +88,14 @@ async function readOwnerContext(env,token){
   const config=pilotShopConfiguration(env);
   if(!hash||!config||!await pilotShopIdentityMatches(config))return null;
   const current=await prepareCurrentOwnerPlacement(env.CONTROL_DB,hash).first();
-  return current?.shopId===config.shopId&&current.databaseId===config.databaseId&&
-    current.databaseMarker===config.databaseMarker?current:null;
+  if(!(current?.shopId===config.shopId&&current.databaseId===config.databaseId&&
+    current.databaseMarker===config.databaseMarker))return null;
+  const {override}=await readOwnerRecoveryOverride(env.CONTROL_DB,config.shopId);
+  if(override){
+    if(override.status!=='ACTIVE'||typeof override.subject!=='string'||!override.subject)return null;
+    return {...current,subject:override.subject};
+  }
+  return current;
 }
 
 export async function validateOwnerSession(env,token,{dashboard=false,includeOwnerSubject=false}={}){

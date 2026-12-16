@@ -1,15 +1,18 @@
 /**
- * M03 Phase 5: Composed Multi-Shop Owner Worker Entrypoint.
+ * M03 Phase 5 & 7: Composed Multi-Shop Owner Worker Entrypoint.
  *
  * Wraps the existing `src/m03-owner-redemption-worker.js` without modifying a
  * single line of legacy ERP code so multiple isolated shops (`PLATFORM_PILOT_DB`
  * plus pre-warmed `SHOP_POOL_01..09`) can all sign in with Google, use Quick PIN,
- * and operate concurrently on their own verified D1 database:
+ * complete post-recovery Gmail subject rotation, and operate concurrently on their
+ * own verified D1 database:
  *
  * - `POST /api/owner/auth/challenge`: issues a shop-agnostic Google login
  *   challenge stored in Control D1 `platform_otp_challenges` (no pilot DB probe
  *   before the user selects their Google account).
- * - `POST /api/owner/auth/login`: verifies the Google ID token + nonce, resolves
+ * - `POST /api/owner/auth/login`: verifies the Google ID token + nonce, enforces
+ *   `platform_owner_recovery_overrides` (ejecting superseded Google `sub`s and
+ *   atomically binding replacement Gmails on first post-recovery login), resolves
  *   the verified Owner's exact shop (returning `platform_first_shop_owners` OR
  *   first-time `platform_owner_gmail_approvals`), validates `shop_identity` on
  *   that exact D1 binding (`SHOP_POOL_01..09` or `PLATFORM_PILOT_DB`), enrolls
@@ -51,6 +54,18 @@ const SECURITY_HEADERS = Object.freeze({
 function readClientIpKey(request) {
   const raw = request.headers.get('CF-Connecting-IP') ?? '';
   return CLIENT_IP_RE.test(raw) ? raw.toLowerCase() : 'unidentified';
+}
+
+async function hasControlTable(controlDb, tableName) {
+  if (typeof controlDb?.prepare !== 'function') return false;
+  try {
+    const row = await controlDb.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+    ).bind(tableName).first();
+    return row?.name === tableName;
+  } catch {
+    return false;
+  }
 }
 
 async function readBoundedJson(request, maxBytes) {
@@ -304,13 +319,19 @@ async function handleMultiShopChallenge(request, env) {
   );
 }
 
-async function enrollAndMintFirstGmailOwner(scopedEnv, approvedRow, identity, nowMs) {
+async function enrollAndMintFirstGmailOwner(
+  scopedEnv,
+  approvedRow,
+  identity,
+  nowMs,
+  { recoveryEventId = null } = {},
+) {
   const db = scopedEnv.CONTROL_DB;
   const token = createOpaqueSessionToken();
   const tokenHash = await hashOpaqueSessionToken(token);
   const auditId = createOpaqueSessionToken();
 
-  const results = await db.batch([
+  const stmts = [
     db.prepare(`
       INSERT INTO platform_owner_invitations(
         token_hash, shop_id, recipient_issuer, recipient_subject, issued_by_subject, issued_at_ms, expires_at_ms
@@ -345,12 +366,117 @@ async function enrollAndMintFirstGmailOwner(scopedEnv, approvedRow, identity, no
       JOIN platform_shop_owner_access a ON a.shop_id = o.shop_id AND a.enabled = 1
       WHERE o.shop_id = ? AND o.invite_hash = ?
     `).bind(tokenHash, nowMs, approvedRow.shop_id, auditId),
+  ];
+
+  if (recoveryEventId) {
+    stmts.push(
+      db.prepare(`
+        UPDATE platform_owner_recovery_overrides
+        SET issuer = ?, subject = ?, status = 'ACTIVE', updated_at_ms = ?
+        WHERE shop_id = ? AND recovery_event_id = ? AND status = 'PENDING_REENROLL' AND approved_email = ?
+          AND EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = ? AND o.invite_hash = ?)
+      `).bind(
+        identity.issuer,
+        identity.subject,
+        nowMs,
+        approvedRow.shop_id,
+        recoveryEventId,
+        identity.email,
+        approvedRow.shop_id,
+        auditId,
+      ),
+    );
+  }
+
+  stmts.push(
     db.prepare(
       'SELECT 1 AS ok FROM platform_shop_owner_sessions WHERE shop_id = ? AND token_hash = ?',
     ).bind(approvedRow.shop_id, tokenHash),
-  ]);
+  );
+
+  let results;
+  try {
+    results = await db.batch(stmts);
+  } catch {
+    return null;
+  }
 
   if (!results.every(r => r?.success === true) || results.at(-1)?.results?.length !== 1) {
+    return null;
+  }
+  return finishOwnerLogin(scopedEnv, token);
+}
+
+/**
+ * Atomically binds a verified replacement Gmail's `(issuer, subject)` to an
+ * already-enrolled shop's `PENDING_REENROLL` recovery override, mints a fresh
+ * Control D1 session, and publishes a higher-generation Shop D1 write grant.
+ */
+async function completeRecoveredOwnerReenrollment(scopedEnv, pendingRow, identity, nowMs) {
+  const db = scopedEnv.CONTROL_DB;
+  const token = createOpaqueSessionToken();
+  const tokenHash = await hashOpaqueSessionToken(token);
+
+  let results;
+  try {
+    results = await db.batch([
+      db.prepare(`
+        UPDATE platform_owner_recovery_overrides
+        SET issuer = ?, subject = ?, status = 'ACTIVE', updated_at_ms = ?
+        WHERE shop_id = ? AND recovery_event_id = ? AND status = 'PENDING_REENROLL' AND approved_email = ?
+          AND EXISTS(SELECT 1 FROM platform_shop_owner_access a WHERE a.shop_id = ? AND a.enabled = 1)
+          AND NOT EXISTS(
+            SELECT 1 FROM platform_first_shop_owners o2
+            WHERE o2.issuer = ? AND o2.subject = ? AND o2.shop_id <> ?
+              AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r2 WHERE r2.shop_id = o2.shop_id)
+          )
+        RETURNING shop_id
+      `).bind(
+        identity.issuer,
+        identity.subject,
+        nowMs,
+        pendingRow.shop_id,
+        pendingRow.recovery_event_id,
+        identity.email,
+        pendingRow.shop_id,
+        identity.issuer,
+        identity.subject,
+        pendingRow.shop_id,
+      ),
+      db.prepare(`
+        INSERT INTO platform_shop_owner_sessions(shop_id, token_hash, issued_at_ms, challenge_hash)
+        SELECT r.shop_id, ?, ?, NULL
+        FROM platform_owner_recovery_overrides r
+        JOIN platform_shop_owner_access a ON a.shop_id = r.shop_id AND a.enabled = 1
+        JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
+        WHERE r.shop_id = ? AND r.recovery_event_id = ? AND r.status = 'ACTIVE'
+          AND r.issuer = ? AND r.subject = ?
+          AND b.database_id = ? AND b.database_marker = ?
+        ON CONFLICT(shop_id) DO UPDATE SET
+          token_hash = excluded.token_hash,
+          issued_at_ms = excluded.issued_at_ms,
+          challenge_hash = NULL
+        RETURNING shop_id
+      `).bind(
+        tokenHash,
+        nowMs,
+        pendingRow.shop_id,
+        pendingRow.recovery_event_id,
+        identity.issuer,
+        identity.subject,
+        pendingRow.database_id,
+        pendingRow.database_marker,
+      ),
+    ]);
+  } catch {
+    return null;
+  }
+
+  if (
+    !results.every(r => r?.success === true) ||
+    results[0]?.results?.length !== 1 ||
+    results[1]?.results?.length !== 1
+  ) {
     return null;
   }
   return finishOwnerLogin(scopedEnv, token);
@@ -426,7 +552,80 @@ async function handleMultiShopLogin(request, env, ctx) {
     return jsonReply({ error: 'Owner setup denied' }, 401);
   }
 
-  // 1. Returning enrolled Owner lookup across all bound shops
+  const hasRecoveryOverrides = await hasControlTable(db, 'platform_owner_recovery_overrides');
+  let pendingFirstEnrollEventId = null;
+
+  // 0. Recovered Owner subject rotation & post-recovery re-enrollment
+  if (hasRecoveryOverrides) {
+    const recoveredActive = await db.prepare(`
+      SELECT r.shop_id, b.database_id, b.database_marker, p.binding_key
+      FROM platform_owner_recovery_overrides r
+      JOIN platform_shop_owner_access a ON a.shop_id = r.shop_id AND a.enabled = 1
+      JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
+      LEFT JOIN platform_shop_provisioning p ON p.shop_id = r.shop_id
+      WHERE r.status = 'ACTIVE' AND r.issuer = ? AND r.subject = ?
+      LIMIT 1
+    `).bind(identity.issuer, identity.subject).first();
+
+    if (recoveredActive) {
+      const shopDb = resolveBoundShopDb(env, recoveredActive);
+      if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
+      const scopedEnv = withScopedShop(env, recoveredActive, shopDb);
+      const token = await issueOwnerSession(scopedEnv, identity).catch(() => null);
+      if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
+      return jsonReply({ role: 'Owner' }, 200, {
+        'Set-Cookie': [
+          buildCookie(LOGIN_COOKIE, '', 0),
+          buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
+        ],
+      });
+    }
+
+    if (identity.email) {
+      const pendingRecovery = await db.prepare(`
+        SELECT r.shop_id, r.recovery_event_id, r.security_epoch, a.enabled AS access_enabled,
+               b.database_id, b.database_marker, p.binding_key
+        FROM platform_owner_recovery_overrides r
+        LEFT JOIN platform_shop_owner_access a ON a.shop_id = r.shop_id
+        JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
+        LEFT JOIN platform_shop_provisioning p ON p.shop_id = r.shop_id
+        WHERE r.status = 'PENDING_REENROLL' AND r.approved_email = ?
+        LIMIT 1
+      `).bind(identity.email).first();
+
+      if (pendingRecovery) {
+        if (pendingRecovery.access_enabled === 0) {
+          return jsonReply({ error: 'Owner setup denied' }, 401);
+        }
+        if (pendingRecovery.access_enabled === 1) {
+          const shopDb = resolveBoundShopDb(env, pendingRecovery);
+          if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
+          const scopedEnv = withScopedShop(env, pendingRecovery, shopDb);
+          const scope = pilotShopConfiguration(scopedEnv);
+          if (!scope || !await pilotShopIdentityMatches(scope)) {
+            return jsonReply({ error: 'Owner setup denied' }, 401);
+          }
+          const token = await completeRecoveredOwnerReenrollment(
+            scopedEnv,
+            pendingRecovery,
+            identity,
+            nowMs,
+          ).catch(() => null);
+          if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
+          return jsonReply({ role: 'Owner' }, 200, {
+            'Set-Cookie': [
+              buildCookie(LOGIN_COOKIE, '', 0),
+              buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
+            ],
+          });
+        }
+        // Shop was recovered before its initial first-owner enrollment; complete below.
+        pendingFirstEnrollEventId = pendingRecovery.recovery_event_id;
+      }
+    }
+  }
+
+  // 1. Returning enrolled Owner lookup across all bound shops (superseded subjects excluded)
   const existingOwner = await db.prepare(`
     SELECT o.shop_id, b.database_id, b.database_marker, p.binding_key
     FROM platform_first_shop_owners o
@@ -434,6 +633,7 @@ async function handleMultiShopLogin(request, env, ctx) {
     JOIN platform_shop_bindings b ON b.shop_id = o.shop_id
     LEFT JOIN platform_shop_provisioning p ON p.shop_id = o.shop_id
     WHERE o.issuer = ? AND o.subject = ?
+      ${hasRecoveryOverrides ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = o.shop_id)' : ''}
     LIMIT 1
   `).bind(identity.issuer, identity.subject).first();
 
@@ -441,7 +641,7 @@ async function handleMultiShopLogin(request, env, ctx) {
     const shopDb = resolveBoundShopDb(env, existingOwner);
     if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
     const scopedEnv = withScopedShop(env, existingOwner, shopDb);
-    const token = await issueOwnerSession(scopedEnv, identity);
+    const token = await issueOwnerSession(scopedEnv, identity).catch(() => null);
     if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
     return jsonReply({ role: 'Owner' }, 200, {
       'Set-Cookie': [
@@ -471,7 +671,13 @@ async function handleMultiShopLogin(request, env, ctx) {
       if (!scope || !await pilotShopIdentityMatches(scope)) {
         return jsonReply({ error: 'Owner setup denied' }, 401);
       }
-      const token = await enrollAndMintFirstGmailOwner(scopedEnv, approvedRow, identity, nowMs);
+      const token = await enrollAndMintFirstGmailOwner(
+        scopedEnv,
+        approvedRow,
+        identity,
+        nowMs,
+        { recoveryEventId: pendingFirstEnrollEventId },
+      ).catch(() => null);
       if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
       return jsonReply({ role: 'Owner' }, 200, {
         'Set-Cookie': [
