@@ -93,11 +93,6 @@ async function createMultiShopRecoveryFixture() {
   // Verify 0017 is idempotent on re-apply
   applySqlFile(controlSql, 'staging-migrations/platform-onboarding/0017_owner_recovery_subject_rotation.sql');
 
-  const shopSql = new DatabaseSync(':memory:');
-  shopSql.exec('PRAGMA foreign_keys = ON;');
-  applySqlFile(shopSql, 'staging-migrations/shop-identity/0001_shop_identity.sql');
-  applySqlFile(shopSql, 'staging-migrations/shop-owner-write/0002_shop_owner_write_grant.sql');
-
   const now = Date.now();
   const adminToken = createOpaqueSessionToken();
   const adminHash = await hashOpaqueSessionToken(adminToken);
@@ -120,8 +115,13 @@ async function createMultiShopRecoveryFixture() {
   const databaseId = crypto.randomUUID();
   const databaseMarker = crypto.randomUUID();
 
+  // Seed shop_identity BEFORE applying 0002_shop_owner_write_grant (FK + singleton row seed) and 0004_owner_write_lease
+  const shopSql = new DatabaseSync(':memory:');
+  shopSql.exec('PRAGMA foreign_keys = ON;');
+  applySqlFile(shopSql, 'staging-migrations/shop-identity/0001_shop_identity.sql');
   shopSql.prepare('INSERT INTO shop_identity VALUES (1,?,?,?)').run(shopId, databaseId, databaseMarker);
-  shopSql.prepare('INSERT INTO shop_owner_write_grant VALUES (1,?,0,0,0)').run('0'.repeat(64));
+  applySqlFile(shopSql, 'staging-migrations/shop-owner-write/0002_shop_owner_write_grant.sql');
+  applySqlFile(shopSql, 'staging-migrations/shop-owner-write/0004_owner_write_lease.sql');
 
   controlSql.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
     .run(shopId, crypto.randomUUID(), 'Recovered Hardware Shop', 'super-admin-1', now - 5_000);
