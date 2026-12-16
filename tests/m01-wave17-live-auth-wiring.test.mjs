@@ -121,8 +121,7 @@ test('Wave 17/18/19: staff shop resolver, owner-issued 6-digit staff code with s
     [shop1Id, 'Hossain Hardware', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'SHOP_POOL_01', shop1Sql],
     [shop2Id, 'Shermohammad Sanitary', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2', 'SHOP_POOL_02', shop2Sql],
   ]) {
-    shopSql.prepare('INSERT INTO shop_identity(singleton, shop_id, database_id, database_marker) VALUES (1, ?, ?, ?)')
-      .run(id, dbId, marker);
+    shopSql.prepare('INSERT INTO shop_identity VALUES (1,?,?,?)').run(id, dbId, marker);
     controlSql.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
       .run(id, crypto.randomUUID(), name, 'admin-test', now);
     controlSql.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')

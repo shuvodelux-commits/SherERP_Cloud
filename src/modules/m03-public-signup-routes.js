@@ -11,7 +11,8 @@
  * - Anti-bombing & anti-enumeration on `POST /api/owner/recovery/otp/send` (emails only approved owners).
  * - Optional Cloudflare Turnstile (`TURNSTILE_SECRET` + `TURNSTILE_SITE_KEY`) & honeypot bot trap.
  * - Dedicated strict rate limiter (`OWNER_OTP_LIMITER` / `OWNER_SIGNUP_INGRESS`) per IP + target key.
- * - Strict `SHOP_POOL_01..09` allowlist + physical `shop_identity` attestation on multi-shop staff routes.
+ * - Allowlisted `SHOP_POOL_01..09` binding resolution and physical `shop_identity` attestation on
+ *   all multi-shop staff lookup, code issuance, and simplified password activation queries.
  *
  * Signup routes remain 404 unless `OWNER_PUBLIC_SIGNUP_ENABLED === 'true'`.
  */
@@ -44,7 +45,6 @@ import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
 const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const BASE_SIGNUP_PAGE_CSP = [
   "default-src 'none'",
@@ -122,59 +122,46 @@ function normalizeBdMobile(raw) {
   return /^01[3-9]\d{8}$/.test(latin) ? latin : null;
 }
 
-async function verifyPhysicalShopIdentity(shopDb, expected) {
-  if (typeof shopDb?.prepare !== 'function') return false;
-  if (!UUID_RE.test(expected?.shopId || '') ||
-      !UUID_RE.test(expected?.databaseId || '') ||
-      !UUID_RE.test(expected?.databaseMarker || '')) {
+function resolveAllowlistedShopDb(env, row) {
+  if (!env || !row || typeof row.shop_id !== 'string') return null;
+  const rawBinding = typeof row.binding_key === 'string' ? row.binding_key.trim() : '';
+  if (rawBinding) {
+    if (!POOL_BINDING_RE.test(rawBinding) || !Object.hasOwn(env, rawBinding)) {
+      return null;
+    }
+    const poolDb = env[rawBinding];
+    return typeof poolDb?.prepare === 'function' ? poolDb : null;
+  }
+  const pilotDb = env.PLATFORM_PILOT_DB || env.PILOT_SHOP_DB;
+  if (typeof pilotDb?.prepare !== 'function') return null;
+  if (typeof env.PLATFORM_PILOT_SHOP_ID === 'string' && env.PLATFORM_PILOT_SHOP_ID &&
+      row.shop_id !== env.PLATFORM_PILOT_SHOP_ID) {
+    return null;
+  }
+  if (typeof env.PLATFORM_PILOT_D1_ID === 'string' && env.PLATFORM_PILOT_D1_ID &&
+      typeof row.database_id === 'string' && row.database_id !== env.PLATFORM_PILOT_D1_ID) {
+    return null;
+  }
+  return pilotDb;
+}
+
+async function verifyPhysicalShopIdentity(shopDb, { shopId, databaseId, databaseMarker }) {
+  if (typeof shopDb?.prepare !== 'function' || !shopId || !databaseId || !databaseMarker) {
     return false;
   }
   try {
     const identity = await shopDb.prepare(
-      'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1',
+      'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1',
     ).first();
-    return (
-      identity?.shop_id === expected.shopId &&
-      identity?.database_id === expected.databaseId &&
-      identity?.database_marker === expected.databaseMarker
+    return Boolean(
+      identity &&
+      identity.shop_id === shopId &&
+      identity.database_id === databaseId &&
+      identity.database_marker === databaseMarker,
     );
   } catch {
     return false;
   }
-}
-
-async function resolveVerifiedShopDb(env, row) {
-  if (!env || !row) return null;
-  const shopId = typeof row.shop_id === 'string' ? row.shop_id.trim() : '';
-  const databaseId = typeof row.database_id === 'string' ? row.database_id.trim() : '';
-  const databaseMarker = typeof row.database_marker === 'string' ? row.database_marker.trim() : '';
-  if (!UUID_RE.test(shopId) || !UUID_RE.test(databaseId) || !UUID_RE.test(databaseMarker)) {
-    return null;
-  }
-
-  let shopDb = null;
-  const rawBinding = typeof row.binding_key === 'string' ? row.binding_key.trim() : '';
-  if (rawBinding) {
-    // Strictly allowlist SHOP_POOL_01..09 own properties only — never dereference arbitrary env keys.
-    if (!POOL_BINDING_RE.test(rawBinding) || !Object.hasOwn(env, rawBinding)) {
-      return null;
-    }
-    shopDb = env[rawBinding];
-  } else {
-    const pilotShopId = typeof env.PLATFORM_PILOT_SHOP_ID === 'string'
-      ? env.PLATFORM_PILOT_SHOP_ID.trim()
-      : (typeof env.PILOT_SHOP_ID === 'string' ? env.PILOT_SHOP_ID.trim() : '');
-    const pilotDbId = typeof env.PLATFORM_PILOT_D1_ID === 'string' ? env.PLATFORM_PILOT_D1_ID.trim() : '';
-    const pilotDb = env.PLATFORM_PILOT_DB || env.PILOT_SHOP_DB;
-    if (pilotShopId && pilotShopId === shopId && (!pilotDbId || pilotDbId === databaseId)) {
-      shopDb = pilotDb;
-    }
-  }
-
-  if (typeof shopDb?.prepare !== 'function') return null;
-  const verified = await verifyPhysicalShopIdentity(shopDb, { shopId, databaseId, databaseMarker });
-  if (!verified) return null;
-  return { shopDb, shopId, databaseId, databaseMarker };
 }
 
 async function hasActiveStaffMobile(shopDb, phoneKey) {
@@ -209,14 +196,20 @@ async function resolveAuthenticatedOwnerShop(c) {
     LIMIT 1
   `).bind(tokenHash).first().catch(() => null);
   if (!row?.shop_id) return null;
-  const verified = await resolveVerifiedShopDb(c.env, row);
+  const shopDb = resolveAllowlistedShopDb(c.env, row);
+  if (!shopDb) return null;
+  const verified = await verifyPhysicalShopIdentity(shopDb, {
+    shopId: String(row.shop_id),
+    databaseId: String(row.database_id || ''),
+    databaseMarker: String(row.database_marker || ''),
+  });
   if (!verified) return null;
   return {
-    shopId: verified.shopId,
-    databaseId: verified.databaseId,
-    databaseMarker: verified.databaseMarker,
+    shopId: String(row.shop_id),
+    databaseId: String(row.database_id),
+    databaseMarker: String(row.database_marker),
     shopName: String(row.display_name || 'HisabIQ Shop'),
-    shopDb: verified.shopDb,
+    shopDb,
   };
 }
 
@@ -231,39 +224,43 @@ async function resolveStaffShopsByMobile(env, phoneKey) {
       LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
       LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
       WHERE (a.enabled IS NULL OR a.enabled = 1)
-      LIMIT 25
+      LIMIT 100
     `).all().catch(() => null);
     for (const row of listed?.results ?? []) {
-      if (seen.has(row.shop_id)) continue;
-      const verified = await resolveVerifiedShopDb(env, row);
-      if (!verified) continue;
-      if (await hasActiveStaffMobile(verified.shopDb, phoneKey)) {
-        seen.add(verified.shopId);
+      const shopDb = resolveAllowlistedShopDb(env, row);
+      if (!shopDb || seen.has(row.shop_id)) continue;
+      const identityOk = await verifyPhysicalShopIdentity(shopDb, {
+        shopId: String(row.shop_id),
+        databaseId: String(row.database_id || ''),
+        databaseMarker: String(row.database_marker || ''),
+      });
+      if (!identityOk) continue;
+      if (await hasActiveStaffMobile(shopDb, phoneKey)) {
+        seen.add(row.shop_id);
         matches.push({
-          shopId: verified.shopId,
-          databaseId: verified.databaseId,
-          databaseMarker: verified.databaseMarker,
-          shopName: String(row.display_name || verified.shopId),
-          shopDb: verified.shopDb,
+          shopId: String(row.shop_id),
+          databaseId: String(row.database_id),
+          databaseMarker: String(row.database_marker),
+          shopName: String(row.display_name || row.shop_id),
+          shopDb,
         });
       }
     }
   }
   const pilotDb = env?.PLATFORM_PILOT_DB || env?.PILOT_SHOP_DB;
-  const pilotId = typeof env?.PLATFORM_PILOT_SHOP_ID === 'string'
-    ? env.PLATFORM_PILOT_SHOP_ID.trim()
-    : (typeof env?.PILOT_SHOP_ID === 'string' ? env.PILOT_SHOP_ID.trim() : '');
-  const pilotDbId = typeof env?.PLATFORM_PILOT_D1_ID === 'string' ? env.PLATFORM_PILOT_D1_ID.trim() : '';
-  const pilotMarker = typeof env?.PLATFORM_PILOT_MARKER === 'string' ? env.PLATFORM_PILOT_MARKER.trim() : '';
-  if (matches.length === 0 && pilotDb?.prepare && pilotId && pilotDbId && pilotMarker) {
-    const okPilot = await verifyPhysicalShopIdentity(pilotDb, {
-      shopId: pilotId,
+  const pilotId = env?.PLATFORM_PILOT_SHOP_ID || env?.PILOT_SHOP_ID;
+  const pilotDbId = env?.PLATFORM_PILOT_D1_ID || '';
+  const pilotMarker = env?.PLATFORM_PILOT_MARKER || '';
+  if (matches.length === 0 && pilotDb?.prepare && typeof pilotId === 'string' && pilotId.trim() &&
+      typeof pilotDbId === 'string' && pilotDbId && typeof pilotMarker === 'string' && pilotMarker) {
+    const identityOk = await verifyPhysicalShopIdentity(pilotDb, {
+      shopId: pilotId.trim(),
       databaseId: pilotDbId,
       databaseMarker: pilotMarker,
     });
-    if (okPilot && await hasActiveStaffMobile(pilotDb, phoneKey)) {
+    if (identityOk && await hasActiveStaffMobile(pilotDb, phoneKey)) {
       matches.push({
-        shopId: pilotId,
+        shopId: pilotId.trim(),
         databaseId: pilotDbId,
         databaseMarker: pilotMarker,
         shopName: String(env?.PILOT_SHOP_NAME || 'Shop'),
@@ -855,18 +852,26 @@ export function registerPublicSignupRoutes(
         `UPDATE owner_staff_users
          SET password_hash = ?, auth_version = auth_version + 1, updated_at_ms = ?
          WHERE status = 'Active'
-           AND (
-             mobile IN (?, ?, ?)
-             OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
-           )
            AND EXISTS(
              SELECT 1 FROM shop_identity
              WHERE singleton = 1 AND shop_id = ? AND database_id = ? AND database_marker = ?
+           )
+           AND (
+             mobile IN (?, ?, ?)
+             OR replace(replace(trim(mobile), ' ', ''), '-', '') IN (?, ?, ?)
            )`,
       ).bind(
-        passwordHash, Date.now(),
-        phoneKey, intlPlus, intlNoPlus, phoneKey, intlPlus, intlNoPlus,
-        target.shopId, target.databaseId, target.databaseMarker,
+        passwordHash,
+        Date.now(),
+        target.shopId,
+        target.databaseId,
+        target.databaseMarker,
+        phoneKey,
+        intlPlus,
+        intlNoPlus,
+        phoneKey,
+        intlPlus,
+        intlNoPlus,
       ).run();
 
       if ((updated?.meta?.changes ?? 0) < 1) {
