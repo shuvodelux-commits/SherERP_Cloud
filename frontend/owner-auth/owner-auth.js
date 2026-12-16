@@ -786,11 +786,12 @@ byId('sign-out').addEventListener('click',async event=>{
   }
 });
 api('/auth/session','GET').then(showSession).catch(error=>{
-  if(staffLoginEnabled&&error.message==='401'){
+  if(error.message==='401'||error.message==='403'){
     api('/staff/session','GET').then(showStaffSession).catch(staffErr=>{
-      show('login',staffErr.message==='401'?'':'Could not restore your session.',staffErr.message==='401'?'':'error');
+      const expected=staffErr.message==='401'||staffErr.message==='404';
+      show('login',expected?'':'Could not restore your session.',expected?'':'error');
     });
     return;
   }
-  show('login',error.message==='401'?'':'Could not restore your session.',error.message==='401'?'':'error');
+  show('login','Could not restore your session.','error');
 });

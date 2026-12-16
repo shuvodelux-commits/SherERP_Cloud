@@ -192,7 +192,7 @@ test('Issue #867 RED/GREEN: Owner issues 15m single-use activation code, staff s
     assert.equal(hasStaffModulePermission(signed, 'pos', 'delete'), false);
     assert.equal(hasStaffModulePermission(signed, 'settings', 'view'), false);
 
-    // Valid session passes validation; wrong Shop ID denied
+    // Valid session passes validation; parallel requests with minor isolate clock skew succeed
     const valid = await validateOwnerStaffSession(
       h.scope,
       { selectedShopId: h.scope.shopId, token: signed.token },
@@ -200,6 +200,20 @@ test('Issue #867 RED/GREEN: Owner issues 15m single-use activation code, staff s
     );
     assert.equal(valid.authenticated, true);
     assert.equal(valid.user.id, invited.userId);
+    const skewedParallel = await validateOwnerStaffSession(
+      h.scope,
+      { selectedShopId: h.scope.shopId, token: signed.token },
+      { nowMs: loginNow + 59_500 },
+    );
+    assert.equal(skewedParallel.authenticated, true);
+    assert.deepEqual(
+      await validateOwnerStaffSession(
+        h.scope,
+        { selectedShopId: h.scope.shopId, token: signed.token },
+        { nowMs: loginNow + 50_000 },
+      ),
+      { authenticated: false },
+    );
     assert.deepEqual(
       await validateOwnerStaffSession(
         h.scope,

@@ -522,43 +522,36 @@ export async function validateOwnerStaffSession(scope, input, { nowMs = Date.now
   if (!tokenHash) return deny();
 
   const idleCutoff = nowMs - AUTH_POLICY.sessionIdleMs;
-  const updated = await db.prepare(`
-    UPDATE owner_staff_sessions
-    SET last_activity_at_ms = ?
-    WHERE token_hash = ? AND shop_id = ? AND revoked_at_ms IS NULL
-      AND created_at_ms <= ? AND expires_at_ms > ?
-      AND last_activity_at_ms > ? AND last_activity_at_ms <= ?
-      AND EXISTS(
-        SELECT 1 FROM owner_staff_users u
-        WHERE u.user_id = owner_staff_sessions.user_id
-          AND u.status = 'Active'
-          AND u.auth_version = owner_staff_sessions.user_auth_version
-          AND u.role_name = owner_staff_sessions.role_name
-          AND (u.role_name = 'Administrator' OR EXISTS(
-            SELECT 1 FROM owner_staff_roles r WHERE r.role_name = u.role_name AND r.status = 'Active'
-          ))
-      )
-    RETURNING token_hash
-  `).bind(nowMs, tokenHash, checked.shopId, nowMs, nowMs, idleCutoff, nowMs).first();
-
-  if (!updated?.token_hash) return deny();
-
+  // Bound minor distributed Cloudflare Workers isolate clock skew so parallel
+  // /hisabiq bootstrap requests never falsely revoke a live staff session.
+  const skewCeilingMs = nowMs + 5_000;
   const row = await db.prepare(`
-    SELECT u.user_id, u.full_name, u.mobile, u.role_name,
+    SELECT s.last_activity_at_ms, u.user_id, u.full_name, u.mobile, u.role_name,
            r.permissions_json AS role_permissions_json
     FROM owner_staff_sessions s
     JOIN owner_staff_users u ON u.user_id = s.user_id
     LEFT JOIN owner_staff_roles r ON r.role_name = u.role_name
     WHERE s.token_hash = ? AND s.shop_id = ? AND s.revoked_at_ms IS NULL
-      AND s.expires_at_ms > ? AND s.last_activity_at_ms > ?
+      AND s.created_at_ms <= ? AND s.expires_at_ms > ?
+      AND s.last_activity_at_ms > ? AND s.last_activity_at_ms <= ?
       AND u.status = 'Active'
       AND u.auth_version = s.user_auth_version
       AND u.role_name = s.role_name
       AND (u.role_name = 'Administrator' OR r.status = 'Active')
     LIMIT 1
-  `).bind(tokenHash, checked.shopId, nowMs, idleCutoff).first();
+  `).bind(tokenHash, checked.shopId, skewCeilingMs, nowMs, idleCutoff, skewCeilingMs).first();
 
   if (!row) return deny();
+
+  // Throttle activity timestamp writes to once every 30s so 30+ parallel
+  // /hisabiq hydration reads never contend on the same D1 session row.
+  if (nowMs - Number(row.last_activity_at_ms || 0) >= 30_000) {
+    await db.prepare(`
+      UPDATE owner_staff_sessions
+      SET last_activity_at_ms = MAX(last_activity_at_ms, ?)
+      WHERE token_hash = ? AND shop_id = ? AND revoked_at_ms IS NULL
+    `).bind(nowMs, tokenHash, checked.shopId).run().catch(() => null);
+  }
 
   const permissions = row.role_name === 'Administrator'
     ? { all: true }
