@@ -57,9 +57,14 @@ function applySqlFile(sqlite, relPath) {
 }
 
 function extractCookie(response, cookieName) {
-  const raw = response.headers.get('set-cookie') || '';
-  const match = new RegExp(`(?:^|,\\s*)${cookieName}=([^;]+)`).exec(raw);
-  return match ? `${cookieName}=${match[1]}` : '';
+  const list = typeof response.headers.getSetCookie === 'function'
+    ? response.headers.getSetCookie()
+    : [response.headers.get('set-cookie') || ''];
+  for (const raw of list) {
+    const match = new RegExp(`(?:^|,\\s*)${cookieName}=([^;,\\s]+)`).exec(raw);
+    if (match) return `${cookieName}=${match[1]}`;
+  }
+  return '';
 }
 
 async function createMultiShopRecoveryFixture() {
@@ -122,6 +127,8 @@ async function createMultiShopRecoveryFixture() {
     .run(shopId, crypto.randomUUID(), 'Recovered Hardware Shop', 'super-admin-1', now - 5_000);
   controlSql.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
     .run(shopId, databaseId, databaseMarker, 'super-admin-1', now - 4_000);
+  controlSql.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+    .run(shopId, 'original.owner@gmail.com', 'super-admin-1', now - 3_500);
   controlSql.prepare(`
     INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence)
     VALUES (?, ?, ?, 'ready', ?, 'SHOP_POOL_01', 'prewarmed-pool-claim')
@@ -233,7 +240,7 @@ test('Phase 7: Owner Gmail recovery fences active shop_owner_write_grant, ejects
   assert.equal(fx.controlSql.prepare('SELECT COUNT(*) AS n FROM platform_owner_grant_claim WHERE shop_id=?').get(fx.shopId).n, 1);
   assert.equal(fx.shopSql.prepare('SELECT enabled FROM shop_owner_write_grant WHERE singleton=1').get().enabled, 1);
 
-  // 3. Super Admin recovers Owner Gmail with Shop D1 bound -> fences write grant, releases claim, kills session, arms PENDING_REENROLL
+  // 3. Super Admin recovers Owner Gmail with Shop D1 bound -> fences write grant, releases claim, kills session (gen 1->2), arms PENDING_REENROLL
   const recovered = await recoverOwnerAccountGmail(fx.env, fx.adminToken, {
     shopId: fx.shopId,
     newGmail: 'replacement.owner@gmail.com',
@@ -272,7 +279,7 @@ test('Phase 7: Owner Gmail recovery fences active shop_owner_write_grant, ejects
   const intruderLogin = await fx.googleLogin({ sub: 'google-sub-intruder', email: 'intruder.random@gmail.com' });
   assert.equal(intruderLogin.status, 401);
 
-  // 5. Replacement Gmail signs in -> transitions override to ACTIVE, mints generation-2 session & Shop D1 write grant
+  // 5. Replacement Gmail signs in -> transitions override to ACTIVE, mints generation-3 session & Shop D1 write grant (delete bumped 1->2, insert bumps 2->3)
   const loginB = await fx.googleLogin({ sub: 'google-sub-replacement', email: 'replacement.owner@gmail.com' });
   assert.equal(loginB.status, 200);
   const sessionCookieB = extractCookie(loginB, '__Host-shererp-owner-session');
@@ -284,7 +291,7 @@ test('Phase 7: Owner Gmail recovery fences active shop_owner_write_grant, ejects
   assert.equal(overrideActive.subject, 'google-sub-replacement');
 
   const grantAfterB = fx.shopSql.prepare('SELECT generation, enabled FROM shop_owner_write_grant WHERE singleton=1').get();
-  assert.equal(grantAfterB.generation, 2);
+  assert.equal(grantAfterB.generation, 3);
   assert.equal(grantAfterB.enabled, 1);
 
   // validateOwnerSession reports the NEW recovered ownerSubject (not the ejected original sub)
@@ -298,10 +305,10 @@ test('Phase 7: Owner Gmail recovery fences active shop_owner_write_grant, ejects
   const validatedB = await validateOwnerSession(scopedEnv, tokenB, { includeOwnerSubject: true });
   assert.equal(validatedB.ownerSubject, 'google-sub-replacement');
 
-  // Returning sign-in by Replacement Owner rotates to generation 3; original sub stays permanently ejected
+  // Returning sign-in by Replacement Owner rotates to generation 4; original sub stays permanently ejected
   const loginB2 = await fx.googleLogin({ sub: 'google-sub-replacement', email: 'replacement.owner@gmail.com' });
   assert.equal(loginB2.status, 200);
-  assert.equal(fx.shopSql.prepare('SELECT generation, enabled FROM shop_owner_write_grant WHERE singleton=1').get().generation, 3);
+  assert.equal(fx.shopSql.prepare('SELECT generation, enabled FROM shop_owner_write_grant WHERE singleton=1').get().generation, 4);
   assert.equal((await fx.googleLogin({ sub: 'google-sub-original', email: 'original.owner@gmail.com' })).status, 401);
 
   // 6. Super Admin Freeze while active grant claim exists -> fences Shop D1 grant cleanly without 0010 trigger abort
@@ -338,5 +345,7 @@ test('Phase 7: Owner Gmail recovery fences active shop_owner_write_grant, ejects
     fx.controlSql.prepare('SELECT subject FROM platform_owner_recovery_overrides WHERE shop_id=?').get(fx.shopId).subject,
     'google-sub-third',
   );
-  assert.equal(fx.shopSql.prepare('SELECT enabled FROM shop_owner_write_grant WHERE singleton=1').get().enabled, 1);
+  const grantAfterC = fx.shopSql.prepare('SELECT generation, enabled FROM shop_owner_write_grant WHERE singleton=1').get();
+  assert.equal(grantAfterC.generation, 6);
+  assert.equal(grantAfterC.enabled, 1);
 });
