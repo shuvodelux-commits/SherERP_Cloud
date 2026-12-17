@@ -517,3 +517,32 @@ test('App.tsx, Sidebar, TopBar & DemoModeBanner enforce locked single-category U
   assert.match(bannerSrc, /data-demo-logout-btn/);
   assert.doesNotMatch(bannerSrc, /data-demo-category-select/, 'Category switcher dropdown must be removed to enforce single-category lock');
 });
+
+test('Demo gate & Public Signup share HisabIQ Brand Guide split-card and 3-step progressive UX (Contact -> Shop -> 6-slot OTP)', async () => {
+  const { renderDemoAccessGateHtml } = await import('../src/ui/demo-access-gate-page.js');
+  const { renderPublicSignupHtml } = await import('../src/ui/public-signup-page.js');
+
+  const demoHtml = renderDemoAccessGateHtml();
+  const signupHtml = renderPublicSignupHtml();
+
+  for (const [label, html] of [['demo', demoHtml], ['signup', signupHtml]]) {
+    assert.match(html, /class="auth-brand"/, `${label} must use HisabIQ Brand Guide split-card`);
+    assert.match(html, /class="auth-ledger"/, `${label} must include ledger backdrop`);
+    assert.match(html, /সহজ হিসাব/, `${label} must include Bangla brand tagline`);
+    assert.match(html, /Hisab<span class="brand-iq">IQ<\/span>/, `${label} must include HisabIQ wordmark`);
+    assert.match(html, /class="bd-phone-prefix"[^>]*>\+880</, `${label} must include +880 BD phone prefix`);
+    assert.match(html, /class="lang-switch"/, `${label} must include EN/Bangla switcher`);
+    assert.match(html, /class="pin-slots"/, `${label} must include 6-slot OTP input`);
+    assert.match(html, /data-step-indicator="1"/, `${label} must start on Step 1`);
+  }
+
+  // Demo gate progressive 3-step structure: Step 1 visible, Step 2 (category) & Step 3 (OTP) hidden initially
+  assert.match(demoHtml, /id="gate-step-1"[^>]*data-gate-step="1">/);
+  assert.match(demoHtml, /id="gate-step-2"[^>]*data-gate-step="2"\s+hidden>/);
+  assert.match(demoHtml, /id="gate-step-3"[^>]*data-gate-step="3"\s+hidden>/);
+
+  // Public signup progressive 3-step structure: Step 1 visible, Step 2 (shop/category) & Step 3 (OTP) hidden initially
+  assert.match(signupHtml, /id="signup-step-1"[^>]*data-signup-step="1">/);
+  assert.match(signupHtml, /id="signup-step-2"[^>]*data-signup-step="2"\s+hidden>/);
+  assert.match(signupHtml, /id="signup-otp-wrap"[^>]*data-signup-step="3"\s+hidden>/);
+});
