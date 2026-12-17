@@ -8,7 +8,7 @@ import { motion, useReducedMotion } from 'framer-motion';
 import { FloatingPanel } from '../layout/FloatingPanel';
 import { ActionMenuList, ActionMenuItem, ActionMenuDivider } from '../layout/ActionMenu';
 import {matchesSearch as fuzzyMatch} from '../../utils/fuzzySearch';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { FilePlus2, FileText, HandCoins, MapPin, MessageSquare, MoreHorizontal, Banknote, ArrowLeftRight, Clock, ChevronLeft, ChevronRight, Printer, Paperclip, Phone, Receipt, Send, StickyNote, Pencil, Trash2, BookOpen, type LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../Button';
@@ -28,6 +28,7 @@ import { LedgerTableResponsive as LedgerTable } from './LedgerTableResponsive';
 import { PartyLedgerToolbarResponsive as PartyLedgerToolbar } from './PartyLedgerToolbarResponsive';
 import { PartyStatementDialog } from './PartyStatementDialog';
 import { SmsReminderDialog } from '../notifications/SmsReminderDialog';
+import { readSmsReminderState, subscribeSmsReminderState } from '../../notifications/smsReminderEngine';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { PartyPaymentDialog } from './PartyPaymentDialog';
@@ -74,7 +75,7 @@ type PartyDetailProps = {
   onLedgerAction: (action:PartyAction,row:PartyLedgerRow) => void;
   statementOpen: boolean; onCloseStatement: () => void;
   sources: readonly PartySourceRecord[];
-  onRecordPayment: (payload:PartyPaymentPayload) => void;
+  onRecordPayment: (payload:PartyPaymentPayload) => void | Promise<void>;
   onRefundCredit: (payload:PartyRefundPayload) => void;
   onEditSourcePayment: (sourceId:string,payload:PartyPaymentPayload,reason:string) => void;
   onReverseSource: (sourceId:string,reason:string) => void;
@@ -92,6 +93,11 @@ export function PartyDetailResponsive({
 }: PartyDetailProps) {
   const {text,language}=useUiCopy();
   const {state:tenant}=useTenantSettings();
+  const smsReminderState = useSyncExternalStore(
+    subscribeSmsReminderState,
+    readSmsReminderState,
+    readSmsReminderState,
+  );
  const recoveryDelete=useRecoveryDelete();
   const [tab, setTab] = useState<Tab>('ledger');
   const reduceMotion=useReducedMotion();
@@ -117,9 +123,29 @@ export function PartyDetailResponsive({
   const [financeStartType,setFinanceStartType]=useState<FinanceTransactionType|undefined>();
   const [openingOpen,setOpeningOpen]=useState(false);
   const [smsOpen,setSmsOpen]=useState(false);
+  const [smsDialogMode, setSmsDialogMode] = useState<'reminder' | 'payment_received'>('reminder');
+  const [receiptSmsAmount, setReceiptSmsAmount] = useState<number | null>(null);
   const existingOpening=activePartyOpening(sources,party.id,relationship);
   const [editorRow,setEditorRow]=useState<PartyLedgerRow|null>(null);
   const [editorMode,setEditorMode]=useState<'edit'|'reverse'>('edit');
+  const openDueSms = () => {
+    setSmsDialogMode('reminder');
+    setSmsOpen(true);
+  };
+  const openPaymentReceiptSms = () => {
+    setSmsDialogMode('payment_received');
+    setSmsOpen(true);
+  };
+  const handleRecordPayment = async (payload: PartyPaymentPayload) => {
+    await onRecordPayment(payload);
+    if (
+      relationship === 'Customer' &&
+      payload.amount > 0 &&
+      readSmsReminderState().config.autoReminders.paymentReceived
+    ) {
+      setReceiptSmsAmount(payload.amount);
+    }
+  };
   const doRowAction=(action:PartyAction,row:PartyLedgerRow)=>{
     if(vendorProfile&&action!=='view'){
      onOpenVendorWork?.(vendorSide==='payable'?'taken':'given',row.sourceId);return;
@@ -228,7 +254,7 @@ export function PartyDetailResponsive({
     {
       id: 'send', icon: Send, label: text('SMS Reminder', 'SMS রিমাইন্ডার'),
       helper: text('Send due or loan SMS via phone or gateway', 'ফোন বা গেটওয়ে দিয়ে বকেয়া/ঋণের SMS পাঠান'),
-      run: () => setSmsOpen(true)
+      run: openDueSms
     },
     {id:'delete',icon:Trash2,label:text('Delete party','পার্টি মুছুন'),helper:recoveryRestriction(partyDeleteReason(party.id),text)??text('Recoverable for 30 days','৩০ দিন পর্যন্ত উদ্ধারযোগ্য'),disabledReason:recoveryRestriction(partyDeleteReason(party.id),text),run:()=>recoveryDelete.request({kind:'party',id:party.id,label:party.name,revision:JSON.stringify(party)})},
   ];
@@ -370,7 +396,7 @@ export function PartyDetailResponsive({
           variant="outline"
           data-testid="party-detail-mobile-sms-btn"
           className="col-span-2 h-9 min-w-0"
-          onClick={() => setSmsOpen(true)}
+          onClick={openDueSms}
         >
           <Send className="size-4 shrink-0" />{text('SMS Reminder', 'SMS রিমাইন্ডার')}
         </Button>
@@ -403,7 +429,7 @@ export function PartyDetailResponsive({
           onClick={() => setRefundOpen(true)}>
           <HandCoins className="size-4" />{text('Refund credit','জমা টাকা ফেরত')}
         </Button>}
-        <Button size="sm" variant="outline" data-testid="party-detail-sms-btn" onClick={() => setSmsOpen(true)}>
+        <Button size="sm" variant="outline" data-testid="party-detail-sms-btn" onClick={openDueSms}>
           <Send className="size-4" />{text('SMS Reminder','SMS রিমাইন্ডার')}
         </Button>
         <Button size="sm" variant="outline" onClick={() => setTab('notes')}>
@@ -420,6 +446,30 @@ export function PartyDetailResponsive({
           </ActionMenuList>}
         </FloatingPanel>
       </div>
+
+      {relationship === 'Customer' && receiptSmsAmount !== null && receiptSmsAmount > 0 && smsReminderState.config.autoReminders.paymentReceived && (
+        <div
+          data-testid="party-payment-receipt-sms-banner"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-200 bg-teal-50/70 px-4 py-2 text-xs text-teal-900 dark:border-teal-900/60 dark:bg-teal-950/40 dark:text-teal-100"
+        >
+          <span className="font-medium">
+            {text(
+              `Payment received (${taka(receiptSmsAmount)}). Send SMS receipt to ${party.name}?`,
+              `পেমেন্ট জমা হয়েছে (${taka(receiptSmsAmount)})। ${party.name}-কে SMS রসিদ পাঠাবেন?`,
+            )}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button size="sm" data-testid="party-payment-receipt-sms-btn" onClick={openPaymentReceiptSms}>
+              <Send className="size-3.5" />
+              {text('Send Payment Receipt SMS', 'পেমেন্ট রসিদ SMS পাঠান')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setReceiptSmsAmount(null)}>
+              {text('Dismiss', 'বাদ দিন')}
+            </Button>
+          </div>
+        </div>
+      )}
 
       <PartyActionSheet open={mobileActionsOpen} onClose={() => setMobileActionsOpen(false)}
         title={text('More actions', 'আরও কাজ')} titleBn="আরও কাজ">
@@ -604,12 +654,16 @@ export function PartyDetailResponsive({
         partyName={party.name}
         partyPhone={party.phone}
         role={relationship}
-        amount={smsAmount}
+        amount={smsDialogMode === 'payment_received' && receiptSmsAmount !== null ? receiptSmsAmount : smsAmount}
+        initialAlertType={smsDialogMode === 'payment_received' ? 'payment_received' : undefined}
         initialLanguage={language === 'Bangla' ? 'bn' : 'en'}
+        onRecorded={() => {
+          if (smsDialogMode === 'payment_received') setReceiptSmsAmount(null);
+        }}
       />
       {(relationship==='Customer'||relationship==='Supplier')&&<>
         <PartyPaymentDialog open={paymentOpen} party={party} relationship={relationship} sources={sources}
-          onClose={()=>setPaymentOpen(false)} onSubmit={onRecordPayment}/>
+          onClose={()=>setPaymentOpen(false)} onSubmit={handleRecordPayment}/>
         <PartyCreditRefundDialog open={refundOpen} party={party} relationship={relationship} sources={sources}
           onClose={()=>setRefundOpen(false)} onSubmit={onRefundCredit}/>
       </>}

@@ -120,6 +120,27 @@ test('SMS Reminder Engine: BD phone normalization, sms: URI builder, GSM-7 vs Ba
   });
   assert.match(bnLoanMsg, /রফিক মিয়া/);
   assert.match(bnLoanMsg, /15,000/);
+
+  // Payment received template rendering (Bangla & English)
+  assert.equal(cfg.autoReminders.paymentReceived, true);
+  const receiptEn = renderSmsTemplate(cfg.templates.payment_received.en, {
+    shop: 'Nawabpur Hardware',
+    party: 'Rahman Traders',
+    amount: 12500,
+    date: '2026-12-17',
+    phone: '01711-234567',
+  });
+  assert.match(receiptEn, /Rahman Traders/);
+  assert.match(receiptEn, /12,500/);
+  const receiptBn = renderSmsTemplate(cfg.templates.payment_received.bn, {
+    shop: 'নবাবপুর হার্ডওয়্যার',
+    party: 'রহমান ট্রেডার্স',
+    amount: 12500,
+    date: '2026-12-17',
+    phone: '01711-234567',
+  });
+  assert.match(receiptBn, /রহমান ট্রেডার্স/);
+  assert.match(receiptBn, /12,500/);
 });
 
 test('SMS Reminder Engine: extracts role-separated Customer, Borrower, Lender & Supplier candidates and persists config & outbox', async () => {
@@ -273,4 +294,38 @@ test('1-tap SMS Reminder wiring in PartyDetail, PartyDetailResponsive & Finance 
   assert.match(financeDialogsSrc, /data-testid="finance-tx-sms-btn"/);
   assert.match(financeDialogsSrc, /data-testid="finance-person-sms-btn"/);
   assert.match(financeDialogsSrc, /txRole === 'Borrower' \|\| txRole === 'Lender'/);
+});
+
+test('1-tap Payment Receipt SMS wiring in Pos, PartyDetail & PartyDetailResponsive honors autoReminders.paymentReceived', () => {
+  const posSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/pages/Pos.tsx', import.meta.url),
+    'utf8',
+  );
+  const partyDetailSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/parties/PartyDetail.tsx', import.meta.url),
+    'utf8',
+  );
+  const partyResponsiveSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/parties/PartyDetailResponsive.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // POS completed sale dialog gates 1-tap Payment Receipt SMS on paid > 0 & autoReminders.paymentReceived
+  assert.match(posSrc, /SmsReminderDialog/);
+  assert.match(posSrc, /data-testid="pos-payment-receipt-sms-btn"/);
+  assert.match(posSrc, /completed\.paid > 0 && smsReminderState\.config\.autoReminders\.paymentReceived/);
+  assert.match(posSrc, /initialAlertType="payment_received"/);
+  assert.match(posSrc, /open=\{!!completed && !receiptSmsOpen\}/);
+
+  // Desktop & responsive PartyDetail prompt for Payment Receipt SMS after customer payment when enabled
+  for (const [name, src] of [
+    ['PartyDetail.tsx', partyDetailSrc],
+    ['PartyDetailResponsive.tsx', partyResponsiveSrc],
+  ]) {
+    assert.match(src, /data-testid="party-payment-receipt-sms-banner"/, `${name} should render post-payment receipt SMS banner`);
+    assert.match(src, /data-testid="party-payment-receipt-sms-btn"/, `${name} should render 1-tap Payment Receipt SMS button`);
+    assert.match(src, /autoReminders\.paymentReceived/, `${name} must honor autoReminders.paymentReceived`);
+    assert.match(src, /initialAlertType=\{smsDialogMode === 'payment_received' \? 'payment_received' : undefined\}/, `${name} must pass initialAlertType='payment_received'`);
+    assert.match(src, /onSubmit=\{handleRecordPayment\}/, `${name} must wire handleRecordPayment into PartyPaymentDialog`);
+  }
 });

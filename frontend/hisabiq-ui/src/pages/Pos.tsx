@@ -6,7 +6,7 @@ import {posPresentationError} from '../components/pos/presentationCopy';
 import {useUiCopy} from '../i18n/useUiCopy';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Copy, FileClock, FileText, Keyboard, Pencil, Printer, Plus } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Copy, FileClock, FileText, Keyboard, MessageSquare, Pencil, Printer, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
 import { useActionFeedback } from '../hooks/useActionFeedback';
@@ -19,6 +19,8 @@ import { SaleTemplatesMenu } from '../components/pos/SaleTemplatesMenu';
 import { SaleTemplateDialog } from '../components/pos/SaleTemplateDialog';
 import { ProductThumb } from '../components/ProductThumb';
 import { ReceiptPreview, type ReceiptLine, type ReceiptBranding, type ReceiptPayment } from '../components/brand/ReceiptPreview';
+import { SmsReminderDialog } from '../components/notifications/SmsReminderDialog';
+import { readSmsReminderState, subscribeSmsReminderState } from '../notifications/smsReminderEngine';
 import { makePosPaymentRow, posPaymentAccountsByMethod, usePosCart, type CartLine, type PosPaymentRow } from '../hooks/usePosCart';
 import {addDays,addMonths,businessToday,expenseDateIso} from '../utils/dateRange';
 import {generateInstallmentSchedule,type InstallmentScheduleRow} from '../installments/schedule';
@@ -170,6 +172,11 @@ function cartFromInvoice(invoice: SalesInvoice, preserveHistorical = false): Car
 export function Pos() {
   const moduleSettingsAction = useModuleSettingsAction();
   const { state: settingsState, personal } = useTenantSettings();
+  const smsReminderState = useSyncExternalStore(
+    subscribeSmsReminderState,
+    readSmsReminderState,
+    readSmsReminderState,
+  );
   const cart = usePosCart();
   const partyState=useSyncExternalStore(subscribePartyPreview,getPartyPreviewSnapshot,getPartyPreviewSnapshot);
   const activeCustomer=cart.customer?partyState.parties.find(p=>p.id===cart.customer?.id&&p.roles.includes('Customer')&&p.status!=='Inactive'):undefined;
@@ -216,6 +223,8 @@ export function Pos() {
   const [invoiceNo, setInvoiceNo] = useState(reservePreviewInvoiceNumber);
   const setDrafts=(update:(items:SalesDraft[])=>SalesDraft[])=>updateSalesPreview('drafts',update);
   const [completed, setCompleted] = useState<CompletedSale | null>(null);
+  const [completedCustomerId, setCompletedCustomerId] = useState<string | undefined>(undefined);
+  const [receiptSmsOpen, setReceiptSmsOpen] = useState(false);
   const [completedInstallment,setCompletedInstallment]=useState<PreviewInstallmentAgreement|null>(null);
   const [completedReceipts,setCompletedReceipts]=useState<InstallmentPaymentPreviewEvent[]>([]);
   const [completedLifecycle,setCompletedLifecycle]=useState<InstallmentLifecycleEvent[]>([]);
@@ -642,15 +651,24 @@ export function Pos() {
       }
       const authoritativeInvoice = res.data?.invoiceId || completedPayload.invoice;
       triggerCompleteSuccess();
+      setCompletedCustomerId(cart.customer?.id);
+      setReceiptSmsOpen(false);
       setCompleted({ ...completedPayload, invoice: authoritativeInvoice });
       return;
     }
     notifySherErpSaleCompleted({ ...completedPayload, customerId: cart.customer?.id });
     triggerCompleteSuccess();
+    setCompletedCustomerId(cart.customer?.id);
+    setReceiptSmsOpen(false);
     setCompleted(completedPayload);
   };
 
   const liveMode = isSherErpLiveModeActive();
+  const posBiz = settingsState.sections.business;
+  const posShopName = personal.language === 'Bangla'
+    ? (posBiz.nameBn || posBiz.name || 'HisabIQ')
+    : (posBiz.name || 'HisabIQ');
+  const posShopPhone = posBiz.phone || '';
   const printCompletedReceipt = (paperOverride?: 'A4' | '80 mm' | '58 mm') => {
     if (!completed) return;
     const view = window.open('', '_blank');
@@ -782,6 +800,7 @@ export function Pos() {
   };
 
   const newSale = () => {
+    setReceiptSmsOpen(false);setCompletedCustomerId(undefined);
     setCompleted(null);setCompletedInstallment(null);setCompletedReceipts([]);setCompletedLifecycle([]);setReceiveInstallmentOpen(false);setReverseReceiptId(null);setDemoVendorInvoice(null);
     cart.reset();
     setInstallmentMode('Regular');setInstallmentRows([]);
@@ -790,6 +809,7 @@ export function Pos() {
     setTimeout(() => searchRef.current?.focus(), 50);
   };
   const closeCompletedSale=()=>{
+    setReceiptSmsOpen(false);setCompletedCustomerId(undefined);
     if(partyContext){returnToParty();return;}
     if(editing){setCompleted(null);navigate('/app/sales', { state: { flashedSaleId: sourceInvoice?.id } });return;}
     newSale();
@@ -1050,7 +1070,7 @@ export function Pos() {
           ...cart.payments.filter(row=>Number(row.amount)>0).map((row,index)=>({label:text(`Payment source ${index+1}`,`পেমেন্টের মাধ্যম ${index+1}`),value:`${text(row.method,row.method==='Cash'?'ক্যাশ':row.method==='Bank'?'ব্যাংক':row.method==='Customer Credit'?'ক্রেতার অগ্রিম জমা':row.method)} · ${row.account} · ${taka(Number(row.amount))}`})),
           ...(cart.totals.change>0?[{label:text('Change returned','ফেরত টাকা'),value:taka(cart.totals.change)}]:[])
         ]}/>
-      <Dialog open={!!completed} onOpenChange={(open) => {if(!open)closeCompletedSale();}}>
+      <Dialog open={!!completed && !receiptSmsOpen} onOpenChange={(open) => {if(!open && !receiptSmsOpen)closeCompletedSale();}}>
         <DialogContent closeLabel={text('Close','বন্ধ করুন')} className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
@@ -1083,6 +1103,17 @@ export function Pos() {
                   demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace; no backend posting','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন; সার্ভারে যোগ হবে না')}>
                 {demoVendorInvoice?text('Vendor source in demo','ডেমোতে ভেন্ডরের উৎস'):text('Simulate Vendor source','ভেন্ডরের উৎসের ডেমো দেখুন')}
               </Button>}
+            {completed && completed.paid > 0 && smsReminderState.config.autoReminders.paymentReceived && (
+              <Button
+                variant="outline"
+                size="sm"
+                data-testid="pos-payment-receipt-sms-btn"
+                onClick={() => setReceiptSmsOpen(true)}
+              >
+                <MessageSquare className="size-4" />
+                {text('Payment Receipt SMS', 'পেমেন্ট রসিদ SMS')}
+              </Button>
+            )}
             <Button variant="outline" onClick={() => printCompletedReceipt()}>
               <Printer className="size-4" /> {text('Print receipt','রসিদ প্রিন্ট')}
             </Button>
@@ -1102,6 +1133,21 @@ export function Pos() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {completed && (
+        <SmsReminderDialog
+          open={receiptSmsOpen}
+          onClose={() => setReceiptSmsOpen(false)}
+          businessName={posShopName}
+          businessPhone={posShopPhone}
+          partyId={completedCustomerId || completed.customer || completed.invoice}
+          partyName={completed.customer || text('Walk-in customer', 'সাধারণ ক্রেতা')}
+          partyPhone={completed.customerPhone}
+          role="Customer"
+          amount={completed.paid}
+          initialAlertType="payment_received"
+          initialLanguage={personal.language === 'Bangla' ? 'bn' : 'en'}
+        />
+      )}
       <Dialog open={installmentHistoryOpen} onOpenChange={next=>!next&&setInstallmentHistoryOpen(false)}>
         <DialogContent closeLabel={text('Close','বন্ধ করুন')} className="max-h-[92dvh] w-[calc(100vw-1rem)] overflow-y-auto sm:max-w-lg"
           aria-label={uiText(personal.language,'Installment previews','কিস্তির প্রিভিউ')}>
