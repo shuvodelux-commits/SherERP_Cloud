@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -16,6 +16,14 @@ import { toast } from 'sonner';
 import { getPartyPreviewSnapshot, subscribePartyPreview } from '../../data/partyPreviewStore';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { useUiCopy } from '../../i18n/useUiCopy';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
+import {
+  clearSherErpSmsLogs,
+  dispatchSherErpSmsReminder,
+  fetchSherErpSmsBootstrap,
+  saveSherErpSmsConfig,
+  type SmsGatewayStatus,
+} from '../../integration/shererp-sms-client';
 import {
   SMS_ALERT_TYPES,
   SMS_PROVIDER_OPTIONS,
@@ -27,6 +35,7 @@ import {
   defaultSmsTemplates,
   extractReminderCandidates,
   formatSmsTaka,
+  hydrateSmsReminderState,
   readSmsReminderState,
   renderSmsTemplate,
   saveSmsAlertConfig,
@@ -66,6 +75,29 @@ export function SmsAlertsHub() {
   const [dialogTarget, setDialogTarget] = useState<SmsReminderCandidate | null>(null);
   const [editingTemplateType, setEditingTemplateType] = useState<SmsAlertTypeId>('customer_due');
   const [draftConfig, setDraftConfig] = useState<SmsAlertConfig>(() => readSmsReminderState().config);
+  const [gatewayStatus, setGatewayStatus] = useState<SmsGatewayStatus | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  const liveMode = isSherErpLiveModeActive();
+
+  // Hydrate Shop D1 SMS settings, outbox history & live gateway status in live mode
+  useEffect(() => {
+    if (!liveMode) return;
+    let active = true;
+    void fetchSherErpSmsBootstrap().then((res) => {
+      if (!active || res.source !== 'live') return;
+      if (res.gateway) setGatewayStatus(res.gateway);
+      const hydrated = hydrateSmsReminderState({
+        config: res.config,
+        outbox: res.logs,
+      });
+      if (res.config) setDraftConfig(hydrated.config);
+      setSmsTick((t) => t + 1);
+    });
+    return () => {
+      active = false;
+    };
+  }, [liveMode]);
 
   const biz = tenant.sections.business;
   const shopName = language === 'Bangla' ? (biz.nameBn || biz.name || 'HisabIQ') : (biz.name || 'HisabIQ');
@@ -105,7 +137,7 @@ export function SmsAlertsHub() {
     return { customerDue, borrowerRec, lenderPay, supplierPay };
   }, [candidates]);
 
-  const handleQueueVisible = () => {
+  const handleQueueVisible = async () => {
     if (filteredCandidates.length === 0) return;
     const lang: SmsLanguage = smsState.config.defaultLanguage;
     let queued = 0;
@@ -118,11 +150,29 @@ export function SmsAlertsHub() {
         date: todayIso,
         phone: shopPhone,
       });
+      const phoneVal = item.normalizedPhone ?? (item.phone || null);
+      if (liveMode) {
+        const res = await dispatchSherErpSmsReminder({
+          mode: 'queue',
+          partyId: item.partyId,
+          partyName: item.name,
+          role: item.role,
+          phone: phoneVal,
+          alertType: item.defaultAlertType,
+          language: lang,
+          message: msg,
+        });
+        if (res.ok && res.entry) {
+          appendSmsOutboxEntry(res.entry);
+          queued += 1;
+          continue;
+        }
+      }
       appendSmsOutboxEntry({
         partyId: item.partyId,
         partyName: item.name,
         role: item.role,
-        phone: item.normalizedPhone ?? (item.phone || null),
+        phone: phoneVal,
         alertType: item.defaultAlertType,
         language: lang,
         message: msg,
@@ -139,14 +189,31 @@ export function SmsAlertsHub() {
     );
   };
 
-  const handleSaveConfig = () => {
+  const handleSaveConfig = async () => {
     const saved = saveSmsAlertConfig(draftConfig);
     setDraftConfig(saved);
     setSmsTick((t) => t + 1);
+    if (liveMode) {
+      setSavingConfig(true);
+      try {
+        const res = await saveSherErpSmsConfig(saved);
+        if (res.gateway) setGatewayStatus(res.gateway);
+        if (!res.ok) {
+          toast.error(res.message || text('Could not sync SMS settings to cloud', 'SMS সেটিংস সার্ভারে সেভ হয়নি'));
+          return;
+        }
+        if (res.config) {
+          const synced = saveSmsAlertConfig(res.config);
+          setDraftConfig(synced);
+        }
+      } finally {
+        setSavingConfig(false);
+      }
+    }
     toast.success(text('SMS alert settings & templates saved', 'SMS সেটিংস ও টেমপ্লেট সেভ হয়েছে'));
   };
 
-  const handleResetTemplates = () => {
+  const handleResetTemplates = async () => {
     const next: SmsAlertConfig = {
       ...draftConfig,
       templates: defaultSmsTemplates(),
@@ -154,7 +221,23 @@ export function SmsAlertsHub() {
     setDraftConfig(next);
     saveSmsAlertConfig(next);
     setSmsTick((t) => t + 1);
+    if (liveMode) {
+      await saveSherErpSmsConfig(next);
+    }
     toast.success(text('Restored default Bangla & English SMS templates', 'ডিফল্ট বাংলা ও ইংরেজি টেমপ্লেট ফিরিয়ে আনা হয়েছে'));
+  };
+
+  const handleClearOutbox = async () => {
+    if (liveMode) {
+      const res = await clearSherErpSmsLogs();
+      if (!res.ok && res.status === 403) {
+        toast.error(text('Only the shop owner can clear SMS outbox history', 'শুধুমাত্র দোকানের মালিক আউটবক্স মুছতে পারবেন'));
+        return;
+      }
+    }
+    clearSmsOutbox();
+    setSmsTick((t) => t + 1);
+    toast.success(text('SMS outbox cleared', 'আউটবক্স পরিষ্কার করা হয়েছে'));
   };
 
   const activeTemplatePair = draftConfig.templates[editingTemplateType];
@@ -209,7 +292,9 @@ export function SmsAlertsHub() {
         <div className="rounded-xl border border-border bg-card p-3.5 shadow-card">
           <p className="text-[11px] font-medium text-ink-500">{text('SMS Outbox', 'SMS আউটবক্স')}</p>
           <p className="mt-1 text-lg font-semibold tabular-nums text-ink">{smsState.outbox.length}</p>
-          <p className="truncate text-[11px] text-teal-700 dark:text-teal-300">{providerMeta.name}</p>
+          <p className="truncate text-[11px] text-teal-700 dark:text-teal-300">
+            {gatewayStatus?.configured ? `${gatewayStatus.provider} · Live` : providerMeta.name}
+          </p>
         </div>
       </div>
 
@@ -247,9 +332,11 @@ export function SmsAlertsHub() {
 
         <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-ink-50 px-2.5 py-1 text-[11px] text-ink-600">
           <ShieldCheck className="size-3.5 text-teal-600" aria-hidden="true" />
-          {smsState.config.providerId === 'none'
-            ? text('Phone SMS & Queue active · Add gateway anytime', 'ফোন SMS ও কিউ চালু · পরে গেটওয়ে যুক্ত করুন')
-            : text(`Prepared for ${providerMeta.name} (API pending)`, `${providerMeta.name} নির্বাচিত (API বাকি)`)}
+          {gatewayStatus?.configured
+            ? text(`Live SMS Gateway active (${gatewayStatus.provider})`, `লাইভ SMS গেটওয়ে চালু (${gatewayStatus.provider})`)
+            : smsState.config.providerId === 'none'
+              ? text('Phone SMS & Queue active · Add gateway anytime', 'ফোন SMS ও কিউ চালু · পরে গেটওয়ে যুক্ত করুন')
+              : text(`Prepared for ${providerMeta.name} (API pending)`, `${providerMeta.name} নির্বাচিত (API বাকি)`)}
         </span>
       </div>
 
@@ -294,7 +381,7 @@ export function SmsAlertsHub() {
               <button
                 type="button"
                 disabled={filteredCandidates.length === 0}
-                onClick={handleQueueVisible}
+                onClick={() => void handleQueueVisible()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full bg-teal-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Clock className="size-3.5" aria-hidden="true" />
@@ -479,7 +566,7 @@ export function SmsAlertsHub() {
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
               <button
                 type="button"
-                onClick={handleResetTemplates}
+                onClick={() => void handleResetTemplates()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border px-3 text-xs font-medium text-ink-600 hover:bg-ink-50"
               >
                 <RotateCcw className="size-3.5" aria-hidden="true" />
@@ -487,8 +574,9 @@ export function SmsAlertsHub() {
               </button>
               <button
                 type="button"
-                onClick={handleSaveConfig}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-teal-600 px-4 text-xs font-semibold text-white hover:bg-teal-700"
+                disabled={savingConfig}
+                onClick={() => void handleSaveConfig()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-teal-600 px-4 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
               >
                 <CheckCircle2 className="size-3.5" aria-hidden="true" />
                 <span>{text('Save templates', 'টেমপ্লেট সেভ করুন')}</span>
@@ -505,17 +593,13 @@ export function SmsAlertsHub() {
             <div>
               <h3 className="text-sm font-semibold text-ink">{text('SMS Outbox & History', 'SMS আউটবক্স ও ইতিহাস')}</h3>
               <p className="text-xs text-ink-500">
-                {text('Queued messages wait for your SMS gateway; phone-sent and copied reminders are logged here.', 'কিউ করা SMS গেটওয়ের অপেক্ষায় থাকে; ফোন থেকে পাঠানো ও কপি করা বার্তা এখানে দেখাবে।')}
+                {text('Queued messages wait for your SMS gateway; gateway-dispatched, phone-sent and copied reminders are logged here.', 'কিউ করা SMS গেটওয়ের অপেক্ষায় থাকে; গেটওয়ে ও ফোন থেকে পাঠানো বার্তা এখানে দেখাবে।')}
               </p>
             </div>
             {smsState.outbox.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  clearSmsOutbox();
-                  setSmsTick((t) => t + 1);
-                  toast.success(text('SMS outbox cleared', 'আউটবক্স পরিষ্কার করা হয়েছে'));
-                }}
+                onClick={() => void handleClearOutbox()}
                 className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border px-3 text-xs font-medium text-ink-600 hover:bg-ink-50"
               >
                 <Trash2 className="size-3.5" aria-hidden="true" />
@@ -542,18 +626,26 @@ export function SmsAlertsHub() {
                       <span
                         className={
                           'rounded-full px-2 py-0.5 text-[10.5px] font-medium ' +
-                          (entry.status === 'sent_via_phone'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : entry.status === 'copied'
-                              ? 'bg-sky-50 text-sky-700'
-                              : 'bg-amber-50 text-amber-800')
+                          (entry.status === 'sent_via_gateway'
+                            ? 'bg-teal-50 text-teal-800'
+                            : entry.status === 'sent_via_phone'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : entry.status === 'copied'
+                                ? 'bg-sky-50 text-sky-700'
+                                : entry.status === 'failed'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : 'bg-amber-50 text-amber-800')
                         }
                       >
-                        {entry.status === 'sent_via_phone'
-                          ? 'Sent via Phone'
-                          : entry.status === 'copied'
-                            ? 'Copied'
-                            : 'Queued · Provider Pending'}
+                        {entry.status === 'sent_via_gateway'
+                          ? 'Sent via Gateway'
+                          : entry.status === 'sent_via_phone'
+                            ? 'Sent via Phone'
+                            : entry.status === 'copied'
+                              ? 'Copied'
+                              : entry.status === 'failed'
+                                ? 'Gateway Failed'
+                                : 'Queued · Provider Pending'}
                       </span>
                     </div>
                     <p className="text-ink-700">{entry.message}</p>
@@ -584,8 +676,8 @@ export function SmsAlertsHub() {
             </h3>
             <p className="mt-0.5 text-xs text-ink-500">
               {text(
-                'Choose your preferred Bangladesh SMS provider now. API keys and masking credentials will be connected securely on Cloudflare Workers when you activate a provider — never stored in the browser.',
-                'আপনার পছন্দের বাংলাদেশি SMS প্রোভাইডার নির্বাচন করুন। API কী নিরাপদে Cloudflare Workers-এ যুক্ত করা হবে।',
+                'Choose your preferred Bangladesh SMS provider now. API keys and masking credentials are bound securely as Cloudflare Worker secrets — never stored in D1 or the browser.',
+                'আপনার পছন্দের বাংলাদেশি SMS প্রোভাইডার নির্বাচন করুন। API কী নিরাপদে Cloudflare Workers-এ যুক্ত করা হয়।',
               )}
             </p>
           </div>
@@ -695,8 +787,9 @@ export function SmsAlertsHub() {
           <div className="flex justify-end border-t border-border pt-3">
             <button
               type="button"
-              onClick={handleSaveConfig}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-teal-600 px-5 text-xs font-semibold text-white hover:bg-teal-700"
+              disabled={savingConfig}
+              onClick={() => void handleSaveConfig()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-teal-600 px-5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
             >
               <CheckCircle2 className="size-4" aria-hidden="true" />
               <span>{text('Save SMS Configuration', 'SMS কনফিগারেশন সেভ করুন')}</span>
@@ -717,6 +810,8 @@ export function SmsAlertsHub() {
           role={dialogTarget.role}
           amount={dialogTarget.amount}
           initialAlertType={dialogTarget.defaultAlertType}
+          gatewayConfigured={Boolean(gatewayStatus?.configured)}
+          gatewayProvider={gatewayStatus?.provider}
           onRecorded={() => setSmsTick((t) => t + 1)}
         />
       )}

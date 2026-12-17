@@ -16,6 +16,7 @@ import {
   saveOwnerDashboardLayoutV1,
   saveOwnerBusinessProfileV1,
 } from '../db/m03-owner-settings.js';
+import { registerOwnerSmsRoutes } from './m09-owner-sms-routes.js';
 
 export function registerOwnerSettingsRoutes(
   app,
@@ -173,4 +174,7 @@ export function registerOwnerSettingsRoutes(
       return unavailable(c, 'Logo removal unavailable.');
     } catch { return unavailable(c, 'Logo removal unavailable.'); }
   });
+
+  // SMS Alerts, Templates & Outbox Log routes (shares OWNER_SETTINGS_ENABLED + OWNER_WRITE_GRANTS_ENABLED gate)
+  registerOwnerSmsRoutes(app, { protectLogin, limitBody, currentOwnerContext });
 }

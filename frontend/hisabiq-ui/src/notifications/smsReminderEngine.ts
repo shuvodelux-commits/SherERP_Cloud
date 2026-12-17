@@ -22,8 +22,10 @@ export type SmsLanguage = 'en' | 'bn';
 
 export type SmsOutboxStatus =
   | 'queued_provider_pending'
+  | 'sent_via_gateway'
   | 'sent_via_phone'
-  | 'copied';
+  | 'copied'
+  | 'failed';
 
 export interface SmsAlertTypeMeta {
   readonly id: SmsAlertTypeId;
@@ -78,6 +80,9 @@ export interface SmsOutboxEntry {
   readonly segments: number;
   readonly encoding: 'GSM-7' | 'UCS-2';
   readonly status: SmsOutboxStatus;
+  readonly providerId?: string;
+  readonly providerMessageId?: string;
+  readonly error?: string;
 }
 
 export interface SmsReminderState {
@@ -505,6 +510,25 @@ function writeSmsReminderState(state: SmsReminderState, storage?: StorageLike | 
   notifyListeners();
 }
 
+export function hydrateSmsReminderState(
+  remote: {
+    readonly config?: SmsAlertConfig | null;
+    readonly outbox?: readonly SmsOutboxEntry[] | null;
+  },
+  storage?: StorageLike | null,
+): SmsReminderState {
+  const current = readSmsReminderState(storage);
+  const nextConfig = remote.config ? sanitizeConfig(remote.config) : current.config;
+  const nextOutbox = Array.isArray(remote.outbox)
+    ? remote.outbox
+        .filter((item): item is SmsOutboxEntry => Boolean(item && typeof item === 'object' && typeof item.id === 'string'))
+        .slice(0, 200)
+    : current.outbox;
+  const next: SmsReminderState = { config: nextConfig, outbox: nextOutbox };
+  writeSmsReminderState(next, storage);
+  return next;
+}
+
 export function saveSmsAlertConfig(
   nextConfig: SmsAlertConfig,
   storage?: StorageLike | null,
@@ -517,6 +541,8 @@ export function saveSmsAlertConfig(
 
 export function appendSmsOutboxEntry(
   input: {
+    id?: string;
+    createdAt?: string;
     partyId: string;
     partyName: string;
     role: PartyRole;
@@ -525,14 +551,17 @@ export function appendSmsOutboxEntry(
     language: SmsLanguage;
     message: string;
     status: SmsOutboxStatus;
+    providerId?: string;
+    providerMessageId?: string;
+    error?: string;
   },
   storage?: StorageLike | null,
 ): SmsOutboxEntry {
   const current = readSmsReminderState(storage);
   const seg = countSmsSegments(input.message);
   const entry: SmsOutboxEntry = {
-    id: `sms-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    createdAt: new Date().toISOString(),
+    id: input.id || `sms-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    createdAt: input.createdAt || new Date().toISOString(),
     partyId: input.partyId,
     partyName: input.partyName,
     role: input.role,
@@ -543,11 +572,14 @@ export function appendSmsOutboxEntry(
     segments: seg.segments,
     encoding: seg.encoding,
     status: input.status,
+    ...(input.providerId ? { providerId: input.providerId } : {}),
+    ...(input.providerMessageId ? { providerMessageId: input.providerMessageId } : {}),
+    ...(input.error ? { error: input.error } : {}),
   };
   writeSmsReminderState(
     {
       config: current.config,
-      outbox: [entry, ...current.outbox].slice(0, 200),
+      outbox: [entry, ...current.outbox.filter((item) => item.id !== entry.id)].slice(0, 200),
     },
     storage,
   );
