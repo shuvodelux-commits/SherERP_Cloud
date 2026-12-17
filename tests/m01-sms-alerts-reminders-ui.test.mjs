@@ -269,8 +269,9 @@ test('SMS Alerts UI wiring: SmsAlertsHub, SmsReminderDialog, SmsAlertsCenter, Pa
   assert.match(partyBtnSrc, /party-statement-sms-btn/);
   assert.match(partyBtnSrc, /SmsReminderDialog/);
 
-  // Route preloader points notifications route to SmsAlertsCenter
+  // Route preloader points notifications route to SmsAlertsCenter & sales route to SalesWithSmsReceipt
   assert.match(preloadSrc, /SmsAlertsCenter/);
+  assert.match(preloadSrc, /SalesWithSmsReceipt/);
 });
 
 test('1-tap SMS Reminder wiring in PartyDetail, PartyDetailResponsive & Finance Borrower/Lender dialogs', () => {
@@ -336,4 +337,128 @@ test('1-tap Payment Receipt SMS wiring in Pos, PartyDetail & PartyDetailResponsi
     assert.match(src, /initialAlertType=\{smsDialogMode === 'payment_received' \? 'payment_received' : undefined\}/, `${name} must pass initialAlertType='payment_received'`);
     assert.match(src, /onSubmit=\{handleRecordPayment\}/, `${name} must wire handleRecordPayment into PartyPaymentDialog`);
   }
+});
+
+test('Sales Payment Receipt SMS detector & SalesWithSmsReceipt wrapper honor autoReminders.paymentReceived', async () => {
+  const {
+    detectSalesPaymentReceipt,
+    getLastSalesPaymentReceipt,
+    clearLastSalesPaymentReceipt,
+    hydrateSalesStore,
+    updateSalesPreview,
+  } = await import('../frontend/hisabiq-ui/src/data/salesPreviewStore.ts');
+
+  const inv1 = {
+    id: 'inv-sms-1',
+    invoice: 'INV-009001',
+    date: '17 Dec 2026',
+    time: '12:00 PM',
+    party: 'Rahman Hardware',
+    partyId: 'p-1',
+    phone: '01711-482093',
+    items: 1,
+    subtotal: 5000,
+    discount: 0,
+    rounding: 0,
+    total: 5000,
+    paid: 1000,
+    due: 4000,
+    method: 'Cash',
+    status: 'Partial',
+    payments: [{ id: 'p-init', method: 'Cash', account: 'Cash counter', amount: 1000 }],
+    salesperson: 'Owner',
+    lines: [],
+  };
+  const inv2 = {
+    ...inv1,
+    id: 'inv-sms-2',
+    invoice: 'INV-009002',
+    total: 3000,
+    paid: 0,
+    due: 3000,
+    status: 'Due',
+    payments: [],
+  };
+
+  // 1. Hydration clears any previous receipt and never triggers a new receipt
+  hydrateSalesStore({ invoices: [inv1, inv2] });
+  assert.equal(getLastSalesPaymentReceipt(), null);
+
+  // 2. Customer Credit application must NOT trigger cash/bank payment receipt SMS
+  const creditOnly = detectSalesPaymentReceipt(
+    [inv1],
+    [{
+      ...inv1,
+      paid: 2000,
+      due: 3000,
+      payments: [...inv1.payments, { id: 'p-cr', method: 'Customer Credit', account: 'Customer credit', amount: 1000 }],
+    }],
+  );
+  assert.equal(creditOnly, null);
+
+  // 3. Single-invoice cash/bKash payment triggers receipt event via updateSalesPreview
+  updateSalesPreview('invoices', (items) =>
+    items.map((item) =>
+      item.id === 'inv-sms-1'
+        ? {
+            ...item,
+            paid: 3500,
+            due: 1500,
+            payments: [...item.payments, { id: 'p-bkash', method: 'bKash', account: 'bKash Business', amount: 2500 }],
+          }
+        : item,
+    ),
+  );
+  const singleEvt = getLastSalesPaymentReceipt();
+  assert.ok(singleEvt);
+  assert.equal(singleEvt.customerName, 'Rahman Hardware');
+  assert.equal(singleEvt.partyId, 'p-1');
+  assert.equal(singleEvt.customerPhone, '01711-482093');
+  assert.equal(singleEvt.amount, 2500);
+  assert.deepEqual(singleEvt.invoices, ['INV-009001']);
+  assert.equal(Object.is(getLastSalesPaymentReceipt(), singleEvt), true);
+
+  // 4. Multi-invoice customer payment sums paid deltas across allocated invoices
+  updateSalesPreview('invoices', (items) =>
+    items.map((item) => {
+      if (item.id === 'inv-sms-1') {
+        return {
+          ...item,
+          paid: 5000,
+          due: 0,
+          status: 'Paid',
+          payments: [...item.payments, { id: 'p-c1', method: 'Cash', account: 'Cash counter', amount: 1500 }],
+        };
+      }
+      if (item.id === 'inv-sms-2') {
+        return {
+          ...item,
+          paid: 1000,
+          due: 2000,
+          status: 'Partial',
+          payments: [...item.payments, { id: 'p-c2', method: 'Cash', account: 'Cash counter', amount: 1000 }],
+        };
+      }
+      return item;
+    }),
+  );
+  const multiEvt = getLastSalesPaymentReceipt();
+  assert.ok(multiEvt);
+  assert.equal(multiEvt.amount, 2500);
+  assert.deepEqual(multiEvt.invoices, ['INV-009001', 'INV-009002']);
+
+  clearLastSalesPaymentReceipt();
+  assert.equal(getLastSalesPaymentReceipt(), null);
+
+  // 5. SalesWithSmsReceipt wrapper wiring assertions
+  const wrapperSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/pages/SalesWithSmsReceipt.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(wrapperSrc, /export function Sales/);
+  assert.match(wrapperSrc, /data-testid="sales-payment-receipt-sms-banner"/);
+  assert.match(wrapperSrc, /data-testid="sales-payment-receipt-sms-btn"/);
+  assert.match(wrapperSrc, /autoReminders\.paymentReceived/);
+  assert.match(wrapperSrc, /initialAlertType="payment_received"/);
+  assert.match(wrapperSrc, /SmsReminderDialog/);
 });
