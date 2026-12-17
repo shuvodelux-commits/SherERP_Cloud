@@ -11,6 +11,7 @@ import {
 } from '../src/auth/platform-signup-requests.js';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 import { renderPlatformControlMvpHtml } from '../src/ui/platform-control-mvp-page.js';
+import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
@@ -51,6 +52,17 @@ async function openFunnelControlDb(include0018 = true) {
 
   return { sqlite, db: createRealD1Adapter(sqlite), adminToken };
 }
+
+test('Task 2 Demo-to-Trial Funnel: 0018_platform_signup_funnel_metadata.sql is registered in CONTROL_D1_MIGRATIONS', () => {
+  assert.ok(
+    CONTROL_D1_MIGRATIONS.some(
+      m =>
+        m.path === 'staging-migrations/platform-onboarding/0018_platform_signup_funnel_metadata.sql' &&
+        m.table === 'platform_signup_funnel_metadata',
+    ),
+    'CONTROL_D1_MIGRATIONS must include 0018_platform_signup_funnel_metadata.sql',
+  );
+});
 
 test('Task 2 Demo-to-Trial Funnel: migration 0018 is idempotent, stores trialDays & source, enforces strict allowlisting, and works zero-downtime', async () => {
   // 1. Apply 0018 twice to confirm idempotency
