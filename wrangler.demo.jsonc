@@ -21,6 +21,13 @@
       }
     }
   ],
+  "d1_databases": [
+    {
+      "binding": "DEMO_DB",
+      "database_name": "hisabiq-demo-leads",
+      "database_id": "673911bb-afcc-4255-9552-864e584d32d9"
+    }
+  ],
   "vars": {
     "EMAIL_PROVIDER": "resend",
     "EMAIL_FROM": "noreply@myhisabiq.com",

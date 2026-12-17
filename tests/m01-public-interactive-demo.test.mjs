@@ -306,12 +306,17 @@ test('Gated Demo Worker: blocks unauthenticated ERP/assets, enforces Gmail OTP +
   }
 });
 
-test('wrangler.demo.jsonc & validateDemoWorkerConfig enforce isolation from production D1s, KV, and plaintext secrets', async () => {
+test('wrangler.demo.jsonc & validateDemoWorkerConfig bind isolated hisabiq-demo-leads DEMO_DB and reject production D1s or secrets', async () => {
   const { validateDemoWorkerConfig } = await import('../scripts/build-hisabiq-demo.mjs');
   const demoCfg = JSON.parse(
     readFileSync(new URL('../wrangler.demo.jsonc', import.meta.url), 'utf8'),
   );
   assert.equal(validateDemoWorkerConfig(demoCfg), true);
+  assert.equal(Array.isArray(demoCfg.d1_databases), true);
+  assert.equal(demoCfg.d1_databases.length, 1);
+  assert.equal(demoCfg.d1_databases[0].binding, 'DEMO_DB');
+  assert.equal(demoCfg.d1_databases[0].database_name, 'hisabiq-demo-leads');
+  assert.equal(demoCfg.d1_databases[0].database_id, '673911bb-afcc-4255-9552-864e584d32d9');
 
   // Production D1 bindings MUST fail closed
   assert.throws(() => validateDemoWorkerConfig({
@@ -340,6 +345,142 @@ test('wrangler.demo.jsonc & validateDemoWorkerConfig enforce isolation from prod
     ...demoCfg,
     main: 'src/m03-owner-redemption-worker.js',
   }), /Unexpected demo Worker entry point/);
+});
+
+test('DEMO_DB migration 0001_demo_access_leads.sql is idempotent and enforces 60s cooldown, 5/24h cap & permanent category lock', async () => {
+  const {
+    DEMO_OTP_COOLDOWN_MS,
+    DEMO_OTP_MAX_PER_DAY,
+    issueDemoChallenge,
+    verifyDemoChallenge,
+  } = await import('../src/auth/demo-access-gate.js');
+
+  const migrationSql = readFileSync(
+    new URL('../staging-migrations/demo-leads/0001_demo_access_leads.sql', import.meta.url),
+    'utf8',
+  );
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    // Apply twice to guarantee idempotency
+    sqlite.exec(migrationSql);
+    sqlite.exec(migrationSql);
+    const demoDb = createRealD1Adapter(sqlite);
+    const env = {
+      DEMO_DB: demoDb,
+      DEMO_SESSION_SECRET: 'test-demo-signing-secret-0123456789',
+    };
+
+    const t0 = 1_765_000_000_000;
+    const first = await issueDemoChallenge(env, {
+      gmail: 'shop.lead@gmail.com',
+      mobile: '01712345678',
+      category: 'hardware',
+      shopName: 'Dhaka Hardware',
+      ownerName: 'Karim',
+      nowMs: t0,
+    });
+    assert.equal(first.ok, true);
+
+    // 1. Immediate resend using dot-variant Gmail hits 60s cooldown
+    const tooFast = await issueDemoChallenge(env, {
+      gmail: 'shoplead@gmail.com',
+      mobile: '01712345678',
+      category: 'hardware',
+      shopName: 'Dhaka Hardware',
+      nowMs: t0 + 15_000,
+    });
+    assert.equal(tooFast.ok, false);
+    assert.equal(tooFast.status, 429);
+    assert.equal(tooFast.code, 'OTP_COOLDOWN');
+    assert.equal(tooFast.retryAfterSeconds, 45);
+
+    // 2. Verify first challenge -> permanently records lead locked to 'hardware'
+    const verified = await verifyDemoChallenge(env, {
+      challengeToken: first.challengeToken,
+      otpCode: first.otpCode,
+      gmail: 'shop.lead@gmail.com',
+      mobile: '01712345678',
+      nowMs: t0 + 20_000,
+    });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.session.category, 'hardware');
+
+    // 3. Single-use OTP replay fails closed
+    const replay = await verifyDemoChallenge(env, {
+      challengeToken: first.challengeToken,
+      otpCode: first.otpCode,
+      gmail: 'shop.lead@gmail.com',
+      mobile: '01712345678',
+      nowMs: t0 + 21_000,
+    });
+    assert.equal(replay.ok, false);
+    assert.equal(replay.status, 401);
+
+    // 4. Same Gmail (dot-variant) or same BD mobile cannot switch to another category
+    const switchByGmail = await issueDemoChallenge(env, {
+      gmail: 's.h.o.p.lead@gmail.com',
+      mobile: '01899998888',
+      category: 'tiles',
+      shopName: 'Other Tiles',
+      nowMs: t0 + DEMO_OTP_COOLDOWN_MS + 5_000,
+    });
+    assert.equal(switchByGmail.ok, false);
+    assert.equal(switchByGmail.status, 403);
+    assert.equal(switchByGmail.code, 'DEMO_CATEGORY_LOCKED');
+    assert.equal(switchByGmail.lockedCategory, 'hardware');
+
+    const switchByMobile = await issueDemoChallenge(env, {
+      gmail: 'new.person@gmail.com',
+      mobile: '+8801712345678',
+      category: 'pharmacy',
+      shopName: 'Other Pharma',
+      nowMs: t0 + DEMO_OTP_COOLDOWN_MS + 5_000,
+    });
+    assert.equal(switchByMobile.ok, false);
+    assert.equal(switchByMobile.status, 403);
+    assert.equal(switchByMobile.code, 'DEMO_CATEGORY_LOCKED');
+    assert.equal(switchByMobile.lockedCategory, 'hardware');
+
+    // 5. Same category re-entry works up to 5 codes/24h, increments visit_count, and 6th code hits daily cap
+    let lastValid = first;
+    for (let i = 1; i < DEMO_OTP_MAX_PER_DAY; i += 1) {
+      const next = await issueDemoChallenge(env, {
+        gmail: 'shoplead@gmail.com',
+        mobile: '01712345678',
+        category: 'hardware',
+        shopName: 'Dhaka Hardware',
+        nowMs: t0 + i * (DEMO_OTP_COOLDOWN_MS + 5_000),
+      });
+      assert.equal(next.ok, true, `re-entry code #${i + 1} should succeed`);
+      lastValid = next;
+    }
+
+    const dailyCapped = await issueDemoChallenge(env, {
+      gmail: 'shop.lead@gmail.com',
+      mobile: '01712345678',
+      category: 'hardware',
+      shopName: 'Dhaka Hardware',
+      nowMs: t0 + DEMO_OTP_MAX_PER_DAY * (DEMO_OTP_COOLDOWN_MS + 5_000),
+    });
+    assert.equal(dailyCapped.ok, false);
+    assert.equal(dailyCapped.status, 429);
+    assert.equal(dailyCapped.code, 'OTP_DAILY_LIMIT');
+
+    // Re-verifying increments visit_count to 2 in demo_access_leads
+    const reVerified = await verifyDemoChallenge(env, {
+      challengeToken: lastValid.challengeToken,
+      otpCode: lastValid.otpCode,
+      gmail: 'shoplead@gmail.com',
+      mobile: '01712345678',
+      nowMs: t0 + (DEMO_OTP_MAX_PER_DAY - 1) * (DEMO_OTP_COOLDOWN_MS + 5_000) + 5_000,
+    });
+    assert.equal(reVerified.ok, true);
+    const leadRow = sqlite.prepare('SELECT locked_category, visit_count FROM demo_access_leads WHERE canonical_gmail = ?').get('shoplead@gmail.com');
+    assert.equal(leadRow.locked_category, 'hardware');
+    assert.equal(leadRow.visit_count, 2);
+  } finally {
+    sqlite.close();
+  }
 });
 
 test('App.tsx, Sidebar, TopBar & DemoModeBanner enforce locked single-category UI and hide Brand Guide in demo and main ERP', () => {
