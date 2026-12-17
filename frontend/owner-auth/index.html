@@ -3,250 +3,252 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Sign in — HisabIQ</title>
+  <title>HisabIQ · Sign in</title>
   <link rel="stylesheet" href="/owner-auth.css">
+  <script src="/owner-auth.js" defer></script>
 </head>
-<body data-gmail-signin="disabled" data-staff-login="disabled" data-quick-pin="disabled" data-public-signup="disabled" data-turnstile-site-key="">
+<body>
   <div class="auth-shell">
-    <aside class="auth-brand" aria-label="HisabIQ Brand">
-      <div class="brand-top">
-        <div class="brand-lockup">
-          <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="#0D7C74"/>
-            <path d="M9 8v16M23 8v16M9 16h14" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
-            <circle cx="23" cy="24" r="2.6" fill="#5eead4"/>
-          </svg>
-          <span class="brand-wordmark">Hisab<span class="iq">IQ</span></span>
+    <main class="login-card">
+      <header class="auth-brand">
+        <div aria-hidden="true" class="auth-ledger">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <i></i><i></i>
         </div>
-        <div class="brand-copy">
-          <p class="brand-tagline-bn" lang="bn">সহজ হিসাব, সমৃদ্ধ ব্যবসা</p>
-          <p class="brand-desc" data-i18n="brandDesc">Sales, stock, dues and cash — in one calm place.</p>
+        <div class="auth-brand-top">
+          <div class="login-brand">
+            <svg width="32" height="32" viewBox="0 0 40 40" role="img" aria-label="HisabIQ">
+              <rect width="40" height="40" rx="10" fill="#FFFFFF" />
+              <rect x="10.5" y="9.5" width="4.5" height="21" rx="1.4" fill="#0B1A2C" />
+              <rect x="25" y="17" width="4.5" height="13.5" rx="1.4" fill="#0B1A2C" />
+              <rect x="10.5" y="18.4" width="19" height="3.6" rx="1" fill="#0B1A2C" />
+              <rect x="15" y="25" width="10" height="1.6" rx="0.8" fill="#0B1A2C" opacity="0.55" />
+              <circle cx="27.25" cy="11.6" r="2.6" fill="#0D7C74" />
+            </svg>
+            <span>Hisab<span class="brand-iq">IQ</span></span>
+          </div>
         </div>
-      </div>
-      <div class="brand-footer">HisabIQ</div>
-    </aside>
-
-    <main class="auth-ledger">
-      <div class="ledger-top">
-        <div id="auth-mode-tabs" class="mode-tabs" role="navigation" aria-label="Authentication mode" hidden>
-          <button type="button" id="tab-signin" class="mode-tab active" aria-current="page" data-i18n="tabSignIn">Sign in</button>
-          <button type="button" id="open-public-signup" class="mode-tab" hidden data-i18n="tabRegister">Register</button>
+        <div class="auth-brand-copy">
+          <p lang="bn" class="auth-tagline">সহজ হিসাব,<br class="auth-desktop-break"> স্মার্ট ব্যবসা</p>
+          <p class="auth-brand-description" data-i18n="brandDesc">Sales, stock, dues and cash — in one calm place.</p>
         </div>
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn active" data-lang="en">EN</button>
-          <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
+      </header>
+
+      <div class="auth-form-panel">
+        <div class="auth-topbar">
+          <div id="auth-mode-tabs" class="auth-mode-tabs" role="tablist" aria-label="Authentication mode" hidden>
+            <button id="tab-signin" class="auth-mode-tab is-active" type="button" role="tab" aria-selected="true" data-i18n="tabSignIn">Sign in</button>
+            <button id="open-public-signup" class="auth-mode-tab" type="button" role="tab" aria-selected="false" data-i18n="tabRegister" hidden>Register</button>
+          </div>
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+            <button type="button" class="lang-btn" data-lang="bn" aria-pressed="false">বাংলা</button>
+          </div>
         </div>
-      </div>
 
-      <div id="status" role="status" aria-live="polite"></div>
+        <p id="status" role="status" aria-live="polite">Checking session…</p>
 
-      <section id="checking" data-auth-panel>
-        <h1>HisabIQ</h1>
-        <p class="checking-copy">Checking session…</p>
-      </section>
+        <section id="login" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="ownerSignIn">Shop Owner sign-in</h1>
+          <p id="gmail-signin-help" data-i18n="gmailHelp" hidden>Use the Gmail address your Super Admin approved for this shop.</p>
 
-      <section id="login" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="ownerSignIn">Shop Owner sign-in</h1>
-        <p id="gmail-signin-help" hidden data-i18n="gmailHelp">Use the Gmail address your Super Admin approved for this shop.</p>
+          <!-- Phone Quick PIN shown right on the same screen when enabled -->
+          <div id="inline-pin-section" hidden>
+            <form id="quick-pin-form">
+              <div class="field">
+                <label for="quick-pin-mobile" data-i18n="mobileLabel">Mobile</label>
+                <div class="bd-phone-field">
+                  <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                  <input id="quick-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+                </div>
+              </div>
+              <div class="field">
+                <label for="quick-pin-code" data-i18n="pinLabel">6-digit PIN</label>
+                <div class="pin-field">
+                  <input id="quick-pin-code" class="pin-real-input" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="off">
+                  <div id="quick-pin-slots" class="pin-slots" aria-hidden="true">
+                    <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+              </div>
+              <button id="quick-pin-submit" class="primary" type="submit" data-i18n="signInBtn">Sign in</button>
+            </form>
+            <div class="auth-divider"><span data-i18n="or">or</span></div>
+          </div>
 
-        <div id="inline-pin-section" hidden>
-          <p id="quick-pin-hint" class="inline-hint"></p>
-          <form id="quick-pin-form">
+          <button id="start-login" class="primary" type="button">Start sign-in</button>
+          <div id="login-alt-actions" class="auth-alt-grid">
+            <button id="open-quick-pin" class="secondary" type="button" data-i18n="quickPin" hidden>Quick PIN</button>
+            <button id="open-staff-login" class="secondary" type="button" data-i18n="staffSignIn" hidden>Staff sign-in</button>
+          </div>
+          <button id="open-setup" class="secondary" type="button" data-i18n="acceptInvite" hidden>Accept invitation</button>
+          <button id="open-recovery" class="ghost-link" type="button" data-i18n="forgotLink">Forgot PIN or password?</button>
+          <div class="demo-entry">
+            <a id="try-live-demo" class="demo-link" href="https://demo.myhisabiq.com" target="_blank" rel="noopener noreferrer">Try Live Demo · <span lang="bn">লাইভ ডেমো দেখুন</span></a>
+          </div>
+        </section>
+
+        <section id="quick-pin-login" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="quickPinTitle">Quick PIN</h1>
+          <p id="quick-pin-hint" data-i18n="quickPinHint">Enter mobile and 6-digit PIN.</p>
+          <button id="back-quick-pin" class="secondary" type="button" data-i18n="backBtn">Back</button>
+        </section>
+
+        <section id="quick-pin-setup" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="setPinTitle">Set Quick PIN</h1>
+          <form id="quick-pin-setup-form">
             <div class="field">
-              <label for="quick-pin-mobile" data-i18n="mobileLabel">Mobile</label>
+              <label for="setup-pin-mobile" data-i18n="mobileLabel">Mobile</label>
               <div class="bd-phone-field">
                 <span class="bd-phone-prefix" aria-hidden="true">+880</span>
-                <input id="quick-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+                <input id="setup-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
               </div>
             </div>
             <div class="field">
-              <label for="quick-pin-code" data-i18n="pinLabel">6-digit PIN</label>
-              <div class="pin-otp-wrap">
-                <div class="pin-otp-slots" id="quick-pin-slots" aria-hidden="true">
-                  <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
-                  <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
+              <label for="setup-pin-code" data-i18n="pinLabel">6-digit PIN</label>
+              <div class="pin-field">
+                <input id="setup-pin-code" class="pin-real-input" type="password" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="new-password">
+                <div id="setup-pin-slots" class="pin-slots" aria-hidden="true">
+                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
                 </div>
-                <input id="quick-pin-code" class="pin-real-input" type="password" inputmode="numeric" pattern="[0-9০-৯]{6}" required minlength="6" maxlength="6" autocomplete="one-time-code" aria-label="6-digit PIN">
               </div>
             </div>
-            <button id="quick-pin-submit" class="primary" type="submit" data-i18n="signInBtn">Sign in</button>
+            <div class="field">
+              <label for="setup-pin-label" data-i18n="deviceLabel">Device name</label>
+              <input id="setup-pin-label" type="text" required maxlength="120" autocomplete="off" placeholder="Shop Counter Phone">
+            </div>
+            <button id="quick-pin-setup-submit" class="primary" type="submit" data-i18n="savePinBtn">Save PIN</button>
           </form>
-          <div class="divider"><span data-i18n="or">or</span></div>
-        </div>
+          <button id="back-quick-pin-setup" class="secondary" type="button" data-i18n="backBtn">Back</button>
+        </section>
 
-        <button id="start-login" class="primary" type="button">Start sign-in</button>
-
-        <div class="alt-actions">
-          <button id="open-quick-pin" class="secondary" type="button" hidden data-i18n="quickPin">Quick PIN</button>
-          <button id="open-staff-login" class="secondary" type="button" hidden data-i18n="staffSignIn">Staff sign-in</button>
-          <button id="open-setup" class="secondary" type="button" hidden data-i18n="acceptInvite">Accept invitation</button>
-        </div>
-
-        <button id="open-recovery" class="ghost-link" type="button" data-i18n="forgotLink">Forgot PIN or password?</button>
-        <div class="demo-entry">
-          <a id="try-live-demo" class="demo-link" href="https://demo.myhisabiq.com" target="_blank" rel="noopener noreferrer">Try Live Demo · <span lang="bn">লাইভ ডেমো দেখুন</span></a>
-        </div>
-      </section>
-
-      <section id="quick-pin-login" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="quickPinTitle">Quick PIN</h1>
-        <button id="back-quick-pin" class="secondary" type="button" data-i18n="backBtn">Back</button>
-      </section>
-
-      <section id="quick-pin-setup" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="setPinTitle">Set Quick PIN</h1>
-        <form id="quick-pin-setup-form">
-          <div class="field">
-            <label for="setup-pin-mobile" data-i18n="mobileLabel">Mobile</label>
-            <div class="bd-phone-field">
-              <span class="bd-phone-prefix" aria-hidden="true">+880</span>
-              <input id="setup-pin-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+        <section id="setup" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="acceptInvite">Accept invitation</h1>
+          <form id="invite-form">
+            <div class="field">
+              <label for="invite-code" data-i18n="inviteCodeLabel">Owner invitation code</label>
+              <input id="invite-code" type="password" pattern="[a-f0-9]{64}" required maxlength="64" autocomplete="off" spellcheck="false" placeholder="64-character code">
             </div>
-          </div>
-          <div class="field">
-            <label for="setup-pin-code" data-i18n="pinLabel">6-digit PIN</label>
-            <div class="pin-otp-wrap">
-              <div class="pin-otp-slots" id="setup-pin-slots" aria-hidden="true">
-                <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
-                <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
+            <button class="primary" type="submit" data-i18n="continueSetupBtn">Continue setup</button>
+          </form>
+          <button id="back-setup" class="secondary" type="button" data-i18n="backBtn">Back</button>
+        </section>
+
+        <section id="staff-login" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="staffSignIn">Staff sign-in</h1>
+          <p data-i18n="staffLoginSub">Sign in with the mobile number and password set by your Shop Owner.</p>
+          <form id="staff-login-form">
+            <div class="field">
+              <label for="staff-mobile" data-i18n="mobileLabel">Mobile</label>
+              <div class="bd-phone-field">
+                <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                <input id="staff-mobile" type="tel" required maxlength="40" autocomplete="username" placeholder="017XX-XXXXXX">
               </div>
-              <input id="setup-pin-code" class="pin-real-input" type="password" inputmode="numeric" pattern="[0-9০-৯]{6}" required minlength="6" maxlength="6" autocomplete="new-password" aria-label="Choose 6-digit PIN">
             </div>
-          </div>
-          <div class="field">
-            <label for="setup-pin-label" data-i18n="deviceLabel">Device name</label>
-            <input id="setup-pin-label" type="text" required maxlength="120" autocomplete="off" placeholder="e.g. Counter Phone">
-          </div>
-          <button id="quick-pin-setup-submit" class="primary" type="submit" data-i18n="savePinBtn">Save PIN</button>
-        </form>
-        <button id="back-quick-pin-setup" class="secondary" type="button" data-i18n="backBtn">Back</button>
-      </section>
-
-      <section id="setup" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="acceptInvite">Accept invitation</h1>
-        <form id="invite-form">
-          <div class="field">
-            <label for="invite-code" data-i18n="inviteCodeLabel">Owner invitation code</label>
-            <input id="invite-code" type="password" required maxlength="2048" autocomplete="off" spellcheck="false" placeholder="Paste invitation code">
-          </div>
-          <button id="start-setup" class="primary" type="submit" data-i18n="continueSetupBtn">Continue setup</button>
-        </form>
-        <button id="back-setup" class="secondary" type="button" data-i18n="backBtn">Back</button>
-      </section>
-
-      <section id="staff-login" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="staffSignIn">Staff sign-in</h1>
-        <p data-i18n="staffLoginSub">Sign in with the mobile number and password set by your Shop Owner.</p>
-        <form id="staff-login-form">
-          <div class="field">
-            <label for="staff-mobile" data-i18n="mobileLabel">Mobile</label>
-            <div class="bd-phone-field">
-              <span class="bd-phone-prefix" aria-hidden="true">+880</span>
-              <input id="staff-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
-            </div>
-          </div>
-          <div id="staff-shop-picker-wrap" class="field" hidden>
-            <label for="staff-shop-select" data-i18n="selectShopLabel">Select shop</label>
-            <select id="staff-shop-select"></select>
-          </div>
-          <div class="field">
-            <label for="staff-password" data-i18n="passwordLabel">Password</label>
-            <div class="pw-field">
-              <input id="staff-password" type="password" required minlength="8" maxlength="1024" autocomplete="current-password" placeholder="Password">
-              <button type="button" class="pw-toggle" data-pw-toggle="staff-password" aria-label="Show password" aria-pressed="false">Show</button>
-            </div>
-          </div>
-          <input id="staff-shop-id" type="hidden" value="">
-          <div id="staff-login-turnstile-wrap" class="turnstile-slot" hidden></div>
-          <button id="staff-login-submit" class="primary" type="submit" data-i18n="signInBtn">Sign in</button>
-        </form>
-        <button id="open-staff-activate" class="ghost-link" type="button" data-i18n="activateStaffBtn">First time? Set password</button>
-        <button id="staff-forgot-btn" class="ghost-link" type="button" data-i18n="forgotPasswordLink">Forgot password?</button>
-        <button id="back-staff-login" class="secondary" type="button" data-i18n="backBtn">Back</button>
-      </section>
-
-      <section id="staff-activate" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="activateStaffTitle">Set staff password</h1>
-        <p data-i18n="activateStaffSub">Enter your mobile number and the 6-digit code from your Shop Owner. Your shop is found automatically.</p>
-        <form id="staff-activate-form">
-          <div class="field">
-            <label for="activate-mobile" data-i18n="mobileLabel">Mobile</label>
-            <div class="bd-phone-field">
-              <span class="bd-phone-prefix" aria-hidden="true">+880</span>
-              <input id="activate-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
-            </div>
-          </div>
-          <div id="activate-shop-picker-wrap" class="field" hidden>
-            <label for="activate-shop-select" data-i18n="selectShopLabel">Select shop</label>
-            <select id="activate-shop-select"></select>
-          </div>
-          <input id="activate-shop-id" type="hidden" value="">
-          <div class="field">
-            <label for="activate-code" data-i18n="activationCodeLabel">6-digit code</label>
-            <input id="activate-code" type="text" inputmode="numeric" required minlength="6" maxlength="64" autocomplete="one-time-code" spellcheck="false" placeholder="6-digit code from Owner">
-          </div>
-          <div class="field">
-            <label for="activate-password" data-i18n="newPasswordLabel">New password</label>
-            <div class="pw-field">
-              <input id="activate-password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password" placeholder="At least 8 characters">
-              <button type="button" class="pw-toggle" data-pw-toggle="activate-password" aria-label="Show password" aria-pressed="false">Show</button>
-            </div>
-          </div>
-          <div id="staff-activate-turnstile-wrap" class="turnstile-slot" hidden></div>
-          <button id="staff-activate-submit" class="primary" type="submit" data-i18n="activateBtn">Save password</button>
-        </form>
-        <button id="back-staff-activate" class="secondary" type="button" data-i18n="backBtn">Back</button>
-      </section>
-
-      <section id="recovery" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="recoveryTitle">Recovery</h1>
-        <p data-i18n="recoverySub">Enter your Owner Gmail to receive a 6-digit recovery code.</p>
-        <form id="recovery-otp-form">
-          <div class="hp-trap" aria-hidden="true">
-            <label for="recovery-website">Website</label>
-            <input id="recovery-website" name="website" type="text" tabindex="-1" autocomplete="off">
-          </div>
-          <div class="field">
-            <label for="recovery-gmail" data-i18n="gmailLabel">Owner Gmail</label>
-            <input id="recovery-gmail" type="email" required maxlength="74" autocomplete="email" placeholder="owner@gmail.com">
-          </div>
-          <div id="recovery-otp-wrap" class="field" hidden>
-            <label for="recovery-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
-            <div class="pin-otp-wrap">
-              <div class="pin-otp-slots" id="recovery-otp-slots" aria-hidden="true">
-                <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
-                <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
+            <div class="field">
+              <label for="staff-password" data-i18n="passwordLabel">Password</label>
+              <div class="input-wrap">
+                <input id="staff-password" type="password" required minlength="8" maxlength="1024" autocomplete="current-password">
+                <button type="button" class="pw-toggle" data-pw-toggle="staff-password" aria-label="Show password" aria-pressed="false">Show</button>
               </div>
-              <input id="recovery-otp-code" class="pin-real-input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-label="6-digit recovery code">
             </div>
+            <div id="staff-shop-picker-wrap" class="field" hidden>
+              <label for="staff-shop-select" data-i18n="selectShopLabel">Select shop</label>
+              <select id="staff-shop-select"></select>
+            </div>
+            <input id="staff-shop-id" type="hidden" value="">
+            <div id="staff-login-turnstile-wrap" class="field turnstile-slot" hidden></div>
+            <button id="staff-login-submit" class="primary" type="submit" data-i18n="signInBtn">Sign in</button>
+          </form>
+          <button id="open-staff-activate" class="ghost-link" type="button" data-i18n="activateStaffBtn">First time? Set password</button>
+          <button id="staff-forgot-btn" class="ghost-link" type="button" data-i18n="forgotPasswordLink">Forgot password?</button>
+          <button id="back-staff-login" class="secondary" type="button" data-i18n="backBtn">Back</button>
+        </section>
+
+        <section id="staff-activate" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="activateStaffTitle">Set staff password</h1>
+          <p data-i18n="activateStaffSub">Enter your mobile number and the 6-digit code from your Shop Owner. Your shop is found automatically.</p>
+          <form id="staff-activate-form">
+            <div class="field">
+              <label for="activate-mobile" data-i18n="mobileLabel">Mobile</label>
+              <div class="bd-phone-field">
+                <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                <input id="activate-mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+              </div>
+            </div>
+            <div id="activate-shop-picker-wrap" class="field" hidden>
+              <label for="activate-shop-select" data-i18n="selectShopLabel">Select shop</label>
+              <select id="activate-shop-select"></select>
+            </div>
+            <input id="activate-shop-id" type="hidden" value="">
+            <div class="field">
+              <label for="activate-code" data-i18n="activationCodeLabel">6-digit code</label>
+              <input id="activate-code" type="text" inputmode="numeric" required minlength="6" maxlength="64" autocomplete="one-time-code" spellcheck="false" placeholder="6-digit code from Owner">
+            </div>
+            <div class="field">
+              <label for="activate-password" data-i18n="newPasswordLabel">New password</label>
+              <div class="input-wrap">
+                <input id="activate-password" type="password" required minlength="8" maxlength="1024" autocomplete="new-password" placeholder="8+ characters">
+                <button type="button" class="pw-toggle" data-pw-toggle="activate-password" aria-label="Show password" aria-pressed="false">Show</button>
+              </div>
+            </div>
+            <div id="staff-activate-turnstile-wrap" class="field turnstile-slot" hidden></div>
+            <button id="staff-activate-submit" class="primary" type="submit" data-i18n="activateBtn">Save password</button>
+          </form>
+          <button id="back-staff-activate" class="secondary" type="button" data-i18n="backBtn">Back</button>
+        </section>
+
+        <section id="recovery" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="recoveryTitle">Recovery</h1>
+          <p data-i18n="recoverySub">Enter your Owner Gmail to receive a 6-digit recovery code.</p>
+          <form id="recovery-otp-form">
+            <div class="hp-field" aria-hidden="true">
+              <label for="recovery-website">Website</label>
+              <input id="recovery-website" name="website" type="text" tabindex="-1" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="recovery-gmail" data-i18n="gmailLabel">Owner Gmail</label>
+              <input id="recovery-gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
+            </div>
+            <div id="recovery-turnstile-wrap" class="field turnstile-slot" hidden></div>
+            <div id="recovery-otp-wrap" class="field" hidden>
+              <label for="recovery-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
+              <div class="pin-field">
+                <input id="recovery-otp-code" class="pin-real-input" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code">
+                <div id="recovery-otp-slots" class="pin-slots" aria-hidden="true">
+                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+            </div>
+            <button id="recovery-otp-submit" class="primary" type="submit" data-i18n="sendCodeBtn">Send 6-digit code</button>
+          </form>
+          <button id="recovery-google-btn" class="secondary" type="button" data-i18n="signInGoogleBtn">Sign in with Google</button>
+          <button id="back-recovery" class="secondary" type="button" data-i18n="backBtn">Back</button>
+        </section>
+
+        <section id="google" data-auth-panel hidden>
+          <h1 tabindex="-1" data-i18n="googleTitle">Continue with Google</h1>
+          <div id="google-button"></div>
+          <button id="cancel-google" class="secondary" type="button" data-i18n="cancelBtn">Cancel</button>
+        </section>
+
+        <section id="signed-in" data-auth-panel hidden>
+          <h1 tabindex="-1">Signed in as Shop Owner</h1>
+          <div id="dashboard-bootstrap" hidden>
+            <h2 id="dashboard-shop-name"></h2>
+            <p>Business data is not connected to this dashboard yet.</p>
           </div>
-          <div id="recovery-turnstile-wrap" class="turnstile-slot" hidden></div>
-          <button id="recovery-otp-submit" class="primary" type="submit" data-i18n="sendCodeBtn">Send 6-digit code</button>
-        </form>
-        <button id="recovery-google-btn" class="secondary" type="button" data-i18n="signInGoogleBtn">Sign in with Google</button>
-        <button id="back-recovery" class="secondary" type="button" data-i18n="backBtn">Back</button>
-      </section>
+          <p id="shop-reference"></p>
+          <button id="open-quick-pin-setup" class="secondary" type="button" data-i18n="setupPinBtn" hidden>Set up Quick PIN</button>
+          <button id="sign-out" class="primary" type="button" data-i18n="signOutBtn">Sign out</button>
+        </section>
 
-      <section id="google" data-auth-panel hidden>
-        <h1 tabindex="-1" data-i18n="googleTitle">Continue with Google</h1>
-        <div id="google-button"></div>
-        <button id="cancel-google" class="secondary" type="button" data-i18n="cancelBtn">Cancel</button>
-      </section>
-
-      <section id="signed-in" data-auth-panel hidden>
-        <h1 tabindex="-1">Signed in as Owner</h1>
-        <div id="dashboard-bootstrap" hidden>
-          <h2 id="dashboard-shop-name"></h2>
-          <p>Business data is not connected to this dashboard yet.</p>
-        </div>
-        <p id="shop-reference"></p>
-        <button id="open-quick-pin-setup" class="secondary" type="button" hidden data-i18n="setupPinBtn">Set up Quick PIN</button>
-        <button id="sign-out" class="primary" type="button" data-i18n="signOutBtn">Sign out</button>
-      </section>
-
-      <noscript><p class="noscript-msg">Enable JavaScript to sign in.</p></noscript>
+        <noscript><p>Enable JavaScript to sign in.</p></noscript>
+      </div>
     </main>
   </div>
-  <script src="/owner-auth.js" defer></script>
 </body>
 </html>

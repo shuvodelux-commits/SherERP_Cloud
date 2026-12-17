@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
 import {
   submitBusinessSignup,
   listBusinessSignups,
@@ -14,30 +15,48 @@ import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mj
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 
-function applyControlMigrations(sqlite, include0018 = true) {
+async function openFunnelControlDb(include0018 = true) {
+  const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
   const files = [
     'staging-migrations/platform-auth/0001_platform_bootstrap.sql',
+    'staging-migrations/platform-auth/0002_platform_sessions.sql',
     'staging-migrations/platform-onboarding/0001_shop_reservations.sql',
     'staging-migrations/platform-onboarding/0002_shop_bindings.sql',
     'staging-migrations/platform-onboarding/0007_owner_gmail_approvals.sql',
     'staging-migrations/platform-onboarding/0011_control_center_provisioning.sql',
-    'staging-migrations/platform-onboarding/0012_platform_otp_challenges.sql',
     'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql',
     ...(include0018 ? ['staging-migrations/platform-onboarding/0018_platform_signup_funnel_metadata.sql'] : []),
   ];
   for (const file of files) {
     sqlite.exec(readFileSync(file, 'utf8'));
   }
+
+  const now = Date.now();
+  const adminToken = 'f'.repeat(64);
+  const setupHash = '1'.repeat(64);
+  const bindingHash = '2'.repeat(64);
+  sqlite.prepare('INSERT INTO platform_setup_tickets VALUES (?,?,?,?,?,?,NULL)')
+    .run(setupHash, 'n'.repeat(43), 'https://accounts.google.com', 'super-admin-funnel', now - 10_000, now + 60_000);
+  sqlite.prepare('INSERT INTO platform_first_superadmin VALUES (1,?,?,?,?)')
+    .run('https://accounts.google.com', 'super-admin-funnel', setupHash, now - 5_000);
+  sqlite.prepare('INSERT INTO platform_admin_auth VALUES (1,1,1)').run();
+  sqlite.prepare('INSERT INTO platform_login_challenges VALUES (?,?,?)')
+    .run(bindingHash, 'c'.repeat(43), now + 60_000);
+  sqlite.prepare('INSERT INTO platform_login_attempts VALUES (?,?)').run(bindingHash, now - 500);
+  sqlite.prepare(`
+    INSERT INTO platform_admin_sessions(token_hash, binding_hash, singleton, factor_version, otp_step, issued_at_ms, expires_at_ms)
+    VALUES (?, ?, 1, 1, 1, ?, ?)
+  `).run(await hashOpaqueSessionToken(adminToken), bindingHash, now - 200, now + 3_600_000);
+
+  return { sqlite, db: createRealD1Adapter(sqlite), adminToken };
 }
 
 test('Task 2 Demo-to-Trial Funnel: migration 0018 is idempotent, stores trialDays & source, enforces strict allowlisting, and works zero-downtime', async () => {
   // 1. Apply 0018 twice to confirm idempotency
-  const sqlite = new DatabaseSync(':memory:');
+  const { sqlite, db, adminToken } = await openFunnelControlDb(true);
   try {
-    applyControlMigrations(sqlite, true);
     sqlite.exec(readFileSync('staging-migrations/platform-onboarding/0018_platform_signup_funnel_metadata.sql', 'utf8'));
-    const db = createRealD1Adapter(sqlite);
 
     // Valid demo-to-trial signup persists trialDays + source and surfaces them in listBusinessSignups
     const created = await submitBusinessSignup(db, {
@@ -56,13 +75,13 @@ test('Task 2 Demo-to-Trial Funnel: migration 0018 is idempotent, stores trialDay
     const plain = await submitBusinessSignup(db, {
       gmail: 'plain.shop@gmail.com',
       mobile: '01812345678',
-      businessName: 'Plain Grocery',
-      businessCategory: 'Grocery & General Store',
+      businessName: 'Plain Tiles',
+      businessCategory: 'Tiles & Ceramics',
     });
     assert.equal(plain.status, 'created');
     assert.equal(plain.trialDays, undefined);
 
-    const listed = await listBusinessSignups(db, { status: 'PENDING' });
+    const listed = await listBusinessSignups(db, adminToken, { statusFilter: 'PENDING' });
     assert.equal(listed.status, 'ok');
     assert.equal(listed.signups.length, 2);
 
@@ -71,7 +90,7 @@ test('Task 2 Demo-to-Trial Funnel: migration 0018 is idempotent, stores trialDay
     assert.equal(demoRow.trialDays, 15);
     assert.equal(demoRow.source, 'interactive-demo');
 
-    const plainRow = listed.signups.find(s => s.businessName === 'Plain Grocery');
+    const plainRow = listed.signups.find(s => s.businessName === 'Plain Tiles');
     assert.ok(plainRow);
     assert.equal(plainRow.trialDays, null);
     assert.equal(plainRow.source, '');
@@ -108,16 +127,13 @@ test('Task 2 Demo-to-Trial Funnel: migration 0018 is idempotent, stores trialDay
   }
 
   // 2. Zero-downtime check: Control DB without pre-applied 0018 handles list & lazy funnel metadata creation
-  const legacySql = new DatabaseSync(':memory:');
+  const legacy = await openFunnelControlDb(false);
   try {
-    applyControlMigrations(legacySql, false);
-    const legacyDb = createRealD1Adapter(legacySql);
-
-    const emptyList = await listBusinessSignups(legacyDb, { status: 'PENDING' });
+    const emptyList = await listBusinessSignups(legacy.db, legacy.adminToken, { statusFilter: 'PENDING' });
     assert.equal(emptyList.status, 'ok');
     assert.equal(emptyList.signups.length, 0);
 
-    const created = await submitBusinessSignup(legacyDb, {
+    const created = await submitBusinessSignup(legacy.db, {
       gmail: 'zerodowntime@gmail.com',
       mobile: '01611223344',
       businessName: 'Zero Downtime Hardware',
@@ -127,19 +143,19 @@ test('Task 2 Demo-to-Trial Funnel: migration 0018 is idempotent, stores trialDay
     });
     assert.equal(created.status, 'created');
 
-    const afterList = await listBusinessSignups(legacyDb, { status: 'PENDING' });
+    const afterList = await listBusinessSignups(legacy.db, legacy.adminToken, { statusFilter: 'PENDING' });
     assert.equal(afterList.signups.length, 1);
     assert.equal(afterList.signups[0].trialDays, 15);
     assert.equal(afterList.signups[0].source, 'interactive-demo');
   } finally {
-    legacySql.close();
+    legacy.sqlite.close();
   }
 });
 
 test('Task 2 Demo-to-Trial Funnel: /signup forwards trialDays & source, owner-auth & /signup link to live demo, and Admin UI renders trial/demo badges', async () => {
   // 1. /signup HTML wires prefill data attributes, payload forwarding, and Try Live Demo link
   const signupHtml = renderPublicSignupHtml({
-    prefill: new URLSearchParams('type=tiles&trial=15&source=interactive-demo'),
+    prefill: new URLSearchParams('category=tiles&trial=15d&source=interactive-demo'),
   });
   assert.match(signupHtml, /data-trial-days="15"/);
   assert.match(signupHtml, /data-signup-source="interactive-demo"/);
@@ -167,10 +183,8 @@ test('Task 2 Demo-to-Trial Funnel: /signup forwards trialDays & source, owner-au
   assert.match(queueCardTsx, /From Demo/);
 
   // 4. Live Owner Worker HTTP E2E: POST /api/owner/signup with OTP + trialDays + source persists metadata
-  const sqlite = new DatabaseSync(':memory:');
+  const { sqlite, db: controlDb, adminToken } = await openFunnelControlDb(true);
   try {
-    applyControlMigrations(sqlite, true);
-    const controlDb = createRealD1Adapter(sqlite);
     const issued = await issueEmailOtp(controlDb, {
       gmail: 'funnel.worker@gmail.com',
       purpose: 'signup',
@@ -207,7 +221,7 @@ test('Task 2 Demo-to-Trial Funnel: /signup forwards trialDays & source, owner-au
     );
     assert.equal(res.status, 201);
 
-    const listed = await listBusinessSignups(controlDb, { status: 'PENDING' });
+    const listed = await listBusinessSignups(controlDb, adminToken, { statusFilter: 'PENDING' });
     assert.equal(listed.signups.length, 1);
     assert.equal(listed.signups[0].businessName, 'Funnel Tiles House');
     assert.equal(listed.signups[0].trialDays, 15);

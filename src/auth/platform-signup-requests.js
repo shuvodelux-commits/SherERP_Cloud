@@ -1,48 +1,42 @@
 /**
- * Platform Business Signup Request & Approval Queue Service (Phase 1 / M03+M04).
+ * M03/M04 Phase 1 & Phase 5: Public Business Signup Intake & Super Admin Approval Pipeline.
  *
- * Security invariants:
- * - Public signup creates ONLY a `PENDING` row in `platform_signup_requests`.
- *   It NEVER writes `platform_shop_reservations`, `platform_owner_gmail_approvals`,
- *   or `platform_owner_identities`.
- * - Approval (`approveBusinessSignup`) requires a verified Super Admin subject and
- *   atomically claims the pending signup (`status = 'PENDING'`), provisions the
- *   Shop D1 binding via the configured `D1Provisioner` seam (pool or dynamic),
- *   writes `platform_shop_reservations`, `platform_shop_bindings`,
- *   `platform_shop_provisioning`, `platform_shop_owner_access`, and
- *   `platform_owner_identities` (`status = 'Active'`), while keeping
- *   `platform_owner_gmail_approvals` aligned with the existing 0011 ready trigger.
- * - Optional Demo-to-Trial funnel metadata (`trialDays`, `source`) is strictly
- *   allowlisted and stored in additive `platform_signup_funnel_metadata`.
- * - Rejections record audit notes and never create shop or identity rows.
+ * Flow:
+ * 1. Public signup collects ONLY Gmail, valid BD mobile, Business Name, and
+ *    Bangladeshi Business Category (plus optional allowlisted Demo-to-Trial
+ *    funnel metadata `trialDays` and `source`) -> stored as `PENDING` in CONTROL_DB.
+ * 2. TOTP-authenticated Super Admin reviews in Control Center and clicks Approve
+ *    (or Reject).
+ * 3. Approve atomically transitions signup -> `APPROVED`, reserves `shop_id`,
+ *    records `platform_owner_identities` (Gmail + canonical BD mobile for future
+ *    SMS OTP), creates `platform_shop_provisioning` (`allocated` when claiming a
+ *    pre-warmed pool slot in `pool` mode, or `reserved` for `dynamic` mode).
+ * 4. When `SHOP_BOOTSTRAP_MIGRATION_SQL` is supplied in pool mode (automatically
+ *    injected by `build-admin-control-deploy.mjs`), Approve automatically bootstraps
+ *    the claimed `SHOP_POOL_01..09` D1 database (`shop_identity`, `shop_owner_write_grant`,
+ *    and all ERP tables through `0033`) in bounded chunks, promotes `stage = 'ready'`
+ *    (firing the `0011` trigger to populate `platform_shop_bindings` and
+ *    `platform_owner_gmail_approvals`), and sends the Brevo/Resend approval email.
  */
-import { randomUUID } from 'node:crypto';
-import { requestValues, text, validShop } from './m04-shop-staff-session-scope.js';
-import { normalizeGmail } from './platform-email-otp.js';
-import { bootstrapPoolShopD1, ensureShopPoolD1Schema, upgradeShopPoolD1Schema } from '../db/shop-pool-bootstrap.js';
-import { getBusinessTypeDefault, seedBusinessTypeProfileInD1 } from '../db/business-type-defaults.js';
+import { normalizeGoogleGmail } from './google-id-token.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
+import { hashOpaqueSessionToken } from './session-token.js';
+import { canonicalStaffLoginPhone, requestValues } from './m04-shop-staff-session-scope.js';
+import { buildShopApprovedEmail, sendPlatformEmail } from '../notifications/email-provider.js';
+import {
+  listAvailablePoolSlots,
+  resolveProvisioningMode,
+  resolveShopDbBinding,
+} from '../provisioning/shop-provisioning-router.js';
+import { bootstrapPoolShopDatabase } from '../provisioning/shop-pool-bootstrap.js';
+import { BD_BUSINESS_CATEGORIES } from '../modules/business-type-presets.js';
 
-export const BD_BUSINESS_CATEGORIES = Object.freeze([
-  'Hardware & Sanitary',
-  'Tiles & Ceramics',
-  'Electronics & Mobile',
-  'Grocery & General Store',
-  'Pharmacy & Medical',
-  'Clothing & Fabrics',
-  'Sweets & Bakery',
-  'Furniture & Wood / CNC',
-  'Auto Parts & Garage',
-  'Stationery & Books',
-  'Cosmetics & Beauty',
-  'Wholesale & Distribution',
-  'Poultry, Feed & Agro',
-  'Restaurant & Cafe',
-  'Other Retail / Trade',
-]);
+export { BD_BUSINESS_CATEGORIES };
 
 const CATEGORY_SET = new Set(BD_BUSINESS_CATEGORIES);
-const SIGNUP_STATUSES = new Set(['PENDING', 'APPROVED', 'REJECTED']);
-const ALLOWED_POOL_BINDING_KEYS = /^SHOP_POOL_(?:0[1-9]|[1-9]\d)$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NAME_RE = /^[^\u0000-\u001f\u007f]{2,120}$/u;
+const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
 const FUNNEL_SOURCE_RE = /^[a-z0-9_-]{1,40}$/;
 const FUNNEL_TABLE_DDL = `CREATE TABLE IF NOT EXISTS platform_signup_funnel_metadata (
   signup_id TEXT PRIMARY KEY
@@ -53,18 +47,13 @@ const FUNNEL_TABLE_DDL = `CREATE TABLE IF NOT EXISTS platform_signup_funnel_meta
   created_at_ms INTEGER NOT NULL CHECK(created_at_ms > 0)
 ) STRICT`;
 
-function validPoolBindingKey(value) {
-  return typeof value === 'string' && ALLOWED_POOL_BINDING_KEYS.test(value);
-}
-
-export function normalizeBdMobile(raw) {
-  if (typeof raw !== 'string') return null;
-  const cleaned = raw.trim().replace(/[\s-]/g, '');
-  if (/^\+?8801[3-9]\d{8}$/.test(cleaned)) {
-    return cleaned.replace(/^\+?880/, '0');
-  }
-  if (/^01[3-9]\d{8}$/.test(cleaned)) return cleaned;
-  return null;
+function hasBootstrapSql(env) {
+  const bundle = env?.SHOP_BOOTSTRAP_MIGRATION_SQL;
+  return Boolean(
+    bundle &&
+    Array.isArray(bundle.identitySql) && bundle.identitySql.length > 0 &&
+    Array.isArray(bundle.schemaSql) && bundle.schemaSql.length > 0,
+  );
 }
 
 function parseSignupInput(input) {
@@ -110,23 +99,23 @@ function parseSignupInput(input) {
   return { ...checkedCore, trialDays, source };
 }
 
-async function persistSignupFunnelMetadata(db, { signupId, trialDays, source, nowMs }) {
+async function persistSignupFunnelMetadata(controlDb, { signupId, trialDays, source, nowMs }) {
   if (trialDays === null && !source) return;
   try {
-    await db.prepare(FUNNEL_TABLE_DDL).run();
-    await db.prepare(
-      `INSERT OR REPLACE INTO platform_signup_funnel_metadata(
-         signup_id, trial_days, source, created_at_ms
-       ) VALUES (?, ?, ?, ?)`,
-    ).bind(signupId, trialDays, source, nowMs).run();
+    await controlDb.prepare(FUNNEL_TABLE_DDL).run();
+    await controlDb.prepare(`
+      INSERT OR REPLACE INTO platform_signup_funnel_metadata(
+        signup_id, trial_days, source, created_at_ms
+      ) VALUES (?, ?, ?, ?)
+    `).bind(signupId, trialDays, source, nowMs).run();
   } catch {
     // Non-fatal: core signup request is already persisted.
   }
 }
 
-async function hasFunnelMetadataTable(db) {
+async function hasFunnelMetadataTable(controlDb) {
   try {
-    const row = await db.prepare(
+    const row = await controlDb.prepare(
       `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'platform_signup_funnel_metadata' LIMIT 1`,
     ).first();
     return Boolean(row);
@@ -135,408 +124,431 @@ async function hasFunnelMetadataTable(db) {
   }
 }
 
-function validBusinessName(raw) {
-  return text(raw, 2, 120);
-}
-
-function validNotes(raw) {
-  if (raw === undefined || raw === null || raw === '') return '';
-  return text(raw, 0, 250);
-}
-
-function isUniqueConstraintError(err) {
-  const msg = String(err?.message ?? err ?? '');
-  return /UNIQUE constraint failed/i.test(msg);
-}
-
-/**
- * Submit a new public business signup application.
- * Creates ONLY a `PENDING` request row awaiting Super Admin approval.
- */
-export async function submitBusinessSignup(db, input, { nowMs = Date.now() } = {}) {
-  if (!db?.prepare) return { status: 'unavailable' };
+/** Public signup submission (no session required; caller must rate-limit / Turnstile-gate / OTP-verify). */
+export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now() } = {}) {
+  if (typeof controlDb?.prepare !== 'function' || !Number.isSafeInteger(nowMs) || nowMs <= 0) {
+    return { status: 'unavailable', message: 'Signup storage unavailable.' };
+  }
   const parsed = parseSignupInput(input);
-  if (!parsed) return { status: 'invalid', message: 'Invalid signup payload.' };
-
-  const gmail = normalizeGmail(parsed.gmail);
-  const mobileKey = normalizeBdMobile(parsed.mobile);
-  const businessName = validBusinessName(parsed.businessName);
-  const businessCategory = typeof parsed.businessCategory === 'string' && CATEGORY_SET.has(parsed.businessCategory.trim())
-    ? parsed.businessCategory.trim()
-    : null;
+  if (!parsed) {
+    return { status: 'invalid', message: 'Provide gmail, mobile, businessName, and businessCategory.' };
+  }
+  const gmail = typeof parsed.gmail === 'string' ? normalizeGoogleGmail(parsed.gmail.trim()) : null;
+  const mobileKey = canonicalStaffLoginPhone(parsed.mobile);
+  const businessName = typeof parsed.businessName === 'string' ? parsed.businessName.trim() : '';
+  const businessCategory = typeof parsed.businessCategory === 'string' ? parsed.businessCategory.trim() : '';
 
   if (!gmail) return { status: 'invalid', message: 'Enter a valid @gmail.com address.' };
-  if (!mobileKey) return { status: 'invalid', message: 'Enter a valid Bangladesh mobile number (01XXXXXXXXX).' };
-  if (!businessName) return { status: 'invalid', message: 'Business name must be 2–120 characters.' };
-  if (!businessCategory) return { status: 'invalid', message: 'Select a valid business category.' };
-
-  const signupId = randomUUID();
-  const now = Number(nowMs);
-  if (!Number.isSafeInteger(now) || now <= 0) return { status: 'invalid', message: 'Invalid timestamp.' };
-
-  try {
-    const inserted = await db.prepare(
-      `INSERT INTO platform_signup_requests(
-         signup_id, gmail, mobile_key, business_name, business_category, status, created_at_ms
-       ) VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
-       RETURNING signup_id, status`,
-    ).bind(signupId, gmail, mobileKey, businessName, businessCategory, now).first();
-
-    if (!inserted || inserted.status !== 'PENDING') return { status: 'unavailable' };
-
-    await persistSignupFunnelMetadata(db, {
-      signupId: inserted.signup_id,
-      trialDays: parsed.trialDays,
-      source: parsed.source,
-      nowMs: now,
-    });
-
-    return {
-      status: 'created',
-      signupId: inserted.signup_id,
-      gmail,
-      mobileKey,
-      businessName,
-      businessCategory,
-      ...(parsed.trialDays !== null ? { trialDays: parsed.trialDays } : {}),
-      ...(parsed.source ? { source: parsed.source } : {}),
-      message: 'Application submitted. Check your Gmail for administrator approval.',
-    };
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      return {
-        status: 'conflict',
-        message: 'This Gmail or mobile number already has an active or pending registration.',
-      };
-    }
-    return { status: 'unavailable' };
+  if (gmail.includes('+')) {
+    return { status: 'invalid', message: 'Enter your primary @gmail.com address without "+" aliases.' };
   }
-}
+  if (!mobileKey) return { status: 'invalid', message: 'Enter a valid Bangladeshi mobile number (01XXXXXXXXX).' };
+  if (!NAME_RE.test(businessName)) return { status: 'invalid', message: 'Enter a valid business name (2–120 characters).' };
+  if (!CATEGORY_SET.has(businessCategory)) return { status: 'invalid', message: 'Select a valid business category.' };
 
-/**
- * List business signup requests for the Super Admin Approval Queue.
- */
-export async function listBusinessSignups(db, { status = 'PENDING', limit = 50 } = {}) {
-  if (!db?.prepare) return { status: 'unavailable', signups: [] };
-  const safeLimit = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
-  const filterStatus = status === 'ALL' ? null : (SIGNUP_STATUSES.has(status) ? status : 'PENDING');
-  const includeFunnel = await hasFunnelMetadataTable(db);
+  const canonicalLocal = gmail.slice(0, gmail.indexOf('@')).replaceAll('.', '');
 
-  const sql = includeFunnel
-    ? (filterStatus
-      ? `SELECT r.signup_id, r.gmail, r.mobile_key, r.business_name, r.business_category, r.status,
-                r.shop_id, r.reviewed_by_subject, r.review_notes, r.created_at_ms, r.reviewed_at_ms,
-                m.trial_days, COALESCE(m.source, '') AS source
-         FROM platform_signup_requests r
-         LEFT JOIN platform_signup_funnel_metadata m ON m.signup_id = r.signup_id
-         WHERE r.status = ?
-         ORDER BY r.created_at_ms DESC
-         LIMIT ?`
-      : `SELECT r.signup_id, r.gmail, r.mobile_key, r.business_name, r.business_category, r.status,
-                r.shop_id, r.reviewed_by_subject, r.review_notes, r.created_at_ms, r.reviewed_at_ms,
-                m.trial_days, COALESCE(m.source, '') AS source
-         FROM platform_signup_requests r
-         LEFT JOIN platform_signup_funnel_metadata m ON m.signup_id = r.signup_id
-         ORDER BY r.created_at_ms DESC
-         LIMIT ?`)
-    : (filterStatus
-      ? `SELECT signup_id, gmail, mobile_key, business_name, business_category, status,
-                shop_id, reviewed_by_subject, review_notes, created_at_ms, reviewed_at_ms
-         FROM platform_signup_requests
-         WHERE status = ?
-         ORDER BY created_at_ms DESC
-         LIMIT ?`
-      : `SELECT signup_id, gmail, mobile_key, business_name, business_category, status,
-                shop_id, reviewed_by_subject, review_notes, created_at_ms, reviewed_at_ms
-         FROM platform_signup_requests
-         ORDER BY created_at_ms DESC
-         LIMIT ?`);
+  const existing = await controlDb.prepare(`
+    SELECT signup_id, status FROM platform_signup_requests
+    WHERE (
+      gmail = ?
+      OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?
+      OR mobile_key = ?
+    ) AND status IN ('PENDING', 'APPROVED')
+    LIMIT 1
+  `).bind(gmail, canonicalLocal, mobileKey).first();
+  if (existing) {
+    return {
+      status: 'conflict',
+      message: existing.status === 'PENDING'
+        ? 'An application with this Gmail or mobile is already awaiting administrator approval.'
+        : 'This Gmail or mobile is already registered for an approved business.',
+    };
+  }
 
-  const rows = filterStatus
-    ? await db.prepare(sql).bind(filterStatus, safeLimit).all()
-    : await db.prepare(sql).bind(safeLimit).all();
+  const signupId = crypto.randomUUID();
+  const inserted = await controlDb.prepare(`
+    INSERT INTO platform_signup_requests(
+      signup_id, gmail, mobile_key, business_name, business_category, status, created_at_ms
+    )
+    SELECT ?, ?, ?, ?, ?, 'PENDING', ?
+    WHERE NOT EXISTS(
+      SELECT 1 FROM platform_signup_requests
+      WHERE (
+        gmail = ?
+        OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?
+        OR mobile_key = ?
+      ) AND status IN ('PENDING', 'APPROVED')
+    )
+    RETURNING signup_id
+  `).bind(signupId, gmail, mobileKey, businessName, businessCategory, nowMs, gmail, canonicalLocal, mobileKey).first();
+
+  if (!inserted?.signup_id) {
+    return { status: 'conflict', message: 'A signup with this Gmail or mobile already exists.' };
+  }
+
+  await persistSignupFunnelMetadata(controlDb, {
+    signupId: inserted.signup_id,
+    trialDays: parsed.trialDays,
+    source: parsed.source,
+    nowMs,
+  });
 
   return {
+    status: 'created',
+    signupId: inserted.signup_id,
+    gmail,
+    mobileKey,
+    businessName,
+    businessCategory,
+    ...(parsed.trialDays !== null ? { trialDays: parsed.trialDays } : {}),
+    ...(parsed.source ? { source: parsed.source } : {}),
+    message: 'Application submitted. Check your Gmail for administrator approval.',
+  };
+}
+
+/** Super Admin only: list signup applications from Control D1. */
+export async function listBusinessSignups(controlDb, sessionToken, { statusFilter = 'ALL', limit = 50 } = {}) {
+  if (typeof controlDb?.prepare !== 'function') return { status: 'unavailable' };
+  const sessionHash = await hashOpaqueSessionToken(sessionToken);
+  if (!sessionHash) return { status: 'denied' };
+  const admin = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`)
+    .bind(sessionHash).first();
+  if (!admin) return { status: 'denied' };
+
+  const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 200 ? limit : 50;
+  const filter = ['PENDING', 'APPROVED', 'REJECTED'].includes(statusFilter) ? statusFilter : 'ALL';
+  const includeFunnel = await hasFunnelMetadataTable(controlDb);
+
+  const query = includeFunnel
+    ? (filter === 'ALL'
+      ? controlDb.prepare(`
+          SELECT r.signup_id AS signupId, r.gmail, r.mobile_key AS mobile, r.business_name AS businessName,
+                 r.business_category AS businessCategory, r.status, r.shop_id AS shopId,
+                 r.rejection_reason AS rejectionReason, r.created_at_ms AS createdAtMs,
+                 r.reviewed_at_ms AS reviewedAtMs,
+                 m.trial_days AS trialDays, COALESCE(m.source, '') AS source
+          FROM platform_signup_requests r
+          LEFT JOIN platform_signup_funnel_metadata m ON m.signup_id = r.signup_id
+          ORDER BY r.created_at_ms DESC LIMIT ?
+        `).bind(safeLimit)
+      : controlDb.prepare(`
+          SELECT r.signup_id AS signupId, r.gmail, r.mobile_key AS mobile, r.business_name AS businessName,
+                 r.business_category AS businessCategory, r.status, r.shop_id AS shopId,
+                 r.rejection_reason AS rejectionReason, r.created_at_ms AS createdAtMs,
+                 r.reviewed_at_ms AS reviewedAtMs,
+                 m.trial_days AS trialDays, COALESCE(m.source, '') AS source
+          FROM platform_signup_requests r
+          LEFT JOIN platform_signup_funnel_metadata m ON m.signup_id = r.signup_id
+          WHERE r.status = ?
+          ORDER BY r.created_at_ms DESC LIMIT ?
+        `).bind(filter, safeLimit))
+    : (filter === 'ALL'
+      ? controlDb.prepare(`
+          SELECT signup_id AS signupId, gmail, mobile_key AS mobile, business_name AS businessName,
+                 business_category AS businessCategory, status, shop_id AS shopId,
+                 rejection_reason AS rejectionReason, created_at_ms AS createdAtMs,
+                 reviewed_at_ms AS reviewedAtMs
+          FROM platform_signup_requests
+          ORDER BY created_at_ms DESC LIMIT ?
+        `).bind(safeLimit)
+      : controlDb.prepare(`
+          SELECT signup_id AS signupId, gmail, mobile_key AS mobile, business_name AS businessName,
+                 business_category AS businessCategory, status, shop_id AS shopId,
+                 rejection_reason AS rejectionReason, created_at_ms AS createdAtMs,
+                 reviewed_at_ms AS reviewedAtMs
+          FROM platform_signup_requests
+          WHERE status = ?
+          ORDER BY created_at_ms DESC LIMIT ?
+        `).bind(filter, safeLimit));
+
+  const res = await query.all();
+  return {
     status: 'ok',
-    signups: (rows?.results ?? []).map(r => ({
-      signupId: r.signup_id,
-      gmail: r.gmail,
-      mobileKey: r.mobile_key,
-      businessName: r.business_name,
-      businessCategory: r.business_category,
-      status: r.status,
-      shopId: r.shop_id ?? null,
-      reviewedBy: r.reviewed_by_subject ?? null,
-      reviewNotes: r.review_notes ?? '',
-      createdAtMs: Number(r.created_at_ms),
-      reviewedAtMs: r.reviewed_at_ms ? Number(r.reviewed_at_ms) : null,
-      trialDays: includeFunnel && r.trial_days != null ? Number(r.trial_days) : null,
-      source: includeFunnel && typeof r.source === 'string' ? r.source : '',
+    signups: (res?.results || []).map(row => ({
+      ...row,
+      trialDays: includeFunnel && row.trialDays != null ? Number(row.trialDays) : null,
+      source: includeFunnel && typeof row.source === 'string' ? row.source : '',
     })),
   };
 }
 
 /**
- * Super Admin approves a pending signup request:
- * 1. Allocates a Shop D1 via `provisioner.provisionShopD1({ shopId, displayName })`.
- * 2. Registers reservation, binding, provisioning (`ready`), owner access (`enabled=1`),
- *    Gmail approval, and `platform_owner_identities` (`Active`).
- * 3. Marks `platform_signup_requests` as `APPROVED` linked to `shop_id`.
+ * Super Admin only: approves a PENDING signup, reserves a Shop ID, creates
+ * Owner identity records (Gmail + BD mobile), creates a `platform_shop_provisioning`
+ * record (`allocated` for pre-warmed pool or `reserved` for dynamic mode),
+ * automatically bootstraps the claimed pool D1 and promotes `stage='ready'` when
+ * `SHOP_BOOTSTRAP_MIGRATION_SQL` is present, and dispatches the approval email.
  */
 export async function approveBusinessSignup(
-  db,
-  {
-    signupId,
-    adminSubject,
-    provisioner,
-    notes = '',
-    env = null,
-    migrationSqlBundle = null,
-    nowMs = Date.now(),
-  } = {},
+  env,
+  sessionToken,
+  { signupId, operationId = crypto.randomUUID(), nowMs = Date.now(), fetchImpl = globalThis.fetch } = {},
 ) {
-  if (!db?.prepare || !provisioner?.provisionShopD1) return { status: 'unavailable' };
-  const cleanSignupId = validShop(signupId);
-  const cleanAdmin = text(adminSubject, 1, 255);
-  const cleanNotes = validNotes(notes);
-  if (!cleanSignupId || !cleanAdmin || cleanNotes === null) {
-    return { status: 'invalid', message: 'Valid signupId and adminSubject are required.' };
+  const controlDb = env?.CONTROL_DB;
+  if (typeof controlDb?.prepare !== 'function' || typeof controlDb?.batch !== 'function') {
+    return { status: 'unavailable' };
+  }
+  if (typeof signupId !== 'string' || !UUID_RE.test(signupId) ||
+      typeof operationId !== 'string' || !UUID_RE.test(operationId) ||
+      !Number.isSafeInteger(nowMs) || nowMs <= 0) {
+    return { status: 'invalid', message: 'Valid signupId and operationId are required.' };
+  }
+  const sessionHash = await hashOpaqueSessionToken(sessionToken);
+  if (!sessionHash) return { status: 'denied' };
+
+  const admin = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`)
+    .bind(sessionHash).first();
+  if (!admin?.subject) return { status: 'denied' };
+
+  const signup = await controlDb.prepare(`
+    SELECT signup_id, gmail, mobile_key, business_name, business_category, status, shop_id
+    FROM platform_signup_requests WHERE signup_id = ? LIMIT 1
+  `).bind(signupId).first();
+  if (!signup) return { status: 'not-found' };
+  if (signup.status !== 'PENDING') {
+    return { status: 'conflict', message: `Signup is already ${signup.status.toLowerCase()}.` };
   }
 
-  const row = await db.prepare(
-    `SELECT signup_id, gmail, mobile_key, business_name, business_category, status
-     FROM platform_signup_requests
-     WHERE signup_id = ?`,
-  ).bind(cleanSignupId).first();
-
-  if (!row) return { status: 'not_found' };
-  if (row.status !== 'PENDING') {
-    return { status: 'already_reviewed', currentStatus: row.status };
+  const mode = resolveProvisioningMode(env);
+  let poolSlot = null;
+  if (mode === 'pool') {
+    const freeSlots = await listAvailablePoolSlots(env, controlDb);
+    poolSlot = freeSlots[0] || null;
   }
 
-  const shopId = randomUUID();
-  const operationId = randomUUID();
-  const databaseMarker = randomUUID();
-  const identityId = randomUUID();
-  const now = Number(nowMs);
+  const shopId = crypto.randomUUID();
+  const databaseMarker = crypto.randomUUID();
+  const identityId = crypto.randomUUID();
 
-  const provisioned = await provisioner.provisionShopD1({
-    shopId,
-    displayName: row.business_name,
-    businessCategory: row.business_category,
-  });
-  if (!provisioned?.ok || !validShop(provisioned.databaseId)) {
-    return {
-      status: 'provision_failed',
-      message: provisioned?.message || 'Could not allocate Shop D1 database.',
-    };
-  }
-  const bindingKey = provisioned.bindingKey ?? null;
-  if (bindingKey !== null && !validPoolBindingKey(bindingKey)) {
-    return {
-      status: 'provision_failed',
-      message: 'Provisioner returned a non-allowlisted binding_key.',
-    };
+  const provisioningStmt = poolSlot
+    ? controlDb.prepare(`
+        INSERT INTO platform_shop_provisioning(
+          shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence
+        )
+        SELECT ?, ?, ?, 'allocated', ?, ?, 'prewarmed-pool-claim'
+        WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        RETURNING shop_id
+      `).bind(shopId, signup.gmail, databaseMarker, poolSlot.databaseId, poolSlot.binding, signupId, shopId)
+    : controlDb.prepare(`
+        INSERT INTO platform_shop_provisioning(
+          shop_id, owner_email, database_marker, stage
+        )
+        SELECT ?, ?, ?, 'reserved'
+        WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        RETURNING shop_id
+      `).bind(shopId, signup.gmail, databaseMarker, signupId, shopId);
+
+  const results = await controlDb.batch([
+    controlDb.prepare(`
+      INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, created_by_subject, created_at_ms)
+      SELECT ?, ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        AND EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'PENDING')
+      RETURNING shop_id
+    `).bind(shopId, operationId, signup.business_name, nowMs, sessionHash, signupId),
+    controlDb.prepare(`
+      UPDATE platform_signup_requests
+      SET status = 'APPROVED', shop_id = ?, reviewed_by_subject = ?, reviewed_at_ms = ?
+      WHERE signup_id = ? AND status = 'PENDING'
+        AND EXISTS(SELECT 1 FROM platform_shop_reservations WHERE shop_id = ?)
+      RETURNING signup_id
+    `).bind(shopId, admin.subject, nowMs, signupId, shopId),
+    controlDb.prepare(`
+      INSERT INTO platform_owner_identities(
+        identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms
+      )
+      SELECT ?, ?, 'google_gmail', ?, ?, 'Active', 1, ?
+      WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+      RETURNING identity_id
+    `).bind(identityId, shopId, signup.gmail, signup.mobile_key, nowMs, signupId, shopId),
+    provisioningStmt,
+  ]);
+
+  if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
+    return { status: 'conflict', message: 'Signup could not be approved (already reviewed or session expired).' };
   }
 
-  // If a pre-created pool D1 binding is available in Worker env, initialize its
-  // full Shop schema + shop_identity row BEFORE marking the shop ready/approved.
-  let poolBootstrapped = false;
-  let poolDb = null;
-  if (bindingKey && env?.[bindingKey]?.prepare) {
-    poolDb = env[bindingKey];
-    const boot = await bootstrapPoolShopD1(poolDb, {
-      shopId,
-      databaseId: provisioned.databaseId,
-      databaseMarker,
-      migrationSqlBundle,
-    });
-    if (!boot.ok) {
-      return {
-        status: 'bootstrap_failed',
-        message: boot.message || 'Could not bootstrap Shop D1 schema.',
-      };
+  let provisioningStage = poolSlot ? 'allocated' : 'reserved';
+  let bootstrap = null;
+
+  if (poolSlot && hasBootstrapSql(env)) {
+    const shopDb = resolveShopDbBinding(env, { binding: poolSlot.binding });
+    if (shopDb) {
+      try {
+        bootstrap = await bootstrapPoolShopDatabase({
+          shopDb,
+          shopId,
+          databaseId: poolSlot.databaseId,
+          databaseMarker,
+          identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
+          schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
+          upgradeSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.upgradeSql || [],
+          businessName: signup.business_name,
+          businessCategory: signup.business_category,
+        });
+        const readyRow = await controlDb.prepare(`
+          UPDATE platform_shop_provisioning
+          SET stage = 'ready', failed_stage = NULL
+          WHERE shop_id = ? AND stage = 'allocated'
+          RETURNING shop_id
+        `).bind(shopId).first();
+        if (readyRow?.shop_id === shopId) {
+          provisioningStage = 'ready';
+        }
+      } catch (err) {
+        await controlDb.prepare(`
+          UPDATE platform_shop_provisioning
+          SET failed_stage = 'schema-migrations'
+          WHERE shop_id = ? AND stage = 'allocated'
+        `).bind(shopId).run().catch(() => {});
+        bootstrap = {
+          status: 'failed',
+          error: typeof err?.message === 'string' ? err.message : 'SHOP_BOOTSTRAP_FAILED',
+        };
+      }
     }
-    poolBootstrapped = true;
   }
 
-  // Atomic claim on PENDING signup before creating tenant records
-  const claimed = await db.prepare(
-    `UPDATE platform_signup_requests
-     SET status = 'APPROVED',
-         shop_id = ?,
-         reviewed_by_subject = ?,
-         review_notes = ?,
-         reviewed_at_ms = ?
-     WHERE signup_id = ? AND status = 'PENDING'
-     RETURNING signup_id`,
-  ).bind(shopId, cleanAdmin, cleanNotes, now, cleanSignupId).first();
-
-  if (!claimed) {
-    return { status: 'already_reviewed', currentStatus: 'CONFLICT' };
-  }
-
-  // 1. Shop reservation + D1 binding
-  await db.prepare(
-    `INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, reserved_by_subject, reserved_at_ms)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).bind(shopId, operationId, row.business_name, cleanAdmin, now).run();
-
-  await db.prepare(
-    `INSERT INTO platform_shop_bindings(shop_id, database_id, database_marker, bound_by_subject, bound_at_ms)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).bind(shopId, provisioned.databaseId, databaseMarker, cleanAdmin, now).run();
-
-  // 2. Provisioning state (ready) + owner access toggle (enabled)
-  await db.prepare(
-    `INSERT INTO platform_shop_provisioning(
-       shop_id, state, database_id, database_marker, binding_key, updated_by_subject, updated_at_ms
-     ) VALUES (?, 'ready', ?, ?, ?, ?, ?)`,
-  ).bind(shopId, provisioned.databaseId, databaseMarker, bindingKey, cleanAdmin, now).run();
-
-  await db.prepare(
-    `INSERT INTO platform_shop_owner_access(shop_id, enabled, updated_by_subject, updated_at_ms)
-     VALUES (?, 1, ?, ?)`,
-  ).bind(shopId, cleanAdmin, now).run();
-
-  // 3. Approved Owner Gmail (works cleanly once provisioning.state = 'ready' per 0011 trigger)
-  await db.prepare(
-    `INSERT INTO platform_owner_gmail_approvals(shop_id, owner_gmail, approved_by_subject, approved_at_ms)
-     VALUES (?, ?, ?, ?)`,
-  ).bind(shopId, row.gmail, cleanAdmin, now).run();
-
-  // 4. Unified Owner Identity record (supports Google login + future Quick-PIN & Recovery)
-  await db.prepare(
-    `INSERT INTO platform_owner_identities(
-       identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms
-     ) VALUES (?, ?, 'google_gmail', ?, ?, 'Active', 1, ?)`,
-  ).bind(identityId, shopId, row.gmail, row.mobile_key, now).run();
-
-  // 5. Auto-seed business-type smart defaults into the freshly bootstrapped Shop D1
-  if (poolBootstrapped && poolDb) {
+  let emailResult = { sent: false, skipped: true, provider: 'disabled' };
+  const loginOrigin = env?.OWNER_AUTH_ORIGIN || '';
+  if (loginOrigin) {
     try {
-      const profile = getBusinessTypeDefault(row.business_category);
-      await seedBusinessTypeProfileInD1(poolDb, {
-        businessName: row.business_name,
-        businessCategory: row.business_category,
-        profile,
-        nowMs: now,
+      const template = buildShopApprovedEmail({
+        businessName: signup.business_name,
+        shopId,
+        category: signup.business_category,
+        loginOrigin,
       });
+      emailResult = await sendPlatformEmail(
+        env,
+        { to: signup.gmail, ...template },
+        { fetchImpl },
+      );
     } catch {
-      // Non-fatal: shop provisioning already succeeded.
+      emailResult = { sent: false, error: 'EMAIL_DISPATCH_ERROR' };
     }
   }
 
   return {
     status: 'approved',
-    signupId: cleanSignupId,
+    signupId,
     shopId,
-    databaseId: provisioned.databaseId,
-    databaseMarker,
-    bindingKey,
-    provisioningMode: provisioned.mode,
-    poolBootstrapped,
-    gmail: row.gmail,
-    mobileKey: row.mobile_key,
-    businessName: row.business_name,
-    businessCategory: row.business_category,
+    gmail: signup.gmail,
+    mobileKey: signup.mobile_key,
+    businessName: signup.business_name,
+    businessCategory: signup.business_category,
+    provisioningMode: mode,
+    provisioningStage,
+    poolBinding: poolSlot?.binding || null,
+    ...(bootstrap ? { bootstrap } : {}),
+    email: emailResult,
   };
 }
 
 /**
- * Super Admin re-runs / ensures Shop D1 schema bootstrap for an already-approved
- * pooled shop (safe idempotent repair if a pool DB was bound before Phase 5).
+ * Super Admin only: idempotently initializes or upgrades an already-approved
+ * pool shop's D1 database (`shop_identity`, `shop_owner_write_grant`, full ERP
+ * schema + additive upgrades) and promotes `stage = 'allocated'` -> `'ready'` if needed.
  */
-export async function syncApprovedShopPoolD1(
-  db,
-  { shopId, env = null, migrationSqlBundle = null } = {},
-) {
-  if (!db?.prepare) return { status: 'unavailable' };
-  const cleanShopId = validShop(shopId);
-  if (!cleanShopId) return { status: 'invalid', message: 'Valid shopId is required.' };
-
-  const row = await db.prepare(
-    `SELECT b.shop_id, b.database_id, b.database_marker, p.binding_key
-     FROM platform_shop_bindings b
-     LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
-     WHERE b.shop_id = ?`,
-  ).bind(cleanShopId).first();
-
-  if (!row) return { status: 'not_found' };
-  const bindingKey = row.binding_key;
-  if (!bindingKey || !validPoolBindingKey(bindingKey)) {
-    return { status: 'invalid', message: 'Shop does not have an allowlisted pool D1 binding_key.' };
+export async function bootstrapApprovedPoolShop(env, sessionToken, { shopId } = {}) {
+  const controlDb = env?.CONTROL_DB;
+  if (typeof controlDb?.prepare !== 'function') return { status: 'unavailable' };
+  if (typeof shopId !== 'string' || !UUID_RE.test(shopId)) {
+    return { status: 'invalid', message: 'Valid shopId is required.' };
   }
-  const poolDb = env?.[bindingKey];
-  if (!poolDb?.prepare) {
-    return { status: 'unavailable', message: `D1 binding ${bindingKey} is not bound on this Worker.` };
+  const sessionHash = await hashOpaqueSessionToken(sessionToken);
+  if (!sessionHash) return { status: 'denied' };
+
+  const admin = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`)
+    .bind(sessionHash).first();
+  if (!admin?.subject) return { status: 'denied' };
+
+  if (!hasBootstrapSql(env)) {
+    return { status: 'unavailable', message: 'Shop bootstrap SQL bundle is unavailable in this deployment.' };
   }
 
-  const ensured = await ensureShopPoolD1Schema(poolDb, {
-    shopId: row.shop_id,
-    databaseId: row.database_id,
-    databaseMarker: row.database_marker,
-    migrationSqlBundle,
-  });
-  if (!ensured.ok) {
-    return { status: 'bootstrap_failed', message: ensured.message };
+  const prov = await controlDb.prepare(`
+    SELECT shop_id, owner_email, database_id, database_marker, binding_key, stage
+    FROM platform_shop_provisioning
+    WHERE shop_id = ?
+    LIMIT 1
+  `).bind(shopId).first();
+  if (!prov) return { status: 'not-found', message: 'Provisioned shop not found.' };
+  if (!prov.database_id || !prov.database_marker || !prov.binding_key) {
+    return { status: 'conflict', message: 'Shop does not have an assigned pre-warmed D1 pool slot.' };
   }
 
-  let upgraded = { applied: 0, skipped: 0 };
-  if (ensured.alreadyInitialized) {
-    const up = await upgradeShopPoolD1Schema(poolDb, { migrationSqlBundle });
-    if (!up.ok) {
-      return { status: 'bootstrap_failed', message: up.message };
+  const shopDb = resolveShopDbBinding(env, { binding: prov.binding_key });
+  if (!shopDb) {
+    return { status: 'unavailable', message: `D1 binding ${prov.binding_key} is not attached to this Worker.` };
+  }
+
+  let bootstrap;
+  try {
+    bootstrap = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId: prov.shop_id,
+      databaseId: prov.database_id,
+      databaseMarker: prov.database_marker,
+      identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
+      schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
+      upgradeSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.upgradeSql || [],
+    });
+  } catch (err) {
+    if (err?.message === 'SHOP_IDENTITY_CONFLICT') {
+      return { status: 'conflict', message: 'Target pool database already contains a different shop identity.' };
     }
-    upgraded = { applied: up.applied, skipped: up.skipped };
+    return { status: 'unavailable', message: 'Could not bootstrap target shop database.' };
+  }
+
+  let finalStage = prov.stage;
+  if (prov.stage === 'allocated') {
+    const promoted = await controlDb.prepare(`
+      UPDATE platform_shop_provisioning
+      SET stage = 'ready', failed_stage = NULL
+      WHERE shop_id = ? AND stage = 'allocated'
+      RETURNING shop_id
+    `).bind(shopId).first();
+    if (promoted?.shop_id === shopId) {
+      finalStage = 'ready';
+    }
   }
 
   return {
-    status: 'synced',
-    shopId: row.shop_id,
-    bindingKey,
-    alreadyInitialized: ensured.alreadyInitialized,
-    statementsExecuted: ensured.statementsExecuted ?? 0,
-    upgradedStatementsApplied: upgraded.applied,
-    upgradedStatementsSkipped: upgraded.skipped,
+    status: 'ready',
+    shopId: prov.shop_id,
+    ownerEmail: prov.owner_email,
+    poolBinding: prov.binding_key,
+    provisioningStage: finalStage,
+    bootstrap,
   };
 }
 
-/**
- * Super Admin rejects a pending signup request with an audit note.
- */
-export async function rejectBusinessSignup(
-  db,
-  { signupId, adminSubject, notes = '', nowMs = Date.now() } = {},
-) {
-  if (!db?.prepare) return { status: 'unavailable' };
-  const cleanSignupId = validShop(signupId);
-  const cleanAdmin = text(adminSubject, 1, 255);
-  const cleanNotes = validNotes(notes);
-  if (!cleanSignupId || !cleanAdmin || cleanNotes === null) {
-    return { status: 'invalid', message: 'Valid signupId and adminSubject are required.' };
+/** Super Admin only: rejects a PENDING signup with an optional reason (SQL-fenced against session revocation). */
+export async function rejectBusinessSignup(controlDb, sessionToken, { signupId, reason = '', nowMs = Date.now() } = {}) {
+  if (typeof controlDb?.prepare !== 'function') return { status: 'unavailable' };
+  if (typeof signupId !== 'string' || !UUID_RE.test(signupId) ||
+      typeof reason !== 'string' || !REASON_RE.test(reason) ||
+      !Number.isSafeInteger(nowMs) || nowMs <= 0) {
+    return { status: 'invalid', message: 'Valid signupId and rejection reason are required.' };
   }
+  const sessionHash = await hashOpaqueSessionToken(sessionToken);
+  if (!sessionHash) return { status: 'denied' };
 
-  const row = await db.prepare(
-    `SELECT signup_id, status FROM platform_signup_requests WHERE signup_id = ?`,
-  ).bind(cleanSignupId).first();
+  const admin = await controlDb.prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`)
+    .bind(sessionHash).first();
+  if (!admin?.subject) return { status: 'denied' };
 
-  if (!row) return { status: 'not_found' };
-  if (row.status !== 'PENDING') {
-    return { status: 'already_reviewed', currentStatus: row.status };
+  const updated = await controlDb.prepare(`
+    UPDATE platform_signup_requests
+    SET status = 'REJECTED', rejection_reason = ?, reviewed_by_subject = ?, reviewed_at_ms = ?
+    WHERE signup_id = ? AND status = 'PENDING'
+      AND EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})
+    RETURNING signup_id
+  `).bind(reason.trim(), admin.subject, nowMs, signupId, sessionHash).first();
+
+  if (!updated?.signup_id) {
+    return { status: 'not-found', message: 'Pending signup not found or already reviewed.' };
   }
-
-  const now = Number(nowMs);
-  const updated = await db.prepare(
-    `UPDATE platform_signup_requests
-     SET status = 'REJECTED',
-         reviewed_by_subject = ?,
-         review_notes = ?,
-         reviewed_at_ms = ?
-     WHERE signup_id = ? AND status = 'PENDING'
-     RETURNING signup_id`,
-  ).bind(cleanAdmin, cleanNotes, now, cleanSignupId).first();
-
-  if (!updated) return { status: 'already_reviewed', currentStatus: 'CONFLICT' };
-  return { status: 'rejected', signupId: cleanSignupId, reviewNotes: cleanNotes };
+  return { status: 'rejected', signupId };
 }

@@ -1,114 +1,78 @@
 /**
- * Public Business Signup HTML Page (served at GET /signup when flag-ON).
- *
- * Wave 16 HisabIQ Brand Guide + Bangladesh-First Standard Registration UI:
- * - Split Brand + Form Card matching `frontend/owner-auth/index.html`
- * - Clean 1-step registration: Business Name, Category, +880 Mobile (Bangla digits
- *   accepted), Owner Gmail, then inline 6-digit Gmail OTP verification step
- * - Optional Demo-to-Trial prefill (`?type=`, `?trial=`, `?source=`) forwarded into
- *   the signup payload + secondary "Try Live Demo" link
- * - Built-in EN / বাংলা switcher (session memory only, zero localStorage)
- * - Origin-agnostic (same-origin /api/owner/signup), zero hardcoded domains
+ * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, Bangladesh-first 1-step registration + 6-digit Gmail OTP).
+ * Collects Business Name, Bangladeshi Business Category, Owner Gmail, and BD Mobile Number,
+ * verifies 6-digit Gmail OTP via /api/owner/signup/otp/send when Resend/email provider is active,
+ * supports optional Cloudflare Turnstile challenge + honeypot bot trap + 60s resend cooldown,
+ * forwards optional Demo-to-Trial metadata (`trialDays`, `source`),
+ * then submits same-origin POST /api/owner/signup.
  */
 import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.js';
 
 function escapeHtml(value) {
   return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
 }
 
-const BUSINESS_TYPE_QUERY_ALIASES = Object.freeze({
-  hardware: 'Hardware & Sanitary',
-  sanitary: 'Hardware & Sanitary',
-  tiles: 'Tiles & Ceramics',
-  ceramics: 'Tiles & Ceramics',
-  electronics: 'Electronics & Mobile',
-  mobile: 'Electronics & Mobile',
-  grocery: 'Grocery & General Store',
-  mudir: 'Grocery & General Store',
-  pharmacy: 'Pharmacy & Medical',
-  medicine: 'Pharmacy & Medical',
-  medical: 'Pharmacy & Medical',
-  clothing: 'Clothing & Fabrics',
-  fabrics: 'Clothing & Fabrics',
-  garments: 'Clothing & Fabrics',
-  sweets: 'Sweets & Bakery',
-  bakery: 'Sweets & Bakery',
-  misti: 'Sweets & Bakery',
-  furniture: 'Furniture & Wood / CNC',
-  wood: 'Furniture & Wood / CNC',
-  cnc: 'Furniture & Wood / CNC',
-  autoparts: 'Auto Parts & Garage',
-  garage: 'Auto Parts & Garage',
-  stationery: 'Stationery & Books',
-  books: 'Stationery & Books',
-  cosmetics: 'Cosmetics & Beauty',
-  beauty: 'Cosmetics & Beauty',
-  wholesale: 'Wholesale & Distribution',
-  distribution: 'Wholesale & Distribution',
-  agro: 'Poultry, Feed & Agro',
-  poultry: 'Poultry, Feed & Agro',
-  feed: 'Poultry, Feed & Agro',
-  restaurant: 'Restaurant & Cafe',
-  cafe: 'Restaurant & Cafe',
-  other: 'Other Retail / Trade',
-});
+function resolveCategoryMatch(rawCategory, categories) {
+  const clean = String(rawCategory ?? '').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  const exact = categories.find(cat => cat.toLowerCase() === lower);
+  if (exact) return exact;
+  if (lower.includes('fabric') || lower.includes('cloth') || lower.includes('gira')) {
+    return categories.find(cat => cat === 'Fabric & Cloth Shop') || '';
+  }
+  if (lower.includes('pharma') || lower.includes('med')) {
+    return categories.find(cat => cat === 'Pharmacy & Medicine') || '';
+  }
+  if (lower.includes('tile') || lower.includes('ceramic')) {
+    return categories.find(cat => cat === 'Tiles & Ceramics') || '';
+  }
+  if (lower.includes('hard') || lower.includes('sanitary')) {
+    return categories.find(cat => cat === 'Hardware & Sanitary') || '';
+  }
+  if (lower.includes('elec') || lower.includes('mobile')) {
+    return categories.find(cat => cat === 'Electronics & Mobile') || '';
+  }
+  if (lower.includes('groc') || lower.includes('super')) {
+    return categories.find(cat => cat === 'Grocery / Super Shop') || '';
+  }
+  return '';
+}
 
-export function parseSignupPrefillParams(searchParams, categories = BD_BUSINESS_CATEGORIES) {
-  if (!searchParams) return { businessCategory: '', trialDays: null, source: '' };
-  const getParam = (key) => {
-    if (typeof searchParams.get === 'function') return searchParams.get(key) ?? '';
-    return typeof searchParams[key] === 'string' ? searchParams[key] : '';
-  };
-
-  const rawType = String(getParam('type') || getParam('category') || '').trim();
-  let businessCategory = '';
-  if (rawType) {
-    const exact = categories.find(c => c.toLowerCase() === rawType.toLowerCase());
-    if (exact) {
-      businessCategory = exact;
-    } else {
-      const normalizedKey = rawType.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const aliased = BUSINESS_TYPE_QUERY_ALIASES[normalizedKey];
-      if (aliased && categories.includes(aliased)) {
-        businessCategory = aliased;
-      } else {
-        const partial = categories.find(c => c.toLowerCase().includes(rawType.toLowerCase()));
-        if (partial) businessCategory = partial;
-      }
+export function parseSignupPrefillParams(input, categories = BD_BUSINESS_CATEGORIES) {
+  let params = null;
+  if (input instanceof URLSearchParams) {
+    params = input;
+  } else if (typeof input === 'string' && input.trim()) {
+    const trimmed = input.trim();
+    try {
+      params = trimmed.includes('://')
+        ? new URL(trimmed).searchParams
+        : new URLSearchParams(trimmed.startsWith('?') ? trimmed.slice(1) : trimmed);
+    } catch {
+      params = null;
     }
   }
-
-  const rawTrial = String(getParam('trial') || '').trim();
-  const parsedTrial = /^\d{1,2}$/.test(rawTrial) ? Number(rawTrial) : NaN;
-  const trialDays = Number.isInteger(parsedTrial) && parsedTrial >= 1 && parsedTrial <= 90
-    ? parsedTrial
-    : null;
-
-  const rawSource = String(getParam('source') || '').trim().toLowerCase();
+  if (!params) {
+    return { shopName: '', category: '', trialDays: null, source: '' };
+  }
+  const rawShop = String(params.get('shop') ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const category = resolveCategoryMatch(params.get('category') ?? params.get('type'), categories);
+  const rawTrial = String(params.get('trial') ?? '').trim().toLowerCase();
+  const trialMatch = /^(\d{1,3})d?$/.exec(rawTrial);
+  const parsedTrial = trialMatch ? Number(trialMatch[1]) : 0;
+  const trialDays = parsedTrial > 0 ? Math.min(90, Math.max(1, Math.trunc(parsedTrial))) : null;
+  const rawSource = String(params.get('source') ?? '').trim().toLowerCase();
   const source = /^[a-z0-9_-]{1,40}$/.test(rawSource) ? rawSource : '';
-
-  return { businessCategory, trialDays, source };
-}
-
-function renderSignupPrefillBanner({ businessCategory, trialDays, source }) {
-  if (!businessCategory && !trialDays && !source) return '';
-  const parts = [];
-  if (trialDays) {
-    parts.push(`${trialDays}-Day Free Trial`);
-  }
-  if (businessCategory) {
-    parts.push(`Preset: ${businessCategory}`);
-  }
-  if (source === 'interactive-demo') {
-    parts.push('Continued from Interactive Demo');
-  }
-  if (!parts.length) return '';
-  return `<div id="prefill-banner" class="prefill-banner" role="status">${escapeHtml(parts.join(' · '))}</div>`;
+  return { shopName: rawShop, category, trialDays, source };
 }
 
 export function renderPublicSignupHtml({
@@ -116,641 +80,455 @@ export function renderPublicSignupHtml({
   turnstileSiteKey = '',
   prefill = null,
 } = {}) {
-  const safeSiteKey = typeof turnstileSiteKey === 'string' ? turnstileSiteKey.trim() : '';
   const pre = parseSignupPrefillParams(prefill, categories);
-  const prefillBanner = renderSignupPrefillBanner(pre);
   const optionsHtml = categories
     .map(cat => {
-      const selected = pre.businessCategory && pre.businessCategory === cat ? ' selected' : '';
-      return `<option value="${escapeHtml(cat)}"${selected}>${escapeHtml(cat)}</option>`;
+      const sel = pre.category && cat === pre.category ? ' selected' : '';
+      return `<option value="${escapeHtml(cat)}"${sel}>${escapeHtml(cat)}</option>`;
     })
     .join('');
+  const trialDays = pre.trialDays ?? 15;
+  const trialBannerHidden = pre.trialDays ? '' : ' hidden';
+  const businessValueAttr = pre.shopName ? ` value="${escapeHtml(pre.shopName)}"` : '';
+  const formTrialAttr = pre.trialDays ? String(pre.trialDays) : '';
+  const formSourceAttr = escapeHtml(pre.source);
+  const safeSiteKey = /^[A-Za-z0-9_-]{8,128}$/.test(String(turnstileSiteKey || '').trim())
+    ? String(turnstileSiteKey).trim()
+    : '';
+  const turnstileHeadTag = safeSiteKey
+    ? '\n  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>'
+    : '';
+  const turnstileWidgetHtml = safeSiteKey
+    ? `\n            <div class="field">\n              <div class="cf-turnstile" data-sitekey="${escapeHtml(safeSiteKey)}" data-action="signup" data-theme="light"></div>\n            </div>`
+    : '';
 
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Create Business Account — HisabIQ</title>
+  <title>Register — HisabIQ</title>${turnstileHeadTag}
   <style>
     :root {
-      color-scheme: light;
-      --bg: #f8fafb;
-      --surface: #ffffff;
-      --surface-subtle: #f4f6f8;
-      --ink: #0b1a2c;
-      --ink-700: #29384a;
-      --ink-500: #5c6c7d;
-      --border: #dfe5eb;
-      --border-strong: #c8d2dc;
-      --primary: #0d7c74;
-      --primary-hover: #0a635c;
-      --primary-soft: #eef8f7;
-      --danger: #b91c1c;
-      --danger-bg: #fef2f2;
-      --danger-border: #fecaca;
-      --ok-bg: #ecfdf5;
-      --ok-border: #a7f3d0;
-      --ok-ink: #065f46;
-      --radius-card: 12px;
-      --radius-control: 8px;
-      --shadow-card: 0 12px 32px -8px rgba(11, 26, 44, 0.14);
-      --brand-bg-start: #0b1a2c;
-      --brand-bg-end: #0d4a4c;
+      --bg:#f6f8fa; --surface:#ffffff; --subtle:#f1f5f9; --border:#e2e8f0; --input-border:#cbd5e1;
+      --ink:#0b1a2c; --muted:#5a6a7e; --primary:#0d7c74; --primary-hover:#0a645d;
+      --primary-soft:rgba(13,124,116,.10); --accent-iq:#3dd6b5;
+      --danger:#b91c1c; --danger-bg:#fef2f2; --danger-border:#fecaca;
+      --ok-bg:#ecfdf5; --ok-line:#a7f3d0; --ok-ink:#065f46;
     }
-    * { box-sizing: border-box; }
+    * { box-sizing:border-box; }
+    [hidden] { display:none !important; }
+    .hp-field { position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; opacity:0; pointer-events:none; }
     body {
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      padding: 20px 16px;
-      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hind Siliguri", sans-serif;
-      color: var(--ink);
-      background:
-        radial-gradient(circle at 12% 10%, rgba(13, 124, 116, 0.08), transparent 40%),
-        radial-gradient(circle at 88% 90%, rgba(11, 26, 44, 0.06), transparent 44%),
-        var(--bg);
+      margin:0; min-height:100vh; min-height:100dvh; display:grid; place-items:center; padding:24px;
+      background:var(--bg); color:var(--ink);
+      font:14px/1.5 "Inter","Geist","Noto Sans Bengali","Segoe UI",system-ui,-apple-system,sans-serif;
+      -webkit-font-smoothing:antialiased;
     }
-    .auth-shell {
-      width: 100%;
-      max-width: 880px;
-      display: grid;
-      grid-template-columns: 320px minmax(0, 1fr);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-card);
-      box-shadow: var(--shadow-card);
-      overflow: hidden;
+    .auth-shell { width:100%; max-width:880px; }
+    main {
+      width:100%; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+      overflow:hidden; border-radius:12px; border:1px solid var(--border);
+      background:var(--surface); box-shadow:0 12px 32px -8px rgba(11,26,44,.14);
     }
     .auth-brand {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      padding: 32px 26px;
-      color: #ffffff;
-      background: linear-gradient(155deg, var(--brand-bg-start) 0%, #102a42 54%, var(--brand-bg-end) 100%);
+      position:relative; display:flex; flex-direction:column; justify-content:space-between;
+      padding:32px; min-height:520px; background:var(--ink); color:#ffffff; overflow:hidden;
     }
-    .brand-lockup { display: flex; align-items: center; gap: 11px; }
-    .brand-mark { width: 34px; height: 34px; flex: 0 0 34px; display: block; }
-    .brand-wordmark {
-      font-size: 21px;
-      font-weight: 700;
-      letter-spacing: -0.025em;
-      line-height: 1;
-      color: #ffffff;
+    .auth-ledger { position:absolute; inset:0; opacity:.06; pointer-events:none; }
+    .auth-ledger span { display:block; height:28px; border-bottom:1px solid #fff; }
+    .auth-ledger i { position:absolute; top:0; bottom:0; left:48px; border-left:1px solid #fff; }
+    .auth-ledger i:last-child { left:auto; right:96px; }
+    .auth-brand-top, .auth-brand-copy { position:relative; z-index:1; }
+    .login-brand { display:inline-flex; align-items:center; gap:10px; font-weight:700; font-size:20px; letter-spacing:-.03em; color:#fff; }
+    .brand-iq { color:var(--accent-iq); }
+    .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; }
+    .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; }
+    .auth-form-panel { padding:24px 32px 32px; align-self:center; min-width:0; }
+    .auth-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:18px; }
+    .auth-mode-tabs {
+      display:inline-flex; align-items:center; gap:2px; padding:3px;
+      border-radius:8px; border:1px solid var(--border); background:var(--subtle);
     }
-    .brand-wordmark .iq { color: #5eead4; }
-    .brand-copy { margin-top: 28px; }
-    .brand-tagline-bn {
-      margin: 0;
-      font-size: 20px;
-      font-weight: 700;
-      line-height: 1.35;
-      color: #ffffff;
+    .auth-mode-tab {
+      min-height:30px; padding:4px 12px; border:0; border-radius:6px;
+      background:transparent; color:var(--muted); font:inherit; font-size:12.5px; font-weight:600;
+      text-decoration:none; display:inline-flex; align-items:center; white-space:nowrap;
+      transition:background-color 180ms cubic-bezier(.22,1,.36,1), color 150ms ease;
     }
-    .brand-desc {
-      margin: 10px 0 0;
-      font-size: 13px;
-      line-height: 1.55;
-      color: rgba(255, 255, 255, 0.78);
-    }
-    .brand-footer {
-      margin-top: 28px;
-      padding-top: 14px;
-      border-top: 1px solid rgba(255, 255, 255, 0.14);
-      font-size: 12px;
-      color: rgba(255, 255, 255, 0.65);
-    }
-    .auth-ledger {
-      padding: 24px 32px 28px;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      min-width: 0;
-    }
-    .ledger-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 14px;
-    }
-    .mode-tabs {
-      display: inline-flex;
-      padding: 3px;
-      background: var(--surface-subtle);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      gap: 2px;
-    }
-    .mode-tab {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-height: 30px;
-      padding: 0 12px;
-      border-radius: 7px;
-      font: 600 12.5px/1 inherit;
-      color: var(--ink-500);
-      text-decoration: none;
-    }
-    .mode-tab:hover { color: var(--ink); }
-    .mode-tab.active {
-      background: var(--surface);
-      color: var(--ink);
-      box-shadow: 0 1px 2px rgba(11, 26, 44, 0.08);
-    }
+    .auth-mode-tab.is-active { background:var(--ink); color:#fff; }
+    .auth-mode-tab:not(.is-active):hover { color:var(--ink); }
     .lang-switch {
-      display: inline-flex;
-      padding: 2px;
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      background: var(--surface-subtle);
+      display:inline-flex; align-items:center; gap:2px; padding:2px;
+      border-radius:7px; border:1px solid var(--border); background:var(--surface); margin-left:auto;
     }
     .lang-btn {
-      width: auto;
-      min-height: 26px;
-      margin: 0;
-      padding: 0 9px;
-      border: 0;
-      border-radius: 5px;
-      background: transparent;
-      color: var(--ink-500);
-      font: 600 11.5px/1 inherit;
-      cursor: pointer;
+      min-height:26px; padding:2px 8px; border:0; border-radius:5px;
+      background:transparent; color:var(--muted); font:inherit; font-size:11.5px; font-weight:600; cursor:pointer;
     }
-    .lang-btn.active {
-      background: var(--surface);
-      color: var(--ink);
-      box-shadow: 0 1px 2px rgba(11, 26, 44, 0.08);
-    }
-    h1 {
-      margin: 0 0 4px;
-      font-size: 20px;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      color: var(--ink);
-    }
-    .sub {
-      margin: 0 0 16px;
-      font-size: 13px;
-      color: var(--ink-500);
-    }
-    .field { margin-bottom: 12px; }
-    label {
-      display: block;
-      font-size: 12.5px;
-      font-weight: 600;
-      margin: 0 0 5px;
-      color: var(--ink-700);
-    }
+    .lang-btn.is-active { background:var(--ink); color:#fff; }
+    h1 { margin:0 0 6px; font-size:22px; line-height:1.3; font-weight:650; letter-spacing:-.02em; }
+    .sub { margin:0 0 14px; font-size:13px; color:var(--muted); line-height:1.5; }
+    .field { margin-bottom:11px; }
+    label { display:block; font-size:13px; font-weight:500; margin:0 0 5px; color:var(--ink); }
     input, select {
-      width: 100%;
-      min-height: 40px;
-      padding: 8px 12px;
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-control);
-      background: var(--surface);
-      color: var(--ink);
-      font: 14px/1.4 inherit;
-      transition: border-color 140ms ease, box-shadow 140ms ease;
+      width:100%; min-height:40px; padding:8px 12px; font:inherit; font-size:14px;
+      border:1px solid var(--input-border); border-radius:8px; background:#fff; color:var(--ink);
+      transition:border-color 150ms ease, box-shadow 150ms ease;
     }
-    input:focus, select:focus {
-      outline: none;
-      border-color: var(--primary);
-      box-shadow: 0 0 0 3px rgba(13, 124, 116, 0.14);
-    }
+    input:focus, select:focus { outline:none; border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
     .bd-phone-field {
-      display: flex;
-      align-items: stretch;
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-control);
-      background: var(--surface);
-      overflow: hidden;
+      display:flex; align-items:stretch; min-height:40px; border:1px solid var(--input-border);
+      border-radius:8px; background:#fff; overflow:hidden;
+      transition:border-color 150ms ease, box-shadow 150ms ease;
     }
-    .bd-phone-field:focus-within {
-      border-color: var(--primary);
-      box-shadow: 0 0 0 3px rgba(13, 124, 116, 0.14);
-    }
+    .bd-phone-field:focus-within { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); }
     .bd-phone-prefix {
-      display: inline-flex;
-      align-items: center;
-      padding: 0 11px;
-      background: var(--surface-subtle);
-      border-right: 1px solid var(--border);
-      color: var(--ink-700);
-      font-weight: 600;
-      font-size: 13px;
-      user-select: none;
+      display:inline-flex; align-items:center; padding:0 10px; border-right:1px solid var(--border);
+      background:var(--subtle); color:var(--muted); font-size:13px; font-weight:600; user-select:none;
     }
-    .bd-phone-field input {
-      border: 0;
-      border-radius: 0;
-      box-shadow: none;
-      min-height: 38px;
-    }
-    .bd-phone-field input:focus { border: 0; box-shadow: none; }
-    .pin-otp-wrap { position: relative; width: 100%; }
-    .pin-otp-slots {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: 7px;
-      pointer-events: none;
-    }
-    .pin-slot {
-      height: 44px;
-      border: 1.5px solid var(--border-strong);
-      border-radius: 8px;
-      background: var(--surface);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 18px;
-      font-weight: 700;
-      color: var(--ink);
-    }
-    .pin-slot.filled { border-color: var(--primary); background: var(--primary-soft); }
-    .pin-slot.active { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(13, 124, 116, 0.16); }
+    .bd-phone-field input { border:0; border-radius:0; box-shadow:none; min-height:38px; }
+    .bd-phone-field input:focus { box-shadow:none; }
+    .pin-field { position:relative; }
     .pin-real-input {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      opacity: 0;
-      color: transparent;
-      background: transparent;
-      border: 0;
-      cursor: text;
-      caret-color: transparent;
-      font-size: 16px;
+      position:absolute; inset:0; z-index:2; width:100%; height:44px; min-height:44px;
+      margin:0; padding:0; border:0; background:transparent; color:transparent; caret-color:transparent;
+      box-shadow:none; font-size:16px;
     }
-    .pin-real-input::placeholder { color:transparent; }
-    .otp-box {
-      margin: 12px 0;
-      padding: 12px;
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      background: var(--surface-subtle);
+    .pin-real-input::placeholder { color:transparent; opacity:0; }
+    .pin-real-input:focus { box-shadow:none; border:0; }
+    .pin-slots { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:6px; }
+    .pin-slots span {
+      display:grid; place-items:center; height:44px; border:1px solid var(--input-border);
+      border-radius:8px; background:#fff; color:var(--ink); font-size:18px; font-weight:600;
+      font-variant-numeric:tabular-nums; transition:border-color 150ms ease, box-shadow 150ms ease;
     }
-    .otp-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 8px;
+    .pin-field:focus-within .pin-slots span[data-current="true"] {
+      border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-soft);
     }
-    .otp-note { margin: 0; font-size: 12.5px; color: var(--ink-700); }
-    .resend-btn {
-      width: auto;
-      min-height: 28px;
-      margin: 0;
-      padding: 0 8px;
-      border: 0;
-      background: transparent;
-      color: var(--primary);
-      font: 600 12px/1 inherit;
-      cursor: pointer;
+    .otp-row { display:flex; align-items:center; justify-content:space-between; margin-top:6px; font-size:12px; color:var(--muted); }
+    .otp-resend {
+      border:0; background:transparent; color:var(--primary); font:inherit; font-size:12px;
+      font-weight:600; cursor:pointer; padding:2px 4px;
     }
-    .resend-btn:hover { text-decoration: underline; }
-    .btn {
-      width: 100%;
-      min-height: 42px;
-      margin-top: 6px;
-      padding: 10px 14px;
-      border: 1px solid var(--primary);
-      border-radius: var(--radius-control);
-      background: var(--primary);
-      color: #ffffff;
-      font: 600 14px/1.2 inherit;
-      cursor: pointer;
-      transition: background-color 150ms ease;
+    .otp-resend:hover:not(:disabled) { text-decoration:underline; }
+    .otp-resend:disabled { opacity:.55; cursor:not-allowed; }
+    button[type="submit"] {
+      width:100%; min-height:42px; margin-top:6px; border:1px solid var(--primary); border-radius:8px;
+      background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
+      transition:background-color 150ms ease;
     }
-    .btn:hover:not(:disabled) { background: var(--primary-hover); border-color: var(--primary-hover); }
-    .btn:disabled { opacity: 0.65; cursor: wait; }
-    .msg {
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: var(--radius-control);
-      font-size: 13px;
-      line-height: 1.45;
-    }
-    .msg.err { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--danger-border); }
-    .msg.ok { background: var(--ok-bg); color: var(--ok-ink); border: 1px solid var(--ok-border); }
-    .prefill-banner {
-      margin: 0 0 12px;
-      padding: 8px 12px;
-      border-radius: var(--radius-control);
-      background: var(--primary-soft);
-      border: 1px solid rgba(13, 124, 116, 0.25);
-      color: var(--primary-hover);
-      font-size: 12.5px;
-      font-weight: 600;
-      line-height: 1.4;
-    }
-    .footer-link {
-      margin-top: 14px;
-      padding-top: 12px;
-      border-top: 1px solid var(--border);
-      text-align: center;
-      font-size: 13px;
-      color: var(--ink-500);
-    }
-    .footer-link a { color: var(--primary); font-weight: 600; text-decoration: none; }
-    .footer-link a:hover { text-decoration: underline; }
-    .demo-row {
-      margin-top: 10px;
-      text-align: center;
-    }
+    button[type="submit"]:hover:not(:disabled) { background:var(--primary-hover); }
+    button[type="submit"]:disabled { opacity:.65; cursor:wait; }
+    .error { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
+    .info { margin:10px 0 0; padding:9px 12px; border-radius:8px; background:var(--subtle); border:1px solid var(--border); color:var(--ink); font-size:12.5px; }
+    .trial-banner { margin:0 0 14px; padding:10px 12px; border-radius:9px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); font-size:12.5px; font-weight:600; line-height:1.45; }
+    .trial-banner small { display:block; font-weight:400; margin-top:2px; opacity:.9; }
+    .success-box { padding:16px; border-radius:10px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); }
+    .success-box h2 { margin:0 0 6px; font-size:18px; }
+    .success-box p { margin:4px 0; font-size:13.5px; line-height:1.5; }
+    .meta { margin-top:10px; padding-top:10px; border-top:1px solid var(--ok-line); font-size:13px; overflow-wrap:anywhere; }
+    .footer-link { display:block; text-align:center; margin-top:14px; font-size:13px; color:var(--primary); text-decoration:none; font-weight:500; }
+    .footer-link:hover { text-decoration:underline; }
+    .demo-row { margin-top:10px; text-align:center; }
     .demo-link {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      padding: 6px 12px;
-      border-radius: 999px;
-      border: 1px solid rgba(13, 124, 116, 0.28);
-      background: var(--primary-soft);
-      color: var(--primary-hover);
-      font-size: 12.5px;
-      font-weight: 600;
-      text-decoration: none;
-      transition: background-color 150ms ease, border-color 150ms ease;
+      display:inline-flex; align-items:center; justify-content:center; gap:6px;
+      padding:6px 12px; border-radius:999px; border:1px solid rgba(13,124,116,.28);
+      background:var(--primary-soft); color:var(--primary-hover);
+      font-size:12.5px; font-weight:600; text-decoration:none;
+      transition:background-color 150ms ease, border-color 150ms ease;
     }
-    .demo-link:hover {
-      background: #dcf5f2;
-      border-color: var(--primary);
-      text-decoration: none;
-    }
-    .hp-trap { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
-    .turnstile-slot { margin: 8px 0 4px; min-height: 0; }
-    [hidden] { display: none !important; }
-    @media (max-width: 760px) {
-      .auth-shell { grid-template-columns: 1fr; max-width: 440px; }
-      .auth-brand { padding: 20px 22px; }
-      .brand-copy { margin-top: 12px; }
-      .brand-tagline-bn { font-size: 17px; }
-      .brand-desc, .brand-footer { display: none; }
-      .auth-ledger { padding: 22px 20px 24px; }
+    .demo-link:hover { background:rgba(13,124,116,.16); border-color:var(--primary); }
+    @media (max-width:767px) {
+      body { display:block; padding:0; background:var(--surface); }
+      .auth-shell { max-width:480px; margin-inline:auto; }
+      main { display:block; border:0; border-radius:0; box-shadow:none; }
+      .auth-brand { min-height:0; padding:18px 16px; gap:10px; }
+      .auth-tagline { font-size:17px; }
+      .auth-brand-desc, .auth-desktop-break { display:none; }
+      .auth-form-panel { padding:18px 16px 26px; }
+      input, select, .bd-phone-field, button[type="submit"] { min-height:44px; font-size:15px; }
     }
   </style>
-  ${safeSiteKey ? '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' : ''}
 </head>
 <body>
   <div class="auth-shell">
-    <aside class="auth-brand" aria-label="HisabIQ Brand">
-      <div>
-        <div class="brand-lockup">
-          <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="8" fill="#0D7C74"/>
-            <path d="M9 8v16M23 8v16M9 16h14" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
-            <circle cx="23" cy="24" r="2.6" fill="#5eead4"/>
-          </svg>
-          <span class="brand-wordmark">Hisab<span class="iq">IQ</span></span>
+    <main>
+      <header class="auth-brand">
+        <div aria-hidden="true" class="auth-ledger">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <i></i><i></i>
         </div>
-        <div class="brand-copy">
-          <p class="brand-tagline-bn" lang="bn">সহজ হিসাব, সমৃদ্ধ ব্যবসা</p>
-          <p class="brand-desc" data-i18n="brandDesc">Sales, stock, dues and cash — in one calm place.</p>
-        </div>
-      </div>
-      <div class="brand-footer">HisabIQ</div>
-    </aside>
-
-    <main class="auth-ledger">
-      <div class="ledger-top">
-        <div class="mode-tabs" role="navigation" aria-label="Authentication mode">
-          <a class="mode-tab" href="/" data-i18n="tabSignIn">Sign in</a>
-          <a class="mode-tab active" href="/signup" aria-current="page" data-i18n="tabRegister">Register</a>
-        </div>
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn active" data-lang="en">EN</button>
-          <button type="button" class="lang-btn" data-lang="bn">বাংলা</button>
-        </div>
-      </div>
-
-      <h1 data-i18n="title">Create business account</h1>
-      <p class="sub" data-i18n="subtitle">Submit your details to register your shop. Check your Gmail for administrator approval.</p>
-      ${prefillBanner}
-
-      <form id="signup-form" novalidate data-trial-days="${pre.trialDays ? String(pre.trialDays) : ''}" data-signup-source="${escapeHtml(pre.source)}">
-        <div class="hp-trap" aria-hidden="true">
-          <label for="signup-website">Website</label>
-          <input id="signup-website" name="website" type="text" tabindex="-1" autocomplete="off">
-        </div>
-        <div class="field">
-          <label for="signup-business" data-i18n="businessLabel">Business name</label>
-          <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Dhaka Sanitary &amp; Hardware">
-        </div>
-        <div class="field">
-          <label for="signup-category" data-i18n="categoryLabel">Business type</label>
-          <select id="signup-category" name="businessCategory" required>
-            <option value="" data-i18n="selectCategory">Select category…</option>
-            ${optionsHtml}
-          </select>
-        </div>
-        <div class="field">
-          <label for="signup-mobile" data-i18n="mobileLabel">Mobile</label>
-          <div class="bd-phone-field">
-            <span class="bd-phone-prefix" aria-hidden="true">+880</span>
-            <input id="signup-mobile" name="mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+        <div class="auth-brand-top">
+          <div class="login-brand">
+            <svg width="32" height="32" viewBox="0 0 40 40" role="img" aria-label="HisabIQ">
+              <rect width="40" height="40" rx="10" fill="#FFFFFF" />
+              <rect x="10.5" y="9.5" width="4.5" height="21" rx="1.4" fill="#0B1A2C" />
+              <rect x="25" y="17" width="4.5" height="13.5" rx="1.4" fill="#0B1A2C" />
+              <rect x="10.5" y="18.4" width="19" height="3.6" rx="1" fill="#0B1A2C" />
+              <rect x="15" y="25" width="10" height="1.6" rx="0.8" fill="#0B1A2C" opacity="0.55" />
+              <circle cx="27.25" cy="11.6" r="2.6" fill="#0D7C74" />
+            </svg>
+            <span>Hisab<span class="brand-iq">IQ</span></span>
           </div>
         </div>
-        <div class="field">
-          <label for="signup-gmail" data-i18n="gmailLabel">Owner Gmail</label>
-          <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="owner@gmail.com">
+        <div class="auth-brand-copy">
+          <p lang="bn" class="auth-tagline">সহজ হিসাব,<br class="auth-desktop-break"> স্মার্ট ব্যবসা</p>
+          <p class="auth-brand-desc" data-i18n="brandDesc">Sales, stock, dues and cash — in one calm place.</p>
+        </div>
+      </header>
+
+      <div class="auth-form-panel">
+        <div class="auth-topbar">
+          <nav class="auth-mode-tabs" aria-label="Authentication mode">
+            <a class="auth-mode-tab" href="/" data-i18n="tabSignIn">Sign in</a>
+            <span class="auth-mode-tab is-active" aria-current="page" data-i18n="tabRegister">Register</span>
+          </nav>
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+            <button type="button" class="lang-btn" data-lang="bn" aria-pressed="false">বাংলা</button>
+          </div>
         </div>
 
-        <div id="signup-otp-wrap" class="otp-box" hidden>
-          <div class="otp-row">
-            <p id="signup-otp-note" class="otp-note" data-i18n="otpPrompt">Enter the 6-digit code sent to your Gmail.</p>
-            <button type="button" id="signup-resend-btn" class="resend-btn" data-i18n="resendBtn">Resend</button>
+        <section id="signup-view">
+          <h1 data-i18n="heading">Create account</h1>
+          <p class="sub" data-i18n="sub">Verify your Gmail with a 6-digit code to register.</p>
+          <div id="signup-trial-banner" data-signup-trial-banner="" class="trial-banner" role="status"${trialBannerHidden}>
+            <span data-i18n="trialBanner">${trialDays}-Day Free Trial · No card required</span>
+            <small data-i18n="trialBannerSub">Full cloud backup, POS, stock &amp; branded invoices · ১৫ দিনের ফ্রি ট্রায়াল</small>
           </div>
-          <div class="pin-otp-wrap">
-            <div class="pin-otp-slots" id="signup-otp-slots" aria-hidden="true">
-              <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
-              <span class="pin-slot"></span><span class="pin-slot"></span><span class="pin-slot"></span>
+          <form id="signup-form" novalidate data-trial-days="${formTrialAttr}" data-signup-source="${formSourceAttr}">
+            <div class="hp-field" aria-hidden="true">
+              <label for="signup-website">Website</label>
+              <input id="signup-website" name="website" type="text" tabindex="-1" autocomplete="off">
             </div>
-            <input id="signup-otp-code" class="pin-real-input" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-label="6-digit Gmail verification code">
+
+            <div class="field">
+              <label for="signup-business" data-i18n="bizLabel">Business Name</label>
+              <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware"${businessValueAttr}>
+            </div>
+
+            <div class="field">
+              <label for="signup-mobile" data-i18n="mobileLabel">Mobile</label>
+              <div class="bd-phone-field">
+                <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                <input id="signup-mobile" name="mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="signup-category" data-i18n="catLabel">Category</label>
+              <select id="signup-category" name="businessCategory" required>
+                <option value="" data-i18n="catPlaceholder">Select category</option>
+                ${optionsHtml}
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="signup-gmail" data-i18n="gmailLabel">Owner Gmail</label>
+              <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
+            </div>${turnstileWidgetHtml}
+
+            <div id="signup-otp-wrap" class="field" hidden>
+              <label for="signup-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
+              <div class="pin-field">
+                <input id="signup-otp-code" class="pin-real-input" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code">
+                <div id="signup-otp-slots" class="pin-slots" aria-hidden="true">
+                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+              </div>
+              <div class="otp-row">
+                <span data-i18n="otpSentHint">Check your Gmail inbox</span>
+                <button id="signup-otp-resend" class="otp-resend" type="button" data-i18n="resendBtn">Resend code</button>
+              </div>
+            </div>
+
+            <button id="signup-submit" type="submit" data-i18n="submitBtn">Create Account</button>
+          </form>
+          <p id="signup-info" class="info" role="status" aria-live="polite" hidden></p>
+          <p id="signup-error" class="error" role="alert" hidden></p>
+          <a class="footer-link" href="/" data-i18n="haveAccount">Already have an account? Sign in</a>
+          <div class="demo-row">
+            <a id="try-live-demo" class="demo-link" href="https://demo.myhisabiq.com" target="_blank" rel="noopener noreferrer" data-i18n="tryDemo">Try Live Demo (No sign-up needed) →</a>
           </div>
-        </div>
+        </section>
 
-        ${safeSiteKey ? `<div id="signup-turnstile-wrap" class="turnstile-slot"><div class="cf-turnstile" data-sitekey="${escapeHtml(safeSiteKey)}" data-theme="light"></div></div>` : ''}
-        <button id="signup-submit" class="btn" type="submit" data-i18n="submitBtn">Create account</button>
-      </form>
-
-      <div id="signup-error" class="msg err" role="alert" hidden></div>
-      <div id="signup-success" class="msg ok" role="status" hidden></div>
-      <div class="footer-link">
-        <span data-i18n="haveAccount">Already have an account?</span> <a href="/" data-i18n="signInLink">Sign in</a>
-        <div class="demo-row">
-          <a id="try-live-demo" class="demo-link" href="https://demo.myhisabiq.com" target="_blank" rel="noopener noreferrer" data-i18n="tryDemo">Try Live Demo (No sign-up needed) →</a>
-        </div>
+        <section id="signup-done" hidden>
+          <div class="success-box" role="status" aria-live="polite">
+            <h2 data-i18n="doneTitle">Application submitted</h2>
+            <p data-i18n="doneBody">Check your Gmail for administrator approval.</p>
+            <div class="meta" id="signup-summary"></div>
+          </div>
+          <a class="footer-link" href="/" data-i18n="goSignIn">Go to Sign In</a>
+        </section>
       </div>
     </main>
   </div>
   <script>
     (function () {
       var form = document.getElementById('signup-form');
-      var submitBtn = document.getElementById('signup-submit');
-      var errEl = document.getElementById('signup-error');
-      var okEl = document.getElementById('signup-success');
+      var btn = document.getElementById('signup-submit');
+      var err = document.getElementById('signup-error');
+      var info = document.getElementById('signup-info');
+      var view = document.getElementById('signup-view');
+      var done = document.getElementById('signup-done');
+      var summary = document.getElementById('signup-summary');
       var otpWrap = document.getElementById('signup-otp-wrap');
       var otpInput = document.getElementById('signup-otp-code');
-      var otpNote = document.getElementById('signup-otp-note');
-      var resendBtn = document.getElementById('signup-resend-btn');
+      var otpSlots = document.getElementById('signup-otp-slots');
+      var resendBtn = document.getElementById('signup-otp-resend');
+      var honeypotInput = document.getElementById('signup-website');
       var otpChallengeToken = '';
-      var activeLang = 'en';
+      var resendTimer = null;
+      var resendRemaining = 0;
+
+      function toLatinDigits(v) {
+        return String(v || '').replace(/[০-৯]/g, function (d) { return String('০১২৩৪৫৬৭৮৯'.indexOf(d)); });
+      }
+      function normalizeBdMobile(v) {
+        var c = toLatinDigits(v).trim().replace(/[\\s-]/g, '');
+        if (/^\\+?8801[3-9]\\d{8}$/.test(c)) return c.replace(/^\\+?880/, '0');
+        if (/^1[3-9]\\d{8}$/.test(c)) return '0' + c;
+        return c;
+      }
+      function readTurnstileToken() {
+        var field = form.querySelector('input[name="cf-turnstile-response"]');
+        return field && field.value ? field.value.trim() : '';
+      }
+      function resetTurnstileWidget() {
+        if (window.turnstile && typeof window.turnstile.reset === 'function') {
+          try { window.turnstile.reset(); } catch (_e) {}
+        }
+      }
+      function startResendCooldown(seconds) {
+        if (resendTimer) clearInterval(resendTimer);
+        resendRemaining = Math.max(1, Number(seconds) || 60);
+        resendBtn.disabled = true;
+        resendBtn.textContent = (activeLang === 'bn' ? 'আবার পাঠান (' : 'Resend in ') + resendRemaining + 's' + (activeLang === 'bn' ? ')' : '');
+        resendTimer = setInterval(function () {
+          resendRemaining -= 1;
+          if (resendRemaining <= 0) {
+            clearInterval(resendTimer);
+            resendTimer = null;
+            resendBtn.disabled = false;
+            resendBtn.textContent = dict[activeLang].resendBtn;
+            return;
+          }
+          resendBtn.textContent = (activeLang === 'bn' ? 'আবার পাঠান (' : 'Resend in ') + resendRemaining + 's' + (activeLang === 'bn' ? ')' : '');
+        }, 1000);
+      }
+      function syncOtpSlots() {
+        var raw = toLatinDigits(otpInput.value).replace(/\\D/g, '').slice(0, 6);
+        if (otpInput.value !== raw) otpInput.value = raw;
+        var cursor = Math.min(otpInput.selectionStart || raw.length, 5);
+        for (var i = 0; i < otpSlots.children.length; i++) {
+          otpSlots.children[i].textContent = raw[i] || '';
+          otpSlots.children[i].dataset.current = String(i === cursor);
+        }
+      }
+      ['input', 'keyup', 'click', 'focus'].forEach(function (ev) {
+        otpInput.addEventListener(ev, syncOtpSlots);
+      });
 
       var dict = {
         en: {
           brandDesc: 'Sales, stock, dues and cash — in one calm place.',
-          tabSignIn: 'Sign in',
-          tabRegister: 'Register',
-          title: 'Create business account',
-          subtitle: 'Submit your details to register your shop. Check your Gmail for administrator approval.',
-          businessLabel: 'Business name',
-          categoryLabel: 'Business type',
-          selectCategory: 'Select category…',
-          mobileLabel: 'Mobile',
-          gmailLabel: 'Owner Gmail',
-          otpPrompt: 'Enter the 6-digit code sent to your Gmail.',
-          resendBtn: 'Resend',
-          submitBtn: 'Create account',
-          verifyBtn: 'Verify & submit',
-          haveAccount: 'Already have an account?',
-          signInLink: 'Sign in',
+          tabSignIn: 'Sign in', tabRegister: 'Register', heading: 'Create account',
+          sub: 'Verify your Gmail with a 6-digit code to register.', bizLabel: 'Business Name',
+          mobileLabel: 'Mobile', catLabel: 'Category', catPlaceholder: 'Select category',
+          gmailLabel: 'Owner Gmail', otpLabel: '6-digit Gmail code', otpSentHint: 'Check your Gmail inbox',
+          resendBtn: 'Resend code', submitBtn: 'Create Account', verifyBtn: 'Verify & Create Account',
+          haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
+          doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In',
+          trialBanner: '${trialDays}-Day Free Trial · No card required',
+          trialBannerSub: 'Full cloud backup, POS, stock & branded invoices',
           tryDemo: 'Try Live Demo (No sign-up needed) →'
         },
         bn: {
           brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
-          tabSignIn: 'সাইন ইন',
-          tabRegister: 'রেজিস্ট্রেশন',
-          title: 'ব্যবসার অ্যাকাউন্ট খুলুন',
-          subtitle: 'দোকান নিবন্ধনের জন্য তথ্য দিন। অ্যাডমিন অনুমোদনের জন্য জিমেইল দেখুন।',
-          businessLabel: 'দোকান বা ব্যবসার নাম',
-          categoryLabel: 'ব্যবসার ধরন',
-          selectCategory: 'ক্যাটাগরি বাছুন…',
-          mobileLabel: 'মোবাইল নম্বর',
-          gmailLabel: 'মালিকের জিমেইল',
-          otpPrompt: 'আপনার জিমেইলে পাঠানো ৬ সংখ্যার কোড দিন।',
-          resendBtn: 'আবার পাঠান',
-          submitBtn: 'অ্যাকাউন্ট খুলুন',
-          verifyBtn: 'যাচাই করে জমা দিন',
-          haveAccount: 'আগেই অ্যাকাউন্ট আছে?',
-          signInLink: 'সাইন ইন',
+          tabSignIn: 'সাইন ইন', tabRegister: 'রেজিস্ট্রেশন', heading: 'নতুন অ্যাকাউন্ট',
+          sub: 'নিবন্ধনের জন্য জিমেইলে ৬ সংখ্যার কোড যাচাই করুন।', bizLabel: 'ব্যবসার নাম',
+          mobileLabel: 'মোবাইল নম্বর', catLabel: 'ব্যবসার ধরন', catPlaceholder: 'ধরন নির্বাচন করুন',
+          gmailLabel: 'মালিকের জিমেইল', otpLabel: '৬ সংখ্যার জিমেইল কোড', otpSentHint: 'আপনার জিমেইল ইনবক্স দেখুন',
+          resendBtn: 'আবার কোড পাঠান', submitBtn: 'অ্যাকাউন্ট খুলুন', verifyBtn: 'যাচাই ও অ্যাকাউন্ট খুলুন',
+          haveAccount: 'আগেই অ্যাকাউন্ট আছে? সাইন ইন করুন', doneTitle: 'আবেদন জমা হয়েছে',
+          doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান',
+          trialBanner: '১৫ দিনের ফ্রি ট্রায়াল · কোনো কার্ড লাগবে না',
+          trialBannerSub: 'পূর্ণ ক্লাউড ব্যাকআপ, পিওএস, স্টক ও ব্র্যান্ডেড ইনভয়েস',
           tryDemo: 'লাইভ ডেমো চালিয়ে দেখুন (সাইন-আপ ছাড়াই) →'
         }
       };
-
-      function toLatinDigits(raw) {
-        return String(raw || '').replace(/[০-৯]/g, function (d) { return String('০১২৩৪৫৬৭৮৯'.indexOf(d)); });
-      }
-      function normalizeBdMobile(raw) {
-        var cleaned = toLatinDigits(raw).trim().replace(/[\\s-]/g, '');
-        if (/^\\+?8801[3-9]\\d{8}$/.test(cleaned)) return cleaned.replace(/^\\+?880/, '0');
-        if (/^1[3-9]\\d{8}$/.test(cleaned)) return '0' + cleaned;
-        return cleaned;
-      }
-      function syncOtpSlots() {
-        var slots = document.getElementById('signup-otp-slots');
-        if (!slots || !otpInput) return;
-        var val = toLatinDigits(otpInput.value).replace(/\\D/g, '').slice(0, 6);
-        if (otpInput.value !== val) otpInput.value = val;
-        var focused = document.activeElement === otpInput;
-        var children = slots.children;
-        for (var i = 0; i < children.length; i++) {
-          children[i].textContent = i < val.length ? val[i] : '';
-          children[i].classList.toggle('filled', i < val.length);
-          children[i].classList.toggle('active', focused && (i === val.length || (val.length === 6 && i === 5)));
-        }
-      }
-      if (otpInput) {
-        otpInput.addEventListener('input', syncOtpSlots);
-        otpInput.addEventListener('focus', syncOtpSlots);
-        otpInput.addEventListener('blur', syncOtpSlots);
-      }
-
-      function applyLang(lang) {
-        activeLang = lang === 'bn' ? 'bn' : 'en';
-        var copy = dict[activeLang];
-        document.querySelectorAll('[data-i18n]').forEach(function (el) {
-          var key = el.getAttribute('data-i18n');
-          if (copy[key]) el.textContent = copy[key];
+      var activeLang = 'en';
+      document.querySelectorAll('[data-lang]').forEach(function (el) {
+        el.addEventListener('click', function () {
+          activeLang = el.dataset.lang === 'bn' ? 'bn' : 'en';
+          var copy = dict[activeLang];
+          document.documentElement.lang = activeLang;
+          document.querySelectorAll('[data-i18n]').forEach(function (node) {
+            var k = node.dataset.i18n;
+            if (k && copy[k] && !(node === resendBtn && resendRemaining > 0)) node.textContent = copy[k];
+          });
+          btn.textContent = otpChallengeToken ? copy.verifyBtn : copy.submitBtn;
+          document.querySelectorAll('[data-lang]').forEach(function (b) {
+            var on = b.dataset.lang === activeLang;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-pressed', String(on));
+          });
         });
-        if (otpChallengeToken) submitBtn.textContent = copy.verifyBtn;
-        document.querySelectorAll('[data-lang]').forEach(function (btn) {
-          btn.classList.toggle('active', btn.getAttribute('data-lang') === activeLang);
-        });
-      }
-      document.querySelectorAll('[data-lang]').forEach(function (btn) {
-        btn.addEventListener('click', function () { applyLang(btn.getAttribute('data-lang')); });
       });
 
-      function showError(msg) {
-        errEl.textContent = msg;
-        errEl.hidden = !msg;
-        if (msg) okEl.hidden = true;
-      }
-      function showSuccess(msg) {
-        okEl.textContent = msg;
-        okEl.hidden = !msg;
-        if (msg) errEl.hidden = true;
-      }
-
-      function readTurnstileToken() {
-        var el = form.querySelector('input[name="cf-turnstile-response"]');
-        return el ? String(el.value || '').trim() : '';
-      }
-
-      function readHoneypot() {
-        var el = document.getElementById('signup-website');
-        return el ? String(el.value || '') : '';
-      }
-
-      function resetTurnstile() {
-        try { if (window.turnstile && typeof window.turnstile.reset === 'function') window.turnstile.reset(); } catch (_) {}
-      }
+      function showError(msg) { err.textContent = msg; err.hidden = !msg; }
+      function showInfo(msg) { info.textContent = msg; info.hidden = !msg; }
 
       async function requestOtp(payload) {
+        var reqBody = {
+          gmail: payload.gmail,
+          mobile: payload.mobile,
+          businessName: payload.businessName,
+          website: honeypotInput ? honeypotInput.value : ''
+        };
+        var turnstileToken = readTurnstileToken();
+        if (turnstileToken) reqBody.turnstileToken = turnstileToken;
         var res = await fetch('/api/owner/signup/otp/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            gmail: payload.gmail,
-            mobile: payload.mobile,
-            businessName: payload.businessName,
-            turnstileToken: readTurnstileToken(),
-            website: readHoneypot()
-          }),
+          body: JSON.stringify(reqBody),
           credentials: 'same-origin',
           cache: 'no-store'
         });
         var data = await res.json().catch(function () { return {}; });
-        return { ok: res.ok, status: res.status, data: data };
+        resetTurnstileWidget();
+        return { ok: res.ok, status: res.status, retryAfter: Number(res.headers.get('Retry-After') || 0), data: data };
       }
 
-      async function submitFinal(payload) {
-        var body = Object.assign({}, payload, {
-          turnstileToken: readTurnstileToken(),
-          website: readHoneypot()
+      async function submitSignup(payload) {
+        var reqBody = Object.assign({}, payload, {
+          website: honeypotInput ? honeypotInput.value : ''
         });
-        if (otpChallengeToken) {
-          body.otpChallengeToken = otpChallengeToken;
-          body.otpCode = toLatinDigits(otpInput.value).replace(/\\D/g, '');
-        }
+        var turnstileToken = readTurnstileToken();
+        if (turnstileToken) reqBody.turnstileToken = turnstileToken;
         var res = await fetch('/api/owner/signup', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify(reqBody),
           credentials: 'same-origin',
           cache: 'no-store'
         });
         var data = await res.json().catch(function () { return {}; });
-        return { ok: res.ok, data: data };
+        resetTurnstileWidget();
+        if (!res.ok || data.success !== true) {
+          return showError(data.message || 'Could not submit application. Please check your details and try again.');
+        }
+        view.hidden = true;
+        done.hidden = false;
+        summary.textContent = data.data.businessName + ' (' + data.data.businessCategory + ') · ' + data.data.gmail + ' · ' + data.data.mobileKey;
       }
 
       resendBtn.addEventListener('click', async function () {
+        if (resendRemaining > 0) return;
         showError('');
         var gmail = document.getElementById('signup-gmail').value.trim();
         var mobile = normalizeBdMobile(document.getElementById('signup-mobile').value);
@@ -763,25 +541,29 @@ export function renderPublicSignupHtml({
             otpChallengeToken = out.data.data.challengeToken;
             otpInput.value = '';
             syncOtpSlots();
-            otpNote.textContent = 'New 6-digit code sent to ' + gmail;
+            showInfo('New 6-digit code sent to ' + gmail);
+            startResendCooldown(60);
+            otpInput.focus();
           } else {
+            if (out.status === 429 && out.retryAfter > 0) startResendCooldown(out.retryAfter);
+            else resendBtn.disabled = false;
             showError((out.data && out.data.message) || 'Could not resend code.');
           }
-        } catch (_) {
-          showError('Network error. Try again.');
-        } finally {
+        } catch (_e) {
           resendBtn.disabled = false;
+          showError('Network error. Please try again.');
         }
       });
 
-      form.addEventListener('submit', async function (ev) {
-        ev.preventDefault();
+      form.addEventListener('submit', async function (event) {
+        event.preventDefault();
         showError('');
+        showInfo('');
         var payload = {
           businessName: document.getElementById('signup-business').value.trim(),
-          businessCategory: document.getElementById('signup-category').value,
-          mobile: normalizeBdMobile(document.getElementById('signup-mobile').value),
-          gmail: document.getElementById('signup-gmail').value.trim()
+          businessCategory: document.getElementById('signup-category').value.trim(),
+          gmail: document.getElementById('signup-gmail').value.trim(),
+          mobile: normalizeBdMobile(document.getElementById('signup-mobile').value)
         };
         var trialAttr = Number(form.getAttribute('data-trial-days') || 0);
         if (Number.isInteger(trialAttr) && trialAttr >= 1 && trialAttr <= 90) {
@@ -791,60 +573,42 @@ export function renderPublicSignupHtml({
         if (srcAttr) {
           payload.source = srcAttr;
         }
-        if (payload.businessName.length < 2) return showError('Enter your business name.');
+        if (payload.businessName.length < 2) return showError('Enter your business name (at least 2 characters).');
         if (!payload.businessCategory) return showError('Select a business category.');
-        if (!/^01[3-9]\\d{8}$/.test(payload.mobile)) return showError('Enter a valid Bangladesh mobile number (01XXXXXXXXX).');
         if (!/@gmail\\.com$/i.test(payload.gmail)) return showError('Enter a valid @gmail.com address.');
+        if (payload.gmail.indexOf('+') !== -1) return showError('Enter your primary @gmail.com address without "+" aliases.');
+        if (!/^01[3-9]\\d{8}$/.test(payload.mobile)) return showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
 
-        submitBtn.disabled = true;
+        btn.disabled = true;
+        btn.textContent = activeLang === 'bn' ? 'অপেক্ষা করুন…' : 'Please wait…';
         try {
           if (!otpChallengeToken) {
-            submitBtn.textContent = activeLang === 'bn' ? 'কোড পাঠানো হচ্ছে…' : 'Sending code…';
             var otpRes = await requestOtp(payload);
             if (otpRes.ok && otpRes.data && otpRes.data.data && otpRes.data.data.challengeToken) {
               otpChallengeToken = otpRes.data.data.challengeToken;
               otpWrap.hidden = false;
-              otpNote.textContent = (activeLang === 'bn' ? '৬ সংখ্যার কোড পাঠানো হয়েছে: ' : '6-digit code sent to ') + payload.gmail;
-              submitBtn.textContent = dict[activeLang].verifyBtn;
+              syncOtpSlots();
+              showInfo('6-digit code sent to ' + payload.gmail);
+              startResendCooldown(60);
               otpInput.focus();
               return;
             }
-            if (otpRes.data && otpRes.data.otpProviderDisabled) {
-              // Email OTP disabled in this environment — submit directly
-              var direct = await submitFinal(payload);
-              if (!direct.ok) {
-                resetTurnstile();
-                showError((direct.data && direct.data.message) || 'Could not submit application.');
-              } else {
-                form.reset();
-                showSuccess((direct.data && direct.data.message) || 'Application submitted. Check your Gmail for administrator approval.');
-              }
+            if (otpRes.data && otpRes.data.otpProviderDisabled === true) {
+              await submitSignup(payload);
               return;
             }
-            resetTurnstile();
-            showError((otpRes.data && otpRes.data.message) || 'Could not send verification code.');
-            return;
+            return showError((otpRes.data && otpRes.data.message) || 'Could not send 6-digit Gmail code.');
           }
-
-          var code = toLatinDigits(otpInput.value).replace(/\\D/g, '');
-          if (code.length !== 6) return showError('Enter the 6-digit code sent to your Gmail.');
-          submitBtn.textContent = activeLang === 'bn' ? 'যাচাই হচ্ছে…' : 'Submitting…';
-          var done = await submitFinal(payload);
-          if (!done.ok) {
-            resetTurnstile();
-            showError((done.data && done.data.message) || 'Verification failed. Check your 6-digit code.');
-          } else {
-            otpChallengeToken = '';
-            otpWrap.hidden = true;
-            form.reset();
-            syncOtpSlots();
-            showSuccess((done.data && done.data.message) || 'Application submitted. Check your Gmail for administrator approval.');
-          }
-        } catch (_) {
-          showError('Network error. Check your connection and try again.');
+          var code = toLatinDigits(otpInput.value).replace(/\\D/g, '').trim();
+          if (!/^[0-9]{6}$/.test(code)) return showError('Enter the 6-digit verification code sent to your Gmail.');
+          payload.otpChallengeToken = otpChallengeToken;
+          payload.otpCode = code;
+          await submitSignup(payload);
+        } catch (_e) {
+          showError('Network error. Please try again.');
         } finally {
-          submitBtn.disabled = false;
-          submitBtn.textContent = otpChallengeToken ? dict[activeLang].verifyBtn : dict[activeLang].submitBtn;
+          btn.disabled = false;
+          btn.textContent = otpChallengeToken ? dict[activeLang].verifyBtn : dict[activeLang].submitBtn;
         }
       });
     })();
