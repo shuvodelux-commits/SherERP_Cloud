@@ -1,0 +1,13 @@
+{
+  "name": "hisabiq-demo",
+  "main": "src/demo-preview-worker.js",
+  "compatibility_date": "2026-11-14",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./.wrangler/hisabiq-demo-dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  }
+}

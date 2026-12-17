@@ -2,6 +2,7 @@ import './settings/navigationGuard';
 import './recovery/adapters';
 import { lazy, Suspense } from 'react';
 import { PageBoundary } from './components/layout/PageBoundary';
+import { DemoModeBanner } from './components/layout/DemoModeBanner';
 import { MagicSaasEntry } from './magic-saas/MagicSaasEntry';
 
 import {SaasProvider} from './saas/SaasProvider';
@@ -72,6 +73,7 @@ export function App() {
   const integrationMode = readIntegrationMode((import.meta as ImportMeta & { env?: { VITE_HISABIQ_INTEGRATION_MODE?: string } }).env?.VITE_HISABIQ_INTEGRATION_MODE);
   return (
     <SaasProvider><HashRouter><SessionProvider mode={integrationMode}>
+      {integrationMode === 'preview' && <DemoModeBanner />}
       <Toaster theme={resolvedTheme} position="bottom-right" toastOptions={{ style: { fontFamily: 'Geist' } }} />
       <Routes>
         <Route path="/" element={<Navigate to="/app/dashboard" replace />} />
@@ -153,4 +155,3 @@ export function App() {
     </SessionProvider></HashRouter></SaasProvider>
   );
 }
-
