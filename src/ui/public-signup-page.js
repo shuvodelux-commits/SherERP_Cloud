@@ -16,10 +16,79 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, turnstileSiteKey = '' } = {}) {
+function resolveCategoryMatch(rawCategory, categories) {
+  const clean = String(rawCategory ?? '').trim();
+  if (!clean) return '';
+  const lower = clean.toLowerCase();
+  const exact = categories.find(cat => cat.toLowerCase() === lower);
+  if (exact) return exact;
+  if (lower.includes('fabric') || lower.includes('cloth') || lower.includes('gira')) {
+    return categories.find(cat => cat === 'Fabric & Cloth Shop') || '';
+  }
+  if (lower.includes('pharma') || lower.includes('med')) {
+    return categories.find(cat => cat === 'Pharmacy & Medicine') || '';
+  }
+  if (lower.includes('tile') || lower.includes('ceramic')) {
+    return categories.find(cat => cat === 'Tiles & Ceramics') || '';
+  }
+  if (lower.includes('hard') || lower.includes('sanitary')) {
+    return categories.find(cat => cat === 'Hardware & Sanitary') || '';
+  }
+  if (lower.includes('elec') || lower.includes('mobile')) {
+    return categories.find(cat => cat === 'Electronics & Mobile') || '';
+  }
+  if (lower.includes('groc') || lower.includes('super')) {
+    return categories.find(cat => cat === 'Grocery / Super Shop') || '';
+  }
+  return '';
+}
+
+export function parseSignupPrefillParams(input, categories = BD_BUSINESS_CATEGORIES) {
+  let params = null;
+  if (input instanceof URLSearchParams) {
+    params = input;
+  } else if (typeof input === 'string' && input.trim()) {
+    const trimmed = input.trim();
+    try {
+      params = trimmed.includes('://')
+        ? new URL(trimmed).searchParams
+        : new URLSearchParams(trimmed.startsWith('?') ? trimmed.slice(1) : trimmed);
+    } catch {
+      params = null;
+    }
+  }
+  if (!params) {
+    return { shopName: '', category: '', trialDays: null, source: '' };
+  }
+  const rawShop = String(params.get('shop') ?? '')
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .trim()
+    .slice(0, 120);
+  const category = resolveCategoryMatch(params.get('category'), categories);
+  const rawTrial = String(params.get('trial') ?? '').trim().toLowerCase();
+  const trialMatch = /^(\d{1,3})d?$/.exec(rawTrial);
+  const parsedTrial = trialMatch ? Number(trialMatch[1]) : 0;
+  const trialDays = parsedTrial > 0 ? Math.min(90, Math.max(1, Math.trunc(parsedTrial))) : null;
+  const rawSource = String(params.get('source') ?? '').trim().toLowerCase();
+  const source = /^[a-z0-9_-]{1,40}$/.test(rawSource) ? rawSource : '';
+  return { shopName: rawShop, category, trialDays, source };
+}
+
+export function renderPublicSignupHtml({
+  categories = BD_BUSINESS_CATEGORIES,
+  turnstileSiteKey = '',
+  prefill = null,
+} = {}) {
+  const pre = parseSignupPrefillParams(prefill, categories);
   const optionsHtml = categories
-    .map(cat => `<option value="${escapeHtml(cat)}">${escapeHtml(cat)}</option>`)
+    .map(cat => {
+      const sel = pre.category && cat === pre.category ? ' selected' : '';
+      return `<option value="${escapeHtml(cat)}"${sel}>${escapeHtml(cat)}</option>`;
+    })
     .join('');
+  const trialDays = pre.trialDays ?? 15;
+  const trialBannerHidden = pre.trialDays ? '' : ' hidden';
+  const businessValueAttr = pre.shopName ? ` value="${escapeHtml(pre.shopName)}"` : '';
   const safeSiteKey = /^[A-Za-z0-9_-]{8,128}$/.test(String(turnstileSiteKey || '').trim())
     ? String(turnstileSiteKey).trim()
     : '';
@@ -150,6 +219,8 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, tu
     button[type="submit"]:disabled { opacity:.65; cursor:wait; }
     .error { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
     .info { margin:10px 0 0; padding:9px 12px; border-radius:8px; background:var(--subtle); border:1px solid var(--border); color:var(--ink); font-size:12.5px; }
+    .trial-banner { margin:0 0 14px; padding:10px 12px; border-radius:9px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); font-size:12.5px; font-weight:600; line-height:1.45; }
+    .trial-banner small { display:block; font-weight:400; margin-top:2px; opacity:.9; }
     .success-box { padding:16px; border-radius:10px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); }
     .success-box h2 { margin:0 0 6px; font-size:18px; }
     .success-box p { margin:4px 0; font-size:13.5px; line-height:1.5; }
@@ -213,6 +284,10 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, tu
         <section id="signup-view">
           <h1 data-i18n="heading">Create account</h1>
           <p class="sub" data-i18n="sub">Verify your Gmail with a 6-digit code to register.</p>
+          <div id="signup-trial-banner" data-signup-trial-banner="" class="trial-banner" role="status"${trialBannerHidden}>
+            <span data-i18n="trialBanner">${trialDays}-Day Free Trial · No card required</span>
+            <small data-i18n="trialBannerSub">Full cloud backup, POS, stock &amp; branded invoices · ১৫ দিনের ফ্রি ট্রায়াল</small>
+          </div>
           <form id="signup-form" novalidate>
             <div class="hp-field" aria-hidden="true">
               <label for="signup-website">Website</label>
@@ -221,7 +296,7 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, tu
 
             <div class="field">
               <label for="signup-business" data-i18n="bizLabel">Business Name</label>
-              <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware">
+              <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware"${businessValueAttr}>
             </div>
 
             <div class="field">
@@ -352,7 +427,9 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, tu
           gmailLabel: 'Owner Gmail', otpLabel: '6-digit Gmail code', otpSentHint: 'Check your Gmail inbox',
           resendBtn: 'Resend code', submitBtn: 'Create Account', verifyBtn: 'Verify & Create Account',
           haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
-          doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In'
+          doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In',
+          trialBanner: '${trialDays}-Day Free Trial · No card required',
+          trialBannerSub: 'Full cloud backup, POS, stock & branded invoices'
         },
         bn: {
           brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
@@ -362,7 +439,9 @@ export function renderPublicSignupHtml({ categories = BD_BUSINESS_CATEGORIES, tu
           gmailLabel: 'মালিকের জিমেইল', otpLabel: '৬ সংখ্যার জিমেইল কোড', otpSentHint: 'আপনার জিমেইল ইনবক্স দেখুন',
           resendBtn: 'আবার কোড পাঠান', submitBtn: 'অ্যাকাউন্ট খুলুন', verifyBtn: 'যাচাই ও অ্যাকাউন্ট খুলুন',
           haveAccount: 'আগেই অ্যাকাউন্ট আছে? সাইন ইন করুন', doneTitle: 'আবেদন জমা হয়েছে',
-          doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান'
+          doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান',
+          trialBanner: '১৫ দিনের ফ্রি ট্রায়াল · কোনো কার্ড লাগবে না',
+          trialBannerSub: 'পূর্ণ ক্লাউড ব্যাকআপ, পিওএস, স্টক ও ব্র্যান্ডেড ইনভয়েস'
         }
       };
       var activeLang = 'en';

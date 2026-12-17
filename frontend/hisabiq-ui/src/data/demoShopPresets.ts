@@ -72,7 +72,7 @@ export const DEMO_SHOP_CATEGORIES: readonly DemoShopCategoryMeta[] = Object.free
     id: 'fabric',
     label: 'Fabric & Cloth Shop',
     labelBn: 'কাপড় ও গজ কাপড়ের দোকান',
-    signupCategory: 'Garments & Fashion',
+    signupCategory: 'Fabric & Cloth Shop',
     tagline: 'Gaj & Gira (1 Gaj = 16 Gira) compound billing',
     taglineBn: 'গজ ও গিরা (১ গজ = ১৬ গিরা) দ্রুত বিলিং',
     highlightBadge: 'Gaj ↔ 16 Gira',

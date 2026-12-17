@@ -407,6 +407,7 @@ export function registerPublicSignupRoutes(
     c.header('Referrer-Policy', 'no-referrer');
     return c.body(renderPublicSignupHtml({
       turnstileSiteKey: resolveTurnstileSiteKey(c.env),
+      prefill: new URL(c.req.url).searchParams,
     }), 200, {
       'Content-Type': 'text/html; charset=utf-8',
     });
