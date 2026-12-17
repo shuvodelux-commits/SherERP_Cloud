@@ -213,13 +213,34 @@ export function renderPublicSignupHtml({
     }
     .otp-resend:hover:not(:disabled) { text-decoration:underline; }
     .otp-resend:disabled { opacity:.55; cursor:not-allowed; }
-    button[type="submit"] {
-      width:100%; min-height:42px; margin-top:6px; border:1px solid var(--primary); border-radius:8px;
-      background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
-      transition:background-color 150ms ease;
+    .step-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 12px; }
+    .step-meta { display:inline-flex; align-items:center; gap:8px; font-size:12px; font-weight:600; color:var(--primary); }
+    .step-dots { display:inline-flex; align-items:center; gap:5px; }
+    .step-dot {
+      width:20px; height:5px; border-radius:999px; background:var(--border);
+      transition:background-color 250ms ease, width 250ms ease;
     }
-    button[type="submit"]:hover:not(:disabled) { background:var(--primary-hover); }
-    button[type="submit"]:disabled { opacity:.65; cursor:wait; }
+    .step-dot.is-active { width:28px; background:var(--primary); }
+    .step-dot.is-done { background:var(--accent-iq); }
+    .step-pane { animation:fadeSlide 250ms cubic-bezier(.22,1,.36,1); }
+    @keyframes fadeSlide {
+      from { opacity:0; transform:translateY(6px); }
+      to { opacity:1; transform:translateY(0); }
+    }
+    .actions { display:flex; align-items:center; gap:8px; margin-top:8px; }
+    .btn-ghost {
+      min-height:42px; padding:0 16px; border:1px solid var(--border); border-radius:999px;
+      background:#fff; color:var(--ink); font:inherit; font-size:14px; font-weight:600; cursor:pointer;
+      transition:background-color 250ms ease, border-color 250ms ease;
+    }
+    .btn-ghost:hover:not(:disabled) { background:var(--subtle); }
+    .btn-primary, button[type="submit"] {
+      flex:1; width:100%; min-height:42px; margin-top:0; border:1px solid var(--primary); border-radius:999px;
+      background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
+      transition:background-color 250ms ease;
+    }
+    .btn-primary:hover:not(:disabled), button[type="submit"]:hover:not(:disabled) { background:var(--primary-hover); }
+    .btn-primary:disabled, button[type="submit"]:disabled { opacity:.65; cursor:wait; }
     .error { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
     .info { margin:10px 0 0; padding:9px 12px; border-radius:8px; background:var(--subtle); border:1px solid var(--border); color:var(--ink); font-size:12.5px; }
     .trial-banner { margin:0 0 14px; padding:10px 12px; border-radius:9px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); font-size:12.5px; font-weight:600; line-height:1.45; }
@@ -294,8 +315,18 @@ export function renderPublicSignupHtml({
         </div>
 
         <section id="signup-view">
-          <h1 data-i18n="heading">Create account</h1>
-          <p class="sub" data-i18n="sub">Verify your Gmail with a 6-digit code to register.</p>
+          <div class="step-bar">
+            <div class="step-meta" aria-live="polite">
+              <span id="signup-step-label" data-step-indicator="1">Step 1 of 3</span>
+              <span class="step-dots" aria-hidden="true">
+                <span class="step-dot is-active" data-step-dot="1"></span>
+                <span class="step-dot" data-step-dot="2"></span>
+                <span class="step-dot" data-step-dot="3"></span>
+              </span>
+            </div>
+          </div>
+          <h1 id="signup-heading" data-i18n="heading">Create account</h1>
+          <p id="signup-sub" class="sub" data-i18n="sub">Start with your mobile number and Gmail.</p>
           <div id="signup-trial-banner" data-signup-trial-banner="" class="trial-banner" role="status"${trialBannerHidden}>
             <span data-i18n="trialBanner">${trialDays}-Day Free Trial · No card required</span>
             <small data-i18n="trialBannerSub">Full cloud backup, POS, stock &amp; branded invoices · ১৫ দিনের ফ্রি ট্রায়াল</small>
@@ -306,47 +337,65 @@ export function renderPublicSignupHtml({
               <input id="signup-website" name="website" type="text" tabindex="-1" autocomplete="off">
             </div>
 
-            <div class="field">
-              <label for="signup-business" data-i18n="bizLabel">Business Name</label>
-              <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware"${businessValueAttr}>
-            </div>
-
-            <div class="field">
-              <label for="signup-mobile" data-i18n="mobileLabel">Mobile</label>
-              <div class="bd-phone-field">
-                <span class="bd-phone-prefix" aria-hidden="true">+880</span>
-                <input id="signup-mobile" name="mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="signup-category" data-i18n="catLabel">Category</label>
-              <select id="signup-category" name="businessCategory" required>
-                <option value="" data-i18n="catPlaceholder">Select category</option>
-                ${optionsHtml}
-              </select>
-            </div>
-
-            <div class="field">
-              <label for="signup-gmail" data-i18n="gmailLabel">Owner Gmail</label>
-              <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
-            </div>${turnstileWidgetHtml}
-
-            <div id="signup-otp-wrap" class="field" hidden>
-              <label for="signup-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
-              <div class="pin-field">
-                <input id="signup-otp-code" class="pin-real-input" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code">
-                <div id="signup-otp-slots" class="pin-slots" aria-hidden="true">
-                  <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+            <div id="signup-step-1" class="step-pane" data-signup-step="1">
+              <div class="field">
+                <label for="signup-mobile" data-i18n="mobileLabel">Mobile</label>
+                <div class="bd-phone-field">
+                  <span class="bd-phone-prefix" aria-hidden="true">+880</span>
+                  <input id="signup-mobile" name="mobile" type="tel" required maxlength="24" autocomplete="tel" placeholder="017XX-XXXXXX">
                 </div>
               </div>
-              <div class="otp-row">
-                <span data-i18n="otpSentHint">Check your Gmail inbox</span>
-                <button id="signup-otp-resend" class="otp-resend" type="button" data-i18n="resendBtn">Resend code</button>
+
+              <div class="field">
+                <label for="signup-gmail" data-i18n="gmailLabel">Owner Gmail</label>
+                <input id="signup-gmail" name="gmail" type="email" required maxlength="74" autocomplete="email" placeholder="yourshop@gmail.com">
+              </div>
+
+              <div class="actions">
+                <button id="signup-next-btn" type="button" class="btn-primary" data-signup-next="1" data-i18n="nextBtn">Continue →</button>
               </div>
             </div>
 
-            <button id="signup-submit" type="submit" data-i18n="submitBtn">Create Account</button>
+            <div id="signup-step-2" class="step-pane" data-signup-step="2" hidden>
+              <div class="field">
+                <label for="signup-business" data-i18n="bizLabel">Business Name</label>
+                <input id="signup-business" name="businessName" type="text" required minlength="2" maxlength="120" autocomplete="organization" placeholder="e.g. Hossain Hardware"${businessValueAttr}>
+              </div>
+
+              <div class="field">
+                <label for="signup-category" data-i18n="catLabel">Category</label>
+                <select id="signup-category" name="businessCategory" required>
+                  <option value="" data-i18n="catPlaceholder">Select category</option>
+                  ${optionsHtml}
+                </select>
+              </div>${turnstileWidgetHtml}
+
+              <div class="actions">
+                <button id="signup-back-1" type="button" class="btn-ghost" data-signup-back="1" data-i18n="backBtn">← Back</button>
+                <button id="signup-submit" type="submit" class="btn-primary" data-i18n="submitBtn">Send 6-Digit Code</button>
+              </div>
+            </div>
+
+            <div id="signup-otp-wrap" class="step-pane" data-signup-step="3" hidden>
+              <div class="field">
+                <label for="signup-otp-code" data-i18n="otpLabel">6-digit Gmail code</label>
+                <div class="pin-field">
+                  <input id="signup-otp-code" class="pin-real-input" type="text" inputmode="numeric" pattern="[0-9]{6}" minlength="6" maxlength="6" autocomplete="one-time-code">
+                  <div id="signup-otp-slots" class="pin-slots" aria-hidden="true">
+                    <span data-current="true"></span><span></span><span></span><span></span><span></span><span></span>
+                  </div>
+                </div>
+                <div class="otp-row">
+                  <span data-i18n="otpSentHint">Check your Gmail inbox</span>
+                  <button id="signup-otp-resend" class="otp-resend" type="button" data-i18n="resendBtn">Resend code</button>
+                </div>
+              </div>
+
+              <div class="actions">
+                <button id="signup-back-2" type="button" class="btn-ghost" data-signup-back="2" data-i18n="backBtn">← Back</button>
+                <button id="signup-verify-btn" type="submit" class="btn-primary" data-i18n="verifyBtn">Verify &amp; Create Account</button>
+              </div>
+            </div>
           </form>
           <p id="signup-info" class="info" role="status" aria-live="polite" hidden></p>
           <p id="signup-error" class="error" role="alert" hidden></p>
@@ -370,7 +419,16 @@ export function renderPublicSignupHtml({
   <script>
     (function () {
       var form = document.getElementById('signup-form');
+      var step1 = document.getElementById('signup-step-1');
+      var step2 = document.getElementById('signup-step-2');
+      var stepLabel = document.getElementById('signup-step-label');
+      var headingEl = document.getElementById('signup-heading');
+      var subEl = document.getElementById('signup-sub');
+      var nextBtn = document.getElementById('signup-next-btn');
+      var back1Btn = document.getElementById('signup-back-1');
+      var back2Btn = document.getElementById('signup-back-2');
       var btn = document.getElementById('signup-submit');
+      var verifyBtn = document.getElementById('signup-verify-btn');
       var err = document.getElementById('signup-error');
       var info = document.getElementById('signup-info');
       var view = document.getElementById('signup-view');
@@ -381,6 +439,11 @@ export function renderPublicSignupHtml({
       var otpSlots = document.getElementById('signup-otp-slots');
       var resendBtn = document.getElementById('signup-otp-resend');
       var honeypotInput = document.getElementById('signup-website');
+      var mobileInput = document.getElementById('signup-mobile');
+      var gmailInput = document.getElementById('signup-gmail');
+      var businessInput = document.getElementById('signup-business');
+      var categorySelect = document.getElementById('signup-category');
+      var currentStep = 1;
       var otpChallengeToken = '';
       var resendTimer = null;
       var resendRemaining = 0;
@@ -437,31 +500,122 @@ export function renderPublicSignupHtml({
         en: {
           brandDesc: 'Sales, stock, dues and cash — in one calm place.',
           tabSignIn: 'Sign in', tabRegister: 'Register', heading: 'Create account',
-          sub: 'Verify your Gmail with a 6-digit code to register.', bizLabel: 'Business Name',
-          mobileLabel: 'Mobile', catLabel: 'Category', catPlaceholder: 'Select category',
-          gmailLabel: 'Owner Gmail', otpLabel: '6-digit Gmail code', otpSentHint: 'Check your Gmail inbox',
-          resendBtn: 'Resend code', submitBtn: 'Create Account', verifyBtn: 'Verify & Create Account',
+          sub: 'Start with your mobile number and Gmail.',
+          s2Heading: 'About your business', s2Sub: 'Tell us your shop name and business category.',
+          s3Heading: 'Verify your Gmail', s3Sub: 'Enter the 6-digit verification code sent to your Gmail.',
+          bizLabel: 'Business Name', mobileLabel: 'Mobile', catLabel: 'Category',
+          catPlaceholder: 'Select category', gmailLabel: 'Owner Gmail', otpLabel: '6-digit Gmail code',
+          otpSentHint: 'Check your Gmail inbox', resendBtn: 'Resend code',
+          nextBtn: 'Continue →', backBtn: '← Back',
+          submitBtn: 'Send 6-Digit Code', verifyBtn: 'Verify & Create Account',
           haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
           doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In',
           trialBanner: '${trialDays}-Day Free Trial · No card required',
           trialBannerSub: 'Full cloud backup, POS, stock & branded invoices',
-          tryDemo: 'Try Live Demo (No sign-up needed) →'
+          tryDemo: 'Try Live Demo →',
+          stepFmt: function (n) { return 'Step ' + n + ' of 3'; }
         },
         bn: {
           brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
           tabSignIn: 'সাইন ইন', tabRegister: 'রেজিস্ট্রেশন', heading: 'নতুন অ্যাকাউন্ট',
-          sub: 'নিবন্ধনের জন্য জিমেইলে ৬ সংখ্যার কোড যাচাই করুন।', bizLabel: 'ব্যবসার নাম',
-          mobileLabel: 'মোবাইল নম্বর', catLabel: 'ব্যবসার ধরন', catPlaceholder: 'ধরন নির্বাচন করুন',
-          gmailLabel: 'মালিকের জিমেইল', otpLabel: '৬ সংখ্যার জিমেইল কোড', otpSentHint: 'আপনার জিমেইল ইনবক্স দেখুন',
-          resendBtn: 'আবার কোড পাঠান', submitBtn: 'অ্যাকাউন্ট খুলুন', verifyBtn: 'যাচাই ও অ্যাকাউন্ট খুলুন',
+          sub: 'প্রথমে আপনার মোবাইল নম্বর ও জিমেইল লিখুন।',
+          s2Heading: 'আপনার ব্যবসার তথ্য', s2Sub: 'দোকানের নাম ও ব্যবসার ধরন নির্বাচন করুন।',
+          s3Heading: 'জিমেইল কোড যাচাই', s3Sub: 'জিমেইলে পাঠানো ৬ সংখ্যার কোড লিখুন।',
+          bizLabel: 'ব্যবসার নাম', mobileLabel: 'মোবাইল নম্বর', catLabel: 'ব্যবসার ধরন',
+          catPlaceholder: 'ধরন নির্বাচন করুন', gmailLabel: 'মালিকের জিমেইল', otpLabel: '৬ সংখ্যার জিমেইল কোড',
+          otpSentHint: 'আপনার জিমেইল ইনবক্স দেখুন', resendBtn: 'আবার কোড পাঠান',
+          nextBtn: 'পরবর্তী →', backBtn: '← পেছনে',
+          submitBtn: '৬ সংখ্যার কোড পাঠান', verifyBtn: 'যাচাই ও অ্যাকাউন্ট খুলুন',
           haveAccount: 'আগেই অ্যাকাউন্ট আছে? সাইন ইন করুন', doneTitle: 'আবেদন জমা হয়েছে',
           doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান',
           trialBanner: '১৫ দিনের ফ্রি ট্রায়াল · কোনো কার্ড লাগবে না',
           trialBannerSub: 'পূর্ণ ক্লাউড ব্যাকআপ, পিওএস, স্টক ও ব্র্যান্ডেড ইনভয়েস',
-          tryDemo: 'লাইভ ডেমো চালিয়ে দেখুন (সাইন-আপ ছাড়াই) →'
+          tryDemo: 'লাইভ ডেমো দেখুন →',
+          stepFmt: function (n) { return 'ধাপ ' + ['০','১','২','৩'][n] + '/৩'; }
         }
       };
       var activeLang = 'en';
+
+      function showError(msg) { err.textContent = msg; err.hidden = !msg; }
+      function showInfo(msg) { info.textContent = msg; info.hidden = !msg; }
+
+      function applyStepHeader() {
+        var copy = dict[activeLang];
+        stepLabel.textContent = copy.stepFmt(currentStep);
+        stepLabel.setAttribute('data-step-indicator', String(currentStep));
+        if (currentStep === 1) {
+          headingEl.textContent = copy.heading;
+          subEl.textContent = copy.sub;
+        } else if (currentStep === 2) {
+          headingEl.textContent = copy.s2Heading;
+          subEl.textContent = copy.s2Sub;
+        } else {
+          headingEl.textContent = copy.s3Heading;
+          subEl.textContent = gmailInput.value.trim()
+            ? (activeLang === 'bn'
+                ? gmailInput.value.trim().toLowerCase() + '-এ পাঠানো ৬ সংখ্যার কোড লিখুন।'
+                : 'Enter the 6-digit code sent to ' + gmailInput.value.trim().toLowerCase() + '.')
+            : copy.s3Sub;
+        }
+        document.querySelectorAll('[data-step-dot]').forEach(function (dot) {
+          var n = Number(dot.getAttribute('data-step-dot'));
+          dot.classList.toggle('is-active', n === currentStep);
+          dot.classList.toggle('is-done', n < currentStep);
+        });
+      }
+
+      function goToStep(step) {
+        currentStep = step;
+        step1.hidden = step !== 1;
+        step2.hidden = step !== 2;
+        otpWrap.hidden = step !== 3;
+        applyStepHeader();
+        if (step === 1) mobileInput.focus();
+        else if (step === 2) businessInput.focus();
+        else if (step === 3) { syncOtpSlots(); otpInput.focus(); }
+      }
+
+      function validateStep1() {
+        var mobile = normalizeBdMobile(mobileInput.value);
+        var gmail = gmailInput.value.trim();
+        if (!/^01[3-9]\\d{8}$/.test(mobile)) {
+          showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
+          mobileInput.focus();
+          return false;
+        }
+        if (!/@gmail\\.com$/i.test(gmail)) {
+          showError('Enter a valid @gmail.com address.');
+          gmailInput.focus();
+          return false;
+        }
+        if (gmail.indexOf('+') !== -1) {
+          showError('Enter your primary @gmail.com address without "+" aliases.');
+          gmailInput.focus();
+          return false;
+        }
+        showError('');
+        return true;
+      }
+
+      nextBtn.addEventListener('click', function () {
+        showInfo('');
+        if (!validateStep1()) return;
+        goToStep(2);
+      });
+      back1Btn.addEventListener('click', function () {
+        showError('');
+        showInfo('');
+        goToStep(1);
+      });
+      back2Btn.addEventListener('click', function () {
+        showError('');
+        showInfo('');
+        otpChallengeToken = '';
+        otpInput.value = '';
+        syncOtpSlots();
+        goToStep(2);
+      });
+
       document.querySelectorAll('[data-lang]').forEach(function (el) {
         el.addEventListener('click', function () {
           activeLang = el.dataset.lang === 'bn' ? 'bn' : 'en';
@@ -469,9 +623,11 @@ export function renderPublicSignupHtml({
           document.documentElement.lang = activeLang;
           document.querySelectorAll('[data-i18n]').forEach(function (node) {
             var k = node.dataset.i18n;
-            if (k && copy[k] && !(node === resendBtn && resendRemaining > 0)) node.textContent = copy[k];
+            if (k && typeof copy[k] === 'string' && !(node === resendBtn && resendRemaining > 0)) {
+              node.textContent = copy[k];
+            }
           });
-          btn.textContent = otpChallengeToken ? copy.verifyBtn : copy.submitBtn;
+          applyStepHeader();
           document.querySelectorAll('[data-lang]').forEach(function (b) {
             var on = b.dataset.lang === activeLang;
             b.classList.toggle('is-active', on);
@@ -479,9 +635,6 @@ export function renderPublicSignupHtml({
           });
         });
       });
-
-      function showError(msg) { err.textContent = msg; err.hidden = !msg; }
-      function showInfo(msg) { info.textContent = msg; info.hidden = !msg; }
 
       async function requestOtp(payload) {
         var reqBody = {
@@ -530,9 +683,9 @@ export function renderPublicSignupHtml({
       resendBtn.addEventListener('click', async function () {
         if (resendRemaining > 0) return;
         showError('');
-        var gmail = document.getElementById('signup-gmail').value.trim();
-        var mobile = normalizeBdMobile(document.getElementById('signup-mobile').value);
-        var businessName = document.getElementById('signup-business').value.trim();
+        var gmail = gmailInput.value.trim();
+        var mobile = normalizeBdMobile(mobileInput.value);
+        var businessName = businessInput.value.trim();
         if (!/@gmail\\.com$/i.test(gmail)) return showError('Enter a valid @gmail.com address.');
         resendBtn.disabled = true;
         try {
@@ -559,11 +712,17 @@ export function renderPublicSignupHtml({
         event.preventDefault();
         showError('');
         showInfo('');
+        if (currentStep === 1) {
+          if (validateStep1()) goToStep(2);
+          return;
+        }
+        if (!validateStep1()) { goToStep(1); return; }
+
         var payload = {
-          businessName: document.getElementById('signup-business').value.trim(),
-          businessCategory: document.getElementById('signup-category').value.trim(),
-          gmail: document.getElementById('signup-gmail').value.trim(),
-          mobile: normalizeBdMobile(document.getElementById('signup-mobile').value)
+          businessName: businessInput.value.trim(),
+          businessCategory: categorySelect.value.trim(),
+          gmail: gmailInput.value.trim(),
+          mobile: normalizeBdMobile(mobileInput.value)
         };
         var trialAttr = Number(form.getAttribute('data-trial-days') || 0);
         if (Number.isInteger(trialAttr) && trialAttr >= 1 && trialAttr <= 90) {
@@ -573,24 +732,29 @@ export function renderPublicSignupHtml({
         if (srcAttr) {
           payload.source = srcAttr;
         }
-        if (payload.businessName.length < 2) return showError('Enter your business name (at least 2 characters).');
-        if (!payload.businessCategory) return showError('Select a business category.');
-        if (!/@gmail\\.com$/i.test(payload.gmail)) return showError('Enter a valid @gmail.com address.');
-        if (payload.gmail.indexOf('+') !== -1) return showError('Enter your primary @gmail.com address without "+" aliases.');
-        if (!/^01[3-9]\\d{8}$/.test(payload.mobile)) return showError('Enter a valid Bangladeshi mobile number (01XXXXXXXXX).');
+        if (payload.businessName.length < 2) {
+          showError('Enter your business name (at least 2 characters).');
+          businessInput.focus();
+          return;
+        }
+        if (!payload.businessCategory) {
+          showError('Select a business category.');
+          categorySelect.focus();
+          return;
+        }
 
-        btn.disabled = true;
-        btn.textContent = activeLang === 'bn' ? 'অপেক্ষা করুন…' : 'Please wait…';
+        var activeBtn = currentStep === 3 ? verifyBtn : btn;
+        activeBtn.disabled = true;
+        activeBtn.textContent = activeLang === 'bn' ? 'অপেক্ষা করুন…' : 'Please wait…';
         try {
-          if (!otpChallengeToken) {
+          if (currentStep === 2 || !otpChallengeToken) {
             var otpRes = await requestOtp(payload);
             if (otpRes.ok && otpRes.data && otpRes.data.data && otpRes.data.data.challengeToken) {
               otpChallengeToken = otpRes.data.data.challengeToken;
-              otpWrap.hidden = false;
-              syncOtpSlots();
+              otpInput.value = '';
+              goToStep(3);
               showInfo('6-digit code sent to ' + payload.gmail);
               startResendCooldown(60);
-              otpInput.focus();
               return;
             }
             if (otpRes.data && otpRes.data.otpProviderDisabled === true) {
@@ -608,7 +772,9 @@ export function renderPublicSignupHtml({
           showError('Network error. Please try again.');
         } finally {
           btn.disabled = false;
-          btn.textContent = otpChallengeToken ? dict[activeLang].verifyBtn : dict[activeLang].submitBtn;
+          verifyBtn.disabled = false;
+          btn.textContent = dict[activeLang].submitBtn;
+          verifyBtn.textContent = dict[activeLang].verifyBtn;
         }
       });
     })();
