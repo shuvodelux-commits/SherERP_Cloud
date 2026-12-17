@@ -28,23 +28,9 @@ import {
   resolveShopDbBinding,
 } from '../provisioning/shop-provisioning-router.js';
 import { bootstrapPoolShopDatabase } from '../provisioning/shop-pool-bootstrap.js';
+import { BD_BUSINESS_CATEGORIES } from '../modules/business-type-presets.js';
 
-export const BD_BUSINESS_CATEGORIES = Object.freeze([
-  'Hardware & Sanitary',
-  'Electronics & Mobile',
-  'Garments & Fashion',
-  'Grocery / Super Shop',
-  'Pharmacy & Medicine',
-  'Tiles & Ceramics',
-  'Cosmetics & Stationery',
-  'Computer & IT',
-  'Furniture & Timber',
-  'Auto Parts & Workshop',
-  'Restaurant / Bakery & Sweets',
-  'Agro & Feed',
-  'Wholesale / Trading',
-  'Other',
-]);
+export { BD_BUSINESS_CATEGORIES };
 
 const CATEGORY_SET = new Set(BD_BUSINESS_CATEGORIES);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -277,6 +263,8 @@ export async function approveBusinessSignup(
           identitySql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.identitySql,
           schemaSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.schemaSql,
           upgradeSql: env.SHOP_BOOTSTRAP_MIGRATION_SQL.upgradeSql || [],
+          businessName: signup.business_name,
+          businessCategory: signup.business_category,
         });
         const readyRow = await controlDb.prepare(`
           UPDATE platform_shop_provisioning

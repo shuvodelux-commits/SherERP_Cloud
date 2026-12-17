@@ -4,12 +4,16 @@ import { FormField } from '../fields/FormField';
 import { SearchSelect } from '../../SearchSelect';
 import { SectionHeading } from '../fields/SectionHeading';
 import { useFormCopy } from '../../../hooks/useFormCopy';
+import { useTenantSettings } from '../../../settings/TenantSettingsProvider';
+import { getBusinessProfilePreset } from '../../../settings/businessProfiles';
 import type { AddProductForm } from './useAddProductForm';
 
 const control = 'h-[var(--ctl-h)] text-[length:var(--ctl-fs)]';
 
 export function ProductDetailsSection({ form }: { form: AddProductForm }) {
   const { t } = useFormCopy();
+  const { state } = useTenantSettings();
+  const profilePreset = getBusinessProfilePreset(state.sections.business.businessCategory);
   const { draft, set, errors, isEdit } = form;
   const isStock = draft.kind === 'Stock';
   const [autoFocusName] = useState(
@@ -29,7 +33,9 @@ export function ProductDetailsSection({ form }: { form: AddProductForm }) {
               id="pf-name"
               value={draft.name}
               onChange={(event) => set('name', event.target.value)}
-              placeholder={isStock ? t('e.g. LED Bulb 12W', 'যেমন LED Bulb 12W') : t('e.g. Ceiling Fan Installation', 'যেমন Ceiling Fan Installation')}
+              placeholder={isStock
+                ? t(profilePreset.placeholders.productNameEn, profilePreset.placeholders.productNameEn)
+                : t(profilePreset.placeholders.serviceNameEn, profilePreset.placeholders.serviceNameEn)}
               autoFocus={autoFocusName}
               autoComplete="off"
               aria-required="true"
@@ -49,7 +55,7 @@ export function ProductDetailsSection({ form }: { form: AddProductForm }) {
               lang="bn"
               value={draft.nameBn}
               onChange={(event) => set('nameBn', event.target.value)}
-              placeholder={isStock ? 'যেমন এলইডি বাল্ব ১২ ওয়াট' : 'যেমন সিলিং ফ্যান লাগানো'}
+              placeholder={isStock ? profilePreset.placeholders.productNameBn : profilePreset.placeholders.serviceNameBn}
               autoComplete="off"
               aria-describedby="pf-nameBn-msg"
               className={control + ' font-bn'}

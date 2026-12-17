@@ -9,6 +9,12 @@ import {
   projectInvoiceDesignBootstrap,
 } from '../modules/settings-invoice-bootstrap-read.js';
 import { planSettingsUpdate } from '../modules/settings-update-preflight.js';
+import {
+  BUSINESS_PROFILE_V1_KEY,
+  normalizeHisabiqBusinessProfileV1,
+} from '../modules/business-type-presets.js';
+
+export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
 
 const MAX_SETTINGS_ROWS = 256;
 const LOGO_KEY = 'Invoice Logo Data URI';
@@ -241,4 +247,14 @@ export async function saveOwnerDashboardLayoutV1(scope, { token, layout } = {}) 
   ]);
   if (res.status !== 'saved') return res;
   return { status: 'saved', layout: checked.value };
+}
+
+export async function saveOwnerBusinessProfileV1(scope, { token, profile } = {}) {
+  const checked = normalizeHisabiqBusinessProfileV1(profile);
+  if (!checked.ok) return { status: 'invalid', message: checked.message };
+  const res = await applySettingsWrites(scope, token, [
+    { key: BUSINESS_PROFILE_V1_KEY, value: JSON.stringify(checked.value) },
+  ]);
+  if (res.status !== 'saved') return res;
+  return { status: 'saved', profile: checked.value };
 }

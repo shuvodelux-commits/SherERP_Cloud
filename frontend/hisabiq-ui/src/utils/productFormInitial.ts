@@ -52,14 +52,19 @@ const blankDraft: ProductDraft = {
 
 
 export function initialProductDraft(defaults: ProductSettings, product?: Product | null): ProductDraft {
-  if (!product) return {
-    ...blankDraft, unitLevels: [], photos: [], unit: defaults.defaultUnit,
-    buyUnit: defaults.defaultUnit, sellUnit: defaults.defaultUnit, openingUnit: defaults.defaultUnit,
-    minUnit: defaults.defaultUnit, stockViewUnit: defaults.defaultUnit,
-    warrantyEnabled: defaults.warranty, warrantyDuration: String(defaults.warrantyMonths),
-    serialTracking: defaults.serial, expiryEnabled: defaults.expiry,
-    expiryWarningDays: String(defaults.expiryDays), allocationMethod: defaults.allocation
-  };
+  if (!product) {
+    const unit = defaults.defaultUnit || 'Pcs';
+    const tileEligible = /^(pcs|pc|piece|pieces|sqft|sq\.?ft|box)$/i.test(unit.trim());
+    return {
+      ...blankDraft, unitLevels: [], photos: [], unit,
+      buyUnit: unit, sellUnit: unit, openingUnit: unit,
+      minUnit: unit, stockViewUnit: unit,
+      warrantyEnabled: defaults.warranty, warrantyDuration: String(defaults.warrantyMonths),
+      serialTracking: defaults.serial, expiryEnabled: defaults.expiry,
+      expiryWarningDays: String(defaults.expiryDays), allocationMethod: defaults.allocation,
+      tileEnabled: Boolean(defaults.tileByDefault && tileEligible),
+    };
+  }
   const relations = product.unitRelations ?? (product.altUnit ? [{ leftUnit: product.altUnit.unit, rightUnit: product.unit, quantity: product.altUnit.factor }] : []);
   return {
     ...blankDraft, kind: product.kind ?? 'Stock', name: product.name, nameBn: product.nameBn ?? '',

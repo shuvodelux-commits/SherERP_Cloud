@@ -14,6 +14,10 @@
  *   5. Verifies `shop_identity` and `shop_owner_write_grant` before returning ready.
  */
 import { runChunkedShopMigrations } from './shop-provisioning-router.js';
+import {
+  BUSINESS_PROFILE_V1_KEY,
+  buildInitialBusinessProfileV1,
+} from '../modules/business-type-presets.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -169,6 +173,8 @@ export async function bootstrapPoolShopDatabase({
   schemaSql,
   upgradeSql = [],
   chunkSize = 30,
+  businessName = '',
+  businessCategory = '',
 } = {}) {
   if (typeof shopDb?.prepare !== 'function' || typeof shopDb?.batch !== 'function') {
     throw new TypeError('SHOP_DB_BINDING_REQUIRED');
@@ -258,6 +264,31 @@ export async function bootstrapPoolShopDatabase({
   ).first();
   if (!grantRow) {
     throw new Error('SHOP_WRITE_GRANT_VERIFICATION_FAILED');
+  }
+
+  // 5. Idempotently seed initial business name and business-type defaults on fresh shops
+  const cleanName = typeof businessName === 'string' ? businessName.trim() : '';
+  const cleanCategory = typeof businessCategory === 'string' ? businessCategory.trim() : '';
+  if (!alreadyInitialized && (cleanName || cleanCategory)) {
+    const seedStmts = [];
+    if (cleanName) {
+      seedStmts.push(
+        shopDb.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)')
+          .bind('Shop Name', cleanName),
+      );
+    }
+    if (cleanCategory) {
+      const profile = buildInitialBusinessProfileV1(cleanCategory);
+      seedStmts.push(
+        shopDb.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)')
+          .bind(BUSINESS_PROFILE_V1_KEY, JSON.stringify(profile)),
+      );
+    }
+    if (seedStmts.length > 0) {
+      await shopDb.batch(seedStmts);
+      executedStatements += seedStmts.length;
+      batches += 1;
+    }
   }
 
   return {
