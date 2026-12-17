@@ -4,20 +4,24 @@ import {
   CheckCircle2,
   Cloud,
   Gift,
+  Lock,
+  LogOut,
   RotateCcw,
   Sparkles,
   Store,
   X,
 } from 'lucide-react';
-import { DEMO_SHOP_CATEGORIES, getDemoShopPreset } from '../../data/demoShopPresets';
+import { getDemoShopPreset } from '../../data/demoShopPresets';
 import { applyDemoShopPreset } from '../../utils/applyDemoShopPreset';
 import {
   DEMO_PROFILE_CHANGED_EVENT,
   DEMO_VALUE_STEPS,
   buildDemoTrialSignupUrl,
   dismissDemoBackupNudge,
+  logoutLockedDemoSession,
   markDemoStepDone,
   readDemoShopProfile,
+  readLockedDemoSessionFromMeta,
   recordDemoAction,
   resetDemoSandbox,
   resolveDemoCategoryFromSearch,
@@ -37,17 +41,22 @@ export function DemoModeBanner() {
   }).env;
   const baseSignupUrl = resolveDemoSignupUrl(env?.VITE_HISABIQ_DEMO_SIGNUP_URL);
 
+  const lockedSession = readLockedDemoSessionFromMeta();
   const [profile, setProfile] = useState<DemoShopProfile | null>(() => readDemoShopProfile());
+  const isLocked = Boolean(lockedSession || profile?.locked);
+
   const [regOpen, setRegOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+    if (isLocked || typeof window === 'undefined') return false;
     const urlCat = resolveDemoCategoryFromSearch(window.location.search);
     return !urlCat && !readDemoShopProfile();
   });
   const [trialOpen, setTrialOpen] = useState(false);
 
-  const activeCategory: DemoShopCategoryId = profile?.category ?? 'hardware';
+  const activeCategory: DemoShopCategoryId = lockedSession?.category ?? profile?.category ?? 'hardware';
   const activePreset = getDemoShopPreset(activeCategory);
-  const activeShopName = profile?.shopName || activePreset.defaultShopName;
+  const activeShopName = lockedSession?.shopName || profile?.shopName || activePreset.defaultShopName;
+  const activeOwnerName = lockedSession?.ownerName || profile?.ownerName || activePreset.defaultOwnerName;
+  const gmailMasked = lockedSession?.gmailMasked || profile?.gmailMasked || '';
 
   useEffect(() => {
     const syncProfile = () => setProfile(readDemoShopProfile());
@@ -70,25 +79,35 @@ export function DemoModeBanner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
 
-  const handleCategorySwitch = (nextCategory: DemoShopCategoryId) => {
-    const nextPreset = getDemoShopPreset(nextCategory);
-    const updated = applyDemoShopPreset({
-      category: nextCategory,
-      shopName: nextPreset.defaultShopName,
-      ownerName: nextPreset.defaultOwnerName,
-    });
-    setProfile(updated);
-  };
-
   const handleLaunchCustomDemo = (input: {
     category: DemoShopCategoryId;
     shopName: string;
     ownerName: string;
   }) => {
+    if (isLocked) return;
     const updated = applyDemoShopPreset(input);
     setProfile(updated);
     setRegOpen(false);
     navigate('/app/dashboard');
+  };
+
+  const handleResetDemo = () => {
+    if (isLocked) {
+      // Reset local edits strictly within the same verified single shop category
+      const fresh = applyDemoShopPreset({
+        category: activeCategory,
+        shopName: activeShopName,
+        ownerName: activeOwnerName,
+        locked: true,
+        gmailMasked,
+        mobileMasked: lockedSession?.mobileMasked || profile?.mobileMasked,
+        resetProgress: true,
+      });
+      setProfile(fresh);
+      navigate('/app/dashboard');
+      return;
+    }
+    resetDemoSandbox();
   };
 
   const handleDismissNudge = () => {
@@ -124,31 +143,31 @@ export function DemoModeBanner() {
               <span>Interactive Demo</span>
             </span>
 
-            <label className="inline-flex items-center gap-1.5">
-              <span className="sr-only">Switch demo shop category</span>
-              <select
-                aria-label="Switch demo shop category"
-                data-demo-category-select=""
-                value={activeCategory}
-                onChange={(e) => handleCategorySwitch(e.target.value as DemoShopCategoryId)}
-                className="h-7 rounded-full border border-inverse-foreground/25 bg-inverse px-2.5 text-[11px] font-medium text-inverse-foreground focus:outline-none focus:ring-2 focus:ring-inverse-foreground/50"
-              >
-                {DEMO_SHOP_CATEGORIES.map((cat) => (
-                  <option key={cat.id} value={cat.id} className="bg-card text-ink">
-                    {cat.label} ({cat.highlightBadge})
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <button
-              type="button"
-              onClick={() => setRegOpen(true)}
-              className="hidden h-7 items-center gap-1 rounded-full border border-inverse-foreground/20 px-2.5 text-[11px] font-medium text-inverse-foreground/90 transition-colors hover:bg-inverse-foreground/10 sm:inline-flex"
+            <span
+              data-demo-locked-category={activeCategory}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-inverse-foreground/25 bg-inverse-foreground/10 px-2.5 text-[11px] font-medium text-inverse-foreground"
             >
-              <Store className="size-3" aria-hidden="true" />
-              <span>Customize shop</span>
-            </button>
+              <Lock className="size-3 shrink-0 text-teal-300" aria-hidden="true" />
+              <span>{activePreset.meta.label}</span>
+              <span className="hidden opacity-75 sm:inline">· {activePreset.meta.highlightBadge}</span>
+            </span>
+
+            {gmailMasked && (
+              <span className="hidden text-[11px] text-inverse-foreground/75 xl:inline">
+                {gmailMasked}
+              </span>
+            )}
+
+            {!isLocked && (
+              <button
+                type="button"
+                onClick={() => setRegOpen(true)}
+                className="hidden h-7 items-center gap-1 rounded-full border border-inverse-foreground/20 px-2.5 text-[11px] font-medium text-inverse-foreground/90 transition-colors hover:bg-inverse-foreground/10 sm:inline-flex"
+              >
+                <Store className="size-3" aria-hidden="true" />
+                <span>Customize shop</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -166,12 +185,23 @@ export function DemoModeBanner() {
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              onClick={() => resetDemoSandbox()}
+              onClick={handleResetDemo}
               className="inline-flex h-7 items-center gap-1.5 rounded-full border border-inverse-foreground/25 px-2.5 text-[11px] font-medium text-inverse-foreground transition-colors hover:bg-inverse-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inverse-foreground/60"
             >
               <RotateCcw className="size-3" aria-hidden="true" />
               <span className="hidden sm:inline">Reset demo</span>
             </button>
+            {isLocked && (
+              <button
+                type="button"
+                data-demo-logout-btn=""
+                onClick={() => void logoutLockedDemoSession()}
+                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-inverse-foreground/25 px-2.5 text-[11px] font-medium text-inverse-foreground transition-colors hover:bg-inverse-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inverse-foreground/60"
+              >
+                <LogOut className="size-3" aria-hidden="true" />
+                <span className="hidden sm:inline">Sign out</span>
+              </button>
+            )}
             <button
               type="button"
               data-demo-open-trial=""
@@ -218,21 +248,23 @@ export function DemoModeBanner() {
         )}
       </div>
 
-      <DemoRegistrationModal
-        open={regOpen}
-        initialCategory={activeCategory}
-        initialShopName={profile?.shopName ?? ''}
-        initialOwnerName={profile?.ownerName ?? ''}
-        canDismiss={true}
-        onClose={() => {
-          if (!profile) {
-            const fallback = applyDemoShopPreset({ category: activeCategory });
-            setProfile(fallback);
-          }
-          setRegOpen(false);
-        }}
-        onLaunch={handleLaunchCustomDemo}
-      />
+      {!isLocked && (
+        <DemoRegistrationModal
+          open={regOpen}
+          initialCategory={activeCategory}
+          initialShopName={profile?.shopName ?? ''}
+          initialOwnerName={profile?.ownerName ?? ''}
+          canDismiss={true}
+          onClose={() => {
+            if (!profile) {
+              const fallback = applyDemoShopPreset({ category: activeCategory });
+              setProfile(fallback);
+            }
+            setRegOpen(false);
+          }}
+          onLaunch={handleLaunchCustomDemo}
+        />
+      )}
 
       <DemoTrialModal
         open={trialOpen}
