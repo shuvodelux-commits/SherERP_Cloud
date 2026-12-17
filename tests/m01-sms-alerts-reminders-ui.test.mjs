@@ -223,10 +223,11 @@ test('SMS Alerts UI wiring: SmsAlertsHub, SmsReminderDialog, SmsAlertsCenter, Pa
   assert.match(hubSrc, /Lender/);
   assert.match(hubSrc, /data-sms-alerts-hub/);
 
-  // Quick-send dialog supports native SMS, queue for provider, copy, and segment count
+  // Quick-send dialog supports native SMS, queue for provider, copy, segment count, and live gateway self-hydration
   assert.match(dialogSrc, /buildNativeSmsUrl/);
   assert.match(dialogSrc, /countSmsSegments/);
   assert.match(dialogSrc, /appendSmsOutboxEntry/);
+  assert.match(dialogSrc, /fetchSherErpSmsBootstrap/);
   assert.match(dialogSrc, /data-sms-reminder-dialog/);
 
   // Center page wraps Hub + Automation Rules and exports ErpNotifications for App.tsx
@@ -241,4 +242,35 @@ test('SMS Alerts UI wiring: SmsAlertsHub, SmsReminderDialog, SmsAlertsCenter, Pa
 
   // Route preloader points notifications route to SmsAlertsCenter
   assert.match(preloadSrc, /SmsAlertsCenter/);
+});
+
+test('1-tap SMS Reminder wiring in PartyDetail, PartyDetailResponsive & Finance Borrower/Lender dialogs', () => {
+  const partyDetailSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/parties/PartyDetail.tsx', import.meta.url),
+    'utf8',
+  );
+  const partyResponsiveSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/parties/PartyDetailResponsive.tsx', import.meta.url),
+    'utf8',
+  );
+  const financeDialogsSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/finance/FinanceRecordDialogs.tsx', import.meta.url),
+    'utf8',
+  );
+
+  // Desktop & responsive PartyDetail expose 1-tap SMS Reminder buttons and remove legacy disabled SMS copy
+  assert.match(partyDetailSrc, /SmsReminderDialog/);
+  assert.match(partyDetailSrc, /data-testid="party-detail-sms-btn"/);
+  assert.doesNotMatch(partyDetailSrc, /SMS service is not connected/);
+
+  assert.match(partyResponsiveSrc, /SmsReminderDialog/);
+  assert.match(partyResponsiveSrc, /data-testid="party-detail-sms-btn"/);
+  assert.match(partyResponsiveSrc, /data-testid="party-detail-mobile-sms-btn"/);
+  assert.doesNotMatch(partyResponsiveSrc, /SMS service is not connected/);
+
+  // Finance Borrower/Lender transaction & people manager dialogs expose 1-tap SMS Reminder buttons
+  assert.match(financeDialogsSrc, /SmsReminderDialog/);
+  assert.match(financeDialogsSrc, /data-testid="finance-tx-sms-btn"/);
+  assert.match(financeDialogsSrc, /data-testid="finance-person-sms-btn"/);
+  assert.match(financeDialogsSrc, /txRole === 'Borrower' \|\| txRole === 'Lender'/);
 });

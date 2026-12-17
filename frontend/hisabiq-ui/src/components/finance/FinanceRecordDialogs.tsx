@@ -1,7 +1,7 @@
 import {sourceDeleteErrorCopy} from '../../deletion/errorCopy';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, BookOpen, Pencil, Plus, Power, Printer, RefreshCw, RotateCcw, Save, UserRoundCog } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, MessageSquare, Pencil, Plus, Power, Printer, RefreshCw, RotateCcw, Save, UserRoundCog } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
@@ -19,9 +19,12 @@ import {
   type FinanceTransaction,
   type FinanceTransactionType
 } from '../../data/financeAccounts';
+import { getPartyPreviewSnapshot } from '../../data/partyPreviewStore';
 import { taka } from '../../utils/currency';
 import { FinancePaymentSplitEditor, type FinancePaymentDraft } from './FinancePaymentSplitEditor';
 import { normalizeFinancePaymentSplits, financePaymentSplitsAreValid } from '../../utils/financePaymentDrafts';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
+import { SmsReminderDialog } from '../notifications/SmsReminderDialog';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {financeLabel} from '../../i18n/financeCopy';
 import {printReport} from '../../utils/reportOutput';
@@ -76,8 +79,10 @@ export function FinanceTransactionActionDialog({
   onReverse: (transaction: FinanceTransaction,reason:string) => void;
 }) {
   const {text,language}=useUiCopy();
+  const {state:tenant}=useTenantSettings();
   const [editing, setEditing] = useState(false);
   const [confirmReverse, setConfirmReverse] = useState(false);
+  const [smsOpen, setSmsOpen] = useState(false);
   const [reverseReason,setReverseReason]=useState('');
   const [reverseError,setReverseError]=useState('');
   const [type, setType] = useState<FinanceTransactionType>('Lender Credit');
@@ -89,6 +94,7 @@ export function FinanceTransactionActionDialog({
 
   useEffect(() => {
     if (!transaction) return;
+    setSmsOpen(false);
     setReverseReason('');setReverseError('');
     setEditing(initialMode === 'edit' && transaction.status === 'Active');
     setConfirmReverse(initialMode === 'reverse' && transaction.status === 'Active');
@@ -109,6 +115,14 @@ export function FinanceTransactionActionDialog({
 
   const meta = typeMeta[type];
   const opening = !!meta.opening;
+  const txRole = typeMeta[transaction.type]?.role;
+  const canSendSms = txRole === 'Borrower' || txRole === 'Lender';
+  const txPerson = people.find(
+    (person) => person.id === transaction.partyId || (Boolean(transaction.party) && person.name === transaction.party),
+  );
+  const biz = tenant.sections.business;
+  const shopName = language === 'Bangla' ? (biz.nameBn || biz.name || 'HisabIQ') : (biz.name || 'HisabIQ');
+  const shopPhone = biz.phone || '';
   const peopleOptions = people.filter((person) =>
     (person.id === transaction.partyId && type === transaction.type) ||
     (person.status === 'Active' && (!meta.role || person.roles.includes(meta.role))));
@@ -156,7 +170,8 @@ export function FinanceTransactionActionDialog({
     if(!printReport({title:transaction.id,language,subtitle:text('Finance transaction preview — verify source records.','টাকার লেনদেনের নমুনা — মূল তথ্য যাচাই করুন।'),headers:[text('Field','বিবরণ'),text('Value','তথ্য')],rows}))toast.error(text('Allow the print popup and try again.','প্রিন্ট উইন্ডো খুলে আবার চেষ্টা করুন।'));
   };
   return (
-    <Dialog open={!!transaction} onOpenChange={(open) => !open && onClose()}>
+    <>
+    <Dialog open={!!transaction && !smsOpen} onOpenChange={(open) => !open && !smsOpen && onClose()}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{editing ? text('Edit finance transaction','টাকার লেনদেন সংশোধন') : financeLabel(language,transaction.type)}</DialogTitle>
@@ -236,6 +251,11 @@ export function FinanceTransactionActionDialog({
             <Button variant="outline" onClick={() => setConfirmReverse(false)}>{text('Keep transaction','লেনদেন রাখুন')}</Button>
             <Button onClick={() => { try{onReverse(transaction,reverseReason);setConfirmReverse(false);}catch(e){setReverseError(sourceDeleteErrorCopy(e,text));} }}><RotateCcw className="size-4" /> {text('Confirm reverse','উল্টো করা নিশ্চিত করুন')}</Button>
           </> : <>
+            {canSendSms && (
+              <Button variant="outline" data-testid="finance-tx-sms-btn" onClick={() => setSmsOpen(true)}>
+                <MessageSquare className="size-4" /> {text('SMS Reminder','SMS রিমাইন্ডার')}
+              </Button>
+            )}
             <Button variant="outline" onClick={printTransaction}><Printer className="size-4" /> {text('Print','প্রিন্ট')}</Button>
             {transaction.status === 'Active' && <>
               <Button variant="outline" onClick={() => setEditing(true)}><Pencil className="size-4" /> {text('Edit','সংশোধন')}</Button>
@@ -246,6 +266,21 @@ export function FinanceTransactionActionDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    {canSendSms && (
+      <SmsReminderDialog
+        open={smsOpen}
+        onClose={() => setSmsOpen(false)}
+        businessName={shopName}
+        businessPhone={shopPhone}
+        partyId={transaction.partyId || transaction.party || transaction.id}
+        partyName={txPerson?.name || transaction.party || txRole}
+        partyPhone={txPerson?.phone}
+        role={txRole}
+        amount={transaction.amount}
+        initialLanguage={language === 'Bangla' ? 'bn' : 'en'}
+      />
+    )}
+    </>
   );
 }
 
@@ -540,11 +575,13 @@ export function FinancePeopleManagerDialog({
   onUpdate: (person: FinancePerson) => void;
 }) {
   const {text,language}=useUiCopy();
+  const {state:tenant}=useTenantSettings();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [description, setDescription] = useState('');
   const [roles, setRoles] = useState<FinancePersonRole[]>([initialRole]);
+  const [smsTarget, setSmsTarget] = useState<{ person: FinancePerson; role: 'Borrower' | 'Lender'; amount: number } | null>(null);
 
   const reset = () => {
     setEditingId(null);
@@ -552,10 +589,15 @@ export function FinancePeopleManagerDialog({
     setPhone('');
     setDescription('');
     setRoles([initialRole]);
+    setSmsTarget(null);
   };
 
   useEffect(() => { if (open) setRoles([initialRole]); }, [open, initialRole]);
   useEffect(() => { if (!open) reset(); }, [open]);
+
+  const biz = tenant.sections.business;
+  const shopName = language === 'Bangla' ? (biz.nameBn || biz.name || 'HisabIQ') : (biz.name || 'HisabIQ');
+  const shopPhone = biz.phone || '';
 
   const editing = people.find((person) => person.id === editingId);
   const startEdit = (person: FinancePerson) => {
@@ -579,7 +621,8 @@ export function FinancePeopleManagerDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <>
+    <Dialog open={open && !smsTarget} onOpenChange={(nextOpen) => { if (!smsTarget) onOpenChange(nextOpen); }}>
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle><UserRoundCog className="mr-2 inline size-4" />{text('Finance people','হিসাবের ব্যক্তি')}</DialogTitle>
@@ -606,31 +649,73 @@ export function FinancePeopleManagerDialog({
           </div>
 
           <div className="max-h-80 divide-y divide-border overflow-auto">
-            {people.map((person) => (
-              <div key={person.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
-                <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink-50 text-xs font-semibold text-ink-600">
-                  {person.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-medium text-ink">{financePersonOptionLabel(person,people)}</p>
-                  <p className="text-[10.5px] text-ink-400">{person.phone || text('No phone','ফোন নম্বর নেই')}{person.description ? ' · ' + person.description : ''}</p>
+            {people.map((person) => {
+              const smsRole: 'Borrower' | 'Lender' | null = person.roles.includes('Borrower')
+                ? 'Borrower'
+                : person.roles.includes('Lender')
+                  ? 'Lender'
+                  : null;
+              return (
+                <div key={person.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-ink-50 text-xs font-semibold text-ink-600">
+                    {person.name.split(' ').map((part) => part[0]).join('').slice(0, 2)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-medium text-ink">{financePersonOptionLabel(person,people)}</p>
+                    <p className="text-[10.5px] text-ink-400">{person.phone || text('No phone','ফোন নম্বর নেই')}{person.description ? ' · ' + person.description : ''}</p>
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {person.roles.map((role) => <StatusBadge key={role} tone="neutral">{financeLabel(language,role)}</StatusBadge>)}
+                    <StatusBadge tone={person.status === 'Active' ? 'success' : 'neutral'} dot>{financeLabel(language,person.status)}</StatusBadge>
+                  </div>
+                  {smsRole && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      data-testid="finance-person-sms-btn"
+                      aria-label={`${text('SMS Reminder','SMS রিমাইন্ডার')} ${financePersonOptionLabel(person,people)}`}
+                      onClick={() => {
+                        const matched = getPartyPreviewSnapshot().parties.find(
+                          (p) => p.id === person.id || p.name.trim().toLowerCase() === person.name.trim().toLowerCase(),
+                        );
+                        setSmsTarget({
+                          person,
+                          role: smsRole,
+                          amount: Math.abs(Number(matched?.balance ?? 0)),
+                        });
+                      }}
+                    >
+                      <MessageSquare className="size-3.5" /> {text('SMS','SMS')}
+                    </Button>
+                  )}
+                  <Button variant="outline" size="sm" aria-label={`${text('Edit','সংশোধন')} ${financePersonOptionLabel(person,people)}`} onClick={() => startEdit(person)}><Pencil className="size-3.5" /> {text('Edit','সংশোধন')}</Button>
+                  <Button variant="outline" size="sm" aria-label={`${text(person.status === 'Active' ? 'Deactivate' : 'Activate',person.status === 'Active' ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন')} ${financePersonOptionLabel(person,people)}`} onClick={() => onUpdate({ ...person, status: person.status === 'Active' ? 'Inactive' : 'Active' })}>
+                    <Power className="size-3.5" /> {person.status === 'Active' ? text('Deactivate','নিষ্ক্রিয় করুন') : text('Activate','সক্রিয় করুন')}
+                  </Button>
                 </div>
-                <div className="flex flex-wrap gap-1">
-                  {person.roles.map((role) => <StatusBadge key={role} tone="neutral">{financeLabel(language,role)}</StatusBadge>)}
-                  <StatusBadge tone={person.status === 'Active' ? 'success' : 'neutral'} dot>{financeLabel(language,person.status)}</StatusBadge>
-                </div>
-                <Button variant="outline" size="sm" aria-label={`${text('Edit','সংশোধন')} ${financePersonOptionLabel(person,people)}`} onClick={() => startEdit(person)}><Pencil className="size-3.5" /> {text('Edit','সংশোধন')}</Button>
-                <Button variant="outline" size="sm" aria-label={`${text(person.status === 'Active' ? 'Deactivate' : 'Activate',person.status === 'Active' ? 'নিষ্ক্রিয় করুন' : 'সক্রিয় করুন')} ${financePersonOptionLabel(person,people)}`} onClick={() => onUpdate({ ...person, status: person.status === 'Active' ? 'Inactive' : 'Active' })}>
-                  <Power className="size-3.5" /> {person.status === 'Active' ? text('Deactivate','নিষ্ক্রিয় করুন') : text('Activate','সক্রিয় করুন')}
-                </Button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
         <DialogFooter><Button onClick={() => onOpenChange(false)}>{text('Done','সম্পন্ন')}</Button></DialogFooter>
       </DialogContent>
     </Dialog>
+    {smsTarget && (
+      <SmsReminderDialog
+        open={Boolean(smsTarget)}
+        onClose={() => setSmsTarget(null)}
+        businessName={shopName}
+        businessPhone={shopPhone}
+        partyId={smsTarget.person.id}
+        partyName={smsTarget.person.name}
+        partyPhone={smsTarget.person.phone}
+        role={smsTarget.role}
+        amount={smsTarget.amount}
+        initialLanguage={language === 'Bangla' ? 'bn' : 'en'}
+      />
+    )}
+    </>
   );
 }
 
