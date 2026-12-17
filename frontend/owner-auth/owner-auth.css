@@ -383,6 +383,32 @@ button.is-success {
 }
 .ghost-link:hover:not(:disabled) { text-decoration: underline; }
 
+.demo-entry {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+.demo-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(13, 124, 116, 0.28);
+  background: var(--primary-soft);
+  color: var(--primary-hover);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.demo-link:hover {
+  background: rgba(13, 124, 116, 0.16);
+  border-color: var(--primary);
+}
+
 .auth-divider {
   display: flex;
   align-items: center;

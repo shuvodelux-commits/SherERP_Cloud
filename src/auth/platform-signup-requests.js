@@ -3,7 +3,8 @@
  *
  * Flow:
  * 1. Public signup collects ONLY Gmail, valid BD mobile, Business Name, and
- *    Bangladeshi Business Category -> stored as `PENDING` in CONTROL_DB.
+ *    Bangladeshi Business Category (plus optional allowlisted Demo-to-Trial
+ *    funnel metadata `trialDays` and `source`) -> stored as `PENDING` in CONTROL_DB.
  * 2. TOTP-authenticated Super Admin reviews in Control Center and clicks Approve
  *    (or Reject).
  * 3. Approve atomically transitions signup -> `APPROVED`, reserves `shop_id`,
@@ -36,6 +37,15 @@ const CATEGORY_SET = new Set(BD_BUSINESS_CATEGORIES);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const NAME_RE = /^[^\u0000-\u001f\u007f]{2,120}$/u;
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
+const FUNNEL_SOURCE_RE = /^[a-z0-9_-]{1,40}$/;
+const FUNNEL_TABLE_DDL = `CREATE TABLE IF NOT EXISTS platform_signup_funnel_metadata (
+  signup_id TEXT PRIMARY KEY
+    REFERENCES platform_signup_requests(signup_id) ON DELETE RESTRICT
+    CHECK(length(signup_id) = 36),
+  trial_days INTEGER CHECK(trial_days IS NULL OR trial_days BETWEEN 1 AND 90),
+  source TEXT NOT NULL DEFAULT '' CHECK(length(source) <= 40),
+  created_at_ms INTEGER NOT NULL CHECK(created_at_ms > 0)
+) STRICT`;
 
 function hasBootstrapSql(env) {
   const bundle = env?.SHOP_BOOTSTRAP_MIGRATION_SQL;
@@ -46,12 +56,80 @@ function hasBootstrapSql(env) {
   );
 }
 
+function parseSignupInput(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const proto = Object.getPrototypeOf(input);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const requiredKeys = ['gmail', 'mobile', 'businessName', 'businessCategory'];
+  const allowedKeys = new Set([...requiredKeys, 'trialDays', 'source']);
+  const keys = Object.keys(input);
+  if (keys.some(k => !allowedKeys.has(k))) return null;
+  const core = {};
+  for (const key of requiredKeys) {
+    const desc = Object.getOwnPropertyDescriptor(input, key);
+    if (!desc || !Object.hasOwn(desc, 'value')) return null;
+    core[key] = desc.value;
+  }
+  const checkedCore = requestValues(core, requiredKeys);
+  if (!checkedCore) return null;
+
+  let trialDays = null;
+  if (Object.hasOwn(input, 'trialDays')) {
+    const desc = Object.getOwnPropertyDescriptor(input, 'trialDays');
+    if (!desc || !Object.hasOwn(desc, 'value')) return null;
+    if (desc.value !== null && desc.value !== undefined && desc.value !== '') {
+      const n = Number(desc.value);
+      if (!Number.isInteger(n) || n < 1 || n > 90) return null;
+      trialDays = n;
+    }
+  }
+
+  let source = '';
+  if (Object.hasOwn(input, 'source')) {
+    const desc = Object.getOwnPropertyDescriptor(input, 'source');
+    if (!desc || !Object.hasOwn(desc, 'value')) return null;
+    if (desc.value !== null && desc.value !== undefined && desc.value !== '') {
+      if (typeof desc.value !== 'string') return null;
+      const cleanSource = desc.value.trim().toLowerCase();
+      if (!FUNNEL_SOURCE_RE.test(cleanSource)) return null;
+      source = cleanSource;
+    }
+  }
+
+  return { ...checkedCore, trialDays, source };
+}
+
+async function persistSignupFunnelMetadata(controlDb, { signupId, trialDays, source, nowMs }) {
+  if (trialDays === null && !source) return;
+  try {
+    await controlDb.prepare(FUNNEL_TABLE_DDL).run();
+    await controlDb.prepare(`
+      INSERT OR REPLACE INTO platform_signup_funnel_metadata(
+        signup_id, trial_days, source, created_at_ms
+      ) VALUES (?, ?, ?, ?)
+    `).bind(signupId, trialDays, source, nowMs).run();
+  } catch {
+    // Non-fatal: core signup request is already persisted.
+  }
+}
+
+async function hasFunnelMetadataTable(controlDb) {
+  try {
+    const row = await controlDb.prepare(
+      `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'platform_signup_funnel_metadata' LIMIT 1`,
+    ).first();
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
 /** Public signup submission (no session required; caller must rate-limit / Turnstile-gate / OTP-verify). */
 export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now() } = {}) {
   if (typeof controlDb?.prepare !== 'function' || !Number.isSafeInteger(nowMs) || nowMs <= 0) {
     return { status: 'unavailable', message: 'Signup storage unavailable.' };
   }
-  const parsed = requestValues(input, ['gmail', 'mobile', 'businessName', 'businessCategory']);
+  const parsed = parseSignupInput(input);
   if (!parsed) {
     return { status: 'invalid', message: 'Provide gmail, mobile, businessName, and businessCategory.' };
   }
@@ -108,6 +186,14 @@ export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now(
   if (!inserted?.signup_id) {
     return { status: 'conflict', message: 'A signup with this Gmail or mobile already exists.' };
   }
+
+  await persistSignupFunnelMetadata(controlDb, {
+    signupId: inserted.signup_id,
+    trialDays: parsed.trialDays,
+    source: parsed.source,
+    nowMs,
+  });
+
   return {
     status: 'created',
     signupId: inserted.signup_id,
@@ -115,6 +201,8 @@ export async function submitBusinessSignup(controlDb, input, { nowMs = Date.now(
     mobileKey,
     businessName,
     businessCategory,
+    ...(parsed.trialDays !== null ? { trialDays: parsed.trialDays } : {}),
+    ...(parsed.source ? { source: parsed.source } : {}),
     message: 'Application submitted. Check your Gmail for administrator approval.',
   };
 }
@@ -130,27 +218,59 @@ export async function listBusinessSignups(controlDb, sessionToken, { statusFilte
 
   const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 200 ? limit : 50;
   const filter = ['PENDING', 'APPROVED', 'REJECTED'].includes(statusFilter) ? statusFilter : 'ALL';
-  const query = filter === 'ALL'
-    ? controlDb.prepare(`
-        SELECT signup_id AS signupId, gmail, mobile_key AS mobile, business_name AS businessName,
-               business_category AS businessCategory, status, shop_id AS shopId,
-               rejection_reason AS rejectionReason, created_at_ms AS createdAtMs,
-               reviewed_at_ms AS reviewedAtMs
-        FROM platform_signup_requests
-        ORDER BY created_at_ms DESC LIMIT ?
-      `).bind(safeLimit)
-    : controlDb.prepare(`
-        SELECT signup_id AS signupId, gmail, mobile_key AS mobile, business_name AS businessName,
-               business_category AS businessCategory, status, shop_id AS shopId,
-               rejection_reason AS rejectionReason, created_at_ms AS createdAtMs,
-               reviewed_at_ms AS reviewedAtMs
-        FROM platform_signup_requests
-        WHERE status = ?
-        ORDER BY created_at_ms DESC LIMIT ?
-      `).bind(filter, safeLimit);
+  const includeFunnel = await hasFunnelMetadataTable(controlDb);
+
+  const query = includeFunnel
+    ? (filter === 'ALL'
+      ? controlDb.prepare(`
+          SELECT r.signup_id AS signupId, r.gmail, r.mobile_key AS mobile, r.business_name AS businessName,
+                 r.business_category AS businessCategory, r.status, r.shop_id AS shopId,
+                 r.rejection_reason AS rejectionReason, r.created_at_ms AS createdAtMs,
+                 r.reviewed_at_ms AS reviewedAtMs,
+                 m.trial_days AS trialDays, COALESCE(m.source, '') AS source
+          FROM platform_signup_requests r
+          LEFT JOIN platform_signup_funnel_metadata m ON m.signup_id = r.signup_id
+          ORDER BY r.created_at_ms DESC LIMIT ?
+        `).bind(safeLimit)
+      : controlDb.prepare(`
+          SELECT r.signup_id AS signupId, r.gmail, r.mobile_key AS mobile, r.business_name AS businessName,
+                 r.business_category AS businessCategory, r.status, r.shop_id AS shopId,
+                 r.rejection_reason AS rejectionReason, r.created_at_ms AS createdAtMs,
+                 r.reviewed_at_ms AS reviewedAtMs,
+                 m.trial_days AS trialDays, COALESCE(m.source, '') AS source
+          FROM platform_signup_requests r
+          LEFT JOIN platform_signup_funnel_metadata m ON m.signup_id = r.signup_id
+          WHERE r.status = ?
+          ORDER BY r.created_at_ms DESC LIMIT ?
+        `).bind(filter, safeLimit))
+    : (filter === 'ALL'
+      ? controlDb.prepare(`
+          SELECT signup_id AS signupId, gmail, mobile_key AS mobile, business_name AS businessName,
+                 business_category AS businessCategory, status, shop_id AS shopId,
+                 rejection_reason AS rejectionReason, created_at_ms AS createdAtMs,
+                 reviewed_at_ms AS reviewedAtMs
+          FROM platform_signup_requests
+          ORDER BY created_at_ms DESC LIMIT ?
+        `).bind(safeLimit)
+      : controlDb.prepare(`
+          SELECT signup_id AS signupId, gmail, mobile_key AS mobile, business_name AS businessName,
+                 business_category AS businessCategory, status, shop_id AS shopId,
+                 rejection_reason AS rejectionReason, created_at_ms AS createdAtMs,
+                 reviewed_at_ms AS reviewedAtMs
+          FROM platform_signup_requests
+          WHERE status = ?
+          ORDER BY created_at_ms DESC LIMIT ?
+        `).bind(filter, safeLimit));
 
   const res = await query.all();
-  return { status: 'ok', signups: res?.results || [] };
+  return {
+    status: 'ok',
+    signups: (res?.results || []).map(row => ({
+      ...row,
+      trialDays: includeFunnel && row.trialDays != null ? Number(row.trialDays) : null,
+      source: includeFunnel && typeof row.source === 'string' ? row.source : '',
+    })),
+  };
 }
 
 /**

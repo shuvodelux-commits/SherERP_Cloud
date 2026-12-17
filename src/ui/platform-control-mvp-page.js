@@ -245,6 +245,21 @@ export function renderPlatformControlMvpHtml({
           cat.textContent = item.businessCategory;
           h2.appendChild(cat);
 
+          if (item.trialDays && Number(item.trialDays) > 0) {
+            var trialBadge = document.createElement('span');
+            trialBadge.className = 'badge teal';
+            trialBadge.textContent = item.trialDays + '-Day Free Trial';
+            h2.appendChild(document.createTextNode(' '));
+            h2.appendChild(trialBadge);
+          }
+          if (item.source) {
+            var srcBadge = document.createElement('span');
+            srcBadge.className = 'badge';
+            srcBadge.textContent = item.source === 'interactive-demo' ? 'From Demo' : item.source;
+            h2.appendChild(document.createTextNode(' '));
+            h2.appendChild(srcBadge);
+          }
+
           var meta = document.createElement('div');
           meta.className = 'meta';
           meta.textContent = item.gmail + ' · ' + item.mobile + ' · Status: ' + item.status + (item.shopId ? ' · Shop ID: ' + item.shopId : '');

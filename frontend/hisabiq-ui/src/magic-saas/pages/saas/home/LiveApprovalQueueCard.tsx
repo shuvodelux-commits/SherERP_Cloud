@@ -151,6 +151,16 @@ export function LiveApprovalQueueCard() {
                   <span className="rounded bg-ink-50 px-1.5 py-0.5 text-[11px] font-medium text-ink-600">
                     {item.businessCategory}
                   </span>
+                  {item.trialDays != null && item.trialDays > 0 ? (
+                    <span className="rounded bg-teal-50 px-1.5 py-0.5 text-[11px] font-semibold text-teal-800">
+                      {item.trialDays}-Day Free Trial
+                    </span>
+                  ) : null}
+                  {item.source ? (
+                    <span className="rounded bg-ink-50 px-1.5 py-0.5 text-[11px] font-medium text-ink-600">
+                      {item.source === 'interactive-demo' ? 'From Demo' : item.source}
+                    </span>
+                  ) : null}
                 </div>
                 <p className="mt-0.5 text-xs text-ink-500">
                   {item.gmail} · {item.mobile}

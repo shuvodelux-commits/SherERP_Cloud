@@ -3,6 +3,7 @@
  * Collects Business Name, Bangladeshi Business Category, Owner Gmail, and BD Mobile Number,
  * verifies 6-digit Gmail OTP via /api/owner/signup/otp/send when Resend/email provider is active,
  * supports optional Cloudflare Turnstile challenge + honeypot bot trap + 60s resend cooldown,
+ * forwards optional Demo-to-Trial metadata (`trialDays`, `source`),
  * then submits same-origin POST /api/owner/signup.
  */
 import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.js';
@@ -64,7 +65,7 @@ export function parseSignupPrefillParams(input, categories = BD_BUSINESS_CATEGOR
     .replace(/[\u0000-\u001F\u007F]/g, ' ')
     .trim()
     .slice(0, 120);
-  const category = resolveCategoryMatch(params.get('category'), categories);
+  const category = resolveCategoryMatch(params.get('category') ?? params.get('type'), categories);
   const rawTrial = String(params.get('trial') ?? '').trim().toLowerCase();
   const trialMatch = /^(\d{1,3})d?$/.exec(rawTrial);
   const parsedTrial = trialMatch ? Number(trialMatch[1]) : 0;
@@ -89,6 +90,8 @@ export function renderPublicSignupHtml({
   const trialDays = pre.trialDays ?? 15;
   const trialBannerHidden = pre.trialDays ? '' : ' hidden';
   const businessValueAttr = pre.shopName ? ` value="${escapeHtml(pre.shopName)}"` : '';
+  const formTrialAttr = pre.trialDays ? String(pre.trialDays) : '';
+  const formSourceAttr = escapeHtml(pre.source);
   const safeSiteKey = /^[A-Za-z0-9_-]{8,128}$/.test(String(turnstileSiteKey || '').trim())
     ? String(turnstileSiteKey).trim()
     : '';
@@ -227,6 +230,15 @@ export function renderPublicSignupHtml({
     .meta { margin-top:10px; padding-top:10px; border-top:1px solid var(--ok-line); font-size:13px; overflow-wrap:anywhere; }
     .footer-link { display:block; text-align:center; margin-top:14px; font-size:13px; color:var(--primary); text-decoration:none; font-weight:500; }
     .footer-link:hover { text-decoration:underline; }
+    .demo-row { margin-top:10px; text-align:center; }
+    .demo-link {
+      display:inline-flex; align-items:center; justify-content:center; gap:6px;
+      padding:6px 12px; border-radius:999px; border:1px solid rgba(13,124,116,.28);
+      background:var(--primary-soft); color:var(--primary-hover);
+      font-size:12.5px; font-weight:600; text-decoration:none;
+      transition:background-color 150ms ease, border-color 150ms ease;
+    }
+    .demo-link:hover { background:rgba(13,124,116,.16); border-color:var(--primary); }
     @media (max-width:767px) {
       body { display:block; padding:0; background:var(--surface); }
       .auth-shell { max-width:480px; margin-inline:auto; }
@@ -288,7 +300,7 @@ export function renderPublicSignupHtml({
             <span data-i18n="trialBanner">${trialDays}-Day Free Trial · No card required</span>
             <small data-i18n="trialBannerSub">Full cloud backup, POS, stock &amp; branded invoices · ১৫ দিনের ফ্রি ট্রায়াল</small>
           </div>
-          <form id="signup-form" novalidate>
+          <form id="signup-form" novalidate data-trial-days="${formTrialAttr}" data-signup-source="${formSourceAttr}">
             <div class="hp-field" aria-hidden="true">
               <label for="signup-website">Website</label>
               <input id="signup-website" name="website" type="text" tabindex="-1" autocomplete="off">
@@ -339,6 +351,9 @@ export function renderPublicSignupHtml({
           <p id="signup-info" class="info" role="status" aria-live="polite" hidden></p>
           <p id="signup-error" class="error" role="alert" hidden></p>
           <a class="footer-link" href="/" data-i18n="haveAccount">Already have an account? Sign in</a>
+          <div class="demo-row">
+            <a id="try-live-demo" class="demo-link" href="https://demo.myhisabiq.com" target="_blank" rel="noopener noreferrer" data-i18n="tryDemo">Try Live Demo (No sign-up needed) →</a>
+          </div>
         </section>
 
         <section id="signup-done" hidden>
@@ -429,7 +444,8 @@ export function renderPublicSignupHtml({
           haveAccount: 'Already have an account? Sign in', doneTitle: 'Application submitted',
           doneBody: 'Check your Gmail for administrator approval.', goSignIn: 'Go to Sign In',
           trialBanner: '${trialDays}-Day Free Trial · No card required',
-          trialBannerSub: 'Full cloud backup, POS, stock & branded invoices'
+          trialBannerSub: 'Full cloud backup, POS, stock & branded invoices',
+          tryDemo: 'Try Live Demo (No sign-up needed) →'
         },
         bn: {
           brandDesc: 'বিক্রি, স্টক, বাকি ও নগদ — সব এক জায়গায়।',
@@ -441,7 +457,8 @@ export function renderPublicSignupHtml({
           haveAccount: 'আগেই অ্যাকাউন্ট আছে? সাইন ইন করুন', doneTitle: 'আবেদন জমা হয়েছে',
           doneBody: 'অনুমোদনের জন্য আপনার জিমেইল চেক করুন।', goSignIn: 'সাইন ইনে যান',
           trialBanner: '১৫ দিনের ফ্রি ট্রায়াল · কোনো কার্ড লাগবে না',
-          trialBannerSub: 'পূর্ণ ক্লাউড ব্যাকআপ, পিওএস, স্টক ও ব্র্যান্ডেড ইনভয়েস'
+          trialBannerSub: 'পূর্ণ ক্লাউড ব্যাকআপ, পিওএস, স্টক ও ব্র্যান্ডেড ইনভয়েস',
+          tryDemo: 'লাইভ ডেমো চালিয়ে দেখুন (সাইন-আপ ছাড়াই) →'
         }
       };
       var activeLang = 'en';
@@ -548,6 +565,14 @@ export function renderPublicSignupHtml({
           gmail: document.getElementById('signup-gmail').value.trim(),
           mobile: normalizeBdMobile(document.getElementById('signup-mobile').value)
         };
+        var trialAttr = Number(form.getAttribute('data-trial-days') || 0);
+        if (Number.isInteger(trialAttr) && trialAttr >= 1 && trialAttr <= 90) {
+          payload.trialDays = trialAttr;
+        }
+        var srcAttr = (form.getAttribute('data-signup-source') || '').trim().toLowerCase();
+        if (srcAttr) {
+          payload.source = srcAttr;
+        }
         if (payload.businessName.length < 2) return showError('Enter your business name (at least 2 characters).');
         if (!payload.businessCategory) return showError('Select a business category.');
         if (!/@gmail\\.com$/i.test(payload.gmail)) return showError('Enter a valid @gmail.com address.');

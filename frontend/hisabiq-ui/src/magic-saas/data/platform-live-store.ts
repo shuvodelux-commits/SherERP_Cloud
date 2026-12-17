@@ -17,6 +17,8 @@ export interface PlatformSignupRequest {
   readonly rejectionReason: string;
   readonly createdAtMs: number;
   readonly reviewedAtMs: number | null;
+  readonly trialDays?: number | null;
+  readonly source?: string;
 }
 
 export interface PlatformShopSummary {
