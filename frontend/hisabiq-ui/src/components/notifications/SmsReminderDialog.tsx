@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Clock, Copy, MessageSquare, Phone, RotateCcw, Smartphone, X } from 'lucide-react';
+import { Check, Clock, Copy, MessageSquare, Phone, RotateCcw, Send, Smartphone, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { PartyRole } from '../../types/erp';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
+import { dispatchSherErpSmsReminder } from '../../integration/shererp-sms-client';
 import {
   SMS_ALERT_TYPES,
   appendSmsOutboxEntry,
@@ -28,6 +30,8 @@ export interface SmsReminderDialogProps {
   readonly amount: number;
   readonly initialAlertType?: SmsAlertTypeId;
   readonly initialLanguage?: SmsLanguage;
+  readonly gatewayConfigured?: boolean;
+  readonly gatewayProvider?: string;
   readonly onRecorded?: () => void;
 }
 
@@ -43,6 +47,8 @@ export function SmsReminderDialog({
   amount,
   initialAlertType,
   initialLanguage,
+  gatewayConfigured = false,
+  gatewayProvider,
   onRecorded,
 }: SmsReminderDialogProps) {
   const state = useMemo(() => readSmsReminderState(), [open]);
@@ -53,7 +59,9 @@ export function SmsReminderDialog({
   const [lang, setLang] = useState<SmsLanguage>(defaultLang);
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
+  const [sending, setSending] = useState(false);
 
+  const liveMode = isSherErpLiveModeActive();
   const todayIso = new Date().toISOString().slice(0, 10);
   const normalizedPhone = normalizeBdSmsPhone(partyPhone);
   const canonicalRole: PartyRole =
@@ -98,19 +106,81 @@ export function SmsReminderDialog({
     setMessage(buildRendered(alertType, nextLang));
   };
 
-  const handleSendViaPhone = () => {
-    const trimmed = message.trim();
-    if (!trimmed) return;
-    const url = buildNativeSmsUrl(partyPhone, trimmed);
+  const persistLiveOrLocal = async (
+    mode: 'gateway' | 'queue' | 'phone' | 'copy',
+    trimmed: string,
+    localStatus: 'queued_provider_pending' | 'sent_via_phone' | 'copied',
+  ) => {
+    const phoneVal = normalizedPhone ?? partyPhone ?? null;
+    if (liveMode) {
+      const res = await dispatchSherErpSmsReminder({
+        mode,
+        partyId,
+        partyName,
+        role: canonicalRole,
+        phone: phoneVal,
+        alertType,
+        language: lang,
+        message: trimmed,
+      });
+      if (res.entry) {
+        appendSmsOutboxEntry(res.entry);
+      } else if (res.ok) {
+        appendSmsOutboxEntry({
+          partyId,
+          partyName,
+          role: canonicalRole,
+          phone: phoneVal,
+          alertType,
+          language: lang,
+          message: trimmed,
+          status: localStatus,
+        });
+      }
+      return res;
+    }
     appendSmsOutboxEntry({
       partyId,
       partyName,
       role: canonicalRole,
-      phone: normalizedPhone ?? partyPhone ?? null,
+      phone: phoneVal,
       alertType,
       language: lang,
       message: trimmed,
-      status: 'sent_via_phone',
+      status: localStatus,
+    });
+    return { ok: true, status: 200, dispatched: false, queued: localStatus === 'queued_provider_pending' };
+  };
+
+  const handleSendViaGateway = async () => {
+    const trimmed = message.trim();
+    if (!trimmed || !normalizedPhone) return;
+    setSending(true);
+    try {
+      const res = await persistLiveOrLocal('gateway', trimmed, 'queued_provider_pending');
+      if (!res.ok) {
+        toast.error(res.message || (lang === 'bn' ? 'SMS গেটওয়ে থেকে পাঠানো যায়নি' : 'SMS gateway send failed'));
+        onRecorded?.();
+        return;
+      }
+      toast.success(
+        res.dispatched
+          ? (lang === 'bn' ? 'গেটওয়ের মাধ্যমে SMS পাঠানো হয়েছে' : 'SMS sent via gateway')
+          : (lang === 'bn' ? 'SMS আউটবক্সে কিউ করা হয়েছে' : 'Queued in SMS Outbox'),
+      );
+      onRecorded?.();
+      onClose();
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendViaPhone = () => {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    const url = buildNativeSmsUrl(partyPhone, trimmed);
+    void persistLiveOrLocal('phone', trimmed, 'sent_via_phone').then(() => {
+      onRecorded?.();
     });
     if (typeof window !== 'undefined') {
       window.location.href = url;
@@ -120,26 +190,22 @@ export function SmsReminderDialog({
     onClose();
   };
 
-  const handleQueueForProvider = () => {
+  const handleQueueForProvider = async () => {
     const trimmed = message.trim();
     if (!trimmed) return;
-    appendSmsOutboxEntry({
-      partyId,
-      partyName,
-      role: canonicalRole,
-      phone: normalizedPhone ?? partyPhone ?? null,
-      alertType,
-      language: lang,
-      message: trimmed,
-      status: 'queued_provider_pending',
-    });
-    toast.success(
-      lang === 'bn'
-        ? 'SMS আউটবক্সে কিউ করা হয়েছে (প্রোভাইডার যুক্ত হলে পাঠানো যাবে)'
-        : 'Queued in SMS Outbox (ready for SMS provider)',
-    );
-    onRecorded?.();
-    onClose();
+    setSending(true);
+    try {
+      await persistLiveOrLocal('queue', trimmed, 'queued_provider_pending');
+      toast.success(
+        lang === 'bn'
+          ? 'SMS আউটবক্সে কিউ করা হয়েছে (প্রোভাইডার যুক্ত হলে পাঠানো যাবে)'
+          : 'Queued in SMS Outbox (ready for SMS provider)',
+      );
+      onRecorded?.();
+      onClose();
+    } finally {
+      setSending(false);
+    }
   };
 
   const handleCopy = async () => {
@@ -148,16 +214,7 @@ export function SmsReminderDialog({
     try {
       await navigator.clipboard.writeText(trimmed);
       setCopied(true);
-      appendSmsOutboxEntry({
-        partyId,
-        partyName,
-        role: canonicalRole,
-        phone: normalizedPhone ?? partyPhone ?? null,
-        alertType,
-        language: lang,
-        message: trimmed,
-        status: 'copied',
-      });
+      await persistLiveOrLocal('copy', trimmed, 'copied');
       toast.success(lang === 'bn' ? 'SMS মেসেজ কপি হয়েছে' : 'SMS message copied');
       onRecorded?.();
       window.setTimeout(() => setCopied(false), 1800);
@@ -280,7 +337,9 @@ export function SmsReminderDialog({
                 {stats.chars} chars · <strong>{stats.segments} SMS</strong> ({stats.encoding}, {stats.perSegment}/part)
               </span>
               <span className="text-ink-400">
-                Gateway API not connected yet — Phone SMS &amp; Queue mode active
+                {gatewayConfigured
+                  ? `Live SMS gateway ready (${gatewayProvider || 'configured'})`
+                  : 'Gateway API not connected yet — Phone SMS & Queue mode active'}
               </span>
             </div>
           </div>
@@ -297,10 +356,23 @@ export function SmsReminderDialog({
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
+            {liveMode && gatewayConfigured && normalizedPhone && (
+              <button
+                type="button"
+                disabled={sending}
+                data-sms-gateway-send-btn=""
+                onClick={() => void handleSendViaGateway()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-full bg-emerald-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Send className="size-3.5" aria-hidden="true" />
+                <span>Send via Gateway</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={handleQueueForProvider}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-teal-600/40 bg-teal-50/70 px-3.5 text-xs font-medium text-teal-800 transition-colors hover:bg-teal-100/70 dark:bg-teal-950/50 dark:text-teal-200"
+              disabled={sending}
+              onClick={() => void handleQueueForProvider()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-teal-600/40 bg-teal-50/70 px-3.5 text-xs font-medium text-teal-800 transition-colors hover:bg-teal-100/70 disabled:opacity-50 dark:bg-teal-950/50 dark:text-teal-200"
             >
               <Clock className="size-3.5" aria-hidden="true" />
               <span>Queue for Provider</span>

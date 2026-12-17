@@ -240,6 +240,24 @@ export function resolveStaffRouteRequirement(method, pathname) {
     return { ownerOnly: true, module: null, action: null };
   }
 
+  // SMS Alerts & Reminders
+  if (path === '/api/owner/sms/settings') {
+    return isRead
+      ? { ownerOnly: false, module: 'parties', action: 'view' }
+      : { ownerOnly: false, module: 'settings', action: 'edit' };
+  }
+  if (path === '/api/owner/sms/logs') {
+    return isRead
+      ? { ownerOnly: false, module: 'parties', action: 'view' }
+      : { ownerOnly: true, module: null, action: null };
+  }
+  if (path === '/api/owner/sms/send') {
+    return { ownerOnly: false, module: 'parties', action: 'add' };
+  }
+  if (path === '/api/owner/sms/logs/clear') {
+    return { ownerOnly: true, module: null, action: null };
+  }
+
   // Settings & Invoice Profile
   if (path === '/api/owner/settings' || path.startsWith('/api/owner/settings/') || path === '/api/owner/invoice-profile') {
     return { ownerOnly: false, module: 'settings', action: isRead ? 'view' : 'edit' };
