@@ -1,6 +1,6 @@
 import './settings/navigationGuard';
 import './recovery/adapters';
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { PageBoundary } from './components/layout/PageBoundary';
 import { DemoModeBanner } from './components/layout/DemoModeBanner';
 import { MagicSaasEntry } from './magic-saas/MagicSaasEntry';
@@ -17,6 +17,12 @@ import { SessionProvider } from './integration/SessionProvider.tsx';
 import { ConnectedWorkspaceGate } from './integration/ConnectedWorkspaceGate.tsx';
 import { SherErpSessionGate } from './integration/SherErpSessionGate.tsx';
 import { routeLoaders } from './navigation/routePreloaders';
+import { applyDemoShopPreset } from './utils/applyDemoShopPreset';
+import {
+  DEMO_PROFILE_CHANGED_EVENT,
+  readDemoShopProfile,
+  resolveDemoCategoryFromSearch,
+} from './utils/demoSandbox';
 const ConnectedAppShell = lazy(() => import('./integration/ConnectedAppShell').then(module => ({ default: module.ConnectedAppShell })));
 
 const TenantSettingsPage = lazy(() => routeLoaders.settings().then(module => ({ default: module.TenantSettingsPage })));
@@ -71,11 +77,35 @@ const MagicPlatformSettings = lazy(() => import('./magic-saas/pages/saas/admin/P
 export function App() {
   const { resolvedTheme } = useTheme();
   const integrationMode = readIntegrationMode((import.meta as ImportMeta & { env?: { VITE_HISABIQ_INTEGRATION_MODE?: string } }).env?.VITE_HISABIQ_INTEGRATION_MODE);
+  const [demoEpoch, setDemoEpoch] = useState(() => {
+    if (integrationMode === 'preview' && typeof window !== 'undefined') {
+      const urlCategory = resolveDemoCategoryFromSearch(window.location.search);
+      const saved = readDemoShopProfile();
+      if (urlCategory) {
+        applyDemoShopPreset({ category: urlCategory });
+      } else if (saved) {
+        applyDemoShopPreset({
+          category: saved.category,
+          shopName: saved.shopName,
+          ownerName: saved.ownerName,
+        });
+      }
+    }
+    return 0;
+  });
+
+  useEffect(() => {
+    if (integrationMode !== 'preview') return;
+    const onDemoChanged = () => setDemoEpoch((n) => n + 1);
+    window.addEventListener(DEMO_PROFILE_CHANGED_EVENT, onDemoChanged);
+    return () => window.removeEventListener(DEMO_PROFILE_CHANGED_EVENT, onDemoChanged);
+  }, [integrationMode]);
+
   return (
     <SaasProvider><HashRouter><SessionProvider mode={integrationMode}>
       {integrationMode === 'preview' && <DemoModeBanner />}
       <Toaster theme={resolvedTheme} position="bottom-right" toastOptions={{ style: { fontFamily: 'Geist' } }} />
-      <Routes>
+      <Routes key={integrationMode === 'preview' ? demoEpoch : 'live'}>
         <Route path="/" element={<Navigate to="/app/dashboard" replace />} />
         <Route path="/design-system" element={<PageBoundary><BrandGuide /></PageBoundary>} />
         <Route path="/login" element={integrationMode === 'shererp' ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="password" /></PageBoundary>} />
