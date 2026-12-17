@@ -8,7 +8,7 @@ type Loader = () => Promise<unknown>;
 export const routeLoaders = {
   dashboard: () => import('../pages/Dashboard'),
   pos: () => import('../pages/Pos'),
-  sales: () => import('../pages/Sales'),
+  sales: () => import('../pages/SalesWithSmsReceipt'),
   purchases: () => import('../pages/Purchases'),
   purchaseEditor: () => import('../pages/PurchaseEditor'),
   products: () => import('../pages/Products'),

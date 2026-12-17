@@ -11,6 +11,98 @@ import {cartFromPreset,templateCart} from '../utils/salePresets.ts';
 type SalesPreview={invoices:SalesInvoice[];returns:SalesReturn[];credits:CustomerCredit[];templates:SaleTemplate[];drafts:SalesDraft[]};
 let snapshot:SalesPreview=structuredClone({invoices:salesInvoices,returns:salesReturns,credits:customerCredits,templates:saleTemplates,drafts:salesDrafts});
 const listeners=new Set<()=>void>();
+
+export interface SalesPaymentReceiptEvent {
+  readonly id: string;
+  readonly partyId?: string;
+  readonly customerName: string;
+  readonly customerPhone?: string;
+  readonly amount: number;
+  readonly invoices: readonly string[];
+  readonly recordedAt: number;
+}
+
+let lastPaymentReceipt: SalesPaymentReceiptEvent | null = null;
+const paymentReceiptListeners = new Set<() => void>();
+
+function notifyPaymentReceiptListeners(): void {
+  for (const listener of paymentReceiptListeners) listener();
+}
+
+export const getLastSalesPaymentReceipt = (): SalesPaymentReceiptEvent | null => lastPaymentReceipt;
+
+export function subscribeSalesPaymentReceipt(listener: () => void): () => void {
+  paymentReceiptListeners.add(listener);
+  return () => {
+    paymentReceiptListeners.delete(listener);
+  };
+}
+
+export function clearLastSalesPaymentReceipt(): void {
+  if (lastPaymentReceipt === null) return;
+  lastPaymentReceipt = null;
+  notifyPaymentReceiptListeners();
+}
+
+/**
+ * Pure detector for newly recorded customer payments on existing Sales invoices.
+ * Ignores Customer Credit applications, invoice edits without new cash/bank/MFS payments,
+ * and bulk hydration.
+ */
+export function detectSalesPaymentReceipt(
+  prevInvoices: readonly SalesInvoice[],
+  nextInvoices: readonly SalesInvoice[],
+): SalesPaymentReceiptEvent | null {
+  const prevById = new Map(prevInvoices.map((inv) => [inv.id, inv]));
+  let totalDelta = 0;
+  const matchedInvoices: string[] = [];
+  let customerName = '';
+  let partyId: string | undefined;
+  let customerPhone: string | undefined;
+
+  for (const inv of nextInvoices) {
+    const old = prevById.get(inv.id);
+    if (!old) continue;
+    const oldPayments = Array.isArray(old.payments) ? old.payments : [];
+    const nextPayments = Array.isArray(inv.payments) ? inv.payments : [];
+    if (nextPayments.length <= oldPayments.length) continue;
+
+    const added = nextPayments.slice(oldPayments.length);
+    const cashPayments = added.filter(
+      (p) => p && p.method !== 'Customer Credit' && Number.isFinite(Number(p.amount)) && Number(p.amount) > 0,
+    );
+    if (cashPayments.length === 0) continue;
+
+    const paidDelta = Math.round((Number(inv.paid) - Number(old.paid)) * 100) / 100;
+    if (!(paidDelta > 0)) continue;
+
+    const addedCashSum =
+      Math.round(cashPayments.reduce((sum, p) => sum + Number(p.amount), 0) * 100) / 100;
+    const effectiveDelta = Math.min(paidDelta, addedCashSum);
+    if (!(effectiveDelta > 0)) continue;
+
+    totalDelta = Math.round((totalDelta + effectiveDelta) * 100) / 100;
+    matchedInvoices.push(inv.invoice);
+    if (!customerName) {
+      customerName = inv.party;
+      partyId = inv.partyId;
+      customerPhone = inv.phone;
+    }
+  }
+
+  if (totalDelta <= 0 || matchedInvoices.length === 0 || !customerName) return null;
+  const now = Date.now();
+  return {
+    id: `sales-pay-${now}-${matchedInvoices[0]}`,
+    ...(partyId ? { partyId } : {}),
+    customerName,
+    ...(customerPhone ? { customerPhone } : {}),
+    amount: totalDelta,
+    invoices: matchedInvoices,
+    recordedAt: now,
+  };
+}
+
 export const getSalesPreviewSnapshot=()=>snapshot;
 export function subscribeSalesPreview(listener:()=>void) {
   listeners.add(listener);return ()=>{listeners.delete(listener);};
@@ -27,11 +119,22 @@ export function hydrateSalesStore(next: Partial<SalesPreview>): void {
     templates: next.templates ? structuredClone(next.templates) : [],
     drafts: next.drafts ? structuredClone(next.drafts) : [],
   };
+  if (lastPaymentReceipt !== null) {
+    lastPaymentReceipt = null;
+    notifyPaymentReceiptListeners();
+  }
   for (const listener of listeners) listener();
 }
 export function updateSalesPreview<K extends keyof SalesPreview>(key:K,update:(items:SalesPreview[K])=>SalesPreview[K]) {
   const prev = snapshot;
   snapshot={...snapshot,[key]:update(snapshot[key])};
+  if (key === 'invoices') {
+    const detected = detectSalesPaymentReceipt(prev.invoices, snapshot.invoices);
+    if (detected) {
+      lastPaymentReceipt = detected;
+      notifyPaymentReceiptListeners();
+    }
+  }
   for(const listener of listeners)listener();
   salesWriteHook?.(key, snapshot, prev);
 }
