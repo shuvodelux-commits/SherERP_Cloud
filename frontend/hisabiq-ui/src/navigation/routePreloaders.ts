@@ -26,7 +26,7 @@ export const routeLoaders = {
   auditLedger: () => import('../pages/AuditLedger'),
   recycleBin: () => import('../pages/RecycleBin'),
   globalSearch: () => import('../pages/GlobalSearch'),
-  notifications: () => import('../pages/ErpNotifications'),
+  notifications: () => import('../pages/SmsAlertsCenter'),
   settings: () => import('../settings/TenantSettingsPage'),
 } as const;
 
