@@ -88,6 +88,15 @@ function ownerRateLimitKey(c){
 
 app.onError((_error,c)=>unavailable(c));
 
+const SIGNUP_PREFILL_QUERY_KEYS=new Set(['trial','shop','category','source']);
+function isAllowedSignupPrefillQuery(method,url){
+  if(method!=='GET'||url.pathname!=='/signup'||!url.search)return false;
+  for(const key of url.searchParams.keys()){
+    if(!SIGNUP_PREFILL_QUERY_KEYS.has(key))return false;
+  }
+  return true;
+}
+
 const protect=(flag,rateLimit=true)=>async(c,next)=>{
   c.header('Cache-Control','no-store');
   c.header('Content-Security-Policy',"default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
@@ -104,7 +113,7 @@ const protect=(flag,rateLimit=true)=>async(c,next)=>{
   const url=new URL(c.req.url);
   const requestOrigin=c.req.header('Origin');
   if(url.origin!==ownerOrigin||((c.req.method==='POST'||requestOrigin!==undefined)&&requestOrigin!==ownerOrigin))return c.json({error:'Origin forbidden'},403);
-  if(url.search)return c.json({error:'Query parameters are unsupported'},400);
+  if(url.search&&!isAllowedSignupPrefillQuery(c.req.method,url))return c.json({error:'Query parameters are unsupported'},400);
   if(rateLimit&&(await limiter.limit({key:ownerRateLimitKey(c)}))?.success!==true)return c.json({error:'Try again later'},429);
   await next();
 };
