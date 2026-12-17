@@ -342,7 +342,7 @@ test('wrangler.demo.jsonc & validateDemoWorkerConfig enforce isolation from prod
   }), /Unexpected demo Worker entry point/);
 });
 
-test('App.tsx & DemoModeBanner enforce locked single-category UI and hide SaaS/design routes in gated demo', () => {
+test('App.tsx, Sidebar, TopBar & DemoModeBanner enforce locked single-category UI and hide Brand Guide in demo and main ERP', () => {
   const appSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/App.tsx', import.meta.url),
     'utf8',
@@ -351,7 +351,20 @@ test('App.tsx & DemoModeBanner enforce locked single-category UI and hide SaaS/d
   assert.match(appSrc, /integrationMode === 'preview' && <DemoModeBanner \/>/);
   assert.match(appSrc, /readLockedDemoSessionFromMeta/);
   assert.match(appSrc, /path="\/saas" element=\{isLockedDemo \? <Navigate/);
-  assert.match(appSrc, /path="\/design-system" element=\{isLockedDemo \? <Navigate/);
+  assert.match(appSrc, /path="\/design-system" element=\{<Navigate to="\/app\/dashboard" replace \/>\}/);
+  assert.doesNotMatch(appSrc, /BrandGuide/, 'Brand Guide must not be mounted in demo or main ERP');
+
+  const sidebarSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/layout/Sidebar.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(sidebarSrc, /\/design-system|Brand guide/, 'Sidebar must hide Brand Guide in demo and main ERP');
+
+  const topBarSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/components/layout/TopBar.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.doesNotMatch(topBarSrc, /\/design-system|Brand guide/, 'TopBar menu must hide Brand Guide in demo and main ERP');
 
   const bannerSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/components/layout/DemoModeBanner.tsx', import.meta.url),

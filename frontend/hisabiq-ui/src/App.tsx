@@ -29,7 +29,6 @@ const ConnectedAppShell = lazy(() => import('./integration/ConnectedAppShell').t
 const TenantSettingsPage = lazy(() => routeLoaders.settings().then(module => ({ default: module.TenantSettingsPage })));
 const TenantSubscription = lazy(() => import('./saas/TenantPortal').then(module => ({ default: module.TenantSubscription })));
 const TenantSupport = lazy(() => import('./saas/TenantPortal').then(module => ({ default: module.TenantSupport })));
-const BrandGuide = lazy(() => import('./pages/BrandGuide').then(module => ({ default: module.BrandGuide })));
 const LoginPreviewPage = lazy(() => import('./features/auth/LoginPreviewPage').then(module => ({ default: module.LoginPreviewPage })));
 const SignupPreviewPage = lazy(() => import('./features/auth/AuthFlowPage').then(module => ({ default: module.SignupPreviewPage })));
 const RecoveryPreviewPage = lazy(() => import('./features/auth/AuthFlowPage').then(module => ({ default: module.RecoveryPreviewPage })));
@@ -123,7 +122,8 @@ export function App() {
       <Toaster theme={resolvedTheme} position="bottom-right" toastOptions={{ style: { fontFamily: 'Geist' } }} />
       <Routes key={integrationMode === 'preview' ? demoEpoch : 'live'}>
         <Route path="/" element={<Navigate to="/app/dashboard" replace />} />
-        <Route path="/design-system" element={isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><BrandGuide /></PageBoundary>} />
+        <Route path="/design-system" element={<Navigate to="/app/dashboard" replace />} />
+        <Route path="/design-system/*" element={<Navigate to="/app/dashboard" replace />} />
         <Route path="/login" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="password" /></PageBoundary>} />
         <Route path="/login/pin" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="pin" /></PageBoundary>} />
         <Route path="/login/accounts" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="accounts" /></PageBoundary>} />

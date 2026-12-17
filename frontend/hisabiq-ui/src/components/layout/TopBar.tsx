@@ -15,7 +15,6 @@ import {
   User,
   Wallet,
   Languages,
-  Palette,
   Menu,
   X } from
 'lucide-react';
@@ -626,9 +625,6 @@ export function TopBar() {
                     <Icon className="size-4 text-ink-400" /> <span className="font-bn">{label}</span>
                   </button>
               )}
-                <Link to="/design-system" onClick={close} className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50">
-                  <Palette className="size-4 text-ink-400" /> {text("Brand guide","ব্র্যান্ড গাইড")}
-                </Link>
                 <div className="my-1 h-px bg-ink-100" />
                 {mode === 'shererp' ? (
                   <button type="button"
