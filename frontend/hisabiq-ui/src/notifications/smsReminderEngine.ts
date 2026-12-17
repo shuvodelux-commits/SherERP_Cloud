@@ -411,6 +411,14 @@ const VALID_PROVIDERS = new Set<SmsProviderId>(SMS_PROVIDER_OPTIONS.map((p) => p
 const VALID_ALERT_TYPES = new Set<SmsAlertTypeId>(SMS_ALERT_TYPES.map((t) => t.id));
 const listeners = new Set<() => void>();
 
+// Referentially stable snapshot cache for React 19 useSyncExternalStore consumers.
+const DEFAULT_EMPTY_STATE: SmsReminderState = Object.freeze({
+  config: defaultSmsAlertConfig(),
+  outbox: Object.freeze([]),
+});
+let cachedBrowserRaw: string | null | undefined = undefined;
+let cachedBrowserState: SmsReminderState | null = null;
+
 function notifyListeners(): void {
   listeners.forEach((fn) => fn());
 }
@@ -474,17 +482,12 @@ function sanitizeConfig(raw: unknown): SmsAlertConfig {
   };
 }
 
-export function readSmsReminderState(storage?: StorageLike | null): SmsReminderState {
-  const target = storage === undefined ? browserStorage() : storage;
-  if (!target || typeof target.getItem !== 'function') {
-    return { config: defaultSmsAlertConfig(), outbox: [] };
-  }
+function parseRawSmsState(raw: string | null): SmsReminderState {
+  if (!raw) return DEFAULT_EMPTY_STATE;
   try {
-    const raw = target.getItem(SMS_STORAGE_KEY);
-    if (!raw) return { config: defaultSmsAlertConfig(), outbox: [] };
     const parsed = JSON.parse(raw) as Partial<SmsReminderState> | null;
     if (!parsed || typeof parsed !== 'object') {
-      return { config: defaultSmsAlertConfig(), outbox: [] };
+      return DEFAULT_EMPTY_STATE;
     }
     const config = sanitizeConfig(parsed.config);
     const outbox = Array.isArray(parsed.outbox)
@@ -494,15 +497,65 @@ export function readSmsReminderState(storage?: StorageLike | null): SmsReminderS
       : [];
     return { config, outbox };
   } catch {
-    return { config: defaultSmsAlertConfig(), outbox: [] };
+    return DEFAULT_EMPTY_STATE;
+  }
+}
+
+export function readSmsReminderState(storage?: StorageLike | null): SmsReminderState {
+  if (storage !== undefined) {
+    if (!storage || typeof storage.getItem !== 'function') {
+      return { config: defaultSmsAlertConfig(), outbox: [] };
+    }
+    try {
+      return parseRawSmsState(storage.getItem(SMS_STORAGE_KEY));
+    } catch {
+      return { config: defaultSmsAlertConfig(), outbox: [] };
+    }
+  }
+
+  const target = browserStorage();
+  if (!target || typeof target.getItem !== 'function') {
+    if (cachedBrowserState !== null && cachedBrowserRaw === undefined) {
+      return cachedBrowserState;
+    }
+    return DEFAULT_EMPTY_STATE;
+  }
+  try {
+    const raw = target.getItem(SMS_STORAGE_KEY);
+    if (cachedBrowserState !== null && raw === cachedBrowserRaw) {
+      return cachedBrowserState;
+    }
+    const next = parseRawSmsState(raw);
+    cachedBrowserRaw = raw;
+    cachedBrowserState = next;
+    return next;
+  } catch {
+    return cachedBrowserState ?? DEFAULT_EMPTY_STATE;
   }
 }
 
 function writeSmsReminderState(state: SmsReminderState, storage?: StorageLike | null): void {
-  const target = storage === undefined ? browserStorage() : storage;
-  if (target && typeof target.setItem === 'function') {
+  const serialized = JSON.stringify(state);
+  if (storage === undefined) {
+    const target = browserStorage();
+    if (target && typeof target.setItem === 'function') {
+      try {
+        target.setItem(SMS_STORAGE_KEY, serialized);
+      } catch {
+        /* Ignore storage quota errors. */
+      }
+      try {
+        cachedBrowserRaw = target.getItem(SMS_STORAGE_KEY);
+      } catch {
+        cachedBrowserRaw = serialized;
+      }
+    } else {
+      cachedBrowserRaw = undefined;
+    }
+    cachedBrowserState = state;
+  } else if (storage && typeof storage.setItem === 'function') {
     try {
-      target.setItem(SMS_STORAGE_KEY, JSON.stringify(state));
+      storage.setItem(SMS_STORAGE_KEY, serialized);
     } catch {
       /* Ignore storage quota errors. */
     }

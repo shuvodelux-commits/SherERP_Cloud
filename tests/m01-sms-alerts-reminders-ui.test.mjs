@@ -45,7 +45,15 @@ test('SMS Reminder Engine: BD phone normalization, sms: URI builder, GSM-7 vs Ba
     countSmsSegments,
     renderSmsTemplate,
     defaultSmsAlertConfig,
+    readSmsReminderState,
   } = await import('../frontend/hisabiq-ui/src/notifications/smsReminderEngine.ts');
+
+  // Referential stability for React 19 useSyncExternalStore consumers
+  assert.equal(
+    Object.is(readSmsReminderState(), readSmsReminderState()),
+    true,
+    'readSmsReminderState() must return a cached referentially stable snapshot for useSyncExternalStore',
+  );
 
   assert.equal(SMS_ALERT_TYPES.length, 6);
   assert.deepEqual(
