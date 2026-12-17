@@ -40,6 +40,16 @@ export const DEMO_VALUE_STEPS: readonly DemoValueStep[] = Object.freeze([
   },
 ]);
 
+export interface DemoVerifiedSession {
+  readonly locked: true;
+  readonly category: DemoShopCategoryId;
+  readonly shopName: string;
+  readonly ownerName: string;
+  readonly gmailMasked: string;
+  readonly mobileMasked: string;
+  readonly expiresAtMs: number;
+}
+
 export interface DemoShopProfile {
   readonly category: DemoShopCategoryId;
   readonly shopName: string;
@@ -48,6 +58,9 @@ export interface DemoShopProfile {
   readonly actionCount: number;
   readonly completedSteps: readonly DemoValueStepId[];
   readonly backupNudgeDismissed: boolean;
+  readonly locked?: boolean;
+  readonly gmailMasked?: string;
+  readonly mobileMasked?: string;
 }
 
 export type StorageLike = Pick<Storage, 'length' | 'key' | 'getItem' | 'setItem' | 'removeItem'>;
@@ -66,6 +79,49 @@ const VALID_STEPS = new Set<DemoValueStepId>(['pos-sale', 'view-report', 'due-re
 function defaultBrowserStorage(): StorageLike | null {
   try {
     return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeBase64Utf8(b64: string): string | null {
+  try {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the server-injected `<meta name="hisabiq-demo-session" content="...">` lock
+ * emitted by `src/demo-preview-worker.js` for Gmail-OTP verified sessions.
+ */
+export function readLockedDemoSessionFromMeta(
+  doc?: Pick<Document, 'querySelector'> | null,
+): DemoVerifiedSession | null {
+  const targetDoc = doc === undefined ? (typeof document !== 'undefined' ? document : null) : doc;
+  if (!targetDoc || typeof targetDoc.querySelector !== 'function') return null;
+  try {
+    const meta = targetDoc.querySelector('meta[name="hisabiq-demo-session"]');
+    const content = meta?.getAttribute('content')?.trim() || '';
+    if (!content || content.length > 4096) return null;
+    const decoded = decodeBase64Utf8(content);
+    if (!decoded) return null;
+    const parsed = JSON.parse(decoded) as Partial<DemoVerifiedSession> | null;
+    if (!parsed || typeof parsed !== 'object' || parsed.locked !== true) return null;
+    if (!VALID_CATEGORIES.has(parsed.category as DemoShopCategoryId)) return null;
+    return {
+      locked: true,
+      category: parsed.category as DemoShopCategoryId,
+      shopName: typeof parsed.shopName === 'string' ? parsed.shopName.trim().slice(0, 120) : '',
+      ownerName: typeof parsed.ownerName === 'string' ? parsed.ownerName.trim().slice(0, 80) : '',
+      gmailMasked: typeof parsed.gmailMasked === 'string' ? parsed.gmailMasked.trim().slice(0, 80) : '',
+      mobileMasked: typeof parsed.mobileMasked === 'string' ? parsed.mobileMasked.trim().slice(0, 32) : '',
+      expiresAtMs: typeof parsed.expiresAtMs === 'number' && Number.isFinite(parsed.expiresAtMs) ? parsed.expiresAtMs : 0,
+    };
   } catch {
     return null;
   }
@@ -175,6 +231,9 @@ export function readDemoShopProfile(storage?: StorageLike | null): DemoShopProfi
           : 0,
       completedSteps,
       backupNudgeDismissed: Boolean(parsed.backupNudgeDismissed),
+      ...(parsed.locked === true ? { locked: true } : {}),
+      ...(typeof parsed.gmailMasked === 'string' && parsed.gmailMasked ? { gmailMasked: parsed.gmailMasked } : {}),
+      ...(typeof parsed.mobileMasked === 'string' && parsed.mobileMasked ? { mobileMasked: parsed.mobileMasked } : {}),
     };
   } catch {
     return null;
@@ -187,20 +246,33 @@ export function saveDemoShopProfile(
     shopName?: string;
     ownerName?: string;
     resetProgress?: boolean;
+    locked?: boolean;
+    gmailMasked?: string;
+    mobileMasked?: string;
   },
   storage?: StorageLike | null,
 ): DemoShopProfile {
   const target = storage === undefined ? defaultBrowserStorage() : storage;
-  const existing = input.resetProgress ? null : readDemoShopProfile(target);
-  const category = VALID_CATEGORIES.has(input.category) ? input.category : 'hardware';
+  const existing = readDemoShopProfile(target);
+  const keepProgress = !input.resetProgress && Boolean(existing);
+  const requestedCategory = VALID_CATEGORIES.has(input.category) ? input.category : 'hardware';
+  // Never allow client-side category switching once a verified single-category lock is active.
+  const locked = Boolean(input.locked || existing?.locked);
+  const category = existing?.locked && !input.locked ? existing.category : requestedCategory;
+  const gmailMasked = (input.gmailMasked ?? existing?.gmailMasked ?? '').trim().slice(0, 80);
+  const mobileMasked = (input.mobileMasked ?? existing?.mobileMasked ?? '').trim().slice(0, 32);
+
   const profile: DemoShopProfile = {
     category,
     shopName: (input.shopName ?? existing?.shopName ?? '').trim().slice(0, 120),
     ownerName: (input.ownerName ?? existing?.ownerName ?? '').trim().slice(0, 80),
-    createdAt: existing?.createdAt ?? new Date().toISOString(),
-    actionCount: existing?.actionCount ?? 0,
-    completedSteps: existing?.completedSteps ?? [],
-    backupNudgeDismissed: existing?.backupNudgeDismissed ?? false,
+    createdAt: keepProgress && existing?.createdAt ? existing.createdAt : new Date().toISOString(),
+    actionCount: keepProgress && existing ? existing.actionCount : 0,
+    completedSteps: keepProgress && existing ? existing.completedSteps : [],
+    backupNudgeDismissed: keepProgress && existing ? existing.backupNudgeDismissed : false,
+    ...(locked ? { locked: true } : {}),
+    ...(gmailMasked ? { gmailMasked } : {}),
+    ...(mobileMasked ? { mobileMasked } : {}),
   };
   if (target && typeof target.setItem === 'function') {
     try {
@@ -309,4 +381,28 @@ export function resetDemoSandbox(options?: {
     window.location.reload();
   }
   return cleared;
+}
+
+export async function logoutLockedDemoSession(options?: {
+  fetchImpl?: typeof fetch;
+  storage?: Pick<Storage, 'length' | 'key' | 'removeItem'> | null;
+  reload?: () => void;
+}): Promise<void> {
+  const fetchImpl = options?.fetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
+  try {
+    if (fetchImpl) {
+      await fetchImpl('/demo-auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+      });
+    }
+  } catch {
+    /* Clear local demo storage even if offline. */
+  }
+  clearDemoBrowserStorage(options && 'storage' in options ? options.storage : defaultBrowserStorage());
+  if (typeof options?.reload === 'function') {
+    options.reload();
+  } else if (typeof window !== 'undefined') {
+    window.location.replace('/');
+  }
 }

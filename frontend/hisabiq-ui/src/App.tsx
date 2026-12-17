@@ -21,6 +21,7 @@ import { applyDemoShopPreset } from './utils/applyDemoShopPreset';
 import {
   DEMO_PROFILE_CHANGED_EVENT,
   readDemoShopProfile,
+  readLockedDemoSessionFromMeta,
   resolveDemoCategoryFromSearch,
 } from './utils/demoSandbox';
 const ConnectedAppShell = lazy(() => import('./integration/ConnectedAppShell').then(module => ({ default: module.ConnectedAppShell })));
@@ -28,7 +29,6 @@ const ConnectedAppShell = lazy(() => import('./integration/ConnectedAppShell').t
 const TenantSettingsPage = lazy(() => routeLoaders.settings().then(module => ({ default: module.TenantSettingsPage })));
 const TenantSubscription = lazy(() => import('./saas/TenantPortal').then(module => ({ default: module.TenantSubscription })));
 const TenantSupport = lazy(() => import('./saas/TenantPortal').then(module => ({ default: module.TenantSupport })));
-const BrandGuide = lazy(() => import('./pages/BrandGuide').then(module => ({ default: module.BrandGuide })));
 const LoginPreviewPage = lazy(() => import('./features/auth/LoginPreviewPage').then(module => ({ default: module.LoginPreviewPage })));
 const SignupPreviewPage = lazy(() => import('./features/auth/AuthFlowPage').then(module => ({ default: module.SignupPreviewPage })));
 const RecoveryPreviewPage = lazy(() => import('./features/auth/AuthFlowPage').then(module => ({ default: module.RecoveryPreviewPage })));
@@ -77,18 +77,33 @@ const MagicPlatformSettings = lazy(() => import('./magic-saas/pages/saas/admin/P
 export function App() {
   const { resolvedTheme } = useTheme();
   const integrationMode = readIntegrationMode((import.meta as ImportMeta & { env?: { VITE_HISABIQ_INTEGRATION_MODE?: string } }).env?.VITE_HISABIQ_INTEGRATION_MODE);
+  const lockedDemoSession = integrationMode === 'preview' ? readLockedDemoSessionFromMeta() : null;
+  const isLockedDemo = Boolean(lockedDemoSession);
+
   const [demoEpoch, setDemoEpoch] = useState(() => {
     if (integrationMode === 'preview' && typeof window !== 'undefined') {
-      const urlCategory = resolveDemoCategoryFromSearch(window.location.search);
-      const saved = readDemoShopProfile();
-      if (urlCategory) {
-        applyDemoShopPreset({ category: urlCategory });
-      } else if (saved) {
+      if (lockedDemoSession) {
+        // Server-verified Gmail OTP session strictly locks the shop to one category
         applyDemoShopPreset({
-          category: saved.category,
-          shopName: saved.shopName,
-          ownerName: saved.ownerName,
+          category: lockedDemoSession.category,
+          shopName: lockedDemoSession.shopName,
+          ownerName: lockedDemoSession.ownerName,
+          locked: true,
+          gmailMasked: lockedDemoSession.gmailMasked,
+          mobileMasked: lockedDemoSession.mobileMasked,
         });
+      } else {
+        const urlCategory = resolveDemoCategoryFromSearch(window.location.search);
+        const saved = readDemoShopProfile();
+        if (urlCategory) {
+          applyDemoShopPreset({ category: urlCategory });
+        } else if (saved) {
+          applyDemoShopPreset({
+            category: saved.category,
+            shopName: saved.shopName,
+            ownerName: saved.ownerName,
+          });
+        }
       }
     }
     return 0;
@@ -107,17 +122,18 @@ export function App() {
       <Toaster theme={resolvedTheme} position="bottom-right" toastOptions={{ style: { fontFamily: 'Geist' } }} />
       <Routes key={integrationMode === 'preview' ? demoEpoch : 'live'}>
         <Route path="/" element={<Navigate to="/app/dashboard" replace />} />
-        <Route path="/design-system" element={<PageBoundary><BrandGuide /></PageBoundary>} />
-        <Route path="/login" element={integrationMode === 'shererp' ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="password" /></PageBoundary>} />
-        <Route path="/login/pin" element={integrationMode === 'shererp' ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="pin" /></PageBoundary>} />
-        <Route path="/login/accounts" element={integrationMode === 'shererp' ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="accounts" /></PageBoundary>} />
-        <Route path="/signup" element={integrationMode === 'shererp' ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><SignupPreviewPage /></PageBoundary>} />
+        <Route path="/design-system" element={<Navigate to="/app/dashboard" replace />} />
+        <Route path="/design-system/*" element={<Navigate to="/app/dashboard" replace />} />
+        <Route path="/login" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="password" /></PageBoundary>} />
+        <Route path="/login/pin" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="pin" /></PageBoundary>} />
+        <Route path="/login/accounts" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><LoginPreviewPage view="accounts" /></PageBoundary>} />
+        <Route path="/signup" element={integrationMode === 'shererp' || isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <PageBoundary><SignupPreviewPage /></PageBoundary>} />
         <Route path="/register" element={<Navigate to="/signup" replace />} />
         <Route path="/login/signup" element={<Navigate to="/signup" replace />} />
-        <Route path="/recovery" element={<ConnectedWorkspaceGate><PageBoundary><RecoveryPreviewPage /></PageBoundary></ConnectedWorkspaceGate>} />
+        <Route path="/recovery" element={isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <ConnectedWorkspaceGate><PageBoundary><RecoveryPreviewPage /></PageBoundary></ConnectedWorkspaceGate>} />
         <Route path="/forgot-password" element={<Navigate to="/recovery" replace />} />
         <Route path="/login/recovery" element={<Navigate to="/recovery" replace />} />
-        <Route path="/saas" element={<ConnectedWorkspaceGate><MagicSaasEntry /></ConnectedWorkspaceGate>}>
+        <Route path="/saas" element={isLockedDemo ? <Navigate to="/app/dashboard" replace /> : <ConnectedWorkspaceGate><MagicSaasEntry /></ConnectedWorkspaceGate>}>
           <Route index element={<Navigate to="home" replace />} />
           <Route path="home" element={<MagicMyWork />} />
           <Route path="tenants" element={<MagicBusinesses />} />

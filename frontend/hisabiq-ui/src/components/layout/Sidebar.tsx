@@ -2,7 +2,7 @@ import { MOTION_MS, MOTION_EASE } from '../../motion/tokens';
 import { motion, useReducedMotion } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Palette, LifeBuoy } from 'lucide-react';
+import { LifeBuoy } from 'lucide-react';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { useSession } from '../../integration/SessionProvider.tsx';
 import { LogoLockup, LogoMark } from '../brand/Logo';
@@ -106,14 +106,6 @@ export function Sidebar() {
         <LifeBuoy className="size-[18px] shrink-0 text-ink-400" aria-hidden="true" />
         {!collapsed && <span>{text('Help & Support','সাহায্য ও সাপোর্ট')}</span>}
       </MotionLink>
-      {!connected && (
-        <MotionLink to="/design-system" aria-label={text('Brand guide','ব্র্যান্ড গাইড')} title={collapsed ? text('Brand guide','ব্র্যান্ড গাইড') : undefined}
-          whileTap={pressMotion} transition={{ duration: reducedMotion ? 0 : MOTION_MS.navHover / 1000, ease: MOTION_EASE }}
-          className={linkStyle + ' ' + (collapsed ? 'justify-center' : 'gap-2.5 px-2.5')}>
-          <Palette className="size-[18px] shrink-0 text-ink-400" aria-hidden="true" />
-          {!collapsed && <span>{text('Brand guide','ব্র্যান্ড গাইড')}</span>}
-        </MotionLink>
-      )}
     </div>
     <button
       type="button"

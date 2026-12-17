@@ -4,10 +4,26 @@
   "compatibility_date": "2026-11-14",
   "workers_dev": true,
   "preview_urls": false,
+  "keep_vars": true,
   "assets": {
     "directory": "./.wrangler/hisabiq-demo-dist",
     "binding": "ASSETS",
     "run_worker_first": true,
     "not_found_handling": "single-page-application"
+  },
+  "ratelimits": [
+    {
+      "name": "DEMO_OTP_LIMITER",
+      "namespace_id": "658963",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "EMAIL_PROVIDER": "resend",
+    "EMAIL_FROM": "noreply@myhisabiq.com",
+    "EMAIL_FROM_NAME": "HisabIQ Demo"
   }
 }

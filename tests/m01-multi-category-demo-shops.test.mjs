@@ -37,7 +37,7 @@ function createMemoryStorage(initial = []) {
   };
 }
 
-test('Multi-category demo presets provide 6 authentic Bangladeshi shop datasets with category-specific ERP features', async () => {
+test('Multi-category demo presets provide 6 rich, realistic Bangladeshi running-shop datasets', async () => {
   const {
     DEMO_SHOP_CATEGORIES,
     getDemoShopPreset,
@@ -91,15 +91,28 @@ test('Multi-category demo presets provide 6 authentic Bangladeshi shop datasets 
   assert.equal(grocery.settingsDefaults.expiry, true);
   assert.equal(grocery.settingsDefaults.allocation, 'FEFO');
 
-  // Every preset has products, lots, parties, sales, purchases, and expenses
+  // Every preset looks like a rich, active running shop across all ERP modules
   for (const cat of DEMO_SHOP_CATEGORIES) {
     const preset = getDemoShopPreset(cat.id);
-    assert.ok(preset.products.length >= 4, `${cat.id} must include >= 4 products`);
-    assert.ok(preset.lots.length >= 4, `${cat.id} must include >= 4 stock lots`);
-    assert.ok(preset.parties.length >= 3, `${cat.id} must include >= 3 parties`);
-    assert.ok(preset.sales.length >= 2, `${cat.id} must include >= 2 sales invoices`);
-    assert.ok(preset.purchases.length >= 1, `${cat.id} must include >= 1 purchase`);
-    assert.ok(preset.expenses.length >= 1, `${cat.id} must include >= 1 expense`);
+    assert.ok(preset.products.length >= 12, `${cat.id} must include >= 12 products`);
+    assert.ok(preset.lots.length >= 14, `${cat.id} must include >= 14 stock lots`);
+    assert.ok(preset.movements.length >= 24, `${cat.id} must include >= 24 stock movements`);
+    assert.ok(preset.parties.length >= 10, `${cat.id} must include >= 10 multi-role parties`);
+    assert.ok(preset.ledgerEntries.length >= 15, `${cat.id} must include >= 15 party ledger entries`);
+    assert.ok(preset.sales.length >= 12, `${cat.id} must include >= 12 sales invoices`);
+    assert.ok(preset.salesReturns.length >= 2, `${cat.id} must include >= 2 sales returns`);
+    assert.ok(preset.customerCredits.length >= 2, `${cat.id} must include >= 2 customer credits`);
+    assert.ok(preset.quotations.length >= 3, `${cat.id} must include >= 3 quotations`);
+    assert.ok(preset.purchases.length >= 5, `${cat.id} must include >= 5 purchases`);
+    assert.ok(preset.expenses.length >= 8, `${cat.id} must include >= 8 expenses`);
+    assert.ok(preset.financeAccounts.length >= 5, `${cat.id} must include >= 5 finance accounts`);
+    assert.ok(preset.financeTransactions.length >= 4, `${cat.id} must include >= 4 finance/loan entries`);
+    assert.ok(preset.cheques.length >= 2, `${cat.id} must include >= 2 cheques`);
+    assert.ok(preset.notifications.length >= 4, `${cat.id} must include >= 4 operational alerts`);
+    assert.ok(
+      preset.products.some((p) => p.stock <= p.minStock),
+      `${cat.id} should include at least 1 low-stock product for dashboard alerts`,
+    );
   }
 });
 
@@ -178,18 +191,20 @@ test('Demo sandbox registration, 15-day trial URL builder, value moments, and ba
   assert.equal(shouldShowBackupNudge(readDemoShopProfile(storage)), false);
 });
 
-test('applyDemoShopPreset switches all preview stores and writes valid TenantSettings with custom shop name & demo watermark', async () => {
+test('applyDemoShopPreset hydrates all rich running-shop stores and writes valid TenantSettings with demo watermark', async () => {
   const { applyDemoShopPreset } = await import('../frontend/hisabiq-ui/src/utils/applyDemoShopPreset.ts');
   const { getProductImportPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/productImportPreviewStore.ts');
   const { getPartyPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/partyPreviewStore.ts');
   const { getSalesPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/salesPreviewStore.ts');
+  const { getQuoteSnapshot } = await import('../frontend/hisabiq-ui/src/quotations/quotePreviewStore.ts');
+  const { getFinancePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/financePreviewStore.ts');
   const { availablePurchases } = await import('../frontend/hisabiq-ui/src/data/erpDemoStore.ts');
   const { getExpensePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/expensePreviewStore.ts');
   const { currentBusinessId, parseSettings, settingsKey } = await import('../frontend/hisabiq-ui/src/settings/model.ts');
 
   const storage = createMemoryStorage();
 
-  // Switch to Pharmacy with custom shop name
+  // Apply Pharmacy with custom shop name
   const applied = applyDemoShopPreset(
     {
       category: 'pharmacy',
@@ -201,12 +216,19 @@ test('applyDemoShopPreset switches all preview stores and writes valid TenantSet
   assert.equal(applied.category, 'pharmacy');
 
   const prodSnap = getProductImportPreviewSnapshot();
+  assert.ok(prodSnap.products.length >= 12);
+  assert.ok(prodSnap.movements.length >= 24);
   assert.ok(prodSnap.products.some((p) => /Napa/i.test(p.name)));
   assert.ok(!prodSnap.products.some((p) => /PVC Pipe/i.test(p.name)));
-  assert.ok(getPartyPreviewSnapshot().parties.length >= 3);
-  assert.ok(getSalesPreviewSnapshot().invoices.length >= 2);
-  assert.ok(availablePurchases().length >= 1);
-  assert.ok(getExpensePreviewSnapshot().expenses.length >= 1);
+  assert.ok(getPartyPreviewSnapshot().parties.length >= 10);
+  assert.ok(getSalesPreviewSnapshot().invoices.length >= 12);
+  assert.ok(getSalesPreviewSnapshot().returns.length >= 2);
+  assert.ok(getSalesPreviewSnapshot().credits.length >= 2);
+  assert.ok(getQuoteSnapshot().quotes.length >= 3);
+  assert.ok(getFinancePreviewSnapshot().accounts.length >= 5);
+  assert.ok(getFinancePreviewSnapshot().transactions.length >= 4);
+  assert.ok(availablePurchases().length >= 5);
+  assert.ok(getExpensePreviewSnapshot().expenses.length >= 8);
 
   // Saved settings pass parseSettings with recovered: false and reflect custom shop name + watermark
   const rawSettings = storage.getItem(settingsKey(currentBusinessId));
@@ -218,9 +240,10 @@ test('applyDemoShopPreset switches all preview stores and writes valid TenantSet
   assert.equal(parsed.state.sections.products.allocation, 'FEFO');
   assert.match(parsed.state.sections.invoices.footer, /15-Day Free Trial|DEMO PREVIEW/i);
 
-  // Switch to Fabric and verify products swap cleanly
+  // Switch to Fabric (unlocked test storage) and verify products swap cleanly
   applyDemoShopPreset({ category: 'fabric', shopName: 'Padma Cloth Corner' }, storage);
   const fabricSnap = getProductImportPreviewSnapshot();
+  assert.ok(fabricSnap.products.length >= 12);
   assert.ok(fabricSnap.products.some((p) => /Cotton Poplin/i.test(p.name) && p.unit === 'Gira'));
   assert.ok(!fabricSnap.products.some((p) => /Napa/i.test(p.name)));
   const parsedFabric = parseSettings(storage.getItem(settingsKey(currentBusinessId)), currentBusinessId);
@@ -229,17 +252,13 @@ test('applyDemoShopPreset switches all preview stores and writes valid TenantSet
   assert.equal(parsedFabric.state.sections.products.defaultUnit, 'Gira');
 });
 
-test('Multi-demo UI wiring: DemoRegistrationModal, DemoTrialModal, DemoModeBanner & App.tsx stay isolated to preview mode', () => {
+test('Multi-demo UI wiring: DemoTrialModal, DemoModeBanner & App.tsx stay isolated to preview mode', () => {
   const appSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/App.tsx', import.meta.url),
     'utf8',
   );
   const bannerSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/components/layout/DemoModeBanner.tsx', import.meta.url),
-    'utf8',
-  );
-  const regModalSrc = readFileSync(
-    new URL('../frontend/hisabiq-ui/src/components/layout/DemoRegistrationModal.tsx', import.meta.url),
     'utf8',
   );
   const trialModalSrc = readFileSync(
@@ -252,16 +271,12 @@ test('Multi-demo UI wiring: DemoRegistrationModal, DemoTrialModal, DemoModeBanne
   assert.match(appSrc, /applyDemoShopPreset/);
   assert.match(appSrc, /DEMO_PROFILE_CHANGED_EVENT/);
 
-  // Banner wires category switcher, 15-day trial modal, registration modal, and backup nudge
-  assert.match(bannerSrc, /DemoRegistrationModal/);
+  // Banner wires locked category badge, 15-day trial modal, sign out, and backup nudge
   assert.match(bannerSrc, /DemoTrialModal/);
   assert.match(bannerSrc, /15-Day Free Trial/);
   assert.match(bannerSrc, /data-demo-banner/);
+  assert.match(bannerSrc, /data-demo-locked-category/);
   assert.match(bannerSrc, /data-print-hide/);
-
-  // Registration modal exposes all 6 categories and custom shop name
-  assert.match(regModalSrc, /DEMO_SHOP_CATEGORIES/);
-  assert.match(regModalSrc, /Launch Demo Shop/);
 
   // Trial modal presents 15-day free trial, BDT pricing, and pre-filled trial CTA
   assert.match(trialModalSrc, /15-Day Free Trial/);

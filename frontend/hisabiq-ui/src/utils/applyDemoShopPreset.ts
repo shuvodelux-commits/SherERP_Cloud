@@ -29,11 +29,22 @@ import {
   monthlyProfit,
   profitSummary,
 } from '../data/finance.ts';
+import {
+  accountTransfers,
+  cashSessions,
+  financeAccounts,
+  financePeople,
+  financeTransactions,
+} from '../data/financeAccounts.ts';
+import { cheques } from '../data/cheques.ts';
+import { warrantyCases } from '../data/warranty.ts';
 import { hydrateProductImportStore } from '../data/productImportPreviewStore.ts';
 import { hydratePartyStore } from '../data/partyPreviewStore.ts';
 import { hydrateSalesStore } from '../data/salesPreviewStore.ts';
 import { hydrateExpenseStore } from '../data/expensePreviewStore.ts';
 import { hydratePurchasesStore } from '../data/erpDemoStore.ts';
+import { hydrateFinanceStore } from '../data/financePreviewStore.ts';
+import { hydrateQuotationsStore } from '../quotations/quotePreviewStore.ts';
 import { currentBusinessId, defaults, settingsKey } from '../settings/model.ts';
 import {
   getDemoShopPreset,
@@ -67,28 +78,51 @@ function defaultStorage(): StorageLike | null {
 function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerName: string): void {
   const products = preset.products.map((p) => structuredClone(p));
   const lots = preset.lots.map((l) => structuredClone(l));
+  const movements = preset.movements.map((m) => structuredClone(m));
   const parties = preset.parties.map((p) => structuredClone(p));
+  const entries = preset.ledgerEntries.map((e) => structuredClone(e));
   const sales = preset.sales.map((s) => ({
     ...structuredClone(s),
     salesperson: ownerName || s.salesperson,
   }));
+  const returns = preset.salesReturns.map((r) => structuredClone(r));
+  const credits = preset.customerCredits.map((c) => structuredClone(c));
+  const quotes = preset.quotations.map((q) => structuredClone(q));
   const purchases = preset.purchases.map((p) => structuredClone(p));
   const expenses = preset.expenses.map((e) => structuredClone(e));
+  const accounts = preset.financeAccounts.map((a) => structuredClone(a));
+  const people = preset.financePeople.map((p) => ({
+    ...structuredClone(p),
+    name: p.roles.includes('Owner') && ownerName ? ownerName : p.name,
+  }));
+  const finTx = preset.financeTransactions.map((t) => ({
+    ...structuredClone(t),
+    createdBy: ownerName || t.createdBy,
+    party: t.relationship === 'Owner Balance' && ownerName ? ownerName : t.party,
+  }));
+  const transfers = preset.accountTransfers.map((tr) => structuredClone(tr));
+  const sessions = preset.cashSessions.map((cs) => structuredClone(cs));
+  const chqs = preset.cheques.map((ch) => ({
+    ...structuredClone(ch),
+    postedBy: ownerName || ch.postedBy,
+  }));
+  const warranties = preset.warrantyCases.map((w) => structuredClone(w));
+  const alerts = preset.notifications.map((n) => ({ ...n }));
 
-  // 1. Products & Stock Lots
+  // 1. Products, Stock Lots & Movements
   replaceArray(productCategories, [...preset.categories]);
   replaceArray(seedProducts, products);
   replaceArray(stockLots, lots);
-  replaceArray(stockMovements, []);
+  replaceArray(stockMovements, movements);
   replaceArray(productOffers, []);
-  hydrateProductImportStore(products, lots, []);
+  hydrateProductImportStore(products, lots, movements);
 
-  // 2. Parties
+  // 2. Parties & Party Ledgers
   replaceArray(seedParties, parties);
-  replaceArray(ledgerEntries, []);
-  hydratePartyStore(parties, []);
+  replaceArray(ledgerEntries, entries);
+  hydratePartyStore(parties, entries);
 
-  // 3. Sales
+  // 3. Sales, Returns, Credits & Quotations
   const recent = sales.slice(0, 10).map(({ id, invoice, date, time, party, items, total, paid, method }) => ({
     id,
     invoice,
@@ -104,36 +138,50 @@ function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerNa
   replaceArray(recentSales, recent);
   replaceArray(salesDrafts, []);
   replaceArray(saleTemplates, []);
-  replaceArray(salesReturns, []);
-  replaceArray(customerCredits, []);
+  replaceArray(salesReturns, returns);
+  replaceArray(customerCredits, credits);
   hydrateSalesStore({
     invoices: sales,
-    returns: [],
-    credits: [],
+    returns,
+    credits,
     templates: [],
     drafts: [],
   });
+  hydrateQuotationsStore(quotes);
 
-  // 4. Purchases & Expenses
+  // 4. Purchases, Expenses, Finance, Cheques & Warranty
   replaceArray(seedPurchases, []);
   hydratePurchasesStore(purchases);
   replaceArray(seedExpenses, expenses);
   hydrateExpenseStore(expenses);
+  replaceArray(financeAccounts, accounts);
+  replaceArray(financePeople, people);
+  replaceArray(financeTransactions, finTx);
+  replaceArray(accountTransfers, transfers);
+  replaceArray(cashSessions, sessions);
+  hydrateFinanceStore({
+    accounts,
+    transactions: finTx,
+    people,
+  });
+  replaceArray(cheques, chqs);
+  replaceArray(warrantyCases, warranties);
 
-  // 5. Dashboard KPIs, Trend & Dues
+  // 5. Dashboard KPIs, Trend, Dues & Operational Alerts
   const totalSales = sales.reduce((sum, s) => sum + s.total, 0);
-  const totalPurchases = purchases.reduce((sum, p) => sum + p.total, 0);
+  const todaySalesList = sales.filter((s) => s.transactionDate === '2026-12-17');
+  const todaySalesTotal = todaySalesList.reduce((sum, s) => sum + s.total, 0) || totalSales;
   const totalExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
   const receivableParties = parties.filter((p) => p.balance > 0);
   const payableParties = parties.filter((p) => p.balance < 0);
   const receivableTotal = receivableParties.reduce((sum, p) => sum + p.balance, 0);
   const payableTotal = payableParties.reduce((sum, p) => sum + Math.abs(p.balance), 0);
-  const estGrossProfit = Math.round(totalSales * 0.22);
+  const estGrossProfit = Math.round(totalSales * 0.24);
 
   dashboardMetrics.todaySales = {
-    value: totalSales,
+    value: todaySalesTotal,
     change: 14.2,
-    invoices: sales.length,
+    invoices: todaySalesList.length || sales.length,
   };
   dashboardMetrics.receivable = {
     value: receivableTotal,
@@ -155,24 +203,24 @@ function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerNa
     value: products.filter((p) => p.active && p.stock <= p.minStock).length,
   };
 
-  const baseDaily = Math.max(2500, Math.round(totalSales * 0.65));
+  const baseDaily = Math.max(4500, Math.round(todaySalesTotal * 0.82));
   replaceArray(salesTrend, [
-    { day: '11 Dec', sales: Math.round(baseDaily * 0.85), profit: Math.round(baseDaily * 0.19) },
-    { day: '12 Dec', sales: Math.round(baseDaily * 1.12), profit: Math.round(baseDaily * 0.24) },
-    { day: '13 Dec', sales: Math.round(baseDaily * 0.94), profit: Math.round(baseDaily * 0.21) },
-    { day: '14 Dec', sales: Math.round(baseDaily * 1.26), profit: Math.round(baseDaily * 0.27) },
-    { day: '15 Dec', sales: Math.round(baseDaily * 1.08), profit: Math.round(baseDaily * 0.23) },
-    { day: '16 Dec', sales: Math.round(baseDaily * 1.32), profit: Math.round(baseDaily * 0.29) },
-    { day: '17 Dec', sales: totalSales, profit: estGrossProfit },
+    { day: '11 Dec', sales: Math.round(baseDaily * 0.78), profit: Math.round(baseDaily * 0.19) },
+    { day: '12 Dec', sales: Math.round(baseDaily * 1.06), profit: Math.round(baseDaily * 0.25) },
+    { day: '13 Dec', sales: Math.round(baseDaily * 0.91), profit: Math.round(baseDaily * 0.22) },
+    { day: '14 Dec', sales: Math.round(baseDaily * 1.18), profit: Math.round(baseDaily * 0.28) },
+    { day: '15 Dec', sales: Math.round(baseDaily * 1.04), profit: Math.round(baseDaily * 0.24) },
+    { day: '16 Dec', sales: Math.round(baseDaily * 1.24), profit: Math.round(baseDaily * 0.30) },
+    { day: '17 Dec', sales: todaySalesTotal, profit: Math.round(todaySalesTotal * 0.24) },
   ]);
 
   replaceArray(cashflow, [
-    { month: 'Jul', in: Math.round(totalSales * 14), out: Math.round(totalSales * 10.5) },
-    { month: 'Aug', in: Math.round(totalSales * 15.5), out: Math.round(totalSales * 11.4) },
-    { month: 'Sep', in: Math.round(totalSales * 16.2), out: Math.round(totalSales * 11.8) },
-    { month: 'Oct', in: Math.round(totalSales * 17.8), out: Math.round(totalSales * 12.6) },
-    { month: 'Nov', in: Math.round(totalSales * 18.4), out: Math.round(totalSales * 13.1) },
-    { month: 'Dec', in: Math.round(totalSales * 19.6), out: Math.round(totalSales * 13.5) },
+    { month: 'Jul', in: Math.round(totalSales * 2.1), out: Math.round(totalSales * 1.55) },
+    { month: 'Aug', in: Math.round(totalSales * 2.3), out: Math.round(totalSales * 1.68) },
+    { month: 'Sep', in: Math.round(totalSales * 2.45), out: Math.round(totalSales * 1.78) },
+    { month: 'Oct', in: Math.round(totalSales * 2.7), out: Math.round(totalSales * 1.92) },
+    { month: 'Nov', in: Math.round(totalSales * 2.85), out: Math.round(totalSales * 2.02) },
+    { month: 'Dec', in: Math.round(totalSales * 3.05), out: Math.round(totalSales * 2.12) },
   ]);
 
   replaceArray(
@@ -184,10 +232,10 @@ function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerNa
         partyId: p.id,
         name: p.name,
         amount: p.balance,
-        overdueDays: 7 + idx * 6,
+        overdueDays: 5 + idx * 5,
       })),
   );
-  replaceArray(dashboardNotifications, []);
+  replaceArray(dashboardNotifications, alerts);
 
   // 6. Daybook & Reports summary
   const rows: UnifiedTransaction[] = [
@@ -253,7 +301,7 @@ function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerNa
       status: 'Posted' as const,
       countsTowardCashflow: true,
     })),
-  ];
+  ].sort((a, b) => b.transactionDate.localeCompare(a.transactionDate));
   replaceArray(daybookTransactions, rows);
 
   replaceArray(profitSummary, [
@@ -267,11 +315,16 @@ function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerNa
     monthlyProfit,
     cashflow.map((m) => ({ month: m.month, gross: Math.round(m.in * 0.24), net: Math.round(m.in * 0.16) })),
   );
+
+  const expByCat = new Map<string, number>();
+  for (const e of expenses) {
+    expByCat.set(e.category, (expByCat.get(e.category) || 0) + e.amount);
+  }
   replaceArray(
     expenseBreakdown,
-    expenses.map((e, i) => ({
-      name: e.category,
-      value: e.amount,
+    Array.from(expByCat.entries()).map(([name, value], i) => ({
+      name,
+      value,
       color: `var(--chart-${(i % 6) + 1})`,
     })),
   );
@@ -283,7 +336,7 @@ function hydrateDemoDataStores(preset: DemoShopPreset, shopName: string, ownerNa
   ]);
   replaceArray(
     financeDaybook,
-    rows.slice(0, 12).map((row) => ({
+    rows.slice(0, 15).map((row) => ({
       time: row.transactionDate,
       type: row.type,
       ref: row.reference,
@@ -304,6 +357,9 @@ export function applyDemoShopPreset(
     shopName?: string;
     ownerName?: string;
     resetProgress?: boolean;
+    locked?: boolean;
+    gmailMasked?: string;
+    mobileMasked?: string;
   },
   storage?: StorageLike | null,
 ): DemoShopProfile {
@@ -319,29 +375,34 @@ export function applyDemoShopPreset(
       shopName,
       ownerName,
       resetProgress: input.resetProgress,
+      locked: input.locked,
+      gmailMasked: input.gmailMasked,
+      mobileMasked: input.mobileMasked,
     },
     targetStorage,
   );
 
-  hydrateDemoDataStores(preset, shopName, ownerName);
+  // Hydrate using the authoritative locked profile category so tampering cannot leak other categories
+  const effectivePreset = getDemoShopPreset(profile.category);
+  hydrateDemoDataStores(effectivePreset, shopName, ownerName);
 
   // Persist schema-valid TenantSettings so TopBar, Sidebar, Products, and Printable Invoices
   // immediately reflect the visitor's chosen shop name, category defaults, and demo watermark.
   const nextSettings = defaults(currentBusinessId);
   nextSettings.sections.business.name = shopName;
   nextSettings.sections.business.nameBn =
-    input.shopName && input.shopName.trim() ? shopName : preset.defaultShopNameBn;
-  nextSettings.sections.business.phone = preset.defaultPhone;
-  nextSettings.sections.business.address = preset.defaultAddress;
+    input.shopName && input.shopName.trim() ? shopName : effectivePreset.defaultShopNameBn;
+  nextSettings.sections.business.phone = effectivePreset.defaultPhone;
+  nextSettings.sections.business.address = effectivePreset.defaultAddress;
   nextSettings.sections.products = {
     ...nextSettings.sections.products,
-    defaultUnit: preset.settingsDefaults.defaultUnit,
-    allocation: preset.settingsDefaults.allocation,
-    serial: preset.settingsDefaults.serial,
-    warranty: preset.settingsDefaults.warranty,
-    warrantyMonths: preset.settingsDefaults.warrantyMonths,
-    expiry: preset.settingsDefaults.expiry,
-    expiryDays: preset.settingsDefaults.expiryDays,
+    defaultUnit: effectivePreset.settingsDefaults.defaultUnit,
+    allocation: effectivePreset.settingsDefaults.allocation,
+    serial: effectivePreset.settingsDefaults.serial,
+    warranty: effectivePreset.settingsDefaults.warranty,
+    warrantyMonths: effectivePreset.settingsDefaults.warrantyMonths,
+    expiry: effectivePreset.settingsDefaults.expiry,
+    expiryDays: effectivePreset.settingsDefaults.expiryDays,
   };
   nextSettings.sections.invoices.footer = DEMO_INVOICE_WATERMARK;
   if (nextSettings.sections.invoices.design) {
