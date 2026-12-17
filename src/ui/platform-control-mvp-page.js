@@ -5,11 +5,11 @@
  */
 function escapeHtml(value) {
   return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function renderPlatformControlMvpHtml({
@@ -25,27 +25,27 @@ export function renderPlatformControlMvpHtml({
   <style>
     :root { --ink:#111827; --muted:#4b5563; --line:#e5e7eb; --bg:#f8fafc; --card:#ffffff; --accent:#0f766e; --accent-hover:#115e59; --danger:#b91c1c; }
     * { box-sizing:border-box; }
-    body { margin:0; font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
-    header { background:#fff; border-bottom:1px solid var(--line); padding:14px 20px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
+    body { margin:0; font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; color:var(--ink); background:var(--bg); }
+    header { background:#fff; border-bottom:1px solid var(--line); padding:16px 20px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; }
     .title-group h1 { margin:0; font-size:18px; }
     .badges { display:flex; gap:8px; flex-wrap:wrap; margin-top:4px; }
-    .badge { font-size:11px; font-weight:600; padding:3px 8px; border-radius:999px; background:#f1f5f9; color:#334155; }
-    .badge.teal { background:#ccfbf1; color:#115e59; }
-    .nav-actions { display:flex; gap:8px; align-items:center; }
-    .btn { min-height:38px; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:#fff; color:var(--ink); font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#f1f5f9; color:#334155; border:1px solid #cbd5e1; }
+    .badge.teal { background:#f0fdfa; color:#0f766e; border-color:#99f6e4; }
+    main { max-width:960px; margin:20px auto; padding:0 16px 40px; }
+    .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+    .tab { border:1px solid var(--line); background:#fff; color:var(--muted); padding:8px 14px; border-radius:8px; font-weight:600; cursor:pointer; }
+    .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .btn { border:1px solid var(--line); background:#fff; color:var(--ink); padding:8px 12px; border-radius:8px; font-weight:600; cursor:pointer; }
     .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
     .btn.primary:hover { background:var(--accent-hover); }
     .btn.danger { background:#fff; border-color:#fecaca; color:var(--danger); }
-    .btn:disabled { opacity:.6; cursor:wait; }
-    main { max-width:1040px; margin:20px auto; padding:0 16px 40px; }
-    .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
-    .tab { padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:#fff; font-size:13px; font-weight:600; cursor:pointer; color:var(--muted); }
-    .tab.active { background:var(--accent); border-color:var(--accent); color:#fff; }
+    .btn.danger:hover { background:#fef2f2; }
+    .btn:disabled { opacity:0.6; cursor:not-allowed; }
     .banner { margin-bottom:16px; padding:12px 14px; border-radius:8px; font-size:13px; border:1px solid var(--line); background:#fff; }
     .banner.ok { background:#ecfdf5; border-color:#a7f3d0; color:#065f46; }
     .banner.err { background:#fef2f2; border-color:#fecaca; color:var(--danger); }
     .list { display:grid; gap:12px; }
-    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:14px; align-items:flex-start; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; }
     .card h2 { margin:0 0 4px; font-size:16px; }
     .meta { font-size:13px; color:var(--muted); line-height:1.5; }
     .actions { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
@@ -66,17 +66,17 @@ export function renderPlatformControlMvpHtml({
       <div class="badges">
         <span class="badge teal">MVP Mode</span>
         <span class="badge">D1 Provisioner: ${escapeHtml(provisioningMode)}</span>
-        <span class="badge">Email: ${escapeHtml(emailProvider)}</span>
+        <span class="badge">Email Provider: ${escapeHtml(emailProvider)}</span>
       </div>
     </div>
-    <div class="nav-actions">
+    <div class="actions">
+      <a class="btn" href="/">Platform Admin Home</a>
       <button id="refresh-btn" class="btn" type="button">Refresh</button>
-      <a class="btn" href="/">Admin Directory</a>
     </div>
   </header>
   <main>
     <div class="tabs" role="tablist">
-      <button class="tab active" data-filter="PENDING" type="button">Pending</button>
+      <button class="tab active" data-filter="PENDING" type="button">Pending Approvals</button>
       <button class="tab" data-filter="APPROVED" type="button">Approved</button>
       <button class="tab" data-filter="REJECTED" type="button">Rejected</button>
       <button class="tab" data-filter="ALL" type="button">All</button>
@@ -139,19 +139,15 @@ export function renderPlatformControlMvpHtml({
             <input id="grant-days" type="number" min="0" max="3650" value="0">
           </div>
           <div>
-            <label for="grant-type">Grant Type</label>
-            <input id="grant-type" type="text" maxlength="12" value="GRANT" placeholder="GRANT, TRIAL, or PLAN">
+            <label for="grant-notes">Grant Reason / Notes</label>
+            <input id="grant-notes" type="text" maxlength="250" placeholder="e.g. Paid annual premium invoice add-on">
           </div>
         </div>
-        <div style="margin-top:8px">
-          <label for="grant-reason">Grant / Revoke Reason (saved in audit log)</label>
-          <input id="grant-reason" type="text" maxlength="250" placeholder="e.g. Premium plan invoice unlock approved">
+        <div class="actions" style="margin-top:12px">
+          <button id="grant-invoice-btn" class="btn primary" type="button">Grant Premium Invoices</button>
+          <button id="revoke-invoice-btn" class="btn danger" type="button">Revoke Premium Invoices</button>
         </div>
-        <div class="actions" style="margin-top:10px">
-          <button id="grant-premium-invoice-btn" class="btn primary" type="button">Unlock Premium Invoices</button>
-          <button id="revoke-premium-invoice-btn" class="btn danger" type="button">Revoke Premium Invoices</button>
-        </div>
-        <div id="feature-grants-list" class="list" style="margin-top:10px"></div>
+        <div id="feature-grants-list" class="list" style="margin-top:12px"></div>
       </div>
 
       <div class="panel">
@@ -176,8 +172,8 @@ export function renderPlatformControlMvpHtml({
       var refreshBtn = document.getElementById('refresh-btn');
 
       function showBanner(text, kind) {
-        bannerEl.textContent = text || '';
-        bannerEl.className = 'banner' + (kind ? ' ' + kind : '');
+        bannerEl.textContent = text;
+        bannerEl.className = 'banner ' + (kind || '');
         bannerEl.hidden = !text;
       }
 
@@ -218,9 +214,12 @@ export function renderPlatformControlMvpHtml({
           credentials: 'same-origin',
           cache: 'no-store'
         });
-        if (res.status === 401) { window.location.replace('/'); throw new Error('401'); }
+        if (res.status === 401) {
+          showBanner('Super Admin session required. Please sign in at Platform Admin Home (/) first.', 'err');
+          throw new Error('401');
+        }
         var data = await res.json().catch(function () { return {}; });
-        if (!res.ok) throw new Error(data.error || data.message || String(res.status));
+        if (!res.ok) throw new Error(data.message || data.error || String(res.status));
         return data;
       }
 
@@ -229,7 +228,7 @@ export function renderPlatformControlMvpHtml({
         if (!items.length) {
           var empty = document.createElement('div');
           empty.className = 'empty';
-          empty.textContent = 'No signup applications in ' + currentFilter + '.';
+          empty.textContent = 'No signup applications in "' + currentFilter + '" right now.';
           listEl.appendChild(empty);
           return;
         }
@@ -245,9 +244,30 @@ export function renderPlatformControlMvpHtml({
           cat.textContent = item.businessCategory;
           h2.appendChild(cat);
 
+          if (item.trialDays && Number(item.trialDays) > 0) {
+            var trialBadge = document.createElement('span');
+            trialBadge.className = 'badge teal';
+            trialBadge.textContent = item.trialDays + '-Day Free Trial';
+            h2.appendChild(document.createTextNode(' '));
+            h2.appendChild(trialBadge);
+          }
+          if (item.source) {
+            var srcBadge = document.createElement('span');
+            srcBadge.className = 'badge';
+            srcBadge.textContent = item.source === 'interactive-demo' ? 'From Demo' : item.source;
+            h2.appendChild(document.createTextNode(' '));
+            h2.appendChild(srcBadge);
+          }
+
           var meta = document.createElement('div');
           meta.className = 'meta';
-          meta.textContent = item.gmail + ' · ' + item.mobile + ' · Status: ' + item.status + (item.shopId ? ' · Shop ID: ' + item.shopId : '');
+          meta.textContent =
+            'Gmail: ' + item.gmail +
+            ' · Mobile: ' + item.mobileKey +
+            ' · Status: ' + item.status +
+            (item.shopId ? ' · Shop ID: ' + item.shopId : '') +
+            (item.reviewNotes ? ' · Note: ' + item.reviewNotes : '');
+
           info.appendChild(h2);
           info.appendChild(meta);
           card.appendChild(info);
@@ -258,16 +278,19 @@ export function renderPlatformControlMvpHtml({
             var approveBtn = document.createElement('button');
             approveBtn.className = 'btn primary';
             approveBtn.type = 'button';
-            approveBtn.textContent = 'Approve & Provision';
+            approveBtn.textContent = 'Approve & Provision D1';
             approveBtn.addEventListener('click', async function () {
               approveBtn.disabled = true;
+              rejectBtn.disabled = true;
               try {
-                var out = await api('/signups/approve', { signupId: item.signupId, operationId: crypto.randomUUID() });
-                showBanner('Approved ' + out.businessName + ' (Shop ID: ' + out.shopId + ', Stage: ' + out.provisioningStage + (out.poolBinding ? ', Slot: ' + out.poolBinding : '') + ').', 'ok');
+                var out = await api('/signups/approve', { signupId: item.signupId });
+                var emailNote = out.emailSent ? ' Approval email sent.' : ' (Email provider disabled — share login URL manually.)';
+                showBanner('Approved ' + item.businessName + ' (Shop ID: ' + out.shopId + ').' + emailNote, 'ok');
                 await load();
               } catch (e) {
-                showBanner('Approval failed: ' + e.message, 'err');
+                showBanner('Approve failed: ' + e.message, 'err');
                 approveBtn.disabled = false;
+                rejectBtn.disabled = false;
               }
             });
 
@@ -276,14 +299,16 @@ export function renderPlatformControlMvpHtml({
             rejectBtn.type = 'button';
             rejectBtn.textContent = 'Reject';
             rejectBtn.addEventListener('click', async function () {
-              var reason = window.prompt('Rejection reason (optional):', '') ?? '';
+              var reason = window.prompt('Optional rejection reason:', 'Incomplete details') || '';
+              approveBtn.disabled = true;
               rejectBtn.disabled = true;
               try {
-                await api('/signups/reject', { signupId: item.signupId, reason: reason });
-                showBanner('Rejected ' + item.businessName + '.', 'ok');
+                await api('/signups/reject', { signupId: item.signupId, notes: reason });
+                showBanner('Rejected application for ' + item.businessName + '.', 'ok');
                 await load();
               } catch (e) {
-                showBanner('Rejection failed: ' + e.message, 'err');
+                showBanner('Reject failed: ' + e.message, 'err');
+                approveBtn.disabled = false;
                 rejectBtn.disabled = false;
               }
             });
@@ -292,16 +317,19 @@ export function renderPlatformControlMvpHtml({
             actions.appendChild(rejectBtn);
           } else if (item.shopId) {
             var syncBtn = document.createElement('button');
-            syncBtn.className = 'btn primary';
+            syncBtn.className = 'btn';
             syncBtn.type = 'button';
-            syncBtn.textContent = 'Sync / Init DB';
+            syncBtn.textContent = 'Sync Pool D1';
             syncBtn.addEventListener('click', async function () {
               syncBtn.disabled = true;
               try {
-                var res = await api('/shops/bootstrap-pool-db', { shopId: item.shopId });
-                showBanner('Shop DB ready for ' + item.businessName + ' (Slot: ' + res.poolBinding + ', Status: ' + (res.bootstrap && res.bootstrap.status ? res.bootstrap.status : res.provisioningStage) + '). Owner can sign in with Google now.', 'ok');
+                var synced = await api('/shops/bootstrap-pool-db', { shopId: item.shopId });
+                var detail = synced.alreadyInitialized
+                  ? 'already initialized (' + synced.bindingKey + ')'
+                  : 'bootstrapped ' + synced.statementsExecuted + ' SQL statements (' + synced.bindingKey + ')';
+                showBanner('Pool D1 for ' + item.businessName + ': ' + detail + '.', 'ok');
               } catch (e) {
-                showBanner('DB sync failed: ' + e.message, 'err');
+                showBanner('Pool D1 sync failed: ' + e.message, 'err');
               } finally {
                 syncBtn.disabled = false;
               }
@@ -390,12 +418,13 @@ export function renderPlatformControlMvpHtml({
         });
       }
 
-      function renderFeatureGrants(grants) {
-        grantsEl.textContent = '';
+      function renderGrants(grants) {
+        if (!grantsEl) return;
+        grantsEl.replaceChildren();
         if (!grants.length) {
           var empty = document.createElement('div');
           empty.className = 'empty';
-          empty.textContent = 'No Premium Invoice permission grants recorded yet.';
+          empty.textContent = 'No feature permission grants recorded yet.';
           grantsEl.appendChild(empty);
           return;
         }
@@ -404,10 +433,12 @@ export function renderPlatformControlMvpHtml({
           row.className = 'card';
           var info = document.createElement('div');
           var title = document.createElement('h2');
-          title.textContent = (g.businessName || g.shopId) + ' · ' + g.featureKey + ' (' + (g.active ? 'UNLOCKED' : 'LOCKED') + ')';
+          title.textContent = g.featureKey + ' · ' + (g.active ? 'UNLOCKED' : (g.enabled ? 'EXPIRED' : 'REVOKED'));
           var meta = document.createElement('div');
           meta.className = 'meta';
-          meta.textContent = 'Shop: ' + g.shopId + ' · Type: ' + g.grantType + (g.expiresAtMs ? ' · Expires: ' + new Date(g.expiresAtMs).toISOString().slice(0, 10) : ' · Lifetime') + (g.reason ? ' · ' + g.reason : '');
+          meta.textContent = 'Shop: ' + g.shopId +
+            (g.expiresAtMs ? ' · Expires: ' + new Date(g.expiresAtMs).toISOString().slice(0, 10) : ' · Lifetime') +
+            (g.notes ? ' · ' + g.notes : '');
           info.appendChild(title);
           info.appendChild(meta);
           row.appendChild(info);
@@ -425,12 +456,8 @@ export function renderPlatformControlMvpHtml({
             var shopId = document.getElementById('sec-shop-id').value.trim();
             var evData = await api('/shops/recovery-events', shopId ? { shopId: shopId } : {});
             renderEvents(Array.isArray(evData.events) ? evData.events : []);
-            try {
-              var gData = await api('/shops/feature-grants/list', shopId ? { shopId: shopId } : {});
-              renderFeatureGrants(Array.isArray(gData.grants) ? gData.grants : []);
-            } catch (_) {
-              renderFeatureGrants([]);
-            }
+            var grantData = await api('/shops/feature-grants/list', shopId ? { shopId: shopId } : {}).catch(function () { return { grants: [] }; });
+            renderGrants(Array.isArray(grantData.grants) ? grantData.grants : []);
           } else {
             var data = await api('/signups/list', { statusFilter: currentFilter });
             renderSignups(Array.isArray(data.signups) ? data.signups : []);
@@ -522,37 +549,34 @@ export function renderPlatformControlMvpHtml({
         }
       });
 
-      async function submitPremiumInvoiceGrant(enabled, btn) {
+      async function setPremiumInvoiceGrant(enabled, ev) {
         var shopId = document.getElementById('sec-shop-id').value.trim();
-        var daysVal = Number(document.getElementById('grant-days').value || 0);
-        var grantType = (document.getElementById('grant-type').value || 'GRANT').trim().toUpperCase();
-        var reason = document.getElementById('grant-reason').value.trim();
+        var days = Math.max(0, Number(document.getElementById('grant-days').value || 0));
+        var notes = document.getElementById('grant-notes').value.trim();
         if (!shopId) return showBanner('Enter a valid Shop ID first.', 'err');
-        btn.disabled = true;
+        ev.currentTarget.disabled = true;
         try {
           var out = await api('/shops/feature-grants/set', {
             shopId: shopId,
             featureKey: 'invoices.premium',
             enabled: enabled,
-            grantType: grantType || 'GRANT',
-            days: enabled && daysVal > 0 ? daysVal : null,
-            reason: reason
+            durationDays: enabled ? days : 0,
+            notes: notes
           });
-          showBanner((enabled ? 'Unlocked' : 'Revoked') + ' Premium Invoices for ' + (out.businessName || out.shopId) + '.', 'ok');
+          showBanner(
+            (enabled ? 'Granted' : 'Revoked') + ' Premium Invoices for shop ' + out.shopId +
+            (enabled && out.expiresAtMs ? ' (until ' + new Date(out.expiresAtMs).toISOString().slice(0, 10) + ').' : '.'),
+            'ok'
+          );
           await load();
         } catch (e) {
-          showBanner('Permission grant failed: ' + e.message, 'err');
+          showBanner('Permission grant update failed: ' + e.message, 'err');
         } finally {
-          btn.disabled = false;
+          ev.currentTarget.disabled = false;
         }
       }
-
-      document.getElementById('grant-premium-invoice-btn').addEventListener('click', function (ev) {
-        submitPremiumInvoiceGrant(true, ev.currentTarget);
-      });
-      document.getElementById('revoke-premium-invoice-btn').addEventListener('click', function (ev) {
-        submitPremiumInvoiceGrant(false, ev.currentTarget);
-      });
+      document.getElementById('grant-invoice-btn').addEventListener('click', function (ev) { setPremiumInvoiceGrant(true, ev); });
+      document.getElementById('revoke-invoice-btn').addEventListener('click', function (ev) { setPremiumInvoiceGrant(false, ev); });
 
       refreshBtn.addEventListener('click', load);
       load();

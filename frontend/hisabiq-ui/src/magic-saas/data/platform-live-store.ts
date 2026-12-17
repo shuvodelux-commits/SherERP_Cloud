@@ -1,154 +1,149 @@
 /**
- * Live Control Center data-layer client for `magic-saas` MVP.
+ * Phase 1 Live Platform Store for `magic-saas` Control Center.
  *
- * Connects the existing `magic-saas` Control Center to same-origin
- * `/api/platform/*` endpoints (protected by Super Admin Google + TOTP HttpOnly
- * cookie) with zero hardcoded hostnames so custom domain cutover works
- * automatically.
+ * Keeps Control Center strictly origin-agnostic: all calls use same-origin
+ * `/api/platform/*` paths with `credentials: 'same-origin'` and never hardcode
+ * any `workers.dev` or custom domain.
+ *
+ * MVP Gate:
+ * - `SAAS_MVP_ACTIVE_NAV_IDS` exposes ONLY live, backend-backed MVP surfaces
+ *   (Approvals Queue & Shops Directory) so fake/unwired billing or marketing
+ *   tabs are hidden until their later phases are backed by D1.
  */
+
+export const SAAS_MVP_ACTIVE_NAV_IDS = new Set<string>([
+  'home',
+  'businesses',
+]);
+
 export interface PlatformSignupRequest {
   readonly signupId: string;
   readonly gmail: string;
-  readonly mobile: string;
+  readonly mobileKey: string;
   readonly businessName: string;
   readonly businessCategory: string;
   readonly status: 'PENDING' | 'APPROVED' | 'REJECTED';
   readonly shopId: string | null;
-  readonly rejectionReason: string;
+  readonly reviewedBy: string | null;
+  readonly reviewNotes: string;
   readonly createdAtMs: number;
   readonly reviewedAtMs: number | null;
+  readonly trialDays?: number | null;
+  readonly source?: string;
 }
 
-export interface PlatformShopSummary {
-  readonly operationId: string;
-  readonly shopId: string;
-  readonly displayName: string;
-  readonly ownerEmail?: string;
-  readonly status: string;
-  readonly failedStage?: string | null;
+export interface PlatformApiResult<T = unknown> {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly data?: T;
+  readonly message?: string;
 }
 
-export interface PlatformClientOptions {
-  readonly fetchImpl?: typeof fetch;
+async function platformPost<T>(path: string, body?: Record<string, unknown>): Promise<PlatformApiResult<T>> {
+  try {
+    const res = await fetch(`/api/platform${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      body: JSON.stringify(body ?? {}),
+    });
+    const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        message: typeof payload.message === 'string'
+          ? payload.message
+          : (typeof payload.error === 'string' ? payload.error : `Request failed (${res.status})`),
+      };
+    }
+    return { ok: true, status: res.status, data: payload as T };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      message: err instanceof Error ? err.message : 'Network error',
+    };
+  }
 }
 
-async function platformJson<T>(
-  path: string,
-  init: RequestInit = {},
-  { fetchImpl = globalThis.fetch }: PlatformClientOptions = {},
-): Promise<{ ok: boolean; status: number; data: T | null }> {
-  const response = await fetchImpl(`/api/platform${path}`, {
-    credentials: 'same-origin',
-    cache: 'no-store',
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers || {}),
-    },
-  });
-  const data = (await response.json().catch(() => null)) as T | null;
-  return { ok: response.ok, status: response.status, data };
+export function fetchPlatformSignups(
+  statusFilter: 'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL' = 'PENDING',
+): Promise<PlatformApiResult<{ signups: PlatformSignupRequest[] }>> {
+  return platformPost<{ signups: PlatformSignupRequest[] }>('/signups/list', { statusFilter });
 }
 
-export async function fetchPlatformSignups(
-  options: PlatformClientOptions = {},
-): Promise<{ status: number; signups: PlatformSignupRequest[] }> {
-  const res = await platformJson<{ signups?: PlatformSignupRequest[] }>('/signups', { method: 'GET' }, options);
-  return {
-    status: res.status,
-    signups: res.ok && Array.isArray(res.data?.signups) ? res.data.signups : [],
-  };
-}
-
-export async function approvePlatformSignup(
+export function approvePlatformSignup(
   signupId: string,
-  operationId: string = crypto.randomUUID(),
-  options: PlatformClientOptions = {},
-) {
-  return platformJson<{
-    status: string;
-    shopId: string;
-    provisioningMode: string;
-    email?: { sent: boolean; provider?: string };
-  }>(
-    '/signups/approve',
-    { method: 'POST', body: JSON.stringify({ signupId, operationId }) },
-    options,
-  );
+  notes = '',
+): Promise<PlatformApiResult<{ shopId: string; databaseId: string; emailSent?: boolean }>> {
+  return platformPost('/signups/approve', { signupId, notes });
 }
 
-export async function rejectPlatformSignup(
+export function rejectPlatformSignup(
   signupId: string,
+  notes = '',
+): Promise<PlatformApiResult<{ signupId: string }>> {
+  return platformPost('/signups/reject', { signupId, notes });
+}
+
+export function freezePlatformShop(
+  shopId: string,
   reason: string,
-  options: PlatformClientOptions = {},
-) {
-  return platformJson<{ status: string; signupId: string }>(
-    '/signups/reject',
-    { method: 'POST', body: JSON.stringify({ signupId, reason }) },
-    options,
-  );
+): Promise<PlatformApiResult<{ shopId: string; status: string; securityEpoch: number }>> {
+  return platformPost('/shops/freeze', { shopId, reason });
 }
 
-export async function fetchPlatformShops(
-  options: PlatformClientOptions = {},
-): Promise<{ status: number; shops: PlatformShopSummary[] }> {
-  const res = await platformJson<{ shops?: PlatformShopSummary[] }>('/shops/list', { method: 'GET' }, options);
-  return {
-    status: res.status,
-    shops: res.ok && Array.isArray(res.data?.shops) ? res.data.shops : [],
-  };
+export function unfreezePlatformShop(
+  shopId: string,
+  reason: string,
+): Promise<PlatformApiResult<{ shopId: string; status: string; securityEpoch: number }>> {
+  return platformPost('/shops/unfreeze', { shopId, reason });
+}
+
+export function recoverPlatformOwnerGmail(
+  shopId: string,
+  newGmail: string,
+  reason: string,
+): Promise<PlatformApiResult<{ shopId: string; newGmail: string; securityEpoch: number }>> {
+  return platformPost('/shops/recover-owner', { shopId, newGmail, reason });
 }
 
 export interface PlatformShopFeatureGrant {
   readonly shopId: string;
-  readonly businessName: string;
   readonly featureKey: string;
   readonly enabled: boolean;
   readonly active: boolean;
-  readonly grantType: 'GRANT' | 'TRIAL' | 'PLAN';
-  readonly expiresAtMs: number | null;
-  readonly reason: string;
   readonly grantedBy: string;
-  readonly updatedAtMs: number;
+  readonly grantedAtMs: number;
+  readonly expiresAtMs: number | null;
+  readonly notes: string;
 }
 
-export async function fetchPlatformShopFeatureGrants(
+export function fetchPlatformFeatureGrants(
   shopId?: string,
-  options: PlatformClientOptions = {},
-): Promise<{ status: number; grants: PlatformShopFeatureGrant[] }> {
-  const res = await platformJson<{ grants?: PlatformShopFeatureGrant[] }>(
+): Promise<PlatformApiResult<{ grants: PlatformShopFeatureGrant[] }>> {
+  return platformPost<{ grants: PlatformShopFeatureGrant[] }>(
     '/shops/feature-grants/list',
-    { method: 'POST', body: JSON.stringify(shopId ? { shopId } : {}) },
-    options,
+    shopId ? { shopId } : {},
   );
-  return {
-    status: res.status,
-    grants: res.ok && Array.isArray(res.data?.grants) ? res.data.grants : [],
-  };
 }
 
-export async function setPlatformShopFeatureGrant(
-  payload: {
-    shopId: string;
-    featureKey?: 'invoices.premium';
-    enabled: boolean;
-    grantType?: 'GRANT' | 'TRIAL' | 'PLAN';
-    days?: number | null;
-    reason?: string;
-  },
-  options: PlatformClientOptions = {},
-) {
-  return platformJson<{
-    status: string;
-    shopId: string;
-    businessName?: string;
-    featureKey: string;
-    enabled: boolean;
-    expiresAtMs: number | null;
-  }>(
-    '/shops/feature-grants/set',
-    { method: 'POST', body: JSON.stringify({ featureKey: 'invoices.premium', ...payload }) },
-    options,
-  );
+export function setPlatformPremiumInvoiceGrant(
+  shopId: string,
+  enabled: boolean,
+  durationDays = 0,
+  notes = '',
+): Promise<PlatformApiResult<{ shopId: string; featureKey: string; enabled: boolean; expiresAtMs: number | null }>> {
+  return platformPost('/shops/feature-grants/set', {
+    shopId,
+    featureKey: 'invoices.premium',
+    enabled,
+    durationDays: enabled ? durationDays : 0,
+    notes,
+  });
 }
