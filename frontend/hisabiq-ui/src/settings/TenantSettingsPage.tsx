@@ -50,8 +50,13 @@ import {
   CheckCircle2,
   ImagePlus,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { useTheme } from "../contexts/ThemeContext";
+import {
+  applyBusinessProfileToProducts,
+  getBusinessProfilePreset,
+} from "./businessProfiles";
 import {
   canManage,
   defaults,
@@ -1016,7 +1021,7 @@ export function SettingsPageContent({
                           <div data-settings-business-core>
                             <Fields
                               fields={(settingsFields.business ?? []).filter(field =>
-                                ["name", "phone", "address"].includes(field.key)
+                                ["name", "businessCategory", "phone", "address"].includes(field.key)
                               )}
                               value={draft}
                               onChange={setDraft}
@@ -1024,6 +1029,74 @@ export function SettingsPageContent({
                               language={personal.language}
                               onReading={setReadingLogo}
                             />
+                            {(() => {
+                              const selectedCategory =
+                                (draft as SettingsSections["business"]).businessCategory || "Other";
+                              const preset = getBusinessProfilePreset(selectedCategory);
+                              return (
+                                <div
+                                  data-business-profile-defaults
+                                  className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-ink-50/60 px-3.5 py-2.5"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-medium text-ink">
+                                      {personal.language === "Bangla"
+                                        ? `${preset.bnLabel} — প্রস্তাবিত ডিফল্ট`
+                                        : `${preset.category} — recommended defaults`}
+                                    </p>
+                                    <p className="mt-0.5 text-xs text-ink-500">
+                                      {personal.language === "Bangla"
+                                        ? preset.summaryBn
+                                        : preset.summaryEn}
+                                    </p>
+                                  </div>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={!editable}
+                                    onClick={() => {
+                                      const nextBusiness = draft as SettingsSections["business"];
+                                      const resBiz = save("business", nextBusiness, state.revision);
+                                      if (!resBiz.ok) {
+                                        setFeedback({
+                                          tone: "error",
+                                          text: resBiz.error || "Could not update business type.",
+                                        });
+                                        return;
+                                      }
+                                      const nextProducts = applyBusinessProfileToProducts(
+                                        state.sections.products,
+                                        selectedCategory,
+                                      );
+                                      const resProd = save(
+                                        "products",
+                                        nextProducts,
+                                        resBiz.revision ?? state.revision + 1,
+                                      );
+                                      if (!resProd.ok) {
+                                        setFeedback({
+                                          tone: "error",
+                                          text: resProd.error || "Could not apply product defaults.",
+                                        });
+                                        return;
+                                      }
+                                      setFeedback({
+                                        tone: "ok",
+                                        text:
+                                          personal.language === "Bangla"
+                                            ? `${preset.bnLabel} এর ডিফল্ট প্রয়োগ হয়েছে (আগের পণ্য অপরিবর্তিত)।`
+                                            : `Applied ${preset.category} defaults for new products (existing products unchanged).`,
+                                      });
+                                    }}
+                                  >
+                                    <Sparkles className="size-3.5" aria-hidden="true" />
+                                    {personal.language === "Bangla"
+                                      ? "ব্যবসার ডিফল্ট প্রয়োগ করুন"
+                                      : "Apply business defaults"}
+                                  </Button>
+                                </div>
+                              );
+                            })()}
                             <div className="mt-5 sm:w-1/2">
                               <SettingsField
                                 label="Currency"

@@ -121,6 +121,7 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
 
   next.sections.business.name = live.shopName;
   next.sections.business.nameBn = live.shopNameBn;
+  if (live.businessCategory) next.sections.business.businessCategory = live.businessCategory;
   next.sections.business.phone = live.phone;
   if (live.email !== undefined) next.sections.business.email = live.email;
   next.sections.business.address = live.address;
@@ -133,6 +134,17 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   }
   if (typeof live.lowStockThreshold === 'number' && Number.isFinite(live.lowStockThreshold)) {
     next.sections.products.lowStock = live.lowStockThreshold > 0;
+  }
+  if (live.businessProfile?.products) {
+    const bp = live.businessProfile.products;
+    next.sections.products.defaultUnit = bp.defaultUnit;
+    next.sections.products.allocation = bp.allocation;
+    next.sections.products.serial = bp.serial;
+    next.sections.products.warranty = bp.warranty;
+    next.sections.products.warrantyMonths = bp.warrantyMonths;
+    next.sections.products.expiry = bp.expiry;
+    next.sections.products.expiryDays = bp.expiryDays;
+    next.sections.products.tileByDefault = bp.tileByDefault;
   }
   if (live.defaultBankAccount) {
     next.sections.money.defaultBank = live.defaultBankAccount;

@@ -14,6 +14,7 @@ import {
   isPremiumHisabiqInvoiceDesign,
   saveOwnerInvoiceDesignV2,
   saveOwnerDashboardLayoutV1,
+  saveOwnerBusinessProfileV1,
 } from '../db/m03-owner-settings.js';
 
 export function registerOwnerSettingsRoutes(
@@ -122,6 +123,24 @@ export function registerOwnerSettingsRoutes(
       if (result.status === 'denied') return denied(c);
       return unavailable(c, 'Dashboard layout save unavailable.');
     } catch { return unavailable(c, 'Dashboard layout save unavailable.'); }
+  });
+
+  app.post('/api/owner/settings/business-profile', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const input = await readJsonBody(c);
+    if (!input) return c.json({ success: false, message: 'Invalid business profile JSON.' }, 400);
+    try {
+      const result = await saveOwnerBusinessProfileV1(ctx.scope, {
+        token: ctx.token,
+        profile: input.profile ?? input,
+      });
+      if (result.status === 'saved') return c.json({ success: true, data: { profile: result.profile } });
+      if (result.status === 'invalid') return c.json({ success: false, message: result.message }, 400);
+      if (result.status === 'denied') return denied(c);
+      return unavailable(c, 'Business profile save unavailable.');
+    } catch { return unavailable(c, 'Business profile save unavailable.'); }
   });
 
   app.post('/api/owner/settings/invoice-logo', protectLogin, limitLogoBody, async c => {

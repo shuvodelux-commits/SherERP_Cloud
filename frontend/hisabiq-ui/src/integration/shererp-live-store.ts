@@ -171,9 +171,26 @@ export interface SherErpHydratedAuditEvent {
   readonly device?: string;
 }
 
+export interface SherErpHydratedBusinessProfile {
+  readonly version: 1;
+  readonly businessCategory: string;
+  readonly products: {
+    readonly defaultUnit: string;
+    readonly allocation: 'FIFO' | 'FEFO';
+    readonly serial: 'Off' | 'Optional' | 'Required';
+    readonly warranty: boolean;
+    readonly warrantyMonths: number;
+    readonly expiry: boolean;
+    readonly expiryDays: number;
+    readonly tileByDefault: boolean;
+  };
+}
+
 export interface SherErpHydratedSettings {
   readonly shopName: string;
   readonly shopNameBn: string;
+  readonly businessCategory?: string;
+  readonly businessProfile?: SherErpHydratedBusinessProfile;
   readonly phone: string;
   readonly phone2?: string;
   readonly email?: string;
@@ -1841,9 +1858,37 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
         ? 'Bangla'
         : 'English + Bangla';
 
+  const rawBusinessProfile = typeof sMap['HisabIQ Business Profile v1'] === 'string' && sMap['HisabIQ Business Profile v1'].trim()
+    ? sMap['HisabIQ Business Profile v1']
+    : null;
+  let parsedBusinessProfile: SherErpHydratedBusinessProfile | undefined;
+  if (rawBusinessProfile) {
+    try {
+      const bp = JSON.parse(rawBusinessProfile);
+      if (bp && typeof bp === 'object' && !Array.isArray(bp) && typeof bp.businessCategory === 'string' && bp.products && typeof bp.products === 'object') {
+        parsedBusinessProfile = {
+          version: 1,
+          businessCategory: asString(bp.businessCategory) || 'Other',
+          products: {
+            defaultUnit: asString(bp.products.defaultUnit) || 'Pcs',
+            allocation: bp.products.allocation === 'FEFO' ? 'FEFO' : 'FIFO',
+            serial: bp.products.serial === 'Required' ? 'Required' : bp.products.serial === 'Optional' ? 'Optional' : 'Off',
+            warranty: Boolean(bp.products.warranty),
+            warrantyMonths: Math.max(1, num(bp.products.warrantyMonths, 12)),
+            expiry: Boolean(bp.products.expiry),
+            expiryDays: Math.max(0, num(bp.products.expiryDays, 30)),
+            tileByDefault: Boolean(bp.products.tileByDefault),
+          },
+        };
+      }
+    } catch { parsedBusinessProfile = undefined; }
+  }
+
   const nextSettings: SherErpHydratedSettings = {
     shopName: asString(sMap['Shop Name']) || fallbackBusiness || 'My Business',
     shopNameBn: asString(sMap['Shop Name Bangla'] ?? sMap['Shop Name (Bangla)']) || '',
+    businessCategory: parsedBusinessProfile?.businessCategory,
+    businessProfile: parsedBusinessProfile,
     phone: asString(sMap['Phone 1'] ?? sMap['Shop Phone']) || '',
     phone2: asString(sMap['Phone 2']) || '',
     email: asString(sMap['Email']) || '',
@@ -3311,12 +3356,35 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       sendOwnerWrite('/api/owner/settings', flatPatch);
     }
 
+    const nextCategory = asString(value.businessCategory);
+    let nextBusinessProfile = hydratedSettings?.businessProfile;
+    if (nextCategory && nextCategory !== hydratedSettings?.businessCategory) {
+      const currentProducts = hydratedSettings?.businessProfile?.products ?? {
+        defaultUnit: 'Pcs',
+        allocation: 'FIFO' as const,
+        serial: 'Off' as const,
+        warranty: false,
+        warrantyMonths: 12,
+        expiry: false,
+        expiryDays: 30,
+        tileByDefault: false,
+      };
+      nextBusinessProfile = {
+        version: 1,
+        businessCategory: nextCategory,
+        products: currentProducts,
+      };
+      sendOwnerWrite('/api/owner/settings/business-profile', { profile: nextBusinessProfile });
+    }
+
     const prevLogo = hydratedSettings?.invoiceLogo || '';
     if (hydratedSettings) {
       hydratedSettings = {
         ...hydratedSettings,
         shopName: nextName || hydratedSettings.shopName,
         shopNameBn: nextNameBn,
+        businessCategory: nextCategory || hydratedSettings.businessCategory,
+        businessProfile: nextBusinessProfile,
         phone: nextPhone,
         phone2: value.phone2 !== undefined ? nextPhone2 : hydratedSettings.phone2,
         email: value.email !== undefined ? nextEmail : hydratedSettings.email,
@@ -3472,13 +3540,39 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     }
     if (Object.keys(productsPatch).length > 0) {
       sendOwnerWrite('/api/owner/settings', productsPatch);
-      if (hydratedSettings) {
-        hydratedSettings = {
-          ...hydratedSettings,
-          lowStockThreshold: productsPatch['Low Stock Threshold'],
-        };
-        notifySettingsSubscribers();
-      }
+    }
+    const prevProfile = hydratedSettings?.businessProfile;
+    const nextProfile: SherErpHydratedBusinessProfile = {
+      version: 1,
+      businessCategory: prevProfile?.businessCategory || hydratedSettings?.businessCategory || 'Other',
+      products: {
+        defaultUnit: asString(value.defaultUnit) || prevProfile?.products.defaultUnit || 'Pcs',
+        allocation: value.allocation === 'FEFO' ? 'FEFO' : 'FIFO',
+        serial: value.serial === 'Required' ? 'Required' : value.serial === 'Optional' ? 'Optional' : 'Off',
+        warranty: typeof value.warranty === 'boolean' ? value.warranty : Boolean(prevProfile?.products.warranty),
+        warrantyMonths: typeof value.warrantyMonths === 'number' && Number.isFinite(value.warrantyMonths)
+          ? Math.max(1, Math.round(value.warrantyMonths))
+          : (prevProfile?.products.warrantyMonths ?? 12),
+        expiry: typeof value.expiry === 'boolean' ? value.expiry : Boolean(prevProfile?.products.expiry),
+        expiryDays: typeof value.expiryDays === 'number' && Number.isFinite(value.expiryDays)
+          ? Math.max(0, Math.round(value.expiryDays))
+          : (prevProfile?.products.expiryDays ?? 30),
+        tileByDefault: typeof value.tileByDefault === 'boolean'
+          ? value.tileByDefault
+          : Boolean(prevProfile?.products.tileByDefault),
+      },
+    };
+    sendOwnerWrite('/api/owner/settings/business-profile', { profile: nextProfile });
+    if (hydratedSettings) {
+      hydratedSettings = {
+        ...hydratedSettings,
+        lowStockThreshold: Object.keys(productsPatch).length > 0
+          ? productsPatch['Low Stock Threshold']
+          : hydratedSettings.lowStockThreshold,
+        businessCategory: nextProfile.businessCategory,
+        businessProfile: nextProfile,
+      };
+      notifySettingsSubscribers();
     }
   } else if (section === 'money') {
     const moneyPatch: Record<string, string | number> = {};

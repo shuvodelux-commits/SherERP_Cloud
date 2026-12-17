@@ -1,4 +1,5 @@
 import type { BusinessSection, SettingsSection } from "./model";
+import { ALLOWED_PRODUCT_UNITS, BUSINESS_CATEGORIES } from "./businessProfiles";
 export interface SettingField {
   key: string;
   label: string;
@@ -115,6 +116,18 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "Optional Bangla name for your invoice preview.",
         "text",
         { hintBn: "বিল বা মেমোতে বাংলায় দোকানের নাম দেখাতে চাইলে এখানে লিখুন।" },
+      ),
+      f(
+        "businessCategory",
+        "Business type",
+        "ব্যবসার ধরন",
+        "Sets relevant product examples and lets you apply industry defaults (units, expiry, warranty, tiles).",
+        "select",
+        {
+          options: [...BUSINESS_CATEGORIES],
+          live: true,
+          hintBn: "আপনার দোকানের ধরন অনুযায়ী পণ্যের উদাহরণ ও ডিফল্ট সেটিংস (যেমন কাপড়ের দোকানে গিরা, ফার্মেসিতে মেয়াদ) ঠিক করে।",
+        },
       ),
       f(
         "logo",
@@ -263,10 +276,10 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "defaultUnit",
         "Default base unit",
         "ডিফল্ট মূল একক",
-        "Prefills new product forms. Configure Box/Pcs or Gauge/Gira ratios on each product.",
+        "Prefills new product forms. Configure Box/Pcs or Gaj/Gira ratios on each product.",
         "select",
         {
-          options: ["Pcs", "Gira", "Kg", "Ft", "Bag", "Coil", "Pair", "L"],
+          options: [...ALLOWED_PRODUCT_UNITS],
           live: true,
           hintBn: "নতুন পণ্য যোগ করার সময় এই এককটি আগে থেকেই নির্বাচিত থাকবে।",
         },
@@ -347,6 +360,14 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "Prefills the warning period for new products.",
         "number",
         { advanced: true, min: 0, max: 3650, live: true, hintBn: "পণ্যের মেয়াদ শেষ হওয়ার কত দিন আগে সতর্কবার্তা দেখাবে।" },
+      ),
+      f(
+        "tileByDefault",
+        "Tile / Sqft calculator by default",
+        "ডিফল্ট টাইলস / স্কয়ার ফুট",
+        "Enables tile dimension and box-to-sqft pricing on new product forms (best for Tiles & Ceramics shops).",
+        "switch",
+        { advanced: true, live: true, hintBn: "চালু রাখলে নতুন পণ্য যোগ করার সময় টাইলস / স্কয়ার ফুট অপশন স্বয়ংক্রিয়ভাবে চালু থাকবে।" },
       ),
     ],
     purchases: [

@@ -25,6 +25,7 @@ export type SettingsPermission = "view" | BusinessSection | "export" | "import" 
 export interface BusinessSettings {
   name: string;
   nameBn: string;
+  businessCategory?: string;
   phone: string;
   email: string;
   address: string;
@@ -59,6 +60,7 @@ export interface ProductSettings {
   warrantyMonths: number;
   expiry: boolean;
   expiryDays: number;
+  tileByDefault?: boolean;
 }
 export interface PurchaseSettings {
   memo: boolean;
@@ -194,6 +196,7 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
       business: {
         name: tenantId === "t1" ? "Nawabpur Hardware House" : "Demo business",
         nameBn: "নবাবপুর হার্ডওয়্যার হাউস",
+        businessCategory: "Hardware & Sanitary",
         phone: "01711-234567",
         email: "nawabpur@example.com",
         address: "Nawabpur Road, Dhaka",
@@ -218,7 +221,7 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
       },
       products: {
         lowStock: true,
-        defaultUnit: "Gira",
+        defaultUnit: "Pcs",
         priceEntry: "Selected unit",
         openingUnit: "Stock view unit",
         minimumUnit: "Stock view unit",
@@ -228,6 +231,7 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
         warrantyMonths: 12,
         expiry: false,
         expiryDays: 30,
+        tileByDefault: false,
       },
       purchases: {
         memo: true,
@@ -453,7 +457,7 @@ export function validateSection<K extends BusinessSection>(
     rounding: ["Nearest ৳5", "Nearest ৳1", "No rounding"],
     shortage: ["Ask every time", "Own stock"],
     priceOverride: ["Owner only", "Authorized employee"],
-    defaultUnit: ["Pcs", "Gira", "Kg", "Ft", "Bag", "Coil", "Pair", "L"],
+    defaultUnit: ["Pcs", "Gira", "Gaj", "Meter", "Strip", "Box", "Kg", "Ft", "Sqft", "Bag", "Coil", "Pair", "Dozen", "Pack", "L"],
     priceEntry: ["Selected unit", "Base unit"],
     openingUnit: ["Stock view unit", "Base unit"],
     minimumUnit: ["Stock view unit", "Base unit"],
