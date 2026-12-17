@@ -7,10 +7,14 @@ import { dirname, resolve } from 'node:path';
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL?.startsWith('file:')) {
-      const parentDir = dirname(fileURLToPath(context.parentURL));
-      const base = resolve(parentDir, specifier);
-      for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, resolve(base, 'index.ts')]) {
+    if (
+      (specifier.startsWith('./') || specifier.startsWith('../')) &&
+      !/\.[a-z0-9]+$/i.test(specifier) &&
+      context.parentURL?.startsWith('file:')
+    ) {
+      const base = resolve(dirname(fileURLToPath(context.parentURL)), specifier);
+      for (const ext of ['.ts', '.tsx', '.js', '.mjs']) {
+        const candidate = `${base}${ext}`;
         if (existsSync(candidate)) {
           return { url: pathToFileURL(candidate).href, shortCircuit: true };
         }
@@ -101,6 +105,7 @@ test('Multi-category demo presets provide 6 authentic Bangladeshi shop datasets 
 
 test('Demo sandbox registration, 15-day trial URL builder, value moments, and backup nudge work safely', async () => {
   const {
+    DEMO_PROFILE_CHANGED_EVENT,
     DEMO_PROFILE_STORAGE_KEY,
     DEMO_VALUE_STEPS,
     readDemoShopProfile,
@@ -114,6 +119,7 @@ test('Demo sandbox registration, 15-day trial URL builder, value moments, and ba
   } = await import('../frontend/hisabiq-ui/src/utils/demoSandbox.ts');
 
   assert.equal(DEMO_PROFILE_STORAGE_KEY, 'hisabiq-demo-profile-v1');
+  assert.equal(DEMO_PROFILE_CHANGED_EVENT, 'hisabiq:demo-profile-changed');
   assert.equal(DEMO_VALUE_STEPS.length, 3);
 
   assert.equal(resolveDemoCategoryFromSearch('?demo=fabric'), 'fabric');
@@ -244,7 +250,7 @@ test('Multi-demo UI wiring: DemoRegistrationModal, DemoTrialModal, DemoModeBanne
   // App.tsx keeps preview-only gating & remounts cleanly on demo switch
   assert.match(appSrc, /integrationMode === 'preview' && <DemoModeBanner \/>/);
   assert.match(appSrc, /applyDemoShopPreset/);
-  assert.match(appSrc, /hisabiq:demo-profile-changed/);
+  assert.match(appSrc, /DEMO_PROFILE_CHANGED_EVENT/);
 
   // Banner wires category switcher, 15-day trial modal, registration modal, and backup nudge
   assert.match(bannerSrc, /DemoRegistrationModal/);
