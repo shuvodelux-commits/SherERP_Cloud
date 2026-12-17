@@ -1,19 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clock, Copy, MessageSquare, Phone, RotateCcw, Send, Smartphone, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { PartyRole } from '../../types/erp';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
-import { dispatchSherErpSmsReminder } from '../../integration/shererp-sms-client';
+import {
+  dispatchSherErpSmsReminder,
+  fetchSherErpSmsBootstrap,
+} from '../../integration/shererp-sms-client';
 import {
   SMS_ALERT_TYPES,
   appendSmsOutboxEntry,
   buildNativeSmsUrl,
   countSmsSegments,
   formatSmsTaka,
+  hydrateSmsReminderState,
   normalizeBdSmsPhone,
   readSmsReminderState,
   renderSmsTemplate,
   resolveAlertTypeForRole,
+  type SmsAlertConfig,
   type SmsAlertTypeId,
   type SmsLanguage,
 } from '../../notifications/smsReminderEngine';
@@ -60,8 +65,12 @@ export function SmsReminderDialog({
   const [message, setMessage] = useState('');
   const [copied, setCopied] = useState(false);
   const [sending, setSending] = useState(false);
+  const [liveGateway, setLiveGateway] = useState<{ configured: boolean; provider?: string } | null>(null);
+  const editedByUserRef = useRef(false);
 
   const liveMode = isSherErpLiveModeActive();
+  const effectiveGatewayConfigured = gatewayConfigured || Boolean(liveGateway?.configured);
+  const effectiveGatewayProvider = gatewayProvider || liveGateway?.provider;
   const todayIso = new Date().toISOString().slice(0, 10);
   const normalizedPhone = normalizeBdSmsPhone(partyPhone);
   const canonicalRole: PartyRole =
@@ -69,8 +78,13 @@ export function SmsReminderDialog({
       ? role
       : 'Customer';
 
-  const buildRendered = (nextType: SmsAlertTypeId, nextLang: SmsLanguage) => {
-    const pair = state.config.templates[nextType];
+  const buildRendered = (
+    nextType: SmsAlertTypeId,
+    nextLang: SmsLanguage,
+    configOverride?: SmsAlertConfig,
+  ) => {
+    const cfg = configOverride ?? readSmsReminderState().config;
+    const pair = cfg.templates[nextType];
     const tpl = nextLang === 'bn' ? pair.bn : pair.en;
     return renderSmsTemplate(tpl, {
       shop: businessName || 'HisabIQ',
@@ -83,6 +97,7 @@ export function SmsReminderDialog({
 
   useEffect(() => {
     if (!open) return;
+    editedByUserRef.current = false;
     const t = initialAlertType ?? resolveAlertTypeForRole(role, amount);
     const l = initialLanguage ?? state.config.defaultLanguage;
     setAlertType(t);
@@ -92,16 +107,46 @@ export function SmsReminderDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, partyId, partyName, amount, role, initialAlertType, initialLanguage]);
 
+  // Self-hydrate live Shop D1 SMS templates & gateway status when opened directly from Party/Finance views
+  useEffect(() => {
+    if (!open || !liveMode || gatewayConfigured) return;
+    let active = true;
+    void fetchSherErpSmsBootstrap().then((res) => {
+      if (!active || res.source !== 'live') return;
+      if (res.gateway) {
+        setLiveGateway({
+          configured: Boolean(res.gateway.configured),
+          provider: res.gateway.provider,
+        });
+      }
+      if (res.config) {
+        const hydrated = hydrateSmsReminderState({ config: res.config });
+        if (!editedByUserRef.current) {
+          const t = initialAlertType ?? resolveAlertTypeForRole(role, amount);
+          const l = initialLanguage ?? hydrated.config.defaultLanguage;
+          setLang(l);
+          setMessage(buildRendered(t, l, hydrated.config));
+        }
+      }
+    });
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, liveMode, gatewayConfigured]);
+
   if (!open) return null;
 
   const stats = countSmsSegments(message);
 
   const handleTypeChange = (nextType: SmsAlertTypeId) => {
+    editedByUserRef.current = false;
     setAlertType(nextType);
     setMessage(buildRendered(nextType, lang));
   };
 
   const handleLangChange = (nextLang: SmsLanguage) => {
+    editedByUserRef.current = false;
     setLang(nextLang);
     setMessage(buildRendered(alertType, nextLang));
   };
@@ -318,7 +363,10 @@ export function SmsReminderDialog({
               </label>
               <button
                 type="button"
-                onClick={() => setMessage(buildRendered(alertType, lang))}
+                onClick={() => {
+                  editedByUserRef.current = false;
+                  setMessage(buildRendered(alertType, lang));
+                }}
                 className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-300"
               >
                 <RotateCcw className="size-3" aria-hidden="true" />
@@ -329,7 +377,10 @@ export function SmsReminderDialog({
               id="sms-reminder-body"
               rows={4}
               value={message}
-              onChange={(e) => setMessage(e.target.value)}
+              onChange={(e) => {
+                editedByUserRef.current = true;
+                setMessage(e.target.value);
+              }}
               className="w-full rounded-xl border border-border bg-background p-3 text-xs leading-relaxed text-ink focus:border-teal-600 focus:outline-none"
             />
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-500">
@@ -337,8 +388,8 @@ export function SmsReminderDialog({
                 {stats.chars} chars · <strong>{stats.segments} SMS</strong> ({stats.encoding}, {stats.perSegment}/part)
               </span>
               <span className="text-ink-400">
-                {gatewayConfigured
-                  ? `Live SMS gateway ready (${gatewayProvider || 'configured'})`
+                {effectiveGatewayConfigured
+                  ? `Live SMS gateway ready (${effectiveGatewayProvider || 'configured'})`
                   : 'Gateway API not connected yet — Phone SMS & Queue mode active'}
               </span>
             </div>
@@ -356,7 +407,7 @@ export function SmsReminderDialog({
           </button>
 
           <div className="flex flex-wrap items-center gap-2">
-            {liveMode && gatewayConfigured && normalizedPhone && (
+            {liveMode && effectiveGatewayConfigured && normalizedPhone && (
               <button
                 type="button"
                 disabled={sending}

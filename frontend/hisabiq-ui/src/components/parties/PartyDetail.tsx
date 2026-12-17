@@ -24,6 +24,8 @@ import { RoleBadge } from './RoleBadge';
 import { LedgerTable } from './LedgerTable';
 import { PartyLedgerToolbar } from './PartyLedgerToolbar';
 import { PartyStatementDialog } from './PartyStatementDialog';
+import { SmsReminderDialog } from '../notifications/SmsReminderDialog';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { PartyPaymentDialog } from './PartyPaymentDialog';
 import { PartyCreditRefundDialog } from './PartyCreditRefundDialog';
@@ -84,7 +86,8 @@ export function PartyDetail({
   onEditSourcePayment, onReverseSource, onRecordFinance, onSetOpening,
   vendorProfile,onOpenVendorWork
 }: PartyDetailProps) {
-  const {text}=useUiCopy();
+  const {text,language}=useUiCopy();
+  const {state:tenant}=useTenantSettings();
  const recoveryDelete=useRecoveryDelete();
   const [tab, setTab] = useState<Tab>('ledger');
   const [vendorSide,setVendorSide]=useState<VendorSide>('payable');
@@ -100,6 +103,7 @@ export function PartyDetail({
   const [financeOpen,setFinanceOpen]=useState(false);
   const [financeStartType,setFinanceStartType]=useState<FinanceTransactionType|undefined>();
   const [openingOpen,setOpeningOpen]=useState(false);
+  const [smsOpen,setSmsOpen]=useState(false);
   const existingOpening=activePartyOpening(sources,party.id,relationship);
   const [editorRow,setEditorRow]=useState<PartyLedgerRow|null>(null);
   const [editorMode,setEditorMode]=useState<'edit'|'reverse'>('edit');
@@ -157,6 +161,12 @@ export function PartyDetail({
   const financeActions=partyFinanceActions(relationship);
   const currentBalance=balanceSummary.netBalance;
   const payable = ['Supplier','Lender','Owner','Payee','Vendor'].includes(relationship);
+  const biz = tenant.sections.business;
+  const shopName = language === 'Bangla' ? (biz.nameBn || biz.name || 'HisabIQ') : (biz.name || 'HisabIQ');
+  const shopPhone = biz.phone || '';
+  const smsAmount = vendorProfile
+    ? (vendorSide === 'payable' ? vendorProfile.summary.takenDuePaisa / 100 : vendorProfile.summary.givenDuePaisa / 100)
+    : currentBalance;
 
   return (
     <div style={{fontFeatureSettings:'normal',fontVariantNumeric:'proportional-nums'}} className="min-w-0 rounded-xl border border-border bg-card shadow-card">
@@ -197,6 +207,9 @@ export function PartyDetail({
         <Button size="sm" onClick={()=>setVendorSettlementMode('pay')}><Banknote className="size-4"/>{text('Pay Vendor','ভেন্ডরকে টাকা দিন')}</Button>
         <Button size="sm" variant="outline" onClick={()=>setVendorSettlementMode('receive-money')}><HandCoins className="size-4"/>{text('Receive Money','টাকা নিন')}</Button>
         <Button size="sm" variant="outline" onClick={()=>onOpenVendorWork?.('taken')}>{text('Open Vendor Work','ভেন্ডরের কাজ খুলুন')}</Button>
+        <Button size="sm" variant="outline" data-testid="party-detail-sms-btn" onClick={()=>setSmsOpen(true)}>
+          <Send className="size-4" />{text('SMS Reminder','SMS রিমাইন্ডার')}
+        </Button>
         <Button size="sm" variant="ghost" onClick={()=>setTab('notes')}><StickyNote className="size-4"/> {text('Add note','নোট যোগ করুন')}</Button>
         <FloatingPanel width={260} align="right" label={text('More actions','আরও কাজ')}
           trigger={({toggle,open})=><Button size="sm" variant="outline" aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
@@ -209,6 +222,9 @@ export function PartyDetail({
             <ActionMenuDivider />
             <ActionMenuItem role="menuitem" icon={BookOpen} onClick={()=>{close();onOpenVendorWork?.('ledger');}}>
               {text('Opening balance','শুরুর জের')}
+            </ActionMenuItem>
+            <ActionMenuItem role="menuitem" icon={Send} onClick={()=>{close();setSmsOpen(true);}}>
+              {text('SMS Reminder','SMS রিমাইন্ডার')}
             </ActionMenuItem>
           <ActionMenuDivider/><ActionMenuItem icon={Trash2} tone="destructive" disabled={!!recoveryRestriction(partyDeleteReason(party.id),text)} onClick={()=>{close();recoveryDelete.request({kind:'party',id:party.id,label:party.name,revision:JSON.stringify(party)});}}>{text('Delete party','পার্টি মুছুন')}</ActionMenuItem>{recoveryRestriction(partyDeleteReason(party.id),text)&&<p className="px-3 py-2 text-xs text-helper">{recoveryRestriction(partyDeleteReason(party.id),text)}</p>}</ActionMenuList>}
         </FloatingPanel>
@@ -235,6 +251,9 @@ export function PartyDetail({
           onClick={()=>openRoleFinance(action.financeType)}>
             <Icon className="size-4"/>{text(action.label,action.bangla)}
           </Button>;})}
+        <Button size="sm" variant="outline" data-testid="party-detail-sms-btn" onClick={()=>setSmsOpen(true)}>
+          <Send className="size-4" />{text('SMS Reminder','SMS রিমাইন্ডার')}
+        </Button>
         <Button size="sm" variant="ghost" onClick={() => setTab('notes')}>
           <StickyNote className="size-4" /> {text('Add note','নোট যোগ করুন')}
         </Button>
@@ -250,8 +269,8 @@ export function PartyDetail({
             <ActionMenuItem role="menuitem" icon={BookOpen} onClick={()=>{close();setOpeningOpen(true);}}>
               {existingOpening?text('Edit opening balance','শুরুর জের বদলান'):text('Opening balance','শুরুর জের')}
             </ActionMenuItem>
-            <ActionMenuItem role="menuitem" icon={Send} disabled title={text('SMS service is not connected to the UI preview','এই প্রিভিউতে SMS চালু নেই')}>
-              {text('Send statement','হিসাব পাঠান')}
+            <ActionMenuItem role="menuitem" icon={Send} onClick={()=>{close();setSmsOpen(true);}}>
+              {text('SMS Reminder','SMS রিমাইন্ডার')}
             </ActionMenuItem>
           <ActionMenuDivider/><ActionMenuItem icon={Trash2} tone="destructive" disabled={!!recoveryRestriction(partyDeleteReason(party.id),text)} onClick={()=>{close();recoveryDelete.request({kind:'party',id:party.id,label:party.name,revision:JSON.stringify(party)});}}>{text('Delete party','পার্টি মুছুন')}</ActionMenuItem>{recoveryRestriction(partyDeleteReason(party.id),text)&&<p className="px-3 py-2 text-xs text-helper">{recoveryRestriction(partyDeleteReason(party.id),text)}</p>}</ActionMenuList>}
         </FloatingPanel>
@@ -413,6 +432,18 @@ export function PartyDetail({
         onClose={()=>setVendorSettlementMode(null)}/>}
       {recoveryDelete.dialog}
       <PartyStatementDialog open={statementOpen} onClose={onCloseStatement} party={party} statement={shownStatement}/>
+      <SmsReminderDialog
+        open={smsOpen}
+        onClose={() => setSmsOpen(false)}
+        businessName={shopName}
+        businessPhone={shopPhone}
+        partyId={party.id}
+        partyName={party.name}
+        partyPhone={party.phone}
+        role={relationship}
+        amount={smsAmount}
+        initialLanguage={language === 'Bangla' ? 'bn' : 'en'}
+      />
       {(relationship==='Customer'||relationship==='Supplier')&&<>
         <PartyPaymentDialog open={paymentOpen} party={party} relationship={relationship} sources={sources}
           onClose={()=>setPaymentOpen(false)} onSubmit={onRecordPayment}/>

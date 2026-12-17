@@ -27,6 +27,8 @@ import { RoleBadge } from './RoleBadge';
 import { LedgerTableResponsive as LedgerTable } from './LedgerTableResponsive';
 import { PartyLedgerToolbarResponsive as PartyLedgerToolbar } from './PartyLedgerToolbarResponsive';
 import { PartyStatementDialog } from './PartyStatementDialog';
+import { SmsReminderDialog } from '../notifications/SmsReminderDialog';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { PartyPaymentDialog } from './PartyPaymentDialog';
 import { PartyCreditRefundDialog } from './PartyCreditRefundDialog';
@@ -88,7 +90,8 @@ export function PartyDetailResponsive({
   onEditSourcePayment, onReverseSource, onRecordFinance, onSetOpening,
   vendorProfile,onOpenVendorWork
 }: PartyDetailProps) {
-  const {text}=useUiCopy();
+  const {text,language}=useUiCopy();
+  const {state:tenant}=useTenantSettings();
  const recoveryDelete=useRecoveryDelete();
   const [tab, setTab] = useState<Tab>('ledger');
   const reduceMotion=useReducedMotion();
@@ -113,6 +116,7 @@ export function PartyDetailResponsive({
   const [financeOpen,setFinanceOpen]=useState(false);
   const [financeStartType,setFinanceStartType]=useState<FinanceTransactionType|undefined>();
   const [openingOpen,setOpeningOpen]=useState(false);
+  const [smsOpen,setSmsOpen]=useState(false);
   const existingOpening=activePartyOpening(sources,party.id,relationship);
   const [editorRow,setEditorRow]=useState<PartyLedgerRow|null>(null);
   const [editorMode,setEditorMode]=useState<'edit'|'reverse'>('edit');
@@ -170,6 +174,12 @@ export function PartyDetailResponsive({
   const financeActions=partyFinanceActions(relationship);
   const currentBalance=balanceSummary.netBalance;
   const payable = ['Supplier','Lender','Owner','Payee','Vendor'].includes(relationship);
+  const biz = tenant.sections.business;
+  const shopName = language === 'Bangla' ? (biz.nameBn || biz.name || 'HisabIQ') : (biz.name || 'HisabIQ');
+  const shopPhone = biz.phone || '';
+  const smsAmount = vendorProfile
+    ? (vendorSide === 'payable' ? vendorProfile.summary.takenDuePaisa / 100 : vendorProfile.summary.givenDuePaisa / 100)
+    : currentBalance;
 
   // Exact Magic Patterns ActionMenuItems information architecture; real app handlers stay in place.
   const menuActions: Array<{
@@ -216,10 +226,9 @@ export function PartyDetailResponsive({
       run: () => setVendorSettlementMode('pay')
     }] : []),
     {
-      id: 'send', icon: Send, label: text('Send statement', 'হিসাব পাঠান'),
-      helper: text('Send via SMS when connected', 'SMS-এর মাধ্যমে পাঠান'),
-      run: () => toast(text('SMS service is not connected to the UI preview', 'এই প্রিভিউতে SMS চালু নেই')),
-      disabledReason: text('SMS service is not connected to the UI preview', 'এই প্রিভিউতে SMS চালু নেই')
+      id: 'send', icon: Send, label: text('SMS Reminder', 'SMS রিমাইন্ডার'),
+      helper: text('Send due or loan SMS via phone or gateway', 'ফোন বা গেটওয়ে দিয়ে বকেয়া/ঋণের SMS পাঠান'),
+      run: () => setSmsOpen(true)
     },
     {id:'delete',icon:Trash2,label:text('Delete party','পার্টি মুছুন'),helper:recoveryRestriction(partyDeleteReason(party.id),text)??text('Recoverable for 30 days','৩০ দিন পর্যন্ত উদ্ধারযোগ্য'),disabledReason:recoveryRestriction(partyDeleteReason(party.id),text),run:()=>recoveryDelete.request({kind:'party',id:party.id,label:party.name,revision:JSON.stringify(party)})},
   ];
@@ -356,6 +365,15 @@ export function PartyDetailResponsive({
           aria-expanded={mobileActionsOpen} onClick={() => setMobileActionsOpen(true)}>
           <MoreHorizontal className="size-4 shrink-0" />{text('More','আরও')}
         </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          data-testid="party-detail-mobile-sms-btn"
+          className="col-span-2 h-9 min-w-0"
+          onClick={() => setSmsOpen(true)}
+        >
+          <Send className="size-4 shrink-0" />{text('SMS Reminder', 'SMS রিমাইন্ডার')}
+        </Button>
       </div>
 
       <div className="hidden flex-wrap items-center gap-2 border-b border-border px-5 pb-3 pt-1 md:flex">
@@ -385,6 +403,9 @@ export function PartyDetailResponsive({
           onClick={() => setRefundOpen(true)}>
           <HandCoins className="size-4" />{text('Refund credit','জমা টাকা ফেরত')}
         </Button>}
+        <Button size="sm" variant="outline" data-testid="party-detail-sms-btn" onClick={() => setSmsOpen(true)}>
+          <Send className="size-4" />{text('SMS Reminder','SMS রিমাইন্ডার')}
+        </Button>
         <Button size="sm" variant="outline" onClick={() => setTab('notes')}>
           <StickyNote className="size-4" />{text('Add note','নোট যোগ করুন')}
         </Button>
@@ -574,6 +595,18 @@ export function PartyDetailResponsive({
         onClose={()=>setVendorSettlementMode(null)}/>}
       {recoveryDelete.dialog}
       <PartyStatementDialog open={statementOpen} onClose={onCloseStatement} party={party} statement={shownStatement}/>
+      <SmsReminderDialog
+        open={smsOpen}
+        onClose={() => setSmsOpen(false)}
+        businessName={shopName}
+        businessPhone={shopPhone}
+        partyId={party.id}
+        partyName={party.name}
+        partyPhone={party.phone}
+        role={relationship}
+        amount={smsAmount}
+        initialLanguage={language === 'Bangla' ? 'bn' : 'en'}
+      />
       {(relationship==='Customer'||relationship==='Supplier')&&<>
         <PartyPaymentDialog open={paymentOpen} party={party} relationship={relationship} sources={sources}
           onClose={()=>setPaymentOpen(false)} onSubmit={onRecordPayment}/>
