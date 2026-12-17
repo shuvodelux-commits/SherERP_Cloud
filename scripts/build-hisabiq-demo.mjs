@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * Builds the zero-D1 public interactive HisabIQ Demo Preview bundle
+ * Builds the isolated Gated Interactive HisabIQ Demo Preview bundle
  * into `.wrangler/hisabiq-demo-dist/` (gitignored) with
  * `VITE_HISABIQ_INTEGRATION_MODE=preview`.
  *
- * Strictly isolated from production `shererp` (`dist-owner/hisabiq`) and
- * `wrangler.preview.jsonc` (`dist/`). Zero D1, zero KV, zero secrets.
+ * Strictly isolated from production `shererp` (`dist-owner/hisabiq`),
+ * production Control/Shop D1 databases, KV, and `wrangler.preview.jsonc` (`dist/`).
  */
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -22,13 +22,24 @@ const ALLOWED_DEMO_CONFIG_KEYS = new Set([
   'compatibility_date',
   'workers_dev',
   'preview_urls',
+  'keep_vars',
   'assets',
+  'ratelimits',
+  'vars',
+  'd1_databases',
 ]);
 const ALLOWED_DEMO_ASSET_KEYS = new Set([
   'directory',
   'binding',
   'run_worker_first',
   'not_found_handling',
+]);
+const ALLOWED_DEMO_VAR_KEYS = new Set([
+  'EMAIL_PROVIDER',
+  'EMAIL_FROM',
+  'EMAIL_FROM_NAME',
+  'TURNSTILE_SITE_KEY',
+  'DEMO_SIGNUP_URL',
 ]);
 const FORBIDDEN_DEMO_WORKER_NAMES = new Set([
   'shererp',
@@ -38,10 +49,11 @@ const FORBIDDEN_DEMO_WORKER_NAMES = new Set([
   'admin-hisabiq',
   'hisabiq',
 ]);
+const FORBIDDEN_PROD_DB_RE = /^(?:shererp-|hisabiq-control|hisabiq-shop-)/i;
 
 /**
- * Validates that `wrangler.demo.jsonc` remains strictly DB-free, KV-free,
- * secret-free, and isolated from production Workers.
+ * Validates that `wrangler.demo.jsonc` remains strictly isolated from production
+ * Workers, production Control/Shop D1s, KV namespaces, and plaintext secrets.
  */
 export function validateDemoWorkerConfig(config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
@@ -89,6 +101,35 @@ export function validateDemoWorkerConfig(config) {
   ) {
     throw new Error('Demo assets must serve ./.wrangler/hisabiq-demo-dist through ASSETS with run_worker_first');
   }
+
+  if (config.vars !== undefined) {
+    if (!config.vars || typeof config.vars !== 'object' || Array.isArray(config.vars)) {
+      throw new Error('Invalid demo vars object');
+    }
+    for (const [k, v] of Object.entries(config.vars)) {
+      if (!ALLOWED_DEMO_VAR_KEYS.has(k) || typeof v !== 'string') {
+        throw new Error(`Unexpected demo var field: ${k}`);
+      }
+    }
+  }
+
+  if (config.ratelimits !== undefined) {
+    if (!Array.isArray(config.ratelimits) || config.ratelimits.some((r) => r?.name !== 'DEMO_OTP_LIMITER')) {
+      throw new Error('Demo ratelimits may only bind DEMO_OTP_LIMITER');
+    }
+  }
+
+  if (config.d1_databases !== undefined) {
+    if (!Array.isArray(config.d1_databases) || config.d1_databases.length > 1) {
+      throw new Error('Demo Worker may bind at most one isolated DEMO_DB');
+    }
+    for (const db of config.d1_databases) {
+      if (db?.binding !== 'DEMO_DB' || typeof db?.database_name !== 'string' || FORBIDDEN_PROD_DB_RE.test(db.database_name)) {
+        throw new Error('Demo Worker must never bind production Control or Shop D1 databases');
+      }
+    }
+  }
+
   return true;
 }
 
@@ -146,7 +187,7 @@ export async function buildHisabiqDemo({
       {
         version,
         mode: 'preview',
-        database: 'none-browser-only',
+        gated: 'gmail-otp-bd-mobile-single-category',
         assetCount: relFiles.length,
       },
       null,

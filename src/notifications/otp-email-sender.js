@@ -16,14 +16,23 @@ export function buildOtpEmail({ otpCode, purpose = 'signup', businessName = '' }
   const code = String(otpCode ?? '').trim();
   if (!/^[0-9]{6}$/.test(code)) throw new TypeError('6-digit otpCode is required');
   const isRecovery = purpose === 'recovery';
+  const isDemo = purpose === 'demo';
   const biz = String(businessName ?? '').trim();
-  const title = isRecovery ? 'HisabIQ Password & PIN Recovery' : 'Verify your HisabIQ registration';
+  const title = isRecovery
+    ? 'HisabIQ Password & PIN Recovery'
+    : isDemo
+      ? 'Verify your HisabIQ Demo access'
+      : 'Verify your HisabIQ registration';
   const subject = isRecovery
     ? `${code} is your HisabIQ recovery code`
-    : `${code} is your HisabIQ verification code`;
+    : isDemo
+      ? `${code} is your HisabIQ Demo verification code`
+      : `${code} is your HisabIQ verification code`;
   const intro = isRecovery
     ? 'Use this 6-digit code to verify your identity and recover your HisabIQ account.'
-    : `Use this 6-digit code to finish registering${biz ? ` "${biz}"` : ' your business'} on HisabIQ.`;
+    : isDemo
+      ? `Use this 6-digit code to unlock your interactive HisabIQ demo shop${biz ? ` for "${biz}"` : ''}.`
+      : `Use this 6-digit code to finish registering${biz ? ` "${biz}"` : ' your business'} on HisabIQ.`;
   const text = [
     title,
     '',
