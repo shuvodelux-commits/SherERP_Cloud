@@ -54,6 +54,7 @@ export const CONTROL_D1_MIGRATIONS = Object.freeze([
   { path: 'staging-migrations/platform-onboarding/0015_platform_shop_feature_grants.sql', table: 'platform_shop_feature_grants' },
   { path: 'staging-migrations/platform-onboarding/0016_platform_support_grants_and_events.sql', table: 'm03_local_support_grants' },
   { path: 'staging-migrations/platform-onboarding/0017_owner_recovery_subject_rotation.sql', table: 'platform_owner_recovery_overrides' },
+  { path: 'staging-migrations/platform-onboarding/0018_platform_signup_funnel_metadata.sql', table: 'platform_signup_funnel_metadata' },
   { path: 'staging-migrations/platform-support/0002_support_write_authority.sql', table: 'm03_support_write_grants' },
 ].map(entry => Object.freeze(entry)));
 
@@ -305,7 +306,7 @@ export function validatePortableAccountConfig(input) {
   }
 
   const smsProvider = String(input.smsProvider || 'disabled').trim().toLowerCase();
-  if (!['disabled', 'sslwireless', 'bulksmsbd', 'greenweb'].includes(smsProvider)) {
+  if (!['disabled', 'sslwireless', 'ssl_wireless', 'bulksmsbd', 'greenweb', 'alpha_sms', 'custom_http'].includes(smsProvider)) {
     fail('PORTABLE_CONFIG_SMS_INVALID');
   }
 
