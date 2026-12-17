@@ -8,6 +8,8 @@ import {
   buildPortableAdminConfig,
   buildPortableOwnerConfig,
   CONTROL_D1_MIGRATIONS,
+  DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE,
+  DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE,
   parsePortableAccountConfigJson,
   PORTABLE_CONFIG_VERSION,
   PORTABLE_OWNER_DISABLED_FLAGS,
@@ -83,6 +85,13 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     ),
     'CONTROL_D1_MIGRATIONS must register idempotent 0016_platform_support_grants_and_events.sql',
   );
+  assert.ok(
+    CONTROL_D1_MIGRATIONS.some(
+      m => m.path === 'staging-migrations/platform-onboarding/0018_platform_signup_funnel_metadata.sql' &&
+        m.table === 'platform_signup_funnel_metadata',
+    ),
+    'CONTROL_D1_MIGRATIONS must register idempotent 0018_platform_signup_funnel_metadata.sql',
+  );
 
   // Explicit opt-in enables PLATFORM_HOSTED_SUPPORT_ENABLED while non-boolean fails closed
   const supportOnCfg = validatePortableAccountConfig({
@@ -110,6 +119,32 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
   for (const flag of PORTABLE_OWNER_DISABLED_FLAGS) {
     assert.equal(ownerCfg.vars[flag], 'false', flag);
   }
+
+  // Owner Worker binds OWNER_INGRESS, OWNER_OTP_LIMITER, and OWNER_SMS_LIMITER with distinct namespace IDs
+  assert.equal(ownerCfg.ratelimits.length, 3);
+  assert.deepEqual(
+    ownerCfg.ratelimits.map(r => r.name),
+    ['OWNER_INGRESS', 'OWNER_OTP_LIMITER', 'OWNER_SMS_LIMITER'],
+  );
+  assert.equal(ownerCfg.ratelimits[1].namespace_id, DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE);
+  assert.deepEqual(ownerCfg.ratelimits[1].simple, { limit: 5, period: 60 });
+  assert.equal(ownerCfg.ratelimits[2].namespace_id, DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE);
+  assert.deepEqual(ownerCfg.ratelimits[2].simple, { limit: 20, period: 60 });
+  assert.equal(new Set(ownerCfg.ratelimits.map(r => r.namespace_id)).size, 3);
+
+  // Explicit ownerSmsNamespaceId override is respected; collisions fail closed
+  const customSmsLimitCfg = buildPortableOwnerConfig({
+    ...samplePortableConfig(),
+    rateLimits: { adminNamespaceId: '658957', ownerNamespaceId: '658960', ownerSmsNamespaceId: '659000' },
+  });
+  assert.equal(customSmsLimitCfg.ratelimits[2].namespace_id, '659000');
+  assert.throws(
+    () => validatePortableAccountConfig({
+      ...samplePortableConfig(),
+      rateLimits: { adminNamespaceId: '658957', ownerNamespaceId: '658960', ownerSmsNamespaceId: '658961' },
+    }),
+    err => err.code === 'PORTABLE_CONFIG_RATELIMIT_INVALID',
+  );
 
   // Custom domains disable workers_dev and attach custom_domain routes automatically
   const customCfg = validatePortableAccountConfig({
@@ -328,7 +363,7 @@ test('runAccountSetup --plan, --apply (real SQLite D1 API mock), idempotent re-r
     assert.equal(text.includes('xkeysib-secret-canary-999'), false);
   }
 
-  // 3. Re-running --apply is 100% idempotent (0 new D1s, all 21 Control migrations skipped, same pilot shopId)
+  // 3. Re-running --apply is 100% idempotent (0 new D1s, all Control migrations skipped, same pilot shopId)
   const secondApply = await runAccountSetup({
     mode: 'apply',
     env: dotEnv,

@@ -8,9 +8,9 @@
  *   2. Seeds the immutable `(1, shop_id, database_id, database_marker)` row
  *      (failing closed if a different shop's identity already exists)
  *   3. Executes the full Shop ERP migration bundle (including `shop_owner_write_grant`
- *      and all HisabIQ ERP tables through `0033`)
+ *      and all HisabIQ ERP tables through `0037`)
  *   4. On already-initialized shops, applies any missing idempotent additive
- *      upgrade statements (`upgradeSql`, e.g. `0031`–`0033`) cleanly
+ *      upgrade statements (`upgradeSql`, `0031`–`0037`) cleanly
  *   5. Verifies `shop_identity` and `shop_owner_write_grant` before returning ready.
  */
 import { runChunkedShopMigrations } from './shop-provisioning-router.js';
@@ -237,9 +237,9 @@ export async function bootstrapPoolShopDatabase({
     batches += res.batches;
   } else if (Array.isArray(upgradeSql) && upgradeSql.length > 0) {
     const extCheck = await shopDb.prepare(
-      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events', 'owner_v2_sales', 'owner_quotations', 'owner_cheques')",
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events', 'owner_v2_sales', 'owner_quotations', 'owner_cheques', 'owner_product_tile_specs', 'owner_sms_logs')",
     ).first();
-    if (Number(extCheck?.n ?? 0) < 6) {
+    if (Number(extCheck?.n ?? 0) < 8) {
       const res = await runChunkedShopMigrations(shopDb, upgradeSql, { chunkSize });
       executedStatements += res.executed;
       batches += res.batches;

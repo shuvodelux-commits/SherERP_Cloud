@@ -14,6 +14,7 @@ import { verifyTurnstileToken } from '../src/auth/turnstile-verify.js';
 import {
   buildPortableOwnerConfig,
   DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE,
+  DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE,
   PORTABLE_CONFIG_VERSION,
 } from '../scripts/portable-account-config.mjs';
 import { buildShopUserDeployment } from '../scripts/build-shop-user-deploy.mjs';
@@ -433,7 +434,7 @@ test('Security: OWNER_OTP_LIMITER throttles quick-login, staff login, and staff 
   }
 });
 
-test('Security: portable and multi-shop Owner Wrangler configs bind OWNER_OTP_LIMITER (5 req/60s) with distinct namespace ID', () => {
+test('Security: portable and multi-shop Owner Wrangler configs bind OWNER_OTP_LIMITER (5 req/60s) and OWNER_SMS_LIMITER (20 req/60s) with distinct namespace IDs', () => {
   const wdev = (worker, sub) => ['https://', worker, '.', sub, '.workers', '.dev'].join('');
   const portableOwner = buildPortableOwnerConfig({
     formatVersion: PORTABLE_CONFIG_VERSION,
@@ -460,12 +461,15 @@ test('Security: portable and multi-shop Owner Wrangler configs bind OWNER_OTP_LI
     provisioningMode: 'pool',
     smsProvider: 'disabled',
   });
-  assert.equal(portableOwner.ratelimits.length, 2);
+  assert.equal(portableOwner.ratelimits.length, 3);
   assert.equal(portableOwner.ratelimits[0].name, 'OWNER_INGRESS');
   assert.equal(portableOwner.ratelimits[1].name, 'OWNER_OTP_LIMITER');
   assert.equal(portableOwner.ratelimits[1].namespace_id, DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE);
   assert.deepEqual(portableOwner.ratelimits[1].simple, { limit: 5, period: 60 });
-  assert.notEqual(portableOwner.ratelimits[0].namespace_id, portableOwner.ratelimits[1].namespace_id);
+  assert.equal(portableOwner.ratelimits[2].name, 'OWNER_SMS_LIMITER');
+  assert.equal(portableOwner.ratelimits[2].namespace_id, DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE);
+  assert.deepEqual(portableOwner.ratelimits[2].simple, { limit: 20, period: 60 });
+  assert.equal(new Set(portableOwner.ratelimits.map(r => r.namespace_id)).size, 3);
 
   // Multi-shop Workers Builds profile binds OWNER_OTP_LIMITER without changing baseline single-shop parity
   const baseEnv = {

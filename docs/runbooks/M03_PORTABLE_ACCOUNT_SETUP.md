@@ -18,9 +18,10 @@ cp .env.account.example .env.account
 | `GOOGLE_CLIENT_ID` | Yes | Google OAuth 2.0 Web Client ID (`*.apps.googleusercontent.com`) |
 | `BREVO_API_KEY` *(or `RESEND_API_KEY`)* | Optional | Transactional email API key (leave blank to start with `EMAIL_PROVIDER=disabled`) |
 | `EMAIL_FROM` | If email key set | Verified sender email address |
+| `SMS_PROVIDER` / `SMS_API_KEY` / `SMS_SENDER_ID` | Optional | Pluggable Bangladesh SMS gateway (`ssl_wireless`, `bulksmsbd`, `greenweb`, `alpha_sms`, `custom_http`; leave blank for `disabled`) |
 | `ADMIN_CUSTOM_DOMAIN` / `OWNER_CUSTOM_DOMAIN` | Optional | Leave blank for automatic `*.workers.dev`; set for custom domains |
 
-All other values (`CLOUDFLARE_ACCOUNT_ID`, `WORKERS_SUBDOMAIN`, D1 database names & UUIDs, pool slots `SHOP_POOL_01..03`, rate limit namespaces, bindings, runtime flags, and multi-shop routing) are auto-discovered and provisioned automatically.
+All other values (`CLOUDFLARE_ACCOUNT_ID`, `WORKERS_SUBDOMAIN`, D1 database names & UUIDs, pool slots `SHOP_POOL_01..03`, rate limit namespaces for `PLATFORM_INGRESS`, `OWNER_INGRESS`, `OWNER_OTP_LIMITER`, and `OWNER_SMS_LIMITER`, bindings, runtime flags, and multi-shop routing) are auto-discovered and provisioned automatically.
 
 ---
 
@@ -37,10 +38,10 @@ npm run setup:account -- --apply
 What `--apply` automates end-to-end (safe to re-run at any time):
 1. Auto-discovers your Cloudflare Account ID and `*.workers.dev` subdomain.
 2. Creates missing D1 databases (`hisabiq-control-db`, `hisabiq-shop-001`, and `hisabiq-shop-pool-01..03`).
-3. Applies all **21 Control D1 migrations** idempotently and verifies `PRAGMA quick_check` + `PRAGMA foreign_key_check`.
-4. Bootstraps the **Pilot Shop D1** (`shop_identity` + all **31 Shop ERP migrations** through `0030`) and preserves existing identity on re-runs.
-5. Compiles `build:hisabiq-ui` and `build:owner-frontend`, bundles the Shop bootstrap SQL into the Admin Worker entrypoint, and deploys **both** `admin` and `shererp` Workers with every D1 binding, rate limiter, and Phase 1–5 runtime variable pre-configured.
-6. Uploads provided secrets (`BREVO_API_KEY`, `RESEND_API_KEY`, `SMS_API_KEY`) directly via the Cloudflare Secrets API (never saved into any config file or git).
+3. Applies all **24 Control D1 migrations** idempotently (including `0015` premium invoice grants, `0016` hosted support grants, `0017` owner recovery subject rotation, and `0018` signup funnel metadata) and verifies `PRAGMA quick_check` + `PRAGMA foreign_key_check`.
+4. Bootstraps the **Pilot Shop D1** (`shop_identity` + full Shop ERP migrations through `0037`, including `0034` Full Transactions V2, `0035` Quotations & Cheques, `0036` Tiles Sqft measurements, and `0037` SMS Alerts logs) and preserves existing identity on re-runs.
+5. Compiles `build:hisabiq-ui` and `build:owner-frontend`, bundles the Shop bootstrap & additive upgrade SQL (`0031`–`0037`) into the Admin Worker entrypoint, and deploys **both** `admin` and `shererp` Workers with every D1 binding, rate limiter (`PLATFORM_INGRESS`, `OWNER_INGRESS`, `OWNER_OTP_LIMITER`, `OWNER_SMS_LIMITER`), and Phase 1–5 runtime variable pre-configured.
+6. Uploads provided secrets (`BREVO_API_KEY`, `RESEND_API_KEY`, `SMS_API_KEY`) directly via the Cloudflare Secrets API (never saved into any config file, Shop D1, or git).
 7. Saves the secret-free account topology to gitignored `.wrangler/account-deploy-config.json` (`0600`) and prints the single **`HISABIQ_DEPLOY_CONFIG_JSON`** string.
 
 ---
@@ -60,4 +61,4 @@ To enable automatic GitHub `main` deployments via Cloudflare Workers Builds on t
    * **Variables and secrets:** Add the **same 1 variable**: `HISABIQ_DEPLOY_CONFIG_JSON`
 4. Add the printed Admin and Owner HTTPS origins to **Google Cloud Console → OAuth 2.0 Web Client → Authorized JavaScript origins**.
 
-> **Zero Secrets in Build Vars:** `HISABIQ_DEPLOY_CONFIG_JSON` strictly refuses any secret/token/API-key field. All secrets (`BREVO_API_KEY`, `PLATFORM_TOTP_SECRET`, `RESEND_API_KEY`, `SMS_API_KEY`) live solely as Cloudflare Worker Secrets and are permanently preserved across deploys via `keep_vars: true`.
+> **Zero Secrets in Build Vars:** `HISABIQ_DEPLOY_CONFIG_JSON` strictly refuses any secret/token/API-key field. All secrets (`BREVO_API_KEY`, `PLATFORM_TOTP_SECRET`, `RESEND_API_KEY`, `SMS_API_KEY`, `TURNSTILE_SECRET`) live solely as Cloudflare Worker Secrets and are permanently preserved across deploys via `keep_vars: true`.

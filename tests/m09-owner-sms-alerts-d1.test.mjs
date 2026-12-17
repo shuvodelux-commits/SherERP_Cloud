@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
-import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
+import { createRealD1Adapter, openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import {
   clearOwnerSmsLogs,
   countOwnerSmsSegments,
@@ -26,6 +26,7 @@ import {
   resolveStaffRouteRequirement,
 } from '../src/auth/m04-staff-rbac-policy.js';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
 import {
   clearSherErpSmsLogs,
   dispatchSherErpSmsReminder,
@@ -34,8 +35,12 @@ import {
 } from '../frontend/hisabiq-ui/src/integration/shererp-sms-client.ts';
 
 test('Task 3 SMS D1 Migration 0037: idempotent apply, pool bootstrap pickup, config validation, and zero-downtime pre-0037 fallback', async () => {
-  // 1. Pool bootstrap SQL automatically includes 0037_owner_sms_logs.sql
+  // 1. Pool bootstrap SQL automatically includes 0036 & 0037 additive migrations
   const bootSql = await loadShopBootstrapSql();
+  assert.ok(
+    bootSql.upgradeSql.some(s => s.includes('owner_product_tile_specs')),
+    'Expected loadShopBootstrapSql().upgradeSql to include 0036_owner_tile_measurements.sql',
+  );
   assert.ok(
     bootSql.upgradeSql.some(s => s.includes('owner_sms_logs')),
     'Expected loadShopBootstrapSql().upgradeSql to include 0037_owner_sms_logs.sql',
@@ -146,6 +151,59 @@ test('Task 3 SMS D1 Migration 0037: idempotent apply, pool bootstrap pickup, con
   }
 });
 
+test('Pool Bootstrap Upgrade (#699): pre-0036 pool shop (with 0030–0035 installed) upgrades cleanly to 0036 Tiles & 0037 SMS Logs and stays idempotent', async () => {
+  const bootSql = await loadShopBootstrapSql();
+  const legacy = await openRealOwnerShopDb();
+  try {
+    // Seed an existing shop already upgraded through 0035 (all 6 prior sentinel tables present, missing 0036 & 0037)
+    for (const file of [
+      'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',
+      'staging-migrations/shop-owner-write/0031_owner_warranty_and_serials.sql',
+      'staging-migrations/shop-owner-write/0032_owner_import_and_purchase_drafts.sql',
+      'staging-migrations/shop-owner-write/0033_owner_audit_recycle_and_alerts.sql',
+      'staging-migrations/shop-owner-write/0034_owner_full_transactions_v2.sql',
+      'staging-migrations/shop-owner-write/0035_owner_quotations_and_cheques.sql',
+    ]) {
+      legacy.sqlite.exec(readFileSync(file, 'utf8'));
+    }
+
+    const beforeCount = legacy.sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_product_tile_specs', 'owner_sms_logs')",
+    ).get().n;
+    assert.equal(beforeCount, 0);
+
+    const shopDb = createRealD1Adapter(legacy.sqlite);
+    const upgraded = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId: legacy.scope.shopId,
+      databaseId: legacy.scope.databaseId,
+      databaseMarker: legacy.scope.databaseMarker,
+      ...bootSql,
+    });
+    assert.equal(upgraded.status, 'upgraded');
+
+    const afterCount = legacy.sqlite.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_product_tile_specs', 'owner_v2_sale_line_tiles', 'owner_quotation_line_tiles', 'owner_sms_logs')",
+    ).get().n;
+    assert.equal(afterCount, 4);
+
+    // Second run is strictly a zero-statement no-op
+    const rerun = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId: legacy.scope.shopId,
+      databaseId: legacy.scope.databaseId,
+      databaseMarker: legacy.scope.databaseMarker,
+      ...bootSql,
+    });
+    assert.equal(rerun.status, 'already-initialized');
+    assert.equal(rerun.executedStatements, 0);
+
+    legacy.assertIntegrity();
+  } finally {
+    legacy.close();
+  }
+});
+
 test('Task 3 SMS Gateway Adapter: SSRF URL guard, secret-free status, and SSL Wireless / BulkSMSBD / GreenWeb / Alpha / Custom HTTP dispatch', async () => {
   // SSRF & protocol guard
   for (const badUrl of [
@@ -216,7 +274,7 @@ test('Task 3 SMS Gateway Adapter: SSRF URL guard, secret-free status, and SSL Wi
   assert.equal(customBlocked.error, 'SMS_PROVIDER_URL_INVALID');
 });
 
-test('Task 3 Worker HTTP Routes & Staff RBAC Policy: flags, auth, pre-dispatch fencing, live gateway send, queue fallback, and RBAC matrix', async () => {
+test('Task 3 Worker HTTP Routes & Staff RBAC Policy: flags, auth, pre-dispatch fencing, OWNER_SMS_LIMITER 429, live gateway send, queue fallback, and RBAC matrix', async () => {
   const h = await openRealOwnerShopDb();
   try {
     let authed = true;
@@ -310,6 +368,27 @@ test('Task 3 Worker HTTP Routes & Staff RBAC Policy: flags, auth, pre-dispatch f
     assert.equal(fencedRes.status, 403);
     assert.equal(outboundCalls.length, 0, 'External SMS gateway must never be called for denied write grants');
     activeToken = h.token;
+
+    // 5b. OWNER_SMS_LIMITER blocks gateway flood with 429 BEFORE outbound HTTP call
+    const throttledRes = await app.request('https://erp.test/api/owner/sms/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'gateway',
+        partyId: 'CUS-1',
+        partyName: 'Karim Store',
+        role: 'Customer',
+        phone: '01711234567',
+        alertType: 'customer_due',
+        language: 'en',
+        message: 'Throttled SMS check',
+      }),
+    }, {
+      ...gwEnv,
+      OWNER_SMS_LIMITER: { limit: async () => ({ success: false }) },
+    });
+    assert.equal(throttledRes.status, 429);
+    assert.equal(outboundCalls.length, 0, 'External SMS gateway must not be called when OWNER_SMS_LIMITER denies');
 
     // 6. Valid Owner + configured gateway -> dispatches & persists sent_via_gateway
     const sentRes = await app.request('https://erp.test/api/owner/sms/send', {

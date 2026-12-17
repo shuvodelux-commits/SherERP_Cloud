@@ -13,6 +13,7 @@ export const PORTABLE_CONFIG_VERSION = 1;
 export const DEFAULT_ADMIN_RATE_LIMIT_NAMESPACE = '658957';
 export const DEFAULT_OWNER_RATE_LIMIT_NAMESPACE = '658960';
 export const DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE = '658961';
+export const DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE = '658962';
 
 const ACCOUNT_RE = /^[a-f0-9]{32}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -160,6 +161,23 @@ export function resolveOwnerOtpNamespaceId(rateLimits) {
   return String(candidate);
 }
 
+/** Resolves a distinct Cloudflare Workers Rate Limiting namespace ID for `OWNER_SMS_LIMITER`. */
+export function resolveOwnerSmsNamespaceId(rateLimits) {
+  if (typeof rateLimits?.ownerSmsNamespaceId === 'string' && NAMESPACE_RE.test(rateLimits.ownerSmsNamespaceId)) {
+    return rateLimits.ownerSmsNamespaceId;
+  }
+  const otpNamespaceId = resolveOwnerOtpNamespaceId(rateLimits);
+  const used = new Set([rateLimits?.adminNamespaceId, rateLimits?.ownerNamespaceId, otpNamespaceId]);
+  if (!used.has(DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE)) {
+    return DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE;
+  }
+  let candidate = BigInt(otpNamespaceId) + 1n;
+  while (used.has(String(candidate))) {
+    candidate += 1n;
+  }
+  return String(candidate);
+}
+
 /**
  * Validates and normalizes a secret-free portable account deployment config.
  * Rejects malformed IDs, duplicate D1 resources, forbidden worker names,
@@ -288,6 +306,22 @@ export function validatePortableAccountConfig(input) {
   )) {
     fail('PORTABLE_CONFIG_RATELIMIT_INVALID');
   }
+  const effectiveOtpNamespaceId = resolveOwnerOtpNamespaceId({
+    adminNamespaceId,
+    ownerNamespaceId,
+    ...(explicitOtpNamespaceId ? { ownerOtpNamespaceId: explicitOtpNamespaceId } : {}),
+  });
+  const explicitSmsNamespaceId = typeof input.rateLimits?.ownerSmsNamespaceId === 'string' && input.rateLimits.ownerSmsNamespaceId.trim()
+    ? input.rateLimits.ownerSmsNamespaceId.trim()
+    : '';
+  if (explicitSmsNamespaceId && (
+    !NAMESPACE_RE.test(explicitSmsNamespaceId) ||
+    explicitSmsNamespaceId === adminNamespaceId ||
+    explicitSmsNamespaceId === ownerNamespaceId ||
+    explicitSmsNamespaceId === effectiveOtpNamespaceId
+  )) {
+    fail('PORTABLE_CONFIG_RATELIMIT_INVALID');
+  }
 
   const emailProvider = ['brevo', 'resend', 'disabled'].includes(String(input.email?.provider || 'disabled').trim().toLowerCase())
     ? String(input.email?.provider || 'disabled').trim().toLowerCase()
@@ -334,6 +368,7 @@ export function validatePortableAccountConfig(input) {
       adminNamespaceId,
       ownerNamespaceId,
       ...(explicitOtpNamespaceId ? { ownerOtpNamespaceId: explicitOtpNamespaceId } : {}),
+      ...(explicitSmsNamespaceId ? { ownerSmsNamespaceId: explicitSmsNamespaceId } : {}),
     },
     email: { provider: emailProvider, from: emailFrom, fromName: emailFromName },
     provisioningMode,
@@ -452,6 +487,7 @@ export function buildPortableAdminConfig(input, { configInWranglerDir = true } =
  * account manifest. Automatically wires `src/m03-owner-multi-shop-worker.js`,
  * `CONTROL_DB`, `PLATFORM_PILOT_DB`, `SHOP_POOL_01..0N`, `OWNER_INGRESS`,
  * `OWNER_OTP_LIMITER` (5 req/60s for auth/OTP abuse protection),
+ * `OWNER_SMS_LIMITER` (20 req/60s per shop for paid SMS gateway protection),
  * `dist-owner` assets, optional custom-domain route, and every Phase 1-5 flag.
  */
 export function buildPortableOwnerConfig(input, { configInWranglerDir = false } = {}) {
@@ -521,6 +557,11 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
         name: 'OWNER_OTP_LIMITER',
         namespace_id: resolveOwnerOtpNamespaceId(cfg.rateLimits),
         simple: { limit: 5, period: 60 },
+      },
+      {
+        name: 'OWNER_SMS_LIMITER',
+        namespace_id: resolveOwnerSmsNamespaceId(cfg.rateLimits),
+        simple: { limit: 20, period: 60 },
       },
     ],
     vars,
