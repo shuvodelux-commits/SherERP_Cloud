@@ -386,8 +386,8 @@ function ConnectedPendingModulePanel({
       </h1>
       <p className="mt-2 text-[13px] text-ink-600">
         {text(
-          'This module is not connected to the live Cloudflare database yet. Preview fixture data is intentionally disabled so no fake balances or stock appear.',
-          'এই মডিউলটি এখনো লাইভ ক্লাউডফ্লেয়ার ডেটাবেসের সাথে যুক্ত হয়নি। ভুল তথ্য এড়াতে প্রিভিউ ডেটা বন্ধ রাখা হয়েছে।',
+          'This section is coming soon for your shop workspace.',
+          'এই বিভাগটি শীঘ্রই আপনার দোকানের জন্য চালু হবে।',
         )}
       </p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">

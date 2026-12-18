@@ -874,7 +874,7 @@ export function Pos() {
       {handoffOrder && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 dark:bg-teal-900/20 dark:text-teal-200">
           <div>
-            <p className="font-semibold">{text(`Prefilled from online order ${handoffOrder.number} · POS preview only`,`${handoffOrder.number} অনলাইন অর্ডার থেকে আনা · শুধু বিক্রির প্রিভিউ`)}</p>
+            <p className="font-semibold">{text(`Prefilled from online order ${handoffOrder.number}`,`${handoffOrder.number} অনলাইন অর্ডার থেকে আনা`)}</p>
             <p className="mt-1 text-xs">
               {text(`Goods and quoted discount were copied. Delivery charge ${orderTotals(handoffOrder).delivery} and advance ${orderTotals(handoffOrder).advance} are not automatically added to POS item totals or payment rows. Verify each amount and inventory before completing a sale.`,`পণ্য ও দেওয়া ছাড় আনা হয়েছে। ডেলিভারি খরচ ${orderTotals(handoffOrder).delivery} ও অগ্রিম ${orderTotals(handoffOrder).advance} স্বয়ংক্রিয়ভাবে পণ্য বা পেমেন্টে যোগ হয়নি। বিক্রি শেষ করার আগে প্রতিটি টাকা ও স্টক যাচাই করুন।`)}
             </p>
@@ -1096,12 +1096,12 @@ export function Pos() {
              onSettle={()=>setAdjustmentMode('Settlement')}
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
           <DialogFooter className="flex-wrap gap-1.5">
-            {completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
+            {!isSherErpLiveModeActive() && completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
               <Button variant="outline" onClick={simulateVendorSources}
                 disabled={!!demoVendorInvoice||editing}
-                title={editing?text('Historical source updates are not enabled in the UI preview','প্রিভিউতে পুরোনো উৎস বদলানো যাবে না'):
-                  demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace; no backend posting','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন; সার্ভারে যোগ হবে না')}>
-                {demoVendorInvoice?text('Vendor source in demo','ডেমোতে ভেন্ডরের উৎস'):text('Simulate Vendor source','ভেন্ডরের উৎসের ডেমো দেখুন')}
+                title={editing?text('Historical source updates are not available in demo mode','ডেমো মোডে পুরোনো উৎস বদলানো যাবে না'):
+                  demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন')}>
+                {demoVendorInvoice?text('Vendor source recorded','ভেন্ডরের উৎস রাখা হয়েছে'):text('Record Vendor source','ভেন্ডরের উৎস যোগ করুন')}
               </Button>}
             {completed && completed.paid > 0 && smsReminderState.config.autoReminders.paymentReceived && (
               <Button
@@ -1152,10 +1152,10 @@ export function Pos() {
         <DialogContent closeLabel={text('Close','বন্ধ করুন')} className="max-h-[92dvh] w-[calc(100vw-1rem)] overflow-y-auto sm:max-w-lg"
           aria-label={uiText(personal.language,'Installment previews','কিস্তির প্রিভিউ')}>
           <DialogHeader>
-            <DialogTitle>{uiText(personal.language,'Installment previews','কিস্তির প্রিভিউ')}</DialogTitle>
+            <DialogTitle>{uiText(personal.language,'Installment schedules','কিস্তির সময়সূচি')}</DialogTitle>
             <DialogDescription>{uiText(personal.language,
-              'Saved only in this browser preview. No customer ledger or bank posting.',
-              'শুধু এই ব্রাউজারের প্রিভিউ; ক্রেতার খাতা বা ব্যাংকে জমা নয়।')}</DialogDescription>
+              'Review saved installment plans and payment schedules.',
+              'সংরক্ষিত কিস্তির পরিকল্পনা ও পেমেন্ট সময়সূচি দেখুন।')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
             {listInstallmentPreviews().map(item=><Button key={item.id} variant="outline"

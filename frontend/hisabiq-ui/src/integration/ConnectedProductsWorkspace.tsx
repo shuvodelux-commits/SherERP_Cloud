@@ -610,8 +610,8 @@ export function ConnectedProductsWorkspace() {
       <PageHeader
         title={text('Products & Inventory', 'পণ্য ও স্টক')}
         description={text(
-          'Live Cloudflare database · Multilevel units, FIFO lots, and audited stock journals',
-          'লাইভ ক্লাউডফ্লেয়ার ডেটাবেস · মাল্টি-ইউনিট, FIFO লট ও অডিটকৃত স্টক',
+          'Multi-unit pricing, FIFO stock batches, and movement history',
+          'মাল্টি-ইউনিট, FIFO স্টক ব্যাচ ও স্টক ইতিহাস',
         )}
         actions={
           <div className="flex flex-wrap items-center gap-2">

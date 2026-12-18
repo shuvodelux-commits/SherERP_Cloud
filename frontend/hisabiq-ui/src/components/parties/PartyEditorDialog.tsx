@@ -99,7 +99,7 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
     <DialogContent role="dialog" aria-modal="true" aria-label={party?text("Edit party","পার্টির তথ্য বদলান"):text("Add party","নতুন পার্টি যোগ করুন")} className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
       <DialogHeader>
         <DialogTitle>{party?text('Edit party','পার্টির তথ্য বদলান'):text('Add party','নতুন পার্টি যোগ করুন')} {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">পার্টি তথ্য</span>}</DialogTitle>
-        <DialogDescription>{text('One person can be a customer, supplier or hold multiple roles. This is a preview; no backend record is written.','একই ব্যক্তি ক্রেতা ও সরবরাহকারী দুটোই হতে পারেন। এটি শুধু প্রিভিউ; সার্ভারে কোনো তথ্য রাখা হচ্ছে না।')}</DialogDescription>
+        <DialogDescription>{text('One person can be a customer, supplier, or hold multiple roles.','একই ব্যক্তি ক্রেতা, সরবরাহকারী বা একাধিক ভূমিকায় থাকতে পারেন।')}</DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4" aria-label={text("Party profile form","পার্টির তথ্য ফরম")}>
         <div className="grid gap-3 sm:grid-cols-2">

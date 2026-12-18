@@ -13,7 +13,6 @@ export function GlobalSearch() {
   const results=searchResults(records,query,personal.searchMode);
   return <>
     <PageHeader title="Search results" titleBn="খোঁজার ফলাফল" description={query.trim()?`Results for “${query.trim()}”`:'Search by name, phone, SKU or bill number. নাম, ফোন বা বিল নম্বর দিয়ে খুঁজুন।'} />
-    <p className="mb-3 text-xs text-ink-500">Preview records and available modules. Backend search is not connected.</p>
     <section aria-label="Search results" className="overflow-hidden rounded-xl border border-border bg-card">
       {results.length ? <ul className="divide-y divide-border">{results.slice(0,50).map(result=><li key={result.kind+':'+result.id}>
         <Link to={result.path} className="flex min-h-14 items-center gap-3 px-4 py-3 hover:bg-ink-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500">

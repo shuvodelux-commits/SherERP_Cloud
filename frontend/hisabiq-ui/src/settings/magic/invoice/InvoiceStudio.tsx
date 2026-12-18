@@ -528,7 +528,7 @@ export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = fal
       }
       return;
     }
-    setFeedback('Preview updated in browser. Sign in to a live shop to persist invoice designs to D1.');
+    setFeedback('Preview updated. Sign in to your shop account to save invoice designs.');
   };
 
   const doPrintPreview = () => {
@@ -892,7 +892,7 @@ export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = fal
         dirty={dirty}
         saving={saving}
         readOnly={!canEdit}
-        status={feedback || (isSherErp ? (canEdit ? 'Connected to live POS, Sales, and Quotation printing.' : 'Only the owner can edit invoice designs.') : 'UI preview · Sign in to save to your shop.')}
+        status={feedback || (isSherErp ? (canEdit ? 'Connected to live POS, Sales, and Quotation printing.' : 'Only the owner can edit invoice designs.') : 'Demo mode · Sign in to save to your shop.')}
         dirtyLabel={feedback || `${changes.length} unsaved change${changes.length === 1 ? '' : 's'}: ${changes.join(', ')}`}
         onSave={() => { void doSave(); }}
         onDiscard={() => { setDraft(saved); setFeedback('Unsaved invoice design changes discarded.'); }}

@@ -617,8 +617,8 @@ export function ConnectedSalesWorkspace() {
       <PageHeader
         title={text('Sales & Returns', 'বিক্রি ও রিটার্ন')}
         description={text(
-          'Live Cloudflare Worker sales ledger, void & customer returns',
-          'লাইভ বিক্রি খাতা, ইনভয়েস বাতিল ও ক্রেতা রিটার্ন',
+          'Sales invoices, voids & customer returns',
+          'বিক্রি খাতা, ইনভয়েস বাতিল ও ক্রেতা রিটার্ন',
         )}
         actions={
           <div className="flex flex-wrap items-center gap-2">

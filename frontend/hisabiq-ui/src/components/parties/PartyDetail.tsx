@@ -257,7 +257,7 @@ export function PartyDetail({
        </div>:<>
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
         {(relationship==='Customer'||relationship==='Supplier')&&
-          <Button size="sm" title={text('Record payment in browser preview','প্রিভিউতে টাকা নেওয়া-দেওয়ার হিসাব রাখুন')}
+          <Button size="sm" title={text('Record payment','টাকা নেওয়া-দেওয়ার হিসাব রাখুন')}
             onClick={()=>setPaymentOpen(true)}>
             {(() => {const Icon=partyTradingActionIcons[relationship];return <Icon className="size-4"/>;})()}
             {payable ? text('Make payment','টাকা দিন') : text('Receive payment','টাকা নিন')}
@@ -465,7 +465,7 @@ export function PartyDetail({
                     <Button type="button" size="icon" variant="ghost" aria-label={`${text('Delete note','নোট মুছুন')} ${n.description}`} className="shrink-0 text-danger hover:bg-danger-bg" onClick={()=>setDeleteNote(n)}><Trash2 className="size-4"/></Button>
                   </span>
                 </div>
-                <span className="mt-0.5 block text-[11px] text-ink-400">{n.date} · {text('Preview','প্রিভিউ')}</span>
+                <span className="mt-0.5 block text-[11px] text-ink-400">{n.date} · {text('Note','নোট')}</span>
               </li>
           )}
             {notes.length === 0 && <li className="py-6 text-center text-sm text-ink-500">{text('No notes yet.','এখনো কোনো নোট নেই।')}</li>}
@@ -516,14 +516,14 @@ export function PartyDetail({
         onOpenSource={row => onLedgerAction('source', row)} />
       <Dialog open={!!editingNote} onOpenChange={(open)=>!open&&setEditingNote(null)}>
         <DialogContent role="dialog" aria-modal="true" aria-label={text("Edit party note","পার্টির নোট বদলান")} className="sm:max-w-md">
-          <DialogHeader><DialogTitle>{text('Edit note','নোট বদলান')}</DialogTitle><DialogDescription>{text("Updates this party's preview note only.",'এখানে শুধু প্রিভিউর নোট বদলাবে।')}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{text('Edit note','নোট বদলান')}</DialogTitle><DialogDescription>{text("Update this party's saved note.",'এই পার্টির নোট হালনাগাদ করুন।')}</DialogDescription></DialogHeader>
           <Input aria-label={text("Edit note","নোট বদলান")} value={editText} onChange={event=>setEditText(event.target.value)}/>
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={()=>setEditingNote(null)} >{text('Cancel','বাতিল')}</Button><Button onClick={()=>{if(editingNote&&editText.trim()){onEditNote(editingNote.id,editText.trim());setEditingNote(null);toast.success(text('Note updated','নোট বদলানো হয়েছে'));}}} >{text('Save note','নোট রাখুন')}</Button></div>
         </DialogContent>
       </Dialog>
       <Dialog open={!!deleteNote} onOpenChange={(open)=>!open&&setDeleteNote(null)}>
         <DialogContent role="dialog" aria-modal="true" aria-label={text("Delete party note","পার্টির নোট মুছুন")} className="sm:max-w-md">
-          <DialogHeader><DialogTitle>{text('Delete note?','নোট মুছবেন?')}</DialogTitle><DialogDescription>{text('This removes the note from the active preview and preserves an audit entry.','প্রিভিউতে নোটটি মুছে যাবে, তবে পরিবর্তনের ইতিহাস রাখা হবে।')}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>{text('Delete note?','নোট মুছবেন?')}</DialogTitle><DialogDescription>{text('This removes the note and keeps a record in the activity history.','নোটটি মুছে যাবে এবং পরিবর্তনের ইতিহাস সংরক্ষিত থাকবে।')}</DialogDescription></DialogHeader>
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={()=>setDeleteNote(null)} >{text('Keep note','নোট রাখুন')}</Button><Button onClick={()=>{if(deleteNote){onDeleteNote(deleteNote.id);setDeleteNote(null);toast.success(text('Note deleted','নোট মুছে গেছে'));}}} >{text('Confirm delete','নিশ্চিত মুছুন')}</Button></div>
         </DialogContent>
       </Dialog>

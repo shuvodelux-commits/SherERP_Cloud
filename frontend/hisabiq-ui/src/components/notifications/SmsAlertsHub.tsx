@@ -676,8 +676,8 @@ export function SmsAlertsHub() {
             </h3>
             <p className="mt-0.5 text-xs text-ink-500">
               {text(
-                'Choose your preferred Bangladesh SMS provider now. API keys and masking credentials are bound securely as Cloudflare Worker secrets — never stored in D1 or the browser.',
-                'আপনার পছন্দের বাংলাদেশি SMS প্রোভাইডার নির্বাচন করুন। API কী নিরাপদে Cloudflare Workers-এ যুক্ত করা হয়।',
+                'Choose your preferred Bangladesh SMS provider. API keys and masking credentials are stored securely on the server — never exposed in your browser.',
+                'আপনার পছন্দের বাংলাদেশি SMS প্রোভাইডার নির্বাচন করুন। API কী নিরাপদে সার্ভারে সংরক্ষিত থাকে।',
               )}
             </p>
           </div>

@@ -24,8 +24,8 @@ export const erpNavigation:readonly ErpNavGroup[]=[
   {id:'purchase-return-history',label:'Return history',bn:'ফেরতের ইতিহাস',path:'/app/purchases?tab=return-history'}
  ]},
  {id:'vendor',label:'Vendor',bn:'ভেন্ডর লেনদেন',icon:Store,landingPath:'/app/vendors',children:[
-  {id:'vendor-v1',label:'Vendor V1',bn:'পুরোনো ভেন্ডর',path:'/app/vendors'},
-  {id:'vendor-v2',label:'Vendor V2',bn:'নতুন ভেন্ডর',path:'/app/vendors-v2'}
+  {id:'vendor-v1',label:'Vendor Overview',bn:'ভেন্ডর তালিকা',path:'/app/vendors'},
+  {id:'vendor-v2',label:'Vendor Ledger',bn:'ভেন্ডর খাতা',path:'/app/vendors-v2'}
  ]},
  {id:'products',label:'Products & Stock',bn:'পণ্য ও মজুত',icon:Package,landingPath:'/app/products',children:[
   {id:'product-list',label:'Product List',bn:'পণ্যের তালিকা',path:'/app/products'},

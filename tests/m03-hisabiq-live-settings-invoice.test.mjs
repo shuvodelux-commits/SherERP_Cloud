@@ -110,7 +110,7 @@ test('PR #996 hides unbuilt demo settings tabs (notifications, support, subscrip
   assert.match(navSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);
   assert.match(homeSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);
   assert.match(pageSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);
-  assert.match(pageSrc, /Live business settings synced with your SherERP cloud database/);
+  assert.match(pageSrc, /Live business settings synced with your HisabIQ cloud workspace/);
 });
 
 test('PR #997 TenantSettingsPage imports isSherErpLiveModeActive and TopBar/Provider preserve live Owner identity', () => {

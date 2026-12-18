@@ -48,7 +48,6 @@ export function BillDetailDialog({ bill, onClose, onPay, onEdit, onReceiptChange
               <div className="p-6 text-center text-sm text-ink-500">
                     <FileImage className="mx-auto mb-2 size-8 text-helper" />
                     {text('No receipt attached','কোনো রসিদ নেই')}
-                    {!onReceiptChange && <p className="mt-2 text-xs">{text('Receipt upload requires backend integration.','রসিদ আপলোডের জন্য সার্ভার সংযোগ দরকার।')}</p>}
                   </div>
               }
               </div>
@@ -90,8 +89,8 @@ export function BillDetailDialog({ bill, onClose, onPay, onEdit, onReceiptChange
                 )}
               </div>
             </div>
-            {onReceiptChange && !bill.cancelled && <PhotoUploader photos={bill.receipt ? [bill.receipt] : []} max={1} label={text("Attach receipt","রসিদের ছবি যোগ করুন")} onChange={photos => onReceiptChange(photos[0])} hint={text("Receipt stays in this browser session preview.","রসিদ শুধু এই ব্রাউজারের প্রিভিউতে থাকবে।")} />}
-            {!!history.length && <section aria-label="Expense preview history" className="rounded-lg border border-border p-3 text-xs"><p className="mb-2 font-semibold text-ink">{text('Preview history','পরিবর্তনের ইতিহাস')}</p>{history.map((entry, i) => <p key={i} className="text-ink-600">{entry}</p>)}</section>}
+            {onReceiptChange && !bill.cancelled && <PhotoUploader photos={bill.receipt ? [bill.receipt] : []} max={1} label={text("Attach receipt","রসিদের ছবি যোগ করুন")} onChange={photos => onReceiptChange(photos[0])} hint={text("Attach a photo of the receipt for your records.","হিসাবের সুবিধার জন্য রসিদের ছবি যুক্ত করুন।")} />}
+            {!!history.length && <section aria-label="Change history" className="rounded-lg border border-border p-3 text-xs"><p className="mb-2 font-semibold text-ink">{text('Change history','পরিবর্তনের ইতিহাস')}</p>{history.map((entry, i) => <p key={i} className="text-ink-600">{entry}</p>)}</section>}
             <DialogFooter>
               <Button variant="outline" onClick={() => {
                 if (!printReport({ title: bill.ref, language, subtitle: documentLabel(language,bill.cancelled ? 'Cancelled expense preview' : 'Bill preview'), headers: ['Field', 'Value'].map(h=>documentLabel(language,h)), rows: [['Date', bill.date], ['Party', bill.party], ['Details', bill.description], ['Total', taka(bill.total)], ['Paid', taka(bill.paid)], ['Due', taka(due)]].map(([name,value])=>[documentLabel(language,String(name)),value]) })) toast.error('Allow the print popup and try again.');

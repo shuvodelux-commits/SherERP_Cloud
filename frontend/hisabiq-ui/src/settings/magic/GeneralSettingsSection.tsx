@@ -292,7 +292,7 @@ export function GeneralSettingsSection({
       return;
     }
     // No fake "Saved" toast or browser-side fake persistence.
-    setFeedback('UI preview only. Saving to the business will be connected after the full Magic UI is approved. No settings were saved.');
+    setFeedback('Demo mode — sign in to your shop account to save business settings.');
   };
 
   const renderField = (field: SettingField) => {

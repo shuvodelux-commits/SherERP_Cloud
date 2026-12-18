@@ -20,7 +20,7 @@ const PLANS = [
     features: [
       'Unlimited POS bills, 6 branded invoice designs & thermal print',
       'Live FIFO/FEFO stock, multi-unit & Bangla + English UI',
-      'Automatic Cloudflare cloud backup & offline POS sync',
+      'Automatic cloud backup & offline POS sync',
     ],
     highlighted: false,
   },

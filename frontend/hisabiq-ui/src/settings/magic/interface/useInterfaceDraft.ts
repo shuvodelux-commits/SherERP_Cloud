@@ -72,7 +72,7 @@ export function useInterfaceDraft(canBusiness: boolean) {
   };
   const applyNow = (key: string, value: SettingValue) => {
     set(key, value);
-    setNotice({ tone: 'info', text: 'UI preview only. Personal preferences will be connected in Phase 2. Nothing was saved.' });
+    setNotice({ tone: 'info', text: 'Demo mode — personal preferences reset on reload.' });
   };
   const resetMineNow = () => {
     discard();
@@ -113,7 +113,7 @@ export function useInterfaceDraft(canBusiness: boolean) {
     setReview(false);
     setNotice({
       tone: 'warning',
-      text: 'UI preview only. These changes were NOT saved for anyone; real settings reconnection is in Phase 2.',
+      text: 'Demo mode — sign in to save business settings.',
     });
   };
   const overrideCount = rows.filter(r => hasOwn(r.key)).length;

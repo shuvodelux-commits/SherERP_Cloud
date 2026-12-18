@@ -93,7 +93,7 @@ export function LiveApprovalQueueCard() {
             ) : null}
           </h2>
           <p className="text-xs text-ink-500">
-            Review new business applications, assign an isolated D1 database, and email the owner.
+            Review new business applications, provision an isolated shop database, and email the owner.
           </p>
         </div>
         <button

@@ -1566,7 +1566,7 @@ export function TenantSettingsPage() {
         showModuleSettings={false}
         title="Settings"
         titleBn="সেটিংস"
-        description={isSherErpLiveModeActive() ? `${user?.name ?? 'Owner'} · Live business settings synced with your SherERP cloud database.` : `${user?.name ?? 'HisabIQ user'} · Settings are stored for this business in the browser. Sign-in, PIN, SMS and billing require the HisabIQ server.`}
+        description={isSherErpLiveModeActive() ? `${user?.name ?? 'Owner'} · Live business settings synced with your HisabIQ cloud workspace.` : `${user?.name ?? 'HisabIQ user'} · Settings are stored for this business in the browser. Sign-in, PIN, SMS and billing require the HisabIQ server.`}
         actions={canManage(state, actorId, 'export') ? (
           <Button onClick={() => downloadSettings('hisabiq-settings.json', JSON.stringify(state, null, 2))} title="Download settings JSON only; not a full ERP data backup">
             <Save className="size-4" /> Settings backup

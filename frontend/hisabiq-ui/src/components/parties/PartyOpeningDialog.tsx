@@ -59,7 +59,7 @@ export function PartyOpeningDialog({open,party,relationship,existing,onClose,onS
   <DialogContent role="dialog" aria-modal="true" aria-label={text("Party opening balance","পার্টির শুরুর জের")} className="max-h-[92vh] overflow-y-auto sm:max-w-lg">
    <DialogHeader>
     <DialogTitle><BookOpen className="mr-1.5 inline size-4"/> {existing?text('Edit opening balance','শুরুর জের বদলান'):text('Set opening balance','শুরুর জের দিন')} {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">প্রারম্ভিক জের</span>}</DialogTitle>
-    <DialogDescription>{party.name} · {roleLabel} · {text('UI preview','শুধু প্রিভিউ')}</DialogDescription>
+    <DialogDescription>{party.name} · {roleLabel}</DialogDescription>
    </DialogHeader>
    <form onSubmit={submit} className="min-w-0 space-y-4" aria-label={text("Opening balance form","শুরুর জেরের ফরম")}>
     {existing&&<div className="rounded-md border border-border bg-ink-50 p-3 text-xs text-ink-600">

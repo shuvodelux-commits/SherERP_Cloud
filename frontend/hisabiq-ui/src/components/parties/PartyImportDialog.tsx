@@ -27,7 +27,7 @@ export function PartyImportDialog({open,onClose,onImport}:Props){
     <DialogContent role="dialog" aria-modal="true" aria-label={text('Import parties from CSV','CSV থেকে পার্টি আনুন')} className="max-h-[92vh] overflow-y-auto sm:max-w-xl">
       <DialogHeader>
         <DialogTitle>{text('Import parties from CSV','CSV থেকে পার্টি আনুন')}</DialogTitle>
-        <DialogDescription>{text("Preview accepted and rejected rows before adding them to this browser's in-memory preview. Columns: name, nameBn, phone, area, roles. Use | between multiple roles.",'শুধু এই ব্রাউজারের নমুনা তালিকায় তথ্য যোগ হবে। কলাম: name, nameBn, phone, area, roles। একাধিক সম্পর্কের মাঝে | দিন। আগে কোন সারি ঠিক আর কোনটি ভুল দেখুন।')}</DialogDescription>
+        <DialogDescription>{text("Review accepted and skipped rows before importing. Columns: name, nameBn, phone, area, roles. Use | between multiple roles.",'ইমপোর্ট করার আগে কোন সারি ঠিক আর কোনটি বাদ পড়েছে তা দেখুন। কলাম: name, nameBn, phone, area, roles। একাধিক সম্পর্কের মাঝে | দিন।')}</DialogDescription>
       </DialogHeader>
       <div className="space-y-3">
         <label className="block space-y-1 text-xs font-medium text-ink-700">{text('Select CSV file','CSV ফাইল বাছুন')}

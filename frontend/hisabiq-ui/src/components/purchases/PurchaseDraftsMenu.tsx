@@ -29,7 +29,7 @@ export function PurchaseDraftsMenu({ drafts, onResume, onDelete }: {
         <div data-purchase-drafts-menu className="max-w-full">
           <div className="border-b border-border px-3 py-2.5">
             <p className="text-[13px] font-semibold text-ink">Purchase drafts <span className="font-bn font-normal text-ink-500">· ক্রয়ের খসড়া</span></p>
-            <p className="text-[11px] text-ink-500">Saved in this preview session · No stock or money posted</p>
+            <p className="text-[11px] text-ink-500">Saved drafts · Stock and cash update only when posted</p>
           </div>
           <div className="relative px-3 py-2">
             <Search className="pointer-events-none absolute left-5 top-1/2 size-3.5 -translate-y-1/2 text-ink-400" aria-hidden="true" />
