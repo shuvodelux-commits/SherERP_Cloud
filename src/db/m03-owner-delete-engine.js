@@ -7,7 +7,8 @@ import { hashOpaqueSessionToken } from '../auth/session-token.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
 import { reverseOwnerBankEntry } from './m03-owner-bank-cash.js';
-import { deleteOwnerPurchaseV2, voidOwnerSaleV2 } from './m03-owner-full-transactions-v2.js';
+import { deleteOwnerPurchaseV2, voidOwnerSaleV2, deleteOwnerSupplierPaymentV2 } from './m03-owner-full-transactions-v2.js';
+import { deleteOwnerPurchaseReturn } from './m03-owner-returns-edits.js';
 
 export const EDITABLE_KINDS = Object.freeze(new Set([
   'customer-payment',
@@ -46,7 +47,8 @@ export const DELETE_WINDOW_OPTIONS = Object.freeze([
 ]);
 
 export const DELETE_MODULE_KEYS = Object.freeze(new Set([
-  'sale', 'sales', 'purchase', 'expense', 'expense-payee', 'expensepayee',
+  'sale', 'sales', 'purchase', 'purchase-return', 'purchasereturn',
+  'expense', 'expense-payee', 'expensepayee',
   'supplier', 'suppliers', 'product', 'products', 'vendor', 'vendors',
   'bank', 'bank-transaction', 'customer-payment', 'customerpayment',
   'supplier-payment', 'supplierpayment', 'finance', 'finance-transaction',
@@ -716,6 +718,7 @@ function normalizeDeleteModule(raw) {
   if (k === 'bank-transaction') return 'bank';
   if (k === 'customerpayment') return 'customer-payment';
   if (k === 'supplierpayment') return 'supplier-payment';
+  if (k === 'purchasereturn') return 'purchase-return';
   if (k === 'finance-transaction') return 'finance';
   if (k === 'expensepayee') return 'expense-payee';
   return k;
@@ -791,7 +794,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const today = dhakaTodayIso(now);
 
-  // V2 Purchases (PUR-V2-...) and V2 Sales (INV-V2-...) support full atomic void/delete with stock & ledger reversal.
+  // V2 Purchases (PUR-V2-...), V2 Sales (INV-V2-...), V2 Supplier Payments (SPV-...), and Purchase Returns (PRT-...)
   if (mod === 'purchase' && /^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(recordId)) {
     return deleteOwnerPurchaseV2(scope, {
       token, ownerSubject, purchaseId: recordId, reason: cleanReason, nowMs: now,
@@ -802,9 +805,19 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       token, ownerSubject, invoiceId: recordId, reason: cleanReason, nowMs: now,
     });
     if (voided.status === 'voided') {
-      return { status: 'deleted', deleteId: delId, recordId, moduleKey: 'sale' };
+      return { status: 'deleted', deleteId: voided.deleteId || delId, recordId, moduleKey: 'sale' };
     }
     return voided;
+  }
+  if (mod === 'supplier-payment' && /^SPV-[A-Za-z0-9_-]{3,40}$/.test(recordId)) {
+    return deleteOwnerSupplierPaymentV2(scope, {
+      token, ownerSubject, paymentId: recordId, reason: cleanReason, nowMs: now,
+    });
+  }
+  if (mod === 'purchase-return') {
+    return deleteOwnerPurchaseReturn(scope, {
+      token, ownerSubject, returnId: recordId, reason: cleanReason,
+    });
   }
 
   // Immutable MVP receipts cannot be deleted — enforce fail-closed conflict after auth.
@@ -1037,21 +1050,36 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const wantClearStock = clearStock === true;
-    const hasStockMovements = wantClearStock ? await hasTable(auth.db, 'owner_stock_movements') : false;
+    const [hasStockMovements, hasV2SaleLines, hasV2PurLines] = await Promise.all([
+      wantClearStock ? hasTable(auth.db, 'owner_stock_movements') : false,
+      hasTable(auth.db, 'owner_v2_sale_lines'),
+      hasTable(auth.db, 'owner_v2_purchase_lines'),
+    ]);
+    const extraPreConds = [];
+    const extraPreBinds = [];
+    if (hasV2SaleLines) {
+      extraPreConds.push(`NOT EXISTS(SELECT 1 FROM owner_v2_sale_lines vl JOIN owner_v2_sales vs ON vs.sequence=vl.sale_sequence WHERE vl.product_id=? AND vs.status='Posted')`);
+      extraPreBinds.push(recordId);
+    }
+    if (hasV2PurLines) {
+      extraPreConds.push(`NOT EXISTS(SELECT 1 FROM owner_v2_purchase_lines pl JOIN owner_v2_purchases vp ON vp.sequence=pl.purchase_sequence WHERE pl.product_id=? AND vp.status='Posted')`);
+      extraPreBinds.push(recordId);
+    }
+    const extraSql = extraPreConds.length ? '\n          AND ' + extraPreConds.join('\n          AND ') : '';
     return runAtomicDeleteWithLog(auth, {
       delId, logModuleKey: 'products', recordId, recordDate: today, amountPaisa: 0,
       displayName: row.product_name, cleanReason, snapshotObj: row, actorId, now,
       preconditionSql: wantClearStock
         ? `EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
           AND NOT EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE product_id=?)
-          AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)`
+          AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)${extraSql}`
         : `EXISTS(SELECT 1 FROM products WHERE product_id=? AND is_deleted=0)
           AND COALESCE((SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=?), 0) = 0
           AND NOT EXISTS(SELECT 1 FROM owner_mvp_sale_receipts WHERE product_id=?)
-          AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)`,
+          AND NOT EXISTS(SELECT 1 FROM owner_mvp_purchase_lines WHERE product_id=?)${extraSql}`,
       preconditionBinds: wantClearStock
-        ? [recordId, recordId, recordId]
-        : [recordId, recordId, recordId, recordId],
+        ? [recordId, recordId, recordId, ...extraPreBinds]
+        : [recordId, recordId, recordId, recordId, ...extraPreBinds],
       followUpStmts: (guardSql, guardBinds) => {
         const list = [];
         if (wantClearStock && hasStockMovements) {

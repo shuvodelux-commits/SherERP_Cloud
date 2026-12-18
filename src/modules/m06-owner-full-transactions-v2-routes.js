@@ -74,7 +74,9 @@ export function registerOwnerFullTransactionsV2Routes(
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
-      if (res.status === 'insufficient-stock') return c.json({ success: false, message: res.message }, 409);
+      if (res.status === 'insufficient-stock' || res.status === 'conflict' || res.status === 'session-required') {
+        return c.json({ success: false, message: res.message }, 409);
+      }
       return unavailable(c, 'Could not complete V2 sale.');
     } catch {
       return unavailable(c, 'Could not complete V2 sale.');
@@ -99,7 +101,9 @@ export function registerOwnerFullTransactionsV2Routes(
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
-      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
+      if (res.status === 'conflict' || res.status === 'insufficient-drawer') {
+        return c.json({ success: false, message: res.message }, 409);
+      }
       return unavailable(c, 'Could not void V2 sale.');
     } catch {
       return unavailable(c, 'Could not void V2 sale.');
@@ -137,7 +141,9 @@ export function registerOwnerFullTransactionsV2Routes(
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
-      if (res.status === 'insufficient-cash') return c.json({ success: false, message: res.message }, 409);
+      if (res.status === 'insufficient-cash' || res.status === 'conflict' || res.status === 'session-required') {
+        return c.json({ success: false, message: res.message }, 409);
+      }
       return unavailable(c, 'Could not post V2 purchase.');
     } catch {
       return unavailable(c, 'Could not post V2 purchase.');
@@ -176,7 +182,9 @@ export function registerOwnerFullTransactionsV2Routes(
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
-      if (res.status === 'insufficient-cash') return c.json({ success: false, message: res.message }, 409);
+      if (res.status === 'insufficient-cash' || res.status === 'conflict' || res.status === 'session-required') {
+        return c.json({ success: false, message: res.message }, 409);
+      }
       return unavailable(c, 'Could not post supplier payment.');
     } catch {
       return unavailable(c, 'Could not post supplier payment.');

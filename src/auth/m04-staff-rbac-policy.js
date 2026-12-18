@@ -301,6 +301,12 @@ export function hasStaffModulePermission(staffSession, module, action = 'view') 
   const perms = staffSession.permissions;
   if (!perms || typeof perms !== 'object' || Array.isArray(perms)) return false;
 
+  // If the Owner explicitly configured permissions for this exact module, treat it as authoritative
+  // so restricting e.g. `returns: { add: false }` is never bypassed by `pos: { add: true }`.
+  if (Object.hasOwn(perms, module)) {
+    return moduleGrantsAction(perms[module], action);
+  }
+
   const candidates = MODULE_ALIASES[module] || [module];
   for (const key of candidates) {
     if (Object.hasOwn(perms, key) && moduleGrantsAction(perms[key], action)) {
@@ -334,4 +340,61 @@ export function evaluateStaffRouteAccess(method, pathname, staffSession) {
     reason: 'permitted',
     requirement,
   };
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Enforces Owner-configured per-module Staff Delete Windows from Settings -> Roles:
+ * `'disabled'` (denied), `'same'` (0 days), `'1'`, `'3'`, `'7'`, `'15'`, `'30'`, `'unlimited'`.
+ * Owners/Administrators (or `permissions.all === true`) always operate in full freedom mode.
+ */
+export function evaluateStaffDeleteWindow(staffSession, moduleKey, recordDateIso, todayIso) {
+  if (!staffSession || staffSession.authenticated !== true) {
+    return { allowed: false, reason: 'unauthenticated', window: 'disabled' };
+  }
+  if (staffSession.role === 'Administrator' || staffSession.permissions?.all === true) {
+    return { allowed: true, reason: 'admin-freedom', window: 'unlimited' };
+  }
+  const perms = staffSession.permissions;
+  if (!perms || typeof perms !== 'object' || Array.isArray(perms) || typeof moduleKey !== 'string' || !moduleKey) {
+    return { allowed: false, reason: 'permission-denied', window: 'disabled' };
+  }
+
+  let entry = null;
+  if (Object.hasOwn(perms, moduleKey)) {
+    entry = perms[moduleKey];
+  } else {
+    for (const candidate of MODULE_ALIASES[moduleKey] || [moduleKey]) {
+      if (Object.hasOwn(perms, candidate)) {
+        entry = perms[candidate];
+        break;
+      }
+    }
+  }
+  if (!entry || typeof entry !== 'object') {
+    return { allowed: false, reason: 'permission-denied', window: 'disabled' };
+  }
+  const win = entry.delete;
+  if (win === true || win === 'unlimited') {
+    return { allowed: true, reason: 'permitted', window: 'unlimited' };
+  }
+  if (!win || win === 'disabled') {
+    return { allowed: false, reason: 'delete-disabled', window: 'disabled' };
+  }
+  if (typeof recordDateIso !== 'string' || !ISO_DATE_RE.test(recordDateIso) ||
+      typeof todayIso !== 'string' || !ISO_DATE_RE.test(todayIso)) {
+    return { allowed: false, reason: 'invalid-date', window: String(win) };
+  }
+  const maxDays = win === 'same' ? 0 : Number.parseInt(String(win), 10);
+  if (!Number.isSafeInteger(maxDays) || maxDays < 0) {
+    return { allowed: false, reason: 'delete-disabled', window: String(win) };
+  }
+  const recMs = Date.parse(`${recordDateIso}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+  const ageDays = Math.floor((todayMs - recMs) / 86_400_000);
+  if (ageDays < 0 || ageDays > maxDays) {
+    return { allowed: false, reason: 'outside-delete-window', window: String(win), ageDays, maxDays };
+  }
+  return { allowed: true, reason: 'permitted', window: String(win), ageDays, maxDays };
 }

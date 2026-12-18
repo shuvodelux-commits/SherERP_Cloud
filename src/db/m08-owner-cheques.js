@@ -369,6 +369,8 @@ export async function transitionOwnerChequeStatus(
 
   let bankEntryId = cheque.bank_entry_id || '';
   const stmts = [];
+  const transitionGuard = (targetEntryId) =>
+    `EXISTS(SELECT 1 FROM owner_cheques WHERE sequence = ? AND status = ? AND bank_entry_id = ?)`;
 
   // Clearing a cheque posts atomically to Bank Book & updates Bank Account balance
   if (target === 'Cleared' && cheque.status !== 'Cleared') {
@@ -385,18 +387,20 @@ export async function transitionOwnerChequeStatus(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Cheque Cleared', ?, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql}
+          WHERE ${auth.sql} AND ${transitionGuard(bankEntryId)}
         `).bind(
           bankEntryId, resolvedBank.id, today, debitPaisa, creditPaisa,
           cheque.cheque_number,
           `${cheque.direction} cheque #${cheque.cheque_number} cleared (${cheque.party_name})`,
           cleanReason, actorId, nowMs, ...auth.bindings,
+          cheque.sequence, target, bankEntryId,
         ),
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa + ?
           WHERE account_id = ? AND ${auth.sql}
-        `).bind(deltaPaisa, resolvedBank.id, ...auth.bindings),
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id = ?)
+        `).bind(deltaPaisa, resolvedBank.id, ...auth.bindings, bankEntryId),
       );
     }
   }
@@ -416,18 +420,20 @@ export async function transitionOwnerChequeStatus(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Cheque Bounced Reversal', ?, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql}
+          WHERE ${auth.sql} AND ${transitionGuard(revEntryId)}
         `).bind(
           revEntryId, resolvedBank.id, today, debitPaisa, creditPaisa,
           cheque.cheque_number,
           `${cheque.direction} cheque #${cheque.cheque_number} ${target.toLowerCase()} (${cheque.party_name})`,
           cleanReason, actorId, nowMs, ...auth.bindings,
+          cheque.sequence, target, revEntryId,
         ),
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa + ?
           WHERE account_id = ? AND ${auth.sql}
-        `).bind(deltaPaisa, resolvedBank.id, ...auth.bindings),
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id = ?)
+        `).bind(deltaPaisa, resolvedBank.id, ...auth.bindings, revEntryId),
       );
       bankEntryId = revEntryId;
     }
@@ -454,7 +460,7 @@ export async function transitionOwnerChequeStatus(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'cheques', 'UPDATE_CHEQUE_STATUS', ?, ?, ?, ?, ?
-        WHERE ${auth.sql}
+        WHERE ${auth.sql} AND ${transitionGuard(bankEntryId)}
       `).bind(
         audId, cheque.cheque_id, actorId,
         `Cheque #${cheque.cheque_number} marked ${target}`,
@@ -467,12 +473,16 @@ export async function transitionOwnerChequeStatus(
           reason: cleanReason,
         }),
         nowMs, ...auth.bindings,
+        cheque.sequence, target, bankEntryId,
       ),
     );
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
   const res = await auth.db.batch(stmts);
   if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (res[0]?.results?.length !== 1) {
+    return { status: 'conflict', message: 'Cheque status changed concurrently.' };
+  }
 
   return {
     status: 'updated',
