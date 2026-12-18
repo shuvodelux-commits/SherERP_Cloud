@@ -17,6 +17,7 @@ import {
 
 const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const LOT_ID = /^LOT-([0-9]{6,})$/;
+const V2_LOT_ID = /^LOT-V2-([0-9]{6,})$/;
 const CAT_ID = /^CAT-[A-Za-z0-9_-]{1,32}$/;
 const UNIT_ID = /^UNT-[A-Za-z0-9_-]{1,32}$/;
 const PRICE = /^\d{1,10}(?:\.\d{1,2})?$/;
@@ -31,7 +32,6 @@ function toStockMicro(value) {
   const micro = Number(w) * MICRO + Number(f.padEnd(6, '0'));
   return Number.isSafeInteger(micro) && micro >= 0 ? micro : null;
 }
-
 
 function cleanText(value, max = 120) {
   if (typeof value !== 'string') return null;
@@ -994,7 +994,10 @@ export async function readOwnerProductLots(db, productId) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) {
     throw new TypeError('Invalid product ID');
   }
-  const hasCorrections = await hasLotCostCorrectionsTable(db);
+  const [hasCorrections, extraTables] = await Promise.all([
+    hasLotCostCorrectionsTable(db),
+    existingTables(db, ['owner_v2_stock_lots']),
+  ]);
   const res = await db.prepare(hasCorrections ? `
     SELECT l.sequence, l.purchase_sequence, l.product_id, l.received_micro, l.qty_micro,
            ${EFFECTIVE_LOT_COST_SQL} AS unit_cost_paisa, l.purchased_on
@@ -1008,7 +1011,8 @@ export async function readOwnerProductLots(db, productId) {
     ORDER BY sequence ASC LIMIT 500
   `).bind(productId).all();
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Product lots unavailable');
-  return res.results.map(r => ({
+
+  const combined = res.results.map(r => ({
     lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
     purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
     productId: r.product_id,
@@ -1017,7 +1021,42 @@ export async function readOwnerProductLots(db, productId) {
     unitCost: r.unit_cost_paisa / 100,
     purchasedOn: r.purchased_on,
     isUnpriced: r.unit_cost_paisa === 0,
+    _origin: 0,
+    _seq: Number(r.sequence || 0),
   }));
+
+  if (extraTables.has('owner_v2_stock_lots')) {
+    const v2Res = await db.prepare(`
+      SELECT sequence, purchase_id, product_id, received_micro, qty_micro, unit_cost_paisa, purchased_on
+      FROM owner_v2_stock_lots
+      WHERE product_id=? AND status='Active'
+      ORDER BY purchased_on ASC, sequence ASC LIMIT 500
+    `).bind(productId).all();
+    if (v2Res?.success === true && Array.isArray(v2Res.results)) {
+      for (const r of v2Res.results) {
+        combined.push({
+          lotId: 'LOT-V2-' + String(r.sequence).padStart(6, '0'),
+          purchaseId: r.purchase_id,
+          productId: r.product_id,
+          receivedQty: r.received_micro / MICRO,
+          remainingQty: r.qty_micro / MICRO,
+          unitCost: r.unit_cost_paisa / 100,
+          purchasedOn: r.purchased_on,
+          isUnpriced: r.unit_cost_paisa === 0,
+          _origin: 1,
+          _seq: Number(r.sequence || 0),
+        });
+      }
+    }
+  }
+
+  combined.sort((a, b) => {
+    const d = String(a.purchasedOn || '').localeCompare(String(b.purchasedOn || ''));
+    if (d !== 0) return d;
+    if (a._origin !== b._origin) return a._origin - b._origin;
+    return a._seq - b._seq;
+  });
+  return combined.slice(0, 500).map(({ _origin, _seq, ...lot }) => lot);
 }
 
 export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
@@ -1025,7 +1064,7 @@ export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
   if (filterProd && !PRODUCT_ID.test(filterProd)) {
     throw new TypeError('Invalid product ID filter');
   }
-  const tables = await existingTables(db, ['owner_stock_lot_cost_corrections', 'owner_product_metadata']);
+  const tables = await existingTables(db, ['owner_stock_lot_cost_corrections', 'owner_product_metadata', 'owner_v2_stock_lots']);
   const costExpr = tables.has('owner_stock_lot_cost_corrections') ? EFFECTIVE_LOT_COST_SQL : 'l.unit_cost_paisa';
   const metaFields = tables.has('owner_product_metadata')
     ? `, COALESCE(pm.name_bn,'') AS product_name_bn, COALESCE(pm.unit_config_json,'') AS unit_config_json`
@@ -1049,14 +1088,14 @@ export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Stock lots unavailable');
 
   const unitMetaMap = await loadUnitMetaMap(db);
-  const lots = res.results.map(r => {
+  const formatLotRow = (r, isV2) => {
     const unitConfig = parseUnitConfigSafe(r.unit_config_json);
     const receivedQty = r.received_micro / MICRO;
     const remainingQty = r.qty_micro / MICRO;
     const unitCost = r.unit_cost_paisa / 100;
     return {
-      lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
-      purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
+      lotId: (isV2 ? 'LOT-V2-' : 'LOT-') + String(r.sequence).padStart(6, '0'),
+      purchaseId: isV2 ? r.purchase_id : ('PUR-' + String(r.purchase_sequence).padStart(6, '0')),
       productId: r.product_id,
       productName: r.product_name,
       productNameBn: r.product_name_bn || '',
@@ -1069,8 +1108,42 @@ export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
       totalValue: Number((remainingQty * unitCost).toFixed(2)),
       purchasedOn: r.purchased_on,
       isUnpriced: r.unit_cost_paisa === 0,
+      _origin: isV2 ? 1 : 0,
+      _seq: Number(r.sequence || 0),
     };
+  };
+
+  const combined = res.results.map(r => formatLotRow(r, false));
+
+  if (tables.has('owner_v2_stock_lots')) {
+    const v2Where = filterProd ? `WHERE l.status='Active' AND l.product_id=?` : `WHERE l.status='Active'`;
+    const v2Sql = `
+      SELECT l.sequence, l.purchase_id, l.product_id, p.product_name, p.base_unit_name,
+             l.received_micro, l.qty_micro, l.unit_cost_paisa, l.purchased_on${metaFields}
+      FROM owner_v2_stock_lots l
+      JOIN products p ON p.product_id=l.product_id AND p.is_deleted=0
+      ${metaJoin}
+      ${v2Where}
+      ORDER BY l.purchased_on DESC, l.sequence DESC LIMIT 500
+    `;
+    const v2Res = filterProd
+      ? await db.prepare(v2Sql).bind(filterProd).all()
+      : await db.prepare(v2Sql).all();
+    if (v2Res?.success === true && Array.isArray(v2Res.results)) {
+      for (const r of v2Res.results) {
+        combined.push(formatLotRow(r, true));
+      }
+    }
+  }
+
+  combined.sort((a, b) => {
+    const d = String(b.purchasedOn || '').localeCompare(String(a.purchasedOn || ''));
+    if (d !== 0) return d;
+    if (a._origin !== b._origin) return b._origin - a._origin;
+    return b._seq - a._seq;
   });
+
+  const lots = combined.slice(0, 500).map(({ _origin, _seq, ...lot }) => lot);
   return {
     lots,
     count: lots.length,
@@ -1361,7 +1434,10 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
 }
 
 export async function readOwnerUnpricedStockLots(db) {
-  const hasCorrections = await hasLotCostCorrectionsTable(db);
+  const [hasCorrections, extraTables] = await Promise.all([
+    hasLotCostCorrectionsTable(db),
+    existingTables(db, ['owner_v2_stock_lots']),
+  ]);
   const res = await db.prepare(hasCorrections ? `
     SELECT l.sequence, l.purchase_sequence, l.product_id, p.product_name,
            l.received_micro, l.qty_micro, ${EFFECTIVE_LOT_COST_SQL} AS unit_cost_paisa, l.purchased_on
@@ -1388,6 +1464,31 @@ export async function readOwnerUnpricedStockLots(db) {
     unitCost: 0,
     purchasedOn: r.purchased_on,
   }));
+
+  if (extraTables.has('owner_v2_stock_lots')) {
+    const v2Res = await db.prepare(`
+      SELECT l.sequence, l.purchase_id, l.product_id, p.product_name,
+             l.received_micro, l.qty_micro, l.unit_cost_paisa, l.purchased_on
+      FROM owner_v2_stock_lots l
+      JOIN products p ON p.product_id=l.product_id AND p.is_deleted=0
+      WHERE l.status='Active' AND l.unit_cost_paisa = 0
+      ORDER BY l.sequence ASC LIMIT 500
+    `).all();
+    if (v2Res?.success === true && Array.isArray(v2Res.results)) {
+      for (const r of v2Res.results) {
+        lots.push({
+          lotId: 'LOT-V2-' + String(r.sequence).padStart(6, '0'),
+          purchaseId: r.purchase_id,
+          productId: r.product_id,
+          productName: r.product_name,
+          receivedQty: r.received_micro / MICRO,
+          remainingQty: r.qty_micro / MICRO,
+          unitCost: 0,
+          purchasedOn: r.purchased_on,
+        });
+      }
+    }
+  }
   return { lots, count: lots.length };
 }
 
@@ -1397,13 +1498,15 @@ export async function correctOwnerStockLotCosts(scope, { token, ownerSubject, en
   }
   const parsed = [];
   for (const item of entries) {
-    const m = typeof item?.lotId === 'string' ? item.lotId.match(LOT_ID) : null;
+    const rawLotId = typeof item?.lotId === 'string' ? item.lotId : '';
+    const mV1 = rawLotId.match(LOT_ID);
+    const mV2 = !mV1 ? rawLotId.match(V2_LOT_ID) : null;
     const paisa = toPaisa(item?.newPurchasePrice);
     const reason = cleanText(item?.reason, 250);
-    if (!m || paisa === null || paisa <= 0 || !reason) {
+    if ((!mV1 && !mV2) || paisa === null || paisa <= 0 || !reason) {
       return { status: 'invalid', message: 'Each correction requires valid lotId, positive newPurchasePrice, and reason.' };
     }
-    parsed.push({ seq: Number(m[1]), paisa, reason });
+    parsed.push({ kind: mV2 ? 'v2' : 'v1', seq: Number((mV2 || mV1)[1]), paisa, reason });
   }
 
   const auth = await authContext(scope, token);
@@ -1411,16 +1514,23 @@ export async function correctOwnerStockLotCosts(scope, { token, ownerSubject, en
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const now = Date.now();
 
-  const stmts = parsed.map(({ seq, paisa, reason }) =>
-    auth.db.prepare(`
-      INSERT INTO owner_stock_lot_cost_corrections(
-        lot_sequence, old_unit_cost_paisa, new_unit_cost_paisa, reason_text, actor_id, created_at_ms
-      )
-      SELECT l.sequence, ${EFFECTIVE_LOT_COST_SQL}, ?, ?, ?, ?
-      FROM owner_mvp_stock_lots l
-      WHERE l.sequence=? AND ${auth.sql}
-      RETURNING sequence
-    `).bind(paisa, reason, actorId, now, seq, ...auth.bindings)
+  const stmts = parsed.map(({ kind, seq, paisa, reason }) =>
+    kind === 'v2'
+      ? auth.db.prepare(`
+          UPDATE owner_v2_stock_lots
+          SET unit_cost_paisa=?
+          WHERE sequence=? AND status='Active' AND ${auth.sql}
+          RETURNING sequence
+        `).bind(paisa, seq, ...auth.bindings)
+      : auth.db.prepare(`
+          INSERT INTO owner_stock_lot_cost_corrections(
+            lot_sequence, old_unit_cost_paisa, new_unit_cost_paisa, reason_text, actor_id, created_at_ms
+          )
+          SELECT l.sequence, ${EFFECTIVE_LOT_COST_SQL}, ?, ?, ?, ?
+          FROM owner_mvp_stock_lots l
+          WHERE l.sequence=? AND ${auth.sql}
+          RETURNING sequence
+        `).bind(paisa, reason, actorId, now, seq, ...auth.bindings)
   );
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
