@@ -99,13 +99,17 @@ async function hasTable(db, name) {
  * preserving strict default-ON behavior when the setting has not been configured.
  */
 async function isCashSessionRequired(db) {
-  const row = await db.prepare(
-    "SELECT value FROM settings WHERE key = 'Require Cash Session' LIMIT 1",
-  ).first().catch(() => null);
-  if (!row) return true;
-  const raw = String(row.value ?? '').trim().toLowerCase();
-  if (raw === 'false' || raw === '0' || raw === 'no') return false;
-  return true;
+  try {
+    const row = await db.prepare(
+      'SELECT value FROM settings WHERE key = ? LIMIT 1',
+    ).bind('Require Cash Session').first();
+    if (!row) return true;
+    const raw = String(row.value ?? '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 async function authContext(scope, token) {
