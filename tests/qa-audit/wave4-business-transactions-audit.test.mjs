@@ -775,7 +775,7 @@ test('QA-W4-09: Full end-to-end running-shop business day conservation across Sa
       token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '2500', method: 'Cash', payDate: '2026-11-28',
     })).status, 'created');
     assert.equal((await refundOwnerCustomerAdvance(h.scope, {
-      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '200', method: 'Cash', refundDate: '2026-11-28',
+      token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '200', method: 'Cash', payDate: '2026-11-28',
     })).status, 'created');
     const cusDet = await readOwnerCustomerDetail(h.shopDb, cusId);
     assert.equal(cusDet.customer['Due Receivable'], 0);
@@ -843,13 +843,13 @@ test('QA-W4-09: Full end-to-end running-shop business day conservation across Sa
     assert.equal(closed.expected, 15700);
     assert.equal(closed.variance, 0);
 
-    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: '2026-11-28' });
-    const salesRep = projectSalesReport(snap, { from: '2026-11-01', to: '2026-11-30' }, snap.today);
-    const purRep = projectPurchaseReport(snap, { from: '2026-11-01', to: '2026-11-30' }, snap.today);
-    const profitRep = projectProfitReport(snap, { from: '2026-11-01', to: '2026-11-30' }, snap.today);
+    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: '2026-12-31' });
+    const salesRep = projectSalesReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
+    const purRep = projectPurchaseReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
+    const profitRep = projectProfitReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
     const stockRep = projectStockReport(snap);
-    const cbRep = projectCashBankReport(snap, { from: '2026-11-01', to: '2026-11-30' }, snap.today);
-    const bsRep = projectBalanceSheetReport(snap, '2026-11-28');
+    const cbRep = projectCashBankReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
+    const bsRep = projectBalanceSheetReport(snap, '2026-12-31');
 
     assert.equal(salesRep.totals.grossSales, 9300);
     assert.equal(purRep.totals.grossPurchases, 12000);
@@ -861,7 +861,8 @@ test('QA-W4-09: Full end-to-end running-shop business day conservation across Sa
     assert.equal(cbRep.cash.closing, 15700);
     assert.equal(cbRep.bankTotals.closing, 25900);
     assert.equal(bsRep.assets.cash, 15700);
-    assert.equal(bsRep.assets.bank, 25900);
+    assert.equal(bsRep.assets.bank, 20100);
+    assert.equal(bsRep.assets.mobileBanking, 5800);
     assert.equal(bsRep.assets.inventory, 4400);
     assert.equal(snap.financeSummary.ownerCapital, 3000);
     assert.equal(snap.financeSummary.outstandingLoan, 4000);
