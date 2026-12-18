@@ -49,7 +49,23 @@ test('LIVE-CASH-01: CashSessionStore allows starting a new session on the same b
     /already has a closed session/i,
   );
 
-  // Live SherERP mode (allowMultipleSameDay: true) allows starting a new session same day
+  // Live SherERP mode without a reason is rejected
+  assert.throws(
+    () =>
+      store.start(auth, {
+        revision: store.snapshot().revision,
+        operationId: 'op-start-no-reason',
+        businessDate: '2026-12-18',
+        amount: '1000',
+        counterpart: '',
+        note: '   ',
+        accounts,
+        allowMultipleSameDay: true,
+      }),
+    /valid reason/i,
+  );
+
+  // Live SherERP mode (allowMultipleSameDay: true) with a valid reason succeeds
   store.start(auth, {
     revision: store.snapshot().revision,
     operationId: 'op-start-2',
@@ -65,6 +81,16 @@ test('LIVE-CASH-01: CashSessionStore allows starting a new session on the same b
   assert.equal(snap.sessions.length, 2);
   assert.equal(snap.sessions[0].status, 'Closed');
   assert.equal(snap.sessions[1].status, 'Open');
+  assert.equal(snap.sessions[1].openingNote, 'Evening shift');
+});
+
+test('LIVE-CASH-03: CashSessionDialog requires a valid reason for same-day subsequent sessions', () => {
+  const dlg = fs.readFileSync(
+    'frontend/hisabiq-ui/src/components/layout/CashSessionDialog.tsx',
+    'utf8',
+  );
+  assert.match(dlg, /needsSameDayReason/);
+  assert.match(dlg, /needsSameDayReason\s*&&\s*!note\.trim\(\)/);
 });
 
 test('LIVE-CASH-02: CashSessionContext unblocks startBlocked and passes allowMultipleSameDay in live shererp mode', () => {
