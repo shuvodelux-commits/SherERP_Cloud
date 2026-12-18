@@ -38,7 +38,14 @@ test('QA-W4-11: deleteOwnerParty blocks deletion when Customer/Supplier has sett
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Tile Box', unit: 'Pcs', purchasePrice: '400', sellingPrice: '500' });
-    h.seedOpenCashSession();
+    const cs = h.seedOpenCashSession();
+    // Fund cash drawer float so Cash purchase & supplier payment post cleanly
+    h.sqlite.prepare(`
+      INSERT INTO owner_cash_book(
+        entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+        debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+      ) VALUES ('CSH-W4B2-1', 'op-w4b2-float-1', ?, '2026-12-01', 'Manual Adjustment', 'FLOAT-W4B2', 0, 1000000, 'Drawer float', '', 'google:owner-1', ?)
+    `).run(cs, Date.now());
 
     // 1. Supplier with fully-paid V2 Purchase (balance = 0, but posted V2 Purchase exists)
     const supParty = await createOwnerParty(h.scope, {
@@ -55,6 +62,7 @@ test('QA-W4-11: deleteOwnerParty blocks deletion when Customer/Supplier has sett
         operationId: 'w4-11-v2-pur-1',
         date: '2026-12-01',
         supplierId: supParty.sourceIds.Supplier,
+        supplierName: 'V2 Purchase Supplier',
         items: [{ productId: 'PRD-000001', name: 'Tile Box', qty: 5, unitCost: 400 }],
         paid: 2000,
         paymentMethod: 'Cash',
@@ -85,7 +93,7 @@ test('QA-W4-11: deleteOwnerParty blocks deletion when Customer/Supplier has sett
         date: '2026-12-01',
         customerId: cusParty.sourceIds.Customer,
         customerName: 'V2 Sale Customer',
-        items: [{ productId: 'PRD-000001', name: 'Tile Box', qty: 2, unitPrice: 500 }],
+        items: [{ productId: 'PRD-000001', name: 'Tile Box', qty: 2, rate: 500 }],
         paid: 1000,
         paymentMethod: 'Cash',
       },
@@ -151,7 +159,7 @@ test('QA-W4-11: deleteOwnerParty blocks deletion when Customer/Supplier has sett
     });
     assert.equal(unauth.status, 'denied');
 
-    // 5. Supplier with settled credit purchase + V2 supplier payment also blocked
+    // 5. Supplier with settled credit purchase + V2 supplier payment also blocked even if purchase is Voided
     const supPayParty = await createOwnerParty(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -165,6 +173,7 @@ test('QA-W4-11: deleteOwnerParty blocks deletion when Customer/Supplier has sett
         operationId: 'w4-11-v2-pur-2',
         date: '2026-12-02',
         supplierId: supPayParty.sourceIds.Supplier,
+        supplierName: 'V2 Pay Supplier',
         items: [{ productId: 'PRD-000001', name: 'Tile Box', qty: 1, unitCost: 400 }],
         paid: 0,
       },
@@ -176,12 +185,12 @@ test('QA-W4-11: deleteOwnerParty blocks deletion when Customer/Supplier has sett
         operationId: 'w4-11-v2-spay-1',
         date: '2026-12-02',
         supplierId: supPayParty.sourceIds.Supplier,
+        supplierName: 'V2 Pay Supplier',
         amount: 400,
         paymentMethod: 'Cash',
       },
     })).status, 'created');
-    // Even if purchase status were hypothetically Deleted, posted supplier payment still blocks delete
-    h.sqlite.prepare("UPDATE owner_v2_purchases SET status='Deleted' WHERE supplier_id=?").run(supPayParty.sourceIds.Supplier);
+    h.sqlite.prepare("UPDATE owner_v2_purchases SET status='Voided' WHERE supplier_id=?").run(supPayParty.sourceIds.Supplier);
     const delSupPay = await deleteOwnerParty(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,

@@ -998,79 +998,68 @@ export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, re
     hasTable(auth.db, 'owner_v2_supplier_payments'),
     hasTable(auth.db, 'owner_cheques'),
   ]);
-  if (party.sourceIds.Customer && hasCusL) {
+  const cusId = party.sourceIds.Customer || '';
+  const supId = party.sourceIds.Supplier || '';
+  const vndId = party.sourceIds.Vendor || '';
+  const payId = party.sourceIds.Payee || '';
+  const finId = party.sourceIds.Owner || party.sourceIds.Lender || party.sourceIds.Borrower || '';
+
+  if (cusId && hasCusL) {
     const cRow = await auth.db.prepare(
       `SELECT 1 AS ok FROM owner_customer_ledger WHERE customer_id=? AND status='Active' LIMIT 1`
-    ).bind(party.sourceIds.Customer).first();
+    ).bind(cusId).first();
     if (cRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active Customer ledger history.' };
   }
   if (hasV2Sales) {
-    const cusIds = [...new Set([party.sourceIds.Customer, partyId].filter(Boolean))];
-    if (cusIds.length > 0) {
-      const v2sRow = await auth.db.prepare(
-        `SELECT 1 AS ok FROM owner_v2_sales WHERE customer_id IN (${cusIds.map(() => '?').join(',')}) AND status='Posted' LIMIT 1`
-      ).bind(...cusIds).first();
-      if (v2sRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with posted V2 Sales invoices.' };
-    }
+    const v2sRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_v2_sales WHERE status='Posted' AND customer_id <> '' AND (customer_id=? OR customer_id=?) LIMIT 1`
+    ).bind(cusId, partyId).first();
+    if (v2sRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with posted V2 Sales invoices.' };
   }
-  if (party.sourceIds.Supplier && hasPur) {
+  if (supId && hasPur) {
     const sRow = await auth.db.prepare(
       `SELECT 1 AS ok FROM owner_mvp_purchase_receipts WHERE supplier_id=? LIMIT 1`
-    ).bind(party.sourceIds.Supplier).first();
+    ).bind(supId).first();
     if (sRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with recorded Purchase receipts.' };
   }
   if (hasV2Pur) {
-    const supIds = [...new Set([party.sourceIds.Supplier, partyId].filter(Boolean))];
-    if (supIds.length > 0) {
-      const v2pRow = await auth.db.prepare(
-        `SELECT 1 AS ok FROM owner_v2_purchases WHERE supplier_id IN (${supIds.map(() => '?').join(',')}) AND status='Posted' LIMIT 1`
-      ).bind(...supIds).first();
-      if (v2pRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with posted V2 Purchases.' };
-    }
+    const v2pRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_v2_purchases WHERE status='Posted' AND supplier_id <> '' AND (supplier_id=? OR supplier_id=?) LIMIT 1`
+    ).bind(supId, partyId).first();
+    if (v2pRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with posted V2 Purchases.' };
   }
   if (hasV2SupPay) {
-    const supIds = [...new Set([party.sourceIds.Supplier, partyId].filter(Boolean))];
-    if (supIds.length > 0) {
-      const v2spRow = await auth.db.prepare(
-        `SELECT 1 AS ok FROM owner_v2_supplier_payments WHERE supplier_id IN (${supIds.map(() => '?').join(',')}) AND status='Posted' LIMIT 1`
-      ).bind(...supIds).first();
-      if (v2spRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with posted Supplier Payments.' };
-    }
+    const v2spRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_v2_supplier_payments WHERE status='Posted' AND supplier_id <> '' AND (supplier_id=? OR supplier_id=?) LIMIT 1`
+    ).bind(supId, partyId).first();
+    if (v2spRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with posted Supplier Payments.' };
   }
-  if (party.sourceIds.Vendor && hasVL) {
+  if (vndId && hasVL) {
     const vRow = await auth.db.prepare(
       `SELECT 1 AS ok FROM owner_vendor_ledger WHERE vendor_id=? AND status='Active' LIMIT 1`
-    ).bind(party.sourceIds.Vendor).first();
+    ).bind(vndId).first();
     if (vRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active Vendor ledger entries.' };
   }
-  const finId = party.sourceIds.Owner || party.sourceIds.Lender || party.sourceIds.Borrower || '';
   if (finId && hasFT) {
     const fRow = await auth.db.prepare(
       `SELECT 1 AS ok FROM owner_finance_transactions WHERE person_id=? AND status='Active' LIMIT 1`
     ).bind(finId).first();
     if (fRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active Finance transactions.' };
   }
-  if (party.sourceIds.Payee && hasExp) {
+  if (payId && hasExp) {
     const eRow = await auth.db.prepare(
       `SELECT 1 AS ok FROM owner_expenses WHERE payee_id=? AND status='Active' LIMIT 1`
-    ).bind(party.sourceIds.Payee).first();
+    ).bind(payId).first();
     if (eRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with recorded Expenses.' };
   }
   if (hasCheques) {
-    const allIds = [...new Set([
-      partyId,
-      party.sourceIds.Customer,
-      party.sourceIds.Supplier,
-      party.sourceIds.Vendor,
-      finId,
-      party.sourceIds.Payee,
-    ].filter(Boolean))];
-    if (allIds.length > 0) {
-      const chqRow = await auth.db.prepare(
-        `SELECT 1 AS ok FROM owner_cheques WHERE party_id IN (${allIds.map(() => '?').join(',')}) AND status NOT IN ('Cancelled','Stopped') LIMIT 1`
-      ).bind(...allIds).first();
-      if (chqRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active or cleared Cheques.' };
-    }
+    const chqRow = await auth.db.prepare(
+      `SELECT 1 AS ok FROM owner_cheques
+       WHERE status NOT IN ('Cancelled','Stopped') AND party_id <> ''
+         AND party_id IN (?, ?, ?, ?, ?, ?)
+       LIMIT 1`
+    ).bind(partyId, cusId, supId, vndId, finId, payId).first();
+    if (chqRow?.ok === 1) return { status: 'conflict', message: 'Cannot delete Party with active or cleared Cheques.' };
   }
 
   const now = Date.now();
@@ -1105,23 +1094,23 @@ export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, re
         .bind(nowIso, partyId, ...auth.bindings)
     );
   }
-  if (party.sourceIds.Customer) {
+  if (cusId) {
     stmts.push(
       auth.db.prepare(`UPDATE owner_customer_master SET status='Inactive' WHERE customer_id=? AND ${auth.sql}`)
-        .bind(party.sourceIds.Customer, ...auth.bindings)
+        .bind(cusId, ...auth.bindings)
     );
   }
-  if (party.sourceIds.Supplier) {
+  if (supId) {
     stmts.push(
       auth.db.prepare(`UPDATE owner_supplier_master SET status='Inactive' WHERE supplier_id=? AND ${auth.sql}`)
-        .bind(party.sourceIds.Supplier, ...auth.bindings)
+        .bind(supId, ...auth.bindings)
     );
   }
-  if (party.sourceIds.Vendor) {
+  if (vndId) {
     stmts.push(
       hasMasterRow?.ok === 1
-        ? auth.db.prepare(`UPDATE owner_vendors SET status='Inactive' WHERE vendor_id=? AND ${auth.sql}`).bind(party.sourceIds.Vendor, ...auth.bindings)
-        : auth.db.prepare(`DELETE FROM owner_vendors WHERE vendor_id=? AND ${auth.sql}`).bind(party.sourceIds.Vendor, ...auth.bindings)
+        ? auth.db.prepare(`UPDATE owner_vendors SET status='Inactive' WHERE vendor_id=? AND ${auth.sql}`).bind(vndId, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_vendors WHERE vendor_id=? AND ${auth.sql}`).bind(vndId, ...auth.bindings)
     );
   }
   if (finId) {
@@ -1131,11 +1120,11 @@ export async function deleteOwnerParty(scope, { token, ownerSubject, partyId, re
         : auth.db.prepare(`DELETE FROM owner_finance_persons WHERE person_id=? AND ${auth.sql}`).bind(finId, ...auth.bindings)
     );
   }
-  if (party.sourceIds.Payee) {
+  if (payId) {
     stmts.push(
       hasMasterRow?.ok === 1
-        ? auth.db.prepare(`UPDATE owner_expense_payees SET status='Inactive' WHERE payee_id=? AND ${auth.sql}`).bind(party.sourceIds.Payee, ...auth.bindings)
-        : auth.db.prepare(`DELETE FROM owner_expense_payees WHERE payee_id=? AND ${auth.sql}`).bind(party.sourceIds.Payee, ...auth.bindings)
+        ? auth.db.prepare(`UPDATE owner_expense_payees SET status='Inactive' WHERE payee_id=? AND ${auth.sql}`).bind(payId, ...auth.bindings)
+        : auth.db.prepare(`DELETE FROM owner_expense_payees WHERE payee_id=? AND ${auth.sql}`).bind(payId, ...auth.bindings)
     );
   }
   if (hasNotes) {
