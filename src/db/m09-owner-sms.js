@@ -313,9 +313,41 @@ function mapLogRow(r) {
   };
 }
 
+/** Validates SMS payload fields before any paid external SMS gateway call. */
+export function validateOwnerSmsRequestFields(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, message: 'Valid SMS payload is required.' };
+  }
+  const partyId = cleanText(payload.partyId ?? '', 64);
+  const partyName = cleanText(payload.partyName ?? '', 180);
+  const rawPhone = cleanText(payload.phone ?? '', 24);
+  const message = cleanText(payload.message ?? '', 800);
+  const rawOpId = cleanText(payload.operationId ?? '', 64);
+  const operationId = rawOpId && OP_RE.test(rawOpId) ? rawOpId : null;
+  if (!partyName || !message || partyId === null || rawPhone === null) {
+    return { ok: false, message: 'Party name and message text are required.' };
+  }
+  return { ok: true, partyId, partyName, rawPhone, message, operationId };
+}
+
+/** Looks up an existing SMS log by canonical `operationId` to prevent duplicate paid gateway sends on retry. */
+export async function findOwnerSmsLogByOperationId(db, operationId) {
+  const cleanOp = cleanText(operationId ?? '', 64);
+  if (!cleanOp || !OP_RE.test(cleanOp) || !db || typeof db.prepare !== 'function') return null;
+  if (!await hasTable(db, 'owner_sms_logs')) return null;
+  const existing = await db.prepare(`
+    SELECT log_id, party_id, party_name, party_role, phone, alert_type, language,
+           message_text, segments, encoding, delivery_status, provider_id,
+           provider_message_id, error_text, actor_id, created_at_ms
+    FROM owner_sms_logs
+    WHERE operation_id = ? LIMIT 1
+  `).bind(cleanOp).first().catch(() => null);
+  return existing ? mapLogRow(existing) : null;
+}
+
 /** Verifies active SQL-time Owner or Staff write grant before external SMS dispatch. */
-export async function verifyOwnerSmsWriteAccess(scope, token) {
-  const auth = await resolveOwnerOrStaffAuthContext(scope, token);
+export async function verifyOwnerSmsWriteAccess(scope, token, isStaff = Boolean(scope?.isStaff)) {
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff);
   if (!auth) return false;
   try {
     const row = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
@@ -486,7 +518,20 @@ export async function recordOwnerSmsLog(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch(stmts);
+  let results;
+  try {
+    results = await auth.db.batch(stmts);
+  } catch (err) {
+    if (operationId && /UNIQUE constraint failed.*operation_id/i.test(String(err?.message || ''))) {
+      const winner = await findOwnerSmsLogByOperationId(auth.db, operationId);
+      if (winner) {
+        const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+        if (gate?.allowed !== 1) return { status: 'denied' };
+        return { status: 'replayed', entry: winner };
+      }
+    }
+    throw err;
+  }
   if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
     throw new Error('SMS log write unavailable');
   }
