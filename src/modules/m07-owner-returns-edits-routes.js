@@ -8,6 +8,7 @@ import {
   searchOwnerPurchasesForReturn,
   readOwnerPurchaseForReturn,
   completeOwnerPurchaseReturn,
+  deleteOwnerPurchaseReturn,
   readOwnerPurchaseReturnHistory,
   readOwnerPurchaseReturnDetail,
   readOwnerSaleForUpdate,
@@ -54,6 +55,15 @@ export function registerOwnerReturnsEditsRoutes(
     if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
     if (res.status === 'denied') return denied(c);
     if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
+    if (res.status === 'caution-required') {
+      return c.json({
+        success: false,
+        code: 'caution-required',
+        requiresConfirmation: true,
+        cautions: res.cautions || [],
+        message: res.message || 'Caution confirmation required.',
+      }, 409);
+    }
     if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict') {
       return c.json({ success: false, code: res.status, message: res.message || 'Conflict.' }, 409);
     }
@@ -86,7 +96,7 @@ export function registerOwnerReturnsEditsRoutes(
     } catch { return unavailable(c, 'Purchase update unavailable.'); }
   });
 
-  // Purchase Returns (5)
+  // Purchase Returns (6)
   app.post('/api/owner/purchase-returns/search', protectLogin, limitBody, async c => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
@@ -117,8 +127,22 @@ export function registerOwnerReturnsEditsRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
       const res = await completeOwnerPurchaseReturn(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, payload: body });
-      return mapRes(c, res, { returnId: res.returnId, totalAmount: res.totalAmount }, 'Purchase return unavailable.');
+      return mapRes(c, res, { returnId: res.returnId, purchaseId: res.purchaseId, totalAmount: res.totalAmount, cautions: res.cautions || [] }, 'Purchase return unavailable.');
     } catch { return unavailable(c, 'Purchase return unavailable.'); }
+  });
+
+  app.post('/api/owner/purchase-returns/delete', protectLogin, limitBody, async c => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await deleteOwnerPurchaseReturn(ctx.scope, {
+        token: ctx.token, ownerSubject: ctx.ownerSubject, returnId: body.returnId, reason: body.reason || '',
+      });
+      return mapRes(c, res, { deleteId: res.deleteId, returnId: res.returnId }, 'Purchase return delete unavailable.');
+    } catch { return unavailable(c, 'Purchase return delete unavailable.'); }
   });
 
   app.get('/api/owner/purchase-returns', protectLogin, async c => {
@@ -197,7 +221,10 @@ export function registerOwnerReturnsEditsRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
       const res = await completeOwnerReturnBatch(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, payload: body });
-      return mapRes(c, res, { batchId: res.batchId, totalAmount: res.totalAmount }, 'Batch return unavailable.');
+      if (res.status === 'caution-required') {
+        return c.json({ success: false, code: 'caution-required', cautions: res.cautions, message: res.message }, 409);
+      }
+      return mapRes(c, res, { batchId: res.batchId, totalAmount: res.totalAmount, invoiceIds: res.invoiceIds, cautions: res.cautions }, 'Batch return unavailable.');
     } catch { return unavailable(c, 'Batch return unavailable.'); }
   });
 

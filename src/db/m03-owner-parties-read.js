@@ -533,11 +533,13 @@ async function readOwnerPartyRoleLedgerCore(db, partyId, role) {
   }
 
   if (role === 'Supplier') {
-    const [hasOpen, hasPur, hasPay, hasPRet] = await Promise.all([
+    const [hasOpen, hasPur, hasPay, hasPRet, hasV2Pur, hasV2Pay] = await Promise.all([
       hasTable(db, 'owner_supplier_opening_checkpoints'),
       hasTable(db, 'owner_mvp_purchase_receipts'),
       hasTable(db, 'owner_mvp_supplier_cash_payment_receipts'),
       hasTable(db, 'owner_purchase_returns'),
+      hasTable(db, 'owner_v2_purchases'),
+      hasTable(db, 'owner_v2_supplier_payments'),
     ]);
     const events = [];
     let openingBalancePaisa = 0;
@@ -577,6 +579,25 @@ async function readOwnerPartyRoleLedgerCore(db, partyId, role) {
         });
       }
     }
+    if (hasV2Pur) {
+      const v2Purs = (await db.prepare(`
+        SELECT purchase_id, purchase_date, total_paisa, paid_paisa, payment_method, notes_text, created_at_ms
+        FROM owner_v2_purchases
+        WHERE supplier_id=? AND status='Posted'
+        ORDER BY sequence DESC LIMIT 501
+      `).bind(sourceId).all())?.results || [];
+      for (const r of v2Purs) {
+        events.push({
+          entryId: r.purchase_id, kind: 'Purchase', reference: r.purchase_id,
+          date: r.purchase_date || dhakaTodayIso(r.created_at_ms),
+          debitPaisa: Number(r.total_paisa || 0),
+          creditPaisa: Number(r.paid_paisa || 0),
+          paymentMethod: r.payment_method || 'Credit',
+          notes: r.notes_text || '',
+          sortMs: Number(r.created_at_ms || 0),
+        });
+      }
+    }
     if (hasPay) {
       const pays = (await db.prepare(`
         SELECT sequence, paid_date, paid_paisa, note_text, created_at_ms
@@ -589,6 +610,25 @@ async function readOwnerPartyRoleLedgerCore(db, partyId, role) {
           date: r.paid_date || dhakaTodayIso(r.created_at_ms),
           debitPaisa: 0, creditPaisa: Number(r.paid_paisa || 0),
           paymentMethod: 'Cash', notes: r.note_text || '', sortMs: Number(r.created_at_ms || 0),
+        });
+      }
+    }
+    if (hasV2Pay) {
+      const v2Pays = (await db.prepare(`
+        SELECT payment_id, paid_date, amount_paisa, discount_paisa, payment_method, notes_text, created_at_ms
+        FROM owner_v2_supplier_payments
+        WHERE supplier_id=? AND status='Posted'
+        ORDER BY sequence DESC LIMIT 501
+      `).bind(sourceId).all())?.results || [];
+      for (const r of v2Pays) {
+        events.push({
+          entryId: r.payment_id, kind: 'Supplier Payment', reference: r.payment_id,
+          date: r.paid_date || dhakaTodayIso(r.created_at_ms),
+          debitPaisa: 0,
+          creditPaisa: Number(r.amount_paisa || 0) + Number(r.discount_paisa || 0),
+          paymentMethod: r.payment_method || 'Cash',
+          notes: r.notes_text || '',
+          sortMs: Number(r.created_at_ms || 0),
         });
       }
     }

@@ -682,21 +682,103 @@ export async function readOwnerSupplierLedgerPage(db, { partyId, pageSize = 50 }
   `).bind(partyId).first();
   if (!sup) return null;
   const limit = Math.min(Math.max(1, Number(pageSize) || 50), 200);
-  const purRows = (await hasTable(db, 'owner_mvp_supplier_ledger'))
-    ? ((await db.prepare(`
-        SELECT l.purchase_sequence, l.debit_paisa, l.credit_paisa, l.entry_type, r.purchase_date
-        FROM owner_mvp_supplier_ledger l
-        JOIN owner_mvp_purchase_receipts r ON r.sequence=l.purchase_sequence
-        WHERE l.supplier_id=? ORDER BY l.purchase_sequence DESC LIMIT ?
-      `).bind(partyId, limit).all())?.results || [])
-    : [];
-  const rows = purRows.map(r => ({
-    Date: r.purchase_date,
-    Type: r.entry_type || 'Purchase',
-    Reference: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
-    Debit: r.debit_paisa / 100,
-    Credit: r.credit_paisa / 100,
-  }));
+  const [hasMvpLedger, hasMvpPay, hasPRet, hasV2Pur, hasV2Pay] = await Promise.all([
+    hasTable(db, 'owner_mvp_supplier_ledger'),
+    hasTable(db, 'owner_mvp_supplier_cash_payment_receipts'),
+    hasTable(db, 'owner_purchase_returns'),
+    hasTable(db, 'owner_v2_purchases'),
+    hasTable(db, 'owner_v2_supplier_payments'),
+  ]);
+  const [purRows, mvpPayRows, pRetRows, v2PurRows, v2PayRows] = await Promise.all([
+    hasMvpLedger
+      ? ((await db.prepare(`
+          SELECT l.purchase_sequence, l.debit_paisa, l.credit_paisa, l.entry_type, r.purchase_date, r.created_at_ms
+          FROM owner_mvp_supplier_ledger l
+          JOIN owner_mvp_purchase_receipts r ON r.sequence=l.purchase_sequence
+          WHERE l.supplier_id=? ORDER BY l.purchase_sequence DESC LIMIT ?
+        `).bind(partyId, limit).all())?.results || [])
+      : [],
+    hasMvpPay
+      ? ((await db.prepare(`
+          SELECT sequence, paid_date, paid_paisa, note_text, created_at_ms
+          FROM owner_mvp_supplier_cash_payment_receipts
+          WHERE supplier_id=? ORDER BY sequence DESC LIMIT ?
+        `).bind(partyId, limit).all())?.results || [])
+      : [],
+    hasPRet
+      ? ((await db.prepare(`
+          SELECT return_id, return_date, total_paisa, reason_text, created_at_ms
+          FROM owner_purchase_returns
+          WHERE supplier_id=? AND status='Active' AND refund_method='Supplier Credit'
+          ORDER BY sequence DESC LIMIT ?
+        `).bind(partyId, limit).all())?.results || [])
+      : [],
+    hasV2Pur
+      ? ((await db.prepare(`
+          SELECT purchase_id, purchase_date, total_paisa, paid_paisa, payment_method, notes_text, created_at_ms
+          FROM owner_v2_purchases
+          WHERE supplier_id=? AND status='Posted'
+          ORDER BY sequence DESC LIMIT ?
+        `).bind(partyId, limit).all())?.results || [])
+      : [],
+    hasV2Pay
+      ? ((await db.prepare(`
+          SELECT payment_id, paid_date, amount_paisa, discount_paisa, payment_method, notes_text, created_at_ms
+          FROM owner_v2_supplier_payments
+          WHERE supplier_id=? AND status='Posted'
+          ORDER BY sequence DESC LIMIT ?
+        `).bind(partyId, limit).all())?.results || [])
+      : [],
+  ]);
+  const combined = [
+    ...purRows.map(r => ({
+      Date: r.purchase_date,
+      Type: r.entry_type || 'Purchase',
+      Reference: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
+      Debit: r.debit_paisa / 100,
+      Credit: r.credit_paisa / 100,
+      _sortMs: Number(r.created_at_ms || 0),
+    })),
+    ...mvpPayRows.map(r => ({
+      Date: r.paid_date,
+      Type: 'Supplier Payment',
+      Reference: 'SPY-' + String(r.sequence).padStart(6, '0'),
+      Debit: 0,
+      Credit: Number(r.paid_paisa || 0) / 100,
+      Notes: r.note_text || '',
+      _sortMs: Number(r.created_at_ms || 0),
+    })),
+    ...pRetRows.map(r => ({
+      Date: r.return_date,
+      Type: 'Purchase Return',
+      Reference: r.return_id,
+      Debit: 0,
+      Credit: Number(r.total_paisa || 0) / 100,
+      Notes: r.reason_text || '',
+      _sortMs: Number(r.created_at_ms || 0),
+    })),
+    ...v2PurRows.map(r => ({
+      Date: r.purchase_date,
+      Type: 'Purchase',
+      Reference: r.purchase_id,
+      Debit: Number(r.total_paisa || 0) / 100,
+      Credit: Number(r.paid_paisa || 0) / 100,
+      Notes: r.notes_text || '',
+      _sortMs: Number(r.created_at_ms || 0),
+    })),
+    ...v2PayRows.map(r => ({
+      Date: r.paid_date,
+      Type: 'Supplier Payment',
+      Reference: r.payment_id,
+      Debit: 0,
+      Credit: (Number(r.amount_paisa || 0) + Number(r.discount_paisa || 0)) / 100,
+      Notes: r.notes_text || '',
+      _sortMs: Number(r.created_at_ms || 0),
+    })),
+  ];
+  combined.sort((a, b) => (b.Date === a.Date ? b._sortMs - a._sortMs : String(b.Date || '').localeCompare(String(a.Date || ''))));
+  const hasMore = combined.length > limit;
+  const rows = combined.slice(0, limit).map(({ _sortMs, ...rest }) => rest);
   return {
     party: {
       'Supplier ID': sup.supplier_id,
@@ -708,7 +790,7 @@ export async function readOwnerSupplierLedgerPage(db, { partyId, pageSize = 50 }
     },
     rows,
     nextCursor: null,
-    hasMore: false,
+    hasMore,
   };
 }
 

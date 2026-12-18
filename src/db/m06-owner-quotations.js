@@ -497,6 +497,7 @@ export async function transitionOwnerQuotationStatus(
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
   const res = await auth.db.batch(stmts);
   if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (res[0]?.results?.length !== 1) return { status: 'conflict', message: 'Quotation status changed concurrently.' };
   return { status: 'updated', quoteId: existing.quote_id, quoteStatus: nextStatus };
 }
 
@@ -556,13 +557,16 @@ export async function convertOwnerQuotationToSaleV2(
     return { status: 'invalid', message: 'Quotation has no line items to convert.' };
   }
 
+  // Always derive a deterministic canonical operationId per quotation so concurrent
+  // conversion requests with distinct caller UUIDs coalesce onto the single V2 sale.
+  const canonicalOpId = `qt-conv-${quote.quote_id}`.slice(0, 64);
   const saleRes = await postOwnerFullSaleV2(scope, {
     token,
     ownerSubject,
     isStaff,
     nowMs,
     payload: {
-      operationId: clean(payload.operationId ?? '', 64) || `qt-conv-${quote.quote_id}`,
+      operationId: canonicalOpId,
       date: typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : dhakaTodayIso(nowMs),
       customerId: quote.party_id || '',
       customerName: quote.customer_name,
@@ -600,7 +604,7 @@ export async function convertOwnerQuotationToSaleV2(
     auth.db.prepare(`
       UPDATE owner_quotations
       SET status = 'Converted', converted_invoice_id = ?, updated_at_ms = ?
-      WHERE sequence = ? AND ${auth.sql}
+      WHERE sequence = ? AND status NOT IN ('Converted', 'Declined', 'Deleted') AND ${auth.sql}
       RETURNING quote_id
     `).bind(saleRes.invoiceId, nowMs, quote.sequence, ...auth.bindings),
   ];
@@ -613,11 +617,13 @@ export async function convertOwnerQuotationToSaleV2(
         )
         SELECT ?, 'quotations', 'CONVERT_TO_SALE', ?, ?, ?, ?, ?
         WHERE ${auth.sql}
+          AND EXISTS(SELECT 1 FROM owner_quotations WHERE sequence = ? AND status = 'Converted' AND converted_invoice_id = ?)
+          AND NOT EXISTS(SELECT 1 FROM owner_audit_events WHERE source_module = 'quotations' AND action = 'CONVERT_TO_SALE' AND reference_id = ?)
       `).bind(
         audId, quote.quote_number, actorId,
         `Converted ${quote.quote_number} -> Sale ${saleRes.invoiceId}`,
         JSON.stringify({ quoteId: quote.quote_id, invoiceId: saleRes.invoiceId, total: saleRes.total }),
-        nowMs, ...auth.bindings,
+        nowMs, ...auth.bindings, quote.sequence, saleRes.invoiceId, quote.quote_number,
       ),
     );
   }
@@ -625,8 +631,9 @@ export async function convertOwnerQuotationToSaleV2(
   const res = await auth.db.batch(stmts);
   if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
+  const wasConvertedNow = res[0]?.results?.length === 1 && saleRes.status === 'created';
   return {
-    status: 'converted',
+    status: wasConvertedNow ? 'converted' : 'replayed',
     quoteId: quote.quote_id,
     quoteNumber: quote.quote_number,
     invoiceId: saleRes.invoiceId,

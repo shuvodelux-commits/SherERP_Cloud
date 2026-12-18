@@ -89,8 +89,17 @@ async function applySettingsWrites(scope, token, writes) {
 export async function updateOwnerSettings(scope, { token, payload } = {}) {
   const plan = planSettingsUpdate(payload, []);
   if (!plan.success) return { status: 'invalid', message: plan.message || 'Invalid settings payload.' };
-  if (plan.writes.length === 0) return { status: 'saved' };
-  return applySettingsWrites(scope, token, plan.writes);
+  const writes = [...plan.writes];
+  if (payload && typeof payload === 'object' && Object.hasOwn(payload, 'Require Cash Session')) {
+    const raw = payload['Require Cash Session'];
+    const norm = typeof raw === 'boolean' ? raw : (String(raw ?? '').trim().toLowerCase() === 'true' || String(raw ?? '').trim() === '1');
+    if (typeof raw !== 'boolean' && !['true', 'false', '1', '0', ''].includes(String(raw ?? '').trim().toLowerCase())) {
+      return { status: 'invalid', message: '"Require Cash Session" must be a boolean.' };
+    }
+    writes.push({ key: 'Require Cash Session', value: norm ? 'true' : 'false' });
+  }
+  if (writes.length === 0) return { status: 'saved' };
+  return applySettingsWrites(scope, token, writes);
 }
 
 export async function uploadOwnerInvoiceLogo(scope, { token, base64, mimeType } = {}) {
