@@ -1,9 +1,10 @@
 /**
  * M03/M08 Owner DeleteEngine edit/correction & atomic deletion D1 adapter.
- * Enforces SQL-time shop_identity + shop_owner_write_grant checks, real Cash/Bank/
- * Stock/Balance reversals, immutable MVP receipt guards, and append-only audit logs.
+ * Enforces SQL-time shop_identity + Owner/Staff write authority, real Cash/Bank/
+ * Stock/Balance reversals, immutable MVP receipt guards, Require Cash Session parity,
+ * and append-only audit logs.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
 import { reverseOwnerBankEntry } from './m03-owner-bank-cash.js';
@@ -67,12 +68,6 @@ function dhakaTodayIso(ms = Date.now()) {
   return new Date(ms + 21_600_000).toISOString().slice(0, 10);
 }
 
-const AUTH = `EXISTS(SELECT 1 FROM shop_identity i
-  JOIN shop_owner_write_grant g ON g.singleton=i.singleton
-  WHERE i.singleton=1 AND i.shop_id=? AND i.database_id=? AND i.database_marker=?
-    AND g.enabled=1 AND g.token_hash=?
-    AND g.expires_at_ms>CAST(unixepoch('subsec')*1000 AS INTEGER))`;
-
 function cleanText(value, max = 250) {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return null;
@@ -108,14 +103,26 @@ async function hasTable(db, name) {
   return row?.ok === 1;
 }
 
+/**
+ * Honors explicit `Require Cash Session = false` in Shop `settings` while
+ * preserving strict default-ON behavior when the setting has not been configured.
+ */
+async function isCashSessionRequired(db) {
+  try {
+    const row = await db.prepare(
+      'SELECT value FROM settings WHERE key = ? LIMIT 1',
+    ).bind('Require Cash Session').first();
+    if (!row) return true;
+    const raw = String(row.value ?? '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 async function authContext(scope, token) {
-  if (typeof scope?.shopDb?.batch !== 'function') return null;
-  const digest = await hashOpaqueSessionToken(token);
-  if (!digest) return null;
-  return {
-    db: scope.shopDb,
-    bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, digest],
-  };
+  return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
 function pushCashBookStmt(stmts, auth, { date, sourceModule, sourceId, debitPaisa, creditPaisa, desc, notes, actorId, now, guardSql, guardBinds }) {
@@ -128,7 +135,7 @@ function pushCashBookStmt(stmts, auth, { date, sourceModule, sourceId, debitPais
       )
       SELECT ?, NULL, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
       FROM owner_mvp_cash_sessions s
-      WHERE s.status='Open' AND ${AUTH} AND ${guardSql}
+      WHERE s.status='Open' AND ${auth.sql} AND ${guardSql}
       ORDER BY s.sequence DESC LIMIT 1
     `).bind(cshId, date, sourceModule, sourceId, debitPaisa, creditPaisa, desc, notes, actorId, now, ...auth.bindings, ...guardBinds)
   );
@@ -144,12 +151,12 @@ function pushBankBookStmts(stmts, auth, { bankId, date, entryType, refId, debitP
         reference_text, description_text, notes_text, actor_id, created_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH} AND ${guardSql}
+      WHERE ${auth.sql} AND ${guardSql}
     `).bind(bkeId, bankId, date, entryType, debitPaisa, creditPaisa, refId, desc, notes, actorId, now, ...auth.bindings, ...guardBinds),
     auth.db.prepare(`
       UPDATE owner_bank_accounts
       SET current_balance_paisa = current_balance_paisa + ?
-      WHERE account_id=? AND ${AUTH} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
     `).bind(balDelta, bankId, ...auth.bindings, bkeId)
   );
 }
@@ -321,7 +328,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       FROM owner_customer_ledger WHERE entry_id=? AND status='Active' LIMIT 1
     `).bind(recordId).first();
     if (!orig) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const isRefund = orig.entry_type === 'Advance Refund';
@@ -350,10 +357,11 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       (!sameAccount && (oldMethod === 'Cash' || newMethod === 'Cash'));
     const needsBank = newMethod === 'Bank' && (!sameAccount || newAmount !== oldCash);
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const requireCashSession = movesCash ? await isCashSessionRequired(auth.db) : false;
 
     const extraConds = [];
     const extraBinds = [];
-    if (movesCash) extraConds.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+    if (movesCash && requireCashSession) extraConds.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
     if (needsBank) {
       extraConds.push(`AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
       extraBinds.push(newBank);
@@ -365,7 +373,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
         SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(
             SELECT 1 FROM owner_customer_ledger
             WHERE entry_id=? AND status='Active' AND credit_paisa=? AND debit_paisa=? AND discount_paisa=? AND payment_method=? AND bank_account_id=?
@@ -381,7 +389,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         UPDATE owner_customer_ledger
         SET debit_paisa=?, credit_paisa=?, discount_paisa=?, payment_method=?, bank_account_id=?, notes_text=?
-        WHERE entry_id=? AND status='Active' AND ${AUTH} AND ${auditGuard}
+        WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${auditGuard}
       `).bind(newDebit, newCredit, newDiscount, newMethod, newBank, newNotes, recordId, ...auth.bindings, auditId),
     ];
 
@@ -402,7 +410,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     });
     stmts.push(
       auth.db.prepare(`
-        SELECT ${AUTH} AS allowed,
+        SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
       `).bind(...auth.bindings)
     );
@@ -419,7 +427,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     const gateRow = results[results.length - 1]?.results?.[0];
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     if (!results[0]?.results?.length) {
-      if (movesCash && gateRow.session_ok === 0) return { status: 'session-required', message: 'Start Day before editing a Cash customer payment.' };
+      if (movesCash && requireCashSession && gateRow.session_ok === 0) return { status: 'session-required', message: 'Start Day before editing a Cash customer payment.' };
       return { status: 'conflict', message: 'Customer payment changed concurrently or bank account is inactive.' };
     }
     return { status: 'updated', kind, recordId, auditId };
@@ -432,7 +440,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       FROM owner_finance_transactions WHERE finance_id=? AND status='Active' LIMIT 1
     `).bind(recordId).first();
     if (!orig) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, orig.tx_type)
@@ -461,10 +469,11 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     );
     const needsBank = !spec.isOpening && newMethod === 'Bank' && (!sameAccount || newAmount !== oldAmount);
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const requireCashSession = movesCash ? await isCashSessionRequired(auth.db) : false;
 
     const extraConds = [];
     const extraBinds = [];
-    if (movesCash) extraConds.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+    if (movesCash && requireCashSession) extraConds.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
     if (needsBank) {
       extraConds.push(`AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
       extraBinds.push(newBank);
@@ -474,7 +483,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
         SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(
             SELECT 1 FROM owner_finance_transactions
             WHERE finance_id=? AND status='Active' AND amount_paisa=? AND payment_method=? AND bank_account_id=?
@@ -488,7 +497,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         UPDATE owner_finance_transactions
         SET amount_paisa=?, payment_method=?, bank_account_id=?, notes_text=?, updated_at_ms=?
-        WHERE finance_id=? AND status='Active' AND ${AUTH} AND ${auditGuard}
+        WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${auditGuard}
       `).bind(newAmount, newMethod, newBank, newNotes, now, recordId, ...auth.bindings, auditId),
     ];
 
@@ -511,7 +520,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     }
     stmts.push(
       auth.db.prepare(`
-        SELECT ${AUTH} AS allowed,
+        SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
       `).bind(...auth.bindings)
     );
@@ -528,7 +537,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     const gateRow = results[results.length - 1]?.results?.[0];
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     if (!results[0]?.results?.length) {
-      if (movesCash && gateRow.session_ok === 0) return { status: 'session-required', message: 'Start Day before editing a Cash finance transaction.' };
+      if (movesCash && requireCashSession && gateRow.session_ok === 0) return { status: 'session-required', message: 'Start Day before editing a Cash finance transaction.' };
       return { status: 'conflict', message: 'Finance transaction changed concurrently or bank account is inactive.' };
     }
     return { status: 'updated', kind, recordId, auditId };
@@ -541,7 +550,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       FROM owner_vendor_ledger WHERE entry_id=? AND status='Active' LIMIT 1
     `).bind(recordId).first();
     if (!orig) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const isPay = orig.entry_type === 'Vendor Pay';
@@ -567,12 +576,13 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       (!sameAccount && (oldMethod === 'Cash' || newMethod === 'Cash'));
     const needsBank = newMethod === 'Bank' && (!sameAccount || newAmount !== oldAmount);
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const requireCashSession = movesCash ? await isCashSessionRequired(auth.db) : false;
     // Balance changes by (oldAmount - newAmount); ensure (balance + oldAmount - newAmount) >= 0.
     const balanceDelta = oldAmount - newAmount;
 
     const extraConds = [`AND EXISTS(SELECT 1 FROM owner_vendors v WHERE v.vendor_id=? AND v.${balanceCol} + ? >= 0)`];
     const extraBinds = [orig.vendor_id, balanceDelta];
-    if (movesCash) extraConds.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+    if (movesCash && requireCashSession) extraConds.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
     if (needsBank) {
       extraConds.push(`AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
       extraBinds.push(newBank);
@@ -582,7 +592,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
         SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(
             SELECT 1 FROM owner_vendor_ledger
             WHERE entry_id=? AND status='Active' AND amount_paisa=? AND payment_method=? AND bank_account_id=?
@@ -596,12 +606,12 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         UPDATE owner_vendor_ledger
         SET amount_paisa=?, payment_method=?, bank_account_id=?, notes_text=?
-        WHERE entry_id=? AND status='Active' AND ${AUTH} AND ${auditGuard}
+        WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${auditGuard}
       `).bind(newAmount, newMethod, newBank, newNotes, recordId, ...auth.bindings, auditId),
       auth.db.prepare(`
         UPDATE owner_vendors
         SET ${balanceCol} = ${balanceCol} + ?
-        WHERE vendor_id=? AND ${balanceCol} + ? >= 0 AND ${AUTH} AND ${auditGuard}
+        WHERE vendor_id=? AND ${balanceCol} + ? >= 0 AND ${auth.sql} AND ${auditGuard}
       `).bind(balanceDelta, orig.vendor_id, balanceDelta, ...auth.bindings, auditId),
     ];
 
@@ -622,7 +632,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     });
     stmts.push(
       auth.db.prepare(`
-        SELECT ${AUTH} AS allowed,
+        SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
       `).bind(...auth.bindings)
     );
@@ -639,7 +649,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     const gateRow = results[results.length - 1]?.results?.[0];
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     if (!results[0]?.results?.length) {
-      if (movesCash && gateRow.session_ok === 0) return { status: 'session-required', message: 'Start Day before editing a Cash vendor transaction.' };
+      if (movesCash && requireCashSession && gateRow.session_ok === 0) return { status: 'session-required', message: 'Start Day before editing a Cash vendor transaction.' };
       return { status: 'conflict', message: 'Vendor balance insufficient, bank inactive, or entry changed concurrently.' };
     }
     return { status: 'updated', kind, recordId, auditId };
@@ -649,7 +659,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
   if (kind === 'supplier-payment') {
     const m = recordId.match(/^SPY-([0-9]{6,})$/);
     if (!m) {
-      const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+      const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
       return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const seq = Number(m[1]);
@@ -657,11 +667,11 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
       auth.db.prepare(`
         INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
         SELECT ?, ?, ?, ?, ?, ?, ?
-        WHERE ${AUTH}
+        WHERE ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_mvp_supplier_cash_payment_receipts WHERE sequence=?)
         RETURNING audit_id
       `).bind(auditId, kind, recordId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq),
-      auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings),
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
     ]);
     if (!ins?.success || !gate?.success) throw new Error('Edit engine update unavailable');
     if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -670,7 +680,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
   }
 
   if (payload.items !== undefined) {
-    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings)]);
+    const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
     if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     return {
       status: 'conflict',
@@ -686,7 +696,7 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     auth.db.prepare(`
       INSERT INTO owner_delete_engine_audit(audit_id, entity_kind, record_id, reason_text, payload_json, actor_id, created_at_ms)
       SELECT ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH}
+      WHERE ${auth.sql}
         AND EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=? AND status='Active')
       RETURNING audit_id
     `).bind(auditId, kind, recordId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, recordId),
@@ -695,11 +705,11 @@ export async function updateOwnerEditableRecord(scope, { token, ownerSubject, ki
     fallbackStmts.push(
       auth.db.prepare(`
         UPDATE owner_vendor_ledger SET notes_text=?
-        WHERE entry_id=? AND status='Active' AND ${AUTH} AND ${auditGuard}
+        WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${auditGuard}
       `).bind(newVendorNotes, recordId, ...auth.bindings, auditId)
     );
   }
-  fallbackStmts.push(auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings));
+  fallbackStmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
   const fallbackRes = await auth.db.batch(fallbackStmts);
   if (fallbackRes.some(r => r?.success !== true)) throw new Error('Edit engine update unavailable');
   const fallbackGate = fallbackRes[fallbackRes.length - 1];
@@ -740,7 +750,7 @@ async function runAtomicDeleteWithLog(auth, {
         reason_text, snapshot_json, actor_id, created_at_ms
       )
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-      WHERE ${AUTH} AND ${preconditionSql}
+      WHERE ${auth.sql} AND ${preconditionSql}
       RETURNING delete_id
     `).bind(
       delId, logModuleKey, recordId, recordDate, amountPaisa, displayName,
@@ -749,7 +759,7 @@ async function runAtomicDeleteWithLog(auth, {
     ),
     ...followUpStmts(delGuard, [delId]),
     auth.db.prepare(`
-      SELECT ${AUTH} AS allowed,
+      SELECT ${auth.sql} AS allowed,
         EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
     `).bind(...auth.bindings),
   ];
@@ -822,7 +832,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
 
   // Immutable MVP receipts cannot be deleted — enforce fail-closed conflict after auth.
   if (mod === 'sale' || mod === 'purchase' || mod === 'supplier-payment') {
-    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     return {
       status: 'conflict',
@@ -846,18 +856,19 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       FROM owner_expenses WHERE expense_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     if (row.status !== 'Active') {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Expense already cancelled.' } : { status: 'denied' };
     }
     const isCash = row.payment_method !== 'Bank';
     const amt = Number(row.amount_paisa);
+    const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
     const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-    if (isCash && !hasCashBook) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    if (isCash && requireCashSession && !hasCashBook) {
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1
         ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash expense.' }
         : { status: 'denied' };
@@ -867,14 +878,14 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       displayName: row.category_name + (row.payee_name ? ' - ' + row.payee_name : ''),
       cleanReason, snapshotObj: row, actorId, now,
       preconditionSql: `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND status='Active')` +
-        (isCash ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')` : ''),
+        (isCash && requireCashSession ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')` : ''),
       preconditionBinds: [recordId],
-      requiresOpenSession: isCash,
+      requiresOpenSession: isCash && requireCashSession,
       followUpStmts: (guardSql, guardBinds) => {
         const list = [
           auth.db.prepare(`
             UPDATE owner_expenses SET status='Cancelled', updated_at_ms=?
-            WHERE expense_id=? AND status='Active' AND ${AUTH} AND ${guardSql}
+            WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
           `).bind(now, recordId, ...auth.bindings, ...guardBinds),
         ];
         if (isCash && hasCashBook) {
@@ -900,7 +911,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       SELECT payee_id, payee_name, status FROM owner_expense_payees WHERE payee_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     return runAtomicDeleteWithLog(auth, {
@@ -911,7 +922,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       followUpStmts: (guardSql, guardBinds) => [
         auth.db.prepare(`
           UPDATE owner_expense_payees SET status='Inactive'
-          WHERE payee_id=? AND status='Active' AND ${AUTH} AND ${guardSql}
+          WHERE payee_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
         `).bind(recordId, ...auth.bindings, ...guardBinds),
       ],
     });
@@ -923,11 +934,11 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       FROM owner_finance_transactions WHERE finance_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     if (row.status !== 'Active') {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Finance transaction already cancelled.' } : { status: 'denied' };
     }
     const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, row.tx_type)
@@ -935,9 +946,10 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       : { isOpening: false, cashDirection: 'in' };
     const isCash = !spec.isOpening && row.payment_method !== 'Bank';
     const amt = Number(row.amount_paisa);
+    const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
     const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-    if (isCash && spec.cashDirection !== 'none' && !hasCashBook) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    if (isCash && spec.cashDirection !== 'none' && requireCashSession && !hasCashBook) {
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1
         ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash finance transaction.' }
         : { status: 'denied' };
@@ -949,14 +961,14 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       delId, logModuleKey: 'finance', recordId, recordDate: row.tx_date, amountPaisa: amt,
       displayName: row.tx_type + ' (' + row.role_type + ')', cleanReason, snapshotObj: row, actorId, now,
       preconditionSql: `EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=? AND status='Active')` +
-        (isCash ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')` : ''),
+        (isCash && requireCashSession ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')` : ''),
       preconditionBinds: [recordId],
-      requiresOpenSession: isCash,
+      requiresOpenSession: isCash && requireCashSession,
       followUpStmts: (guardSql, guardBinds) => {
         const list = [
           auth.db.prepare(`
             UPDATE owner_finance_transactions SET status='Cancelled', updated_at_ms=?
-            WHERE finance_id=? AND status='Active' AND ${AUTH} AND ${guardSql}
+            WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
           `).bind(now, recordId, ...auth.bindings, ...guardBinds),
         ];
         if (!spec.isOpening && spec.cashDirection !== 'none') {
@@ -986,11 +998,11 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       FROM owner_customer_ledger WHERE entry_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     if (row.status !== 'Active') {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Customer ledger entry already cancelled.' } : { status: 'denied' };
     }
     const isRefund = row.entry_type === 'Advance Refund';
@@ -999,9 +1011,10 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       : Math.max(0, Number(row.credit_paisa || 0) - Number(row.discount_paisa || 0));
     const isCash = row.payment_method === 'Cash' && cashAmt > 0;
     const isBank = row.payment_method === 'Bank' && cashAmt > 0;
+    const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
     const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-    if (isCash && !hasCashBook) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    if (isCash && requireCashSession && !hasCashBook) {
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1
         ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash customer ledger entry.' }
         : { status: 'denied' };
@@ -1011,14 +1024,14 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       delId, logModuleKey: 'customers', recordId, recordDate: row.entry_date, amountPaisa: cashAmt,
       displayName: row.customer_id + ' ' + row.entry_type, cleanReason, snapshotObj: row, actorId, now,
       preconditionSql: `EXISTS(SELECT 1 FROM owner_customer_ledger WHERE entry_id=? AND status='Active')` +
-        (isCash ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')` : ''),
+        (isCash && requireCashSession ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')` : ''),
       preconditionBinds: [recordId],
-      requiresOpenSession: isCash,
+      requiresOpenSession: isCash && requireCashSession,
       followUpStmts: (guardSql, guardBinds) => {
         const list = [
           auth.db.prepare(`
             UPDATE owner_customer_ledger SET status='Cancelled'
-            WHERE entry_id=? AND status='Active' AND ${AUTH} AND ${guardSql}
+            WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
           `).bind(recordId, ...auth.bindings, ...guardBinds),
         ];
         if (isCash && hasCashBook) {
@@ -1046,7 +1059,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       SELECT product_id, product_name, is_deleted FROM products WHERE product_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     const wantClearStock = clearStock === true;
@@ -1091,7 +1104,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
               )
               SELECT s.product_id, ?, 'Adjustment', -s.quantity_micro, 0, 0, ?, 'Pre-delete clearance', ?, ?, ?
               FROM owner_mvp_product_stock s
-              WHERE s.product_id=? AND s.quantity_micro > 0 AND ${AUTH} AND ${guardSql}
+              WHERE s.product_id=? AND s.quantity_micro > 0 AND ${auth.sql} AND ${guardSql}
             `).bind(today, delId, cleanReason, actorId, now, recordId, ...auth.bindings, ...guardBinds)
           );
         }
@@ -1099,14 +1112,14 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
           list.push(
             auth.db.prepare(`
               UPDATE owner_mvp_product_stock SET quantity_micro = 0
-              WHERE product_id=? AND quantity_micro > 0 AND ${AUTH} AND ${guardSql}
+              WHERE product_id=? AND quantity_micro > 0 AND ${auth.sql} AND ${guardSql}
             `).bind(recordId, ...auth.bindings, ...guardBinds)
           );
         }
         list.push(
           auth.db.prepare(`
             UPDATE products SET is_deleted=1, status='Inactive', record_version=record_version+1
-            WHERE product_id=? AND is_deleted=0 AND ${AUTH} AND ${guardSql}
+            WHERE product_id=? AND is_deleted=0 AND ${auth.sql} AND ${guardSql}
           `).bind(recordId, ...auth.bindings, ...guardBinds)
         );
         return list;
@@ -1121,18 +1134,33 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       WHERE s.supplier_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
+    const [hasV2Purchases, hasV2SupPays] = await Promise.all([
+      hasTable(auth.db, 'owner_v2_purchases'),
+      hasTable(auth.db, 'owner_v2_supplier_payments'),
+    ]);
+    const extraSupConds = [];
+    const extraSupBinds = [];
+    if (hasV2Purchases) {
+      extraSupConds.push(`NOT EXISTS(SELECT 1 FROM owner_v2_purchases WHERE supplier_id=? AND status='Posted')`);
+      extraSupBinds.push(recordId);
+    }
+    if (hasV2SupPays) {
+      extraSupConds.push(`NOT EXISTS(SELECT 1 FROM owner_v2_supplier_payments WHERE supplier_id=? AND status='Posted')`);
+      extraSupBinds.push(recordId);
+    }
+    const extraSupSql = extraSupConds.length ? ' AND ' + extraSupConds.join(' AND ') : '';
     return runAtomicDeleteWithLog(auth, {
       delId, logModuleKey: 'suppliers', recordId, recordDate: today, amountPaisa: Number(row.current_due_paisa || 0),
       displayName: row.display_name, cleanReason, snapshotObj: row, actorId, now,
-      preconditionSql: `EXISTS(SELECT 1 FROM owner_supplier_master WHERE supplier_id=? AND status='Active' AND current_due_paisa=0)`,
-      preconditionBinds: [recordId],
+      preconditionSql: `EXISTS(SELECT 1 FROM owner_supplier_master WHERE supplier_id=? AND status='Active' AND current_due_paisa=0)${extraSupSql}`,
+      preconditionBinds: [recordId, ...extraSupBinds],
       followUpStmts: (guardSql, guardBinds) => [
         auth.db.prepare(`
           UPDATE owner_supplier_master SET status='Inactive'
-          WHERE supplier_id=? AND status='Active' AND current_due_paisa=0 AND ${AUTH} AND ${guardSql}
+          WHERE supplier_id=? AND status='Active' AND current_due_paisa=0 AND ${auth.sql} AND ${guardSql}
         `).bind(recordId, ...auth.bindings, ...guardBinds),
       ],
     });
@@ -1144,7 +1172,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       FROM owner_vendors WHERE vendor_id=? LIMIT 1
     `).bind(recordId).first();
     if (!row) {
-      const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+      const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
       return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
     }
     return runAtomicDeleteWithLog(auth, {
@@ -1155,7 +1183,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
       followUpStmts: (guardSql, guardBinds) => [
         auth.db.prepare(`
           UPDATE owner_vendors SET status='Inactive'
-          WHERE vendor_id=? AND status='Active' AND payable_paisa=0 AND receivable_paisa=0 AND ${AUTH} AND ${guardSql}
+          WHERE vendor_id=? AND status='Active' AND payable_paisa=0 AND receivable_paisa=0 AND ${auth.sql} AND ${guardSql}
         `).bind(recordId, ...auth.bindings, ...guardBinds),
       ],
     });
@@ -1168,11 +1196,11 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
     FROM owner_vendor_ledger WHERE entry_id=? LIMIT 1
   `).bind(recordId).first();
   if (!row) {
-    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gateRow?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
   }
   if (row.status !== 'Active') {
-    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gateRow?.allowed === 1 ? { status: 'conflict', message: 'Vendor ledger entry already deleted.' } : { status: 'denied' };
   }
 
@@ -1181,9 +1209,10 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
   const isCash = (et === 'Vendor Pay' || et === 'Vendor Receipt') && row.payment_method !== 'Bank' && amt > 0;
   const isBank = (et === 'Vendor Pay' || et === 'Vendor Receipt') && row.payment_method === 'Bank' && amt > 0;
   const isStockVendorEntry = et === 'Vendor Return' || et === 'Vendor Issue' || et === 'Vendor Return Received';
+  const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
   const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (isCash && !hasCashBook) {
-    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+  if (isCash && requireCashSession && !hasCashBook) {
+    const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gateRow?.allowed === 1
       ? { status: 'conflict', message: 'Cash Book table is required to delete a Cash vendor transaction.' }
       : { status: 'denied' };
@@ -1208,7 +1237,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
     }
   } catch { itemsValid = !isStockVendorEntry; }
   if (isStockVendorEntry && !itemsValid) {
-    const gateRow = await auth.db.prepare(`SELECT ${AUTH} AS allowed`).bind(...auth.bindings).first();
+    const gateRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     return gateRow?.allowed === 1
       ? { status: 'conflict', message: 'Corrupt or empty vendor item list; stock reversal aborted.' }
       : { status: 'denied' };
@@ -1216,7 +1245,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
 
   const preConds = [`EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=? AND status='Active')`];
   const preBinds = [recordId];
-  if (isCash) preConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+  if (isCash && requireCashSession) preConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   if (et === 'Vendor Issue') {
     preConds.push(`EXISTS(SELECT 1 FROM owner_vendors WHERE vendor_id=? AND receivable_paisa >= ?)`);
     preBinds.push(row.vendor_id, amt);
@@ -1233,33 +1262,33 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
     displayName: row.vendor_id + ' ' + et, cleanReason, snapshotObj: row, actorId, now,
     preconditionSql: preConds.join(' AND '),
     preconditionBinds: preBinds,
-    requiresOpenSession: isCash,
+    requiresOpenSession: isCash && requireCashSession,
     followUpStmts: (guardSql, guardBinds) => {
       const list = [
         auth.db.prepare(`
           UPDATE owner_vendor_ledger SET status='Deleted'
-          WHERE entry_id=? AND status='Active' AND ${AUTH} AND ${guardSql}
+          WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
         `).bind(recordId, ...auth.bindings, ...guardBinds),
       ];
       if (et === 'Vendor Pay' || et === 'Vendor Return') {
         list.push(
           auth.db.prepare(`
             UPDATE owner_vendors SET payable_paisa = payable_paisa + ?
-            WHERE vendor_id=? AND ${AUTH} AND ${guardSql}
+            WHERE vendor_id=? AND ${auth.sql} AND ${guardSql}
           `).bind(amt, row.vendor_id, ...auth.bindings, ...guardBinds)
         );
       } else if (et === 'Vendor Receipt' || et === 'Vendor Return Received') {
         list.push(
           auth.db.prepare(`
             UPDATE owner_vendors SET receivable_paisa = receivable_paisa + ?
-            WHERE vendor_id=? AND ${AUTH} AND ${guardSql}
+            WHERE vendor_id=? AND ${auth.sql} AND ${guardSql}
           `).bind(amt, row.vendor_id, ...auth.bindings, ...guardBinds)
         );
       } else if (et === 'Vendor Issue') {
         list.push(
           auth.db.prepare(`
             UPDATE owner_vendors SET receivable_paisa = receivable_paisa - ?
-            WHERE vendor_id=? AND receivable_paisa >= ? AND ${AUTH} AND ${guardSql}
+            WHERE vendor_id=? AND receivable_paisa >= ? AND ${auth.sql} AND ${guardSql}
           `).bind(amt, row.vendor_id, amt, ...auth.bindings, ...guardBinds)
         );
       }
@@ -1285,7 +1314,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
           list.push(
             auth.db.prepare(`
               INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-              SELECT ?, ? WHERE ${AUTH} AND ${guardSql}
+              SELECT ?, ? WHERE ${auth.sql} AND ${guardSql}
               ON CONFLICT(product_id) DO UPDATE
                 SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
             `).bind(it.productId, it.qtyMicro, ...auth.bindings, ...guardBinds)
@@ -1296,7 +1325,7 @@ export async function deleteOwnerRecord(scope, { token, ownerSubject, moduleKey,
           list.push(
             auth.db.prepare(`
               UPDATE owner_mvp_product_stock SET quantity_micro = quantity_micro - ?
-              WHERE product_id=? AND quantity_micro >= ? AND ${AUTH} AND ${guardSql}
+              WHERE product_id=? AND quantity_micro >= ? AND ${auth.sql} AND ${guardSql}
             `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, ...guardBinds)
           );
         }
