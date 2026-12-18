@@ -2,14 +2,18 @@
  * Wave 4 Whole-ERP Business Transaction Deep Audit & Regression Probe Suite.
  *
  * Exercises full cross-module business lifecycles against real SQLite + D1
- * migrations (0002–0038) and probes 8 newly audited Wave 4 transaction defects
+ * migrations (0002–0038) and probes 10 newly audited Wave 4 transaction defects
  * remaining on `main` after PRs #1097–#1099.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
-import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
+import {
+  openOwnerCashSession,
+  readOwnerCashSession,
+  closeOwnerCashSession,
+} from '../../src/db/m03-owner-mvp-purchase.js';
 import { addOwnerBankAccount, transferOwnerBankAccounts } from '../../src/db/m03-owner-bank-cash.js';
 import {
   postOwnerFullSaleV2,
@@ -22,6 +26,7 @@ import {
 import {
   completeOwnerReturnBatch,
   completeOwnerPurchaseReturn,
+  deleteOwnerPurchaseReturn,
 } from '../../src/db/m03-owner-returns-edits.js';
 import {
   addOwnerExpenseCategory,
@@ -34,6 +39,10 @@ import {
   refundOwnerCustomerAdvance,
   readOwnerCustomerDetail,
 } from '../../src/db/m03-owner-party-counter.js';
+import {
+  createOwnerParty,
+  deleteOwnerParty,
+} from '../../src/db/m03-owner-parties-write.js';
 import {
   readOwnerProductLots,
   readOwnerAllStockLots,
@@ -454,11 +463,9 @@ test('QA-W4-08 (RED): Require Cash Session = false (freedom mode) must also allo
     });
     assert.equal(ownerP.status, 'created');
 
-    // Explicitly set Require Cash Session = false and keep Cash Session CLOSED
     const setOff = await updateOwnerSettings(h.scope, { token: h.token, payload: { 'Require Cash Session': false } });
     assert.equal(setOff.status, 'saved');
 
-    // V2 Purchase & Sale succeed without an open cash session
     const pur = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -488,7 +495,6 @@ test('QA-W4-08 (RED): Require Cash Session = false (freedom mode) must also allo
     });
     assert.equal(sale.status, 'created');
 
-    // All other Cash modules should honor Require Cash Session = false consistently
     const cashRet = await completeOwnerReturnBatch(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -539,6 +545,118 @@ test('QA-W4-08 (RED): Require Cash Session = false (freedom mode) must also allo
   }
 });
 
+test('QA-W4-10 (CRITICAL RED): deleteOwnerPurchaseReturn on a Cash Purchase Return must succeed without violating owner_cash_book source_module CHECK constraint', async () => {
+  const h = await openFullShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
+    const supId = h.seedSupplier({ name: 'Cash Return Delete Sup' });
+    await openOwnerCashSession(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      operationId: crypto.randomUUID(),
+      openingCash: '5000',
+      notes: 'Cash purchase return delete test',
+    });
+
+    const pur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'w4-10-pur',
+        date: '2026-11-28',
+        supplierId: supId,
+        items: [{ productId: 'PRD-000001', name: 'Cement 50kg', qty: 10, unitCost: 400 }],
+        paid: 4000,
+        paymentMethod: 'Cash',
+      },
+    });
+    assert.equal(pur.status, 'created');
+    assert.equal(getCashBookNetPaisa(h), -400000);
+
+    // Cash Purchase Return of 2 bags (800 Cash IN -> Cash Book net -3200)
+    const pr = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: pur.purchaseId,
+        items: [{ productId: 'PRD-000001', qty: 2, unitCost: 400 }],
+        refundMethod: 'Cash',
+        date: '2026-11-28',
+      },
+    });
+    assert.equal(pr.status, 'created');
+    assert.equal(getStockMicro(h, 'PRD-000001'), 8_000_000);
+    assert.equal(getCashBookNetPaisa(h), -320000);
+
+    // Delete Cash Purchase Return -> MUST succeed (not throw SQLITE_CONSTRAINT_CHECK on 'Purchase Return Reversal')
+    const del = await deleteOwnerPurchaseReturn(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      returnId: pr.returnId,
+      reason: 'Undo cash purchase return',
+    });
+    assert.equal(del.status, 'deleted');
+    assert.equal(getStockMicro(h, 'PRD-000001'), 10_000_000);
+    assert.equal(getCashBookNetPaisa(h), -400000);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('QA-W4-11 (CRITICAL RED): deleteOwnerParty must block deleting a Supplier with posted V2 Purchases or V2 Supplier Payments', async () => {
+  const h = await openFullShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
+    await openOwnerCashSession(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      operationId: crypto.randomUUID(),
+      openingCash: '5000',
+      notes: 'Party V2 delete guard',
+    });
+    const party = await createOwnerParty(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      input: {
+        operationId: crypto.randomUUID(),
+        displayName: 'V2-Only Supplier',
+        phone: '01777889900',
+        roles: ['Supplier'],
+      },
+    });
+    assert.equal(party.status, 'created');
+    const supId = party.sourceIds.Supplier;
+
+    // Fully paid V2 purchase (0 due, 0 V1 rows — only owner_v2_purchases history)
+    const pur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'w4-11-pur',
+        date: '2026-11-28',
+        supplierId: supId,
+        items: [{ productId: 'PRD-000001', name: 'Cement 50kg', qty: 2, unitCost: 400 }],
+        paid: 800,
+        paymentMethod: 'Cash',
+      },
+    });
+    assert.equal(pur.status, 'created');
+
+    // Deleting a Supplier with live V2 Purchase history MUST conflict!
+    const delParty = await deleteOwnerParty(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      partyId: party.partyId,
+      reason: 'Should be blocked by V2 purchase history',
+    });
+    assert.equal(delParty.status, 'conflict', `Expected conflict deleting Supplier with V2 purchase history, got ${delParty.status}`);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
 test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation across Sales, Purchases, Payments, Expenses, Finance, Bank Transfers, Cheques & Quotations', async () => {
   const h = await openFullShop();
   try {
@@ -547,7 +665,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     const supId = h.seedSupplier({ name: 'Bashundhara Supply' });
     const cusId = h.seedCustomer({ name: 'Karim Builders', phone: '01711220033' });
 
-    // 1. Open Cash Session with 10,000 opening cash
     const cs = await openOwnerCashSession(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -557,7 +674,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     });
     assert.equal(cs.status, 'started');
 
-    // 2. Two Bank / MFS accounts: DBBL 20,000 & bKash 5,000
     const dbbl = await addOwnerBankAccount(h.scope, {
       token: h.token,
       payload: { accountName: 'DBBL Main', bankName: 'DBBL', accountType: 'Bank', openingBalance: '20000' },
@@ -569,7 +685,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     assert.equal(dbbl.status, 'created');
     assert.equal(bkash.status, 'created');
 
-    // 3. V2 Split Purchase: 20 Cement @ 400 (8000) + 50 Rod @ 80 (4000) = 12,000; paid 2000 Cash + 4000 DBBL, due 6000
     const pur = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -590,7 +705,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     });
     assert.equal(pur.status, 'created');
 
-    // 4. V2 Supplier Payment: 1500 Cash + 2000 DBBL + 500 discount => supplier due 6000 - 4000 = 2000
     const spay = await postOwnerSupplierPaymentV2(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -609,7 +723,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     assert.equal(spay.status, 'created');
     assert.equal(getSupplierDuePaisa(h, supId), 200000);
 
-    // 5. V2 Split Sale: 10 Cement @ 500 (5000) + 20 Rod @ 100 (2000) = 7000, discount 200 => total 6800; paid 3000 Cash + 1800 bKash, due 2000
     const sale = await postOwnerFullSaleV2(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -631,9 +744,8 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
       },
     });
     assert.equal(sale.status, 'created');
-    assert.equal(sale.cogs, 5600); // 10*400 + 20*80
+    assert.equal(sale.cogs, 5600);
 
-    // 6. Quotation -> Convert to V2 Sale: 5 Cement @ 500 = 2500 paid Cash
     const qt = await saveOwnerQuotation(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -654,7 +766,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     });
     assert.equal(conv.status, 'converted');
 
-    // 7. Customer pays 2500 Cash (clears 2000 due + 500 advance), then refunds 200 Cash -> advance 300
     assert.equal((await receiveOwnerCustomerPayment(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject, customerId: cusId, amount: '2500', method: 'Cash', payDate: '2026-11-28',
     })).status, 'created');
@@ -665,7 +776,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     assert.equal(cusDet.customer['Due Receivable'], 0);
     assert.equal(cusDet.customer['Customer Credit'], 300);
 
-    // 8. Expense: 600 Cash + 400 DBBL
     await addOwnerExpenseCategory(h.scope, { token: h.token, payload: { name: 'Electricity' } });
     assert.equal((await addOwnerExpense(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
@@ -676,7 +786,6 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
       payload: { category: 'Electricity', amount: '400', paymentMethod: 'Bank', bankAccountId: dbbl.id, date: '2026-11-28', description: 'Bill B' },
     })).status, 'created');
 
-    // 9. Finance: Owner injects 3000 Cash; Lender lends 4000 DBBL; Borrower takes 1000 Cash
     const ownP = await addOwnerFinancePerson(h.scope, { token: h.token, payload: { name: 'Owner', roles: ['Owner'] } });
     const lenP = await addOwnerFinancePerson(h.scope, { token: h.token, payload: { name: 'Lender', roles: ['Lender'] } });
     const borP = await addOwnerFinancePerson(h.scope, { token: h.token, payload: { name: 'Borrower', roles: ['Borrower'] } });
@@ -693,13 +802,11 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
       payload: { personId: borP.id, roleType: 'Borrower', type: 'Borrower Loan', amount: '1000', paymentMethod: 'Cash', date: '2026-11-28' },
     })).status, 'created');
 
-    // 10. Bank Transfer: 1000 bKash -> DBBL
     assert.equal((await transferOwnerBankAccounts(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
       payload: { fromAccountId: bkash.id, toAccountId: dbbl.id, amount: '1000', date: '2026-11-28' },
     })).status, 'created');
 
-    // 11. Cheque Received (1500) -> Cleared into DBBL
     const chq = await createOwnerCheque(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
       payload: {
@@ -712,17 +819,24 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
       token: h.token, ownerSubject: h.ownerSubject, chequeId: chq.chequeId, nextStatus: 'Cleared',
     })).status, 'updated');
 
-    // Exact expected balances:
-    // Cash: 10000 (open) - 2000 (pur) - 1500 (spay) + 3000 (sale) + 2500 (qt sale) + 2500 (cus pay) - 200 (adv ref) - 600 (exp) + 3000 (own inv) - 1000 (bor loan) = 15,700
-    // DBBL: 20000 - 4000 (pur) - 2000 (spay) - 400 (exp) + 4000 (loan) + 1000 (xfer) + 1500 (chq) = 20,100
-    // bKash: 5000 + 1800 (sale) - 1000 (xfer) = 5,800
-    // Total Bank: 25,900
-    // Inventory: 5 Cement @ 400 (2000) + 30 Rod @ 80 (2400) = 4,400
-    // Gross Sales: 6800 + 2500 = 9,300; COGS: 5600 + 2000 = 7,600; Gross Profit: 1,700; Expenses: 1,000; Supplier Discount: 500
     assert.equal(getStockMicro(h, 'PRD-000001'), 5_000_000);
     assert.equal(getStockMicro(h, 'PRD-000002'), 30_000_000);
     assert.equal(getBankBalancePaisa(h, dbbl.id), 2_010_000);
     assert.equal(getBankBalancePaisa(h, bkash.id), 580_000);
+
+    // Cash Session live summary & Close Day must match exact 15,700 expected cash with 0 variance
+    const liveSession = await readOwnerCashSession(h.shopDb);
+    assert.equal(liveSession.expectedCash, 15700);
+    const closed = await closeOwnerCashSession(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      operationId: crypto.randomUUID(),
+      countedCash: '15700',
+      notes: 'Full day balanced',
+    });
+    assert.equal(closed.status, 'closed');
+    assert.equal(closed.expected, 15700);
+    assert.equal(closed.variance, 0);
 
     const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: '2026-11-28' });
     const salesRep = projectSalesReport(snap, { from: '2026-11-01', to: '2026-11-30' }, snap.today);
@@ -748,6 +862,63 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
     assert.equal(snap.financeSummary.outstandingLoan, 4000);
     assert.equal(snap.financeSummary.borrowerReceivable, 1000);
 
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('QA-W4-12 (GREEN): Negative-stock V2 sale followed by restocking V2 purchase keeps stock and FIFO lot math clean', async () => {
+  const h = await openFullShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Sanitary Valve', unit: 'Pcs', purchasePrice: '200', sellingPrice: '300' });
+    const supId = h.seedSupplier({ name: 'Sanitary Supply' });
+    h.seedOpenCashSession();
+
+    // Sell 3 units at 0 initial stock (default negative-stock freedom mode)
+    const negSale = await postOwnerFullSaleV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'w4-12-neg-sale',
+        date: '2026-11-28',
+        items: [{ productId: 'PRD-000001', name: 'Sanitary Valve', qty: 3, unitPrice: 300 }],
+        paid: 900,
+        paymentMethod: 'Cash',
+      },
+    });
+    assert.equal(negSale.status, 'created');
+    assert.equal(negSale.cogs, 600); // fallback purchase_price 200 * 3
+
+    // Restock 10 units @ 220
+    const restock = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'w4-12-restock',
+        date: '2026-11-28',
+        supplierId: supId,
+        items: [{ productId: 'PRD-000001', name: 'Sanitary Valve', qty: 10, unitCost: 220, sellingPrice: 300 }],
+        paid: 0,
+      },
+    });
+    assert.equal(restock.status, 'created');
+
+    // Subsequent sale of 2 units draws FIFO lot @ 220 -> COGS 440
+    const nextSale = await postOwnerFullSaleV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'w4-12-next-sale',
+        date: '2026-11-28',
+        items: [{ productId: 'PRD-000001', name: 'Sanitary Valve', qty: 2, unitPrice: 300 }],
+        paid: 600,
+        paymentMethod: 'Cash',
+      },
+    });
+    assert.equal(nextSale.status, 'created');
+    assert.equal(nextSale.cogs, 440);
+    assert.equal(getV2LotsMicro(h, 'PRD-000001'), 8_000_000);
     h.assertIntegrity();
   } finally {
     h.close();
