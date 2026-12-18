@@ -91,21 +91,30 @@ async function authContext(scope, token, isStaff = false) {
   };
 }
 
-async function resolveBankAccount(db, preferredId, preferredLabel) {
-  if (!await hasTable(db, 'owner_bank_accounts')) return { id: '', name: preferredLabel || '' };
+async function resolveBankAccount(db, preferredId, preferredLabel, { allowInactive = false } = {}) {
+  if (!await hasTable(db, 'owner_bank_accounts')) {
+    return { id: '', name: preferredLabel || '', missingExplicitId: false };
+  }
   if (preferredId) {
-    const row = await db.prepare(
-      'SELECT account_id, account_name FROM owner_bank_accounts WHERE account_id = ? LIMIT 1',
-    ).bind(preferredId).first();
-    if (row?.account_id) return { id: row.account_id, name: row.account_name || preferredLabel || '' };
+    const row = allowInactive
+      ? await db.prepare(
+          'SELECT account_id, account_name FROM owner_bank_accounts WHERE account_id = ? LIMIT 1',
+        ).bind(preferredId).first()
+      : await db.prepare(
+          "SELECT account_id, account_name FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1",
+        ).bind(preferredId).first();
+    if (row?.account_id) {
+      return { id: row.account_id, name: row.account_name || preferredLabel || '', missingExplicitId: false };
+    }
+    return { id: '', name: '', missingExplicitId: true };
   }
   if (preferredLabel) {
     const row = await db.prepare(
       "SELECT account_id, account_name FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1",
     ).bind(preferredLabel).first();
-    if (row?.account_id) return { id: row.account_id, name: row.account_name };
+    if (row?.account_id) return { id: row.account_id, name: row.account_name, missingExplicitId: false };
   }
-  return { id: '', name: preferredLabel || '' };
+  return { id: '', name: preferredLabel || '', missingExplicitId: false };
 }
 
 export async function readOwnerCheques(db, { limit = 200 } = {}) {
@@ -198,11 +207,18 @@ export async function createOwnerCheque(
     };
   }
 
+  const requestedDepositId = clean(payload.depositAccountId ?? '', 64) || '';
   const bank = await resolveBankAccount(
     auth.db,
-    clean(payload.depositAccountId ?? '', 64) || '',
+    requestedDepositId,
     clean(payload.depositAccount ?? '', 120) || '',
   );
+  if (bank.missingExplicitId) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    if (gate?.allowed !== 1) return { status: 'denied' };
+    return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+  }
+
   const requestedId = clean(payload.chequeId ?? payload.id ?? '', 48);
   const chequeId = (requestedId && ID_RE.test(requestedId)) ? requestedId : nextOwnerRecordId('CHQ-', nowMs);
   const initialStatus = direction === 'Issued' ? 'Issued' : 'Received';
@@ -236,17 +252,35 @@ export async function createOwnerCheque(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'cheques', 'CREATE_CHEQUE', ?, ?, ?, ?, ?
-        WHERE ${auth.sql}
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_cheques WHERE cheque_id = ?)
       `).bind(
         audId, chequeId, actorId,
         `${direction} cheque #${chequeNumber} (${partyName}, ${paisaToTk(amountPaisa)} Tk)`,
         JSON.stringify({ chequeId, direction, chequeNumber, amount: paisaToTk(amountPaisa) }),
-        nowMs, ...auth.bindings,
+        nowMs, ...auth.bindings, chequeId,
       ),
     );
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const res = await auth.db.batch(stmts);
+  let res;
+  try {
+    res = await auth.db.batch(stmts);
+  } catch (err) {
+    if (/UNIQUE constraint failed.*operation_id/i.test(String(err?.message || ''))) {
+      const winner = await auth.db.prepare(
+        'SELECT cheque_id, status, amount_paisa FROM owner_cheques WHERE operation_id = ? LIMIT 1',
+      ).bind(operationId).first();
+      if (winner) {
+        return {
+          status: 'replayed',
+          chequeId: winner.cheque_id,
+          chequeStatus: winner.status,
+          amount: paisaToTk(winner.amount_paisa),
+        };
+      }
+    }
+    throw err;
+  }
   if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   return {
@@ -271,7 +305,10 @@ export async function updateOwnerCheque(
   const existing = await auth.db.prepare(
     'SELECT sequence, cheque_id, status FROM owner_cheques WHERE cheque_id = ? LIMIT 1',
   ).bind(cleanId).first();
-  if (!existing) return { status: 'not-found', message: 'Cheque not found.' };
+  if (!existing) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Cheque not found.' } : { status: 'denied' };
+  }
   if (existing.status === 'Cleared' || existing.status === 'Cancelled' || existing.status === 'Stopped') {
     return { status: 'conflict', message: `Cannot edit a ${existing.status.toLowerCase()} cheque.` };
   }
@@ -298,6 +335,11 @@ export async function updateOwnerCheque(
     clean(payload.depositAccountId ?? '', 64) || '',
     clean(payload.depositAccount ?? '', 120) || '',
   );
+  if (bank.missingExplicitId) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    if (gate?.allowed !== 1) return { status: 'denied' };
+    return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+  }
 
   const stmts = [
     auth.db.prepare(`
@@ -305,7 +347,7 @@ export async function updateOwnerCheque(
       SET cheque_number=?, bank_name=?, branch_name=?, account_holder=?,
           amount_paisa=?, party_name=?, cheque_date=?, deposit_account_id=?,
           deposit_account_name=?, reference_text=?, notes_text=?, updated_at_ms=?
-      WHERE sequence = ? AND ${auth.sql}
+      WHERE sequence = ? AND status NOT IN ('Cleared', 'Cancelled', 'Stopped') AND ${auth.sql}
       RETURNING cheque_id
     `).bind(
       chequeNumber, bankName, branchName, accountHolder,
@@ -316,6 +358,9 @@ export async function updateOwnerCheque(
   ];
   const res = await auth.db.batch(stmts);
   if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (res[0]?.results?.length !== 1) {
+    return { status: 'conflict', message: 'Cheque status changed concurrently; cannot edit.' };
+  }
   return { status: 'updated', chequeId: existing.cheque_id };
 }
 
@@ -349,18 +394,42 @@ export async function transitionOwnerChequeStatus(
     FROM owner_cheques
     WHERE cheque_id = ? LIMIT 1
   `).bind(cleanId).first();
-  if (!cheque) return { status: 'not-found', message: 'Cheque not found.' };
+  if (!cheque) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Cheque not found.' } : { status: 'denied' };
+  }
 
   const allowed = TRANSITIONS[cheque.status];
   if (!allowed || !allowed.has(target)) {
     return { status: 'conflict', message: `Cannot transition cheque from ${cheque.status} to ${target}.` };
   }
+  if (cheque.direction === 'Received' && (target === 'Presented' || target === 'Stopped')) {
+    return { status: 'conflict', message: `Cannot mark a Received cheque as ${target}.` };
+  }
+  if (cheque.direction === 'Issued' && (target === 'Deposited' || target === 'Returned')) {
+    return { status: 'conflict', message: `Cannot mark an Issued cheque as ${target}.` };
+  }
+
+  const isReversalFromCleared = (target === 'Bounced' || target === 'Returned') && cheque.status === 'Cleared';
+  const effectiveBankId = isReversalFromCleared
+    ? (cheque.deposit_account_id || '')
+    : (clean(depositAccountId, 64) || cheque.deposit_account_id);
+  const effectiveBankName = isReversalFromCleared
+    ? (cheque.deposit_account_name || '')
+    : (clean(depositAccountName, 120) || cheque.deposit_account_name);
 
   const resolvedBank = await resolveBankAccount(
     auth.db,
-    clean(depositAccountId, 64) || cheque.deposit_account_id,
-    clean(depositAccountName, 120) || cheque.deposit_account_name,
+    effectiveBankId,
+    effectiveBankName,
+    { allowInactive: isReversalFromCleared },
   );
+  if (!isReversalFromCleared && resolvedBank.missingExplicitId) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    if (gate?.allowed !== 1) return { status: 'denied' };
+    return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+  }
+
   const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
   const hasBankAcc = await hasTable(auth.db, 'owner_bank_accounts');
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
@@ -369,8 +438,8 @@ export async function transitionOwnerChequeStatus(
 
   let bankEntryId = cheque.bank_entry_id || '';
   const stmts = [];
-  const transitionGuard = (targetEntryId) =>
-    `EXISTS(SELECT 1 FROM owner_cheques WHERE sequence = ? AND status = ? AND bank_entry_id = ?)`;
+  const transitionGuard = () =>
+    'EXISTS(SELECT 1 FROM owner_cheques WHERE sequence = ? AND status = ? AND bank_entry_id = ?)';
 
   // Clearing a cheque posts atomically to Bank Book & updates Bank Account balance
   if (target === 'Cleared' && cheque.status !== 'Cleared') {
@@ -387,7 +456,7 @@ export async function transitionOwnerChequeStatus(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Cheque Cleared', ?, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql} AND ${transitionGuard(bankEntryId)}
+          WHERE ${auth.sql} AND ${transitionGuard()}
         `).bind(
           bankEntryId, resolvedBank.id, today, debitPaisa, creditPaisa,
           cheque.cheque_number,
@@ -405,8 +474,8 @@ export async function transitionOwnerChequeStatus(
     }
   }
 
-  // Bouncing/Returning an already-cleared cheque posts a compensating Bank Book reversal
-  if ((target === 'Bounced' || target === 'Returned') && cheque.status === 'Cleared') {
+  // Bouncing/Returning an already-cleared cheque posts a compensating Bank Book reversal on the original cleared account
+  if (isReversalFromCleared) {
     if (resolvedBank.id && hasBankBook && hasBankAcc) {
       const revEntryId = nextOwnerRecordId('BNK-CBR-', nowMs);
       const wasCredit = cheque.direction === 'Received';
@@ -420,7 +489,7 @@ export async function transitionOwnerChequeStatus(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Cheque Bounced Reversal', ?, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql} AND ${transitionGuard(revEntryId)}
+          WHERE ${auth.sql} AND ${transitionGuard()}
         `).bind(
           revEntryId, resolvedBank.id, today, debitPaisa, creditPaisa,
           cheque.cheque_number,
@@ -460,7 +529,7 @@ export async function transitionOwnerChequeStatus(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'cheques', 'UPDATE_CHEQUE_STATUS', ?, ?, ?, ?, ?
-        WHERE ${auth.sql} AND ${transitionGuard(bankEntryId)}
+        WHERE ${auth.sql} AND ${transitionGuard()}
       `).bind(
         audId, cheque.cheque_id, actorId,
         `Cheque #${cheque.cheque_number} marked ${target}`,
