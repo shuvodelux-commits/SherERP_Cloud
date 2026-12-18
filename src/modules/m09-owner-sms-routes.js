@@ -4,15 +4,18 @@
  * - Flag-gated fail-closed (`OWNER_SETTINGS_ENABLED` + `OWNER_WRITE_GRANTS_ENABLED`).
  * - Zero URL query string parsing (all inputs in JSON body).
  * - Never exposes Worker SMS API keys or secrets; returns only secret-free gateway readiness.
- * - Verifies SQL-time write access BEFORE calling any external SMS gateway endpoint.
+ * - Verifies payload validity, SQL-time write access, and `operationId` idempotency BEFORE
+ *   calling any external paid SMS gateway endpoint.
  */
 import {
   clearOwnerSmsLogs,
+  findOwnerSmsLogByOperationId,
   normalizeOwnerSmsPhone,
   readOwnerSmsLogs,
   readOwnerSmsSettings,
   recordOwnerSmsLog,
   saveOwnerSmsSettings,
+  validateOwnerSmsRequestFields,
   verifyOwnerSmsWriteAccess,
 } from '../db/m09-owner-sms.js';
 import {
@@ -138,6 +141,11 @@ export function registerOwnerSmsRoutes(
       return c.json({ success: false, message: 'Invalid SMS send mode.' }, 400);
     }
 
+    const fieldCheck = validateOwnerSmsRequestFields(body);
+    if (!fieldCheck.ok) {
+      return c.json({ success: false, message: fieldCheck.message }, 400);
+    }
+
     const gateway = getSmsGatewayStatus(c.env);
     let deliveryStatus = 'queued_provider_pending';
     let providerId = 'none';
@@ -160,12 +168,30 @@ export function registerOwnerSmsRoutes(
         if (!normalizedPhone) {
           return c.json({ success: false, message: 'Valid Bangladesh mobile number (01XXXXXXXXX) is required for SMS gateway.' }, 400);
         }
+
+        // Fence unauthorized/revoked sessions BEFORE any idempotency lookup or external paid SMS HTTP call
+        const canWrite = await verifyOwnerSmsWriteAccess(ctx.scope, ctx.token, ctx.isStaff === true);
+        if (!canWrite) return denied(c);
+
+        // Short-circuit retried operationIds BEFORE calling the paid external SMS gateway
+        if (fieldCheck.operationId) {
+          const prior = await findOwnerSmsLogByOperationId(ctx.scope.shopDb, fieldCheck.operationId);
+          if (prior) {
+            return c.json({
+              success: true,
+              data: {
+                entry: prior,
+                dispatched: false,
+                queued: prior.status === 'queued_provider_pending',
+                replayed: true,
+                gateway,
+              },
+            }, 200);
+          }
+        }
+
         const rateBlocked = await enforceSmsGatewayLimit(c, ctx.scope?.shopId);
         if (rateBlocked) return rateBlocked;
-
-        // Fence unauthorized/revoked sessions BEFORE any external paid SMS HTTP call
-        const canWrite = await verifyOwnerSmsWriteAccess(ctx.scope, ctx.token);
-        if (!canWrite) return denied(c);
 
         const cfg = await readOwnerSmsSettings(ctx.scope.shopDb);
         if (!gateway.configured) {
