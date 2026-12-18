@@ -1,9 +1,10 @@
 /**
- * Wave 4 Whole-ERP Business Transaction Deep Audit & Regression Probe Suite.
+ * Wave 4 Whole-ERP Business Transaction Deep Audit & Regression Suite.
  *
  * Exercises full cross-module business lifecycles against real SQLite + D1
- * migrations (0002–0038) and probes 10 newly audited Wave 4 transaction defects
- * remaining on `main` after PRs #1097–#1099.
+ * migrations (0002–0038) and verifies all 10 Wave 4 transaction fixes
+ * resolved across PRs #1103–#1109 plus E2E business-day & negative-stock
+ * conservation checks.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -93,7 +94,7 @@ const getCashBookNetPaisa = (h) =>
 const getSupplierDuePaisa = (h, sid) =>
   Number(h.sqlite.prepare('SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id=?').get(sid)?.current_due_paisa ?? 0);
 
-test('QA-W4-01 (RED): voidOwnerSaleV2 must restore owner_v2_stock_lots so Stock Report & Balance Sheet stay reconciled', async () => {
+test('QA-W4-01: voidOwnerSaleV2 restores owner_v2_stock_lots so Stock Report & Balance Sheet stay reconciled', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag', purchasePrice: '400', sellingPrice: '520' });
@@ -151,7 +152,7 @@ test('QA-W4-01 (RED): voidOwnerSaleV2 must restore owner_v2_stock_lots so Stock 
   }
 });
 
-test('QA-W4-02 (RED): deleteOwnerPurchaseV2 must block deletion while an active Purchase Return references the purchase', async () => {
+test('QA-W4-02: deleteOwnerPurchaseV2 blocks deletion while an active Purchase Return references the purchase', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
@@ -202,7 +203,7 @@ test('QA-W4-02 (RED): deleteOwnerPurchaseV2 must block deletion while an active 
   }
 });
 
-test('QA-W4-03 (RED): updateOwnerPurchaseV2 must preserve already-consumed V2 stock lot quantities instead of resurrecting sold units', async () => {
+test('QA-W4-03: updateOwnerPurchaseV2 preserves already-consumed V2 stock lot quantities instead of resurrecting sold units', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag', purchasePrice: '400', sellingPrice: '520' });
@@ -261,7 +262,7 @@ test('QA-W4-03 (RED): updateOwnerPurchaseV2 must preserve already-consumed V2 st
   }
 });
 
-test('QA-W4-04 (RED): updateOwnerPurchaseV2 switching payment method from Cash to Bank (same paid amount) must reconcile both Cash & Bank', async () => {
+test('QA-W4-04: updateOwnerPurchaseV2 switching payment method from Cash to Bank (same paid amount) reconciles both Cash & Bank', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
@@ -318,7 +319,7 @@ test('QA-W4-04 (RED): updateOwnerPurchaseV2 switching payment method from Cash t
   }
 });
 
-test('QA-W4-05 (RED): completeOwnerPurchaseReturn on V2 purchase with 2 lines of the same product must not double-deduct owner_v2_stock_lots', async () => {
+test('QA-W4-05: completeOwnerPurchaseReturn on V2 purchase with 2 lines of the same product allocates sequentially without double-deducting owner_v2_stock_lots', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
@@ -362,7 +363,7 @@ test('QA-W4-05 (RED): completeOwnerPurchaseReturn on V2 purchase with 2 lines of
   }
 });
 
-test('QA-W4-06 (RED): readOwnerProductLots and readOwnerAllStockLots must include active owner_v2_stock_lots', async () => {
+test('QA-W4-06: readOwnerProductLots and readOwnerAllStockLots include active owner_v2_stock_lots', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Tile Box', unit: 'Box', purchasePrice: '600', sellingPrice: '750' });
@@ -385,14 +386,18 @@ test('QA-W4-06 (RED): readOwnerProductLots and readOwnerAllStockLots must includ
     const prodLots = await readOwnerProductLots(h.shopDb, 'PRD-000001');
     const allLots = await readOwnerAllStockLots(h.shopDb);
     assert.ok(prodLots.length >= 1, 'readOwnerProductLots returned 0 lots for a V2 purchase');
-    assert.ok(allLots.some(l => l.productId === 'PRD-000001' || l['Product ID'] === 'PRD-000001'), 'readOwnerAllStockLots omitted V2 stock lots');
+    assert.ok(allLots.count >= 1, 'readOwnerAllStockLots returned count 0 for a V2 purchase');
+    assert.ok(
+      allLots.lots.some(l => l.productId === 'PRD-000001' && l.purchaseId === pur.purchaseId),
+      'readOwnerAllStockLots omitted V2 stock lots',
+    );
     h.assertIntegrity();
   } finally {
     h.close();
   }
 });
 
-test('QA-W4-07 (RED): completeOwnerReturnBatch (Sales Return) must restore FIFO stock lots so Stock Report stays mismatch-free', async () => {
+test('QA-W4-07: completeOwnerReturnBatch (Sales Return) restores FIFO stock lots so Stock Report stays mismatch-free', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag', purchasePrice: '400', sellingPrice: '520' });
@@ -450,7 +455,7 @@ test('QA-W4-07 (RED): completeOwnerReturnBatch (Sales Return) must restore FIFO 
   }
 });
 
-test('QA-W4-08 (RED): Require Cash Session = false (freedom mode) must also allow Cash Sales/Purchase Returns, Expenses, Finance & Customer Payments without an open Cash Session', async () => {
+test('QA-W4-08: Require Cash Session = false (freedom mode) allows Cash Sales/Purchase Returns, Expenses, Finance & Customer Payments without an open Cash Session', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
@@ -545,7 +550,7 @@ test('QA-W4-08 (RED): Require Cash Session = false (freedom mode) must also allo
   }
 });
 
-test('QA-W4-10 (CRITICAL RED): deleteOwnerPurchaseReturn on a Cash Purchase Return must succeed without violating owner_cash_book source_module CHECK constraint', async () => {
+test('QA-W4-10: deleteOwnerPurchaseReturn on a Cash Purchase Return succeeds without violating owner_cash_book source_module CHECK constraint', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
@@ -588,7 +593,7 @@ test('QA-W4-10 (CRITICAL RED): deleteOwnerPurchaseReturn on a Cash Purchase Retu
     assert.equal(getStockMicro(h, 'PRD-000001'), 8_000_000);
     assert.equal(getCashBookNetPaisa(h), -320000);
 
-    // Delete Cash Purchase Return -> MUST succeed (not throw SQLITE_CONSTRAINT_CHECK on 'Purchase Return Reversal')
+    // Delete Cash Purchase Return -> MUST succeed (valid 'Return Reversal' source_module)
     const del = await deleteOwnerPurchaseReturn(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -604,7 +609,7 @@ test('QA-W4-10 (CRITICAL RED): deleteOwnerPurchaseReturn on a Cash Purchase Retu
   }
 });
 
-test('QA-W4-11 (CRITICAL RED): deleteOwnerParty must block deleting a Supplier with posted V2 Purchases or V2 Supplier Payments', async () => {
+test('QA-W4-11: deleteOwnerParty blocks deleting a Supplier with posted V2 Purchases or V2 Supplier Payments', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });
@@ -657,7 +662,7 @@ test('QA-W4-11 (CRITICAL RED): deleteOwnerParty must block deleting a Supplier w
   }
 });
 
-test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation across Sales, Purchases, Payments, Expenses, Finance, Bank Transfers, Cheques & Quotations', async () => {
+test('QA-W4-09: Full end-to-end running-shop business day conservation across Sales, Purchases, Payments, Expenses, Finance, Bank Transfers, Cheques & Quotations', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag', purchasePrice: '400', sellingPrice: '500' });
@@ -868,7 +873,7 @@ test('QA-W4-09 (GREEN): Full end-to-end running-shop business day conservation a
   }
 });
 
-test('QA-W4-12 (GREEN): Negative-stock V2 sale followed by restocking V2 purchase keeps stock and FIFO lot math clean', async () => {
+test('QA-W4-12: Negative-stock V2 sale followed by restocking V2 purchase keeps stock and FIFO lot math clean', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Sanitary Valve', unit: 'Pcs', purchasePrice: '200', sellingPrice: '300' });
