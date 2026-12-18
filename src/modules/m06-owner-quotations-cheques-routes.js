@@ -129,7 +129,7 @@ export function registerOwnerQuotationsChequesRoutes(
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
-      if (res.status === 'conflict' || res.status === 'insufficient-stock') {
+      if (res.status === 'conflict' || res.status === 'insufficient-stock' || res.status === 'session-required') {
         return c.json({ success: false, message: res.message }, 409);
       }
       return unavailable(c, 'Could not convert quotation to sale.');
@@ -169,6 +169,7 @@ export function registerOwnerQuotationsChequesRoutes(
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
+      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
       return unavailable(c, 'Could not create cheque.');
     } catch {
       return unavailable(c, 'Could not create cheque.');

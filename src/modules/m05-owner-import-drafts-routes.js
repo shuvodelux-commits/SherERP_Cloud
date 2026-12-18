@@ -187,6 +187,7 @@ export function registerOwnerImportDraftsRoutes(
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
       return unavailable(c, 'Could not update purchase draft status.');
     } catch {
       return unavailable(c, 'Could not update purchase draft status.');
