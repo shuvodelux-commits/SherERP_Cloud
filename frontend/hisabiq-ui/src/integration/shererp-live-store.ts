@@ -206,6 +206,7 @@ export interface SherErpHydratedSettings {
   readonly lowStockThreshold?: number;
   readonly defaultBankAccount?: string;
   readonly dayBookEditableDays?: number;
+  readonly requireCashSession?: boolean;
   readonly invoiceTemplate: string;
   readonly invoicePaper: 'A4' | '80 mm' | '58 mm' | 'Business Pad';
   readonly invoiceLanguage?: 'English' | 'English + Bangla' | 'Bangla';
@@ -1904,6 +1905,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
     defaultBankAccount: asString(sMap['Default Bank Account']) || '',
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
+    requireCashSession: parseBool(sMap['Require Cash Session'], false),
     invoiceTemplate: asString(parsedV2Design?.design ?? parsedProfile?.template ?? dMap['Invoice Template']) || 'Standard',
     invoicePaper,
     invoiceLanguage,
@@ -3575,12 +3577,15 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       notifySettingsSubscribers();
     }
   } else if (section === 'money') {
-    const moneyPatch: Record<string, string | number> = {};
+    const moneyPatch: Record<string, string | number | boolean> = {};
     if (typeof value.defaultBank === 'string' && value.defaultBank.trim()) {
       moneyPatch['Default Bank Account'] = value.defaultBank.trim();
     }
     if (typeof value.dayBookEditableDays === 'number' && Number.isFinite(value.dayBookEditableDays)) {
       moneyPatch['Day Book Editable Days'] = Math.max(0, Math.round(value.dayBookEditableDays));
+    }
+    if (typeof value.cashSession === 'boolean') {
+      moneyPatch['Require Cash Session'] = value.cashSession;
     }
     if (Object.keys(moneyPatch).length > 0) {
       sendOwnerWrite('/api/owner/settings', moneyPatch);
@@ -3593,11 +3598,25 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
           dayBookEditableDays: typeof moneyPatch['Day Book Editable Days'] === 'number'
             ? moneyPatch['Day Book Editable Days']
             : hydratedSettings.dayBookEditableDays,
+          requireCashSession: typeof moneyPatch['Require Cash Session'] === 'boolean'
+            ? moneyPatch['Require Cash Session']
+            : hydratedSettings.requireCashSession,
         };
         notifySettingsSubscribers();
       }
     }
   }
+}
+
+export async function deleteSherErpPurchaseReturn(
+  returnId: string,
+  reason = '',
+): Promise<{ ok: boolean; status: number; message?: string }> {
+  const res = await sendOwnerJsonRequest<{ deleteId?: string; returnId?: string }>(
+    '/api/owner/purchase-returns/delete',
+    { returnId, reason },
+  );
+  return { ok: res.ok, status: res.status, message: res.message };
 }
 
 // --- Tier 2: Products Master Status, Categories, Units & Lot Cost Correction ---

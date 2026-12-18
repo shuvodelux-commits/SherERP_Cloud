@@ -11,6 +11,8 @@ import {
   readOwnerSupplierPaymentsV2,
   voidOwnerSaleV2,
 } from '../db/m03-owner-full-transactions-v2.js';
+import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.js';
+import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.js';
 
 export function registerOwnerFullTransactionsV2Routes(
   app,
@@ -90,6 +92,21 @@ export function registerOwnerFullTransactionsV2Routes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (ctx.isStaff === true && ctx.staffSession && typeof body.invoiceId === 'string' && body.invoiceId.trim()) {
+        const saleRow = await ctx.scope.shopDb.prepare(
+          'SELECT sale_date FROM owner_v2_sales WHERE invoice_id = ? LIMIT 1',
+        ).bind(body.invoiceId.trim()).first().catch(() => null);
+        if (saleRow?.sale_date) {
+          const win = evaluateStaffDeleteWindow(ctx.staffSession, 'sales', saleRow.sale_date, dhakaTodayIso());
+          if (!win.allowed && win.reason === 'outside-delete-window') {
+            return c.json({
+              success: false,
+              code: 'STAFF_DELETE_WINDOW_DENIED',
+              message: 'Your role cannot void/delete a sale outside the configured delete window.',
+            }, 403);
+          }
+        }
+      }
       const res = await voidOwnerSaleV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,

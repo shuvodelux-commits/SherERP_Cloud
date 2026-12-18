@@ -22,6 +22,8 @@ import {
   updateOwnerSalesReturn,
   deleteOwnerSalesReturn,
 } from '../db/m03-owner-returns-edits.js';
+import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.js';
+import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.js';
 
 export function registerOwnerReturnsEditsRoutes(
   app,
@@ -138,6 +140,21 @@ export function registerOwnerReturnsEditsRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (ctx.isStaff === true && ctx.staffSession && typeof body.returnId === 'string' && body.returnId.trim()) {
+        const prRow = await ctx.scope.shopDb.prepare(
+          'SELECT return_date FROM owner_purchase_returns WHERE return_id = ? LIMIT 1',
+        ).bind(body.returnId.trim()).first().catch(() => null);
+        if (prRow?.return_date) {
+          const win = evaluateStaffDeleteWindow(ctx.staffSession, 'purchases', prRow.return_date, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: 'STAFF_DELETE_WINDOW_DENIED',
+              message: 'Your role cannot delete a purchase return outside the configured delete window.',
+            }, 403);
+          }
+        }
+      }
       const res = await deleteOwnerPurchaseReturn(ctx.scope, {
         token: ctx.token, ownerSubject: ctx.ownerSubject, returnId: body.returnId, reason: body.reason || '',
       });
@@ -294,6 +311,21 @@ export function registerOwnerReturnsEditsRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (ctx.isStaff === true && ctx.staffSession && typeof body.returnId === 'string' && body.returnId.trim()) {
+        const rbRow = await ctx.scope.shopDb.prepare(
+          'SELECT return_date FROM owner_return_batches WHERE batch_id = ? LIMIT 1',
+        ).bind(body.returnId.trim()).first().catch(() => null);
+        if (rbRow?.return_date) {
+          const win = evaluateStaffDeleteWindow(ctx.staffSession, 'returns', rbRow.return_date, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: 'STAFF_DELETE_WINDOW_DENIED',
+              message: 'Your role cannot delete a sales return outside the configured delete window.',
+            }, 403);
+          }
+        }
+      }
       const res = await deleteOwnerSalesReturn(ctx.scope, { token: ctx.token, ownerSubject: ctx.ownerSubject, returnId: body.returnId, reason: body.reason });
       return mapRes(c, res, { returnId: res.returnId, deleted: true, logId: res.logId }, 'Sales return delete unavailable.');
     } catch { return unavailable(c, 'Sales return delete unavailable.'); }
