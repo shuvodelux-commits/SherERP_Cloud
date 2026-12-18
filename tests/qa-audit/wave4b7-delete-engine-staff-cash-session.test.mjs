@@ -19,7 +19,12 @@ import {
   addOwnerFinanceTransaction,
 } from '../../src/db/m03-owner-expense-finance.js';
 import { receiveOwnerCustomerPayment } from '../../src/db/m03-owner-party-counter.js';
-import { addOwnerVendor, recordOwnerVendorEntry, createOwnerUser } from '../../src/db/m03-owner-staff-vendors.js';
+import {
+  addOwnerVendor,
+  recordOwnerVendorEntry,
+  addOwnerRole,
+  createOwnerUser,
+} from '../../src/db/m03-owner-staff-vendors.js';
 import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
 import {
   updateOwnerEditableRecord,
@@ -120,21 +125,33 @@ test('Wave 4B-7: DeleteEngine honors Require Cash Session = false across Cash ed
       payload: { category: 'Tea', amount: '75', paymentMethod: 'Cash', date: '2026-11-28' },
     });
     assert.equal(exp2.status, 'created');
+    const cashierRole = await addOwnerRole(h.scope, {
+      token: h.token,
+      payload: {
+        name: 'Cashier',
+        permissions: { expenses: { view: true, add: true, edit: true, delete: 'unlimited' } },
+      },
+    });
+    assert.equal(cashierRole.status, 'created');
     const staffUser = await createOwnerUser(h.scope, {
       token: h.token,
       payload: { name: 'Cashier One', mobile: '01799001122', role: 'Cashier', password: 'StrongPassword123!' },
     });
     assert.equal(staffUser.status, 'created');
-    const staffToken = 's'.repeat(64);
+    const staffToken = 'b'.repeat(64);
     const staffTokenHash = await hashOpaqueSessionToken(staffToken);
+    assert.ok(staffTokenHash);
     const now = Date.now();
     h.sqlite.prepare(`
-      INSERT INTO owner_staff_sessions(session_id, user_id, token_hash, auth_version, created_at_ms, expires_at_ms)
-      VALUES(?, ?, ?, 1, ?, ?)
-    `).run('STS-W4B7-1', staffUser.id, staffTokenHash, now, now + 3_600_000);
+      INSERT INTO owner_staff_sessions(
+        token_hash, shop_id, user_id, user_auth_version, role_name,
+        created_at_ms, last_activity_at_ms, expires_at_ms
+      )
+      VALUES(?, ?, ?, 1, ?, ?, ?, ?)
+    `).run(staffTokenHash, h.scope.shopId, staffUser.id, 'Cashier', now, now, now + 3_600_000);
     const staffScope = {
       ...h.scope,
-      staffSession: { userId: staffUser.id, authVersion: 1, role: 'Cashier' },
+      isStaff: true,
     };
     const staffDel = await deleteOwnerRecord(staffScope, {
       token: staffToken,
