@@ -120,7 +120,6 @@ async function readActiveBankAccounts(db) {
   }));
 }
 
-
 function cleanText(value, max = 160) {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return null;
@@ -140,6 +139,24 @@ async function hasTable(db, name) {
     `SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`
   ).bind(name).first();
   return row?.ok === 1;
+}
+
+/**
+ * Honors explicit `Require Cash Session = false` in Shop `settings` while
+ * preserving strict default-ON behavior when the setting has not been configured.
+ */
+async function isCashSessionRequired(db) {
+  try {
+    const row = await db.prepare(
+      'SELECT value FROM settings WHERE key = ? LIMIT 1',
+    ).bind('Require Cash Session').first();
+    if (!row) return true;
+    const raw = String(row.value ?? '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 async function authContext(scope, token) {
@@ -320,10 +337,14 @@ export async function addOwnerExpense(scope, { token, ownerSubject, payload } = 
   const expenseId = nextOwnerRecordId('EXP-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const desc = categoryName + (payeeName ? ' - ' + payeeName : '');
+  const requireCashSession = paymentMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
 
   const stmts = [];
   if (paymentMethod === 'Cash') {
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const sessionCond = requireCashSession
+      ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+      : '';
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_expenses(
@@ -333,7 +354,7 @@ export async function addOwnerExpense(scope, { token, ownerSubject, payload } = 
         )
         SELECT ?, ?, ?, ?, ?, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?, ?
         WHERE ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+          ${sessionCond}
         RETURNING expense_id
       `).bind(expenseId, date, categoryId, categoryName, payeeId, payeeName, amountPaisa, reference, notes, actorId, now, now, ...auth.bindings)
     );
@@ -614,10 +635,11 @@ export async function updateOwnerExpense(scope, { token, ownerSubject, expenseId
   const movesCash = (sameMethod && newMethod === 'Cash' && amountDelta !== 0) ||
     (!sameMethod && (oldMethod === 'Cash' || newMethod === 'Cash'));
   const needsNewBankCheck = newMethod === 'Bank' && (!sameMethod || amountDelta !== 0);
+  const requireCashSession = movesCash ? await isCashSessionRequired(auth.db) : false;
 
   const extraWhere = [];
   const extraBinds = [];
-  if (movesCash) {
+  if (movesCash && requireCashSession) {
     extraWhere.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   }
   if (needsNewBankCheck) {
@@ -712,7 +734,7 @@ export async function updateOwnerExpense(scope, { token, ownerSubject, expenseId
   if (results.some(r => r?.success !== true)) throw new Error('Expense update unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (movesCash) {
+    if (movesCash && requireCashSession) {
       const openSess = await auth.db.prepare(`SELECT 1 AS ok FROM owner_mvp_cash_sessions WHERE status='Open' LIMIT 1`).first();
       if (openSess?.ok !== 1) return { status: 'session-required', message: 'Start Day before updating a Cash expense.' };
     }
@@ -864,6 +886,9 @@ export async function addOwnerFinanceTransaction(scope, { token, ownerSubject, p
   const now = Date.now();
   const financeId = nextOwnerRecordId('FIN-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const requireCashSession = (!spec.isOpening && paymentMethod === 'Cash')
+    ? await isCashSessionRequired(auth.db)
+    : false;
 
   const personRoleGuard = `EXISTS(SELECT 1 FROM owner_finance_persons p
     WHERE p.person_id=? AND p.status='Active'
@@ -887,6 +912,9 @@ export async function addOwnerFinanceTransaction(scope, { token, ownerSubject, p
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
     const debitPaisa = spec.cashDirection === 'out' ? amountPaisa : 0;
     const creditPaisa = spec.cashDirection === 'in' ? amountPaisa : 0;
+    const sessionCond = requireCashSession
+      ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+      : '';
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_finance_transactions(
@@ -896,7 +924,7 @@ export async function addOwnerFinanceTransaction(scope, { token, ownerSubject, p
         )
         SELECT ?, ?, ?, ?, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?, ?
         WHERE ${auth.sql} AND ${personRoleGuard}
-          AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+          ${sessionCond}
         RETURNING finance_id
       `).bind(financeId, date, personId, roleType, txType, amountPaisa, reference, notes, actorId, now, now, ...auth.bindings, personId, roleType)
     );
@@ -978,7 +1006,7 @@ export async function addOwnerFinanceTransaction(scope, { token, ownerSubject, p
   if (!results[0]?.results?.length) {
     if (gateRow.person_ok === 0) return { status: 'not-found' };
     if (gateRow.role_ok === 0) return { status: 'invalid', message: 'Finance person does not hold the selected role.' };
-    if (!spec.isOpening && paymentMethod === 'Cash' && gateRow.session_ok === 0) {
+    if (!spec.isOpening && paymentMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before recording a Cash finance transaction.' };
     }
     if (!spec.isOpening && paymentMethod === 'Bank' && gateRow.bank_ok === 0) {
