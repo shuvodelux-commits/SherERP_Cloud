@@ -42,6 +42,7 @@ import {registerOwnerReturnsEditsRoutes} from './modules/m07-owner-returns-edits
 import {registerOwnerStaffVendorsRoutes} from './modules/m04-owner-staff-vendors-routes.js';
 import {registerOwnerDeleteEngineRoutes} from './modules/m08-owner-delete-engine-routes.js';
 import {registerOwnerPartiesRoutes} from './modules/m03-owner-parties-routes.js';
+import {registerOwnerR2BackupRoutes} from './modules/m12-owner-r2-backup-routes.js';
 import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.js';
 import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from './auth/m04-staff-rbac-policy.js';
 
@@ -545,6 +546,11 @@ registerOwnerPartiesRoutes(app,{
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
+registerOwnerR2BackupRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
 function purchaseError(c,status){
   if(status==='denied')return c.json({success:false,message:'Purchase Owner access denied.'},403);
   if(status==='session-required')return c.json({success:false,
@@ -892,6 +898,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...(c.env.OWNER_RETURNS_EDITS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{returnsEditsEnabled:true}:{}),
     ...(c.env.OWNER_STAFF_VENDORS_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{staffVendorsEnabled:true}:{}),
     ...(c.env.OWNER_DELETE_ENGINE_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{deleteEngineEnabled:true}:{}),
+    ...(c.env.OWNER_R2_BACKUP_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{r2BackupEnabled:true}:{}),
   }):denied(c);
 });
 

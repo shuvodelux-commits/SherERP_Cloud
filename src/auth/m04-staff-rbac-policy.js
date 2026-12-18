@@ -44,6 +44,7 @@ const MODULE_ALIASES = Object.freeze({
 
 const OWNER_ONLY_PREFIXES = Object.freeze([
   '/api/owner/auth/',
+  '/api/owner/backup/',
   '/api/owner/trusted-device',
   '/api/owner/quick-login',
   '/api/owner/support',
