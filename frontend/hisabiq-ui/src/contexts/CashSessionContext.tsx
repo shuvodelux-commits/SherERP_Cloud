@@ -267,7 +267,7 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
   const history = mode === 'preview' ? previewHistory
     : canView ? (current?.history ?? []).map(toHistoryRecord) : [];
   const startBlocked = mode === 'preview'
-    ? Boolean(previewLast && previewLast.businessDate === businessDate && previewLast.status === 'Closed')
+    ? integrationMode !== 'shererp' && Boolean(previewLast && previewLast.businessDate === businessDate && previewLast.status === 'Closed')
     : Boolean(day?.blockedByDate || day?.todaySession);
 
   const authority = (): CashAuthority => {
@@ -396,6 +396,7 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
         }
         store.start(authority(), {
           amount, counterpart, note, revision, operationId, businessDate,
+          allowMultipleSameDay: integrationMode === 'shererp',
           accounts: getFinancePreviewSnapshot().accounts.map(item => ({
             id: item.id, name: item.name, active: item.status === 'Active',
             drawer: item.id === 'acc-cash' || item.id === 'CASH_DRAWER',
