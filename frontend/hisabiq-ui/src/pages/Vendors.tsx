@@ -92,13 +92,13 @@ export function Vendors(){
  return <div className="mx-auto max-w-[1440px] min-w-0 space-y-3 sm:space-y-4" role="region" aria-label="Vendor module">
   <div className="hidden sm:block">
    <PageHeader title="Vendor" titleBn="ভেন্ডর লেনদেন"
-    description={liveMode?"Goods taken and given, purchases, settlement and ledger":"Goods taken and given, purchases, settlement and ledger · UI preview only"}
-    descriptionBn={liveMode?"পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব":"পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব · শুধু প্রিভিউ"}
-    actions={<><Button type="button" size="sm" variant="outline" onClick={()=>navigate("/app/vendors-v2"+(party?"?partyId="+encodeURIComponent(party.id):""))}>Try Vendor V2</Button><Button type="button" size="sm" onClick={()=>setEditing(null)}><Plus className="size-4"/> Add Vendor</Button></>}/>
+    description={liveMode?"Goods taken and given, purchases, settlement and ledger":"Goods taken and given, purchases, settlement and ledger · Demo"}
+    descriptionBn={liveMode?"পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব":"পণ্য নেওয়া-দেওয়া, দাম, পাওনা-দেনা ও হিসাব · ডেমো"}
+    actions={<><Button type="button" size="sm" variant="outline" onClick={()=>navigate("/app/vendors-v2"+(party?"?partyId="+encodeURIComponent(party.id):""))}>Vendor Ledger</Button><Button type="button" size="sm" onClick={()=>setEditing(null)}><Plus className="size-4"/> Add Vendor</Button></>}/>
   </div>
   <div className="flex items-center justify-between gap-2 sm:hidden">
    <h1 className="text-lg font-semibold text-ink">Vendor <span className="font-bn text-sm font-normal text-ink-500">· ভেন্ডর লেনদেন</span></h1>
-   <div className="flex gap-2"><Button type="button" size="sm" variant="outline" onClick={()=>navigate("/app/vendors-v2"+(party?"?partyId="+encodeURIComponent(party.id):""))}>V2</Button><Button type="button" size="sm" variant="outline" onClick={()=>setEditing(null)}><Plus className="size-4"/> Add Vendor</Button></div>
+   <div className="flex gap-2"><Button type="button" size="sm" variant="outline" onClick={()=>navigate("/app/vendors-v2"+(party?"?partyId="+encodeURIComponent(party.id):""))}>Ledger</Button><Button type="button" size="sm" variant="outline" onClick={()=>setEditing(null)}><Plus className="size-4"/> Add Vendor</Button></div>
   </div>
   {party&&<button type="button" aria-label="Choose Vendor" aria-haspopup="dialog" aria-expanded={vendorPickerOpen}
    onClick={()=>setVendorPickerOpen(true)}

@@ -97,9 +97,9 @@ export function GlobalSearchBox(){
        <span className={'block truncate text-xs '+(selected===index?'text-ink':'text-ink-500')} style={{color:selected===index?'var(--ink)':'var(--ink-500)'}}>{item.helper}</span></span>
       <span className="shrink-0 text-[10px] text-ink-500">{item.kind}</span>
       <ArrowUpRight className="size-3.5 shrink-0 text-ink-400" aria-hidden="true"/>
-     </button>):<p role="status" className="px-3 py-5 text-sm text-ink-500">{connected?text("Live search connects in Phase 6. Preview data is hidden.","লাইভ খোঁজা ফেজ ৬-এ যুক্ত হবে। প্রিভিউ ডেটা বন্ধ আছে।"):text("No matching records. Try fewer words.","কোনো ফল পাওয়া যায়নি। অন্যভাবে খুঁজুন।")}</p>}
+     </button>):<p role="status" className="px-3 py-5 text-sm text-ink-500">{text("No matching records. Try fewer words.","কোনো ফল পাওয়া যায়নি। অন্যভাবে খুঁজুন।")}</p>}
    </div>
-   <div className="border-t border-border px-3 py-2 text-[11px] text-ink-500">{connected?text('Connected mode · Preview records disabled','লাইভ মোড · প্রিভিউ ডেটা বন্ধ'):text('Preview search · Only records and modules you can access','নমুনা খোঁজা · শুধু আপনার অনুমতির তথ্য দেখাবে')}</div>
+   <div className="border-t border-border px-3 py-2 text-[11px] text-ink-500">{text('Search records and pages you can access','আপনার অনুমতির তথ্য ও পাতা খুঁজুন')}</div>
   </div>}
  </div>;
 }

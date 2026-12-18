@@ -1168,7 +1168,7 @@ export function Sales() {
     setReturnRefundMethod('Cash');
     setReturnRefundAccount('');
     chooseTab('returns');
-    toast.success(text('Return saved in this preview session','এই প্রিভিউ সেশনে ফেরত রাখা হয়েছে'), { description: `${taka(returnAmount)} · ${returnSettlement}` });
+    toast.success(liveMode ? text('Return saved','ফেরত সংরক্ষিত হয়েছে') : text('Return recorded','ফেরত রাখা হয়েছে'), { description: `${taka(returnAmount)} · ${returnSettlement}` });
   };
 
   const renderReturnActions = (item: SalesReturn) => (
@@ -1672,7 +1672,7 @@ export function Sales() {
                     <Button data-erp-workflow-action="complete" className="h-12 px-4 text-[15px] font-semibold" disabled={!includesBundleReturn&&returnIssues.length>0} onClick={() => completeReturn(false)}><CornerUpLeft className="size-4" /> {includesBundleReturn?
                       text('Preview return only','শুধু ফেরত প্রিভিউ'):sl('Complete return')}</Button>
                     {!includesBundleReturn&&returnIssues.length>0&&<p role="alert" className="text-xs text-danger sm:col-span-3">{text('Check the remaining return quantity and original serials. A historical net refund allocation is required.','অবশিষ্ট ফেরত পরিমাণ ও আগের সিরিয়াল যাচাই করুন। আগের ফেরত মূল্যের তথ্য প্রয়োজন।')}</p>}
-                    {!includesBundleReturn&&<p role="note" className="text-xs text-ink-500 sm:col-span-3">{text('Historical net price only. This session preview does not post refunds, stock or ledger entries.','শুধু আগের বিক্রির মূল্য। এই সেশনের প্রিভিউতে টাকা ফেরত, স্টক বা খাতায় জমা হবে না।')}</p>}
+                    {!includesBundleReturn&&!liveMode&&<p role="note" className="text-xs text-ink-500 sm:col-span-3">{text('Historical net price only. Sample mode does not post refunds, stock or ledger entries.','শুধু আগের বিক্রির মূল্য। নমুনা মোডে টাকা ফেরত, স্টক বা খাতায় জমা হয় না।')}</p>}
                     {includesBundleReturn&&<p role="note" className="text-xs text-warning sm:col-span-3">
                       {text('Bundle returns are preview only: no refund, invoice status, credit or stock is changed. Mixed ordinary items are also not submitted.',
                         'প্যাকেজ ফেরত শুধু প্রিভিউ: টাকা, বিল, জমা বা স্টক বদলাবে না। সঙ্গে থাকা অন্য পণ্যও জমা হবে না।')}
@@ -2004,7 +2004,7 @@ export function Sales() {
           <DialogHeader>
             <DialogTitle>{text('Void invoice', 'বিল বাতিল করুন')} · {voidTarget?.invoice}</DialogTitle>
             <DialogDescription>
-              {text('Reverses stock and customer due for this V2 invoice and records an audit event.', 'এই বিলের স্টক ও ক্রেতার বকেয়া উল্টে দেওয়া হবে এবং অডিট লগে সংরক্ষিত হবে।')}
+              {text('Reverses stock and customer due for this invoice and saves an audit history entry.', 'এই বিলের স্টক ও ক্রেতার বকেয়া উল্টে দেওয়া হবে এবং অডিট লগে সংরক্ষিত হবে।')}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-2">

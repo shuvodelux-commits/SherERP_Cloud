@@ -131,7 +131,7 @@ function ConnectedSettingsContent({ section, embedded = false }: { section: stri
             </Link>;
           })}
           <p className="px-2 text-[11px] text-ink-500">
-            Additional settings sections connect in upcoming phases.
+            More settings options are coming soon.
           </p>
         </nav>
         {embedded ? (

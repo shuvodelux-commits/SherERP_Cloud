@@ -227,8 +227,8 @@ export function Daybook() {
         title="Daybook"
         showModuleSettings={false}
         titleBn="দৈনিক লেনদেন"
-        description="Money in and money out · টাকা আসা–যাওয়া. UI preview; review changes at the source."
-        descriptionBn="টাকা আসা-যাওয়ার হিসাব। শুধু প্রিভিউ; সংশোধনের জন্য মূল লেনদেনে যান।"
+        description={liveMode ? 'Daily money in and out. Open any entry to view or edit.' : 'Daily money in and out · Sample data.'}
+        descriptionBn={liveMode ? 'দৈনিক টাকা আসা-যাওয়ার হিসাব। বিস্তারিত বা সংশোধনের জন্য মূল লেনদেন খুলুন।' : 'টাকা আসা-যাওয়ার হিসাব · নমুনা তথ্য।'}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <AnimatedSegmentedSwitch

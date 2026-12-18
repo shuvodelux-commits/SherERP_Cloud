@@ -171,7 +171,7 @@ export const SMS_PROVIDER_OPTIONS: readonly SmsProviderOption[] = Object.freeze(
     name: 'SSL Wireless (BD)',
     region: 'Bangladesh',
     maskingSupport: 'Masking & Non-Masking',
-    note: 'Enterprise BD SMS gateway (API Token + SID will bind on Cloudflare Workers).',
+    note: 'Enterprise Bangladesh SMS gateway with API Token and SID masking support.',
   },
   {
     id: 'bulksmsbd',
@@ -199,7 +199,7 @@ export const SMS_PROVIDER_OPTIONS: readonly SmsProviderOption[] = Object.freeze(
     name: 'Custom HTTP SMS Gateway',
     region: 'Custom',
     maskingSupport: 'Configurable',
-    note: 'Connect any REST SMS provider later via Worker secret configuration.',
+    note: 'Connect any supported REST SMS provider with server-side credentials.',
   },
 ]);
 

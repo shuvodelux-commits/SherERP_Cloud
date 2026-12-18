@@ -404,7 +404,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
             {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">{mode === 'purchase' ? 'ক্রয়' : 'খরচ'}</span>}
           </DialogTitle>
           <DialogDescription>
-            {expense?.ref ?? nextRef} · {text('UI preview. Cash and ledger posting require backend integration.','শুধু প্রিভিউ। ক্যাশ ও খাতায় আসল লেনদেনের জন্য সার্ভার সংযোগ দরকার।')}
+            {expense?.ref ?? nextRef}{!isSherErpLiveModeActive() && ` · ${text('Sample mode — changes stay in this browser.', 'নমুনা মোড — পরিবর্তন শুধু এই ব্রাউজারে থাকবে।')}`}
           </DialogDescription>
         </DialogHeader>
 

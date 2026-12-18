@@ -75,7 +75,7 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
       next ? 'Offline selling enabled on this browser' : 'Offline selling paused on this browser',
       {
         description: next
-          ? 'POS sales and receipts will queue in local IndexedDB if internet drops and sync FIFO on reconnect.'
+          ? 'POS sales and receipts save on this device if internet drops and sync automatically in order on reconnect.'
           : 'This browser will require an active internet connection for new POS writes.',
       },
     );
@@ -95,7 +95,7 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
       } else if (res.conflictCount > 0) {
         toast.error(`${res.conflictCount} queued operation(s) need review below.`);
       } else if (res.syncedCount > 0) {
-        toast.success(`${res.syncedCount} offline operation(s) synced to SherERP D1.`);
+        toast.success(`${res.syncedCount} offline operation(s) synced to cloud.`);
       } else {
         toast.success('All offline records are up to date.');
       }
@@ -134,7 +134,7 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
               {enabled ? 'Offline selling is ready on this browser' : 'Offline selling is paused'}
             </p>
             <p className="text-xs text-ink-500">
-              {snap.isOnline ? 'Connected to SherERP Cloud' : 'Offline mode active — queueing safe POS & payment writes locally'}
+              {snap.isOnline ? 'Connected to HisabIQ Cloud' : 'Offline mode active — saving POS & payment entries on this device'}
               {snap.lastSyncedAtMs ? ` · Last synced ${dhakaTime(new Date(snap.lastSyncedAtMs).toISOString())}` : ''}
             </p>
           </div>
@@ -156,10 +156,10 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
       </section>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Waiting to sync" value={snap.pendingCount} tone={snap.pendingCount ? 'warning' : 'neutral'} hint={snap.pendingCount ? 'Replays FIFO on reconnect' : 'All changes uploaded'} />
+        <StatTile label="Waiting to sync" value={snap.pendingCount} tone={snap.pendingCount ? 'warning' : 'neutral'} hint={snap.pendingCount ? 'Syncs in order on reconnect' : 'All changes uploaded'} />
         <StatTile label="Products cached" value={lakhGroup(liveProducts.length, 0)} hint="Available for offline POS" />
         <StatTile label="Conflicts" value={snap.conflictCount} tone={snap.conflictCount ? 'danger' : 'success'} hint={snap.conflictCount ? 'Needs owner decision' : 'No sync conflicts'} />
-        <StatTile label="Connection" value={snap.isOnline ? 'Online' : 'Offline'} tone={snap.isOnline ? 'success' : 'warning'} hint={snap.pausedForAuth ? 'Sign-in required' : 'IndexedDB outbox active'} />
+        <StatTile label="Connection" value={snap.isOnline ? 'Online' : 'Offline'} tone={snap.isOnline ? 'success' : 'warning'} hint={snap.pausedForAuth ? 'Sign-in required' : 'Offline sync ready'} />
       </div>
 
       {conflicts.length > 0 && (

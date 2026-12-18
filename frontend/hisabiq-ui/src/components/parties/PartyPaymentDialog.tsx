@@ -88,7 +88,7 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
   return <Dialog open={open} onOpenChange={value=>!value&&onClose()}>
     <DialogContent role="dialog" aria-modal="true" aria-label={text("Party payment","পক্ষের পেমেন্ট")} className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
       <DialogHeader><DialogTitle>{text(action,relationship==='Customer'?'ক্রেতার টাকা নিন':'সরবরাহকারীকে টাকা দিন')} {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">পেমেন্ট</span>}</DialogTitle>
-        <DialogDescription>{text('Record a verified split payment in this browser preview. No bank transfer or real accounting posting occurs.','টাকার মাধ্যম মিলিয়ে নমুনা পেমেন্ট লিখুন। আসল ব্যাংক বা ERP খাতায় টাকা সরবে না।')}</DialogDescription>
+        <DialogDescription>{text('Record a full or split payment across Cash, Bank, or Mobile Banking.','ক্যাশ, ব্যাংক বা মোবাইল ব্যাংকিংয়ে সম্পূর্ণ বা আংশিক পেমেন্ট লিখুন।')}</DialogDescription>
       </DialogHeader>
       <div className="min-w-0 space-y-4 text-sm">
         <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-ink-50 p-3">

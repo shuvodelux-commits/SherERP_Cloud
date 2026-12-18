@@ -57,7 +57,7 @@ function toActivityEntry(ev: SherErpHydratedAuditEvent): ActivityEntry {
     summary: ev.summary || `${ev.source} · ${ev.action}`,
     before: ev.before,
     after: ev.after,
-    device: ev.device || 'SherERP Cloud',
+    device: ev.device || 'HisabIQ Cloud',
     level: mapAuditLevel(ev.action, ev.summary),
   };
 }
@@ -194,7 +194,7 @@ export function ActivityPage({ canView }: { canView: boolean }) {
         </div>
         <ol className="mt-2 divide-y divide-ink-100">
           {rows.map((r) => (
-            <ActivityRow key={r.id} entry={r} name={name(r.personId)} role={sec.person(r.personId)?.role ?? ''} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} onPerson={() => setPersonId(r.personId)} onOpenRecord={() => setNotice('This record link is a sample. Open-record navigation will be connected only after Phase 2 approval.')} />
+            <ActivityRow key={r.id} entry={r} name={name(r.personId)} role={sec.person(r.personId)?.role ?? ''} open={open === r.id} onToggle={() => setOpen(open === r.id ? null : r.id)} onPerson={() => setPersonId(r.personId)} onOpenRecord={() => setNotice('Sample record — open live records from your shop workspace.')} />
           ))}
         </ol>
         {rows.length === 0 && <p className="px-4 py-10 text-center text-[13px] text-ink-500">Nothing matches these filters. Try “Last 7 days”.</p>}

@@ -176,14 +176,14 @@ export function BankEntryTab({ variant = 'accounts', initialAccountId }: { varia
 
       {!connected && inCounter && (
         <div role="status" className="rounded-md border border-warning/30 bg-warning/5 px-3 py-2 text-[12px] text-ink-700">
-          <strong>{text('UI Preview · Read only','শুধু দেখার নমুনা')}</strong>
-          <p className="mt-1">{text('Sample bank accounts are shown. Recording is disabled until the authenticated BanijjIQ bank API is connected.','ব্যাংক API সংযুক্ত না থাকলে আসল এন্ট্রি করা যাবে না।')}</p>
+          <strong>{text('Read only','শুধু দেখার জন্য')}</strong>
+          <p className="mt-1">{text('Sign in to your shop account to record bank entries.','ব্যাংক এন্ট্রি করতে আপনার দোকানের অ্যাকাউন্টে সাইন ইন করুন।')}</p>
           {loadError && <p className="mt-1 text-[11px] text-ink-400">{loadError}</p>}
         </div>
       )}
       {requiresSession && (
         <div role="status" className="rounded-md border border-warning/30 bg-warning/5 px-3 py-2 text-[12px] text-ink-700">
-          {text('An active POS Cash Session is required by the current bank API. Start Day in POS before recording.','ব্যাংক এন্ট্রির আগে POS থেকে Start Day করুন।')}
+          {text('Start a Cash Session in POS before recording bank entries.','ব্যাংক এন্ট্রির আগে POS থেকে ক্যাশ সেশন শুরু করুন।')}
         </div>
       )}
 

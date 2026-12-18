@@ -145,22 +145,22 @@ export function VendorV2(){
      <PurchaseEditor key={party.id} initialSupplierId={party.id} lockedSupplierId={party.id} embedded onCompleted={()=>{setPurchaseRevision(n=>n+1);openEditor(null);}} onCancel={()=>openEditor(null)}/></div>:
     <VendorV2Cart key={party.id+editor} partyId={party.id} partyName={party.name} mode={editor}
      onDirtyChange={setDirty} onCancel={()=>openEditor(null)}
-     onSaved={()=>{setEditor(null);setDirty(false);setTab(editor==='given'?'given':'taken');toast.success(liveMode?'Vendor goods memo saved':'Vendor goods memo saved in UI preview');}}/>
+     onSaved={()=>{setEditor(null);setDirty(false);setTab(editor==='given'?'given':'taken');toast.success('Vendor goods memo saved');}}/>
    }
   </>:<>
   <div className="hidden sm:block">
-   <PageHeader compact title="Vendor V2" titleBn="ভেন্ডর লেনদেন"
-    description={liveMode?"Goods taken, given and settled":"Goods taken, given and settled · UI preview only"}
+   <PageHeader compact title="Vendor Ledger" titleBn="ভেন্ডর লেনদেন"
+    description={liveMode?"Goods taken, given and settled":"Goods taken, given and settled · Demo"}
     actions={<div className="flex items-center gap-2">
-     <Button type="button" variant="outline" size="sm" onClick={()=>navigate('/app/vendors'+(party?'?partyId='+encodeURIComponent(party.id):''))}>Vendor V1</Button>
+     <Button type="button" variant="outline" size="sm" onClick={()=>navigate('/app/vendors'+(party?'?partyId='+encodeURIComponent(party.id):''))}>Classic View</Button>
      <Button type="button" size="sm" onClick={()=>setEditingParty(null)}><Plus className="size-4"/> Add Vendor</Button>
     </div>}/>
   </div>
-  <div className="flex flex-wrap items-start justify-between gap-2 sm:hidden" aria-label="Vendor V2 mobile page heading">
-   <div className="min-w-0"><h1 className="text-lg font-semibold text-ink">Vendor V2</h1>
+  <div className="flex flex-wrap items-start justify-between gap-2 sm:hidden" aria-label="Vendor ledger mobile page heading">
+   <div className="min-w-0"><h1 className="text-lg font-semibold text-ink">Vendor Ledger</h1>
     <p className="font-bn text-xs text-ink-500">ভেন্ডর লেনদেন</p></div>
    <div className="flex items-center gap-1.5">
-    <Button size="sm" variant="outline" aria-label="Vendor V1" onClick={()=>navigate('/app/vendors'+(party?'?partyId='+encodeURIComponent(party.id):''))}>V1</Button>
+    <Button size="sm" variant="outline" aria-label="Classic View" onClick={()=>navigate('/app/vendors'+(party?'?partyId='+encodeURIComponent(party.id):''))}>Classic</Button>
     <Button size="sm" onClick={()=>setEditingParty(null)}><Plus className="size-4"/> Vendor</Button>
    </div>
   </div>

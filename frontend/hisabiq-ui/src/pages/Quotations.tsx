@@ -76,7 +76,7 @@ function QuotationEditor({open,original,onClose}:{
   setError('');
   try{
    const saved=saveQuote(draft,original?.id);
-   toast.success(ql(original?'Quotation revised':'Quotation created'),{description:saved.number+' · UI preview only'});
+   toast.success(ql(original?'Quotation revised':'Quotation created'),{description:saved.number});
    onClose();
   }catch(e){setError(ql(e instanceof Error?e.message:'Cannot save quotation.'));}
  };
@@ -255,7 +255,7 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
      </>}
     {onConvertToSale && !quote.convertedInvoiceId && (quote.status==='Accepted'||quote.status==='Sent') && (
       <Button size="sm" disabled={converting} data-quotation-convert-sale={quote.id} onClick={()=>onConvertToSale(quote)}>
-        {converting ? 'Converting…' : 'Convert to Sale (V2)'}
+        {converting ? 'Converting…' : 'Convert to Sale'}
       </Button>
     )}
     {quote.convertedInvoiceId && (
@@ -289,7 +289,7 @@ export function Quotations(){
  const create=()=>{setEditing(null);setEditorOpen(true);};
  const edit=(q:Quotation)=>{setDetailId(null);setEditing(q);setEditorOpen(true);};
  const duplicate=(q:Quotation)=>{try{const copy=duplicateQuote(q.id);setDetailId(copy.id);toast.success(ql('Quotation duplicated as draft'));}catch(e){toast.error(String(e));}};
- const transition=(q:Quotation,to:QuoteStatus)=>{try{changeQuoteStatus(q.id,to);toast.success(ql('Quotation marked')+' '+ql(to)+(isSherErpLiveModeActive()?'':' · '+ql('UI preview only')));}catch(e){toast.error(e instanceof Error?e.message:String(e));}};
+ const transition=(q:Quotation,to:QuoteStatus)=>{try{changeQuoteStatus(q.id,to);toast.success(ql('Quotation marked')+' '+ql(to));}catch(e){toast.error(e instanceof Error?e.message:String(e));}};
  const [deleteError,setDeleteError]=useState('');
  const [converting,setConverting]=useState(false);
  const convertToSale=(q:Quotation)=>{
@@ -310,14 +310,14 @@ export function Quotations(){
  const totalValue=quotes.reduce((sum,q)=>sum+quoteTotal(q),0);
  const openCount=quotes.filter(q=>['Draft','Sent'].includes(quoteDisplayStatus(q))).length;
  const quotationSummary=[
-    [ql('Total quotations'),String(quotes.length),ql('All preview quotes')],
+    [ql('Total quotations'),String(quotes.length),ql('All quotations')],
     [ql('Open quotations'),String(openCount),ql('Draft or sent')],
     [ql('Accepted'),String(quotes.filter(q=>q.status==='Accepted').length),ql('Customer-approved')],
     [ql('Quoted value'),taka(totalValue),ql('No revenue posted')]
    ];
  return <div className="sales-mobile-page mx-auto max-w-[1440px] space-y-4">
   <div className="sales-mobile-header"><PageHeader title="Quotations" titleBn="মূল্য প্রস্তাব"
-    description={ql("Create price estimates, track customer approval and print professional quotes · UI preview only.")}
+    description={ql("Create price estimates, track customer approval and print professional quotes.")}
     actions={<Button size="sm" onClick={create}><Plus className="size-4"/> {ql("New quotation")}</Button>}/></div>
   {isMobile ? <SalesMobileSummary primary={[0,3]} items={quotationSummary.map(([label,value,helper])=>({label,value,helper}))} /> : (<div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
    {quotationSummary.map(([label,value,sub])=><div key={label} className="rounded-xl border border-border bg-card px-4 py-3 shadow-card">

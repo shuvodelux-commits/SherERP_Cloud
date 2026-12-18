@@ -1023,8 +1023,8 @@ export function ConnectedPosWorkspace() {
       <PageHeader
         title={text('POS / New Sale', 'পিওএস / নতুন বিক্রি')}
         description={text(
-          'Live Cloudflare Worker POS · Atomic stock, double-entry journal & split payments',
-          'লাইভ পিওএস · তাৎক্ষণিক স্টক, ডাবল-এন্ট্রি জার্নাল ও স্প্লিট পেমেন্ট',
+          'Fast POS billing with instant stock updates & split payments',
+          'দ্রুত পিওএস বিলিং, তাৎক্ষণিক স্টক ও স্প্লিট পেমেন্ট',
         )}
         actions={
           <div className="flex flex-wrap items-center gap-2">
