@@ -49,7 +49,7 @@ import { ConnectedPurchaseDraftsPanel } from '../components/purchases/ConnectedP
 import { purchaseMoney, purchaseSettlement, purchaseVisibleState, type IdentityBoundPurchaseState } from '../integration/purchases-read-model.ts';
 import { readReturnablePurchase, type ReturnablePurchaseEnvelope } from '../integration/returns.ts';
 import { readPurchaseReturnHistory, type ServerPurchaseReturnHistory } from '../integration/purchase-return-history.ts';
-import { deleteSherErpRecordByModule, isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
+import { deleteSherErpPurchaseReturn, deleteSherErpRecordByModule, isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 
 type Tab = 'purchases' | 'return' | 'return-history';
 
@@ -686,9 +686,13 @@ function PreviewPurchases() {
   const [deleteTarget, setDeleteTarget] = useState<Purchase | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [deleteReturnTarget, setDeleteReturnTarget] = useState<{ id: string; purchase: string } | null>(null);
+  const [deleteReturnReason, setDeleteReturnReason] = useState('');
+  const [deletingReturn, setDeletingReturn] = useState(false);
+  const [deletedReturnIds, setDeletedReturnIds] = useState<string[]>([]);
   const [mobileMenuPurchase, setMobileMenuPurchase] = useState<Purchase | null>(null);
   const [events,setEvents]=useState(availablePurchaseEvents);
-  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)];
+  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)].filter(item => !deletedReturnIds.includes(item.id));
   const [historySource,setHistorySource]=useState<Purchase|null>(null);
   const position=(p:Purchase)=>purchasePosition(p,events);
   const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(liveMode?text('Purchase updated','ক্রয় হালনাগাদ হয়েছে'):text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),liveMode?undefined:{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
@@ -1053,9 +1057,18 @@ function PreviewPurchases() {
                     </TableCell>
                     <TableCell className="py-2 pr-4 text-right font-medium">{taka(item.amount)}</TableCell>
                     <TableCell>
-                      {!liveMode ? (
+                      {liveMode ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          data-delete-purchase-return={item.id}
+                          onClick={() => { setDeleteReturnReason(''); setDeleteReturnTarget({ id: item.id, purchase: item.purchase }); }}
+                        >
+                          <Trash2 className="size-3.5" /> {text('Delete', 'মুছুন')}
+                        </Button>
+                      ) : (
                         <RowActionMenu label={text('Actions for','কাজ')+' '+item.id}>{()=> <SourceDeleteAction reason="Purchase return reversal is not connected. Supplier credit/refund allocations and stock must be reviewed together."/>}</RowActionMenu>
-                      ) : null}
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -1172,6 +1185,54 @@ function PreviewPurchases() {
               }}
             >
               {deleting ? text('Deleting…', 'বাতিল হচ্ছে…') : text('Confirm delete', 'বাতিল নিশ্চিত করুন')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!deleteReturnTarget} onOpenChange={open => { if (!open && !deletingReturn) setDeleteReturnTarget(null); }}>
+        <DialogContent role="dialog" aria-modal="true" className="max-w-md space-y-4">
+          <DialogHeader>
+            <DialogTitle>{text('Delete / reverse purchase return', 'ক্রয় ফেরত বাতিল করুন')} · {deleteReturnTarget?.id}</DialogTitle>
+            <DialogDescription>
+              {text(
+                'Reverses this purchase return, restores product stock and supplier balance, and records an audit entry.',
+                'এই ক্রয় ফেরত বাতিল করা হবে, পণ্যের স্টক ও সরবরাহকারীর হিসাব সমন্বয় হবে এবং অডিট লগে সংরক্ষিত হবে।',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-ink-700" htmlFor="purchase-delete-return-reason">
+              {text('Reason (optional)', 'কারণ (ঐচ্ছিক)')}
+            </label>
+            <Input
+              id="purchase-delete-return-reason"
+              value={deleteReturnReason}
+              onChange={e => setDeleteReturnReason(e.target.value)}
+              placeholder={text('e.g. Entered by mistake', 'যেমন: ভুল করে এন্ট্রি হয়েছে')}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" disabled={deletingReturn} onClick={() => setDeleteReturnTarget(null)}>{text('Cancel', 'বাতিল')}</Button>
+            <Button
+              variant="destructive"
+              disabled={deletingReturn}
+              onClick={async () => {
+                if (!deleteReturnTarget) return;
+                const target = deleteReturnTarget;
+                setDeletingReturn(true);
+                const res = await deleteSherErpPurchaseReturn(target.id, deleteReturnReason.trim());
+                setDeletingReturn(false);
+                if (!res.ok) {
+                  toast.error(res.message || text('Could not delete purchase return', 'ক্রয় ফেরত বাতিল করা যায়নি'));
+                  return;
+                }
+                setDeletedReturnIds(ids => [...ids, target.id]);
+                setDeleteReturnTarget(null);
+                setDeleteReturnReason('');
+                toast.success(text(`Deleted purchase return ${target.id}`, `${target.id} ক্রয় ফেরত বাতিল হয়েছে`));
+              }}
+            >
+              {deletingReturn ? text('Deleting…', 'বাতিল হচ্ছে…') : text('Confirm delete', 'বাতিল নিশ্চিত করুন')}
             </Button>
           </DialogFooter>
         </DialogContent>

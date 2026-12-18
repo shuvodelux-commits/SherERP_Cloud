@@ -149,6 +149,9 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   if (live.defaultBankAccount) {
     next.sections.money.defaultBank = live.defaultBankAccount;
   }
+  if (typeof live.requireCashSession === 'boolean') {
+    next.sections.money.cashSession = live.requireCashSession;
+  }
 
   next.sections.invoices.paper = live.invoicePaper === 'Business Pad' ? 'A4' : live.invoicePaper;
   next.sections.invoices.footer = footer;

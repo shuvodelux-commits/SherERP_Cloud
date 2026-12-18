@@ -803,6 +803,7 @@ export function Sales() {
   const [voidTarget, setVoidTarget] = useState<SalesInvoice | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [deleteReturnTarget, setDeleteReturnTarget] = useState<SalesReturn | null>(null);
+  const [returnCautions, setReturnCautions] = useState<string[] | null>(null);
   const [deleteReturnReason, setDeleteReturnReason] = useState('');
   const liveMode = isSherErpLiveModeActive();
   const isMobile = useMediaQuery('(max-width: 767px)');
@@ -1057,7 +1058,7 @@ export function Sales() {
     toast.success(sl('Customer credit refunded'), { description: `${credit.customer} · ${taka(amount)}${account.trim() ? ` · ${account.trim()}` : ''}` });
   };
 
-  const completeReturn = () => {
+  const completeReturn = (confirmed = false) => {
     if (!returnInvoiceIds.length) {
       toast.error(sl('Select invoice items and enter return quantity'));
       return;
@@ -1074,6 +1075,33 @@ export function Sales() {
     }
     if(returnAmount<=0||!Number.isFinite(returnAmount)){toast.error(sl('Select invoice items and enter return quantity'));return;}
     const selected = selectedReturnInvoices;
+    if (!confirmed) {
+      const cautions: string[] = [];
+      for (const inv of selected) {
+        if (inv.total > 0 && inv.due >= inv.total) {
+          cautions.push(text(
+            `Invoice ${inv.invoice} has full due (${taka(inv.due)}). Do you want to continue return?`,
+            `বিল ${inv.invoice} সম্পূর্ণ বাকি আছে (${taka(inv.due)})। আপনি কি ফেরত চালিয়ে যেতে চান?`,
+          ));
+        } else if (inv.due > 0 && inv.paid > 0) {
+          cautions.push(text(
+            `Invoice ${inv.invoice} has partial due (${taka(inv.due)} due, ${taka(inv.paid)} paid). Do you want to continue return?`,
+            `বিল ${inv.invoice} আংশিক বাকি আছে (${taka(inv.due)} বাকি, ${taka(inv.paid)} পরিশোধ)। আপনি কি ফেরত চালিয়ে যেতে চান?`,
+          ));
+        }
+        if ((inv.payments?.length ?? 0) > 1) {
+          cautions.push(text(
+            `Invoice ${inv.invoice} used split payments (${inv.payments!.length} methods). Confirm refund allocation before continuing.`,
+            `বিল ${inv.invoice}-এ একাধিক পেমেন্ট পদ্ধতি ব্যবহার হয়েছে। এগিয়ে যাওয়ার আগে ফেরতের হিসাব নিশ্চিত করুন।`,
+          ));
+        }
+      }
+      if (cautions.length > 0) {
+        setReturnCautions(cautions);
+        return;
+      }
+    }
+    setReturnCautions(null);
     const customerId=selected.find(invoice=>invoice.partyId)?.partyId;
     const newReturn: SalesReturn = {
       id: `RTN-${String(15 + returns.length - seedReturns.length).padStart(6, '0')}`,
@@ -1641,7 +1669,7 @@ export function Sales() {
                       <p className="text-[11px] text-ink-400">{sl('Return amount')}</p>
                       <p className="text-base font-semibold text-ink">{includesBundleReturn&&selectedBundlePlans.some(p=>p.refundEstimate===null)?text('Pending historical price','আগের মূল্য যাচাই বাকি'):taka(returnAmount)}</p>
                     </div>
-                    <Button data-erp-workflow-action="complete" className="h-12 px-4 text-[15px] font-semibold" disabled={!includesBundleReturn&&returnIssues.length>0} onClick={completeReturn}><CornerUpLeft className="size-4" /> {includesBundleReturn?
+                    <Button data-erp-workflow-action="complete" className="h-12 px-4 text-[15px] font-semibold" disabled={!includesBundleReturn&&returnIssues.length>0} onClick={() => completeReturn(false)}><CornerUpLeft className="size-4" /> {includesBundleReturn?
                       text('Preview return only','শুধু ফেরত প্রিভিউ'):sl('Complete return')}</Button>
                     {!includesBundleReturn&&returnIssues.length>0&&<p role="alert" className="text-xs text-danger sm:col-span-3">{text('Check the remaining return quantity and original serials. A historical net refund allocation is required.','অবশিষ্ট ফেরত পরিমাণ ও আগের সিরিয়াল যাচাই করুন। আগের ফেরত মূল্যের তথ্য প্রয়োজন।')}</p>}
                     {!includesBundleReturn&&<p role="note" className="text-xs text-ink-500 sm:col-span-3">{text('Historical net price only. This session preview does not post refunds, stock or ledger entries.','শুধু আগের বিক্রির মূল্য। এই সেশনের প্রিভিউতে টাকা ফেরত, স্টক বা খাতায় জমা হবে না।')}</p>}
@@ -2047,6 +2075,29 @@ export function Sales() {
             >
               {text('Confirm delete', 'বাতিল নিশ্চিত করুন')}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!returnCautions} onOpenChange={open => !open && setReturnCautions(null)}>
+        <DialogContent role="alertdialog" aria-modal="true" className="max-w-md space-y-4">
+          <DialogHeader>
+            <DialogTitle>{text('Caution before continuing return', 'ফেরত চালিয়ে যাওয়ার আগে সতর্কতা')}</DialogTitle>
+            <DialogDescription>
+              {text(
+                'Freedom mode allows returning items on due or split-payment invoices. Please review and confirm:',
+                'ফ্রিডম মোডে বাকি বা একাধিক পেমেন্টের বিলেও পণ্য ফেরত দেওয়া যায়। এগিয়ে যাওয়ার আগে যাচাই করুন:',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <ul data-sales-return-cautions="true" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+            {(returnCautions ?? []).map((msg, idx) => (
+              <li key={idx}>• {msg}</li>
+            ))}
+          </ul>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setReturnCautions(null)}>{text('Cancel', 'বাতিল')}</Button>
+            <Button onClick={() => completeReturn(true)}>{text('Continue return', 'ফেরত চালিয়ে যান')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
