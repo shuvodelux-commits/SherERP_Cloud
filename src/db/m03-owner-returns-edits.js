@@ -81,7 +81,6 @@ function parseReturnItems(items, priceKeys) {
   return { items: normalized, totalPaisa };
 }
 
-
 function cleanText(value, max = 250) {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return null;
@@ -93,6 +92,24 @@ async function hasTable(db, name) {
     `SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`
   ).bind(name).first();
   return row?.ok === 1;
+}
+
+/**
+ * Honors explicit `Require Cash Session = false` in Shop `settings` while
+ * preserving strict default-ON behavior when the setting has not been configured.
+ */
+async function isCashSessionRequired(db) {
+  try {
+    const row = await db.prepare(
+      'SELECT value FROM settings WHERE key = ? LIMIT 1',
+    ).bind('Require Cash Session').first();
+    if (!row) return true;
+    const raw = String(row.value ?? '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 async function authContext(scope, token) {
@@ -350,8 +367,9 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const requireCashSession = refundMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
   const hasCashBook = refundMethod === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (refundMethod === 'Cash' && !hasCashBook) {
+  if (refundMethod === 'Cash' && requireCashSession && !hasCashBook) {
     return { status: 'conflict', message: 'Cash Book table is required for Cash purchase return.' };
   }
   const now = Date.now();
@@ -390,28 +408,28 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
       WHERE pr.purchase_sequence=r.sequence AND pr.status='Active'
         AND json_extract(pr.items_json, '$[0].purchaseId')=r.purchase_id
     ), 0)`;
-    const priorV2PurQtySql = `COALESCE((
+    const priorV2PurQtyForProdSql = `COALESCE((
       SELECT SUM(${ITEM_QTY_MICRO_SQL})
       FROM owner_purchase_returns pr, json_each(pr.items_json) j
       WHERE pr.purchase_sequence=r.sequence AND pr.status='Active'
         AND json_type(pr.items_json)='array' AND json_type(j.value)='object'
         AND json_extract(j.value, '$.purchaseId')=r.purchase_id
-        AND json_extract(j.value, '$.productId')=pl.product_id
+        AND json_extract(j.value, '$.productId')=?
     ), 0)`;
 
     const extraConds = [`(r.total_paisa - ${priorV2PurPaisaSql}) >= ?`];
     const extraBinds = [totalPaisa];
     for (const it of parsed.items) {
       extraConds.push(
-        `EXISTS(SELECT 1 FROM owner_v2_purchase_lines pl WHERE pl.purchase_sequence=r.sequence AND pl.product_id=? AND (pl.quantity_micro - ${priorV2PurQtySql}) >= ?)`,
+        `(COALESCE((SELECT SUM(pl.quantity_micro) FROM owner_v2_purchase_lines pl WHERE pl.purchase_sequence=r.sequence AND pl.product_id=?), 0) - ${priorV2PurQtyForProdSql}) >= ?`,
         `EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`
       );
-      extraBinds.push(it.productId, it.qtyMicro, it.productId, it.qtyMicro);
+      extraBinds.push(it.productId, it.productId, it.qtyMicro, it.productId, it.qtyMicro);
     }
     if (refundMethod === 'Supplier Credit' && pur.supplier_id) {
       extraConds.push(`EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id=r.supplier_id AND sm.current_due_paisa >= ?)`);
       extraBinds.push(totalPaisa);
-    } else if (refundMethod === 'Cash') {
+    } else if (refundMethod === 'Cash' && requireCashSession) {
       extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
     } else if (refundMethod === 'Bank') {
       extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
@@ -441,15 +459,29 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
             AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
         `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, returnId)
       );
+      // Allocate V2 stock lot deduction sequentially per lot row so duplicate product lines never double-deduct
       if (hasV2Lots) {
-        stmts.push(
-          auth.db.prepare(`
-            UPDATE owner_v2_stock_lots
-            SET qty_micro = MAX(0, qty_micro - ?)
-            WHERE purchase_sequence=? AND product_id=? AND status='Active'
-              AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
-          `).bind(it.qtyMicro, pur.sequence, it.productId, ...auth.bindings, returnId)
-        );
+        const lotsRes = await auth.db.prepare(`
+          SELECT sequence, qty_micro
+          FROM owner_v2_stock_lots
+          WHERE purchase_sequence=? AND product_id=? AND status='Active' AND qty_micro > 0
+          ORDER BY line_number ASC, sequence ASC
+        `).bind(pur.sequence, it.productId).all();
+        let remaining = it.qtyMicro;
+        for (const lot of lotsRes?.results || []) {
+          if (remaining <= 0) break;
+          const take = Math.min(remaining, Number(lot.qty_micro || 0));
+          if (take <= 0) continue;
+          remaining -= take;
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE owner_v2_stock_lots
+              SET qty_micro = MAX(0, qty_micro - ?)
+              WHERE sequence=? AND status='Active'
+                AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+            `).bind(take, lot.sequence, ...auth.bindings, returnId)
+          );
+        }
       }
     }
 
@@ -462,7 +494,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
             AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
         `).bind(totalPaisa, pur.supplier_id, totalPaisa, ...auth.bindings, returnId)
       );
-    } else if (refundMethod === 'Cash') {
+    } else if (refundMethod === 'Cash' && hasCashBook) {
       const cashEntryId = nextOwnerRecordId('CSH-', now);
       stmts.push(
         auth.db.prepare(`
@@ -518,7 +550,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
     const gateRow = results[results.length - 1]?.results?.[0];
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     if (!results[0]?.results?.length) {
-      if (refundMethod === 'Cash' && gateRow.session_ok === 0) {
+      if (refundMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
         return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
       }
       if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
@@ -556,9 +588,9 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
   if (refundMethod === 'Supplier Credit') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id=r.supplier_id AND sm.current_due_paisa >= ?)`);
     extraBinds.push(totalPaisa);
-  } else if (refundMethod === 'Cash') {
+  } else if (refundMethod === 'Cash' && requireCashSession) {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
-  } else {
+  } else if (refundMethod === 'Bank') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
     extraBinds.push(bankAccountId);
   }
@@ -596,7 +628,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
           AND current_due_paisa >= ? AND ${auth.sql}
       `).bind(totalPaisa, returnId, totalPaisa, ...auth.bindings)
     );
-  } else if (refundMethod === 'Cash') {
+  } else if (refundMethod === 'Cash' && hasCashBook) {
     const cashEntryId = nextOwnerRecordId('CSH-', now);
     stmts.push(
       auth.db.prepare(`
@@ -611,7 +643,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
         ORDER BY s.sequence DESC LIMIT 1
       `).bind(cashEntryId, returnDate, returnId, totalPaisa, 'Purchase return ' + rawPurId, notes, actorId, now, ...auth.bindings, returnId)
     );
-  } else {
+  } else if (refundMethod === 'Bank') {
     const bankEntryId = nextOwnerRecordId('BKE-', now);
     stmts.push(
       auth.db.prepare(`
@@ -654,7 +686,7 @@ export async function completeOwnerPurchaseReturn(scope, { token, ownerSubject, 
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
     if (gateRow.purchase_ok === 0) return { status: 'not-found' };
-    if (refundMethod === 'Cash' && gateRow.session_ok === 0) {
+    if (refundMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
     }
     if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
@@ -703,6 +735,7 @@ export async function deleteOwnerPurchaseReturn(scope, { token, ownerSubject, re
   const today = dhakaTodayIso(now);
   const delId = nextOwnerRecordId('DEL-PR-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const requireCashSession = pr.refund_method === 'Cash' ? await isCashSessionRequired(auth.db) : false;
   const hasDeleteLog = await hasTable(auth.db, 'owner_delete_log');
   const hasCashBook = pr.refund_method === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
   const hasBankBook = pr.refund_method === 'Bank' ? await hasTable(auth.db, 'owner_bank_book') : false;
@@ -717,7 +750,9 @@ export async function deleteOwnerPurchaseReturn(scope, { token, ownerSubject, re
   const delGuardBinds = hasDeleteLog ? [delId] : [cleanId];
 
   const extraConds = [];
-  if (pr.refund_method === 'Cash') extraConds.push("EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')");
+  if (pr.refund_method === 'Cash' && requireCashSession) {
+    extraConds.push("EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')");
+  }
 
   const stmts = [
     auth.db.prepare(`
@@ -755,13 +790,27 @@ export async function deleteOwnerPurchaseReturn(scope, { token, ownerSubject, re
       `).bind(qtyMicro, pid, ...auth.bindings, ...delGuardBinds)
     );
     if (hasV2Lots) {
-      stmts.push(
-        auth.db.prepare(`
-          UPDATE owner_v2_stock_lots
-          SET qty_micro = MIN(received_micro, qty_micro + ?)
-          WHERE purchase_sequence=? AND product_id=? AND status='Active' AND ${auth.sql} AND ${delGuard}
-        `).bind(qtyMicro, pr.purchase_sequence, pid, ...auth.bindings, ...delGuardBinds)
-      );
+      const lotsRes = await auth.db.prepare(`
+        SELECT sequence, received_micro, qty_micro
+        FROM owner_v2_stock_lots
+        WHERE purchase_sequence=? AND product_id=? AND status='Active' AND qty_micro < received_micro
+        ORDER BY line_number DESC, sequence DESC
+      `).bind(pr.purchase_sequence, pid).all();
+      let remaining = qtyMicro;
+      for (const lot of lotsRes?.results || []) {
+        if (remaining <= 0) break;
+        const capacity = Math.max(0, Number(lot.received_micro || 0) - Number(lot.qty_micro || 0));
+        const addMicro = Math.min(remaining, capacity);
+        if (addMicro <= 0) continue;
+        remaining -= addMicro;
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE owner_v2_stock_lots
+            SET qty_micro = MIN(received_micro, qty_micro + ?)
+            WHERE sequence=? AND status='Active' AND ${auth.sql} AND ${delGuard}
+          `).bind(addMicro, lot.sequence, ...auth.bindings, ...delGuardBinds)
+        );
+      }
     }
   }
 
@@ -782,7 +831,7 @@ export async function deleteOwnerPurchaseReturn(scope, { token, ownerSubject, re
           entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
           debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
         )
-        SELECT ?, NULL, s.sequence, ?, 'Purchase Return Reversal', ?, ?, 0, ?, ?, ?, ?
+        SELECT ?, NULL, s.sequence, ?, 'Return Reversal', ?, ?, 0, ?, ?, ?, ?
         FROM owner_mvp_cash_sessions s
         WHERE s.status='Open' AND ${auth.sql} AND ${delGuard}
         ORDER BY s.sequence DESC LIMIT 1
@@ -826,7 +875,7 @@ export async function deleteOwnerPurchaseReturn(scope, { token, ownerSubject, re
   const gateRow = results[results.length - 1]?.results?.[0];
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (pr.refund_method === 'Cash' && gateRow.session_ok === 0) {
+    if (pr.refund_method === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before deleting a Cash purchase return.' };
     }
     return { status: 'conflict', message: 'Purchase return is already deleted.' };
@@ -869,14 +918,18 @@ export async function readOwnerPurchaseReturnDetail(db, returnId) {
     FROM owner_purchase_returns WHERE return_id=? LIMIT 1
   `).bind(returnId).first();
   if (!r) return null;
+  const items = JSON.parse(r.items_json);
+  const purId = (typeof items?.[0]?.purchaseId === 'string' && V2_PUR_ID.test(items[0].purchaseId))
+    ? items[0].purchaseId
+    : 'PUR-' + String(r.purchase_sequence).padStart(6, '0');
   return {
     returnId: r.return_id,
-    purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
+    purchaseId: purId,
     supplierId: r.supplier_id,
     date: r.return_date,
     refundMethod: r.refund_method,
     totalAmount: r.total_paisa / 100,
-    items: JSON.parse(r.items_json),
+    items,
     reason: r.reason_text,
     notes: r.notes_text,
     status: r.status,
@@ -1218,8 +1271,9 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const requireCashSession = refundMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
   const hasCashBook = refundMethod === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (refundMethod === 'Cash' && !hasCashBook) {
+  if (refundMethod === 'Cash' && requireCashSession && !hasCashBook) {
     return { status: 'conflict', message: 'Cash Book table is required for Cash sales return.' };
   }
   const hasCustomerLedger = refundMethod === 'Store Credit' ? await hasTable(auth.db, 'owner_customer_ledger') : false;
@@ -1230,6 +1284,8 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
   const hasV1 = await hasTable(auth.db, 'owner_mvp_sale_receipts');
   const hasV2 = await hasTable(auth.db, 'owner_v2_sales');
   const hasSingleReturns = await hasTable(auth.db, 'owner_mvp_sale_return_receipts');
+  const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+  const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
 
   // Resolve each invoice (V1 or V2) and collect freedom-mode cautions (full due, partial due, split payment)
   const resolvedGroups = [];
@@ -1337,12 +1393,12 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
       }
     }
   }
-  if (refundMethod === 'Cash') {
+  if (refundMethod === 'Cash' && requireCashSession) {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   } else if (refundMethod === 'Bank') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
     extraBinds.push(bankAccountId);
-  } else {
+  } else if (refundMethod === 'Store Credit') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')`);
     extraBinds.push(customerId);
   }
@@ -1366,9 +1422,64 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
           SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
       `).bind(productId, qtyMicro, ...auth.bindings, batchId)
     );
+    // Restore consumed FIFO stock lots (reverse-FIFO across V2 + V1 lots) so Stock Report stays mismatch-free
+    if (hasV2Lots || hasV1Lots) {
+      const candidates = [];
+      if (hasV2Lots) {
+        const v2Res = await auth.db.prepare(`
+          SELECT sequence, received_micro, qty_micro, purchased_on
+          FROM owner_v2_stock_lots
+          WHERE product_id=? AND status='Active' AND qty_micro < received_micro
+          ORDER BY purchased_on DESC, sequence DESC LIMIT 50
+        `).bind(productId).all();
+        for (const r of v2Res?.results || []) candidates.push({ ...r, origin: 'v2' });
+      }
+      if (hasV1Lots) {
+        const v1Res = await auth.db.prepare(`
+          SELECT sequence, received_micro, qty_micro, purchased_on
+          FROM owner_mvp_stock_lots
+          WHERE product_id=? AND qty_micro < received_micro
+          ORDER BY purchased_on DESC, sequence DESC LIMIT 50
+        `).bind(productId).all();
+        for (const r of v1Res?.results || []) candidates.push({ ...r, origin: 'v1' });
+      }
+      candidates.sort((a, b) => {
+        const d = String(b.purchased_on || '').localeCompare(String(a.purchased_on || ''));
+        if (d !== 0) return d;
+        if (a.origin !== b.origin) return a.origin === 'v2' ? -1 : 1;
+        return Number(b.sequence || 0) - Number(a.sequence || 0);
+      });
+      let remaining = qtyMicro;
+      for (const lot of candidates) {
+        if (remaining <= 0) break;
+        const capacity = Math.max(0, Number(lot.received_micro || 0) - Number(lot.qty_micro || 0));
+        const addMicro = Math.min(remaining, capacity);
+        if (addMicro <= 0) continue;
+        remaining -= addMicro;
+        if (lot.origin === 'v2') {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE owner_v2_stock_lots
+              SET qty_micro = MIN(received_micro, qty_micro + ?)
+              WHERE sequence=? AND status='Active' AND ${auth.sql}
+                AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+            `).bind(addMicro, lot.sequence, ...auth.bindings, batchId)
+          );
+        } else {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE owner_mvp_stock_lots
+              SET qty_micro = MIN(received_micro, qty_micro + ?)
+              WHERE sequence=? AND ${auth.sql}
+                AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+            `).bind(addMicro, lot.sequence, ...auth.bindings, batchId)
+          );
+        }
+      }
+    }
   }
 
-  if (refundMethod === 'Cash') {
+  if (refundMethod === 'Cash' && hasCashBook) {
     const cashEntryId = nextOwnerRecordId('CSH-', now);
     stmts.push(
       auth.db.prepare(`
@@ -1401,7 +1512,7 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
           AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
       `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
     );
-  } else {
+  } else if (refundMethod === 'Store Credit') {
     const cusEntryId = nextOwnerRecordId('CRT-', now);
     const scNotes = reason ? `[${batchId}] ${reason}` : `[${batchId}]`;
     stmts.push(
@@ -1442,7 +1553,7 @@ export async function completeOwnerReturnBatch(scope, { token, ownerSubject, pay
   const gateRow = results[results.length - 1]?.results?.[0];
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (refundMethod === 'Cash' && gateRow.session_ok === 0) {
+    if (refundMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before processing a Cash sales return.' };
     }
     if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
@@ -1657,8 +1768,9 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   const isCash = batch.refund_method === 'Cash';
   const isBank = batch.refund_method === 'Bank';
   const isStoreCredit = batch.refund_method === 'Store Credit';
+  const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
   const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (isCash && totalPaisa > 0 && !hasCashBook) {
+  if (isCash && requireCashSession && totalPaisa > 0 && !hasCashBook) {
     const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Cash Book table is required to reverse a Cash sales return.' };
@@ -1675,6 +1787,8 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
         WHERE reference_text=? AND entry_type='Sales Return Batch' AND is_reversed=0 LIMIT 1
       `).bind(returnId).first()
     : null;
+  const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+  const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
 
   const stockByProduct = new Map();
   for (const it of parsedItems) {
@@ -1687,7 +1801,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
     updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`);
     updBinds.push(productId, qtyMicro);
   }
-  if (isCash) {
+  if (isCash && requireCashSession) {
     updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   }
   updConds.push(auth.sql);
@@ -1718,9 +1832,61 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
         WHERE product_id=? AND quantity_micro >= ? AND ${auth.sql} AND ${logGuard}
       `).bind(qtyMicro, productId, qtyMicro, ...auth.bindings, logId)
     );
+    // Deduct restored FIFO stock lots symmetrically on sales return delete
+    if (hasV2Lots || hasV1Lots) {
+      const lots = [];
+      if (hasV1Lots) {
+        const v1Res = await auth.db.prepare(`
+          SELECT sequence, qty_micro, purchased_on
+          FROM owner_mvp_stock_lots
+          WHERE product_id=? AND qty_micro > 0
+          ORDER BY purchased_on ASC, sequence ASC LIMIT 50
+        `).bind(productId).all();
+        for (const r of v1Res?.results || []) lots.push({ ...r, origin: 'v1' });
+      }
+      if (hasV2Lots) {
+        const v2Res = await auth.db.prepare(`
+          SELECT sequence, qty_micro, purchased_on
+          FROM owner_v2_stock_lots
+          WHERE product_id=? AND status='Active' AND qty_micro > 0
+          ORDER BY purchased_on ASC, sequence ASC LIMIT 50
+        `).bind(productId).all();
+        for (const r of v2Res?.results || []) lots.push({ ...r, origin: 'v2' });
+      }
+      lots.sort((a, b) => {
+        const d = String(a.purchased_on || '').localeCompare(String(b.purchased_on || ''));
+        if (d !== 0) return d;
+        if (a.origin !== b.origin) return a.origin === 'v1' ? -1 : 1;
+        return Number(a.sequence || 0) - Number(b.sequence || 0);
+      });
+      let remaining = qtyMicro;
+      for (const lot of lots) {
+        if (remaining <= 0) break;
+        const take = Math.min(remaining, Number(lot.qty_micro || 0));
+        if (take <= 0) continue;
+        remaining -= take;
+        if (lot.origin === 'v2') {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE owner_v2_stock_lots
+              SET qty_micro = MAX(0, qty_micro - ?)
+              WHERE sequence=? AND status='Active' AND ${auth.sql} AND ${logGuard}
+            `).bind(take, lot.sequence, ...auth.bindings, logId)
+          );
+        } else {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE owner_mvp_stock_lots
+              SET qty_micro = MAX(0, qty_micro - ?)
+              WHERE sequence=? AND ${auth.sql} AND ${logGuard}
+            `).bind(take, lot.sequence, ...auth.bindings, logId)
+          );
+        }
+      }
+    }
   }
 
-  if (isCash && totalPaisa > 0) {
+  if (isCash && totalPaisa > 0 && hasCashBook) {
     const cashEntryId = nextOwnerRecordId('CSH-', now);
     stmts.push(
       auth.db.prepare(`
@@ -1797,7 +1963,7 @@ export async function deleteOwnerSalesReturn(scope, { token, ownerSubject, retur
   const gateRow = results[results.length - 1]?.results?.[0];
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (isCash && gateRow.session_ok === 0) {
+    if (isCash && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before deleting a Cash sales return.' };
     }
     return { status: 'conflict', message: 'Insufficient stock to reverse return or batch already deleted.' };
