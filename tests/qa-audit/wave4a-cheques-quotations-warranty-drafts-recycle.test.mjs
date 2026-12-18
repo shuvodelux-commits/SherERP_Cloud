@@ -11,7 +11,11 @@ import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import { addOwnerBankAccount, setOwnerBankAccountStatus } from '../../src/db/m03-owner-bank-cash.js';
-import { createOwnerProductWithMetadata } from '../../src/db/m03-owner-products-master.js';
+import {
+  addOwnerProductCategory,
+  addOwnerProductUnit,
+  createOwnerProductWithMetadata,
+} from '../../src/db/m03-owner-products-master.js';
 import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
 import {
   createOwnerCheque,
@@ -44,6 +48,7 @@ import { registerOwnerImportDraftsRoutes } from '../../src/modules/m05-owner-imp
 import { registerOwnerQuotationsChequesRoutes } from '../../src/modules/m06-owner-quotations-cheques-routes.js';
 
 const EXTRA_MIGRATIONS = [
+  'staging-migrations/shop-owner-write/0027_owner_products_bilingual_and_units.sql',
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',
   'staging-migrations/shop-owner-write/0031_owner_warranty_and_serials.sql',
   'staging-migrations/shop-owner-write/0032_owner_import_and_purchase_drafts.sql',
@@ -203,6 +208,9 @@ test('QA-W4A-01: Cheques reject Inactive/missing explicit bank accounts, enforce
 test('QA-W4A-02: Editing a Tile Quotation replaces owner_quotation_line_tiles cleanly without UNIQUE constraint crash and blocks edits after conversion', async () => {
   const h = await openFullShop();
   try {
+    await addOwnerProductCategory(h.scope, { token: h.token, name: 'Tiles', nameBn: 'টাইলস' });
+    await addOwnerProductUnit(h.scope, { token: h.token, name: 'Pcs', nameBn: 'পিস', shortName: 'Pcs' });
+
     const tileProd = await createOwnerProductWithMetadata(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -211,22 +219,26 @@ test('QA-W4A-02: Editing a Tile Quotation replaces owner_quotation_line_tiles cl
         name: '24x24 Porcelain Tile',
         unit: 'Pcs',
         category: 'Tiles',
+        brand: '',
+        barcode: '',
         purchasePrice: '100',
         sellingPrice: '150',
         stock: '0',
         minStock: '0',
+        productType: 'Standard',
+        components: [],
         tileSpec: {
           length: '24',
           width: '24',
-          dimensionUnit: 'inch',
+          dimensionUnit: 'in',
           piecesPerBox: 4,
           boxUnitName: 'Box',
-          coveragePolicy: 'exact_dimensions',
-          defaultFulfillment: 'full_box_only',
-          sellingPricingUnit: 'sqft',
-          purchasePricingUnit: 'sqft',
-          sellingSqftPrice: '100',
-          purchaseSqftPrice: '70',
+          coveragePolicy: 'nominal',
+          defaultFulfillment: 'box-only',
+          sellingPricingUnit: 'Sqft',
+          purchasePricingUnit: 'Sqft',
+          sellingSqftPrice: 100,
+          purchaseSqftPrice: 70,
         },
       },
     });
@@ -243,7 +255,7 @@ test('QA-W4A-02: Editing a Tile Quotation replaces owner_quotation_line_tiles cl
         lines: [{
           productId: tileProd.id,
           name: '24x24 Porcelain Tile',
-          tileRequest: { mode: 'sqft', requestedSqft: '100' },
+          tileRequest: { mode: 'area', requestedSqft: '100', fulfillment: 'box-only', pricingUnit: 'Sqft' },
         }],
       },
     });
@@ -261,7 +273,7 @@ test('QA-W4A-02: Editing a Tile Quotation replaces owner_quotation_line_tiles cl
         lines: [{
           productId: tileProd.id,
           name: '24x24 Porcelain Tile',
-          tileRequest: { mode: 'sqft', requestedSqft: '160' },
+          tileRequest: { mode: 'area', requestedSqft: '160', fulfillment: 'box-only', pricingUnit: 'Sqft' },
         }],
       },
     });
@@ -434,6 +446,7 @@ test('QA-W4A-05: Recycle Bin restore writes ZERO fake audit events when record i
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Active Pipe', unit: 'Pcs', purchasePrice: '0', sellingPrice: '100' });
+    h.seedProduct({ productId: 'PRD-000002', name: 'Priced Valve', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
     const supId = h.seedSupplier({ name: 'Free Sample Sup' });
     h.seedOpenCashSession();
 
@@ -456,7 +469,7 @@ test('QA-W4A-05: Recycle Bin restore writes ZERO fake audit events when record i
     const ledger = await readOwnerAuditLedger(h.shopDb, { sourceFilter: 'recycle_bin' });
     assert.equal(ledger.events.length, 0, 'Failed Recycle Bin restore wrote fake RESTORE audit event!');
 
-    // Unpriced V2 purchase (unitCost = 0) -> Operational Alerts MUST report unpriced_stock_lots!
+    // Unpriced V2 purchase line (unitCost = 0 alongside a priced line) -> Operational Alerts MUST report unpriced_stock_lots!
     const pur = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -464,7 +477,10 @@ test('QA-W4A-05: Recycle Bin restore writes ZERO fake audit events when record i
         operationId: 'w4a-unpriced-v2-lot',
         date: '2026-11-28',
         supplierId: supId,
-        items: [{ productId: 'PRD-000001', name: 'Active Pipe', qty: 5, unitCost: 0 }],
+        items: [
+          { productId: 'PRD-000001', name: 'Active Pipe', qty: 5, unitCost: 0 },
+          { productId: 'PRD-000002', name: 'Priced Valve', qty: 1, unitCost: 100 },
+        ],
         paid: 0,
       },
     });

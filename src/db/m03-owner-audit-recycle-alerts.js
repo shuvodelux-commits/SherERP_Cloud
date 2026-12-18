@@ -260,11 +260,6 @@ export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, k
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const eventId = nextOwnerRecordId('AUD-', nowMs);
 
-  let restoreStmt;
-  let auditGuardSql;
-  let auditGuardBinds;
-  let effectiveNowMs = nowMs;
-
   if (kind === 'product') {
     const target = await auth.db.prepare(
       'SELECT product_id, record_version FROM products WHERE product_id = ? AND is_deleted = 1 LIMIT 1',
@@ -275,42 +270,54 @@ export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, k
     }
     const prevVer = Number(target.record_version ?? 0);
     const nextVer = prevVer + 1;
-    restoreStmt = auth.db.prepare(`
-      UPDATE products SET is_deleted = 0, status = 'Active', record_version = ?
-      WHERE product_id = ? AND is_deleted = 1 AND record_version = ? AND ${auth.sql}
-      RETURNING product_id
-    `).bind(nextVer, cleanId, prevVer, ...auth.bindings);
-    auditGuardSql = 'EXISTS(SELECT 1 FROM products WHERE product_id = ? AND is_deleted = 0 AND record_version = ?)';
-    auditGuardBinds = [cleanId, nextVer];
-  } else {
-    const target = await auth.db.prepare(
-      "SELECT draft_id, updated_at_ms FROM owner_purchase_drafts WHERE draft_id = ? AND status = 'Deleted' LIMIT 1",
-    ).bind(cleanId).first();
-    if (!target) {
-      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
-      return gate?.allowed === 1 ? { status: 'not-found', message: 'Deleted record not found.' } : { status: 'denied' };
-    }
-    effectiveNowMs = Math.max(nowMs, Number(target.updated_at_ms || 0) + 1);
-    restoreStmt = auth.db.prepare(`
+    const [restored, , gate] = await auth.db.batch([
+      auth.db.prepare(`
+        UPDATE products SET is_deleted = 0, status = 'Active', record_version = ?
+        WHERE product_id = ? AND is_deleted = 1 AND record_version = ? AND ${auth.sql}
+        RETURNING product_id
+      `).bind(nextVer, cleanId, prevVer, ...auth.bindings),
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'recycle_bin', 'RESTORE', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+          AND EXISTS(SELECT 1 FROM products WHERE product_id = ? AND is_deleted = 0 AND record_version = ?)
+      `).bind(
+        eventId, cleanId, actorId, `Restored ${kind} ${cleanId} from Recycle Bin`,
+        JSON.stringify({ kind, recordId: cleanId }), nowMs, ...auth.bindings, cleanId, nextVer,
+      ),
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (restored?.results?.length !== 1) return { status: 'not-found', message: 'Deleted record not found.' };
+    return { status: 'restored', kind, recordId: cleanId, auditEventId: eventId };
+  }
+
+  const target = await auth.db.prepare(
+    "SELECT draft_id, updated_at_ms FROM owner_purchase_drafts WHERE draft_id = ? AND status = 'Deleted' LIMIT 1",
+  ).bind(cleanId).first();
+  if (!target) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Deleted record not found.' } : { status: 'denied' };
+  }
+  const effectiveNowMs = Math.max(nowMs, Number(target.updated_at_ms || 0) + 1);
+  const [restored, , gate] = await auth.db.batch([
+    auth.db.prepare(`
       UPDATE owner_purchase_drafts SET status = 'Draft', actor_id = ?, updated_at_ms = ?
       WHERE draft_id = ? AND status = 'Deleted' AND ${auth.sql}
       RETURNING draft_id
-    `).bind(actorId, effectiveNowMs, cleanId, ...auth.bindings);
-    auditGuardSql = "EXISTS(SELECT 1 FROM owner_purchase_drafts WHERE draft_id = ? AND status = 'Draft' AND updated_at_ms = ?)";
-    auditGuardBinds = [cleanId, effectiveNowMs];
-  }
-
-  const [restored, , gate] = await auth.db.batch([
-    restoreStmt,
+    `).bind(actorId, effectiveNowMs, cleanId, ...auth.bindings),
     auth.db.prepare(`
       INSERT INTO owner_audit_events(
         event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
       )
       SELECT ?, 'recycle_bin', 'RESTORE', ?, ?, ?, ?, ?
-      WHERE ${auth.sql} AND ${auditGuardSql}
+      WHERE ${auth.sql}
+        AND EXISTS(SELECT 1 FROM owner_purchase_drafts WHERE draft_id = ? AND status = 'Draft' AND updated_at_ms = ?)
     `).bind(
       eventId, cleanId, actorId, `Restored ${kind} ${cleanId} from Recycle Bin`,
-      JSON.stringify({ kind, recordId: cleanId }), effectiveNowMs, ...auth.bindings, ...auditGuardBinds,
+      JSON.stringify({ kind, recordId: cleanId }), effectiveNowMs, ...auth.bindings, cleanId, effectiveNowMs,
     ),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
