@@ -95,6 +95,24 @@ async function hasTable(db, name) {
   return row?.ok === 1;
 }
 
+/**
+ * Honors explicit `Require Cash Session = false` in Shop `settings` while
+ * preserving strict default-ON behavior when the setting has not been configured.
+ */
+async function isCashSessionRequired(db) {
+  try {
+    const row = await db.prepare(
+      'SELECT value FROM settings WHERE key = ? LIMIT 1',
+    ).bind('Require Cash Session').first();
+    if (!row) return true;
+    const raw = String(row.value ?? '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
 async function authContext(scope, token) {
   if (typeof scope?.shopDb?.batch !== 'function') return null;
   const digest = await hashOpaqueSessionToken(token);
@@ -569,10 +587,14 @@ export async function recordOwnerVendorEntry(scope, {
     }
     const isPay = entryType === 'Vendor Pay';
     const balanceCol = isPay ? 'payable_paisa' : 'receivable_paisa';
+    const requireCashSession = normalizedMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
     const stmts = [];
 
     if (normalizedMethod === 'Cash') {
       const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+      const sessionCond = requireCashSession
+        ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+        : '';
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_vendor_ledger(
@@ -583,7 +605,7 @@ export async function recordOwnerVendorEntry(scope, {
           FROM owner_vendors v
           WHERE v.vendor_id=? AND v.status='Active'
             AND v.${balanceCol} >= ?
-            AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+            ${sessionCond}
             AND ${auth.sql}
           RETURNING entry_id
         `).bind(
@@ -695,7 +717,7 @@ export async function recordOwnerVendorEntry(scope, {
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     if (!results[0]?.results?.length) {
       if (gateRow.vendor_ok === 0) return { status: 'not-found' };
-      if (normalizedMethod === 'Cash' && gateRow.session_ok === 0) {
+      if (normalizedMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
         return { status: 'session-required', message: 'Start Day before recording a Cash vendor transaction.' };
       }
       if (normalizedMethod === 'Bank' && gateRow.bank_ok === 0) {

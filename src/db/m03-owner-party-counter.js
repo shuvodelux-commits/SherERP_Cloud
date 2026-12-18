@@ -37,7 +37,6 @@ function derivedCustomerDueSql({ hasLedger, hasOpenings, alias = 'c' }) {
 ), 0)`;
 }
 
-
 function cleanText(value, max = 180) {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string' || value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return null;
@@ -59,6 +58,24 @@ async function hasTable(db, name) {
     `SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`
   ).bind(name).first();
   return row?.ok === 1;
+}
+
+/**
+ * Honors explicit `Require Cash Session = false` in Shop `settings` while
+ * preserving strict default-ON behavior when the setting has not been configured.
+ */
+async function isCashSessionRequired(db) {
+  try {
+    const row = await db.prepare(
+      'SELECT value FROM settings WHERE key = ? LIMIT 1',
+    ).bind('Require Cash Session').first();
+    if (!row) return true;
+    const raw = String(row.value ?? '').trim().toLowerCase();
+    if (raw === 'false' || raw === '0' || raw === 'no') return false;
+    return true;
+  } catch {
+    return true;
+  }
 }
 
 async function authContext(scope, token) {
@@ -218,11 +235,15 @@ export async function receiveOwnerCustomerPayment(scope, {
   const totalCreditPaisa = amountPaisa + discountPaisa;
 
   const hasOpenings = await hasTable(auth.db, 'owner_customer_openings');
+  const requireCashSession = normalizedMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
   const dueSql = derivedCustomerDueSql({ hasLedger: true, hasOpenings, alias: 'c' });
   const discountGuard = `(? = 0 OR (${dueSql}) >= ?)`;
   const stmts = [];
   if (normalizedMethod === 'Cash') {
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const sessionCond = requireCashSession
+      ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+      : '';
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_customer_ledger(
@@ -234,7 +255,7 @@ export async function receiveOwnerCustomerPayment(scope, {
         FROM owner_customer_master c
         WHERE c.customer_id=? AND c.status='Active'
           AND ${discountGuard}
-          AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+          ${sessionCond}
           AND ${auth.sql}
         RETURNING entry_id
       `).bind(
@@ -326,7 +347,7 @@ export async function receiveOwnerCustomerPayment(scope, {
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
     if (gateRow.customer_ok === 0) return { status: 'not-found' };
-    if (normalizedMethod === 'Cash' && gateRow.session_ok === 0) {
+    if (normalizedMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before receiving a Cash customer payment.' };
     }
     if (normalizedMethod === 'Bank' && gateRow.bank_ok === 0) {
@@ -359,11 +380,15 @@ export async function refundOwnerCustomerAdvance(scope, {
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   const hasOpenings = await hasTable(auth.db, 'owner_customer_openings');
+  const requireCashSession = normalizedMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
   const dueSql = derivedCustomerDueSql({ hasLedger: true, hasOpenings, alias: 'c' });
   const creditGuard = `-(${dueSql}) >= ?`;
   const stmts = [];
   if (normalizedMethod === 'Cash') {
     const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+    const sessionCond = requireCashSession
+      ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+      : '';
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_customer_ledger(
@@ -375,7 +400,7 @@ export async function refundOwnerCustomerAdvance(scope, {
         FROM owner_customer_master c
         WHERE c.customer_id=? AND c.status='Active'
           AND ${creditGuard}
-          AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')
+          ${sessionCond}
           AND ${auth.sql}
         RETURNING entry_id
       `).bind(entryId, date, amountPaisa, cleanNote, actorId, now, customerId, amountPaisa, ...auth.bindings)
@@ -464,7 +489,7 @@ export async function refundOwnerCustomerAdvance(scope, {
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
     if (gateRow.customer_ok === 0) return { status: 'not-found' };
-    if (normalizedMethod === 'Cash' && gateRow.session_ok === 0) {
+    if (normalizedMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before refunding a Cash customer advance.' };
     }
     if (normalizedMethod === 'Bank' && gateRow.bank_ok === 0) {

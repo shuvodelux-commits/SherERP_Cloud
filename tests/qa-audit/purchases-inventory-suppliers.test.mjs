@@ -347,7 +347,7 @@ test('QA-PUR-04: BUG — updateOwnerPurchaseV2 changes paid amount without recon
   } finally { h.close(); }
 });
 
-test('QA-PUR-05: KNOWN SCHEMA GAP — postOwnerFullPurchaseV2 cannot insert into owner_mvp_stock_lots (FK to V1 purchase lines)', async () => {
+test('QA-PUR-05: postOwnerFullPurchaseV2 creates V2 FIFO stock lots visible via readOwnerProductLots (QA-W4-06)', async () => {
   const h = await openFullShop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Pipe', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
@@ -366,11 +366,13 @@ test('QA-PUR-05: KNOWN SCHEMA GAP — postOwnerFullPurchaseV2 cannot insert into
       },
     });
     assert.equal(pur1.status, 'created');
-    // Stock is incremented, but 0 FIFO stock lots are created because owner_mvp_stock_lots FK references owner_mvp_purchase_lines.
-    // Flagged as a HIGH architectural blocker in Production Readiness Report (requires M03 migration for V2 FIFO lots).
     assert.equal(getStockMicro(h, 'PRD-000001'), 5_000_000);
     const lots = await readOwnerProductLots(h.shopDb, 'PRD-000001');
-    assert.equal(lots.length, 0);
+    assert.equal(lots.length, 1);
+    assert.match(lots[0].lotId, /^LOT-V2-\d{6,}$/);
+    assert.equal(lots[0].purchaseId, pur1.purchaseId);
+    assert.equal(lots[0].remainingQty, 5);
+    assert.equal(lots[0].unitCost, 80);
   } finally { h.close(); }
 });
 
