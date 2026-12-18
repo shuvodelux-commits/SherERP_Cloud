@@ -9,8 +9,6 @@ import { createOwnerCustomer } from './m03-owner-customer.js';
 import { createOwnerSupplier } from './m03-owner-supplier-create.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
-const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-
 const OP_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const PRICE_RE = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/;
 const QTY_RE = /^(?:0|[1-9]\d{0,9})$/;
@@ -89,7 +87,7 @@ export async function previewOwnerBulkImport(db, { importKind, rows } = {}) {
     const res = await db.prepare('SELECT lower(trim(product_name)) AS k FROM products WHERE is_deleted = 0').all();
     for (const r of res?.results || []) existingNames.add(r.k);
   } else {
-    const res = await db.prepare('SELECT lower(trim(display_name)) AS k FROM parties WHERE status = \'ACTIVE\'').all();
+    const res = await db.prepare("SELECT lower(trim(display_name)) AS k FROM parties WHERE status = 'ACTIVE'").all();
     for (const r of res?.results || []) existingNames.add(r.k);
   }
 
@@ -254,18 +252,39 @@ export async function commitOwnerBulkImport(scope, { token, ownerSubject, payloa
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const summary = { createdIds: createdIds.filter(Boolean), errors: errors.slice(0, 50) };
 
-  await auth.db.prepare(`
-    INSERT INTO owner_import_batches(
-      batch_id, operation_id, import_kind, file_name, total_rows,
-      imported_rows, skipped_rows, error_rows, summary_json, actor_id, created_at_ms
-    )
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-    WHERE ${auth.sql}
-  `).bind(
-    batchId, operationId, importKind, fileName, rows.length,
-    importedRows, skippedRows, errorRows, JSON.stringify(summary), actorId, nowMs,
-    ...auth.bindings,
-  ).run();
+  try {
+    await auth.db.prepare(`
+      INSERT INTO owner_import_batches(
+        batch_id, operation_id, import_kind, file_name, total_rows,
+        imported_rows, skipped_rows, error_rows, summary_json, actor_id, created_at_ms
+      )
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+      WHERE ${auth.sql}
+    `).bind(
+      batchId, operationId, importKind, fileName, rows.length,
+      importedRows, skippedRows, errorRows, JSON.stringify(summary), actorId, nowMs,
+      ...auth.bindings,
+    ).run();
+  } catch (err) {
+    if (/UNIQUE constraint failed.*operation_id/i.test(String(err?.message || ''))) {
+      const winner = await auth.db.prepare(
+        'SELECT batch_id, import_kind, total_rows, imported_rows, skipped_rows, error_rows, summary_json FROM owner_import_batches WHERE operation_id = ? LIMIT 1',
+      ).bind(operationId).first();
+      if (winner) {
+        return {
+          status: 'replayed',
+          batchId: winner.batch_id,
+          importKind: winner.import_kind,
+          totalRows: winner.total_rows,
+          importedRows: winner.imported_rows,
+          skippedRows: winner.skipped_rows,
+          errorRows: winner.error_rows,
+          summary: JSON.parse(winner.summary_json || '{}'),
+        };
+      }
+    }
+    throw err;
+  }
 
   return {
     status: 'created',
@@ -396,13 +415,22 @@ export async function setOwnerPurchaseDraftStatus(
           converted_purchase_ref = CASE WHEN ? <> '' THEN ? ELSE converted_purchase_ref END,
           actor_id = ?,
           updated_at_ms = ?
-      WHERE draft_id = ? AND ${auth.sql}
+      WHERE draft_id = ? AND status <> 'Converted' AND ${auth.sql}
       RETURNING draft_id, status
     `).bind(nextStatus, cleanRef, cleanRef, actorId, nowMs, cleanId, ...auth.bindings),
-    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    auth.db.prepare(`
+      SELECT ${auth.sql} AS allowed,
+        EXISTS(SELECT 1 FROM owner_purchase_drafts WHERE draft_id = ?) AS draft_exists
+    `).bind(...auth.bindings, cleanId),
   ]);
 
-  if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (upd?.results?.length !== 1) return { status: 'not-found', message: 'Purchase draft not found.' };
+  const gateRow = gate?.results?.[0];
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
+  if (upd?.results?.length !== 1) {
+    if (gateRow?.draft_exists === 1) {
+      return { status: 'conflict', message: 'Converted purchase drafts cannot be modified.' };
+    }
+    return { status: 'not-found', message: 'Purchase draft not found.' };
+  }
   return { status: 'updated', draftId: cleanId, draftStatus: nextStatus };
 }

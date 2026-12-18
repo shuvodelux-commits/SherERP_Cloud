@@ -5,8 +5,6 @@
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
-const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-
 function clean(value, maxLen) {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') return null;
@@ -262,29 +260,64 @@ export async function restoreOwnerRecycleBinItem(scope, { token, ownerSubject, k
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const eventId = nextOwnerRecordId('AUD-', nowMs);
 
-  const restoreStmt = kind === 'product'
-    ? auth.db.prepare(`
-        UPDATE products SET is_deleted = 0, status = 'Active', record_version = record_version + 1
-        WHERE product_id = ? AND is_deleted = 1 AND ${auth.sql}
+  if (kind === 'product') {
+    const target = await auth.db.prepare(
+      'SELECT product_id, record_version FROM products WHERE product_id = ? AND is_deleted = 1 LIMIT 1',
+    ).bind(cleanId).first();
+    if (!target) {
+      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+      return gate?.allowed === 1 ? { status: 'not-found', message: 'Deleted record not found.' } : { status: 'denied' };
+    }
+    const prevVer = Number(target.record_version ?? 0);
+    const nextVer = prevVer + 1;
+    const [restored, , gate] = await auth.db.batch([
+      auth.db.prepare(`
+        UPDATE products SET is_deleted = 0, status = 'Active', record_version = ?
+        WHERE product_id = ? AND is_deleted = 1 AND record_version = ? AND ${auth.sql}
         RETURNING product_id
-      `).bind(cleanId, ...auth.bindings)
-    : auth.db.prepare(`
-        UPDATE owner_purchase_drafts SET status = 'Draft', actor_id = ?, updated_at_ms = ?
-        WHERE draft_id = ? AND status = 'Deleted' AND ${auth.sql}
-        RETURNING draft_id
-      `).bind(actorId, nowMs, cleanId, ...auth.bindings);
+      `).bind(nextVer, cleanId, prevVer, ...auth.bindings),
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'recycle_bin', 'RESTORE', ?, ?, ?, ?, ?
+        WHERE ${auth.sql}
+          AND EXISTS(SELECT 1 FROM products WHERE product_id = ? AND is_deleted = 0 AND record_version = ?)
+      `).bind(
+        eventId, cleanId, actorId, `Restored ${kind} ${cleanId} from Recycle Bin`,
+        JSON.stringify({ kind, recordId: cleanId }), nowMs, ...auth.bindings, cleanId, nextVer,
+      ),
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (restored?.results?.length !== 1) return { status: 'not-found', message: 'Deleted record not found.' };
+    return { status: 'restored', kind, recordId: cleanId, auditEventId: eventId };
+  }
 
+  const target = await auth.db.prepare(
+    "SELECT draft_id, updated_at_ms FROM owner_purchase_drafts WHERE draft_id = ? AND status = 'Deleted' LIMIT 1",
+  ).bind(cleanId).first();
+  if (!target) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Deleted record not found.' } : { status: 'denied' };
+  }
+  const effectiveNowMs = Math.max(nowMs, Number(target.updated_at_ms || 0) + 1);
   const [restored, , gate] = await auth.db.batch([
-    restoreStmt,
+    auth.db.prepare(`
+      UPDATE owner_purchase_drafts SET status = 'Draft', actor_id = ?, updated_at_ms = ?
+      WHERE draft_id = ? AND status = 'Deleted' AND ${auth.sql}
+      RETURNING draft_id
+    `).bind(actorId, effectiveNowMs, cleanId, ...auth.bindings),
     auth.db.prepare(`
       INSERT INTO owner_audit_events(
         event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
       )
       SELECT ?, 'recycle_bin', 'RESTORE', ?, ?, ?, ?, ?
       WHERE ${auth.sql}
+        AND EXISTS(SELECT 1 FROM owner_purchase_drafts WHERE draft_id = ? AND status = 'Draft' AND updated_at_ms = ?)
     `).bind(
       eventId, cleanId, actorId, `Restored ${kind} ${cleanId} from Recycle Bin`,
-      JSON.stringify({ kind, recordId: cleanId }), nowMs, ...auth.bindings,
+      JSON.stringify({ kind, recordId: cleanId }), effectiveNowMs, ...auth.bindings, cleanId, effectiveNowMs,
     ),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
@@ -367,23 +400,31 @@ export async function readOwnerOperationalAlerts(db, { nowMs = Date.now(), today
     }
   }
 
-  // 3. Unpriced stock lots
+  // 3. Unpriced stock lots (both V1 and V2 active lots)
+  let unpricedLotCount = 0;
   if (await hasTable(db, 'owner_mvp_stock_lots')) {
     const row = await db.prepare(
       'SELECT COUNT(*) AS n FROM owner_mvp_stock_lots WHERE unit_cost_paisa = 0 AND qty_micro > 0',
     ).first().catch(() => null);
-    if (Number(row?.n || 0) > 0) {
-      const key = 'unpriced_stock_lots';
-      alerts.push({
-        alertKey: key,
-        category: 'inventory',
-        severity: 'warning',
-        title: `${row.n} unpriced stock lot(s)`,
-        message: 'Set unit purchase costs on unpriced lots so profit & valuation reports stay accurate.',
-        referenceId: 'LOTS',
-        acknowledged: isDismissed(key),
-      });
-    }
+    unpricedLotCount += Number(row?.n || 0);
+  }
+  if (await hasTable(db, 'owner_v2_stock_lots')) {
+    const row = await db.prepare(
+      "SELECT COUNT(*) AS n FROM owner_v2_stock_lots WHERE status = 'Active' AND unit_cost_paisa = 0 AND qty_micro > 0",
+    ).first().catch(() => null);
+    unpricedLotCount += Number(row?.n || 0);
+  }
+  if (unpricedLotCount > 0) {
+    const key = 'unpriced_stock_lots';
+    alerts.push({
+      alertKey: key,
+      category: 'inventory',
+      severity: 'warning',
+      title: `${unpricedLotCount} unpriced stock lot(s)`,
+      message: 'Set unit purchase costs on unpriced lots so profit & valuation reports stay accurate.',
+      referenceId: 'LOTS',
+      acknowledged: isDismissed(key),
+    });
   }
 
   return {

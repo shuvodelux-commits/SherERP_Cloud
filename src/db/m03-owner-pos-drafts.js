@@ -7,8 +7,8 @@ import { nextOwnerRecordSuffix } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 
 const DRAFT_ID = /^DRF-[0-9]{6,}$/;
+const CUSTOMER_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;
 const MICRO = 1_000_000;
-
 
 async function hasTable(db, name) {
   const row = await db.prepare(
@@ -25,12 +25,23 @@ function summarizeDraftPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
   const items = Array.isArray(payload.items) ? payload.items : [];
   if (items.length === 0 || items.length > 200) return null;
-  const subtotal = items.reduce((sum, it) => {
-    const qty = Number(it?.quantity ?? it?.qty ?? 0);
-    const price = Number(it?.unitPrice ?? it?.price ?? 0);
-    return sum + (Number.isFinite(qty) && Number.isFinite(price) ? qty * price : 0);
-  }, 0);
-  const discount = Math.max(0, Number(payload.discount ?? 0) || 0);
+  let subtotal = 0;
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) return null;
+    const qty = Number(it.quantity ?? it.qty);
+    const price = Number(it.unitPrice ?? it.rate ?? it.price ?? 0);
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
+      return null;
+    }
+    subtotal += qty * price;
+  }
+  const rawDiscount = payload.discount === undefined || payload.discount === null || payload.discount === ''
+    ? 0
+    : Number(payload.discount);
+  if (!Number.isFinite(rawDiscount) || rawDiscount < 0 || rawDiscount > subtotal + 0.0001) {
+    return null;
+  }
+  const discount = Math.min(subtotal, Math.max(0, rawDiscount));
   const grandTotal = Math.max(0, subtotal - discount);
   const grandTotalPaisa = Math.round(grandTotal * 100);
   if (!Number.isSafeInteger(grandTotalPaisa) || grandTotalPaisa < 0) return null;
@@ -206,31 +217,82 @@ export async function deleteOwnerSalesDraft(scope, { token, draftId, expectedVer
   return { status: 'deleted', draftId };
 }
 
-export async function findOwnerSalesByPhone(db, { phone = '' } = {}) {
+export async function findOwnerSalesByPhone(db, { phone = '', customerId = '' } = {}) {
   const digits = String(phone ?? '').replace(/\D/g, '');
-  if (digits.length < 4 || digits.length > 20) return [];
-  if (!await hasTable(db, 'owner_mvp_sale_receipts')) return [];
-  const res = await db.prepare(`
-    SELECT sequence, product_name, quantity_micro, subtotal_paisa,
-           customer_name, customer_phone, created_at_ms
-    FROM owner_mvp_sale_receipts
-    ORDER BY sequence DESC
-    LIMIT 500
-  `).all();
-  if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Phone sales history unavailable');
-  return res.results
-    .filter(r => String(r.customer_phone || '').replace(/\D/g, '').includes(digits))
-    .slice(0, 50)
-    .map(r => ({
-      invoiceId: 'INV-' + String(r.sequence).padStart(6, '0'),
-      date: dhakaTodayIso(r.created_at_ms),
-      customerName: r.customer_name || 'Walk-in',
-      customerPhone: r.customer_phone || '',
-      grandTotal: r.subtotal_paisa / 100,
-      paidAmount: r.subtotal_paisa / 100,
-      dueAmount: 0,
-      paymentType: 'Cash',
-    }));
+  const hasPhone = digits.length >= 4 && digits.length <= 20;
+  const cleanCusId = typeof customerId === 'string' && CUSTOMER_ID_RE.test(customerId.trim())
+    ? customerId.trim()
+    : '';
+  if (!hasPhone && !cleanCusId) return [];
+
+  const [hasV1, hasV2] = await Promise.all([
+    hasTable(db, 'owner_mvp_sale_receipts'),
+    hasTable(db, 'owner_v2_sales'),
+  ]);
+  if (!hasV1 && !hasV2) return [];
+
+  const combined = [];
+  if (hasV1 && hasPhone) {
+    const res = await db.prepare(`
+      SELECT sequence, product_name, quantity_micro, subtotal_paisa,
+             customer_name, customer_phone, created_at_ms
+      FROM owner_mvp_sale_receipts
+      ORDER BY sequence DESC
+      LIMIT 500
+    `).all();
+    if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Phone sales history unavailable');
+    for (const r of res.results) {
+      if (!String(r.customer_phone || '').replace(/\D/g, '').includes(digits)) continue;
+      combined.push({
+        invoiceId: 'INV-' + String(r.sequence).padStart(6, '0'),
+        date: dhakaTodayIso(r.created_at_ms),
+        customerName: r.customer_name || 'Walk-in',
+        customerPhone: r.customer_phone || '',
+        grandTotal: r.subtotal_paisa / 100,
+        paidAmount: r.subtotal_paisa / 100,
+        dueAmount: 0,
+        paymentType: 'Cash',
+        _sortMs: Number(r.created_at_ms || 0),
+      });
+    }
+  }
+
+  if (hasV2) {
+    const v2Res = await db.prepare(`
+      SELECT sequence, invoice_id, sale_date, customer_id, customer_name, customer_phone,
+             total_paisa, paid_paisa, due_paisa, payment_method, created_at_ms
+      FROM owner_v2_sales
+      WHERE status = 'Posted'
+      ORDER BY sale_date DESC, sequence DESC
+      LIMIT 500
+    `).all();
+    if (v2Res?.success === true && Array.isArray(v2Res.results)) {
+      for (const r of v2Res.results) {
+        const phoneMatch = hasPhone && String(r.customer_phone || '').replace(/\D/g, '').includes(digits);
+        const cusMatch = cleanCusId && r.customer_id === cleanCusId;
+        if (!phoneMatch && !cusMatch) continue;
+        const duePaisa = Number(r.due_paisa || 0);
+        combined.push({
+          invoiceId: r.invoice_id,
+          date: r.sale_date || dhakaTodayIso(r.created_at_ms),
+          customerName: r.customer_name || 'Walk-in',
+          customerPhone: r.customer_phone || '',
+          grandTotal: Number(r.total_paisa || 0) / 100,
+          paidAmount: Number(r.paid_paisa || 0) / 100,
+          dueAmount: duePaisa / 100,
+          paymentType: r.payment_method || (duePaisa > 0 ? 'Credit' : 'Cash'),
+          _sortMs: Number(r.created_at_ms || 0),
+        });
+      }
+    }
+  }
+
+  combined.sort((a, b) => (
+    b.date === a.date
+      ? b._sortMs - a._sortMs
+      : String(b.date || '').localeCompare(String(a.date || ''))
+  ));
+  return combined.slice(0, 50).map(({ _sortMs, ...rest }) => rest);
 }
 
 export async function previewOwnerPosProfit(db, payload) {
@@ -238,20 +300,63 @@ export async function previewOwnerPosProfit(db, payload) {
   if (items.length === 0) {
     return { totalRevenue: 0, totalCost: 0, grossProfit: 0, marginPercent: 0, lines: [] };
   }
-  const hasLots = await hasTable(db, 'owner_mvp_stock_lots');
-  const lotRows = hasLots
-    ? (await db.prepare(`
-        SELECT product_id, qty_micro, unit_cost_paisa
-        FROM owner_mvp_stock_lots
-        WHERE qty_micro > 0
-        ORDER BY sequence ASC LIMIT 5000
-      `).all())?.results || []
-    : [];
+  const [hasLots, hasV2Lots, hasProducts] = await Promise.all([
+    hasTable(db, 'owner_mvp_stock_lots'),
+    hasTable(db, 'owner_v2_stock_lots'),
+    hasTable(db, 'products'),
+  ]);
+  const [v1LotRes, v2LotRes, prodRes] = await Promise.all([
+    hasLots
+      ? db.prepare(`
+          SELECT sequence, product_id, qty_micro, unit_cost_paisa, purchased_on
+          FROM owner_mvp_stock_lots
+          WHERE qty_micro > 0
+          ORDER BY purchased_on ASC, sequence ASC LIMIT 5000
+        `).all()
+      : { results: [] },
+    hasV2Lots
+      ? db.prepare(`
+          SELECT sequence, product_id, qty_micro, unit_cost_paisa, purchased_on
+          FROM owner_v2_stock_lots
+          WHERE status = 'Active' AND qty_micro > 0
+          ORDER BY purchased_on ASC, sequence ASC LIMIT 5000
+        `).all()
+      : { results: [] },
+    hasProducts
+      ? db.prepare(`
+          SELECT product_id, purchase_price_text
+          FROM products
+          WHERE is_deleted = 0 LIMIT 5000
+        `).all()
+      : { results: [] },
+  ]);
+
+  const combinedLots = [
+    ...(v1LotRes?.results || []).map(r => ({ ...r, origin: 'v1' })),
+    ...(v2LotRes?.results || []).map(r => ({ ...r, origin: 'v2' })),
+  ];
+  combinedLots.sort((a, b) => {
+    const d = String(a.purchased_on || '').localeCompare(String(b.purchased_on || ''));
+    if (d !== 0) return d;
+    if (a.origin !== b.origin) return a.origin === 'v1' ? -1 : 1;
+    return Number(a.sequence || 0) - Number(b.sequence || 0);
+  });
 
   const lotsByProduct = new Map();
-  for (const r of lotRows) {
+  for (const r of combinedLots) {
     if (!lotsByProduct.has(r.product_id)) lotsByProduct.set(r.product_id, []);
-    lotsByProduct.get(r.product_id).push({ remaining: r.qty_micro / MICRO, unitCost: r.unit_cost_paisa / 100 });
+    lotsByProduct.get(r.product_id).push({
+      remaining: Number(r.qty_micro || 0) / MICRO,
+      unitCost: Number(r.unit_cost_paisa || 0) / 100,
+    });
+  }
+
+  const fallbackCostByProduct = new Map();
+  for (const p of prodRes?.results || []) {
+    const cost = Number(p.purchase_price_text ?? 0);
+    if (Number.isFinite(cost) && cost > 0) {
+      fallbackCostByProduct.set(p.product_id, cost);
+    }
   }
 
   let totalRevenue = 0;
@@ -260,7 +365,7 @@ export async function previewOwnerPosProfit(db, payload) {
   for (const it of items) {
     const productId = String(it?.productId || '');
     const qty = Math.max(0, Number(it?.quantity ?? it?.qty ?? 0) || 0);
-    const unitPrice = Math.max(0, Number(it?.unitPrice ?? it?.price ?? 0) || 0);
+    const unitPrice = Math.max(0, Number(it?.unitPrice ?? it?.rate ?? it?.price ?? 0) || 0);
     const lineRevenue = Math.round(qty * unitPrice * 100) / 100;
     let remainingToDraw = qty;
     let lineCost = 0;
@@ -271,6 +376,12 @@ export async function previewOwnerPosProfit(db, payload) {
       lineCost += take * lot.unitCost;
       lot.remaining -= take;
       remainingToDraw -= take;
+    }
+    if (remainingToDraw > 0) {
+      const fallbackCost = fallbackCostByProduct.get(productId) || 0;
+      if (fallbackCost > 0) {
+        lineCost += remainingToDraw * fallbackCost;
+      }
     }
     lineCost = Math.round(lineCost * 100) / 100;
     totalRevenue += lineRevenue;

@@ -89,8 +89,24 @@ Measured sequentially after 1 warmup request per endpoint against live **`admin`
 
 | Scope | Decision | Boundary & Conditions |
 | --- | --- | --- |
-| **Clean-Shop SaaS Production (`admin` v63 / `shererp` v231)** | **GO** | Authorized for clean-shop provisioning (`#690`), catalog-only onboarding, and live operations under Ruleset `#27454206`, locked `cloudflare-staging-db` & `production` environments, and verified 4/4 D1 Time Travel backup/restore. |
+| **Clean-Shop SaaS Production (`admin` v63 / `shererp` v231; updated `admin` v145 / `shererp` v326)** | **GO** | Authorized for clean-shop provisioning (`#690`), catalog-only onboarding, and live operations under Ruleset `#27454206`, locked `cloudflare-staging-db` & `production` environments, and verified 5/5 D1 Time Travel backup/restore (updated 2026-12-18). |
 | **49-Group Legacy GAS History Import (`Mohim_ERP@29aa4a5c`)** | **NO-GO (Deferred)** | Existing Google Sheets remain frozen/read-only archive. Blocked until the 10 missing legacy tables (`BUNDLE_COMPONENTS`, `SALE_BUNDLE_COMPONENTS`, `SALE_PAYMENTS`, `SALE_POSTING_JOURNAL`, `SALES_RETURN_ITEMS`, `PURCHASE_RETURN_ITEMS`, `VENDOR_SOURCING`, `VENDOR_RETURNS`, `VENDOR_ISSUES`, `VENDOR_RETURNS_RECEIVED`), 20 legacy readback adapters, and private 49-group reconciliation are separately completed and signed off. |
+
+## Post-PR #1097/#1098 M10 Backup/Restore & Additive Schema Sync (2026-12-18, `main@75f03cd`)
+
+**Evidence:** [issue #312 comment #7831966996](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/312#issuecomment-7831966996) and [issue #306 comment #7831967328](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/306#issuecomment-7831967328). Live deployment check confirmed `shererp` v326 (`095823d5`, `2026-12-18T04:18:35Z`) and `admin` v145 (`0c242bfb`, `2026-12-18T04:19:13Z`) active post-PR #1099, and `hisabiq` preview bound to `0` D1 databases.
+
+- **Owner-authorized additive shop schema sync:** Closed V2 table drift on `shererp-shop-001` (`0013`, `0014`, `0030`–`0035`, `0038`) and `hisabiq-shop-pool-01` (`0031`–`0035`, `0038`), and applied `0038_owner_v2_stock_lots.sql` to `hisabiq-shop-pool-02` and `hisabiq-shop-pool-03` (`CREATE … IF NOT EXISTS` only; zero row changes or drops).
+- **5/5 D1 backup & local SQLite restore verification (`0` PII/secrets retained):**
+  - `shererp-admin-control-v2`: pre-change bookmark `00000145-00000000-00005145-494e2d255612a52737ae438c8309b031` (`integrity_check=ok`, `0` FK violations, `42` tables).
+  - `shererp-shop-001`: pre-change `0000009f-00000000-00005145-fcfb9e90114d18858a0c27ad02e4082c` → post-change `000000a1-00000000-00005145-668f08b34fe60115d42d7ce9ca691194`, SHA-256 `c41289b2782cac5321b00760a06907b4fc9813336f1f8bcdc106120142aa77c0`, `453,138` bytes (`ok`, `0` FK, `94` tables, `64` rows).
+  - `hisabiq-shop-pool-01`: pre-change `00000046-00000000-00005145-d5c99e3ace1ba2d8c6053e0b4e8366dc` → post-change `00000048-00000000-00005145-59e2a19b0e42bf0ec63498b11eaa4834`, SHA-256 `6b7316ddd39395ac7343543beff3e3f7f6b2250135f20bc7cfe4ceafb5d0f0fe`, `123,158` bytes (`ok`, `0` FK, `92` tables, `28` rows).
+  - `hisabiq-shop-pool-02`: pre-change `0000005e-00000000-00005145-c373c599e68c1903786dea3824620260` → post-change `00000060-00000000-00005145-4cf83db0fe6ed59eb5ae3feaa41cf674`, SHA-256 `d261362058cd6a2b19136e033e04549372e54372ce482a4b0e660f01debafc03`, `627,837` bytes (`ok`, `0` FK, `92` tables, `1,074` rows).
+  - `hisabiq-shop-pool-03`: pre-change `00000006-00000000-00005145-c0e375988ec98f545c2868725cbcd5b3` → post-change `00000008-00000000-00005145-24b203c2f389aa8d2035181d5623f1d9`, SHA-256 `b1017f2b0f2aa2b0e6e573e16867712aeddcfecccf46acc0fb9587d4492aeda9`, `110,796` bytes (`ok`, `0` FK, `92` tables, `2` rows).
+- **Remaining owner-only follow-ups (still open on `#306`):**
+  1. Hands-on 2-shop staging checks on `shererp` v326 (`Require Cash Session` ON/OFF, Sales/Purchase full-due return cautions + Purchase Return Delete, Staff `same`-day delete window `403 STAFF_DELETE_WINDOW_DENIED`).
+  2. Redeploy `hisabiq-demo` from `main` via local `wrangler` (`npm run build:hisabiq-demo && npx wrangler deploy --config wrangler.demo.jsonc`; currently still on pre-#1098 build from `2026-12-17T16:41:32Z`).
+  3. `/ui-refine-skill` gate remains **unverified** (unavailable in build environment).
 
 ## The critical path: what must actually happen next
 

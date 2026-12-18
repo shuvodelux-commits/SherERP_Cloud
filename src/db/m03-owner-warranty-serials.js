@@ -5,8 +5,6 @@
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 
-const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-
 const SERIAL_STATUSES = new Set(['In Stock', 'Sold', 'Under Warranty', 'Replaced', 'Returned', 'Defective']);
 const WARRANTY_STATUSES = new Set(['Received', 'Diagnosing', 'Sent to Supplier', 'Ready for Pickup', 'Delivered', 'Rejected']);
 const WARRANTY_ROUTES = new Set(['In-House Repair', 'Supplier Warranty', 'Direct Replacement']);
@@ -300,7 +298,8 @@ export async function createOwnerWarrantyCase(scope, { token, ownerSubject, payl
         UPDATE owner_product_serials
         SET status = 'Under Warranty', actor_id = ?, updated_at_ms = ?
         WHERE serial_number = ? AND ${auth.sql}
-      `).bind(actorId, nowMs, serialNumber, ...auth.bindings),
+          AND EXISTS(SELECT 1 FROM owner_warranty_cases WHERE case_id = ?)
+      `).bind(actorId, nowMs, serialNumber, ...auth.bindings, caseId),
     );
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
@@ -331,11 +330,18 @@ export async function updateOwnerWarrantyCaseStatus(scope, { token, ownerSubject
   if (!auth) return { status: 'denied' };
 
   const existing = await auth.db.prepare(
-    'SELECT case_id, status, serial_number FROM owner_warranty_cases WHERE case_id = ? LIMIT 1',
+    'SELECT case_id, status, route, serial_number, updated_at_ms FROM owner_warranty_cases WHERE case_id = ? LIMIT 1',
   ).bind(caseId).first();
-  if (!existing) return { status: 'not-found', message: 'Warranty case not found.' };
+  if (!existing) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Warranty case not found.' } : { status: 'denied' };
+  }
 
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const effectiveNowMs = Math.max(nowMs, Number(existing.updated_at_ms || 0) + 1);
+  const updGuard = 'EXISTS(SELECT 1 FROM owner_warranty_cases WHERE case_id = ? AND status = ? AND updated_at_ms = ?)';
+  const updGuardBinds = [caseId, nextStatus, effectiveNowMs];
+
   const stmts = [
     auth.db.prepare(`
       UPDATE owner_warranty_cases
@@ -351,23 +357,26 @@ export async function updateOwnerWarrantyCaseStatus(scope, { token, ownerSubject
       RETURNING case_id, status
     `).bind(
       nextStatus, route, supplierName, supplierRef, expectedDate,
-      resolutionNotes, resolutionNotes, actorId, nowMs, caseId, ...auth.bindings,
+      resolutionNotes, resolutionNotes, actorId, effectiveNowMs, caseId, ...auth.bindings,
     ),
     auth.db.prepare(`
       INSERT INTO owner_warranty_events(case_id, action, from_status, to_status, notes_text, actor_id, created_at_ms)
       SELECT ?, 'STATUS_CHANGE', ?, ?, ?, ?, ?
-      WHERE ${auth.sql}
-    `).bind(caseId, existing.status, nextStatus, resolutionNotes, actorId, nowMs, ...auth.bindings),
+      WHERE ${auth.sql} AND ${updGuard}
+    `).bind(caseId, existing.status, nextStatus, resolutionNotes, actorId, effectiveNowMs, ...auth.bindings, ...updGuardBinds),
   ];
 
   if (existing.serial_number && (nextStatus === 'Delivered' || nextStatus === 'Rejected')) {
-    const serialNext = route === 'Direct Replacement' ? 'Replaced' : 'Sold';
+    const effectiveRoute = route ?? existing.route;
+    const serialNext = (nextStatus === 'Delivered' && effectiveRoute === 'Direct Replacement')
+      ? 'Replaced'
+      : 'Sold';
     stmts.push(
       auth.db.prepare(`
         UPDATE owner_product_serials
         SET status = ?, actor_id = ?, updated_at_ms = ?
-        WHERE serial_number = ? AND ${auth.sql}
-      `).bind(serialNext, actorId, nowMs, existing.serial_number, ...auth.bindings),
+        WHERE serial_number = ? AND ${auth.sql} AND ${updGuard}
+      `).bind(serialNext, actorId, effectiveNowMs, existing.serial_number, ...auth.bindings, ...updGuardBinds),
     );
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));

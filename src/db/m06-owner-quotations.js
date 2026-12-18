@@ -305,30 +305,42 @@ export async function saveOwnerQuotation(
   const requestedId = clean(payload.quoteId ?? payload.id ?? '', 64);
   if (requestedId && ID_RE.test(requestedId)) {
     const existing = await auth.db.prepare(
-      'SELECT sequence, quote_id, quote_number, status FROM owner_quotations WHERE quote_id = ? LIMIT 1',
+      'SELECT sequence, quote_id, quote_number, status, updated_at_ms FROM owner_quotations WHERE quote_id = ? LIMIT 1',
     ).bind(requestedId).first();
     if (existing) {
       if (existing.status === 'Declined' || existing.status === 'Converted' || existing.status === 'Deleted') {
         return { status: 'conflict', message: `Cannot edit a ${existing.status.toLowerCase()} quotation.` };
       }
+      const jitter = (crypto.getRandomValues(new Uint32Array(1))[0] % 997) + 1;
+      const effectiveNowMs = Math.max(nowMs, Number(existing.updated_at_ms || 0)) + jitter;
+      const updGuard = "EXISTS(SELECT 1 FROM owner_quotations WHERE sequence = ? AND status = 'Draft' AND updated_at_ms = ?)";
+      const updGuardBinds = [existing.sequence, effectiveNowMs];
       const stmts = [
         auth.db.prepare(`
           UPDATE owner_quotations
           SET quote_date=?, valid_until=?, party_id=?, customer_name=?, customer_phone=?,
               subtotal_paisa=?, discount_paisa=?, total_paisa=?, notes_text=?,
               status='Draft', updated_at_ms=?
-          WHERE sequence=? AND ${auth.sql}
+          WHERE sequence=? AND status NOT IN ('Declined', 'Converted', 'Deleted') AND ${auth.sql}
           RETURNING quote_id
         `).bind(
           quoteDate, validUntil, partyId, customerName, customerPhone,
-          subtotalPaisa, discountPaisa, totalPaisa, notes, nowMs,
+          subtotalPaisa, discountPaisa, totalPaisa, notes, effectiveNowMs,
           existing.sequence, ...auth.bindings,
         ),
         auth.db.prepare(`
           DELETE FROM owner_quotation_lines
-          WHERE quote_sequence=? AND ${auth.sql}
-        `).bind(existing.sequence, ...auth.bindings),
+          WHERE quote_sequence=? AND ${auth.sql} AND ${updGuard}
+        `).bind(existing.sequence, ...auth.bindings, ...updGuardBinds),
       ];
+      if (hasQuoteLineTiles) {
+        stmts.push(
+          auth.db.prepare(`
+            DELETE FROM owner_quotation_line_tiles
+            WHERE quote_sequence=? AND ${auth.sql} AND ${updGuard}
+          `).bind(existing.sequence, ...auth.bindings, ...updGuardBinds),
+        );
+      }
       for (const l of parsedLines) {
         stmts.push(
           auth.db.prepare(`
@@ -336,24 +348,27 @@ export async function saveOwnerQuotation(
               quote_sequence, line_number, product_id, product_name, unit_name,
               quantity_micro, unit_price_paisa, line_total_paisa
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${auth.sql}
+            SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE ${auth.sql} AND ${updGuard}
           `).bind(
             existing.sequence, l.lineNumber, l.productId, l.productName, l.unitName,
-            l.qtyMicro, l.pricePaisa, l.lineTotalPaisa, ...auth.bindings,
+            l.qtyMicro, l.pricePaisa, l.lineTotalPaisa, ...auth.bindings, ...updGuardBinds,
           ),
         );
         if (l.tileSnapshot && hasQuoteLineTiles) {
           stmts.push(
             auth.db.prepare(`
               INSERT INTO owner_quotation_line_tiles(quote_sequence, line_number, tile_snapshot_json)
-              SELECT ?, ?, ? WHERE ${auth.sql}
-            `).bind(existing.sequence, l.lineNumber, JSON.stringify(l.tileSnapshot), ...auth.bindings),
+              SELECT ?, ?, ? WHERE ${auth.sql} AND ${updGuard}
+            `).bind(existing.sequence, l.lineNumber, JSON.stringify(l.tileSnapshot), ...auth.bindings, ...updGuardBinds),
           );
         }
       }
       stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
       const res = await auth.db.batch(stmts);
       if (res[res.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+      if (res[0]?.results?.length !== 1) {
+        return { status: 'conflict', message: 'Quotation status changed concurrently; cannot edit.' };
+      }
       return {
         status: 'updated',
         quoteId: existing.quote_id,
@@ -419,12 +434,12 @@ export async function saveOwnerQuotation(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'quotations', 'CREATE_QUOTATION', ?, ?, ?, ?, ?
-        WHERE ${auth.sql}
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_quotations WHERE quote_id = ?)
       `).bind(
         audId, quoteNumber, actorId,
         `Quotation ${quoteNumber} for ${customerName} (${paisaToTk(totalPaisa)} Tk)`,
         JSON.stringify({ quoteId, total: paisaToTk(totalPaisa), lineCount: parsedLines.length }),
-        nowMs, ...auth.bindings,
+        nowMs, ...auth.bindings, quoteId,
       ),
     );
   }
@@ -456,9 +471,12 @@ export async function transitionOwnerQuotationStatus(
   if (!auth) return { status: 'denied' };
 
   const existing = await auth.db.prepare(
-    'SELECT sequence, quote_id, quote_number, valid_until, status FROM owner_quotations WHERE quote_id = ? LIMIT 1',
+    'SELECT sequence, quote_id, quote_number, valid_until, status, updated_at_ms FROM owner_quotations WHERE quote_id = ? LIMIT 1',
   ).bind(cleanId).first();
-  if (!existing) return { status: 'not-found', message: 'Quotation not found.' };
+  if (!existing) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    return gate?.allowed === 1 ? { status: 'not-found', message: 'Quotation not found.' } : { status: 'denied' };
+  }
 
   const allowed = ALLOWED_TRANSITIONS[existing.status];
   if (!allowed || !allowed.has(nextStatus)) {
@@ -470,15 +488,17 @@ export async function transitionOwnerQuotationStatus(
 
   const actorId = formatActorId(ownerSubject, isStaff);
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const jitter = (crypto.getRandomValues(new Uint32Array(1))[0] % 997) + 1;
+  const effectiveNowMs = Math.max(nowMs, Number(existing.updated_at_ms || 0)) + jitter;
   const stmts = [
     auth.db.prepare(`
       UPDATE owner_quotations SET status = ?, updated_at_ms = ?
       WHERE sequence = ? AND status = ? AND ${auth.sql}
       RETURNING quote_id
-    `).bind(nextStatus, nowMs, existing.sequence, existing.status, ...auth.bindings),
+    `).bind(nextStatus, effectiveNowMs, existing.sequence, existing.status, ...auth.bindings),
   ];
   if (hasAudit) {
-    const audId = nextOwnerRecordId('AUD-QS-', nowMs);
+    const audId = nextOwnerRecordId('AUD-QS-', effectiveNowMs);
     stmts.push(
       auth.db.prepare(`
         INSERT INTO owner_audit_events(
@@ -486,11 +506,12 @@ export async function transitionOwnerQuotationStatus(
         )
         SELECT ?, 'quotations', 'UPDATE_STATUS', ?, ?, ?, ?, ?
         WHERE ${auth.sql}
+          AND EXISTS(SELECT 1 FROM owner_quotations WHERE sequence = ? AND status = ? AND updated_at_ms = ?)
       `).bind(
         audId, existing.quote_number, actorId,
         `Quotation ${existing.quote_number} marked ${nextStatus}`,
         JSON.stringify({ quoteId: existing.quote_id, from: existing.status, to: nextStatus }),
-        nowMs, ...auth.bindings,
+        effectiveNowMs, ...auth.bindings, existing.sequence, nextStatus, effectiveNowMs,
       ),
     );
   }
