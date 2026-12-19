@@ -7,6 +7,7 @@ import { Button, Modal } from '../invoice/Ui';
 import { Select, Tag } from './SessionsUi';
 import { Input } from '../../../components/Input';
 import { SettingCard } from '../../ui';
+import { LocalStorageShadowCard } from '../../LocalStorageShadowCard';
 import { StatTile } from './StatTile';
 import { PinConfirmDialog } from './PinConfirmDialog';
 import { ago, dhakaTime } from './sessionPreview';
@@ -206,6 +207,8 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
           </div>
         )}
       </SettingCard>
+
+      <LocalStorageShadowCard canManage={canManage} />
     </div>
   );
 }

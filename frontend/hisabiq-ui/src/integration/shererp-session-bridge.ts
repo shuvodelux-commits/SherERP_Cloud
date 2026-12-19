@@ -9,6 +9,7 @@ import {
   type SherErpOfflineDb,
   type VerifiedOfflineSession,
 } from './shererp-offline-db.ts';
+import { wipeLocalSqliteOnSessionLogout } from './local-sqlite-live-bridge.ts';
 
 export interface SherErpBootSession {
   readonly status: 'authenticated' | 'signed-out';
@@ -38,6 +39,7 @@ export interface SherErpLogoutOptions {
   readonly db?: SherErpOfflineDb;
   readonly fetchImpl?: typeof fetch;
   readonly clearServiceWorkerCaches?: () => Promise<void>;
+  readonly wipeLocalSqlite?: () => Promise<void>;
 }
 
 const OWNER_CONNECTED_PERMISSIONS: readonly string[] = Object.freeze([
@@ -349,6 +351,7 @@ export async function logoutSherErpSession(options: SherErpLogoutOptions = {}): 
   const db = options.db ?? getBrowserOfflineDb();
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const clearSw = options.clearServiceWorkerCaches ?? clearHisabiqServiceWorkerCaches;
+  const wipeLocalSqlite = options.wipeLocalSqlite ?? wipeLocalSqliteOnSessionLogout;
 
   const cached = await db.loadVerifiedSession().catch(() => null);
   const logoutEndpoint = cached?.isStaffSession ? '/api/owner/staff/logout' : '/api/owner/auth/logout';
@@ -363,6 +366,11 @@ export async function logoutSherErpSession(options: SherErpLogoutOptions = {}): 
   }
 
   await db.clearAllOfflineData();
+  try {
+    await wipeLocalSqlite();
+  } catch {
+    // Never block logout if local SQLite cleanup fails
+  }
   await clearSw();
 }
 
