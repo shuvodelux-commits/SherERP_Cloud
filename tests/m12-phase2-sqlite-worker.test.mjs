@@ -231,7 +231,7 @@ function buildSampleBundle() {
   };
 }
 
-test('P2-T2 RED/GREEN: createOpfsSahPoolDriver opens shop-scoped OPFS-SAHPool filename, runs parameterized SQL, and unlinks cleanly', async (t) => {
+test('P2-T2 RED/GREEN: createOpfsSahPoolDriver opens shop-scoped OPFS-SAHPool filename, runs parameterized SQL, normalizes plain rows, validates poolDirectory, and unlinks cleanly', async (t) => {
   const shopId = '14b0d3af-fa43-4018-8882-62b7efa90276';
   const wasm = createMockSqliteWasmModule();
   t.after(() => wasm.cleanup());
@@ -249,7 +249,9 @@ test('P2-T2 RED/GREEN: createOpfsSahPoolDriver opens shop-scoped OPFS-SAHPool fi
   const inserted = driver.run('INSERT INTO t_items(id, qty) VALUES (?, ?)', ['A', 7]);
   assert.equal(inserted.changes, 1);
 
+  // CI-01: rows normalized to plain Object.prototype even when underlying SQLite emits null-prototype rows
   const row = driver.get('SELECT id, qty FROM t_items WHERE id = ?', ['A']);
+  assert.equal(Object.getPrototypeOf(row), Object.prototype);
   assert.deepEqual(row, { id: 'A', qty: 7 });
 
   const missing = driver.get('SELECT id, qty FROM t_items WHERE id = ?', ['MISSING']);
@@ -257,6 +259,7 @@ test('P2-T2 RED/GREEN: createOpfsSahPoolDriver opens shop-scoped OPFS-SAHPool fi
 
   const all = driver.all('SELECT id, qty FROM t_items ORDER BY id ASC');
   assert.equal(all.length, 1);
+  assert.equal(Object.getPrototypeOf(all[0]), Object.prototype);
 
   driver.close();
   assert.equal(driver.unlink(), true);
@@ -266,6 +269,18 @@ test('P2-T2 RED/GREEN: createOpfsSahPoolDriver opens shop-scoped OPFS-SAHPool fi
     createOpfsSahPoolDriver({ shopId: '../escape', sqlite3InitModule: wasm.sqlite3InitModule }),
     /Invalid shopId/,
   );
+
+  // SEC-02: invalid poolDirectory values fail closed
+  for (const badDir of ['', 'no-leading-slash', '/../escape', '/nested/path', '/bad space']) {
+    await assert.rejects(
+      createOpfsSahPoolDriver({
+        shopId,
+        poolDirectory: badDir,
+        sqlite3InitModule: wasm.sqlite3InitModule,
+      }),
+      /Invalid OPFS pool directory/,
+    );
+  }
 });
 
 test('P2-T2 RED/GREEN: Dedicated Worker handler + main-thread RPC client execute full shadow-read lifecycle with FIFO serialization', async (t) => {
@@ -334,7 +349,7 @@ test('P2-T2 RED/GREEN: Dedicated Worker handler + main-thread RPC client execute
   assert.equal(transport.isTerminated(), true);
 });
 
-test('P2-T2 RED/GREEN: Worker handler enforces strict single-shop isolation, validates RPC payloads, and never leaks internal stacks', async (t) => {
+test('P2-T2 RED/GREEN: Worker handler enforces strict single-shop isolation, closes leaked driver on init failure, validates RPC payloads, and never leaks internal stacks', async (t) => {
   const shopA = '11111111-1111-4111-8111-111111111111';
   const shopB = '22222222-2222-4222-8222-222222222222';
   const wasm = createMockSqliteWasmModule();
@@ -352,7 +367,15 @@ test('P2-T2 RED/GREEN: Worker handler enforces strict single-shop isolation, val
   await handler.handleMessage({ bad: true }, capture);
   assert.equal(replies.at(-1).ok, false);
 
-  // 2. Unknown method is rejected fail-closed
+  // 2. Oversized request ID is rejected cleanly
+  await handler.handleMessage(
+    { id: 'x'.repeat(200), shopId: shopA, method: 'init', params: {}, schemaVersion: 1 },
+    capture,
+  );
+  assert.equal(replies.at(-1).ok, false);
+  assert.equal(replies.at(-1).id, 'invalid');
+
+  // 3. Unknown method is rejected fail-closed
   await handler.handleMessage(
     { id: 'r-bad-method', shopId: shopA, method: 'dropAllTables', params: {}, schemaVersion: 1 },
     capture,
@@ -360,14 +383,14 @@ test('P2-T2 RED/GREEN: Worker handler enforces strict single-shop isolation, val
   assert.equal(replies.at(-1).id, 'r-bad-method');
   assert.equal(replies.at(-1).ok, false);
 
-  // 3. Init Shop A succeeds
+  // 4. Init Shop A succeeds
   await handler.handleMessage(
     { id: 'r-init-a', shopId: shopA, method: 'init', params: {}, schemaVersion: 1 },
     capture,
   );
   assert.equal(replies.at(-1).ok, true);
 
-  // 4. Cross-shop request to Shop B on Shop A's active Worker fails closed!
+  // 5. Cross-shop request to Shop B on Shop A's active Worker fails closed!
   await handler.handleMessage(
     { id: 'r-cross-b', shopId: shopB, method: 'queryDashboardSummary', params: {}, schemaVersion: 1 },
     capture,
@@ -376,7 +399,7 @@ test('P2-T2 RED/GREEN: Worker handler enforces strict single-shop isolation, val
   assert.equal(replies.at(-1).ok, false);
   assert.match(replies.at(-1).error, /shop scope mismatch/i);
 
-  // 5. Non-object bundle in mirrorRawBundle is rejected cleanly
+  // 6. Non-object bundle in mirrorRawBundle is rejected cleanly
   await handler.handleMessage(
     { id: 'r-bad-bundle', shopId: shopA, method: 'mirrorRawBundle', params: { bundle: 'not-an-object' }, schemaVersion: 1 },
     capture,
@@ -384,12 +407,42 @@ test('P2-T2 RED/GREEN: Worker handler enforces strict single-shop isolation, val
   assert.equal(replies.at(-1).ok, false);
   assert.match(replies.at(-1).error, /Invalid bundle payload/i);
 
-  // 6. Close resets shop binding cleanly
+  // 7. Close resets shop binding cleanly
   await handler.handleMessage(
     { id: 'r-close-a', shopId: shopA, method: 'close', params: {}, schemaVersion: 1 },
     capture,
   );
   assert.equal(replies.at(-1).ok, true);
+
+  // 8. QA-03: If adapter.init() fails after openDriver succeeds, driver.close() must be called to release OPFS handle
+  let closedOnInitError = false;
+  const leakyHandler = createLocalSqliteWorkerHandler({
+    openDriver: () => ({
+      exec() {
+        throw new Error('Disk quota exceeded during schema init');
+      },
+      run() {
+        return { changes: 0 };
+      },
+      all() {
+        return [];
+      },
+      get() {
+        return null;
+      },
+      close() {
+        closedOnInitError = true;
+      },
+    }),
+  });
+  const leakyReplies = [];
+  await leakyHandler.handleMessage(
+    { id: 'r-init-fail', shopId: shopA, method: 'init', params: {}, schemaVersion: 1 },
+    (msg) => leakyReplies.push(msg),
+  );
+  assert.equal(leakyReplies[0].ok, false);
+  assert.match(leakyReplies[0].error, /Disk quota exceeded/);
+  assert.equal(closedOnInitError, true, 'Driver must be closed when adapter.init() fails');
 });
 
 test('P2-T2 RED/GREEN: Worker client fails closed on timeout/crash and degrades gracefully when OPFS-SAHPool is unavailable', async () => {
