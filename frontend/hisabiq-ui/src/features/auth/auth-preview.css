@@ -1,17 +1,40 @@
 .auth-preview { min-height: 100dvh; display: grid; place-items: center; padding: 32px; background: var(--background); color: var(--foreground); }
 .auth-preview-content { width: 100%; max-width: 880px; }
-.auth-card { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; border-radius: 12px; background: var(--card); box-shadow: 0 12px 32px -8px rgb(var(--color-ink) / .14); }
+.auth-card { display: grid; grid-template-columns: 1fr 1fr; overflow: hidden; border-radius: 12px; background: var(--card); box-shadow: 0 12px 32px -8px rgb(var(--color-ink) / .14); animation: hisabiq-auth-card-enter var(--duration-drawer, 350ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) both; }
 .auth-brand { position: relative; display: flex; flex-direction: column; justify-content: space-between; padding: 32px; min-height: 560px; }
 .auth-brand-top, .auth-brand-copy { position: relative; z-index: 1; }
-.auth-brand-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.auth-brand-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; animation: hisabiq-auth-field-in var(--duration-drawer, 350ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) 40ms both; }
+.auth-brand-top svg { animation: hisabiq-auth-brand-pop var(--duration-drawer, 350ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) both; }
+.auth-brand-top svg circle { transform-box: fill-box; transform-origin: center; animation: hisabiq-auth-dot-pulse var(--duration-page, 400ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) 180ms both; }
 .auth-brand-copy { padding-bottom: 16px; }
-.auth-tagline { font-size: 26px; font-weight: 500; line-height: 1.4; }
-.auth-brand-description { max-width: 32ch; margin-top: 12px; font-size: 14px; line-height: 1.6; color: #B7C2CF; }
-.auth-ledger { position: absolute; inset: 0; overflow: hidden; opacity: .06; pointer-events: none; }
+.auth-tagline { font-size: 26px; font-weight: 500; line-height: 1.4; animation: hisabiq-auth-field-in var(--duration-drawer, 350ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) 90ms both; }
+.auth-brand-description { max-width: 32ch; margin-top: 12px; font-size: 14px; line-height: 1.6; color: #B7C2CF; animation: hisabiq-auth-field-in var(--duration-drawer, 350ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) 140ms both; }
+.auth-ledger { position: absolute; inset: 0; overflow: hidden; opacity: .06; pointer-events: none; animation: hisabiq-auth-ledger-fade var(--duration-page, 400ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) both; }
 .auth-ledger span { display: block; height: 28px; border-bottom: 1px solid white; }
 .auth-ledger i { position: absolute; top: 0; bottom: 0; left: 48px; border-left: 1px solid white; }
 .auth-ledger i:last-child { left: auto; right: 96px; }
-.auth-form-panel { padding: 24px 32px 32px; align-self: center; min-width: 0; }
+.auth-form-panel { padding: 24px 32px 32px; align-self: center; min-width: 0; overflow-x: hidden; }
+.auth-step-pane { animation: hisabiq-auth-step-forward var(--duration-modal, 250ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) both; }
+.auth-step-pane[data-step-dir="backward"] { animation: hisabiq-auth-step-backward var(--duration-modal, 250ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) both; }
+.auth-step-pane > * { animation: hisabiq-auth-field-in var(--duration-modal, 250ms) var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) both; }
+.auth-step-pane > *:nth-child(1) { animation-delay: calc(var(--stagger-delay, 30ms) * 0); }
+.auth-step-pane > *:nth-child(2) { animation-delay: calc(var(--stagger-delay, 30ms) * 1); }
+.auth-step-pane > *:nth-child(3) { animation-delay: calc(var(--stagger-delay, 30ms) * 2); }
+.auth-step-pane > *:nth-child(4) { animation-delay: calc(var(--stagger-delay, 30ms) * 3); }
+.auth-step-pane > *:nth-child(5) { animation-delay: calc(var(--stagger-delay, 30ms) * 4); }
+.auth-step-pane > *:nth-child(6) { animation-delay: calc(var(--stagger-delay, 30ms) * 5); }
+.auth-shake { animation: hisabiq-auth-shake var(--duration-modal, 250ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)) !important; }
+[data-slot="input-otp-slot"][data-filled="true"] { border-color: rgb(13 124 116 / 0.45); animation: hisabiq-auth-digit-pop 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+[data-slot="input-otp"][data-verified="true"] [data-slot="input-otp-slot"] { border-color: #16a34a !important; background: #ecfdf5 !important; color: #065f46 !important; box-shadow: 0 0 0 2px rgb(22 163 74 / 0.16) !important; transform: scale(1.02); }
+@keyframes hisabiq-auth-card-enter { from { opacity: 0; transform: translateY(8px) scale(0.992); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes hisabiq-auth-ledger-fade { from { opacity: 0; } to { opacity: 0.06; } }
+@keyframes hisabiq-auth-brand-pop { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: scale(1); } }
+@keyframes hisabiq-auth-dot-pulse { 0% { opacity: 0; transform: scale(0.4); } 65% { opacity: 1; transform: scale(1.18); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes hisabiq-auth-field-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes hisabiq-auth-step-forward { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes hisabiq-auth-step-backward { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes hisabiq-auth-digit-pop { 0% { transform: scale(0.94); } 60% { transform: scale(1.06); } 100% { transform: scale(1); } }
+@keyframes hisabiq-auth-shake { 0%, 100% { transform: translateX(0); } 20% { transform: translateX(-5px); } 45% { transform: translateX(5px); } 70% { transform: translateX(-3px); } 88% { transform: translateX(3px); } }
 .auth-language-desktop { display: flex; justify-content: flex-end; margin-bottom: 24px; }
 .auth-language-mobile { display: none; }
 .auth-title { font-size: 24px; line-height: 1.3; font-weight: 600; letter-spacing: -.025em; }
@@ -94,7 +117,24 @@
   .auth-identity { gap: 8px; }
   .auth-identity > a { max-width: 74px; text-align: right; }
 }
-@media (prefers-reduced-motion: reduce) { .auth-account-row { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .auth-account-row,
+  .auth-card,
+  .auth-ledger,
+  .auth-brand-top,
+  .auth-brand-top svg,
+  .auth-brand-top svg circle,
+  .auth-tagline,
+  .auth-brand-description,
+  .auth-step-pane,
+  .auth-step-pane > *,
+  .auth-shake,
+  [data-slot="input-otp-slot"] {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
 
 
 /* Auth public signup and recovery: same Ink/Teal form language as sign-in. */

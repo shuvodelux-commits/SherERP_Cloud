@@ -87,11 +87,49 @@ for(const btn of document.querySelectorAll('[data-lang]')){
   btn.addEventListener('click',()=>applyLang(btn.dataset.lang));
 }
 
+const MIN_WORKING_MS=280;
+const SUCCESS_HOLD_MS=280;
+const PANEL_DEPTH={
+  login:0,
+  'quick-pin-login':1,
+  setup:1,
+  'staff-login':1,
+  recovery:1,
+  google:1,
+  'staff-activate':2,
+  'quick-pin-setup':2,
+  'signed-in':3,
+};
+let activeView='login';
+
+const prefersReducedMotion=()=>typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function waitMinBeat(startedAt,minMs=MIN_WORKING_MS){
+  if(prefersReducedMotion())return;
+  const remaining=Math.max(0,minMs-(Date.now()-startedAt));
+  if(remaining>0)await sleep(remaining);
+}
+function triggerShake(el){
+  if(!el||prefersReducedMotion())return;
+  el.classList.remove('is-shake');
+  void el.offsetWidth;
+  el.classList.add('is-shake');
+  setTimeout(()=>el.classList.remove('is-shake'),300);
+}
+function markSlotsVerified(slotsId,verified){
+  const slots=byId(slotsId);
+  if(!slots)return;
+  slots.classList.toggle('is-verified',Boolean(verified));
+  if(verified)slots.dataset.verified='true';
+  else delete slots.dataset.verified;
+}
+
 function setStatus(message='',tone=''){
   status.textContent=message;
   if(tone)status.dataset.tone=tone;
   else delete status.dataset.tone;
   status.setAttribute('role',tone==='error'?'alert':'status');
+  if(tone==='error'&&message)triggerShake(status);
   if(message&&typeof status.scrollIntoView==='function'){
     try{status.scrollIntoView({block:'nearest',behavior:'smooth'});}catch{}
   }
@@ -131,8 +169,10 @@ function syncPinSlots(inputId,slotsId,masked=true){
   const cursor=Math.min(input.selectionStart??raw.length,5);
   const cells=slots.children;
   for(let i=0;i<cells.length;i++){
-    cells[i].textContent=raw[i]?(masked?'•':raw[i]):'';
+    const filled=Boolean(raw[i]);
+    cells[i].textContent=filled?(masked?'•':raw[i]):'';
     cells[i].dataset.current=String(i===cursor);
+    cells[i].dataset.filled=String(filled);
   }
 }
 
@@ -324,6 +364,9 @@ function show(view,message='',tone=''){
   syncPinSlots('quick-pin-code','quick-pin-slots',true);
   syncPinSlots('setup-pin-code','setup-pin-slots',true);
   syncPinSlots('recovery-otp-code','recovery-otp-slots',false);
+  markSlotsVerified('quick-pin-slots',false);
+  markSlotsVerified('setup-pin-slots',false);
+  markSlotsVerified('recovery-otp-slots',false);
   for(const btn of document.querySelectorAll('[data-pw-toggle]')){
     const target=byId(btn.dataset.pwToggle);
     if(target)target.type='password';
@@ -339,7 +382,14 @@ function show(view,message='',tone=''){
   mount.replaceChildren();
   cancel.disabled=false;
   setStatus(message,tone);
-  for(const panel of panels)panel.hidden=panel.id!==view;
+  const prevDepth=PANEL_DEPTH[activeView]??0;
+  const nextDepth=PANEL_DEPTH[view]??0;
+  const stepDir=nextDepth<prevDepth?'backward':'forward';
+  activeView=view;
+  for(const panel of panels){
+    if(panel.id===view)panel.dataset.stepDir=stepDir;
+    panel.hidden=panel.id!==view;
+  }
   byId(view).querySelector('h1').focus();
   if(view==='login')loadCapabilitiesOnce();
   if(TURNSTILE_VIEW_CONFIG[view])mountTurnstileForView(view);
@@ -398,13 +448,23 @@ function googleSdk(){
   return sdk;
 }
 
+function navigateToApp(url){
+  const card=document.querySelector('.login-card');
+  if(card&&!prefersReducedMotion()){
+    card.classList.add('is-exiting');
+    setTimeout(()=>window.location.replace(url),180);
+    return;
+  }
+  window.location.replace(url);
+}
+
 function showSession(session){
   if(session.role!=='Owner'||typeof session.shopId!=='string')throw new Error('Owner session missing');
   activeSessionKind='owner';
   if(document.body.dataset.ownerErp==='enabled'){
     if(typeof session.dashboard?.displayName!=='string'||session.dashboard.dataAvailable!==false)
       throw new Error('Owner dashboard session missing');
-    window.location.replace(document.body.dataset.hisabiqDefault==='enabled'?'/hisabiq':'/app');
+    navigateToApp(document.body.dataset.hisabiqDefault==='enabled'?'/hisabiq':'/app');
     return;
   }
   byId('signed-in').querySelector('h1').textContent='Signed in as Shop Owner';
@@ -424,7 +484,7 @@ function showStaffSession(session){
     throw new Error('Staff session missing');
   activeSessionKind='staff';
   if(document.body.dataset.ownerErp==='enabled'&&document.body.dataset.hisabiqDefault==='enabled'){
-    window.location.replace('/hisabiq');
+    navigateToApp('/hisabiq');
     return;
   }
   byId('signed-in').querySelector('h1').textContent='Signed in as '+session.role;
@@ -502,40 +562,63 @@ byId('back-quick-pin-setup')?.addEventListener('click',()=>show('signed-in'));
 byId('quick-pin-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('quick-pin-submit');
+  const startedAt=Date.now();
   btn.disabled=true;
-  setStatus('Verifying PIN…');
+  setBtnState(btn,'loading',activeLang==='bn'?'পিন যাচাই হচ্ছে…':'Verifying PIN…');
+  setStatus(activeLang==='bn'?'পিন যাচাই হচ্ছে…':'Verifying PIN…');
   try{
     await api('/quick-login','POST',{
       mobile:normalizeBdMobile(byId('quick-pin-mobile').value),
       pin:toLatinDigits(byId('quick-pin-code').value).trim(),
     });
-    showSession(await api('/auth/session','GET'));
+    const session=await api('/auth/session','GET');
+    await waitMinBeat(startedAt);
+    markSlotsVerified('quick-pin-slots',true);
+    setBtnState(btn,'success',activeLang==='bn'?'সাইন ইন সফল ✓':'Signed in ✓');
+    setStatus(activeLang==='bn'?'সাইন ইন সফল! ড্যাশবোর্ড খোলা হচ্ছে…':'Signed in! Opening workspace…','success');
+    await sleep(prefersReducedMotion()?0:SUCCESS_HOLD_MS);
+    showSession(session);
   }catch(error){
+    await waitMinBeat(startedAt);
+    triggerShake(byId('quick-pin-slots'));
     show('login',error.message==='429'
       ?'Too many incorrect PIN attempts. Try again in 15 minutes.'
       :'Quick login denied. Check your mobile/PIN or sign in with Google.','error');
   }finally{
     btn.disabled=false;
+    if(!btn.classList.contains('is-success')){
+      setBtnState(btn,'idle',i18n[activeLang].signInBtn);
+    }
   }
 });
 byId('quick-pin-setup-form')?.addEventListener('submit',async event=>{
   event.preventDefault();
   const btn=byId('quick-pin-setup-submit');
+  const startedAt=Date.now();
   btn.disabled=true;
-  setStatus('Saving Quick PIN…');
+  setBtnState(btn,'loading',activeLang==='bn'?'পিন সেভ হচ্ছে…':'Saving PIN…');
+  setStatus(activeLang==='bn'?'কুইক পিন সেভ হচ্ছে…':'Saving Quick PIN…');
   try{
     await api('/trusted-device/setup','POST',{
       mobile:normalizeBdMobile(byId('setup-pin-mobile').value),
       pin:toLatinDigits(byId('setup-pin-code').value).trim(),
       deviceLabel:byId('setup-pin-label').value.trim(),
     });
+    await waitMinBeat(startedAt);
+    markSlotsVerified('setup-pin-slots',true);
+    setBtnState(btn,'success',activeLang==='bn'?'পিন সেভ হয়েছে ✓':'PIN saved ✓');
+    await sleep(prefersReducedMotion()?0:SUCCESS_HOLD_MS);
+    setBtnState(btn,'idle',i18n[activeLang].savePinBtn);
     show('signed-in','Quick PIN saved and this device is now trusted for 30 days.','success');
   }catch(error){
+    await waitMinBeat(startedAt);
+    triggerShake(byId('setup-pin-slots'));
     show('quick-pin-setup',error.message==='400'
       ?'Enter a valid BD mobile number and a non-trivial 6-digit PIN.'
       :'Could not save Quick PIN. Try again.','error');
   }finally{
     btn.disabled=false;
+    setBtnState(btn,'idle',i18n[activeLang].savePinBtn);
   }
 });
 byId('open-staff-login')?.addEventListener('click',()=>show('staff-login'));
@@ -569,6 +652,7 @@ byId('recovery-otp-form')?.addEventListener('submit',async event=>{
     setStatus('Enter your primary @gmail.com address without "+" aliases.','error');
     return;
   }
+  const startedAt=Date.now();
   btn.disabled=true;
   try{
     if(!recoveryChallengeToken){
@@ -577,27 +661,39 @@ byId('recovery-otp-form')?.addEventListener('submit',async event=>{
         setStatus('Complete the security verification challenge and try again.','error');
         return;
       }
-      setStatus('Sending 6-digit code…');
+      setBtnState(btn,'loading',activeLang==='bn'?'কোড পাঠানো হচ্ছে…':'Sending code…');
+      setStatus(activeLang==='bn'?'৬ সংখ্যার কোড পাঠানো হচ্ছে…':'Sending 6-digit code…');
       const payload={gmail,website:honeypot};
       if(turnstileToken)payload.turnstileToken=turnstileToken;
       const res=await api('/recovery/otp/send','POST',payload);
+      await waitMinBeat(startedAt);
       resetTurnstileSlot('recovery-turnstile-wrap');
       recoveryChallengeToken=res.data.challengeToken;
+      setBtnState(btn,'success',activeLang==='bn'?'কোড পাঠানো হয়েছে ✓':'Code sent ✓');
+      await sleep(prefersReducedMotion()?0:SUCCESS_HOLD_MS);
+      setBtnState(btn,'idle',i18n[activeLang].verifyCodeBtn);
       if(otpWrap)otpWrap.hidden=false;
-      btn.textContent=i18n[activeLang].verifyCodeBtn;
       setStatus('6-digit code sent to '+gmail,'success');
       otpInput?.focus();
     }else{
-      setStatus('Verifying code…');
+      setBtnState(btn,'loading',activeLang==='bn'?'কোড যাচাই হচ্ছে…':'Verifying code…');
+      setStatus(activeLang==='bn'?'কোড যাচাই হচ্ছে…':'Verifying code…');
       await api('/recovery/otp/verify','POST',{
         gmail,
         challengeToken:recoveryChallengeToken,
         otpCode:toLatinDigits(otpInput.value).trim(),
       });
+      await waitMinBeat(startedAt);
+      markSlotsVerified('recovery-otp-slots',true);
+      setBtnState(btn,'success',activeLang==='bn'?'যাচাই সফল ✓':'Verified ✓');
+      await sleep(prefersReducedMotion()?0:SUCCESS_HOLD_MS);
+      setBtnState(btn,'idle',i18n[activeLang].sendCodeBtn);
       show('login','Gmail verified. Sign in with Google to reset your Quick PIN.','success');
     }
   }catch(error){
+    await waitMinBeat(startedAt);
     if(!recoveryChallengeToken)resetTurnstileSlot('recovery-turnstile-wrap');
+    else triggerShake(byId('recovery-otp-slots'));
     if(error?.message==='429'){
       setStatus('Too many recovery requests. Please wait a minute and try again.','error');
     }else{
@@ -607,6 +703,9 @@ byId('recovery-otp-form')?.addEventListener('submit',async event=>{
     }
   }finally{
     btn.disabled=false;
+    if(!btn.classList.contains('is-success')){
+      setBtnState(btn,'idle',recoveryChallengeToken?i18n[activeLang].verifyCodeBtn:i18n[activeLang].sendCodeBtn);
+    }
   }
 });
 byId('staff-login-form')?.addEventListener('submit',async event=>{
@@ -622,6 +721,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
     setStatus(activeLang==='bn'?'সঠিক বাংলাদেশি মোবাইল নম্বর দিন।':'Enter a valid Bangladesh mobile number.','error');
     return;
   }
+  const startedAt=Date.now();
   btn.disabled=true;
   setBtnState(btn,'loading',activeLang==='bn'?'সাইন ইন হচ্ছে…':'Signing in…');
   setStatus(activeLang==='bn'?'সাইন ইন হচ্ছে…':'Signing in…');
@@ -638,6 +738,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
       resetTurnstileSlot('staff-login-turnstile-wrap');
       const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
       if(shops.length===0){
+        await waitMinBeat(startedAt);
         setStatus(
           activeLang==='bn'
             ?'এই মোবাইল নম্বরে কোনো স্টাফ অ্যাকাউন্ট পাওয়া যায়নি। দোকান মালিককে Settings → Team থেকে যুক্ত করতে বলুন।'
@@ -647,6 +748,7 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
         return;
       }
       if(shops.length>1){
+        await waitMinBeat(startedAt);
         shopSelect.replaceChildren(...shops.map(item=>{
           const opt=document.createElement('option');
           opt.value=item.shopId;
@@ -664,10 +766,13 @@ byId('staff-login-form')?.addEventListener('submit',async event=>{
       mobile,
       password,
     });
+    await waitMinBeat(startedAt);
     setBtnState(btn,'success',activeLang==='bn'?'সাইন ইন সফল ✓':'Signed in ✓');
     setStatus(activeLang==='bn'?'সাইন ইন সফল! ড্যাশবোর্ড খোলা হচ্ছে…':'Signed in! Opening workspace…','success');
+    await sleep(prefersReducedMotion()?0:SUCCESS_HOLD_MS);
     showStaffSession(response.data);
   }catch(error){
+    await waitMinBeat(startedAt);
     resetTurnstileSlot('staff-login-turnstile-wrap');
     show('staff-login',error.message==='429'?'Too many attempts. Try again later.':'Invalid mobile or password.','error');
   }finally{
@@ -691,6 +796,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
     setStatus(activeLang==='bn'?'সঠিক বাংলাদেশি মোবাইল নম্বর দিন।':'Enter a valid Bangladesh mobile number.','error');
     return;
   }
+  const startedAt=Date.now();
   btn.disabled=true;
   setBtnState(btn,'loading',activeLang==='bn'?'পাসওয়ার্ড সেভ হচ্ছে…':'Saving password…');
   setStatus(activeLang==='bn'?'পাসওয়ার্ড সেভ হচ্ছে…':'Saving password…');
@@ -707,6 +813,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
       resetTurnstileSlot('staff-activate-turnstile-wrap');
       const shops=Array.isArray(resolved?.shops)?resolved.shops:[];
       if(shops.length===0){
+        await waitMinBeat(startedAt);
         setStatus(
           activeLang==='bn'
             ?'এই মোবাইল নম্বরে কোনো স্টাফ অ্যাকাউন্ট পাওয়া যায়নি। দোকান মালিককে Settings → Team থেকে যুক্ত করতে বলুন।'
@@ -716,6 +823,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
         return;
       }
       if(shops.length>1){
+        await waitMinBeat(startedAt);
         shopSelect.replaceChildren(...shops.map(item=>{
           const opt=document.createElement('option');
           opt.value=item.shopId;
@@ -742,6 +850,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
         password,
       });
     }
+    await waitMinBeat(startedAt);
     setBtnState(btn,'success',activeLang==='bn'?'পাসওয়ার্ড সেভ হয়েছে ✓':'Password saved ✓');
     setStatus(
       activeLang==='bn'
@@ -749,7 +858,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
         :'Password saved ✓ Sign in with your mobile and password.',
       'success',
     );
-    await new Promise(resolve=>setTimeout(resolve,650));
+    await sleep(prefersReducedMotion()?0:520);
     const staffMobile=byId('staff-mobile');
     if(staffMobile)staffMobile.value=mobile;
     setBtnState(btn,'idle',i18n[activeLang].activateBtn);
@@ -761,6 +870,7 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
       'success',
     );
   }catch(error){
+    await waitMinBeat(startedAt);
     resetTurnstileSlot('staff-activate-turnstile-wrap');
     show('staff-activate',error.message==='429'
       ?'Too many attempts. Please wait a minute and try again.'
@@ -772,17 +882,25 @@ byId('staff-activate-form')?.addEventListener('submit',async event=>{
 });
 byId('sign-out').addEventListener('click',async event=>{
   const button=event.currentTarget;
+  const startedAt=Date.now();
   button.disabled=true;
+  setBtnState(button,'loading',activeLang==='bn'?'সাইন আউট হচ্ছে…':'Signing out…');
   try{
     const response=await api(activeSessionKind==='staff'?'/staff/logout':'/auth/logout');
     if(response.signedOut!==true)throw new Error('Sign-out missing');
+    await waitMinBeat(startedAt);
+    setBtnState(button,'success',activeLang==='bn'?'সাইন আউট সফল ✓':'Signed out ✓');
+    await sleep(prefersReducedMotion()?0:220);
     activeSessionKind='owner';
     byId('shop-reference').textContent='';
+    setBtnState(button,'idle',i18n[activeLang].signOutBtn);
     show('login');
   }catch{
+    await waitMinBeat(startedAt);
     setStatus('Could not sign out securely. Try again.','error');
   }finally{
     button.disabled=false;
+    setBtnState(button,'idle',i18n[activeLang].signOutBtn);
   }
 });
 api('/auth/session','GET').then(showSession).catch(error=>{
