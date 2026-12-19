@@ -1,0 +1,364 @@
+/**
+ * M12 Phase 2 (P2-T3): Flag-Gated Local SQLite Shadow-Read Coordinator & Logout Wipe.
+ *
+ * - Default-OFF (`hisabiq_local_sqlite_shadow_v1` unset) so live UI behavior
+ *   is 100% unchanged unless explicitly opted in.
+ * - Strictly isolates each shop to its own Worker client and tears down the
+ *   previous shop's Worker on shop switch or logout.
+ * - Completely non-throwing: shadow-read mirror, parity check, and logout wipe
+ *   never break live ERP hydration or block sign-out.
+ * - Exposes a referentially stable snapshot for React `useSyncExternalStore`.
+ */
+import {
+  isValidLocalSqliteShopId,
+  type OpfsSahPoolSupportResult,
+} from './local-sqlite-protocol.ts';
+import {
+  createLocalSqliteWorkerClient,
+  type LocalSqliteWorkerClient,
+} from './local-sqlite-worker-client.ts';
+
+export const LOCAL_SQLITE_SHADOW_FLAG_KEY = 'hisabiq_local_sqlite_shadow_v1';
+
+export type ShadowReadDiagnosticsStatus =
+  | 'disabled'
+  | 'idle'
+  | 'syncing'
+  | 'ready'
+  | 'drift'
+  | 'fallback'
+  | 'error';
+
+export interface ShadowReadCountsSummary {
+  readonly products: number;
+  readonly parties: number;
+  readonly sales: number;
+  readonly purchases: number;
+}
+
+export interface ShadowReadDiagnosticsSnapshot {
+  readonly enabled: boolean;
+  readonly status: ShadowReadDiagnosticsStatus;
+  readonly vfs: OpfsSahPoolSupportResult['vfs'];
+  readonly shopId: string | null;
+  readonly lastSyncedAtMs: number | null;
+  readonly parityMatched: boolean | null;
+  readonly mismatchCount: number;
+  readonly latencyMs: number | null;
+  readonly counts: ShadowReadCountsSummary | null;
+  readonly lastError: string | null;
+}
+
+export interface ShadowStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+export type ShadowWorkerClientFactory = (args: {
+  readonly shopId: string;
+}) => LocalSqliteWorkerClient;
+
+export interface CreateShadowCoordinatorOptions {
+  readonly storage?: ShadowStorageLike | null;
+  readonly clientFactory?: ShadowWorkerClientFactory;
+}
+
+export interface LocalSqliteShadowCoordinator {
+  isEnabled(): boolean;
+  setEnabled(enabled: boolean): void;
+  getSnapshot(): ShadowReadDiagnosticsSnapshot;
+  subscribe(listener: () => void): () => void;
+  mirrorAndVerifyBundle(
+    shopId: string,
+    bundle: Record<string, unknown>,
+    options?: { readonly syncedAtMs?: number },
+  ): Promise<ShadowReadDiagnosticsSnapshot>;
+  wipeOnLogout(): Promise<void>;
+}
+
+function resolveDefaultStorage(): ShadowStorageLike | null {
+  try {
+    const g = globalThis as Record<string, unknown>;
+    const ls = g.localStorage as ShadowStorageLike | undefined;
+    if (
+      ls &&
+      typeof ls.getItem === 'function' &&
+      typeof ls.setItem === 'function' &&
+      typeof ls.removeItem === 'function'
+    ) {
+      return ls;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function readFlag(storage: ShadowStorageLike | null): boolean {
+  if (!storage) return false;
+  try {
+    return storage.getItem(LOCAL_SQLITE_SHADOW_FLAG_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeFlag(storage: ShadowStorageLike | null, enabled: boolean): void {
+  if (!storage) return;
+  try {
+    if (enabled) {
+      storage.setItem(LOCAL_SQLITE_SHADOW_FLAG_KEY, '1');
+    } else {
+      storage.removeItem(LOCAL_SQLITE_SHADOW_FLAG_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
+function sanitizeErrorMessage(err: unknown): string {
+  const msg = err instanceof Error ? err.message : 'Local shadow storage sync failed';
+  return msg.replace(/\s+/g, ' ').trim().slice(0, 200) || 'Local shadow storage sync failed';
+}
+
+function buildResetSnapshot(enabled: boolean): ShadowReadDiagnosticsSnapshot {
+  return Object.freeze({
+    enabled,
+    status: enabled ? 'idle' : 'disabled',
+    vfs: 'fallback-indexeddb',
+    shopId: null,
+    lastSyncedAtMs: null,
+    parityMatched: null,
+    mismatchCount: 0,
+    latencyMs: null,
+    counts: null,
+    lastError: null,
+  });
+}
+
+export function createLocalSqliteShadowCoordinator(
+  options: CreateShadowCoordinatorOptions = {},
+): LocalSqliteShadowCoordinator {
+  const storage = options.storage !== undefined ? options.storage : resolveDefaultStorage();
+  const clientFactory: ShadowWorkerClientFactory =
+    options.clientFactory ?? (({ shopId }) => createLocalSqliteWorkerClient({ shopId }));
+
+  let enabled = readFlag(storage);
+  let snapshot: ShadowReadDiagnosticsSnapshot = buildResetSnapshot(enabled);
+  let activeShopId: string | null = null;
+  let activeClient: LocalSqliteWorkerClient | null = null;
+  let initializedShopId: string | null = null;
+  const listeners = new Set<() => void>();
+
+  function emit(next: ShadowReadDiagnosticsSnapshot): ShadowReadDiagnosticsSnapshot {
+    snapshot = Object.freeze(next);
+    for (const fn of listeners) {
+      try {
+        fn();
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+    return snapshot;
+  }
+
+  function closeActiveClient(): void {
+    if (activeClient) {
+      try {
+        activeClient.close();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+    activeClient = null;
+    activeShopId = null;
+    initializedShopId = null;
+  }
+
+  function isEnabled(): boolean {
+    return enabled;
+  }
+
+  function setEnabled(nextEnabled: boolean): void {
+    const flag = Boolean(nextEnabled);
+    if (flag === enabled) return;
+    enabled = flag;
+    writeFlag(storage, flag);
+    if (!flag) {
+      closeActiveClient();
+      emit(buildResetSnapshot(false));
+    } else {
+      emit(buildResetSnapshot(true));
+    }
+  }
+
+  function getSnapshot(): ShadowReadDiagnosticsSnapshot {
+    return snapshot;
+  }
+
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  async function mirrorAndVerifyBundle(
+    shopId: string,
+    bundle: Record<string, unknown>,
+    opts: { readonly syncedAtMs?: number } = {},
+  ): Promise<ShadowReadDiagnosticsSnapshot> {
+    if (!enabled) {
+      return snapshot;
+    }
+
+    if (!isValidLocalSqliteShopId(shopId)) {
+      return emit({
+        ...snapshot,
+        enabled: true,
+        status: 'error',
+        lastError: 'Invalid shopId for shadow mirror',
+      });
+    }
+
+    try {
+      if (activeClient && activeShopId !== shopId) {
+        closeActiveClient();
+      }
+
+      if (!activeClient) {
+        activeClient = clientFactory({ shopId });
+        activeShopId = shopId;
+        initializedShopId = null;
+      }
+
+      if (!activeClient.available) {
+        const vfs = activeClient.vfs;
+        const reason = activeClient.unavailableReason;
+        closeActiveClient();
+        return emit({
+          enabled: true,
+          status: 'fallback',
+          vfs,
+          shopId,
+          lastSyncedAtMs: null,
+          parityMatched: null,
+          mismatchCount: 0,
+          latencyMs: null,
+          counts: null,
+          lastError: reason,
+        });
+      }
+
+      emit({
+        ...snapshot,
+        enabled: true,
+        status: 'syncing',
+        vfs: activeClient.vfs,
+        shopId,
+        lastError: null,
+      });
+
+      if (initializedShopId !== shopId) {
+        await activeClient.init();
+        initializedShopId = shopId;
+      }
+
+      const mirrorRes = await activeClient.mirrorRawBundle(bundle, opts);
+      const parity = await activeClient.compareShadowReadParity(bundle);
+
+      const status: ShadowReadDiagnosticsStatus =
+        parity.status === 'error' ? 'error' : parity.matched ? 'ready' : 'drift';
+
+      return emit({
+        enabled: true,
+        status,
+        vfs: activeClient.vfs,
+        shopId,
+        lastSyncedAtMs: mirrorRes.syncedAtMs,
+        parityMatched: parity.status === 'ok' ? parity.matched : false,
+        mismatchCount: parity.mismatches.length,
+        latencyMs: parity.latencyMs,
+        counts: parity.counts ?? {
+          products: mirrorRes.counts.products,
+          parties: mirrorRes.counts.parties,
+          sales: mirrorRes.counts.sales,
+          purchases: mirrorRes.counts.purchases,
+        },
+        lastError: parity.error ?? null,
+      });
+    } catch (err) {
+      return emit({
+        ...snapshot,
+        enabled: true,
+        status: 'error',
+        shopId,
+        parityMatched: false,
+        lastError: sanitizeErrorMessage(err),
+      });
+    }
+  }
+
+  async function wipeOnLogout(): Promise<void> {
+    const client = activeClient;
+    if (client) {
+      try {
+        if (client.available) {
+          await client.wipeShopData();
+        }
+      } catch {
+        // Logout must never be blocked by local storage cleanup errors
+      } finally {
+        closeActiveClient();
+      }
+    }
+    emit(buildResetSnapshot(enabled));
+  }
+
+  return {
+    isEnabled,
+    setEnabled,
+    getSnapshot,
+    subscribe,
+    mirrorAndVerifyBundle,
+    wipeOnLogout,
+  };
+}
+
+let browserCoordinator: LocalSqliteShadowCoordinator | null = null;
+
+export function getBrowserLocalSqliteShadowCoordinator(): LocalSqliteShadowCoordinator {
+  if (!browserCoordinator) {
+    browserCoordinator = createLocalSqliteShadowCoordinator();
+  }
+  return browserCoordinator;
+}
+
+export function isLocalSqliteShadowEnabled(): boolean {
+  return getBrowserLocalSqliteShadowCoordinator().isEnabled();
+}
+
+export function setLocalSqliteShadowFlag(enabled: boolean): void {
+  getBrowserLocalSqliteShadowCoordinator().setEnabled(enabled);
+}
+
+export function getShadowReadDiagnostics(): ShadowReadDiagnosticsSnapshot {
+  return getBrowserLocalSqliteShadowCoordinator().getSnapshot();
+}
+
+export function subscribeShadowReadDiagnostics(listener: () => void): () => void {
+  return getBrowserLocalSqliteShadowCoordinator().subscribe(listener);
+}
+
+export function mirrorBundleToLocalSqliteShadow(
+  shopId: string,
+  bundle: Record<string, unknown>,
+  options: { readonly syncedAtMs?: number } = {},
+): Promise<ShadowReadDiagnosticsSnapshot> {
+  return getBrowserLocalSqliteShadowCoordinator().mirrorAndVerifyBundle(shopId, bundle, options);
+}
+
+export function wipeLocalSqliteShadowOnLogout(): Promise<void> {
+  return getBrowserLocalSqliteShadowCoordinator().wipeOnLogout();
+}

@@ -1,0 +1,187 @@
+import { useId, useSyncExternalStore } from 'react';
+import { AlertTriangle, CheckCircle2, HardDrive } from 'lucide-react';
+import { StatusBadge } from '../components/StatusBadge';
+import { useUiCopy } from '../i18n/useUiCopy';
+import {
+  getShadowReadDiagnostics,
+  setLocalSqliteShadowFlag,
+  subscribeShadowReadDiagnostics,
+} from '../integration/local-sqlite-shadow-coordinator';
+import { SettingCard, Switch } from './ui';
+
+function formatSyncTime(ms: number | null): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+export function LocalStorageShadowCard({ canManage = true }: { readonly canManage?: boolean }) {
+  const { text } = useUiCopy();
+  const toggleId = useId();
+  const diag = useSyncExternalStore(
+    subscribeShadowReadDiagnostics,
+    getShadowReadDiagnostics,
+    getShadowReadDiagnostics,
+  );
+
+  const badge = (() => {
+    if (!diag.enabled || diag.status === 'disabled') {
+      return (
+        <StatusBadge tone="neutral">
+          {text('Off', 'বন্ধ')}
+        </StatusBadge>
+      );
+    }
+    if (diag.status === 'ready') {
+      return (
+        <StatusBadge tone="success" dot>
+          {text('Verified', 'যাচাইকৃত')}
+        </StatusBadge>
+      );
+    }
+    if (diag.status === 'syncing') {
+      return (
+        <StatusBadge tone="info">
+          {text('Checking…', 'যাচাই হচ্ছে…')}
+        </StatusBadge>
+      );
+    }
+    if (diag.status === 'drift') {
+      return (
+        <StatusBadge tone="warning">
+          {text('Mismatch detected', 'অমিল পাওয়া গেছে')}
+        </StatusBadge>
+      );
+    }
+    if (diag.status === 'fallback') {
+      return (
+        <StatusBadge tone="neutral">
+          {text('Standard mode', 'সাধারণ মোড')}
+        </StatusBadge>
+      );
+    }
+    if (diag.status === 'error') {
+      return (
+        <StatusBadge tone="danger">
+          {text('Paused', 'স্থগিত')}
+        </StatusBadge>
+      );
+    }
+    return (
+      <StatusBadge tone="teal">
+        {text('Standby', 'প্রস্তুত')}
+      </StatusBadge>
+    );
+  })();
+
+  return (
+    <div data-local-storage-shadow-card="">
+      <SettingCard
+        title={text('Fast local offline mirror', 'দ্রুত অফলাইন লোকাল মিরর')}
+        titleBn={text('', 'অফলাইন মিরর')}
+        description={text(
+          'Keep an indexed background copy of shop summaries on this device for faster offline verification. Cleared automatically on sign-out.',
+          'অফলাইনে দ্রুত হিসাব যাচাইয়ের জন্য এই ডিভাইসে একটি আলাদা ব্যাকগ্রাউন্ড কপি রাখুন। সাইন-আউট করলে স্বয়ংক্রিয়ভাবে মুছে যাবে।',
+        )}
+        actions={badge}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background/60 px-3 py-2.5">
+          <div className="min-w-0 space-y-0.5">
+            <label htmlFor={toggleId} className="block text-[13px] font-medium text-ink">
+              {text('Enable local verification mirror', 'লোকাল যাচাই মিরর চালু করুন')}
+            </label>
+            <p className="text-xs text-ink-500">
+              {text(
+                'Runs silently in the background without changing how live sales or reports are saved.',
+                'লাইভ বিক্রি বা রিপোর্ট সংরক্ষণে কোনো পরিবর্তন না করেই নীরবে ব্যাকগ্রাউন্ডে কাজ করে।',
+              )}
+            </p>
+          </div>
+          <Switch
+            id={toggleId}
+            checked={diag.enabled}
+            disabled={!canManage}
+            aria-label={text('Enable local verification mirror', 'লোকাল যাচাই মিরর চালু করুন')}
+            onCheckedChange={(checked) => setLocalSqliteShadowFlag(checked)}
+          />
+        </div>
+
+        {diag.enabled && diag.status === 'fallback' && (
+          <p className="flex items-start gap-2 rounded-lg border border-border bg-ink-50/60 p-3 text-xs text-ink-600">
+            <HardDrive className="mt-0.5 size-4 shrink-0 text-ink-500" aria-hidden="true" />
+            <span>
+              {text(
+                'This browser is using standard offline storage. Your shop data remains safe and available offline.',
+                'এই ব্রাউজারটি সাধারণ অফলাইন সংরক্ষণ ব্যবহার করছে। আপনার দোকানের তথ্য নিরাপদ ও অফলাইনে ব্যবহারযোগ্য আছে।',
+              )}
+            </span>
+          </p>
+        )}
+
+        {diag.enabled && (diag.status === 'ready' || diag.status === 'drift') && (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-lg border border-border bg-background/60 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-500">
+                  {text('Last verified', 'সর্বশেষ যাচাই')}
+                </p>
+                <p className="mt-0.5 text-[13px] font-medium text-ink">
+                  {formatSyncTime(diag.lastSyncedAtMs)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-background/60 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-500">
+                  {text('Mirrored records', 'সংরক্ষিত রেকর্ড')}
+                </p>
+                <p className="mt-0.5 text-[13px] font-medium text-ink">
+                  {diag.counts
+                    ? `${diag.counts.products.toLocaleString()} ${text('products', 'পণ্য')} · ${diag.counts.parties.toLocaleString()} ${text('parties', 'পার্টি')}`
+                    : '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-border bg-background/60 px-3 py-2.5">
+                <p className="text-[11px] font-medium text-ink-500">
+                  {text('Consistency check', 'অখণ্ডতা যাচাই')}
+                </p>
+                <p className="mt-0.5 flex items-center gap-1 text-[13px] font-medium text-ink">
+                  {diag.parityMatched ? (
+                    <>
+                      <CheckCircle2 className="size-3.5 text-success" aria-hidden="true" />
+                      <span>{text('Matched', 'সঠিক আছে')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertTriangle className="size-3.5 text-warning" aria-hidden="true" />
+                      <span>
+                        {diag.mismatchCount} {text('difference(s)', 'পার্থক্য')}
+                      </span>
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {diag.enabled && diag.status === 'error' && (
+          <p role="status" className="rounded-lg bg-warning-bg/60 p-3 text-xs text-warning">
+            {text(
+              'Local background mirror paused on this device. Your standard offline storage continues normally.',
+              'এই ডিভাইসে ব্যাকগ্রাউন্ড মিরর সাময়িকভাবে স্থগিত হয়েছে। আপনার সাধারণ অফলাইন সংরক্ষণ স্বাভাবিকভাবেই চালু আছে।',
+            )}
+          </p>
+        )}
+      </SettingCard>
+    </div>
+  );
+}
