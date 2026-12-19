@@ -5,6 +5,8 @@
  *   is 100% unchanged unless explicitly opted in.
  * - Strictly isolates each shop to its own Worker client and tears down the
  *   previous shop's Worker on shop switch or logout.
+ * - Uses an operation epoch counter so in-flight mirrors cancelled by logout,
+ *   disable, or shop switch never overwrite newer state.
  * - Completely non-throwing: shadow-read mirror, parity check, and logout wipe
  *   never break live ERP hydration or block sign-out.
  * - Exposes a referentially stable snapshot for React `useSyncExternalStore`.
@@ -149,6 +151,7 @@ export function createLocalSqliteShadowCoordinator(
   let activeShopId: string | null = null;
   let activeClient: LocalSqliteWorkerClient | null = null;
   let initializedShopId: string | null = null;
+  let opEpoch = 0;
   const listeners = new Set<() => void>();
 
   function emit(next: ShadowReadDiagnosticsSnapshot): ShadowReadDiagnosticsSnapshot {
@@ -183,6 +186,7 @@ export function createLocalSqliteShadowCoordinator(
   function setEnabled(nextEnabled: boolean): void {
     const flag = Boolean(nextEnabled);
     if (flag === enabled) return;
+    opEpoch += 1;
     enabled = flag;
     writeFlag(storage, flag);
     if (!flag) {
@@ -213,6 +217,8 @@ export function createLocalSqliteShadowCoordinator(
       return snapshot;
     }
 
+    const myEpoch = ++opEpoch;
+
     if (!isValidLocalSqliteShopId(shopId)) {
       return emit({
         ...snapshot,
@@ -233,10 +239,13 @@ export function createLocalSqliteShadowCoordinator(
         initializedShopId = null;
       }
 
-      if (!activeClient.available) {
-        const vfs = activeClient.vfs;
-        const reason = activeClient.unavailableReason;
+      const client = activeClient;
+
+      if (!client.available) {
+        const vfs = client.vfs;
+        const reason = client.unavailableReason;
         closeActiveClient();
+        if (!enabled || myEpoch !== opEpoch) return snapshot;
         return emit({
           enabled: true,
           status: 'fallback',
@@ -255,18 +264,22 @@ export function createLocalSqliteShadowCoordinator(
         ...snapshot,
         enabled: true,
         status: 'syncing',
-        vfs: activeClient.vfs,
+        vfs: client.vfs,
         shopId,
         lastError: null,
       });
 
       if (initializedShopId !== shopId) {
-        await activeClient.init();
+        await client.init();
+        if (!enabled || myEpoch !== opEpoch) return snapshot;
         initializedShopId = shopId;
       }
 
-      const mirrorRes = await activeClient.mirrorRawBundle(bundle, opts);
-      const parity = await activeClient.compareShadowReadParity(bundle);
+      const mirrorRes = await client.mirrorRawBundle(bundle, opts);
+      if (!enabled || myEpoch !== opEpoch) return snapshot;
+
+      const parity = await client.compareShadowReadParity(bundle);
+      if (!enabled || myEpoch !== opEpoch) return snapshot;
 
       const status: ShadowReadDiagnosticsStatus =
         parity.status === 'error' ? 'error' : parity.matched ? 'ready' : 'drift';
@@ -274,7 +287,7 @@ export function createLocalSqliteShadowCoordinator(
       return emit({
         enabled: true,
         status,
-        vfs: activeClient.vfs,
+        vfs: client.vfs,
         shopId,
         lastSyncedAtMs: mirrorRes.syncedAtMs,
         parityMatched: parity.status === 'ok' ? parity.matched : false,
@@ -289,6 +302,9 @@ export function createLocalSqliteShadowCoordinator(
         lastError: parity.error ?? null,
       });
     } catch (err) {
+      if (!enabled || myEpoch !== opEpoch) {
+        return snapshot;
+      }
       return emit({
         ...snapshot,
         enabled: true,
@@ -301,6 +317,7 @@ export function createLocalSqliteShadowCoordinator(
   }
 
   async function wipeOnLogout(): Promise<void> {
+    opEpoch += 1;
     const client = activeClient;
     if (client) {
       try {

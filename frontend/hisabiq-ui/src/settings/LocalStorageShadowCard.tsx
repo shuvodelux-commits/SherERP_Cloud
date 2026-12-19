@@ -88,7 +88,7 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
     <div data-local-storage-shadow-card="">
       <SettingCard
         title={text('Fast local offline mirror', 'দ্রুত অফলাইন লোকাল মিরর')}
-        titleBn={text('', 'অফলাইন মিরর')}
+        titleBn={text('অফলাইন মিরর', '')}
         description={text(
           'Keep an indexed background copy of shop summaries on this device for faster offline verification. Cleared automatically on sign-out.',
           'অফলাইনে দ্রুত হিসাব যাচাইয়ের জন্য এই ডিভাইসে একটি আলাদা ব্যাকগ্রাউন্ড কপি রাখুন। সাইন-আউট করলে স্বয়ংক্রিয়ভাবে মুছে যাবে।',
