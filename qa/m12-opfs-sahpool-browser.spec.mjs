@@ -272,6 +272,11 @@ before(async () => {
         }
         return;
       }
+      if (pathname === '/vite.svg' || pathname === '/favicon.ico') {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
       res.writeHead(404);
       res.end('Not found');
     })();
@@ -327,8 +332,8 @@ test('P2-T7 Chromium E2E: OPFS-SAHPool sqlite-wasm runs under production CSP wit
     assert.match(await card.innerText(), /Fast local offline mirror/);
     assert.match(await card.innerText(), /Off/);
 
-    // 3. Opt in by clicking the local verification mirror switch
-    await card.getByRole('switch', { name: /Enable local verification mirror/i }).click();
+    // 3. Opt in by clicking the visible local verification mirror switch pill
+    await card.locator('[data-slot="switch"]').first().click();
     await page.waitForFunction(
       () => localStorage.getItem('hisabiq_local_sqlite_shadow_v1') === '1',
       null,
@@ -336,7 +341,7 @@ test('P2-T7 Chromium E2E: OPFS-SAHPool sqlite-wasm runs under production CSP wit
     );
 
     // 4. Reload /hisabiq so live hydration triggers real OPFS-SAHPool Worker + sqlite3.wasm + parity check
-    await page.goto(`${baseUrl}/hisabiq#/app/settings/offline`, { waitUntil: 'networkidle' });
+    await page.reload({ waitUntil: 'networkidle' });
     await card.waitFor({ state: 'visible', timeout: 15_000 });
 
     await page.waitForFunction(
@@ -359,8 +364,7 @@ test('P2-T7 Chromium E2E: OPFS-SAHPool sqlite-wasm runs under production CSP wit
     );
 
     // 5. Cutover toggle is visible & interactive
-    const cutoverSwitch = card.locator('[data-local-storage-cutover-toggle]').getByRole('switch');
-    await cutoverSwitch.click();
+    await card.locator('[data-local-storage-cutover-toggle] [data-slot="switch"]').click();
     await page.waitForFunction(
       () => localStorage.getItem('hisabiq_local_sqlite_read_cutover_v1') === '1',
       null,

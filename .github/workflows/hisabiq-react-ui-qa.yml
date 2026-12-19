@@ -8,7 +8,9 @@ on:
       - 'frontend/hisabiq-ui/**'
       - 'scripts/build-hisabiq-react.mjs'
       - 'qa/m03-hisabiq-react-*.spec.mjs'
+      - 'qa/m12-opfs-sahpool-browser.spec.mjs'
       - 'tests/m03-hisabiq-react-*.test.mjs'
+      - 'tests/m12-phase2-*.test.mjs'
       - 'src/m03-owner-redemption-worker.js'
       - '.github/workflows/hisabiq-react-ui-qa.yml'
   workflow_dispatch:
@@ -46,16 +48,16 @@ jobs:
       - name: Build HisabIQ React UI & Offline PWA bundle
         run: npm run build:hisabiq-ui
 
-      - name: Run offline PWA & live-store hydration unit tests
+      - name: Run offline PWA, live-store & Local SQLite Phase 2 unit tests
         env:
           TZ: UTC
-        run: node --test tests/m03-hisabiq-react-phase1-offline.test.mjs tests/m03-hisabiq-react-live-store.test.mjs
+        run: node --test tests/m03-hisabiq-react-phase1-offline.test.mjs tests/m03-hisabiq-react-live-store.test.mjs tests/m12-phase2-*.test.mjs
 
       - name: Run Playwright 1440px & 390px online/offline QA with screenshots
         env:
           TZ: UTC
           HISABIQ_SCREENSHOT_DIR: test-results/hisabiq-react-ui
-        run: node --test qa/m03-hisabiq-react-phase1-browser.spec.mjs
+        run: node --test qa/m03-hisabiq-react-phase1-browser.spec.mjs qa/m12-opfs-sahpool-browser.spec.mjs
 
       - name: Upload 1440px & 390px Playwright UI screenshots
         if: always()

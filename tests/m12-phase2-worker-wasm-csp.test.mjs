@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
 
 const ORIGIN = 'https://owner.example.test';
 const SHOP_ID = '14b0d3af-fa43-4018-8882-62b7efa90276';
@@ -65,7 +65,7 @@ async function createAuthenticatedEnv(token, assetsMap) {
 }
 
 test('P2-T7 RED/GREEN: Worker serves authenticated /hisabiq/assets/*.wasm as application/wasm, fails closed unsigned/invalid, and permits wasm-unsafe-eval in hisabiqPageCsp without COEP', async () => {
-  const sessionToken = 'tok-p2t7-valid-owner-session-value-1234567890';
+  const sessionToken = createOpaqueSessionToken();
   const wasmBytes = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const env = await createAuthenticatedEnv(sessionToken, {
     '/hisabiq/index.html': '<!doctype html><html><body><div id="root"></div></body></html>',
