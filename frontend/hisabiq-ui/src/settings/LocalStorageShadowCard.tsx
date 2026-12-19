@@ -3,6 +3,11 @@ import { AlertTriangle, CheckCircle2, HardDrive, Trash2 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useUiCopy } from '../i18n/useUiCopy';
 import {
+  getLocalSqliteReadCutoverSnapshot,
+  setLocalSqliteReadCutoverFlag,
+  subscribeLocalSqliteReadCutover,
+} from '../integration/local-sqlite-read-hydrator';
+import {
   clearLocalSqliteShadowMirror,
   getShadowReadDiagnostics,
   setLocalSqliteShadowFlag,
@@ -29,11 +34,17 @@ function formatSyncTime(ms: number | null): string {
 export function LocalStorageShadowCard({ canManage = true }: { readonly canManage?: boolean }) {
   const { text } = useUiCopy();
   const toggleId = useId();
+  const cutoverToggleId = useId();
   const [clearing, setClearing] = useState(false);
   const diag = useSyncExternalStore(
     subscribeShadowReadDiagnostics,
     getShadowReadDiagnostics,
     getShadowReadDiagnostics,
+  );
+  const cutover = useSyncExternalStore(
+    subscribeLocalSqliteReadCutover,
+    getLocalSqliteReadCutoverSnapshot,
+    getLocalSqliteReadCutoverSnapshot,
   );
 
   const handleClear = async () => {
@@ -127,6 +138,37 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
             onCheckedChange={(checked) => setLocalSqliteShadowFlag(checked)}
           />
         </div>
+
+        {diag.enabled && diag.status !== 'fallback' && (
+          <div
+            data-local-storage-cutover-toggle=""
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background/60 px-3 py-2.5"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <label htmlFor={cutoverToggleId} className="block text-[13px] font-medium text-ink">
+                {text('Use fast local copy when offline', 'অফলাইনে দ্রুত লোকাল কপি ব্যবহার করুন')}
+              </label>
+              <p className="text-xs text-ink-500">
+                {cutover.circuitOpen
+                  ? text(
+                      'Temporarily using standard offline storage until the next verified sync.',
+                      'পরবর্তী যাচাইকৃত সিঙ্ক না হওয়া পর্যন্ত সাময়িকভাবে সাধারণ অফলাইন সংরক্ষণ ব্যবহার হচ্ছে।',
+                    )
+                  : text(
+                      'Loads dashboard, products, parties, and reports faster offline with automatic fallback.',
+                      'স্বয়ংক্রিয় ফলব্যাকসহ অফলাইনে ড্যাশবোর্ড, পণ্য, পার্টি ও রিপোর্ট আরও দ্রুত লোড করে।',
+                    )}
+              </p>
+            </div>
+            <Switch
+              id={cutoverToggleId}
+              checked={cutover.cutoverEnabled}
+              disabled={!canManage}
+              aria-label={text('Use fast local copy when offline', 'অফলাইনে দ্রুত লোকাল কপি ব্যবহার করুন')}
+              onCheckedChange={(checked) => setLocalSqliteReadCutoverFlag(checked)}
+            />
+          </div>
+        )}
 
         {diag.enabled && diag.status === 'fallback' && (
           <p className="flex items-start gap-2 rounded-lg border border-border bg-ink-50/60 p-3 text-xs text-ink-600">
