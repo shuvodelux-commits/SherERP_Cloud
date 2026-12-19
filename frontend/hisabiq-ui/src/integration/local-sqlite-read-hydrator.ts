@@ -1,5 +1,5 @@
 /**
- * M12 Phase 2 (P2-T4): Read-First Offline Hydration Cutover with Automatic IndexedDB Fallback.
+ * M12 Phase 2 (P2-T4 / P2-T5): Read-First Offline Hydration Cutover with Automatic IndexedDB Fallback.
  *
  * - Default-OFF (`hisabiq_local_sqlite_read_cutover_v1` unset) so live UI reads
  *   stay on the existing IndexedDB path until explicitly opted in.
@@ -9,6 +9,8 @@
  * - Automatically falls back to the caller-supplied IndexedDB reader on any
  *   mismatch, drift, unavailable OPFS, or runtime SQLite error, and trips a
  *   session circuit breaker until the next fresh verified mirror succeeds.
+ * - Exposes referentially stable `getSnapshot()` + `subscribe()` for React
+ *   `useSyncExternalStore`.
  */
 import type {
   ShadowDashboardSummary,
@@ -45,6 +47,11 @@ export interface HydratedReadResult<TData> {
   readonly data: TData;
 }
 
+export interface ReadCutoverSnapshot {
+  readonly cutoverEnabled: boolean;
+  readonly circuitOpen: boolean;
+}
+
 export interface CreateLocalSqliteReadHydratorOptions {
   readonly coordinator?: LocalSqliteShadowCoordinator;
   readonly storage?: ShadowStorageLike | null;
@@ -54,6 +61,9 @@ export interface LocalSqliteReadHydrator {
   isCutoverEnabled(): boolean;
   setCutoverEnabled(enabled: boolean): void;
   isCircuitOpen(): boolean;
+  resetCircuit(): void;
+  getSnapshot(): ReadCutoverSnapshot;
+  subscribe(listener: () => void): () => void;
   readDashboardSummaryOfflineFirst<TFallback = ShadowDashboardSummary>(
     shopId: string,
     fallbackReader: () => Promise<TFallback> | TFallback,
@@ -134,11 +144,28 @@ export function createLocalSqliteReadHydrator(
 
   let cutoverEnabled = readCutoverFlag(storage);
   let circuitOpen = false;
+  let snapshot: ReadCutoverSnapshot = Object.freeze({ cutoverEnabled, circuitOpen });
+  const listeners = new Set<() => void>();
+
+  function emitIfChanged(): void {
+    if (snapshot.cutoverEnabled === cutoverEnabled && snapshot.circuitOpen === circuitOpen) {
+      return;
+    }
+    snapshot = Object.freeze({ cutoverEnabled, circuitOpen });
+    for (const fn of listeners) {
+      try {
+        fn();
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
 
   const unsubscribe = coordinator.subscribe(() => {
     const snap = coordinator.getSnapshot();
-    if (snap.status === 'ready' && snap.parityMatched === true) {
+    if (snap.status === 'ready' && snap.parityMatched === true && circuitOpen) {
       circuitOpen = false;
+      emitIfChanged();
     }
   });
 
@@ -147,13 +174,33 @@ export function createLocalSqliteReadHydrator(
   }
 
   function setCutoverEnabled(enabled: boolean): void {
-    cutoverEnabled = Boolean(enabled);
+    const next = Boolean(enabled);
+    if (next === cutoverEnabled && !circuitOpen) return;
+    cutoverEnabled = next;
     circuitOpen = false;
     writeCutoverFlag(storage, cutoverEnabled);
+    emitIfChanged();
   }
 
   function isCircuitOpen(): boolean {
     return circuitOpen;
+  }
+
+  function resetCircuit(): void {
+    if (!circuitOpen) return;
+    circuitOpen = false;
+    emitIfChanged();
+  }
+
+  function getSnapshot(): ReadCutoverSnapshot {
+    return snapshot;
+  }
+
+  function subscribe(listener: () => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
   }
 
   function resolveClientOrFallbackReason(shopId: string): {
@@ -216,6 +263,7 @@ export function createLocalSqliteReadHydrator(
       };
     } catch {
       circuitOpen = true;
+      emitIfChanged();
       const data = await fallbackReader();
       return {
         source: 'indexeddb-fallback',
@@ -230,6 +278,9 @@ export function createLocalSqliteReadHydrator(
     isCutoverEnabled,
     setCutoverEnabled,
     isCircuitOpen,
+    resetCircuit,
+    getSnapshot,
+    subscribe,
 
     readDashboardSummaryOfflineFirst(shopId, fallbackReader) {
       return executeOfflineFirst(
@@ -265,6 +316,7 @@ export function createLocalSqliteReadHydrator(
 
     dispose(): void {
       unsubscribe();
+      listeners.clear();
     },
   };
 }
@@ -284,4 +336,12 @@ export function isLocalSqliteReadCutoverEnabled(): boolean {
 
 export function setLocalSqliteReadCutoverFlag(enabled: boolean): void {
   getBrowserLocalSqliteReadHydrator().setCutoverEnabled(enabled);
+}
+
+export function getLocalSqliteReadCutoverSnapshot(): ReadCutoverSnapshot {
+  return getBrowserLocalSqliteReadHydrator().getSnapshot();
+}
+
+export function subscribeLocalSqliteReadCutover(listener: () => void): () => void {
+  return getBrowserLocalSqliteReadHydrator().subscribe(listener);
 }
