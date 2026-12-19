@@ -43,6 +43,7 @@ import {registerOwnerStaffVendorsRoutes} from './modules/m04-owner-staff-vendors
 import {registerOwnerDeleteEngineRoutes} from './modules/m08-owner-delete-engine-routes.js';
 import {registerOwnerPartiesRoutes} from './modules/m03-owner-parties-routes.js';
 import {registerOwnerR2BackupRoutes} from './modules/m12-owner-r2-backup-routes.js';
+import {runScheduledDailyR2Backups} from './backup/r2-scheduled-backup.js';
 import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.js';
 import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from './auth/m04-staff-rbac-policy.js';
 
@@ -1106,6 +1107,14 @@ for(const [route,path,type] of [
     return c.body(content,200,{'Content-Type':type});
   });
 }
+
+app.scheduled=async(controller,env,ctx)=>{
+  const work=runScheduledDailyR2Backups(env,{
+    nowMs:Number.isFinite(controller?.scheduledTime)?controller.scheduledTime:Date.now(),
+  });
+  if(typeof ctx?.waitUntil==='function')ctx.waitUntil(work);
+  return work;
+};
 
 // This entry is separate from the deployed platform and public ERP Workers.
 export default app;
