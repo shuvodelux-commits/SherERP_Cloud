@@ -1,3 +1,4 @@
+import { CloudBackupCard } from "./CloudBackupCard";
 import { SettingsSqlBackup } from "./SettingsSqlBackup";
 import { SettingsActivity } from "./SettingsActivity";
 import {DraftRecovery} from './DraftRecovery';
@@ -237,6 +238,7 @@ export function DataSettings() {
           )}
         </div>
       </SettingCard>
+      <CloudBackupCard />
       <DraftRecovery />
       <SettingsSqlBackup state={state} exportAllowed={exportAllowed} importAllowed={importAllowed} onReview={backup => { setBackup(backup); setRevision(state.revision); }} />
       {error && (

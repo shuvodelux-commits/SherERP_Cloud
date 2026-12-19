@@ -146,6 +146,42 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     err => err.code === 'PORTABLE_CONFIG_RATELIMIT_INVALID',
   );
 
+  // Default portable Owner config omits r2_buckets and OWNER_R2_BACKUP_ENABLED
+  assert.equal(ownerCfg.r2_buckets, undefined);
+  assert.equal(ownerCfg.vars.OWNER_R2_BACKUP_ENABLED, undefined);
+
+  // Optional r2Backup binds HISABIQ_SYNC_R2 + OWNER_R2_BACKUP_ENABLED on Owner Worker only
+  const r2Cfg = validatePortableAccountConfig({
+    ...samplePortableConfig(),
+    r2Backup: { bucketName: 'hisabiq-shop-sync', enabled: true },
+  });
+  const r2Owner = buildPortableOwnerConfig(r2Cfg);
+  const r2Admin = buildPortableAdminConfig(r2Cfg);
+  assert.deepEqual(r2Owner.r2_buckets, [{ binding: 'HISABIQ_SYNC_R2', bucket_name: 'hisabiq-shop-sync' }]);
+  assert.equal(r2Owner.vars.OWNER_R2_BACKUP_ENABLED, 'true');
+  assert.equal(r2Admin.r2_buckets, undefined);
+  assert.equal(r2Admin.vars.OWNER_R2_BACKUP_ENABLED, undefined);
+
+  const r2BoundOff = buildPortableOwnerConfig({
+    ...samplePortableConfig(),
+    r2Backup: { bucketName: 'hisabiq-shop-sync', enabled: false },
+  });
+  assert.deepEqual(r2BoundOff.r2_buckets, [{ binding: 'HISABIQ_SYNC_R2', bucket_name: 'hisabiq-shop-sync' }]);
+  assert.equal(r2BoundOff.vars.OWNER_R2_BACKUP_ENABLED, 'false');
+
+  for (const badR2 of [
+    'hisabiq-shop-sync',
+    { bucketName: 'ab' },
+    { bucketName: '-bad-bucket-' },
+    { bucketName: 'has_underscore' },
+    { bucketName: 'hisabiq-shop-sync', enabled: 'true' },
+  ]) {
+    assert.throws(
+      () => validatePortableAccountConfig({ ...samplePortableConfig(), r2Backup: badR2 }),
+      err => err.code === 'PORTABLE_CONFIG_R2_BACKUP_INVALID',
+    );
+  }
+
   // Custom domains disable workers_dev and attach custom_domain routes automatically
   const customCfg = validatePortableAccountConfig({
     ...samplePortableConfig(),

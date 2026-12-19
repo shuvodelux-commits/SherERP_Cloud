@@ -18,6 +18,7 @@ export const DEFAULT_OWNER_SMS_RATE_LIMIT_NAMESPACE = '658962';
 const ACCOUNT_RE = /^[a-f0-9]{32}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const R2_BUCKET_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const DB_NAME_RE = /^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const NAMESPACE_RE = /^[1-9][0-9]{0,15}$/;
@@ -349,6 +350,22 @@ export function validatePortableAccountConfig(input) {
   }
   const hostedSupportEnabled = input.hostedSupportEnabled === true;
 
+  let r2Backup = null;
+  if (input.r2Backup !== undefined && input.r2Backup !== null) {
+    if (!isPlainObject(input.r2Backup)) fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
+    const bucketName = typeof input.r2Backup.bucketName === 'string'
+      ? input.r2Backup.bucketName.trim().toLowerCase()
+      : '';
+    if (!R2_BUCKET_RE.test(bucketName)) fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
+    if (input.r2Backup.enabled !== undefined && typeof input.r2Backup.enabled !== 'boolean') {
+      fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
+    }
+    r2Backup = {
+      bucketName,
+      enabled: input.r2Backup.enabled !== false,
+    };
+  }
+
   return {
     formatVersion: PORTABLE_CONFIG_VERSION,
     accountId,
@@ -374,6 +391,7 @@ export function validatePortableAccountConfig(input) {
     provisioningMode,
     smsProvider,
     ...(hostedSupportEnabled ? { hostedSupportEnabled: true } : {}),
+    ...(r2Backup ? { r2Backup } : {}),
   };
 }
 
@@ -526,6 +544,7 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
     PLATFORM_PILOT_MARKER: cfg.d1.pilot.marker,
     ...Object.fromEntries(PORTABLE_OWNER_ENABLED_FLAGS.map(k => [k, 'true'])),
     ...Object.fromEntries(PORTABLE_OWNER_DISABLED_FLAGS.map(k => [k, 'false'])),
+    ...(cfg.r2Backup ? { OWNER_R2_BACKUP_ENABLED: cfg.r2Backup.enabled ? 'true' : 'false' } : {}),
   };
 
   return {
@@ -547,6 +566,16 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
       run_worker_first: true,
     },
     d1_databases: d1Databases,
+    ...(cfg.r2Backup
+      ? {
+          r2_buckets: [
+            {
+              binding: 'HISABIQ_SYNC_R2',
+              bucket_name: cfg.r2Backup.bucketName,
+            },
+          ],
+        }
+      : {}),
     ratelimits: [
       {
         name: 'OWNER_INGRESS',
