@@ -1,15 +1,16 @@
 /**
- * M12 Phase 2 (P2-T3): Flag-Gated Local SQLite Shadow-Read Coordinator & Logout Wipe.
+ * M12 Phase 2 (P2-T3 / P2-T4): Flag-Gated Local SQLite Shadow-Read Coordinator & Logout Wipe.
  *
  * - Default-OFF (`hisabiq_local_sqlite_shadow_v1` unset) so live UI behavior
  *   is 100% unchanged unless explicitly opted in.
  * - Strictly isolates each shop to its own Worker client and tears down the
- *   previous shop's Worker on shop switch or logout.
+ *   previous shop's Worker on shop switch, explicit clear, or logout.
  * - Uses an operation epoch counter so in-flight mirrors cancelled by logout,
- *   disable, or shop switch never overwrite newer state.
- * - Completely non-throwing: shadow-read mirror, parity check, and logout wipe
- *   never break live ERP hydration or block sign-out.
- * - Exposes a referentially stable snapshot for React `useSyncExternalStore`.
+ *   clear, disable, or shop switch never overwrite newer state.
+ * - Exposes `getVerifiedReadClient(shopId)` for P2-T4 read-first offline
+ *   hydration strictly gated on matching shopId and verified parity.
+ * - Completely non-throwing: shadow-read mirror, parity check, clear, and
+ *   logout wipe never break live ERP hydration or block sign-out.
  */
 import {
   isValidLocalSqliteShopId,
@@ -76,6 +77,8 @@ export interface LocalSqliteShadowCoordinator {
     bundle: Record<string, unknown>,
     options?: { readonly syncedAtMs?: number },
   ): Promise<ShadowReadDiagnosticsSnapshot>;
+  getVerifiedReadClient(shopId: string): LocalSqliteWorkerClient | null;
+  clearMirror(): Promise<void>;
   wipeOnLogout(): Promise<void>;
 }
 
@@ -316,7 +319,16 @@ export function createLocalSqliteShadowCoordinator(
     }
   }
 
-  async function wipeOnLogout(): Promise<void> {
+  function getVerifiedReadClient(shopId: string): LocalSqliteWorkerClient | null {
+    if (!enabled) return null;
+    if (!isValidLocalSqliteShopId(shopId)) return null;
+    if (snapshot.status !== 'ready' || snapshot.parityMatched !== true) return null;
+    if (snapshot.shopId !== shopId || activeShopId !== shopId) return null;
+    if (!activeClient || !activeClient.available) return null;
+    return activeClient;
+  }
+
+  async function wipeAndReset(): Promise<void> {
     opEpoch += 1;
     const client = activeClient;
     if (client) {
@@ -325,7 +337,7 @@ export function createLocalSqliteShadowCoordinator(
           await client.wipeShopData();
         }
       } catch {
-        // Logout must never be blocked by local storage cleanup errors
+        // Logout / clear must never be blocked by local storage cleanup errors
       } finally {
         closeActiveClient();
       }
@@ -339,7 +351,9 @@ export function createLocalSqliteShadowCoordinator(
     getSnapshot,
     subscribe,
     mirrorAndVerifyBundle,
-    wipeOnLogout,
+    getVerifiedReadClient,
+    clearMirror: wipeAndReset,
+    wipeOnLogout: wipeAndReset,
   };
 }
 
@@ -374,6 +388,10 @@ export function mirrorBundleToLocalSqliteShadow(
   options: { readonly syncedAtMs?: number } = {},
 ): Promise<ShadowReadDiagnosticsSnapshot> {
   return getBrowserLocalSqliteShadowCoordinator().mirrorAndVerifyBundle(shopId, bundle, options);
+}
+
+export function clearLocalSqliteShadowMirror(): Promise<void> {
+  return getBrowserLocalSqliteShadowCoordinator().clearMirror();
 }
 
 export function wipeLocalSqliteShadowOnLogout(): Promise<void> {

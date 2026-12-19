@@ -1,11 +1,12 @@
 /**
- * M12 Phase 2 (P2-T2): Main-Thread RPC Client for the Local SQLite OPFS-SAHPool Worker.
+ * M12 Phase 2 (P2-T2 / P2-T4): Main-Thread RPC Client for the Local SQLite OPFS-SAHPool Worker.
  *
  * - Implements the exact `LocalSqliteAdapter` interface over `postMessage`.
  * - Probes `detectOpfsSahPoolSupport()` before spawning any Worker; degrades
  *   gracefully to `vfs: 'fallback-indexeddb'` without throwing into UI flows.
- * - Enforces bounded per-request timeouts (`LocalSqliteWorkerTimeoutError`) and
- *   fails closed on Worker crash (`error` event) or `close()`.
+ * - Enforces bounded per-request timeouts (`LocalSqliteWorkerTimeoutError`),
+ *   recycles wedged Workers on timeout so subsequent calls spawn a fresh Worker,
+ *   and fails closed on Worker crash (`error` event) or `close()`.
  */
 import type {
   LocalSqliteAdapter,
@@ -182,8 +183,7 @@ export function createLocalSqliteWorkerClient(
     return new Promise<TResult>((resolve, reject) => {
       const timer = globalThis.setTimeout(() => {
         if (!pending.has(id)) return;
-        pending.delete(id);
-        reject(new LocalSqliteWorkerTimeoutError(method, timeoutMs));
+        teardownWorker(new LocalSqliteWorkerTimeoutError(method, timeoutMs));
       }, timeoutMs);
 
       pending.set(id, {
