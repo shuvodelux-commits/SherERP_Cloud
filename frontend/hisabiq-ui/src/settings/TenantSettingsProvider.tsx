@@ -35,34 +35,42 @@ import {
   type TenantSettings,
 } from "./model";
 
+function readStoredPersonal(): PersonalSettings {
+  try {
+    const raw = localStorage.getItem(personalKey);
+    if (raw) {
+      try {
+        const value = JSON.parse(raw);
+        if (validPersonal(value)) return { ...personalDefaults, ...value };
+      } catch {
+        /* Recover preferences without discarding valid business settings. */
+      }
+    }
+    return {
+      ...personalDefaults,
+      terminology:
+        localStorage.getItem("hisabiq-terminology-mode") === "accounting"
+          ? "accounting"
+          : "simple",
+      dateView:
+        localStorage.getItem("hisabiq-entry-date-view") === "created"
+          ? "created"
+          : "transaction",
+    };
+  } catch {
+    return { ...personalDefaults };
+  }
+}
+
 function readInitial() {
   try {
     const loaded = parseSettings(
       localStorage.getItem(settingsKey(currentBusinessId)),
       currentBusinessId,
     );
-    const raw = localStorage.getItem(personalKey);
-    let personal = { ...personalDefaults };
-    if (raw) {
-      try {
-        const value = JSON.parse(raw);
-        if (validPersonal(value)) personal = { ...personalDefaults, ...value };
-      } catch {
-        /* Recover preferences without discarding valid business settings. */
-      }
-    } else {
-      personal.terminology =
-        localStorage.getItem("hisabiq-terminology-mode") === "accounting"
-          ? "accounting"
-          : "simple";
-      personal.dateView =
-        localStorage.getItem("hisabiq-entry-date-view") === "created"
-          ? "created"
-          : "transaction";
-    }
     return {
       ...loaded,
-      personal,
+      personal: readStoredPersonal(),
       warning: loaded.recovered
         ? "Saved business settings were invalid. Example defaults have been restored."
         : "",
@@ -266,7 +274,7 @@ export function TenantSettingsProvider({
       return { ...parseSettings(null, currentBusinessId), personal: { ...personalDefaults }, warning: '' };
     }
     const base = mode === 'shererp'
-      ? { ...parseSettings(null, snapshot.status === 'authenticated' ? snapshot.tenantId : currentBusinessId), personal: { ...personalDefaults }, warning: '' }
+      ? { ...parseSettings(null, snapshot.status === 'authenticated' ? snapshot.tenantId : currentBusinessId), personal: readStoredPersonal(), warning: '' }
       : readInitial();
     if (mode === 'shererp') {
       const live = getHydratedSherErpSettings();

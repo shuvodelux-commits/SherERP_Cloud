@@ -42,6 +42,28 @@ import { ApiError } from '../../integration/errors.ts';
 const normalizeDigits = (value: string) =>
   value.replace(/[০-৯]/g, digit => String('০১২৩৪৫৬৭৮৯'.indexOf(digit))).replace(/\D/g, '').slice(0, 6);
 
+const ROLE_BANGLA: Record<string, string> = {
+  owner: 'মালিক',
+  cashier: 'ক্যাশিয়ার',
+  manager: 'ম্যানেজার',
+  administrator: 'অ্যাডমিনিস্ট্রেটর',
+  admin: 'অ্যাডমিন',
+  staff: 'কর্মী',
+};
+
+const QUICK_LANGUAGE_OPTIONS = [
+  { value: 'English', shortLabel: 'EN', ariaLabel: 'English' },
+  { value: 'English + Bangla', shortLabel: 'EN + বাং', ariaLabel: 'English + বাংলা' },
+  { value: 'Bangla', shortLabel: 'বাংলা', ariaLabel: 'বাংলা' },
+] as const;
+
+function formatRoleLabel(role: string, text: (en: string, bn: string) => string): string {
+  const trimmed = role.trim();
+  if (!trimmed) return text('Owner', 'মালিক');
+  const bn = ROLE_BANGLA[trimmed.toLowerCase()];
+  return bn ? text(trimmed, bn) : trimmed;
+}
+
 /** Presentation copy for static, preview-only notification fixtures. */
 const notificationBangla: Record<string, { title: string; body: string; time: string }> = {
   n1: { title: 'Gate Valve ¾" এর স্টক কম', body: '4 পিস আছে · সর্বনিম্ন 10', time: '12 মিনিট আগে' },
@@ -75,7 +97,7 @@ export function TopBar() {
     cashSession?.mode === 'connected' &&
     cashSession.dayStatus?.todaySession?.status === 'CLOSED' &&
     Boolean(cashSession.dayStatus.canReopenToday);
-  const { state,actorId } = useTenantSettings();
+  const { state, actorId, updatePersonal } = useTenantSettings();
   const activeEmployee=state.sections.team.employees.find(employee=>employee.id===actorId&&employee.active);
   const shererpAuth = mode === 'shererp' && snapshot.status === 'authenticated' ? snapshot : null;
   const userName = connectedAuth
@@ -85,12 +107,19 @@ export function TopBar() {
       : activeEmployee?.name.trim() || text('User','ব্যবহারকারী');
   const initials = (userName.split(/\s+/).slice(0,2).map(part=>part[0]||'').join('').toUpperCase()) || 'U';
   const firstRole=activeEmployee?.roleIds[0];
-  const roleName = connectedAuth
+  const rawRoleName = connectedAuth
     ? connectedAuth.roleName
     : shererpAuth
-      ? shererpAuth.roleName || text('Owner','মালিক')
-      : firstRole==='owner'?text('Owner','মালিক')
-        :state.sections.team.roles.find(role=>role.id===firstRole)?.name??text('Staff','কর্মী');
+      ? shererpAuth.roleName || 'Owner'
+      : firstRole==='owner' ? 'Owner'
+        : state.sections.team.roles.find(role=>role.id===firstRole)?.name ?? 'Staff';
+  const roleName = formatRoleLabel(rawRoleName, text);
+  const shererpSubtitle = shererpAuth
+    ? (shererpAuth.businessName || shererpAuth.username || activeEmployee?.email || '')
+    : (activeEmployee?.email || '');
+  const showShererpSubtitle = Boolean(
+    shererpSubtitle && shererpSubtitle.trim().toLowerCase() !== userName.trim().toLowerCase()
+  );
   const [dismissedAlertIds, setDismissedAlertIds] = useState<string[]>([]);
   const visibleNotifications = mode === 'shererp'
     ? notifications.filter(n => !dismissedAlertIds.includes(n.id))
@@ -325,6 +354,42 @@ export function TopBar() {
     return () => media.removeEventListener('change', onChange);
   }, []);
 
+  const quickLanguageControl = (
+    <div className="px-2.5 py-1.5" data-topbar-quick-language="">
+      <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-ink-600">
+        <Languages className="size-3.5 text-ink-400" aria-hidden="true" />
+        <span className="font-bn">{text('Language', 'ভাষা')}</span>
+      </div>
+      <div
+        role="radiogroup"
+        aria-label={text('Quick language switcher', 'দ্রুত ভাষা পরিবর্তন')}
+        className="grid grid-cols-3 gap-1 rounded-lg border border-border bg-ink-50/70 p-0.5"
+      >
+        {QUICK_LANGUAGE_OPTIONS.map((opt) => {
+          const active = language === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              aria-label={opt.ariaLabel}
+              data-topbar-language-option={opt.value}
+              onClick={() => updatePersonal({ language: opt.value })}
+              className={`h-7 rounded-md px-1.5 text-[11px] font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                active
+                  ? 'bg-card text-primary shadow-xs'
+                  : 'text-ink-600 hover:bg-card/60 hover:text-ink'
+              } ${opt.value !== 'English' ? 'font-bn' : ''}`}
+            >
+              {opt.shortLabel}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
     <>
     <header ref={headerRef} data-print-hide className="sticky top-0 z-30 border-b border-border bg-card/95 backdrop-blur">
@@ -498,11 +563,25 @@ export function TopBar() {
             
             {(close) => connectedAuth ? (
               <div className="p-1.5 text-[13px]" data-connected-user-menu="">
-                <div className="px-2.5 py-2">
+                <div className="px-2.5 py-2" data-topbar-user-identity="">
                   <p className="font-medium text-ink">{userName}</p>
-                  <p className="text-xs text-ink-500">{connectedAuth.username}</p>
-                  <p className="mt-0.5 truncate text-[11px] font-medium text-teal-700">{connectedAuth.businessName}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span
+                      data-topbar-user-role=""
+                      className="inline-flex items-center rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800"
+                    >
+                      {roleName}
+                    </span>
+                    {connectedAuth.username && connectedAuth.username.trim().toLowerCase() !== userName.trim().toLowerCase() && (
+                      <span className="truncate text-xs text-ink-500">{connectedAuth.username}</span>
+                    )}
+                  </div>
+                  {connectedAuth.businessName && connectedAuth.businessName.trim().toLowerCase() !== userName.trim().toLowerCase() && (
+                    <p className="mt-0.5 truncate text-[11px] font-medium text-teal-700">{connectedAuth.businessName}</p>
+                  )}
                 </div>
+                <div className="my-1 h-px bg-ink-100" />
+                {quickLanguageControl}
                 <div className="my-1 h-px bg-ink-100" />
                 <button
                   type="button"
@@ -607,18 +686,25 @@ export function TopBar() {
               </div>
             ) : (
             <div className="p-1.5 text-[13px]">
-                <div className="px-2.5 py-2">
+                <div className="px-2.5 py-2" data-topbar-user-identity="">
                   <p className="font-medium text-ink">{userName}</p>
-                  <p className="text-xs text-ink-500">
-                    {shererpAuth
-                      ? (shererpAuth.businessName || shererpAuth.username || activeEmployee?.email || roleName)
-                      : (activeEmployee?.email || text('Preview account','নমুনা অ্যাকাউন্ট'))}
-                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span
+                      data-topbar-user-role=""
+                      className="inline-flex items-center rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800"
+                    >
+                      {roleName}
+                    </span>
+                    {showShererpSubtitle && (
+                      <span className="truncate text-xs text-ink-500">{shererpSubtitle}</span>
+                    )}
+                  </div>
                 </div>
+                <div className="my-1 h-px bg-ink-100" />
+                {quickLanguageControl}
                 <div className="my-1 h-px bg-ink-100" />
                 {[
               { icon: User, label: text('Profile','প্রোফাইল'), route: '/app/settings/personal' },
-              { icon: Languages, label: text('Language','ভাষা') + ': ' + (language === 'Bangla' ? 'বাংলা' : language === 'English + Bangla' ? 'English + বাংলা' : 'English'), route: '/app/settings/personal' },
               { icon: Settings, label: text('Business settings','ব্যবসার সেটিংস'), route: '/app/settings/business' }].
               map(({ icon: Icon, label, route }) =>
               <button key={route + label} onClick={() => { close(); navigate(route); }} className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50">
