@@ -508,3 +508,26 @@ test('preserves valid custom OWNER_AUTH_ORIGIN, PLATFORM_AUTH_ORIGIN, and OWNER_
   );
  }
 });
+
+test('M12: preserves optional SHERERP_R2_BACKUP_BUCKET (HISABIQ_SYNC_R2) and OWNER_R2_BACKUP_ENABLED and fails closed on invalid names',()=>{
+ for(const base of [buildEnv(),devBuildEnv()]){
+  assert.equal(buildShopUserDeployment(base).r2_buckets,undefined);
+  const cfg=buildShopUserDeployment({
+   ...base,
+   SHERERP_R2_BACKUP_BUCKET:'hisabiq-shop-sync',
+   OWNER_R2_BACKUP_ENABLED:'true'
+  });
+  assert.deepEqual(cfg.r2_buckets,[{binding:'HISABIQ_SYNC_R2',bucket_name:'hisabiq-shop-sync'}]);
+  assert.equal(cfg.vars.OWNER_R2_BACKUP_ENABLED,'true');
+ }
+ for(const badBucket of ['ab','-bad-','has_underscore','SECRET_BUCKET_CANARY!']){
+  assert.throws(
+   ()=>buildShopUserDeployment({...buildEnv(),SHERERP_R2_BACKUP_BUCKET:badBucket}),
+   error=>error.code==='RELEASE_R2_BACKUP_INVALID'&&!error.message.includes('SECRET_BUCKET_CANARY')
+  );
+ }
+ assert.throws(
+  ()=>buildShopUserDeployment({...buildEnv(),OWNER_R2_BACKUP_ENABLED:'yes'}),
+  error=>error.code==='RELEASE_OWNER_MVP_FLAGS_INVALID'
+ );
+});

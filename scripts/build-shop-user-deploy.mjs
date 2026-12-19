@@ -29,6 +29,7 @@ const ADMIN_ORIGIN='https://admin.hisab.workers.dev';
 const SHOP_ORIGIN='https://shererp.hisab.workers.dev';
 const TARGET='wrangler.shop-user.jsonc';
 const POOL_BINDING_RE=/^SHOP_POOL_0[1-9]$/;
+const R2_BUCKET_RE=/^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 const DB_NAME_RE=/^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
 const NON_ZERO_UUID_RE=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const OWNER_MVP_FLAG_NAMES=Object.freeze([
@@ -36,7 +37,8 @@ const OWNER_MVP_FLAG_NAMES=Object.freeze([
   'OWNER_QUICK_PIN_ENABLED',
   'OWNER_STAFF_LOGIN_ENABLED',
   'OWNER_STAFF_RBAC_ENABLED',
-  'OWNER_HISABIQ_UI_DEFAULT_ENABLED'
+  'OWNER_HISABIQ_UI_DEFAULT_ENABLED',
+  'OWNER_R2_BACKUP_ENABLED'
 ]);
 // Fixed codes identify a failed protected build gate without printing any
 // account, Shop, Google client, release evidence or user-supplied value.
@@ -46,6 +48,7 @@ const SAFE_CODES=new Set([
   'RELEASE_SHOP_MANIFEST_INVALID','RELEASE_GENERATED_CONFIG_INVALID',
   'RELEASE_PORTABLE_CONFIG_INVALID',
   'RELEASE_SHOP_POOL_INVALID','RELEASE_OWNER_MVP_FLAGS_INVALID',
+  'RELEASE_R2_BACKUP_INVALID',
   'RELEASE_CUSTOM_ORIGINS_INVALID',
   'RELEASE_MODE_INVALID','RELEASE_COMMIT_PIN_INVALID',
   'RELEASE_COMMIT_PIN_MISMATCH','RELEASE_READINESS_JSON_INVALID',
@@ -126,6 +129,14 @@ function isValidHttpsOrigin(raw){
   }catch{
     return false;
   }
+}
+
+function parseR2BackupBucket(raw){
+  if(raw===undefined||raw===null||String(raw).trim()==='')return null;
+  if(typeof raw!=='string')invalid('RELEASE_R2_BACKUP_INVALID');
+  const trimmed=raw.trim().toLowerCase();
+  if(!R2_BUCKET_RE.test(trimmed))invalid('RELEASE_R2_BACKUP_INVALID');
+  return trimmed;
 }
 
 function parseCustomOrigins(env){
@@ -238,11 +249,13 @@ export function buildShopUserDeployment(env){
   );
   const ownerMvpFlags=parseOwnerMvpFlags(env);
   const customOrigins=parseCustomOrigins(env);
-  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0||customOrigins.length>0)
+  const r2BackupBucket=parseR2BackupBucket(env.SHERERP_R2_BACKUP_BUCKET);
+  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0||customOrigins.length>0||r2BackupBucket)
     ?{
       ...baseConfig,
       ...(poolBindings.length>0?{main:'src/m03-owner-multi-shop-worker.js'}:{}),
       d1_databases:[...baseConfig.d1_databases,...poolBindings],
+      ...(r2BackupBucket?{r2_buckets:[{binding:'HISABIQ_SYNC_R2',bucket_name:r2BackupBucket}]}:{}),
       ratelimits:[
         ...baseConfig.ratelimits,
         {
