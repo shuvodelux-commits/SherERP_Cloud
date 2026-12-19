@@ -1,8 +1,9 @@
-import { useId, useSyncExternalStore } from 'react';
-import { AlertTriangle, CheckCircle2, HardDrive } from 'lucide-react';
+import { useId, useState, useSyncExternalStore } from 'react';
+import { AlertTriangle, CheckCircle2, HardDrive, Trash2 } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge';
 import { useUiCopy } from '../i18n/useUiCopy';
 import {
+  clearLocalSqliteShadowMirror,
   getShadowReadDiagnostics,
   setLocalSqliteShadowFlag,
   subscribeShadowReadDiagnostics,
@@ -28,11 +29,22 @@ function formatSyncTime(ms: number | null): string {
 export function LocalStorageShadowCard({ canManage = true }: { readonly canManage?: boolean }) {
   const { text } = useUiCopy();
   const toggleId = useId();
+  const [clearing, setClearing] = useState(false);
   const diag = useSyncExternalStore(
     subscribeShadowReadDiagnostics,
     getShadowReadDiagnostics,
     getShadowReadDiagnostics,
   );
+
+  const handleClear = async () => {
+    if (clearing || !canManage) return;
+    setClearing(true);
+    try {
+      await clearLocalSqliteShadowMirror();
+    } finally {
+      setClearing(false);
+    }
+  };
 
   const badge = (() => {
     if (!diag.enabled || diag.status === 'disabled') {
@@ -170,6 +182,25 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
                 </p>
               </div>
             </div>
+
+            {canManage && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-local-storage-shadow-clear=""
+                  disabled={clearing}
+                  onClick={() => void handleClear()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-ink-600 transition-colors hover:bg-ink-50 hover:text-ink disabled:opacity-50"
+                >
+                  <Trash2 className="size-3.5" aria-hidden="true" />
+                  <span>
+                    {clearing
+                      ? text('Clearing…', 'মুছে ফেলা হচ্ছে…')
+                      : text('Clear local copy', 'লোকাল কপি মুছুন')}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
