@@ -369,6 +369,77 @@ test('P2-T3 RED/GREEN: coordinator degrades gracefully on unsupported OPFS, drif
   assert.equal(driftCoord.getSnapshot().shopId, null);
 });
 
+test('P2-T3 QA-05 concurrency: in-flight mirror cancelled by logout or disable never overwrites reset state', async () => {
+  const storage = createMemoryStorage();
+  const shopId = '14b0d3af-fa43-4018-8882-62b7efa90276';
+  let releaseInit = null;
+
+  const coord = createLocalSqliteShadowCoordinator({
+    storage,
+    clientFactory: ({ shopId: id }) => ({
+      shopId: id,
+      filename: `hisabiq-shop-${id}.sqlite3`,
+      available: true,
+      vfs: 'opfs-sahpool',
+      unavailableReason: null,
+      init() {
+        return new Promise((resolve) => {
+          releaseInit = resolve;
+        });
+      },
+      async mirrorRawBundle() {
+        return {
+          shopId: id,
+          filename: `hisabiq-shop-${id}.sqlite3`,
+          schemaVersion: 1,
+          syncedAtMs: 1797662000000,
+          counts: { products: 1, parties: 1, sales: 1, purchases: 0, bankAccounts: 1, expenses: 0, settings: 1 },
+        };
+      },
+      async queryDashboardSummary() { throw new Error('unused'); },
+      async queryProducts() { return []; },
+      async queryParties() { return []; },
+      async queryReportsSummary() { throw new Error('unused'); },
+      async compareShadowReadParity() {
+        return {
+          status: 'ok',
+          matched: true,
+          mismatches: [],
+          latencyMs: 2,
+          counts: { products: 1, parties: 1, sales: 1, purchases: 0 },
+        };
+      },
+      async wipeShopData() {},
+      close() {},
+    }),
+  });
+
+  coord.setEnabled(true);
+  const inFlight = coord.mirrorAndVerifyBundle(shopId, sampleBundle());
+  assert.equal(coord.getSnapshot().status, 'syncing');
+
+  // User disables shadow mirror while init() is still awaiting
+  coord.setEnabled(false);
+  assert.equal(coord.getSnapshot().status, 'disabled');
+  assert.equal(coord.getSnapshot().enabled, false);
+
+  // Stale init resolves after disable -> must NOT emit 'ready' or 'error'
+  releaseInit();
+  await inFlight;
+  assert.equal(coord.getSnapshot().status, 'disabled');
+  assert.equal(coord.getSnapshot().enabled, false);
+  assert.equal(coord.getSnapshot().shopId, null);
+
+  // Same race during wipeOnLogout() while enabled
+  coord.setEnabled(true);
+  const inFlightLogout = coord.mirrorAndVerifyBundle(shopId, sampleBundle());
+  await coord.wipeOnLogout();
+  releaseInit();
+  await inFlightLogout;
+  assert.equal(coord.getSnapshot().status, 'idle');
+  assert.equal(coord.getSnapshot().shopId, null);
+});
+
 test('P2-T3 UI contract: LocalStorageShadowCard uses shared SettingCard/Switch/StatusBadge and exposes zero developer jargon', () => {
   const cardSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/settings/LocalStorageShadowCard.tsx', import.meta.url),
@@ -382,10 +453,8 @@ test('P2-T3 UI contract: LocalStorageShadowCard uses shared SettingCard/Switch/S
   assert.match(cardSrc, /setLocalSqliteShadowFlag/);
   assert.match(cardSrc, /data-local-storage-shadow-card/);
 
-  const bodyWithoutImports = cardSrc
-    .split('\n')
-    .filter((line) => !line.trim().startsWith('import '))
-    .join('\n');
+  // Strip full single-line and multi-line ES import statements before scanning user-facing JSX/body
+  const bodyWithoutImports = cardSrc.replace(/^import[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '');
 
   for (const forbidden of [
     /Cloudflare/i,
