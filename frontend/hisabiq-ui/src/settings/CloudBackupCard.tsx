@@ -267,7 +267,7 @@ export function CloudBackupCard() {
     <div data-cloud-backup-card="">
       <SettingCard
         title={text('Encrypted cloud backup', 'এনক্রিপ্ট করা ক্লাউড ব্যাকআপ')}
-        titleBn={text('', 'ক্লাউড ব্যাকআপ')}
+        titleBn={text('ক্লাউড ব্যাকআপ', '')}
         description={text(
           'Create, verify, and download full AES-256-GCM encrypted snapshots of your business records.',
           'আপনার ব্যবসার সকল হিসাবের সম্পূর্ণ AES-256-GCM এনক্রিপ্ট করা ব্যাকআপ তৈরি, যাচাই ও ডাউনলোড করুন।',
