@@ -70,6 +70,8 @@ test('P2-T6 RED/GREEN: @sqlite.org/sqlite-wasm is pinned in frontend/hisabiq-ui 
   const driverSrc = readRepo('frontend/hisabiq-ui/src/integration/local-sqlite-opfs-driver.ts');
   assert.match(driverSrc, /import\(['"]@sqlite\.org\/sqlite-wasm['"]\)/);
   assert.doesNotMatch(driverSrc, /@vite-ignore/);
+  assert.match(driverSrc, /installOpfsSAHPoolVfs\(/, 'Must call exact upstream @sqlite.org/sqlite-wasm installOpfsSAHPoolVfs API');
+  assert.doesNotMatch(driverSrc, /installOpfsSAHPoolVFS/, 'Must not use mis-cased installOpfsSAHPoolVFS');
 });
 
 test('P2-T6 RED/GREEN: hydrateSherErpLiveStores triggers non-blocking shadow-read mirror with shopId and never throws on mirror rejection', async () => {

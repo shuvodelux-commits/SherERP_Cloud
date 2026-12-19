@@ -19,6 +19,7 @@ export function SherErpSessionGate({ children }: { children: ReactNode }) {
   const [unauthorized, setUnauthorized] = useState(false);
 
   const isAuthenticated = mode === 'shererp' && snapshot.status === 'authenticated';
+  const shopId = isAuthenticated ? snapshot.tenantId : '';
   const authKey = isAuthenticated ? `${snapshot.tenantId}:${snapshot.userId}` : null;
   const businessName = isAuthenticated ? snapshot.businessName : '';
   const displayName = isAuthenticated ? snapshot.displayName : '';
@@ -33,6 +34,7 @@ export function SherErpSessionGate({ children }: { children: ReactNode }) {
     });
 
     const hydrateOptions = {
+      shopId,
       syncEngine,
       businessName,
       displayName,
@@ -64,7 +66,7 @@ export function SherErpSessionGate({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [isAuthenticated, authKey, businessName, displayName, isStaffSession, syncEngine]);
+  }, [isAuthenticated, authKey, shopId, businessName, displayName, isStaffSession, syncEngine]);
 
   if (mode !== 'shererp') {
     return <>{children}</>;

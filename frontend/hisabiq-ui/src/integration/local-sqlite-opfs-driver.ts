@@ -1,7 +1,7 @@
 /**
- * M12 Phase 2 (P2-T2): `@sqlite.org/sqlite-wasm` OPFS-SAHPool Driver.
+ * M12 Phase 2 (P2-T2 / P2-T6): `@sqlite.org/sqlite-wasm` OPFS-SAHPool Driver.
  *
- * - Runs inside a Dedicated Web Worker using `installOpfsSAHPoolVFS()` so OPFS
+ * - Runs inside a Dedicated Web Worker using `installOpfsSAHPoolVfs()` so OPFS
  *   persistence works WITHOUT `Cross-Origin-Embedder-Policy: require-corp` or
  *   `SharedArrayBuffer` (preserving Google Sign-In popups under
  *   `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
@@ -35,7 +35,7 @@ export interface OpfsSahPoolVfsLike {
 }
 
 export interface SqliteWasmModuleLike {
-  installOpfsSAHPoolVFS(options: {
+  installOpfsSAHPoolVfs(options: {
     readonly directory: string;
     readonly initialCapacity: number;
     readonly clearOnInit: boolean;
@@ -62,13 +62,11 @@ export interface CreateOpfsSahPoolDriverOptions {
 }
 
 /**
- * Lazily loads `@sqlite.org/sqlite-wasm` at runtime when present in the bundle
- * without introducing a hard compile-time break when the optional WASM package
- * is not yet installed.
+ * Lazily loads `@sqlite.org/sqlite-wasm` inside the Dedicated Worker so the
+ * WASM binary is only fetched when local shadow storage is opted in.
  */
 export async function loadDefaultSqliteWasmModule(): Promise<SqliteWasmInitFn> {
-  const pkgName = '@sqlite.org/sqlite-wasm';
-  const mod = (await import(/* @vite-ignore */ pkgName)) as {
+  const mod = (await import('@sqlite.org/sqlite-wasm')) as unknown as {
     default?: SqliteWasmInitFn;
   };
   if (typeof mod?.default !== 'function') {
@@ -116,11 +114,11 @@ export async function createOpfsSahPoolDriver(
     printErr: () => undefined,
   });
 
-  if (typeof sqlite3?.installOpfsSAHPoolVFS !== 'function') {
+  if (typeof sqlite3?.installOpfsSAHPoolVfs !== 'function') {
     throw new Error('OPFS-SAHPool VFS is unavailable in this SQLite WASM build');
   }
 
-  const poolUtil = await sqlite3.installOpfsSAHPoolVFS({
+  const poolUtil = await sqlite3.installOpfsSAHPoolVfs({
     directory: poolDirectory,
     initialCapacity:
       Number.isInteger(initialCapacity) && initialCapacity > 0
@@ -131,6 +129,20 @@ export async function createOpfsSahPoolDriver(
 
   const db = new poolUtil.OpfsSAHPoolDb(vfsPath);
   let closed = false;
+
+  const all = (
+    sql: string,
+    params: readonly SqlPrimitive[] = [],
+  ): readonly Record<string, unknown>[] => {
+    if (closed) throw new Error('Local SQLite driver is closed');
+    const rows = db.exec({
+      sql,
+      ...(params.length > 0 ? { bind: params } : {}),
+      rowMode: 'object',
+      returnValue: 'resultRows',
+    });
+    return asRowArray(rows);
+  };
 
   return {
     shopId,
@@ -151,19 +163,10 @@ export async function createOpfsSahPoolDriver(
       return { changes: typeof db.changes === 'function' ? Number(db.changes()) : 0 };
     },
 
-    all(sql: string, params: readonly SqlPrimitive[] = []): readonly Record<string, unknown>[] {
-      if (closed) throw new Error('Local SQLite driver is closed');
-      const rows = db.exec({
-        sql,
-        ...(params.length > 0 ? { bind: params } : {}),
-        rowMode: 'object',
-        returnValue: 'resultRows',
-      });
-      return asRowArray(rows);
-    },
+    all,
 
     get(sql: string, params: readonly SqlPrimitive[] = []): Record<string, unknown> | null {
-      const rows = this.all(sql, params);
+      const rows = all(sql, params);
       return rows.length > 0 ? rows[0] : null;
     },
 

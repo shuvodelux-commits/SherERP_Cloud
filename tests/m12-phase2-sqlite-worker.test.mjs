@@ -14,7 +14,7 @@ import {
 } from '../frontend/hisabiq-ui/src/integration/local-sqlite-worker-client.ts';
 
 /**
- * Simulates `@sqlite.org/sqlite-wasm`'s `installOpfsSAHPoolVFS()` + `OpfsSAHPoolDb`
+ * Simulates `@sqlite.org/sqlite-wasm`'s `installOpfsSAHPoolVfs()` + `OpfsSAHPoolDb`
  * backed by real `node:sqlite` so P2-T2 tests execute real SQL statements through
  * the exact `sqlite-wasm` object-mode `exec()` / `changes()` / `close()` / `unlink()` API.
  */
@@ -70,7 +70,7 @@ function createMockSqliteWasmModule() {
 
   async function sqlite3InitModule() {
     return {
-      async installOpfsSAHPoolVFS(opts) {
+      async installOpfsSAHPoolVfs(opts) {
         installOptions = opts;
         return {
           OpfsSAHPoolDb: MockOpfsSahPoolDb,

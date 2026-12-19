@@ -11,6 +11,12 @@ export default defineConfig(({ mode }) => {
   return {
     base: './',
     plugins: [react()],
+    optimizeDeps: {
+      exclude: ['@sqlite.org/sqlite-wasm'],
+    },
+    worker: {
+      format: 'es',
+    },
     server: connected
       ? {
           proxy: {

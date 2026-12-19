@@ -78,7 +78,7 @@ function createMockSqliteWasm() {
   return {
     async sqlite3InitModule() {
       return {
-        async installOpfsSAHPoolVFS() {
+        async installOpfsSAHPoolVfs() {
           return { OpfsSAHPoolDb: MockDb };
         },
       };

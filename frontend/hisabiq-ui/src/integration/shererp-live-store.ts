@@ -12,6 +12,10 @@ import {
 } from './shererp-offline-db.ts';
 import type { SherErpOfflineSyncEngine } from './shererp-offline-sync.ts';
 import {
+  notifyLiveBundlePersisted,
+  type LiveBundlePersistedInput,
+} from './local-sqlite-live-bridge.ts';
+import {
   cashflow,
   duesToCollect,
   metrics as dashboardMetrics,
@@ -233,11 +237,14 @@ export interface HydrateSherErpOptions {
   readonly fetchImpl?: typeof fetch;
   readonly isOnline?: () => boolean;
   readonly syncEngine?: SherErpOfflineSyncEngine | null;
+  readonly shopId?: string;
   readonly businessName?: string;
   readonly displayName?: string;
   readonly isStaffSession?: boolean;
   /** Fired as soon as Phase 1 (critical 6 endpoints) completes so UI unblocks early on cold loads. */
   readonly onCriticalReady?: (result: HydrateSherErpResult) => void;
+  /** Optional shadow-read mirror hook (defaults to `notifyLiveBundlePersisted`, default-OFF). */
+  readonly onShadowMirror?: (input: LiveBundlePersistedInput) => unknown;
 }
 
 export interface HydrateSherErpResult {
@@ -4636,6 +4643,18 @@ export async function hydrateSherErpLiveStores(
 
   await db.putSnapshot(LIVE_SNAPSHOT_KEY, bundle);
   clearStaleSnapshotFlag();
+  const shadowMirror = options.onShadowMirror ?? notifyLiveBundlePersisted;
+  const syncedAtMs = Date.now();
+  void Promise.resolve()
+    .then(async () => {
+      const resolvedShopId =
+        (typeof options.shopId === 'string' && options.shopId.trim()) ||
+        (await db.loadVerifiedSession().catch(() => null))?.shopId ||
+        '';
+      if (!resolvedShopId) return;
+      await shadowMirror({ shopId: resolvedShopId, bundle, syncedAtMs });
+    })
+    .catch(() => undefined);
   const settings = applyLiveBundle(bundle, fallbackBusiness, fallbackOwner);
   return { status: 'ok', source: 'live', settings };
 }
