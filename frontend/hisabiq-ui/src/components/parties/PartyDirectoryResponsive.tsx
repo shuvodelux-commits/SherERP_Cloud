@@ -1,5 +1,5 @@
 import { useEffect, useId } from 'react';
-import { ChevronRight, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import { PartyAvatar } from '../PartyAvatar';
 import { Input } from '../Input';
@@ -80,22 +80,31 @@ export function PartyDirectoryResponsive({ parties, selectedId, flashedPartyId, 
                   tabIndex={p.id===tabStopId?0:-1} onFocus={()=>onOptionFocus(p.id)}
                   onClick={() => onSelect(p.id)}
                   className={`relative flex w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${picker ? 'min-h-16 py-3' : 'py-2.5'} ${
-                  active ? 'text-ink ring-1 ring-sidebar-primary/35' : 'text-ink-700 hover:bg-ink-50'}`
+                  active ? 'text-ink' : 'text-ink-700 hover:bg-ink-50'}`
                   }>
                   {active && (
                     <motion.span
                       aria-hidden="true"
-                      data-party-selected-card=""
+                      data-party-selected-wash=""
                       layoutId={reducedMotion ? undefined : 'party-directory-responsive-active-card'}
                       initial={false}
                       transition={{ duration: reducedMotion ? 0 : 0.28, ease: [0.2, 0, 0, 1] }}
-                      className="pointer-events-none absolute inset-0 rounded-lg bg-accent shadow-xs"
+                      className="pointer-events-none absolute inset-0 rounded-lg bg-accent/80"
                     />
                   )}
-                  <span className={`relative z-10 shrink-0 rounded-full transition-shadow duration-200 ${
-                    active ? 'ring-2 ring-sidebar-primary ring-offset-2 ring-offset-card' : ''
-                  }`}>
-                    <PartyAvatar name={p.name} color={p.avatarColor} image={p.image} size={34} />
+                  <span className="relative z-10 shrink-0">
+                    <span className={`inline-flex rounded-full transition-shadow duration-200 ${
+                      active ? 'ring-2 ring-sidebar-primary ring-offset-2 ring-offset-card' : ''
+                    }`}>
+                      <PartyAvatar name={p.name} color={p.avatarColor} image={p.image} size={34} />
+                    </span>
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        data-party-selected-dot=""
+                        className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full bg-sidebar-primary ring-2 ring-card"
+                      />
+                    )}
                   </span>
                   <div className="relative z-10 min-w-0 flex-1">
                     <p className={`truncate text-[14px] ${active ? 'font-semibold text-ink' : 'font-medium text-ink'}`}>{p.name}</p>
@@ -106,23 +115,14 @@ export function PartyDirectoryResponsive({ parties, selectedId, flashedPartyId, 
                       <span className="truncate text-[12px] text-ink-400">· {p.lastActivity}</span>
                     </div>
                   </div>
-                  <div className="relative z-10 flex min-w-0 shrink-0 items-center gap-1.5">
-                    <div className="text-right">
-                      {role==='All'&&p.roles.length>1?
-                        <><p className="text-[12px] font-semibold text-ink-600">{text('Multiple ledgers','একাধিক খাতা')}</p>
-                          <p className="text-[10.5px] text-ink-400">{text('Select relationship','কোন সম্পর্কের হিসাব দেখবেন?')}</p></>:
-                        <><p className={`text-[14px] font-semibold ${p.balance > 0 ? 'text-teal-700' : p.balance < 0 ? 'text-danger' : 'text-ink-400'}`}>
-                          {p.balance === 0 ? '৳0' : taka(Math.abs(p.balance))}
-                        </p>
-                        <p className="text-[10.5px] text-ink-400">{p.balance > 0 ? text('Receivable','পাওনা') : p.balance < 0 ? text('Payable','দেনা') : text('Settled','হিসাব মিটেছে')}</p></>}
-                    </div>
-                    <ChevronRight
-                      aria-hidden="true"
-                      data-party-selected-pointer=""
-                      className={`size-4 shrink-0 transition-transform duration-200 ${
-                        active ? 'translate-x-0.5 text-sidebar-primary opacity-100' : 'text-ink-400 opacity-0'
-                      }`}
-                    />
+                  <div className="relative z-10 min-w-0 shrink-0 text-right">
+                    {role==='All'&&p.roles.length>1?
+                      <><p className="text-[12px] font-semibold text-ink-600">{text('Multiple ledgers','একাধিক খাতা')}</p>
+                        <p className="text-[10.5px] text-ink-400">{text('Select relationship','কোন সম্পর্কের হিসাব দেখবেন?')}</p></>:
+                      <><p className={`text-[14px] font-semibold ${p.balance > 0 ? 'text-teal-700' : p.balance < 0 ? 'text-danger' : 'text-ink-400'}`}>
+                        {p.balance === 0 ? '৳0' : taka(Math.abs(p.balance))}
+                      </p>
+                      <p className="text-[10.5px] text-ink-400">{p.balance > 0 ? text('Receivable','পাওনা') : p.balance < 0 ? text('Payable','দেনা') : text('Settled','হিসাব মিটেছে')}</p></>}
                   </div>
                 </button>
               </li>);
