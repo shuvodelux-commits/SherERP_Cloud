@@ -154,6 +154,9 @@ export function registerOwnerR2BackupRoutes(
         return c.json({ success: false, message: `Unsupported backup request field: ${key}` }, 400);
       }
     }
+    if (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 200)) {
+      return c.json({ success: false, message: 'Invalid backup note field.' }, 400);
+    }
 
     const status = getR2BackupConfigStatus(c.env);
     if (!status.ready) {
@@ -205,6 +208,11 @@ export function registerOwnerR2BackupRoutes(
     const body = await readOptionalJsonBody(c);
     if (body === null) {
       return c.json({ success: false, message: 'Invalid backup verify JSON.' }, 400);
+    }
+    for (const key of Object.keys(body)) {
+      if (key !== 'snapshotId') {
+        return c.json({ success: false, message: `Unsupported backup verify field: ${key}` }, 400);
+      }
     }
     const snapshotId = parseRequestedSnapshotId(body);
     if (!snapshotId) {
@@ -260,6 +268,11 @@ export function registerOwnerR2BackupRoutes(
     const body = await readOptionalJsonBody(c);
     if (body === null) {
       return c.json({ success: false, message: 'Invalid backup download JSON.' }, 400);
+    }
+    for (const key of Object.keys(body)) {
+      if (key !== 'snapshotId') {
+        return c.json({ success: false, message: `Unsupported backup download field: ${key}` }, 400);
+      }
     }
     const snapshotId = parseRequestedSnapshotId(body);
     if (!snapshotId) {

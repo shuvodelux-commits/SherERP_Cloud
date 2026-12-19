@@ -137,6 +137,12 @@ function assertSafeCreateTableDdl(tableName, ddl) {
   if (typeof ddl !== 'string' || !ddl.trim()) {
     throw new Error(`Missing CREATE TABLE DDL for table ${tableName}`);
   }
+  if (/^\s*CREATE\s+(?:TEMP|TEMPORARY|VIRTUAL)\s+TABLE\b/i.test(ddl)) {
+    throw new Error(`Refusing TEMP/VIRTUAL CREATE TABLE DDL for table ${tableName}`);
+  }
+  if (/\bAS\s+SELECT\b/i.test(ddl)) {
+    throw new Error(`Refusing CREATE TABLE AS SELECT DDL for table ${tableName}`);
+  }
   const match = CREATE_TABLE_DDL_RE.exec(ddl);
   if (!match) {
     throw new Error(`Refusing non-CREATE TABLE DDL for table ${tableName}`);
@@ -173,6 +179,7 @@ export async function restoreSnapshotToLocalSqlite(payload, sqlitePath) {
   let sqlite;
   try {
     sqlite = new DatabaseSync(absPath);
+    sqlite.exec('PRAGMA trusted_schema = OFF;');
     sqlite.exec('PRAGMA foreign_keys = OFF;');
     sqlite.exec('PRAGMA journal_mode = DELETE;');
 

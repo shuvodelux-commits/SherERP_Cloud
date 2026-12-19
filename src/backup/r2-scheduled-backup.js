@@ -166,9 +166,22 @@ export async function discoverBoundBackupShops(env = {}) {
   return verified;
 }
 
+const DAILY_KEY_SNAPSHOT_RE = /\/(snap-(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-[0-9a-f]{8})\.json\.gz\.enc$/;
+const MAX_R2_LIST_PAGES = 500;
+
+function parseSnapshotKeyTimestampMs(key) {
+  const match = DAILY_KEY_SNAPSHOT_RE.exec(String(key || ''));
+  if (!match) return null;
+  const [, snapshotId, y, m, d, hh, mm, ss] = match;
+  const ms = Date.UTC(Number(y), Number(m) - 1, Number(d), Number(hh), Number(mm), Number(ss));
+  if (!Number.isFinite(ms)) return null;
+  return { snapshotId, createdAtMs: ms };
+}
+
 /**
- * Deletes expired daily snapshots older than `retentionDays` from a shop's R2 prefix,
- * while strictly protecting `latestSnapshotId`, `latest.json.gz.enc`, and `manifest.json`.
+ * Deletes expired daily snapshots older than `retentionDays` from a shop's R2 prefix
+ * (both manifest-tracked and orphaned objects via paginated R2 `list()`), while strictly
+ * protecting `latestSnapshotId`, `latest.json.gz.enc`, and `manifest.json`.
  */
 export async function pruneExpiredDailySnapshotsFromR2(r2Bucket, {
   shopId,
@@ -188,7 +201,7 @@ export async function pruneExpiredDailySnapshotsFromR2(r2Bucket, {
   const keys = buildShopR2Keys(shopId);
 
   const retained = [];
-  const expired = [];
+  const expiredByKey = new Map();
 
   for (const entry of manifest.snapshots) {
     const snapId = typeof entry?.snapshotId === 'string' ? entry.snapshotId : '';
@@ -198,12 +211,43 @@ export async function pruneExpiredDailySnapshotsFromR2(r2Bucket, {
     const isSafeDailyKey = key.startsWith(keys.snapshotsPrefix) && key !== keys.latestKey && key !== keys.manifestKey;
 
     if (!isLatest && isSafeDailyKey && createdAt > 0 && createdAt < cutoffMs) {
-      expired.push({ snapshotId: snapId, key });
+      expiredByKey.set(key, { snapshotId: snapId, key });
     } else {
       retained.push(entry);
     }
   }
 
+  // Paginate R2 `list()` using `truncated` + `cursor` to catch orphaned daily objects
+  // that rolled off `manifest.json` (> MAX_MANIFEST_SNAPSHOTS) or survived a partial write.
+  if (typeof r2Bucket.list === 'function') {
+    let cursor;
+    let truncated = true;
+    let pages = 0;
+    while (truncated && pages < MAX_R2_LIST_PAGES) {
+      pages += 1;
+      const listed = await r2Bucket.list({
+        prefix: keys.snapshotsPrefix,
+        ...(cursor ? { cursor } : {}),
+      });
+      const objects = Array.isArray(listed?.objects) ? listed.objects : [];
+      for (const obj of objects) {
+        const key = typeof obj?.key === 'string' ? obj.key : '';
+        if (!key.startsWith(keys.snapshotsPrefix) || key === keys.latestKey || key === keys.manifestKey) {
+          continue;
+        }
+        const parsed = parseSnapshotKeyTimestampMs(key);
+        if (!parsed) continue;
+        if (parsed.snapshotId === manifest.latestSnapshotId) continue;
+        if (parsed.createdAtMs < cutoffMs && !expiredByKey.has(key)) {
+          expiredByKey.set(key, { snapshotId: parsed.snapshotId, key });
+        }
+      }
+      truncated = Boolean(listed?.truncated && listed?.cursor);
+      cursor = listed?.cursor;
+    }
+  }
+
+  const expired = Array.from(expiredByKey.values());
   if (expired.length === 0) {
     return { prunedCount: 0, prunedSnapshotIds: [], retainedCount: retained.length };
   }
@@ -219,22 +263,24 @@ export async function pruneExpiredDailySnapshotsFromR2(r2Bucket, {
     return { prunedCount: 0, prunedSnapshotIds: [], retainedCount: manifest.snapshots.length };
   }
 
-  const nextManifest = {
-    ...manifest,
-    updatedAtMs: Math.trunc(Number(nowMs)),
-    snapshots: retained,
-  };
-  await r2Bucket.put(keys.manifestKey, JSON.stringify(nextManifest, null, 2), {
-    httpMetadata: {
-      contentType: 'application/json; charset=utf-8',
-      cacheControl: 'no-store',
-    },
-    customMetadata: {
-      shopId,
-      latestSnapshotId: manifest.latestSnapshotId || '',
-      updatedAtMs: String(nextManifest.updatedAtMs),
-    },
-  });
+  if (retained.length !== manifest.snapshots.length) {
+    const nextManifest = {
+      ...manifest,
+      updatedAtMs: Math.trunc(Number(nowMs)),
+      snapshots: retained,
+    };
+    await r2Bucket.put(keys.manifestKey, JSON.stringify(nextManifest, null, 2), {
+      httpMetadata: {
+        contentType: 'application/json; charset=utf-8',
+        cacheControl: 'no-store',
+      },
+      customMetadata: {
+        shopId,
+        latestSnapshotId: manifest.latestSnapshotId || '',
+        updatedAtMs: String(nextManifest.updatedAtMs),
+      },
+    });
+  }
 
   return {
     prunedCount: prunedSnapshotIds.length,
