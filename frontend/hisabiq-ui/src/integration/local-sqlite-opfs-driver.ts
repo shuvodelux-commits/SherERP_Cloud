@@ -32,6 +32,8 @@ export interface SqliteWasmDbLike {
 export interface OpfsSahPoolVfsLike {
   readonly OpfsSAHPoolDb: new (filename: string) => SqliteWasmDbLike;
   unlink?(filename: string): boolean;
+  pauseVfs?(): unknown;
+  isPaused?(): boolean;
 }
 
 export interface SqliteWasmModuleLike {
@@ -39,6 +41,7 @@ export interface SqliteWasmModuleLike {
     readonly directory: string;
     readonly initialCapacity: number;
     readonly clearOnInit: boolean;
+    readonly preserveOnInitFailure?: boolean;
   }): Promise<OpfsSahPoolVfsLike>;
 }
 
@@ -125,10 +128,22 @@ export async function createOpfsSahPoolDriver(
         ? Math.min(initialCapacity, 32)
         : DEFAULT_OPFS_SAHPOOL_CAPACITY,
     clearOnInit: false,
+    preserveOnInitFailure: true,
   });
 
   const db = new poolUtil.OpfsSAHPoolDb(vfsPath);
   let closed = false;
+
+  const pauseVfsSafely = (): void => {
+    if (typeof poolUtil.pauseVfs !== 'function') return;
+    try {
+      if (typeof poolUtil.isPaused !== 'function' || !poolUtil.isPaused()) {
+        poolUtil.pauseVfs();
+      }
+    } catch {
+      // ignore pause errors during teardown
+    }
+  };
 
   const all = (
     sql: string,
@@ -173,7 +188,11 @@ export async function createOpfsSahPoolDriver(
     close(): void {
       if (closed) return;
       closed = true;
-      db.close();
+      try {
+        db.close();
+      } finally {
+        pauseVfsSafely();
+      }
     },
 
     unlink(): boolean {
@@ -181,10 +200,15 @@ export async function createOpfsSahPoolDriver(
         closed = true;
         db.close();
       }
-      if (typeof poolUtil.unlink === 'function') {
-        return Boolean(poolUtil.unlink(vfsPath));
+      let removed = false;
+      try {
+        if (typeof poolUtil.unlink === 'function') {
+          removed = Boolean(poolUtil.unlink(vfsPath));
+        }
+      } finally {
+        pauseVfsSafely();
       }
-      return false;
+      return removed;
     },
   };
 }

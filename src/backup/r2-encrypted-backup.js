@@ -22,6 +22,7 @@ const HEADER_BYTES = MAGIC.length + 1 + 1 + IV_BYTES + SHA256_BYTES; // 50 bytes
 const MIN_MASTER_KEY_LENGTH = 32;
 const MAX_MANIFEST_SNAPSHOTS = 90;
 const MAX_EXPORT_ROWS_PER_TABLE = 100_000;
+const DEFAULT_MAX_DECOMPRESSED_BYTES = 50 * 1024 * 1024; // 50 MiB
 
 export const R2_BACKUP_FORMAT_VERSION = 1;
 export const R2_BACKUP_ENVELOPE_MAGIC = 'HBR2';
@@ -33,15 +34,26 @@ const UTC_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * Ephemeral auth, session, and secret-bearing tables excluded from shop backups
- * so restoring or downloading a backup never leaks active tokens or login state.
+ * so restoring or downloading a backup never leaks active tokens, password hashes,
+ * or login state.
  */
 export const EXCLUDED_BACKUP_TABLES = Object.freeze(new Set([
   'shop_owner_write_grant',
+  'shop_support_product_permits',
+  'owner_staff_users',
   'owner_staff_sessions',
   'owner_staff_invitations',
+  'owner_staff_activation_tickets',
   'owner_staff_login_attempts',
   'owner_trusted_devices',
   'owner_quick_pin_attempts',
+  'auth_users',
+  'auth_legacy_credentials',
+  'auth_sessions',
+  'auth_login_throttle',
+  'auth_google_links',
+  'auth_google_challenges',
+  'auth_google_sessions',
   'd1_migrations',
 ]));
 
@@ -124,9 +136,13 @@ export function buildShopR2Keys(shopId, { snapshotId = null, utcDate = null } = 
     if (!isValidSnapshotId(snapshotId)) {
       throw new Error('Invalid snapshotId for R2 backup key scoping');
     }
-    const datePart = utcDate ?? `${snapshotId.slice(5, 9)}-${snapshotId.slice(9, 11)}-${snapshotId.slice(11, 13)}`;
+    const embeddedDate = `${snapshotId.slice(5, 9)}-${snapshotId.slice(9, 11)}-${snapshotId.slice(11, 13)}`;
+    const datePart = utcDate ?? embeddedDate;
     if (!UTC_DATE_RE.test(datePart)) {
       throw new Error('Invalid UTC date for R2 backup key scoping');
+    }
+    if (datePart !== embeddedDate) {
+      throw new Error('UTC date mismatch between utcDate and snapshotId');
     }
     keys.dailyKey = `${shopPrefix}/snapshots/daily/${datePart}/${snapshotId}.json.gz.enc`;
   }
@@ -139,10 +155,37 @@ async function gzipCompress(bytes) {
   return new Uint8Array(buf);
 }
 
-async function gzipDecompress(bytes) {
+async function gzipDecompress(bytes, maxDecompressedBytes = DEFAULT_MAX_DECOMPRESSED_BYTES) {
+  const limit = Number.isSafeInteger(maxDecompressedBytes) && maxDecompressedBytes > 0
+    ? maxDecompressedBytes
+    : DEFAULT_MAX_DECOMPRESSED_BYTES;
   const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > limit) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Backup payload exceeds decompressed size limit');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
 }
 
 async function deriveShopAesGcmKey(masterKey, shopId) {
@@ -347,6 +390,7 @@ export async function decryptSnapshotEnvelope(envelopeInput, {
   masterKey,
   shopId,
   snapshotId,
+  maxDecompressedBytes = DEFAULT_MAX_DECOMPRESSED_BYTES,
 } = {}) {
   const envelope = envelopeInput instanceof Uint8Array
     ? envelopeInput
@@ -389,7 +433,7 @@ export async function decryptSnapshotEnvelope(envelopeInput, {
     throw new Error('Encrypted backup authentication failed (wrong key, shop scope, or tampered data)');
   }
 
-  const plaintextBytes = await gzipDecompress(new Uint8Array(compressedBuf));
+  const plaintextBytes = await gzipDecompress(new Uint8Array(compressedBuf), maxDecompressedBytes);
   const actualDigest = await sha256Bytes(plaintextBytes);
   if (!bytesEqualConstantTime(actualDigest, expectedPlaintextDigest)) {
     throw new Error('Decrypted backup SHA-256 checksum mismatch');
@@ -409,6 +453,59 @@ export async function decryptSnapshotEnvelope(envelopeInput, {
     plaintextBytes: plaintextBytes.length,
     encryptedBytes: envelope.length,
   };
+}
+
+/**
+ * Independently verifies every table's canonical row count and SHA-256 checksum
+ * inside a decrypted snapshot payload. Fails closed on any drift.
+ */
+export async function verifySnapshotPayloadChecksums(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Decrypted backup payload must be an object');
+  }
+  if (payload.format !== 'hisabiq-d1-snapshot-v1') {
+    throw new Error(`Unsupported decrypted snapshot format: ${String(payload.format)}`);
+  }
+  if (!payload.tables || typeof payload.tables !== 'object' || Array.isArray(payload.tables)) {
+    throw new Error('Decrypted snapshot is missing tables map');
+  }
+
+  const tableNames = Object.keys(payload.tables).sort();
+  if (Number(payload.tableCount) !== tableNames.length) {
+    throw new Error(`Table count mismatch: header=${payload.tableCount}, actual=${tableNames.length}`);
+  }
+
+  let verifiedRows = 0;
+  for (const name of tableNames) {
+    if (!SQL_TABLE_IDENT_RE.test(name)) {
+      throw new Error(`Unsafe SQL table identifier in snapshot: ${name}`);
+    }
+    const table = payload.tables[name];
+    if (!table || typeof table !== 'object' || !Array.isArray(table.rows)) {
+      throw new Error(`Malformed table entry: ${name}`);
+    }
+    if (Number(table.rowCount) !== table.rows.length) {
+      throw new Error(`Row count mismatch in table ${name}: declared=${table.rowCount}, actual=${table.rows.length}`);
+    }
+    const actualSha = await sha256Hex(JSON.stringify(table.rows));
+    if (actualSha !== table.sha256) {
+      throw new Error(`SHA-256 checksum mismatch in table ${name}`);
+    }
+    const summaryEntry = payload.tableChecksums?.[name];
+    if (
+      !summaryEntry ||
+      Number(summaryEntry.rowCount) !== table.rows.length ||
+      summaryEntry.sha256 !== actualSha
+    ) {
+      throw new Error(`Header tableChecksums mismatch in table ${name}`);
+    }
+    verifiedRows += table.rows.length;
+  }
+
+  if (Number(payload.totalRows) !== verifiedRows) {
+    throw new Error(`Total row count mismatch: header=${payload.totalRows}, actual=${verifiedRows}`);
+  }
+  return { tableCount: tableNames.length, totalRows: verifiedRows };
 }
 
 function assertR2Bucket(r2Bucket) {
@@ -624,6 +721,7 @@ export async function readEncryptedShopSnapshotFromR2(r2Bucket, {
     shopId,
     snapshotId: resolvedSnapshotId,
   });
+  await verifySnapshotPayloadChecksums(decrypted.payload);
 
   return {
     shopId,

@@ -27,7 +27,9 @@ const ALLOWED_METHODS: ReadonlySet<string> = new Set(LOCAL_SQLITE_RPC_METHODS);
 export type WorkerReplyFn = (response: LocalSqliteRpcResponse) => void;
 
 export interface CreateLocalSqliteWorkerHandlerOptions {
-  readonly openDriver: (args: { readonly shopId: string }) => Promise<SqliteStatementDriver> | SqliteStatementDriver;
+  readonly openDriver: (args: {
+    readonly shopId: string;
+  }) => Promise<SqliteStatementDriver & { unlink?(): boolean }> | (SqliteStatementDriver & { unlink?(): boolean });
 }
 
 export interface LocalSqliteWorkerHandler {
@@ -51,6 +53,7 @@ export function createLocalSqliteWorkerHandler(
 ): LocalSqliteWorkerHandler {
   let activeShopId: string | null = null;
   let activeAdapter: LocalSqliteAdapter | null = null;
+  let activeDriver: (SqliteStatementDriver & { unlink?(): boolean }) | null = null;
   let queue: Promise<void> = Promise.resolve();
 
   async function ensureAdapter(shopId: string): Promise<LocalSqliteAdapter> {
@@ -72,6 +75,7 @@ export function createLocalSqliteWorkerHandler(
       }
       activeShopId = shopId;
       activeAdapter = adapter;
+      activeDriver = driver;
     }
     return activeAdapter;
   }
@@ -85,6 +89,7 @@ export function createLocalSqliteWorkerHandler(
       }
     }
     activeAdapter = null;
+    activeDriver = null;
     activeShopId = null;
   }
 
@@ -160,6 +165,16 @@ export function createLocalSqliteWorkerHandler(
       }
       case 'wipeShopData': {
         await adapter.wipeShopData();
+        const driverToUnlink = activeDriver;
+        if (driverToUnlink && typeof driverToUnlink.unlink === 'function') {
+          try {
+            driverToUnlink.unlink();
+          } finally {
+            activeAdapter = null;
+            activeDriver = null;
+            activeShopId = null;
+          }
+        }
         return { wiped: true };
       }
       default: {

@@ -16,6 +16,7 @@ import {
   isValidLocalSqliteShopId,
   type OpfsSahPoolSupportResult,
 } from './local-sqlite-protocol.ts';
+import { DEFAULT_OPFS_SAHPOOL_DIRECTORY } from './local-sqlite-opfs-driver.ts';
 import {
   createLocalSqliteWorkerClient,
   type LocalSqliteWorkerClient,
@@ -65,6 +66,7 @@ export type ShadowWorkerClientFactory = (args: {
 export interface CreateShadowCoordinatorOptions {
   readonly storage?: ShadowStorageLike | null;
   readonly clientFactory?: ShadowWorkerClientFactory;
+  readonly purgeOpfsStorage?: () => Promise<void>;
 }
 
 export interface LocalSqliteShadowCoordinator {
@@ -142,12 +144,35 @@ function buildResetSnapshot(enabled: boolean): ShadowReadDiagnosticsSnapshot {
   });
 }
 
+async function purgeDefaultOpfsDirectory(): Promise<void> {
+  try {
+    const nav = (globalThis as Record<string, unknown>).navigator as
+      | {
+          storage?: {
+            getDirectory?: () => Promise<{
+              removeEntry?: (name: string, options?: { recursive?: boolean }) => Promise<void>;
+            }>;
+          };
+        }
+      | undefined;
+    if (typeof nav?.storage?.getDirectory !== 'function') return;
+    const root = await nav.storage.getDirectory();
+    const dirName = DEFAULT_OPFS_SAHPOOL_DIRECTORY.replace(/^\/+/, '');
+    if (dirName && typeof root?.removeEntry === 'function') {
+      await root.removeEntry(dirName, { recursive: true });
+    }
+  } catch {
+    // Ignore NotFoundError or restricted storage environments
+  }
+}
+
 export function createLocalSqliteShadowCoordinator(
   options: CreateShadowCoordinatorOptions = {},
 ): LocalSqliteShadowCoordinator {
   const storage = options.storage !== undefined ? options.storage : resolveDefaultStorage();
   const clientFactory: ShadowWorkerClientFactory =
     options.clientFactory ?? (({ shopId }) => createLocalSqliteWorkerClient({ shopId }));
+  const purgeOpfsStorage = options.purgeOpfsStorage ?? purgeDefaultOpfsDirectory;
 
   let enabled = readFlag(storage);
   let snapshot: ShadowReadDiagnosticsSnapshot = buildResetSnapshot(enabled);
@@ -195,6 +220,7 @@ export function createLocalSqliteShadowCoordinator(
     if (!flag) {
       closeActiveClient();
       emit(buildResetSnapshot(false));
+      void Promise.resolve().then(() => purgeOpfsStorage()).catch(() => undefined);
     } else {
       emit(buildResetSnapshot(true));
     }
@@ -341,6 +367,11 @@ export function createLocalSqliteShadowCoordinator(
       } finally {
         closeActiveClient();
       }
+    }
+    try {
+      await purgeOpfsStorage();
+    } catch {
+      // Logout / clear must never be blocked by OPFS directory removal errors
     }
     emit(buildResetSnapshot(enabled));
   }

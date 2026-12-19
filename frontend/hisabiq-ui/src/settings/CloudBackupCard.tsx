@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   CloudUpload,
@@ -58,17 +58,32 @@ export function CloudBackupCard() {
   const [flashedId, setFlashedId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const creatingRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const createFeedback = useActionFeedback({ minWorkingMs: 280, successHoldMs: 1200, returnSettleMs: 300 });
 
+  useEffect(() => () => {
+    if (flashTimerRef.current !== null) {
+      globalThis.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+  }, []);
+
   const flashSnapshot = useCallback((snapshotId: string) => {
+    if (flashTimerRef.current !== null) {
+      globalThis.clearTimeout(flashTimerRef.current);
+    }
     setFlashedId(snapshotId);
-    globalThis.setTimeout(() => {
+    flashTimerRef.current = globalThis.setTimeout(() => {
+      flashTimerRef.current = null;
       setFlashedId((cur) => (cur === snapshotId ? null : cur));
     }, 900);
   }, []);
 
   const loadBackupState = useCallback(async (isManualRefresh = false) => {
+    const reqSeq = ++loadSeqRef.current;
     if (!isLive) {
       setLoadState('preview');
       return;
@@ -82,6 +97,7 @@ export function CloudBackupCard() {
     setError('');
 
     const statusRes = await fetchCloudBackupStatus();
+    if (reqSeq !== loadSeqRef.current) return;
     if (statusRes.source === 'disabled') {
       setLoadState('disabled');
       setStatus(null);
@@ -116,6 +132,7 @@ export function CloudBackupCard() {
     }
 
     const listRes = await fetchCloudBackupSnapshots();
+    if (reqSeq !== loadSeqRef.current) return;
     if (listRes.source === 'live') {
       setSnapshots(listRes.snapshots);
     }
@@ -128,41 +145,52 @@ export function CloudBackupCard() {
   }, [loadBackupState]);
 
   const handleCreateBackup = async () => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     setError('');
     setNotice('');
     createFeedback.startWorking();
-    const res = await createCloudBackupSnapshot();
-    if (!res.ok || !res.snapshot) {
-      createFeedback.triggerError();
-      setError(
-        res.message ||
-          text('Could not create encrypted cloud backup.', 'এনক্রিপ্ট করা ক্লাউড ব্যাকআপ তৈরি করা যায়নি।'),
+    try {
+      const res = await createCloudBackupSnapshot();
+      if (!res.ok || !res.snapshot) {
+        createFeedback.triggerError();
+        setError(
+          res.message ||
+            text('Could not create encrypted cloud backup.', 'এনক্রিপ্ট করা ক্লাউড ব্যাকআপ তৈরি করা যায়নি।'),
+        );
+        return;
+      }
+      const created = res.snapshot;
+      let nextCount = 1;
+      setSnapshots((prev) => {
+        const next = [
+          created,
+          ...prev.filter((item) => item.snapshotId !== created.snapshotId),
+        ];
+        nextCount = next.length;
+        return next;
+      });
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              latestSnapshotId: created.snapshotId,
+              snapshotCount: nextCount,
+              updatedAtMs: created.createdAtMs,
+            }
+          : prev,
       );
-      return;
+      createFeedback.triggerSuccess();
+      flashSnapshot(created.snapshotId);
+      setNotice(
+        text(
+          `Encrypted backup saved (${created.totalRows.toLocaleString()} records, ${formatBackupBytes(created.encryptedBytes)}).`,
+          `এনক্রিপ্ট করা ব্যাকআপ সংরক্ষিত হয়েছে (${created.totalRows.toLocaleString()}টি রেকর্ড, ${formatBackupBytes(created.encryptedBytes)})।`,
+        ),
+      );
+    } finally {
+      creatingRef.current = false;
     }
-    const created = res.snapshot;
-    setSnapshots((prev) => [
-      created,
-      ...prev.filter((item) => item.snapshotId !== created.snapshotId),
-    ]);
-    setStatus((prev) =>
-      prev
-        ? {
-            ...prev,
-            latestSnapshotId: created.snapshotId,
-            snapshotCount: prev.snapshotCount + 1,
-            updatedAtMs: created.createdAtMs,
-          }
-        : prev,
-    );
-    createFeedback.triggerSuccess();
-    flashSnapshot(created.snapshotId);
-    setNotice(
-      text(
-        `Encrypted backup saved (${created.totalRows.toLocaleString()} records, ${formatBackupBytes(created.encryptedBytes)}).`,
-        `এনক্রিপ্ট করা ব্যাকআপ সংরক্ষিত হয়েছে (${created.totalRows.toLocaleString()}টি রেকর্ড, ${formatBackupBytes(created.encryptedBytes)})।`,
-      ),
-    );
   };
 
   const handleVerifySnapshot = async (snapshotId: string) => {
