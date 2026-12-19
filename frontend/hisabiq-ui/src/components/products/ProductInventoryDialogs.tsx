@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, ScanLine, Tag } from 'lucide-react';
 import { Button } from '../Button';
+import { HorizontalScrollRail } from '../HorizontalScrollRail';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
@@ -134,7 +135,16 @@ export function ProductDetailsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex gap-1 overflow-x-auto border-b border-border" role="tablist">
+        <HorizontalScrollRail
+          surface="card"
+          scrollLabel="Product detail sections"
+          insetBottomPx={false}
+          className="border-b border-border"
+          scrollerClassName="flex gap-1"
+          scrollerProps={{ role: 'tablist' }}
+          autoRevealSelector='[aria-selected="true"]'
+          revealDeps={[tab]}
+        >
           {tabs.map(([id, label, bn]) => (
             <button
               key={id}
@@ -146,7 +156,7 @@ export function ProductDetailsDialog({
               {pl(label)} {showHelper&&<span className="font-bn text-[10px] font-normal text-ink-400">· {bn}</span>}
             </button>
           ))}
-        </div>
+        </HorizontalScrollRail>
 
         {tab === 'overview' && (
           <div className="space-y-4">

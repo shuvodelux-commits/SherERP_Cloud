@@ -1,15 +1,16 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState, type HTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
 import { MOTION_EASE, MOTION_MS } from '../../hisabiq-library/motion/tokens';
 import {
-  ArrowLeft, BadgeCheck, BarChart3, BookOpen, Building2, ChevronLeft, ChevronRight,
+  ArrowLeft, BadgeCheck, BarChart3, BookOpen, Building2,
   DatabaseBackup, FileText, History, Inbox, KeyRound, Layers, LifeBuoy, Megaphone,
   Menu, MessageSquareText, PackagePlus, PanelLeftClose, PanelLeftOpen, RefreshCw,
   Settings, Tag, Undo2, UsersRound, Wrench, X,
 } from 'lucide-react';
 import { LogoMark } from '../brand/Logo';
+import { HorizontalScrollRail } from '../../../components/HorizontalScrollRail';
 import { useSaas } from '../../contexts/SaasContext';
 import { useWorkQueue } from '../../hooks/saas/useWorkQueue';
 import { saasNav } from '../../data/saasNav';
@@ -119,32 +120,7 @@ function MobileModuleStrip({ groups, counts, myQueue }: {
   counts: Record<string, number>;
   myQueue: number;
 }) {
-  const strip = useRef<HTMLElement>(null);
   const location = useLocation();
-  const reduced = useReducedMotion();
-  const [edges, setEdges] = useState({ left: false, right: false });
-  useEffect(() => {
-    const el = strip.current;
-    if (!el) return;
-    const measure = () => setEdges({
-      left: el.scrollLeft > 2,
-      right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2,
-    });
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    el.addEventListener('scroll', measure, { passive: true });
-    return () => { observer.disconnect(); el.removeEventListener('scroll', measure); };
-  }, []);
-  useEffect(() => {
-    const active = strip.current?.querySelector<HTMLElement>('[aria-current="page"]');
-    active?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: reduced ? 'instant' : 'smooth' });
-  }, [location.pathname, reduced]);
-
-  const nudge = (direction: number) => strip.current?.scrollBy({
-    left: direction * Math.max(180, (strip.current?.clientWidth ?? 0) * 0.65),
-    behavior: reduced ? 'instant' : 'smooth',
-  });
   const entry = 'relative inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring';
   const activeCls = (active: boolean) => active
     ? 'bg-sidebar-accent text-sidebar-accent-foreground'
@@ -154,29 +130,28 @@ function MobileModuleStrip({ groups, counts, myQueue }: {
       to: i.to, label: i.label, icon: i.icon, count: counts[i.to] ?? 0,
     }))));
   return (
-    <div className="relative border-t border-border bg-card lg:hidden">
-      {edges.left && <button type="button" onClick={() => nudge(-1)} aria-label="Scroll Control Center modules left"
-        className="absolute left-1 top-1/2 z-10 grid size-9 -translate-y-1/2 place-items-center rounded-full border border-border bg-card text-ink-600 shadow-sm focus-visible:ring-2 focus-visible:ring-ring">
-        <ChevronLeft className="size-4" aria-hidden="true" />
-      </button>}
-      {edges.right && <button type="button" onClick={() => nudge(1)} aria-label="Scroll Control Center modules right"
-        className="absolute right-1 top-1/2 z-10 grid size-9 -translate-y-1/2 place-items-center rounded-full border border-border bg-card text-ink-600 shadow-sm focus-visible:ring-2 focus-visible:ring-ring">
-        <ChevronRight className="size-4" aria-hidden="true" />
-      </button>}
-      <nav ref={strip} aria-label="Control Center" data-saas-top-nav=""
-        className="flex gap-1 overflow-x-auto px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {tabs.map(tab => {
-          const Icon = tab.icon === 'Inbox' ? Inbox : (icons[tab.icon] ?? Building2);
-          return <NavLink key={tab.to} to={tab.to} className={({ isActive }) => entry + ' ' + activeCls(isActive)}>
-            {({ isActive }) => <>
-              <Icon aria-hidden="true" className={'size-4 shrink-0 ' + (isActive ? 'text-sidebar-primary' : 'text-ink-400')} />
-              <span>{tab.label}</span>
-              {tab.count > 0 && <span className="rounded-md bg-teal-50 px-1.5 text-[11px] text-teal-800">{tab.count}</span>}
-            </>}
-          </NavLink>;
-        })}
-      </nav>
-    </div>
+    <HorizontalScrollRail
+      as="nav"
+      surface="card"
+      scrollLabel="Control Center modules"
+      insetBottomPx={false}
+      className="border-t border-border bg-card lg:hidden"
+      scrollerClassName="flex gap-1 px-2 py-1.5"
+      scrollerProps={{ 'aria-label': 'Control Center', 'data-saas-top-nav': '' } as HTMLAttributes<HTMLElement>}
+      autoRevealSelector='[aria-current="page"]'
+      revealDeps={[location.pathname, tabs.length]}
+    >
+      {tabs.map(tab => {
+        const Icon = tab.icon === 'Inbox' ? Inbox : (icons[tab.icon] ?? Building2);
+        return <NavLink key={tab.to} to={tab.to} className={({ isActive }) => entry + ' ' + activeCls(isActive)}>
+          {({ isActive }) => <>
+            <Icon aria-hidden="true" className={'size-4 shrink-0 ' + (isActive ? 'text-sidebar-primary' : 'text-ink-400')} />
+            <span>{tab.label}</span>
+            {tab.count > 0 && <span className="rounded-md bg-teal-50 px-1.5 text-[11px] text-teal-800">{tab.count}</span>}
+          </>}
+        </NavLink>;
+      })}
+    </HorizontalScrollRail>
   );
 }
 

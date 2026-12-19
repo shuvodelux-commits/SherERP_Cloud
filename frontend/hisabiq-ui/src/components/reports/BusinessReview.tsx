@@ -123,7 +123,7 @@ export function BusinessReview({data}:{data:ReportData}){
    </div>
    <p className="text-xs text-ink-500">{liveMode?text('Internal management summary from recorded business entries. Not a certified external audit.','সংরক্ষিত ব্যবসার লেনদেন থেকে অভ্যন্তরীণ পর্যালোচনা। এটি প্রত্যয়িত বাহ্যিক অডিট নয়।'):text('Owner-facing preview from recorded sources. Not a certified audit, reconciled bank statement or final Profit & Loss.','মূল তথ্য থেকে ব্যবসার নিজের প্রিভিউ। এটি প্রত্যয়িত অডিট, ব্যাংক বিবরণী বা চূড়ান্ত লাভ-ক্ষতির হিসাব নয়।')}</p>
   </section>
-  <MotionTabList aria-label={text('Audit report sections','অডিট রিপোর্টের অংশ')} className="flex min-w-0 gap-1 overflow-x-auto border-b border-border">
+  <MotionTabList fadeSurface="background" aria-label={text('Audit report sections','অডিট রিপোর্টের অংশ')} className="flex min-w-0 gap-1 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
    {tabs.map(t=><button type="button" role="tab" key={t.key} aria-selected={active===t.key} className={'relative h-9 shrink-0 whitespace-nowrap px-3 text-[13px] font-medium '+(active===t.key?'text-primary':'text-ink-500 hover:text-ink')} onClick={()=>setActive(t.key)}>
     {text(t.en,t.bn)}<MotionTabIndicator active={active===t.key}/></button>)}
   </MotionTabList>

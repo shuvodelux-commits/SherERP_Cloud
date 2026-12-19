@@ -1,5 +1,6 @@
-import type { KeyboardEvent } from 'react';
+import type { HTMLAttributes, KeyboardEvent } from 'react';
 import { motion, LayoutGroup, useReducedMotion } from 'framer-motion';
+import { HorizontalScrollRail } from '../../../components/HorizontalScrollRail';
 
 /** Source Magic's Party Ledger-style underline tabs, scoped to this UI preview. */
 export function Tabs({ items, value, onChange, label = 'Section tabs' }: {
@@ -20,8 +21,16 @@ export function Tabs({ items, value, onChange, label = 'Section tabs' }: {
   };
   return (
     <LayoutGroup>
-      <div role="tablist" aria-label={label} data-hisabiq-ledger-tabs=""
-        className="flex gap-1 overflow-x-auto border-b border-ink-100 px-3 scrollbar-thin">
+      <HorizontalScrollRail
+        surface="card"
+        scrollLabel={label}
+        insetBottomPx={false}
+        className="border-b border-ink-100"
+        scrollerClassName="flex gap-1 px-3"
+        scrollerProps={{ role: 'tablist', 'aria-label': label, 'data-hisabiq-ledger-tabs': '' } as HTMLAttributes<HTMLElement>}
+        autoRevealSelector='[aria-selected="true"]'
+        revealDeps={[value, items]}
+      >
         {items.map((t, index) => {
           const active = value === t.id;
           return (
@@ -38,7 +47,7 @@ export function Tabs({ items, value, onChange, label = 'Section tabs' }: {
             </button>
           );
         })}
-      </div>
+      </HorizontalScrollRail>
     </LayoutGroup>
   );
 }

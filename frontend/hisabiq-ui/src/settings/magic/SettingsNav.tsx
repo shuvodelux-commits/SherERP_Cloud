@@ -1,7 +1,8 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState, type HTMLAttributes, type Ref } from 'react';
 import { Link } from 'react-router-dom';
 import { Input } from '../../components/Input';
 import { Search } from 'lucide-react';
+import { HorizontalScrollRail } from '../../components/HorizontalScrollRail';
 import { LIVE_HIDDEN_SETTINGS_SECTIONS, settingsGroups, settingsSections, type SettingsSectionId } from './settingsSections';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 
@@ -35,7 +36,7 @@ export function SettingsNav({ activeId, urlFor, onNavigate }: SettingsNavProps) 
 
       const viewport = directory.getBoundingClientRect();
       const item = active.getBoundingClientRect();
-      const inset = 8;
+      const inset = 44;
       if (item.left < viewport.left + inset) {
         directory.scrollLeft -= viewport.left + inset - item.left;
       } else if (item.right > viewport.right - inset) {
@@ -67,7 +68,18 @@ export function SettingsNav({ activeId, urlFor, onNavigate }: SettingsNavProps) 
           className="ref-control w-full rounded-lg border border-ink-200 bg-card pl-9 pr-3 text-[13px] text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"
         />
       </div>
-      <nav ref={directoryRef} data-settings-directory aria-label="Settings" className="flex gap-1 overflow-x-auto rounded-xl border border-ink-100 bg-card p-2 scrollbar-thin lg:block">
+      <HorizontalScrollRail
+        as="nav"
+        surface="card"
+        scrollLabel="settings"
+        insetBottomPx={false}
+        hideArrowsClassName="lg:hidden"
+        className="overflow-hidden rounded-xl border border-ink-100 bg-card"
+        scrollerRef={directoryRef as Ref<HTMLElement>}
+        scrollerClassName="flex gap-1 p-2 lg:block"
+        scrollerProps={{ 'aria-label': 'Settings', 'data-settings-directory': '' } as HTMLAttributes<HTMLElement>}
+        revealDeps={[activeId, query, list.length]}
+      >
         {list.length === 0 && <p className="px-3 py-2 text-xs text-ink-500">No settings match “{query}”.</p>}
         {settingsGroups.map((g) => {
           const items = list.filter((s) => s.group === g);
@@ -98,7 +110,7 @@ export function SettingsNav({ activeId, urlFor, onNavigate }: SettingsNavProps) 
             </div>
           );
         })}
-      </nav>
+      </HorizontalScrollRail>
     </aside>
   );
 }

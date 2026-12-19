@@ -14,6 +14,7 @@ import { ReportHelp, ReportLabel } from '../components/reports/ReportGuidance';
 import { SearchSelect } from '../components/SearchSelect';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { MotionTabIndicator, MotionTabList } from '../motion/MotionTabList';
+import { HorizontalScrollRail } from '../components/HorizontalScrollRail';
 import { ReportToolbar } from '../components/reports/ReportToolbar';
 import { ReportResults, formatReportCell } from '../components/reports/ReportResults';
 import { ReportDetails } from '../components/reports/ReportDetails';
@@ -266,7 +267,7 @@ export function Reports() {
   {storageWarning&&<p role="status" className="text-xs text-warning">{storageWarning}</p>}
 
   <div className="flex min-w-0 items-center border-b border-border" data-reports-main-tabs="">
-   <div className="min-w-0 flex-1 overflow-x-auto">
+   <HorizontalScrollRail surface="background" scrollLabel={text('Report tabs','রিপোর্টের বিভাগ')} insetBottomPx={false} className="min-w-0 flex-1" scrollerClassName="min-w-0" autoRevealSelector='[aria-selected="true"]' revealDeps={[activeMainTab]}>
    <MotionTabList aria-label={text('Report tabs','রিপোর্টের বিভাগ')} className="flex min-w-max gap-1">
     {MAIN_REPORT_TABS.map((tab,index)=><button key={tab.id} id={'report-tab-'+tab.id} type="button" role="tab" aria-selected={activeMainTab===tab.id} aria-controls="report-panel" tabIndex={activeMainTab===tab.id?0:-1}
      onClick={()=>selectMainTab(tab.id)}
@@ -275,7 +276,7 @@ export function Reports() {
      {text(tab.en,tab.bn)}<MotionTabIndicator active={activeMainTab===tab.id}/>
     </button>)}
    </MotionTabList>
-   </div>
+   </HorizontalScrollRail>
    {!isOverviewTab&&<div className="flex shrink-0 items-center gap-1 pl-2" role="group" aria-label={text('Report actions','রিপোর্টের কাজ')}>
     <Button variant="ghost" size="icon" aria-label={text(favorite?'Unpin report':'Pin report',favorite?'রিপোর্টের পিন খুলুন':'রিপোর্ট পিন করুন')} aria-pressed={favorite} onClick={toggleFavorite}><Star className={'size-4 '+(favorite?'fill-current text-primary':'text-ink-400')} aria-hidden="true"/></Button>
     <Button variant="ghost" size="icon" aria-label={text('How this report is calculated','রিপোর্ট কীভাবে হিসাব হয়')} aria-expanded={showBasis} onClick={()=>setShowBasis(v=>!v)}><Info className="size-4" aria-hidden="true"/></Button>

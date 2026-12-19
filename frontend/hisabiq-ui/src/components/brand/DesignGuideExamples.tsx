@@ -3,6 +3,7 @@ import { Eye, Plus, Search } from 'lucide-react';
 import { TenantSettingsProvider } from '../../settings/TenantSettingsProvider';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { MotionTabIndicator, MotionTabList } from '../../motion/MotionTabList';
+import { HorizontalScrollRail } from '../HorizontalScrollRail';
 import { Button } from '../Button';
 import { Input } from '../Input';
 import { Panel } from '../Panel';
@@ -46,7 +47,7 @@ function Examples() {
   return <section id="live-components" aria-labelledby="live-components-title" style={{ fontFeatureSettings: 'normal', fontVariantNumeric: 'normal' }} className="mx-auto max-w-[1280px] scroll-mt-20 px-4 py-8 sm:px-6">
     <div className="mb-5"><h2 id="live-components-title" className="text-xl font-semibold text-ink">{text('Try the actual shared components', 'একই উপাদান ব্যবহার করে দেখুন')}</h2>
       <p className="mt-1 text-sm text-ink-500">{text('Local samples only. Changes here do not record transactions or create business data.', 'এগুলো শুধু নমুনা। এখানে কোনো লেনদেন বা ব্যবসার তথ্য জমা হয় না।')}</p></div>
-    <div className="mb-5 overflow-x-auto border-b border-border">
+    <HorizontalScrollRail surface="background" scrollLabel={text('Component examples', 'উপাদানের নমুনা')} insetBottomPx={false} className="mb-5 border-b border-border" scrollerClassName="min-w-0" autoRevealSelector='[aria-selected="true"]' revealDeps={[tab]}>
       <MotionTabList aria-label={text('Component examples', 'উপাদানের নমুনা')} className="flex min-w-max gap-4">
         {tabs.map((item, index) => <button key={item.value} type="button" role="tab" id={id + '-tab-' + item.value} aria-controls={id + '-panel-' + item.value} aria-selected={tab === item.value} tabIndex={tab === item.value ? 0 : -1}
           onClick={() => setTab(item.value)} onKeyDown={(event) => {
@@ -57,7 +58,7 @@ function Examples() {
           {item.label}<MotionTabIndicator active={tab === item.value} />
         </button>)}
       </MotionTabList>
-    </div>
+    </HorizontalScrollRail>
     <div role="tabpanel" id={id + '-panel-fields'} aria-labelledby={id + '-tab-fields'} hidden={tab !== 'fields'}>
       <div className="grid gap-4 md:grid-cols-2">
         <Panel title={text('Inputs & selectors', 'ইনপুট ও বাছাই')}>

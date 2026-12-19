@@ -43,6 +43,30 @@
   /* Quick Items remain swipeable; navigation arrows replace the distracting scrollbar. */
   .erp-quick-items-rail { scrollbar-width: none; -ms-overflow-style: none; }
   .erp-quick-items-rail::-webkit-scrollbar { display: none; }
+  /* Scrollbar-free horizontal navigation & tab rails with soft edge fades and chevron arrows. */
+  .erp-scroll-rail { scrollbar-width: none; -ms-overflow-style: none; }
+  .erp-scroll-rail::-webkit-scrollbar { display: none; }
+  .erp-scroll-rail-fade {
+    --erp-rail-bg: rgb(var(--color-card));
+    transition: opacity 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .erp-scroll-rail-fade[data-surface="background"] {
+    --erp-rail-bg: rgb(var(--color-background));
+  }
+  .erp-scroll-rail-fade[data-surface="muted"] {
+    --erp-rail-bg: rgb(var(--color-muted));
+  }
+  .erp-scroll-rail-fade[data-edge="left"] {
+    background: linear-gradient(to right, var(--erp-rail-bg) 0%, var(--erp-rail-bg) 52%, transparent 100%);
+  }
+  .erp-scroll-rail-fade[data-edge="right"] {
+    background: linear-gradient(to left, var(--erp-rail-bg) 0%, var(--erp-rail-bg) 52%, transparent 100%);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .erp-scroll-rail-fade {
+      transition: none;
+    }
+  }
   .font-bn {
     font-family: 'Hind Siliguri', 'Geist', system-ui, sans-serif;
   }

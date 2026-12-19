@@ -327,7 +327,7 @@ export function PartyDetail({
         </div>
       )}
 
-      <MotionTabList className="flex gap-1 overflow-x-auto border-b border-border px-3 scrollbar-thin" role="tablist">
+      <MotionTabList className="flex gap-1 overflow-x-auto border-b border-border px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
         {tabs.map((t) =>
         <button
           key={t.id}

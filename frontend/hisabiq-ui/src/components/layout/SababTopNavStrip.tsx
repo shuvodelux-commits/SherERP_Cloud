@@ -1,11 +1,12 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import { useVisibleErpNavigation, sectionedNav } from '../../navigation/useVisibleErpNavigation';
 import { preloadRoute } from '../../navigation/routePreloaders';
 import type { ErpNavGroup } from '../../navigation/erpNavigation';
+import { HorizontalScrollRail } from '../HorizontalScrollRail';
 
 const EDGE = 12;
 const PANEL_W = 232;
@@ -20,7 +21,6 @@ export function SababTopNavStrip() {
   const items = sections.flatMap(s => s.groups);
   const [openId, setOpenId] = useState<string | null>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
-  const [edges, setEdges] = useState({ left: false, right: false });
   const anchors = useRef<Record<string, HTMLLIElement | null>>({});
   const panelRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLUListElement>(null);
@@ -94,29 +94,6 @@ export function SababTopNavStrip() {
       strip.scrollTo({ left: offset, behavior: reducedMotion ? 'instant' : 'smooth' });
   }, [activeModule, reducedMotion, personal.language]);
 
-  const measure = useCallback(() => {
-    const strip = stripRef.current;
-    if (!strip) return;
-    setEdges({ left: strip.scrollLeft > 2, right: strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 2 });
-  }, []);
-  useEffect(() => {
-    const strip = stripRef.current;
-    if (!strip) return;
-    measure();
-    strip.addEventListener('scroll', measure, { passive: true });
-    const ro = new ResizeObserver(measure);
-    ro.observe(strip);
-    return () => { strip.removeEventListener('scroll', measure); ro.disconnect(); };
-  }, [measure, personal.language]);
-  const nudge = (dir: 1 | -1) => {
-    const strip = stripRef.current;
-    if (strip) strip.scrollBy({
-      left: dir * Math.max(160, strip.clientWidth * 0.6),
-      behavior: reducedMotion ? 'instant' : 'smooth'
-    });
-  };
-
-  const edgeButton = 'absolute top-1/2 z-10 grid size-9 -translate-y-1/2 place-items-center rounded-full border border-border bg-card text-ink-500 shadow-sm hover:border-primary/40 hover:text-ink focus-visible:ring-2 focus-visible:ring-ring';
   const menuVariants = {
     hidden: { opacity: 0, scale: 0.97, y: -4 },
     show: { opacity: 1, scale: 1, y: 0,
@@ -175,30 +152,22 @@ export function SababTopNavStrip() {
   return (
     <nav data-sabab-nav-strip="" aria-label="ERP modules"
       className="relative border-t border-border lg:hidden">
-      {edges.left && (
-        <>
-          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-[5] w-12 bg-card/90"/>
-          <button type="button" onClick={() => nudge(-1)} aria-label="Scroll modules left" className={edgeButton + ' left-2'}>
-            <ChevronLeft className="size-4"/>
-          </button>
-        </>
-      )}
-      {edges.right && (
-        <>
-          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 z-[5] w-12 bg-card/90"/>
-          <button type="button" onClick={() => nudge(1)} aria-label="Scroll modules right" className={edgeButton + ' right-2'}>
-            <ChevronRight className="size-4"/>
-          </button>
-        </>
-      )}
-      <ul ref={stripRef} className="flex scroll-px-12 items-center gap-0.5 overflow-x-auto px-2 py-1.5 [scrollbar-width:none] sm:px-3 [&::-webkit-scrollbar]:hidden">
+      <HorizontalScrollRail
+        as="ul"
+        surface="card"
+        scrollLabel="modules"
+        insetBottomPx={false}
+        scrollerRef={stripRef as Ref<HTMLElement>}
+        scrollerClassName="flex scroll-px-12 items-center gap-0.5 px-2 py-1.5 sm:px-3"
+        revealDeps={[personal.language, items.length]}
+      >
         {sections.map((section, i) => (
           <Fragment key={section.label}>
             {i > 0 && <li aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-border"/>}
             {section.groups.map(renderModule)}
           </Fragment>
         ))}
-      </ul>
+      </HorizontalScrollRail>
       {createPortal(
         <AnimatePresence>
           {openItem && openItem.children?.length && pos && (
