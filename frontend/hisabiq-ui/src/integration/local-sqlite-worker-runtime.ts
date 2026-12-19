@@ -1,0 +1,205 @@
+/**
+ * M12 Phase 2 (P2-T2): Dedicated Web Worker RPC Runtime for Local SQLite.
+ *
+ * - Strictly validates incoming RPC envelopes against allowlisted methods and
+ *   binds each Worker session to a single verified `shopId` (fail-closed on
+ *   cross-shop requests until explicit `close`).
+ * - Serializes all requests through an internal FIFO promise chain so OPFS
+ *   transactions (`BEGIN IMMEDIATE` ... `COMMIT`) never interleave or race.
+ * - Sanitizes RPC errors so internal stack traces never escape the Worker.
+ */
+import {
+  createLocalSqliteAdapter,
+  type LocalSqliteAdapter,
+  type SqliteStatementDriver,
+} from './local-sqlite-adapter.ts';
+import {
+  LOCAL_SQLITE_RPC_METHODS,
+  LOCAL_SQLITE_SCHEMA_VERSION,
+  isValidLocalSqliteShopId,
+  type LocalSqliteRpcMethod,
+  type LocalSqliteRpcResponse,
+} from './local-sqlite-protocol.ts';
+
+const ALLOWED_METHODS: ReadonlySet<string> = new Set(LOCAL_SQLITE_RPC_METHODS);
+
+export type WorkerReplyFn = (response: LocalSqliteRpcResponse) => void;
+
+export interface CreateLocalSqliteWorkerHandlerOptions {
+  readonly openDriver: (args: { readonly shopId: string }) => Promise<SqliteStatementDriver> | SqliteStatementDriver;
+}
+
+export interface LocalSqliteWorkerHandler {
+  handleMessage(rawMessage: unknown, reply: WorkerReplyFn): Promise<void>;
+  dispose(): void;
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function sanitizeWorkerError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : 'Local SQLite Worker operation failed';
+  return msg.replace(/\s+/g, ' ').trim().slice(0, 200) || 'Local SQLite Worker operation failed';
+}
+
+export function createLocalSqliteWorkerHandler(
+  options: CreateLocalSqliteWorkerHandlerOptions,
+): LocalSqliteWorkerHandler {
+  let activeShopId: string | null = null;
+  let activeAdapter: LocalSqliteAdapter | null = null;
+  let queue: Promise<void> = Promise.resolve();
+
+  async function ensureAdapter(shopId: string): Promise<LocalSqliteAdapter> {
+    if (activeShopId !== null && activeShopId !== shopId) {
+      throw new Error('Local SQLite Worker shop scope mismatch');
+    }
+    if (!activeAdapter) {
+      const driver = await options.openDriver({ shopId });
+      const adapter = createLocalSqliteAdapter({ shopId, driver });
+      await adapter.init();
+      activeShopId = shopId;
+      activeAdapter = adapter;
+    }
+    return activeAdapter;
+  }
+
+  function closeActiveAdapter(): void {
+    if (activeAdapter) {
+      try {
+        activeAdapter.close();
+      } catch {
+        // ignore close errors during teardown
+      }
+    }
+    activeAdapter = null;
+    activeShopId = null;
+  }
+
+  async function dispatch(
+    shopId: string,
+    method: LocalSqliteRpcMethod,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    if (method === 'close') {
+      if (activeShopId !== null && activeShopId !== shopId) {
+        throw new Error('Local SQLite Worker shop scope mismatch');
+      }
+      closeActiveAdapter();
+      return { closed: true };
+    }
+
+    const adapter = await ensureAdapter(shopId);
+
+    switch (method) {
+      case 'init': {
+        await adapter.init();
+        return {
+          shopId: adapter.shopId,
+          filename: adapter.filename,
+          schemaVersion: LOCAL_SQLITE_SCHEMA_VERSION,
+        };
+      }
+      case 'mirrorRawBundle': {
+        const bundle = asPlainObject(params.bundle);
+        if (!bundle) {
+          throw new Error('Invalid bundle payload for mirrorRawBundle');
+        }
+        const syncedAtMs =
+          typeof params.syncedAtMs === 'number' && Number.isFinite(params.syncedAtMs)
+            ? params.syncedAtMs
+            : undefined;
+        return adapter.mirrorRawBundle(bundle, syncedAtMs !== undefined ? { syncedAtMs } : {});
+      }
+      case 'queryDashboardSummary': {
+        return adapter.queryDashboardSummary();
+      }
+      case 'queryProducts': {
+        const filters = asPlainObject(params.filters) ?? {};
+        return adapter.queryProducts({
+          search: typeof filters.search === 'string' ? filters.search : undefined,
+          category: typeof filters.category === 'string' ? filters.category : undefined,
+          lowStockOnly: filters.lowStockOnly === true,
+          limit: typeof filters.limit === 'number' ? filters.limit : undefined,
+        });
+      }
+      case 'queryParties': {
+        const filters = asPlainObject(params.filters) ?? {};
+        return adapter.queryParties({
+          role: typeof filters.role === 'string' ? filters.role : undefined,
+          search: typeof filters.search === 'string' ? filters.search : undefined,
+          dueOnly: filters.dueOnly === true,
+          limit: typeof filters.limit === 'number' ? filters.limit : undefined,
+        });
+      }
+      case 'queryReportsSummary': {
+        const filters = asPlainObject(params.filters) ?? {};
+        return adapter.queryReportsSummary({
+          fromDate: typeof filters.fromDate === 'string' ? filters.fromDate : undefined,
+          toDate: typeof filters.toDate === 'string' ? filters.toDate : undefined,
+        });
+      }
+      case 'compareShadowReadParity': {
+        const bundle = asPlainObject(params.bundle);
+        if (!bundle) {
+          throw new Error('Invalid bundle payload for compareShadowReadParity');
+        }
+        return adapter.compareShadowReadParity(bundle);
+      }
+      case 'wipeShopData': {
+        await adapter.wipeShopData();
+        return { wiped: true };
+      }
+      default: {
+        throw new Error(`Unsupported Local SQLite RPC method: ${String(method)}`);
+      }
+    }
+  }
+
+  function handleMessage(rawMessage: unknown, reply: WorkerReplyFn): Promise<void> {
+    const task = async () => {
+      const msg = asPlainObject(rawMessage);
+      const reqId = typeof msg?.id === 'string' && msg.id.trim().length > 0 ? msg.id : 'invalid';
+
+      if (!msg) {
+        reply({ id: reqId, ok: false, error: 'Malformed Local SQLite RPC message' });
+        return;
+      }
+      if (msg.schemaVersion !== LOCAL_SQLITE_SCHEMA_VERSION) {
+        reply({ id: reqId, ok: false, error: 'Unsupported Local SQLite RPC schema version' });
+        return;
+      }
+      if (!isValidLocalSqliteShopId(msg.shopId)) {
+        reply({ id: reqId, ok: false, error: 'Invalid shopId in Local SQLite RPC request' });
+        return;
+      }
+      if (typeof msg.method !== 'string' || !ALLOWED_METHODS.has(msg.method)) {
+        reply({ id: reqId, ok: false, error: 'Unsupported Local SQLite RPC method' });
+        return;
+      }
+
+      const params = asPlainObject(msg.params) ?? {};
+      try {
+        const result = await dispatch(msg.shopId, msg.method as LocalSqliteRpcMethod, params);
+        reply({ id: reqId, ok: true, result });
+      } catch (err) {
+        reply({ id: reqId, ok: false, error: sanitizeWorkerError(err) });
+      }
+    };
+
+    const next = queue.then(task, task);
+    queue = next.catch(() => undefined);
+    return next;
+  }
+
+  function dispose(): void {
+    closeActiveAdapter();
+  }
+
+  return {
+    handleMessage,
+    dispose,
+  };
+}
