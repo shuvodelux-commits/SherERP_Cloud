@@ -39,8 +39,8 @@ export function SettingsTabs({ items, value, onChange, label, id, panelId, secon
         }}
         onClick={() => { onChange(item.id); setSearch(""); }}
         className={vertical
-          ? `h-9 w-full shrink-0 rounded-lg px-2 text-left text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${value === item.id ? "bg-teal-50 font-medium text-teal-700" : "text-ink-600 hover:bg-ink-50"}`
-          : `relative shrink-0 whitespace-nowrap px-3 py-3 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${value === item.id ? "text-primary" : "text-ink-500 hover:text-ink"}`}>
+          ? `h-9 w-full shrink-0 rounded-lg px-2 text-left text-[12px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${value === item.id ? "bg-teal-50 font-medium text-teal-700 dark:text-ink" : "text-ink-600 hover:bg-ink-50"}`
+          : `relative shrink-0 whitespace-nowrap px-3 py-3 text-left text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${value === item.id ? "text-primary dark:text-ink" : "text-ink-500 hover:text-ink"}`}>
         {text(item.label, item.bn)}
         {!vertical && language === "English + Bangla" && <span lang="bn" className={`ml-1 text-[11px] font-normal text-helper ${secondary ? "hidden" : "hidden md:inline"}`}>{item.bn}</span>}
         {!vertical && <MotionTabIndicator active={value === item.id} />}

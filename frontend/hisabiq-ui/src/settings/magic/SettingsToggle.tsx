@@ -24,11 +24,12 @@ export const SettingsToggle = forwardRef<HTMLInputElement, SettingsToggleProps>(
       >
         <span
           aria-hidden="true"
-          className={`pointer-events-none relative h-6 w-[42px] rounded-full transition-colors
-            ${enabled ? 'bg-teal-600' : 'bg-ink-300 dark:bg-ink-400'}`}
+          className={`pointer-events-none relative h-6 w-[42px] rounded-full border transition-colors
+            ${enabled ? 'border-transparent bg-primary' : 'border-border bg-ink-300 dark:bg-ink-200'}`}
         >
           <span
-            className={`absolute left-[3px] top-[3px] size-[18px] rounded-full bg-white shadow-sm
+            data-slot="switch-thumb"
+            className={`absolute left-[2px] top-[2px] size-[18px] rounded-full bg-white shadow-sm
               motion-safe:transition-transform motion-safe:duration-150
               ${enabled ? 'translate-x-[18px]' : 'translate-x-0'}`}
           />

@@ -184,7 +184,7 @@ export function SettingInfoTooltip({
         <span
           role="tooltip"
           lang="bn"
-          className="font-bn pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-60 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg bg-ink px-3 py-2 text-left text-[11.5px] font-normal leading-relaxed text-white shadow-pop"
+          className="font-bn pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 w-60 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg border border-border bg-inverse px-3 py-2 text-left text-[11.5px] font-normal leading-relaxed text-inverse-foreground shadow-pop"
         >
           {text}
         </span>

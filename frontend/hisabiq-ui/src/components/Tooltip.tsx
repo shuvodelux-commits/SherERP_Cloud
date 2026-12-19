@@ -77,7 +77,7 @@ export function Tooltip({
       <span
         id={contentId}
         role="tooltip"
-        className={`pointer-events-none absolute ${side==='top'?'bottom-full mb-1.5':'top-full mt-1.5'} z-[130] hidden w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-inverse px-2.5 py-2 text-left text-[11px] font-normal leading-relaxed text-white shadow-pop group-hover:block group-focus-within:block ${alignClass}`}>
+        className={`pointer-events-none absolute ${side==='top'?'bottom-full mb-1.5':'top-full mt-1.5'} z-[130] hidden w-64 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-inverse px-2.5 py-2 text-left text-[11px] font-normal leading-relaxed text-inverse-foreground shadow-pop group-hover:block group-focus-within:block ${alignClass}`}>
         {content}
       </span>
     </span>

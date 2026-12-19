@@ -79,7 +79,7 @@ export default {
         'chart-5': 'rgb(var(--color-chart-5) / <alpha-value>)',
         sidebar: 'rgb(var(--color-card) / <alpha-value>)',
         'sidebar-foreground': 'rgb(var(--color-foreground) / <alpha-value>)',
-        'sidebar-primary': 'rgb(var(--color-primary) / <alpha-value>)',
+        'sidebar-primary': 'rgb(var(--color-sidebar-primary) / <alpha-value>)',
         'sidebar-primary-foreground': 'rgb(var(--color-primary-foreground) / <alpha-value>)',
         'sidebar-accent': 'rgb(var(--color-accent) / <alpha-value>)',
         'sidebar-accent-foreground': 'rgb(var(--color-accent-foreground) / <alpha-value>)',
