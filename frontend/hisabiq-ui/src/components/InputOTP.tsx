@@ -12,6 +12,7 @@ export type InputOTPProps = {
   masked?: boolean;
   disabled?: boolean;
   invalid?: boolean;
+  verified?: boolean;
   describedBy?: string;
   autoFocus?: boolean;
 };
@@ -29,6 +30,7 @@ export function InputOTP({
   masked = false,
   disabled = false,
   invalid = false,
+  verified = false,
   describedBy,
   autoFocus = false,
 }: InputOTPProps) {
@@ -84,6 +86,7 @@ export function InputOTP({
   return (
     <div
       data-slot="input-otp"
+      data-verified={verified ? 'true' : undefined}
       role="group"
       aria-label={label}
       className="grid grid-cols-6 gap-1.5"
@@ -96,6 +99,7 @@ export function InputOTP({
             ref={el => { slotRefs.current[index] = el; }}
             id={index === 0 ? id : undefined}
             data-slot="input-otp-slot"
+            data-filled={char ? 'true' : 'false'}
             type={masked ? 'password' : 'text'}
             inputMode="numeric"
             autoComplete={index === 0 ? 'one-time-code' : 'off'}
@@ -110,8 +114,8 @@ export function InputOTP({
             onKeyDown={event => handleKeyDown(index, event)}
             onPaste={handlePaste}
             className={
-              'h-11 w-full rounded-lg border bg-card text-center text-base font-semibold tabular-nums text-ink outline-none transition-all ' +
-              'focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 ' +
+              'h-11 w-full rounded-lg border bg-card text-center text-base font-semibold tabular-nums text-ink outline-none transition-all duration-150 ' +
+              'focus:scale-[1.03] focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 ' +
               (invalid ? 'border-danger' : 'border-input')
             }
           />

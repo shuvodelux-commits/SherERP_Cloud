@@ -53,6 +53,10 @@ export function renderDemoAccessGateHtml({
       --primary-soft:rgba(13,124,116,.10); --accent-iq:#3dd6b5;
       --danger:#b91c1c; --danger-bg:#fef2f2; --danger-border:#fecaca;
       --ok-bg:#ecfdf5; --ok-line:#a7f3d0; --ok-ink:#065f46;
+      --duration-fast:100ms; --duration-normal:150ms; --duration-dropdown:200ms;
+      --duration-modal:250ms; --duration-drawer:350ms; --duration-page:400ms;
+      --ease-standard:cubic-bezier(0.2,0,0,1); --ease-enter:cubic-bezier(0,0,0.2,1);
+      --ease-exit:cubic-bezier(0.4,0,1,1); --stagger-delay:30ms;
     }
     * { box-sizing:border-box; }
     [hidden] { display:none !important; }
@@ -68,27 +72,33 @@ export function renderDemoAccessGateHtml({
       width:100%; display:grid; grid-template-columns:minmax(0,0.92fr) minmax(0,1.08fr);
       overflow:hidden; border-radius:12px; border:1px solid var(--border);
       background:var(--surface); box-shadow:0 12px 32px -8px rgba(11,26,44,.14);
+      animation:hisabiq-card-enter var(--duration-drawer) var(--ease-enter) both;
+      transition:opacity var(--duration-dropdown) var(--ease-exit), transform var(--duration-dropdown) var(--ease-exit);
     }
+    main.is-exiting { opacity:0; transform:translateY(-4px) scale(.992); }
     .auth-brand {
       position:relative; display:flex; flex-direction:column; justify-content:space-between;
       padding:32px; min-height:520px; background:var(--ink); color:#ffffff; overflow:hidden;
     }
-    .auth-ledger { position:absolute; inset:0; opacity:.06; pointer-events:none; }
+    .auth-ledger { position:absolute; inset:0; opacity:.06; pointer-events:none; animation:hisabiq-ledger-fade var(--duration-page) var(--ease-enter) both; }
     .auth-ledger span { display:block; height:28px; border-bottom:1px solid #fff; }
     .auth-ledger i { position:absolute; top:0; bottom:0; left:48px; border-left:1px solid #fff; }
     .auth-ledger i:last-child { left:auto; right:96px; }
     .auth-brand-top, .auth-brand-copy { position:relative; z-index:1; }
-    .login-brand { display:inline-flex; align-items:center; gap:10px; font-weight:700; font-size:20px; letter-spacing:-.03em; color:#fff; }
+    .login-brand { display:inline-flex; align-items:center; gap:10px; font-weight:700; font-size:20px; letter-spacing:-.03em; color:#fff; animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 40ms both; }
+    .login-brand svg { animation:hisabiq-brand-pop var(--duration-drawer) var(--ease-enter) both; }
+    .login-brand svg circle { transform-box:fill-box; transform-origin:center; animation:hisabiq-dot-pulse var(--duration-page) var(--ease-enter) 180ms both; }
     .brand-iq { color:var(--accent-iq); }
     .brand-pill {
       display:inline-flex; align-items:center; gap:6px; margin-top:14px;
       padding:4px 10px; border-radius:999px; background:rgba(61,214,181,.14);
       border:1px solid rgba(61,214,181,.32); color:var(--accent-iq);
       font-size:11.5px; font-weight:600;
+      animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 70ms both;
     }
-    .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; }
-    .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; }
-    .auth-form-panel { padding:24px 32px 30px; align-self:center; min-width:0; }
+    .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 90ms both; }
+    .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 140ms both; }
+    .auth-form-panel { padding:24px 32px 30px; align-self:center; min-width:0; overflow-x:hidden; }
     .auth-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:16px; }
     .step-meta { display:inline-flex; align-items:center; gap:8px; font-size:12px; font-weight:600; color:var(--primary); }
     .step-dots { display:inline-flex; align-items:center; gap:5px; }
@@ -110,11 +120,13 @@ export function renderDemoAccessGateHtml({
     .lang-btn.is-active { background:var(--ink); color:#fff; }
     h1 { margin:0 0 6px; font-size:21px; line-height:1.3; font-weight:650; letter-spacing:-.02em; }
     .sub { margin:0 0 16px; font-size:13px; color:var(--muted); line-height:1.5; }
-    .step-pane { animation:fadeSlide 250ms cubic-bezier(.22,1,.36,1); }
-    @keyframes fadeSlide {
-      from { opacity:0; transform:translateY(6px); }
-      to { opacity:1; transform:translateY(0); }
-    }
+    .step-pane { animation:hisabiq-step-forward var(--duration-modal) var(--ease-enter) both; }
+    .step-pane[data-step-dir="backward"] { animation:hisabiq-step-backward var(--duration-modal) var(--ease-enter) both; }
+    .step-pane > .field, .step-pane > .cat-grid, .step-pane > .actions { animation:hisabiq-field-in var(--duration-modal) var(--ease-enter) both; }
+    .step-pane > .field:nth-of-type(1) { animation-delay:calc(var(--stagger-delay) * 0); }
+    .step-pane > .field:nth-of-type(2) { animation-delay:calc(var(--stagger-delay) * 1); }
+    .step-pane > .actions { animation-delay:calc(var(--stagger-delay) * 2); }
+    .is-shake { animation:hisabiq-shake var(--duration-modal) var(--ease-standard) !important; }
     .field { margin-bottom:13px; }
     label { display:block; font-size:13px; font-weight:500; margin:0 0 5px; color:var(--ink); }
     .field-hint { display:block; margin-top:4px; font-size:11.5px; color:var(--muted); }
@@ -176,10 +188,18 @@ export function renderDemoAccessGateHtml({
     .pin-slots span {
       display:grid; place-items:center; height:46px; border:1px solid var(--input-border);
       border-radius:8px; background:#fff; color:var(--ink); font-size:19px; font-weight:650;
-      font-variant-numeric:tabular-nums; transition:border-color 250ms ease, box-shadow 250ms ease;
+      font-variant-numeric:tabular-nums;
+      transition:border-color var(--duration-normal) var(--ease-enter), box-shadow var(--duration-normal) var(--ease-enter), background-color var(--duration-normal) var(--ease-enter), color var(--duration-normal) var(--ease-enter), transform var(--duration-dropdown) var(--ease-enter);
     }
     .pin-field:focus-within .pin-slots span[data-current="true"] {
-      border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-soft);
+      border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); transform:scale(1.03);
+    }
+    .pin-slots span[data-filled="true"] {
+      border-color:rgba(13,124,116,.45); animation:hisabiq-digit-pop 180ms cubic-bezier(.22,1,.36,1);
+    }
+    .pin-slots.is-verified span, .pin-slots[data-verified="true"] span {
+      border-color:#16a34a !important; background:#ecfdf5 !important; color:#065f46 !important;
+      box-shadow:0 0 0 2px rgba(22,163,74,.16) !important; transform:scale(1.02);
     }
     .otp-row { display:flex; align-items:center; justify-content:space-between; margin-top:8px; font-size:12px; color:var(--muted); }
     .otp-resend {
@@ -191,18 +211,55 @@ export function renderDemoAccessGateHtml({
     .actions { display:flex; align-items:center; gap:8px; margin-top:10px; }
     .btn {
       min-height:42px; padding:0 16px; border-radius:999px; font:inherit; font-size:14px; font-weight:600;
-      cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px;
-      transition:background-color 250ms ease, border-color 250ms ease, opacity 250ms ease;
+      cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:8px;
+      transition:background-color var(--duration-normal) var(--ease-enter), border-color var(--duration-normal) var(--ease-enter), box-shadow var(--duration-normal) var(--ease-enter), opacity var(--duration-normal) ease, transform var(--duration-fast) var(--ease-enter);
     }
-    .btn:disabled { opacity:.6; cursor:not-allowed; }
+    .btn:active:not(:disabled) { transform:scale(.98); }
+    .btn:disabled { opacity:.72; cursor:wait; }
+    .btn.is-loading::before {
+      content:''; width:14px; height:14px; border-radius:999px;
+      border:2px solid currentColor; border-top-color:transparent;
+      display:inline-block; flex-shrink:0; animation:auth-spin .7s linear infinite;
+    }
+    .btn.is-success {
+      border-color:#15803d !important; background:#16a34a !important; color:#fff !important;
+      opacity:1 !important; cursor:default !important; box-shadow:0 0 0 3px rgba(22,163,74,.18);
+      animation:hisabiq-btn-pop var(--duration-modal) var(--ease-enter);
+    }
     .btn-primary { flex:1; border:1px solid var(--primary); background:var(--primary); color:#fff; }
     .btn-primary:hover:not(:disabled) { background:var(--primary-hover); }
     .btn-ghost { border:1px solid var(--border); background:#fff; color:var(--ink); }
     .btn-ghost:hover:not(:disabled) { background:var(--subtle); }
-    .status { margin:10px 0 0; padding:10px 12px; border-radius:8px; font-size:12.5px; font-weight:500; }
+    .status { margin:10px 0 0; padding:10px 12px; border-radius:8px; font-size:12.5px; font-weight:500; animation:hisabiq-status-in var(--duration-modal) var(--ease-enter) both; }
     .status.error { background:var(--danger-bg); color:var(--danger); border:1px solid var(--danger-border); }
     .status.ok { background:var(--ok-bg); color:var(--ok-ink); border:1px solid var(--ok-line); }
     .ts-wrap { margin-bottom:10px; }
+    .ts-wrap:not([hidden]) {
+      min-height:68px; border-radius:8px;
+      background:linear-gradient(90deg,var(--subtle) 25%,#e8eef4 50%,var(--subtle) 75%);
+      background-size:200% 100%; animation:hisabiq-shimmer 1.4s ease-in-out infinite;
+    }
+    .ts-wrap:has(iframe), .ts-wrap:has(input) { background:transparent; animation:none; }
+    @keyframes auth-spin { to { transform:rotate(360deg); } }
+    @keyframes hisabiq-card-enter { from { opacity:0; transform:translateY(8px) scale(.992); } to { opacity:1; transform:translateY(0) scale(1); } }
+    @keyframes hisabiq-ledger-fade { from { opacity:0; } to { opacity:.06; } }
+    @keyframes hisabiq-brand-pop { from { opacity:0; transform:scale(.92); } to { opacity:1; transform:scale(1); } }
+    @keyframes hisabiq-dot-pulse { 0% { opacity:0; transform:scale(.4); } 65% { opacity:1; transform:scale(1.18); } 100% { opacity:1; transform:scale(1); } }
+    @keyframes hisabiq-field-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes hisabiq-step-forward { from { opacity:0; transform:translateX(14px); } to { opacity:1; transform:translateX(0); } }
+    @keyframes hisabiq-step-backward { from { opacity:0; transform:translateX(-14px); } to { opacity:1; transform:translateX(0); } }
+    @keyframes hisabiq-status-in { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes hisabiq-digit-pop { 0% { transform:scale(.94); } 60% { transform:scale(1.06); } 100% { transform:scale(1); } }
+    @keyframes hisabiq-btn-pop { 0% { transform:scale(.985); } 55% { transform:scale(1.015); } 100% { transform:scale(1); } }
+    @keyframes hisabiq-shake { 0%,100% { transform:translateX(0); } 20% { transform:translateX(-5px); } 45% { transform:translateX(5px); } 70% { transform:translateX(-3px); } 88% { transform:translateX(3px); } }
+    @keyframes hisabiq-shimmer { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      main, .auth-ledger, .login-brand, .login-brand svg, .login-brand svg circle,
+      .brand-pill, .auth-tagline, .auth-brand-desc, .step-pane, .step-pane *,
+      .pin-slots span, .is-shake, .status, .ts-wrap, .btn.is-loading::before, .btn.is-success {
+        animation:none !important; transition:none !important; transform:none !important;
+      }
+    }
     .foot {
       margin-top:16px; padding-top:12px; border-top:1px solid var(--border);
       display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
@@ -473,11 +530,55 @@ export function renderDemoAccessGateHtml({
         });
         shopInput.placeholder = shopPlaceholders[cur] || 'e.g. Rahman Hardware';
       }
+      function prefersReducedMotion() {
+        return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+      function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+      function waitMinBeat(startedAt, minMs) {
+        if (prefersReducedMotion()) return Promise.resolve();
+        var rem = Math.max(0, (minMs || 280) - (Date.now() - startedAt));
+        return rem > 0 ? sleep(rem) : Promise.resolve();
+      }
+      function triggerShake(el) {
+        if (!el || prefersReducedMotion()) return;
+        el.classList.remove('is-shake');
+        void el.offsetWidth;
+        el.classList.add('is-shake');
+        setTimeout(function () { el.classList.remove('is-shake'); }, 300);
+      }
+      function setBtnState(el, state, label) {
+        if (!el) return;
+        if (state === 'idle') {
+          el.classList.remove('is-loading', 'is-success');
+          el.removeAttribute('aria-busy');
+          if (typeof label === 'string') el.textContent = label;
+          return;
+        }
+        if (state === 'loading') {
+          el.classList.remove('is-success');
+          el.classList.add('is-loading');
+          el.setAttribute('aria-busy', 'true');
+          if (typeof label === 'string') el.textContent = label;
+          return;
+        }
+        if (state === 'success') {
+          el.classList.remove('is-loading');
+          el.classList.add('is-success');
+          el.removeAttribute('aria-busy');
+          if (typeof label === 'string') el.textContent = label;
+        }
+      }
+      function markOtpVerified(verified) {
+        otpSlots.classList.toggle('is-verified', Boolean(verified));
+        if (verified) otpSlots.dataset.verified = 'true';
+        else delete otpSlots.dataset.verified;
+      }
       function showStatus(msg, kind) {
         if (!msg) { statusEl.hidden = true; statusEl.textContent = ''; return; }
         statusEl.textContent = msg;
         statusEl.className = 'status ' + (kind === 'ok' ? 'ok' : 'error');
         statusEl.hidden = false;
+        if (kind !== 'ok') triggerShake(statusEl);
       }
       function applyStepHeader() {
         var copy = dict[activeLang];
@@ -496,10 +597,14 @@ export function renderDemoAccessGateHtml({
         });
       }
       function goToStep(step) {
+        var dir = step < currentStep ? 'backward' : 'forward';
         currentStep = step;
+        var activePane = step === 1 ? step1 : step === 2 ? step2 : step3;
+        if (activePane) activePane.setAttribute('data-step-dir', dir);
         step1.hidden = step !== 1;
         step2.hidden = step !== 2;
         step3.hidden = step !== 3;
+        markOtpVerified(false);
         applyStepHeader();
         if (step === 1) mobileInput.focus();
         else if (step === 2) shopInput.focus();
@@ -510,8 +615,10 @@ export function renderDemoAccessGateHtml({
         if (otpInput.value !== raw) otpInput.value = raw;
         var cursor = Math.min(otpInput.selectionStart || raw.length, 5);
         for (var i = 0; i < otpSlots.children.length; i++) {
+          var filled = Boolean(raw[i]);
           otpSlots.children[i].textContent = raw[i] || '';
           otpSlots.children[i].dataset.current = String(i === cursor);
+          otpSlots.children[i].dataset.filled = String(filled);
         }
       }
       ['input', 'keyup', 'click', 'focus'].forEach(function (ev) {
@@ -642,8 +749,10 @@ export function renderDemoAccessGateHtml({
           return;
         }
 
+        var startedAt = Date.now();
         sendBtn.disabled = true;
         resendBtn.disabled = true;
+        setBtnState(sendBtn, 'loading', activeLang === 'bn' ? 'কোড পাঠানো হচ্ছে…' : 'Sending code…');
         showStatus('Sending 6-digit code to ' + gmail + '…', 'ok');
 
         try {
@@ -661,6 +770,7 @@ export function renderDemoAccessGateHtml({
             })
           });
           var body = await res.json().catch(function () { return {}; });
+          await waitMinBeat(startedAt, 280);
           resetTurnstile();
           if (!res.ok || !body.ok) {
             if (body.lockedCategory) {
@@ -674,26 +784,36 @@ export function renderDemoAccessGateHtml({
             return;
           }
           challengeToken = body.challengeToken;
+          setBtnState(sendBtn, 'success', activeLang === 'bn' ? 'কোড পাঠানো হয়েছে ✓' : 'Code sent ✓');
+          await sleep(prefersReducedMotion() ? 0 : 280);
+          setBtnState(sendBtn, 'idle', dict[activeLang].sendBtn);
           otpInput.value = '';
           goToStep(3);
           showStatus('6-digit code sent to ' + gmail + '.', 'ok');
           startResendCooldown(60);
         } catch (_) {
+          await waitMinBeat(startedAt, 280);
           resendBtn.disabled = false;
           showStatus('Network error. Please try again.', 'error');
         } finally {
           sendBtn.disabled = false;
+          if (!sendBtn.classList.contains('is-success')) {
+            setBtnState(sendBtn, 'idle', dict[activeLang].sendBtn);
+          }
         }
       }
 
       async function verifyOtp() {
         var code = toLatinDigits(otpInput.value).replace(/\\D/g, '').trim();
         if (!/^[0-9]{6}$/.test(code)) {
+          triggerShake(otpSlots);
           showStatus('Enter the 6-digit code sent to your Gmail.', 'error');
           otpInput.focus();
           return;
         }
+        var startedAt = Date.now();
         verifyBtn.disabled = true;
+        setBtnState(verifyBtn, 'loading', activeLang === 'bn' ? 'যাচাই হচ্ছে…' : 'Verifying…');
         showStatus('Verifying code and opening your demo shop…', 'ok');
         try {
           var res = await fetch('/demo-auth/otp/verify', {
@@ -708,17 +828,31 @@ export function renderDemoAccessGateHtml({
             })
           });
           var body = await res.json().catch(function () { return {}; });
+          await waitMinBeat(startedAt, 280);
           if (!res.ok || !body.ok) {
+            triggerShake(otpSlots);
             showStatus(body.message || 'Verification failed. Check your 6-digit code.', 'error');
             return;
           }
+          markOtpVerified(true);
+          setBtnState(verifyBtn, 'success', activeLang === 'bn' ? 'যাচাই সফল ✓' : 'Verified ✓');
           showStatus('Verified! Loading your interactive demo shop…', 'ok');
+          await sleep(prefersReducedMotion() ? 0 : 280);
+          var card = document.querySelector('main');
+          if (card && !prefersReducedMotion()) {
+            card.classList.add('is-exiting');
+            await sleep(180);
+          }
           window.location.replace('/#/app/dashboard');
           window.location.reload();
         } catch (_) {
+          await waitMinBeat(startedAt, 280);
           showStatus('Network error while verifying. Please try again.', 'error');
         } finally {
           verifyBtn.disabled = false;
+          if (!verifyBtn.classList.contains('is-success')) {
+            setBtnState(verifyBtn, 'idle', dict[activeLang].verifyBtn);
+          }
         }
       }
 

@@ -115,6 +115,10 @@ export function renderPublicSignupHtml({
       --primary-soft:rgba(13,124,116,.10); --accent-iq:#3dd6b5;
       --danger:#b91c1c; --danger-bg:#fef2f2; --danger-border:#fecaca;
       --ok-bg:#ecfdf5; --ok-line:#a7f3d0; --ok-ink:#065f46;
+      --duration-fast:100ms; --duration-normal:150ms; --duration-dropdown:200ms;
+      --duration-modal:250ms; --duration-drawer:350ms; --duration-page:400ms;
+      --ease-standard:cubic-bezier(0.2,0,0,1); --ease-enter:cubic-bezier(0,0,0.2,1);
+      --ease-exit:cubic-bezier(0.4,0,1,1); --stagger-delay:30ms;
     }
     * { box-sizing:border-box; }
     [hidden] { display:none !important; }
@@ -130,21 +134,24 @@ export function renderPublicSignupHtml({
       width:100%; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
       overflow:hidden; border-radius:12px; border:1px solid var(--border);
       background:var(--surface); box-shadow:0 12px 32px -8px rgba(11,26,44,.14);
+      animation:hisabiq-card-enter var(--duration-drawer) var(--ease-enter) both;
     }
     .auth-brand {
       position:relative; display:flex; flex-direction:column; justify-content:space-between;
       padding:32px; min-height:520px; background:var(--ink); color:#ffffff; overflow:hidden;
     }
-    .auth-ledger { position:absolute; inset:0; opacity:.06; pointer-events:none; }
+    .auth-ledger { position:absolute; inset:0; opacity:.06; pointer-events:none; animation:hisabiq-ledger-fade var(--duration-page) var(--ease-enter) both; }
     .auth-ledger span { display:block; height:28px; border-bottom:1px solid #fff; }
     .auth-ledger i { position:absolute; top:0; bottom:0; left:48px; border-left:1px solid #fff; }
     .auth-ledger i:last-child { left:auto; right:96px; }
     .auth-brand-top, .auth-brand-copy { position:relative; z-index:1; }
-    .login-brand { display:inline-flex; align-items:center; gap:10px; font-weight:700; font-size:20px; letter-spacing:-.03em; color:#fff; }
+    .login-brand { display:inline-flex; align-items:center; gap:10px; font-weight:700; font-size:20px; letter-spacing:-.03em; color:#fff; animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 40ms both; }
+    .login-brand svg { animation:hisabiq-brand-pop var(--duration-drawer) var(--ease-enter) both; }
+    .login-brand svg circle { transform-box:fill-box; transform-origin:center; animation:hisabiq-dot-pulse var(--duration-page) var(--ease-enter) 180ms both; }
     .brand-iq { color:var(--accent-iq); }
-    .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; }
-    .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; }
-    .auth-form-panel { padding:24px 32px 32px; align-self:center; min-width:0; }
+    .auth-tagline { margin:0; font-size:25px; font-weight:600; line-height:1.4; color:#fff; animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 90ms both; }
+    .auth-brand-desc { margin:10px 0 0; max-width:30ch; font-size:13.5px; line-height:1.6; color:#b7c2cf; animation:hisabiq-field-in var(--duration-drawer) var(--ease-enter) 140ms both; }
+    .auth-form-panel { padding:24px 32px 32px; align-self:center; min-width:0; overflow-x:hidden; }
     .auth-topbar { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:18px; }
     .auth-mode-tabs {
       display:inline-flex; align-items:center; gap:2px; padding:3px;
@@ -201,10 +208,18 @@ export function renderPublicSignupHtml({
     .pin-slots span {
       display:grid; place-items:center; height:44px; border:1px solid var(--input-border);
       border-radius:8px; background:#fff; color:var(--ink); font-size:18px; font-weight:600;
-      font-variant-numeric:tabular-nums; transition:border-color 150ms ease, box-shadow 150ms ease;
+      font-variant-numeric:tabular-nums;
+      transition:border-color var(--duration-normal) var(--ease-enter), box-shadow var(--duration-normal) var(--ease-enter), background-color var(--duration-normal) var(--ease-enter), color var(--duration-normal) var(--ease-enter), transform var(--duration-dropdown) var(--ease-enter);
     }
     .pin-field:focus-within .pin-slots span[data-current="true"] {
-      border-color:var(--primary); box-shadow:0 0 0 2px var(--primary-soft);
+      border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-soft); transform:scale(1.03);
+    }
+    .pin-slots span[data-filled="true"] {
+      border-color:rgba(13,124,116,.45); animation:hisabiq-digit-pop 180ms cubic-bezier(.22,1,.36,1);
+    }
+    .pin-slots.is-verified span, .pin-slots[data-verified="true"] span {
+      border-color:#16a34a !important; background:#ecfdf5 !important; color:#065f46 !important;
+      box-shadow:0 0 0 2px rgba(22,163,74,.16) !important; transform:scale(1.02);
     }
     .otp-row { display:flex; align-items:center; justify-content:space-between; margin-top:6px; font-size:12px; color:var(--muted); }
     .otp-resend {
@@ -218,34 +233,68 @@ export function renderPublicSignupHtml({
     .step-dots { display:inline-flex; align-items:center; gap:5px; }
     .step-dot {
       width:20px; height:5px; border-radius:999px; background:var(--border);
-      transition:background-color 250ms ease, width 250ms ease;
+      transition:background-color var(--duration-modal) var(--ease-standard), width var(--duration-modal) var(--ease-standard);
     }
     .step-dot.is-active { width:28px; background:var(--primary); }
     .step-dot.is-done { background:var(--accent-iq); }
-    .step-pane { animation:fadeSlide 250ms cubic-bezier(.22,1,.36,1); }
-    @keyframes fadeSlide {
-      from { opacity:0; transform:translateY(6px); }
-      to { opacity:1; transform:translateY(0); }
-    }
+    .step-pane { animation:hisabiq-step-forward var(--duration-modal) var(--ease-enter) both; }
+    .step-pane[data-step-dir="backward"] { animation:hisabiq-step-backward var(--duration-modal) var(--ease-enter) both; }
+    .step-pane > .field, .step-pane > .actions { animation:hisabiq-field-in var(--duration-modal) var(--ease-enter) both; }
+    .step-pane > .field:nth-of-type(1) { animation-delay:calc(var(--stagger-delay) * 0); }
+    .step-pane > .field:nth-of-type(2) { animation-delay:calc(var(--stagger-delay) * 1); }
+    .step-pane > .field:nth-of-type(3) { animation-delay:calc(var(--stagger-delay) * 2); }
+    .step-pane > .actions { animation-delay:calc(var(--stagger-delay) * 3); }
+    .is-shake { animation:hisabiq-shake var(--duration-modal) var(--ease-standard) !important; }
     .actions { display:flex; align-items:center; gap:8px; margin-top:8px; }
     .btn-ghost {
       min-height:42px; padding:0 16px; border:1px solid var(--border); border-radius:999px;
       background:#fff; color:var(--ink); font:inherit; font-size:14px; font-weight:600; cursor:pointer;
-      transition:background-color 250ms ease, border-color 250ms ease;
+      transition:background-color var(--duration-normal) var(--ease-enter), border-color var(--duration-normal) var(--ease-enter), transform var(--duration-fast) var(--ease-enter);
     }
     .btn-ghost:hover:not(:disabled) { background:var(--subtle); }
     .btn-primary, button[type="submit"] {
       flex:1; width:100%; min-height:42px; margin-top:0; border:1px solid var(--primary); border-radius:999px;
       background:var(--primary); color:#fff; font:inherit; font-size:14px; font-weight:600; cursor:pointer;
-      transition:background-color 250ms ease;
+      display:inline-flex; align-items:center; justify-content:center; gap:8px;
+      transition:background-color var(--duration-normal) var(--ease-enter), border-color var(--duration-normal) var(--ease-enter), box-shadow var(--duration-normal) var(--ease-enter), transform var(--duration-fast) var(--ease-enter);
     }
+    .btn-primary:active:not(:disabled), .btn-ghost:active:not(:disabled), button[type="submit"]:active:not(:disabled) { transform:scale(.98); }
     .btn-primary:hover:not(:disabled), button[type="submit"]:hover:not(:disabled) { background:var(--primary-hover); }
-    .btn-primary:disabled, button[type="submit"]:disabled { opacity:.65; cursor:wait; }
-    .error { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; }
-    .info { margin:10px 0 0; padding:9px 12px; border-radius:8px; background:var(--subtle); border:1px solid var(--border); color:var(--ink); font-size:12.5px; }
+    .btn-primary:disabled, button[type="submit"]:disabled { opacity:.72; cursor:wait; }
+    button.is-loading::before {
+      content:''; width:14px; height:14px; border-radius:999px;
+      border:2px solid currentColor; border-top-color:transparent;
+      display:inline-block; flex-shrink:0; animation:auth-spin .7s linear infinite;
+    }
+    button.is-success {
+      border-color:#15803d !important; background:#16a34a !important; color:#fff !important;
+      opacity:1 !important; cursor:default !important; box-shadow:0 0 0 3px rgba(22,163,74,.18);
+      animation:hisabiq-btn-pop var(--duration-modal) var(--ease-enter);
+    }
+    .error { margin:10px 0 0; padding:10px 12px; border-radius:8px; background:var(--danger-bg); border:1px solid var(--danger-border); color:var(--danger); font-size:13px; animation:hisabiq-status-in var(--duration-modal) var(--ease-enter) both; }
+    .info { margin:10px 0 0; padding:9px 12px; border-radius:8px; background:var(--subtle); border:1px solid var(--border); color:var(--ink); font-size:12.5px; animation:hisabiq-status-in var(--duration-modal) var(--ease-enter) both; }
     .trial-banner { margin:0 0 14px; padding:10px 12px; border-radius:9px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); font-size:12.5px; font-weight:600; line-height:1.45; }
     .trial-banner small { display:block; font-weight:400; margin-top:2px; opacity:.9; }
-    .success-box { padding:16px; border-radius:10px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); }
+    .success-box { padding:16px; border-radius:10px; background:var(--ok-bg); border:1px solid var(--ok-line); color:var(--ok-ink); animation:hisabiq-card-enter var(--duration-drawer) var(--ease-enter) both; }
+    @keyframes auth-spin { to { transform:rotate(360deg); } }
+    @keyframes hisabiq-card-enter { from { opacity:0; transform:translateY(8px) scale(.992); } to { opacity:1; transform:translateY(0) scale(1); } }
+    @keyframes hisabiq-ledger-fade { from { opacity:0; } to { opacity:.06; } }
+    @keyframes hisabiq-brand-pop { from { opacity:0; transform:scale(.92); } to { opacity:1; transform:scale(1); } }
+    @keyframes hisabiq-dot-pulse { 0% { opacity:0; transform:scale(.4); } 65% { opacity:1; transform:scale(1.18); } 100% { opacity:1; transform:scale(1); } }
+    @keyframes hisabiq-field-in { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes hisabiq-step-forward { from { opacity:0; transform:translateX(14px); } to { opacity:1; transform:translateX(0); } }
+    @keyframes hisabiq-step-backward { from { opacity:0; transform:translateX(-14px); } to { opacity:1; transform:translateX(0); } }
+    @keyframes hisabiq-status-in { from { opacity:0; transform:translateY(-4px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes hisabiq-digit-pop { 0% { transform:scale(.94); } 60% { transform:scale(1.06); } 100% { transform:scale(1); } }
+    @keyframes hisabiq-btn-pop { 0% { transform:scale(.985); } 55% { transform:scale(1.015); } 100% { transform:scale(1); } }
+    @keyframes hisabiq-shake { 0%,100% { transform:translateX(0); } 20% { transform:translateX(-5px); } 45% { transform:translateX(5px); } 70% { transform:translateX(-3px); } 88% { transform:translateX(3px); } }
+    @media (prefers-reduced-motion: reduce) {
+      main, .auth-ledger, .login-brand, .login-brand svg, .login-brand svg circle,
+      .auth-tagline, .auth-brand-desc, .step-pane, .step-pane *, .pin-slots span,
+      .is-shake, .error, .info, .success-box, button.is-loading::before, button.is-success {
+        animation:none !important; transition:none !important; transform:none !important;
+      }
+    }
     .success-box h2 { margin:0 0 6px; font-size:18px; }
     .success-box p { margin:4px 0; font-size:13.5px; line-height:1.5; }
     .meta { margin-top:10px; padding-top:10px; border-top:1px solid var(--ok-line); font-size:13px; overflow-wrap:anywhere; }
@@ -483,13 +532,53 @@ export function renderPublicSignupHtml({
           resendBtn.textContent = (activeLang === 'bn' ? 'আবার পাঠান (' : 'Resend in ') + resendRemaining + 's' + (activeLang === 'bn' ? ')' : '');
         }, 1000);
       }
+      function prefersReducedMotion() {
+        return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      }
+      function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+      function waitMinBeat(startedAt, minMs) {
+        if (prefersReducedMotion()) return Promise.resolve();
+        var rem = Math.max(0, (minMs || 280) - (Date.now() - startedAt));
+        return rem > 0 ? sleep(rem) : Promise.resolve();
+      }
+      function triggerShake(el) {
+        if (!el || prefersReducedMotion()) return;
+        el.classList.remove('is-shake');
+        void el.offsetWidth;
+        el.classList.add('is-shake');
+        setTimeout(function () { el.classList.remove('is-shake'); }, 300);
+      }
+      function setBtnState(el, state, label) {
+        if (!el) return;
+        if (state === 'idle') {
+          el.classList.remove('is-loading', 'is-success');
+          el.removeAttribute('aria-busy');
+          if (typeof label === 'string') el.textContent = label;
+          return;
+        }
+        if (state === 'loading') {
+          el.classList.remove('is-success');
+          el.classList.add('is-loading');
+          el.setAttribute('aria-busy', 'true');
+          if (typeof label === 'string') el.textContent = label;
+          return;
+        }
+        if (state === 'success') {
+          el.classList.remove('is-loading');
+          el.classList.add('is-success');
+          el.removeAttribute('aria-busy');
+          if (typeof label === 'string') el.textContent = label;
+        }
+      }
       function syncOtpSlots() {
         var raw = toLatinDigits(otpInput.value).replace(/\\D/g, '').slice(0, 6);
         if (otpInput.value !== raw) otpInput.value = raw;
         var cursor = Math.min(otpInput.selectionStart || raw.length, 5);
         for (var i = 0; i < otpSlots.children.length; i++) {
+          var filled = Boolean(raw[i]);
           otpSlots.children[i].textContent = raw[i] || '';
           otpSlots.children[i].dataset.current = String(i === cursor);
+          otpSlots.children[i].dataset.filled = String(filled);
         }
       }
       ['input', 'keyup', 'click', 'focus'].forEach(function (ev) {
@@ -536,8 +625,17 @@ export function renderPublicSignupHtml({
       };
       var activeLang = 'en';
 
-      function showError(msg) { err.textContent = msg; err.hidden = !msg; }
+      function showError(msg) {
+        err.textContent = msg;
+        err.hidden = !msg;
+        if (msg) triggerShake(err);
+      }
       function showInfo(msg) { info.textContent = msg; info.hidden = !msg; }
+      function markOtpVerified(verified) {
+        otpSlots.classList.toggle('is-verified', Boolean(verified));
+        if (verified) otpSlots.dataset.verified = 'true';
+        else delete otpSlots.dataset.verified;
+      }
 
       function applyStepHeader() {
         var copy = dict[activeLang];
@@ -565,10 +663,14 @@ export function renderPublicSignupHtml({
       }
 
       function goToStep(step) {
+        var dir = step < currentStep ? 'backward' : 'forward';
         currentStep = step;
+        var activePane = step === 1 ? step1 : step === 2 ? step2 : otpWrap;
+        if (activePane) activePane.setAttribute('data-step-dir', dir);
         step1.hidden = step !== 1;
         step2.hidden = step !== 2;
         otpWrap.hidden = step !== 3;
+        markOtpVerified(false);
         applyStepHeader();
         if (step === 1) mobileInput.focus();
         else if (step === 2) businessInput.focus();
@@ -657,7 +759,7 @@ export function renderPublicSignupHtml({
         return { ok: res.ok, status: res.status, retryAfter: Number(res.headers.get('Retry-After') || 0), data: data };
       }
 
-      async function submitSignup(payload) {
+      async function submitSignup(payload, activeBtn, startedAt) {
         var reqBody = Object.assign({}, payload, {
           website: honeypotInput ? honeypotInput.value : ''
         });
@@ -672,8 +774,15 @@ export function renderPublicSignupHtml({
         });
         var data = await res.json().catch(function () { return {}; });
         resetTurnstileWidget();
+        if (startedAt) await waitMinBeat(startedAt, 280);
         if (!res.ok || data.success !== true) {
+          if (currentStep === 3) triggerShake(otpSlots);
           return showError(data.message || 'Could not submit application. Please check your details and try again.');
+        }
+        if (currentStep === 3) markOtpVerified(true);
+        if (activeBtn) {
+          setBtnState(activeBtn, 'success', activeLang === 'bn' ? 'অ্যাকাউন্ট তৈরি হয়েছে ✓' : 'Account created ✓');
+          await sleep(prefersReducedMotion() ? 0 : 280);
         }
         view.hidden = true;
         done.hidden = false;
@@ -744,13 +853,24 @@ export function renderPublicSignupHtml({
         }
 
         var activeBtn = currentStep === 3 ? verifyBtn : btn;
+        var startedAt = Date.now();
         activeBtn.disabled = true;
-        activeBtn.textContent = activeLang === 'bn' ? 'অপেক্ষা করুন…' : 'Please wait…';
+        setBtnState(
+          activeBtn,
+          'loading',
+          currentStep === 3
+            ? (activeLang === 'bn' ? 'যাচাই হচ্ছে…' : 'Verifying…')
+            : (activeLang === 'bn' ? 'কোড পাঠানো হচ্ছে…' : 'Sending code…')
+        );
         try {
           if (currentStep === 2 || !otpChallengeToken) {
             var otpRes = await requestOtp(payload);
+            await waitMinBeat(startedAt, 280);
             if (otpRes.ok && otpRes.data && otpRes.data.data && otpRes.data.data.challengeToken) {
               otpChallengeToken = otpRes.data.data.challengeToken;
+              setBtnState(activeBtn, 'success', activeLang === 'bn' ? 'কোড পাঠানো হয়েছে ✓' : 'Code sent ✓');
+              await sleep(prefersReducedMotion() ? 0 : 280);
+              setBtnState(activeBtn, 'idle', dict[activeLang].submitBtn);
               otpInput.value = '';
               goToStep(3);
               showInfo('6-digit code sent to ' + payload.gmail);
@@ -758,23 +878,27 @@ export function renderPublicSignupHtml({
               return;
             }
             if (otpRes.data && otpRes.data.otpProviderDisabled === true) {
-              await submitSignup(payload);
+              await submitSignup(payload, activeBtn, startedAt);
               return;
             }
             return showError((otpRes.data && otpRes.data.message) || 'Could not send 6-digit Gmail code.');
           }
           var code = toLatinDigits(otpInput.value).replace(/\\D/g, '').trim();
-          if (!/^[0-9]{6}$/.test(code)) return showError('Enter the 6-digit verification code sent to your Gmail.');
+          if (!/^[0-9]{6}$/.test(code)) {
+            triggerShake(otpSlots);
+            return showError('Enter the 6-digit verification code sent to your Gmail.');
+          }
           payload.otpChallengeToken = otpChallengeToken;
           payload.otpCode = code;
-          await submitSignup(payload);
+          await submitSignup(payload, activeBtn, startedAt);
         } catch (_e) {
+          await waitMinBeat(startedAt, 280);
           showError('Network error. Please try again.');
         } finally {
           btn.disabled = false;
           verifyBtn.disabled = false;
-          btn.textContent = dict[activeLang].submitBtn;
-          verifyBtn.textContent = dict[activeLang].verifyBtn;
+          setBtnState(btn, 'idle', dict[activeLang].submitBtn);
+          setBtnState(verifyBtn, 'idle', dict[activeLang].verifyBtn);
         }
       });
     })();
