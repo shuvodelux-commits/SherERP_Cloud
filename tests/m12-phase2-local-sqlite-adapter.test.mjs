@@ -416,3 +416,107 @@ test('P2-T1 RED/GREEN: shadow-read parity never throws into UI when SQLite drive
   assert.equal(parity.matched, false);
   assert.match(parity.error || '', /Simulated OPFS lock contention/);
 });
+
+test('P2-T1 QA-01 / SEC-01 / QA-02 hardening: deduplicates duplicate IDs, blocks cyclic/prototype/auth keys, isolates role delimiter, and guards syncedAtMs', async (t) => {
+  // SEC-01: cyclic object + deep nesting + prototype keys + expanded secret key patterns
+  const cyclic = {
+    shopName: 'Safe Shop',
+    authorization: 'Bearer SECRET_AUTH_CANARY',
+    bearer: 'SECRET_BEARER_CANARY',
+    jwt: 'SECRET_JWT_CANARY',
+    otp: '123456',
+    passcode: '9999',
+    recoveryCode: 'RC-SECRET-CANARY',
+    masterKey: 'MK-SECRET-CANARY',
+    backup_key: 'BK-SECRET-CANARY',
+  };
+  cyclic.self = cyclic;
+  const protoPayload = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"bad":true},"prototype":{"bad":true},"theme":"clean"}');
+
+  const sanitizedCyclic = stripSensitiveFields(cyclic);
+  assert.equal(sanitizedCyclic.shopName, 'Safe Shop');
+  assert.equal(sanitizedCyclic.self, null);
+  for (const forbidden of [
+    'authorization',
+    'bearer',
+    'jwt',
+    'otp',
+    'passcode',
+    'recoveryCode',
+    'masterKey',
+    'backup_key',
+  ]) {
+    assert.equal(forbidden in sanitizedCyclic, false, `Expected stripped key: ${forbidden}`);
+  }
+
+  const sanitizedProto = stripSensitiveFields(protoPayload);
+  assert.equal(sanitizedProto.theme, 'clean');
+  assert.equal(Object.hasOwn(sanitizedProto, '__proto__'), false);
+  assert.equal(Object.hasOwn(sanitizedProto, 'constructor'), false);
+  assert.equal(Object.hasOwn(sanitizedProto, 'prototype'), false);
+  assert.equal(({}).polluted, undefined);
+
+  // Deep nesting terminates cleanly at max depth without stack overflow
+  let deep = { leaf: 'ok' };
+  for (let i = 0; i < 60; i += 1) {
+    deep = { child: deep };
+  }
+  const sanitizedDeep = stripSensitiveFields(deep);
+  assert.equal(typeof sanitizedDeep, 'object');
+
+  // QA-01 & QA-02: duplicate IDs in RawBundle + pipe delimiter injection + non-finite syncedAtMs
+  const shopId = '14b0d3af-fa43-4018-8882-62b7efa90276';
+  const sqlite = new DatabaseSync(':memory:');
+  const driver = createNodeSqliteDriver(sqlite);
+  const adapter = createLocalSqliteAdapter({ shopId, driver });
+  t.after(() => adapter.close());
+  await adapter.init();
+
+  const dupBundle = buildSampleRawBundle();
+  // Duplicate product ID PROD-001 (last-write-wins: stock=12, purchasePrice=900 -> no longer low stock)
+  dupBundle.catalog.push({
+    id: 'PROD-001',
+    name: 'RAK Wall Tile 12x24 Updated',
+    sku: 'RAK-1224',
+    category: 'Tiles',
+    unit: 'Box',
+    stock: 12,
+    reorderLevel: 10,
+    purchasePrice: 900,
+    sellingPrice: 1100,
+    status: 'active',
+  });
+  // Duplicate sale INV-2026-001 (last-write-wins: total=25000, paid=20000, due=5000)
+  dupBundle.sales.push({
+    invoiceId: 'INV-2026-001',
+    date: '2026-12-18',
+    partyId: 'PTY-001',
+    partyName: 'Rahim Hardware · রহিম হার্ডওয়্যার',
+    total: 25000,
+    paid: 20000,
+    due: 5000,
+    status: 'posted',
+  });
+
+  // QA-02: non-finite syncedAtMs must fall back to a valid positive integer
+  const mirrorRes = await adapter.mirrorRawBundle(dupBundle, { syncedAtMs: Number.NaN });
+  assert.equal(Number.isSafeInteger(mirrorRes.syncedAtMs) && mirrorRes.syncedAtMs > 0, true);
+  const metaSynced = sqlite.prepare('SELECT value FROM m12_meta WHERE key = ?').get('synced_at_ms');
+  assert.notEqual(metaSynced?.value, 'NaN');
+  assert.equal(Number(metaSynced?.value), mirrorRes.syncedAtMs);
+
+  // QA-01: counts & shadow-read parity must reflect deduplicated last-write-wins records
+  assert.equal(mirrorRes.counts.products, 3);
+  assert.equal(mirrorRes.counts.sales, 3);
+  const parity = await adapter.compareShadowReadParity(dupBundle);
+  assert.equal(parity.status, 'ok');
+  assert.equal(parity.matched, true, `Unexpected parity mismatches: ${JSON.stringify(parity.mismatches)}`);
+
+  const dash = await adapter.queryDashboardSummary();
+  assert.equal(dash.lowStockCount, 0);
+  assert.equal(dash.totalSalesAmount, 35500); // 25000 + 10500
+
+  // QA-02: pipe-containing role filter must NEVER match across adjacent multi-roles
+  const pipeInjected = await adapter.queryParties({ role: 'Supplier|Customer' });
+  assert.equal(pipeInjected.length, 0);
+});
