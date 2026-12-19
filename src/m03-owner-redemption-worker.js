@@ -929,15 +929,16 @@ const erpPageCsp=[
 
 const hisabiqPageCsp=[
   "default-src 'self'","base-uri 'self'","frame-ancestors 'none'","form-action 'none'",
-  "script-src 'self' 'unsafe-inline'","style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'","style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' data: https://fonts.gstatic.com","img-src 'self' data: blob:",
   "connect-src 'self'","worker-src 'self'","manifest-src 'self'","object-src 'none'",
 ].join('; ');
 
-const HISABIQ_ASSET_RE=/^[A-Za-z0-9._-]+\.(?:js|css|svg|png|jpg|jpeg|webp|woff2?)$/;
+const HISABIQ_ASSET_RE=/^[A-Za-z0-9._-]+\.(?:js|css|wasm|svg|png|jpg|jpeg|webp|woff2?)$/;
 const HISABIQ_MIME_BY_EXT=Object.freeze({
   js:'text/javascript; charset=utf-8',
   css:'text/css; charset=utf-8',
+  wasm:'application/wasm',
   svg:'image/svg+xml',
   png:'image/png',
   jpg:'image/jpeg',
