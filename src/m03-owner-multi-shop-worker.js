@@ -30,6 +30,7 @@ import { pilotShopConfiguration, pilotShopIdentityMatches } from './auth/platfor
 import { issueOwnerSession } from './auth/platform-owner-sessions.js';
 import { finishOwnerLogin } from './auth/platform-owner-write-session.js';
 import { OWNER_SESSION_MAX_AGE_SECONDS } from './auth/platform-owner-session-deadline.js';
+import { runScheduledDailyR2Backups } from './backup/r2-scheduled-backup.js';
 
 const LOGIN_COOKIE = '__Host-shererp-owner-login';
 const SESSION_COOKIE = '__Host-shererp-owner-session';
@@ -805,5 +806,15 @@ export default {
     }
 
     return response;
+  },
+
+  async scheduled(controller, env, ctx) {
+    const work = runScheduledDailyR2Backups(env, {
+      nowMs: Number.isFinite(controller?.scheduledTime) ? controller.scheduledTime : Date.now(),
+    });
+    if (typeof ctx?.waitUntil === 'function') {
+      ctx.waitUntil(work);
+    }
+    return work;
   },
 };

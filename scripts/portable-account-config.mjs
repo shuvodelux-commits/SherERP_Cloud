@@ -19,6 +19,7 @@ const ACCOUNT_RE = /^[a-f0-9]{32}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SLUG_RE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const R2_BUCKET_RE = /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
+const CRON_RE = /^(?:[0-9*/,-]+ ){4}[0-9*/,-]+$/;
 const DB_NAME_RE = /^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const NAMESPACE_RE = /^[1-9][0-9]{0,15}$/;
@@ -360,9 +361,32 @@ export function validatePortableAccountConfig(input) {
     if (input.r2Backup.enabled !== undefined && typeof input.r2Backup.enabled !== 'boolean') {
       fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
     }
+    let cron = null;
+    if (input.r2Backup.cron !== undefined && input.r2Backup.cron !== null && String(input.r2Backup.cron).trim() !== '') {
+      if (typeof input.r2Backup.cron !== 'string') fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
+      const normalizedCron = input.r2Backup.cron.trim().replace(/\s+/g, ' ');
+      if (normalizedCron.length > 64 || !CRON_RE.test(normalizedCron)) {
+        fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
+      }
+      cron = normalizedCron;
+    }
+    let retentionDays = null;
+    if (input.r2Backup.retentionDays !== undefined && input.r2Backup.retentionDays !== null) {
+      if (
+        typeof input.r2Backup.retentionDays !== 'number' ||
+        !Number.isInteger(input.r2Backup.retentionDays) ||
+        input.r2Backup.retentionDays < 7 ||
+        input.r2Backup.retentionDays > 365
+      ) {
+        fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
+      }
+      retentionDays = input.r2Backup.retentionDays;
+    }
     r2Backup = {
       bucketName,
       enabled: input.r2Backup.enabled !== false,
+      ...(cron ? { cron } : {}),
+      ...(retentionDays !== null ? { retentionDays } : {}),
     };
   }
 
@@ -545,6 +569,9 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
     ...Object.fromEntries(PORTABLE_OWNER_ENABLED_FLAGS.map(k => [k, 'true'])),
     ...Object.fromEntries(PORTABLE_OWNER_DISABLED_FLAGS.map(k => [k, 'false'])),
     ...(cfg.r2Backup ? { OWNER_R2_BACKUP_ENABLED: cfg.r2Backup.enabled ? 'true' : 'false' } : {}),
+    ...(cfg.r2Backup?.retentionDays !== undefined
+      ? { OWNER_R2_BACKUP_RETENTION_DAYS: String(cfg.r2Backup.retentionDays) }
+      : {}),
   };
 
   return {
@@ -559,6 +586,9 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
     keep_vars: true,
     ...(cfg.customDomains?.owner
       ? { routes: [{ pattern: cfg.customDomains.owner, custom_domain: true }] }
+      : {}),
+    ...(cfg.r2Backup?.cron
+      ? { triggers: { crons: [cfg.r2Backup.cron] } }
       : {}),
     assets: {
       directory: rel('dist-owner'),

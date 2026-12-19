@@ -509,21 +509,41 @@ test('preserves valid custom OWNER_AUTH_ORIGIN, PLATFORM_AUTH_ORIGIN, and OWNER_
  }
 });
 
-test('M12: preserves optional SHERERP_R2_BACKUP_BUCKET (HISABIQ_SYNC_R2) and OWNER_R2_BACKUP_ENABLED and fails closed on invalid names',()=>{
+test('M12: preserves optional SHERERP_R2_BACKUP_BUCKET (HISABIQ_SYNC_R2), cron trigger, retention days, and OWNER_R2_BACKUP_ENABLED and fails closed on invalid values',()=>{
  for(const base of [buildEnv(),devBuildEnv()]){
-  assert.equal(buildShopUserDeployment(base).r2_buckets,undefined);
+  const plain=buildShopUserDeployment(base);
+  assert.equal(plain.r2_buckets,undefined);
+  assert.equal(plain.triggers,undefined);
   const cfg=buildShopUserDeployment({
    ...base,
    SHERERP_R2_BACKUP_BUCKET:'hisabiq-shop-sync',
+   SHERERP_R2_BACKUP_CRON:'0 21 * * *',
+   OWNER_R2_BACKUP_RETENTION_DAYS:'45',
    OWNER_R2_BACKUP_ENABLED:'true'
   });
   assert.deepEqual(cfg.r2_buckets,[{binding:'HISABIQ_SYNC_R2',bucket_name:'hisabiq-shop-sync'}]);
+  assert.deepEqual(cfg.triggers,{crons:['0 21 * * *']});
   assert.equal(cfg.vars.OWNER_R2_BACKUP_ENABLED,'true');
+  assert.equal(cfg.vars.OWNER_R2_BACKUP_RETENTION_DAYS,'45');
  }
  for(const badBucket of ['ab','-bad-','has_underscore','SECRET_BUCKET_CANARY!']){
   assert.throws(
    ()=>buildShopUserDeployment({...buildEnv(),SHERERP_R2_BACKUP_BUCKET:badBucket}),
    error=>error.code==='RELEASE_R2_BACKUP_INVALID'&&!error.message.includes('SECRET_BUCKET_CANARY')
+  );
+ }
+ // Cron without bucket, malformed cron, and out-of-range retention days fail closed
+ for(const patch of [
+  {SHERERP_R2_BACKUP_CRON:'0 21 * * *'},
+  {SHERERP_R2_BACKUP_BUCKET:'hisabiq-shop-sync',SHERERP_R2_BACKUP_CRON:'bad-cron'},
+  {SHERERP_R2_BACKUP_BUCKET:'hisabiq-shop-sync',SHERERP_R2_BACKUP_CRON:'0 21 * *'},
+  {OWNER_R2_BACKUP_RETENTION_DAYS:'3'},
+  {OWNER_R2_BACKUP_RETENTION_DAYS:'999'},
+  {OWNER_R2_BACKUP_RETENTION_DAYS:'abc'}
+ ]){
+  assert.throws(
+   ()=>buildShopUserDeployment({...buildEnv(),...patch}),
+   error=>error.code==='RELEASE_R2_BACKUP_INVALID'
   );
  }
  assert.throws(

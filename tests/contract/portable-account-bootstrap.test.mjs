@@ -146,20 +146,25 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     err => err.code === 'PORTABLE_CONFIG_RATELIMIT_INVALID',
   );
 
-  // Default portable Owner config omits r2_buckets and OWNER_R2_BACKUP_ENABLED
+  // Default portable Owner config omits r2_buckets, triggers, and OWNER_R2_BACKUP_ENABLED
   assert.equal(ownerCfg.r2_buckets, undefined);
+  assert.equal(ownerCfg.triggers, undefined);
   assert.equal(ownerCfg.vars.OWNER_R2_BACKUP_ENABLED, undefined);
+  assert.equal(ownerCfg.vars.OWNER_R2_BACKUP_RETENTION_DAYS, undefined);
 
-  // Optional r2Backup binds HISABIQ_SYNC_R2 + OWNER_R2_BACKUP_ENABLED on Owner Worker only
+  // Optional r2Backup binds HISABIQ_SYNC_R2 + OWNER_R2_BACKUP_ENABLED + optional cron/retention on Owner Worker only
   const r2Cfg = validatePortableAccountConfig({
     ...samplePortableConfig(),
-    r2Backup: { bucketName: 'hisabiq-shop-sync', enabled: true },
+    r2Backup: { bucketName: 'hisabiq-shop-sync', enabled: true, cron: '0 21 * * *', retentionDays: 45 },
   });
   const r2Owner = buildPortableOwnerConfig(r2Cfg);
   const r2Admin = buildPortableAdminConfig(r2Cfg);
   assert.deepEqual(r2Owner.r2_buckets, [{ binding: 'HISABIQ_SYNC_R2', bucket_name: 'hisabiq-shop-sync' }]);
+  assert.deepEqual(r2Owner.triggers, { crons: ['0 21 * * *'] });
   assert.equal(r2Owner.vars.OWNER_R2_BACKUP_ENABLED, 'true');
+  assert.equal(r2Owner.vars.OWNER_R2_BACKUP_RETENTION_DAYS, '45');
   assert.equal(r2Admin.r2_buckets, undefined);
+  assert.equal(r2Admin.triggers, undefined);
   assert.equal(r2Admin.vars.OWNER_R2_BACKUP_ENABLED, undefined);
 
   const r2BoundOff = buildPortableOwnerConfig({
@@ -167,6 +172,7 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     r2Backup: { bucketName: 'hisabiq-shop-sync', enabled: false },
   });
   assert.deepEqual(r2BoundOff.r2_buckets, [{ binding: 'HISABIQ_SYNC_R2', bucket_name: 'hisabiq-shop-sync' }]);
+  assert.equal(r2BoundOff.triggers, undefined);
   assert.equal(r2BoundOff.vars.OWNER_R2_BACKUP_ENABLED, 'false');
 
   for (const badR2 of [
@@ -175,6 +181,11 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     { bucketName: '-bad-bucket-' },
     { bucketName: 'has_underscore' },
     { bucketName: 'hisabiq-shop-sync', enabled: 'true' },
+    { bucketName: 'hisabiq-shop-sync', cron: 'not-a-cron' },
+    { bucketName: 'hisabiq-shop-sync', cron: '* * * *' },
+    { bucketName: 'hisabiq-shop-sync', retentionDays: 3 },
+    { bucketName: 'hisabiq-shop-sync', retentionDays: 500 },
+    { bucketName: 'hisabiq-shop-sync', retentionDays: '30' },
   ]) {
     assert.throws(
       () => validatePortableAccountConfig({ ...samplePortableConfig(), r2Backup: badR2 }),
