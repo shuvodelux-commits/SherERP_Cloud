@@ -28,6 +28,7 @@ import {
 } from './local-sqlite-protocol.ts';
 
 export const DEFAULT_WORKER_RPC_TIMEOUT_MS = 5000;
+export const MAX_WORKER_RPC_TIMEOUT_MS = 60_000;
 
 export class LocalSqliteWorkerTimeoutError extends Error {
   readonly method: LocalSqliteRpcMethod;
@@ -94,7 +95,7 @@ export function createLocalSqliteWorkerClient(
   const support = detectOpfsSahPoolSupport(options.capabilityProbe);
   const timeoutMs =
     typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
-      ? Math.trunc(options.timeoutMs)
+      ? Math.min(Math.trunc(options.timeoutMs), MAX_WORKER_RPC_TIMEOUT_MS)
       : DEFAULT_WORKER_RPC_TIMEOUT_MS;
   const workerFactory = options.workerFactory ?? defaultBrowserWorkerFactory;
 

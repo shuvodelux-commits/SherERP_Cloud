@@ -5,13 +5,16 @@
  *   persistence works WITHOUT `Cross-Origin-Embedder-Policy: require-corp` or
  *   `SharedArrayBuffer` (preserving Google Sign-In popups under
  *   `Cross-Origin-Opener-Policy: same-origin-allow-popups`).
- * - Strictly scopes database paths to `/hisabiq-shop-<shopId>.sqlite3`.
+ * - Strictly scopes database paths to `/hisabiq-shop-<shopId>.sqlite3` and
+ *   validates the OPFS pool directory against traversal.
  */
 import type { SqlPrimitive, SqliteStatementDriver } from './local-sqlite-adapter.ts';
 import { buildShopSqliteFilename, isValidLocalSqliteShopId } from './local-sqlite-protocol.ts';
 
 export const DEFAULT_OPFS_SAHPOOL_DIRECTORY = '/hisabiq-opfs-sahpool';
 export const DEFAULT_OPFS_SAHPOOL_CAPACITY = 6;
+
+const POOL_DIRECTORY_RE = /^\/[A-Za-z0-9_-]{1,64}$/;
 
 export interface SqliteWasmExecOptions {
   readonly sql: string;
@@ -76,10 +79,13 @@ export async function loadDefaultSqliteWasmModule(): Promise<SqliteWasmInitFn> {
 
 function asRowArray(raw: unknown): readonly Record<string, unknown>[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (item): item is Record<string, unknown> =>
-      typeof item === 'object' && item !== null && !Array.isArray(item),
-  );
+  const out: Record<string, unknown>[] = [];
+  for (const item of raw) {
+    if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+      out.push({ ...(item as Record<string, unknown>) });
+    }
+  }
+  return out;
 }
 
 /**
@@ -97,6 +103,9 @@ export async function createOpfsSahPoolDriver(
 
   if (!isValidLocalSqliteShopId(shopId)) {
     throw new Error('Invalid shopId for OPFS-SAHPool SQLite driver');
+  }
+  if (typeof poolDirectory !== 'string' || !POOL_DIRECTORY_RE.test(poolDirectory)) {
+    throw new Error('Invalid OPFS pool directory');
   }
 
   const filename = buildShopSqliteFilename(shopId);

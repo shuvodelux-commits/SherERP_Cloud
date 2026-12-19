@@ -6,7 +6,8 @@
  *   cross-shop requests until explicit `close`).
  * - Serializes all requests through an internal FIFO promise chain so OPFS
  *   transactions (`BEGIN IMMEDIATE` ... `COMMIT`) never interleave or race.
- * - Sanitizes RPC errors so internal stack traces never escape the Worker.
+ * - Closes newly opened drivers if `adapter.init()` fails (preventing OPFS
+ *   SyncAccessHandle leaks) and sanitizes RPC errors.
  */
 import {
   createLocalSqliteAdapter,
@@ -59,7 +60,16 @@ export function createLocalSqliteWorkerHandler(
     if (!activeAdapter) {
       const driver = await options.openDriver({ shopId });
       const adapter = createLocalSqliteAdapter({ shopId, driver });
-      await adapter.init();
+      try {
+        await adapter.init();
+      } catch (err) {
+        try {
+          adapter.close();
+        } catch {
+          // ignore close errors during failed initialization cleanup
+        }
+        throw err;
+      }
       activeShopId = shopId;
       activeAdapter = adapter;
     }
@@ -161,9 +171,11 @@ export function createLocalSqliteWorkerHandler(
   function handleMessage(rawMessage: unknown, reply: WorkerReplyFn): Promise<void> {
     const task = async () => {
       const msg = asPlainObject(rawMessage);
-      const reqId = typeof msg?.id === 'string' && msg.id.trim().length > 0 ? msg.id : 'invalid';
+      const rawId = typeof msg?.id === 'string' ? msg.id : '';
+      const validId = rawId.trim().length > 0 && rawId.length <= 128;
+      const reqId = validId ? rawId : 'invalid';
 
-      if (!msg) {
+      if (!msg || !validId) {
         reply({ id: reqId, ok: false, error: 'Malformed Local SQLite RPC message' });
         return;
       }
