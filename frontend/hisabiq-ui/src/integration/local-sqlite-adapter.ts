@@ -152,7 +152,9 @@ export interface LocalSqliteAdapter {
 }
 
 const SENSITIVE_KEY_RE =
-  /(?:^password$|^pin$|password_?hash|pin_?hash|quick_?pin|session_?token|token_?hash|access_?token|refresh_?token|secret|api_?key|private_?key|cookie|credential|totp)/i;
+  /(?:^password$|^pin$|^otp$|^jwt$|^bearer$|^authorization$|password_?hash|pin_?hash|quick_?pin|passcode|session_?token|token_?hash|access_?token|refresh_?token|recovery_?code|master_?key|backup_?key|secret|api_?key|private_?key|cookie|credential|totp)/i;
+const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SANITIZE_DEPTH = 32;
 
 const SCHEMA_V1_SQL = `
 CREATE TABLE IF NOT EXISTS m12_meta (
@@ -291,22 +293,54 @@ function normalizeDatePrefix(raw: unknown): string {
   return s.length >= 10 ? s.slice(0, 10) : s;
 }
 
-/**
- * Recursively strips authentication, session, PIN, password, or secret keys
- * so no credential material ever enters local SQLite storage.
- */
-export function stripSensitiveFields<T>(value: T): T {
+function sanitizeRoleToken(raw: unknown): string {
+  return toText(raw).toLowerCase().replace(/\|/g, '');
+}
+
+function resolveSyncedAtMs(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.trunc(raw);
+  }
+  return Date.now();
+}
+
+function deduplicateById<T extends { readonly id: string }>(items: readonly T[]): readonly T[] {
+  const map = new Map<string, T>();
+  for (const item of items) {
+    map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
+
+function sanitizeValue(value: unknown, seen: WeakSet<object>, depth: number): unknown {
+  if (depth >= MAX_SANITIZE_DEPTH) return null;
   if (Array.isArray(value)) {
-    return value.map((item) => stripSensitiveFields(item)) as unknown as T;
+    if (seen.has(value)) return null;
+    seen.add(value);
+    const out = value.map((item) => sanitizeValue(item, seen, depth + 1));
+    seen.delete(value);
+    return out;
   }
   const rec = asRecord(value);
   if (!rec) return value;
+  if (seen.has(rec)) return null;
+  seen.add(rec);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(rec)) {
-    if (SENSITIVE_KEY_RE.test(k)) continue;
-    out[k] = stripSensitiveFields(v);
+    if (FORBIDDEN_OBJECT_KEYS.has(k) || SENSITIVE_KEY_RE.test(k)) continue;
+    out[k] = sanitizeValue(v, seen, depth + 1);
   }
-  return out as T;
+  seen.delete(rec);
+  return out;
+}
+
+/**
+ * Recursively strips authentication, session, PIN, password, prototype, or
+ * secret keys with cycle and depth guards so no credential material ever
+ * enters local SQLite storage.
+ */
+export function stripSensitiveFields<T>(value: T): T {
+  return sanitizeValue(value, new WeakSet<object>(), 0) as T;
 }
 
 interface NormalizedBundle {
@@ -376,113 +410,126 @@ interface NormalizedBundle {
 
 function normalizeRawBundle(bundle: Record<string, unknown>): NormalizedBundle {
   const rawCatalog = asArray(bundle.catalog ?? bundle.products);
-  const products = rawCatalog.map((row, idx) => {
-    const status = toText(row.status, 'active');
-    return {
-      id: toText(row.id ?? row.productId ?? row.product_id, `prod-${idx + 1}`),
-      name: toText(row.name ?? row.productName ?? row.product_name),
-      sku: toText(row.sku ?? row.code),
-      category: toText(row.category ?? row.categoryName),
-      unit: toText(row.unit ?? row.baseUnit ?? row.base_unit),
-      stock: toNum(row.stock ?? row.currentStock ?? row.qty ?? row.quantity),
-      reorderLevel: toNum(row.reorderLevel ?? row.reorder_level ?? row.minStock ?? row.min_stock),
-      purchasePrice: toNum(row.purchasePrice ?? row.purchase_price ?? row.costPrice ?? row.unitCost),
-      sellingPrice: toNum(row.sellingPrice ?? row.selling_price ?? row.price),
-      status,
-      isActive: isInactiveStatus(status) ? 0 : 1,
-    };
-  });
+  const products = deduplicateById(
+    rawCatalog.map((row, idx) => {
+      const status = toText(row.status, 'active');
+      return {
+        id: toText(row.id ?? row.productId ?? row.product_id, `prod-${idx + 1}`),
+        name: toText(row.name ?? row.productName ?? row.product_name),
+        sku: toText(row.sku ?? row.code),
+        category: toText(row.category ?? row.categoryName),
+        unit: toText(row.unit ?? row.baseUnit ?? row.base_unit),
+        stock: toNum(row.stock ?? row.currentStock ?? row.qty ?? row.quantity),
+        reorderLevel: toNum(row.reorderLevel ?? row.reorder_level ?? row.minStock ?? row.min_stock),
+        purchasePrice: toNum(row.purchasePrice ?? row.purchase_price ?? row.costPrice ?? row.unitCost),
+        sellingPrice: toNum(row.sellingPrice ?? row.selling_price ?? row.price),
+        status,
+        isActive: isInactiveStatus(status) ? 0 : 1,
+      };
+    }),
+  );
 
   const rawParties = asArray(bundle.parties);
-  const parties = rawParties.map((row, idx) => {
-    const primaryRole = toText(row.role ?? row.partyType ?? row.type, 'Customer');
-    const roleList = new Set<string>();
-    if (primaryRole) roleList.add(primaryRole.toLowerCase());
-    if (Array.isArray(row.roles)) {
-      for (const r of row.roles) {
-        const clean = toText(r).toLowerCase();
-        if (clean) roleList.add(clean);
+  const parties = deduplicateById(
+    rawParties.map((row, idx) => {
+      const primaryRole = toText(row.role ?? row.partyType ?? row.type, 'Customer');
+      const roleList = new Set<string>();
+      const cleanPrimary = sanitizeRoleToken(primaryRole);
+      if (cleanPrimary) roleList.add(cleanPrimary);
+      if (Array.isArray(row.roles)) {
+        for (const r of row.roles) {
+          const clean = sanitizeRoleToken(r);
+          if (clean) roleList.add(clean);
+        }
       }
-    }
-    const rolesText = roleList.size > 0 ? `|${Array.from(roleList).join('|')}|` : '|customer|';
-    return {
-      id: toText(row.id ?? row.partyId ?? row.party_id, `party-${idx + 1}`),
-      name: toText(row.name ?? row.partyName),
-      phone: toText(row.phone ?? row.mobile),
-      primaryRole,
-      rolesText,
-      receivable: toNum(row.receivable ?? row.customerDue ?? row.dueReceivable),
-      payable: toNum(row.payable ?? row.supplierDue ?? row.duePayable),
-      status: toText(row.status, 'active'),
-    };
-  });
+      const rolesText = roleList.size > 0 ? `|${Array.from(roleList).join('|')}|` : '|customer|';
+      return {
+        id: toText(row.id ?? row.partyId ?? row.party_id, `party-${idx + 1}`),
+        name: toText(row.name ?? row.partyName),
+        phone: toText(row.phone ?? row.mobile),
+        primaryRole,
+        rolesText,
+        receivable: toNum(row.receivable ?? row.customerDue ?? row.dueReceivable),
+        payable: toNum(row.payable ?? row.supplierDue ?? row.duePayable),
+        status: toText(row.status, 'active'),
+      };
+    }),
+  );
 
   const rawSales = asArray(bundle.sales);
-  const sales = rawSales.map((row, idx) => {
-    const status = toText(row.status, 'posted');
-    const total = toNum(row.total ?? row.grandTotal ?? row.netTotal);
-    const paid = toNum(row.paid ?? row.paidAmount);
-    const due = row.due !== undefined ? toNum(row.due) : Math.max(0, total - paid);
-    return {
-      id: toText(row.invoiceId ?? row.invoice_id ?? row.invoice ?? row.id, `sale-${idx + 1}`),
-      saleDate: normalizeDatePrefix(row.date ?? row.saleDate ?? row.createdAt),
-      partyId: toText(row.partyId ?? row.customerId),
-      partyName: toText(row.partyName ?? row.customerName ?? row.customer),
-      total,
-      paid,
-      due,
-      status,
-      isVoided: isVoidedStatus(status) ? 1 : 0,
-    };
-  });
+  const sales = deduplicateById(
+    rawSales.map((row, idx) => {
+      const status = toText(row.status, 'posted');
+      const total = toNum(row.total ?? row.grandTotal ?? row.netTotal);
+      const paid = toNum(row.paid ?? row.paidAmount);
+      const due = row.due !== undefined ? toNum(row.due) : Math.max(0, total - paid);
+      return {
+        id: toText(row.invoiceId ?? row.invoice_id ?? row.invoice ?? row.id, `sale-${idx + 1}`),
+        saleDate: normalizeDatePrefix(row.date ?? row.saleDate ?? row.createdAt),
+        partyId: toText(row.partyId ?? row.customerId),
+        partyName: toText(row.partyName ?? row.customerName ?? row.customer),
+        total,
+        paid,
+        due,
+        status,
+        isVoided: isVoidedStatus(status) ? 1 : 0,
+      };
+    }),
+  );
 
   const rawPurchases = asArray(bundle.purchases);
-  const purchases = rawPurchases.map((row, idx) => {
-    const status = toText(row.status, 'posted');
-    const total = toNum(row.total ?? row.grandTotal);
-    const paid = toNum(row.paid ?? row.paidAmount);
-    const due = row.due !== undefined ? toNum(row.due) : Math.max(0, total - paid);
-    return {
-      id: toText(row.purchaseId ?? row.purchase_id ?? row.id, `purchase-${idx + 1}`),
-      purchaseDate: normalizeDatePrefix(row.date ?? row.purchaseDate ?? row.createdAt),
-      supplierId: toText(row.supplierId ?? row.partyId),
-      supplierName: toText(row.supplierName ?? row.supplier),
-      total,
-      paid,
-      due,
-      status,
-      isVoided: isVoidedStatus(status) ? 1 : 0,
-    };
-  });
+  const purchases = deduplicateById(
+    rawPurchases.map((row, idx) => {
+      const status = toText(row.status, 'posted');
+      const total = toNum(row.total ?? row.grandTotal);
+      const paid = toNum(row.paid ?? row.paidAmount);
+      const due = row.due !== undefined ? toNum(row.due) : Math.max(0, total - paid);
+      return {
+        id: toText(row.purchaseId ?? row.purchase_id ?? row.id, `purchase-${idx + 1}`),
+        purchaseDate: normalizeDatePrefix(row.date ?? row.purchaseDate ?? row.createdAt),
+        supplierId: toText(row.supplierId ?? row.partyId),
+        supplierName: toText(row.supplierName ?? row.supplier),
+        total,
+        paid,
+        due,
+        status,
+        isVoided: isVoidedStatus(status) ? 1 : 0,
+      };
+    }),
+  );
 
   const rawBank = asArray(bundle.bankAccounts);
-  const bankAccounts = rawBank.map((row, idx) => {
-    const status = toText(row.status, 'active');
-    return {
-      id: toText(row.id ?? row.accountId ?? row.account_id, `acc-${idx + 1}`),
-      name: toText(row.name ?? row.accountName),
-      accountType: toText(row.type ?? row.accountType, 'bank'),
-      balance: toNum(row.balance ?? row.currentBalance),
-      status,
-      isActive: isInactiveStatus(status) ? 0 : 1,
-    };
-  });
+  const bankAccounts = deduplicateById(
+    rawBank.map((row, idx) => {
+      const status = toText(row.status, 'active');
+      return {
+        id: toText(row.id ?? row.accountId ?? row.account_id, `acc-${idx + 1}`),
+        name: toText(row.name ?? row.accountName),
+        accountType: toText(row.type ?? row.accountType, 'bank'),
+        balance: toNum(row.balance ?? row.currentBalance),
+        status,
+        isActive: isInactiveStatus(status) ? 0 : 1,
+      };
+    }),
+  );
 
   const expContainer = asRecord(bundle.expenses);
   const rawExpenses = Array.isArray(bundle.expenses)
     ? asArray(bundle.expenses)
     : asArray(expContainer?.expenses ?? expContainer?.rows ?? expContainer?.items);
-  const expenses = rawExpenses.map((row, idx) => {
-    const status = toText(row.status, 'active');
-    return {
-      id: toText(row.expenseId ?? row.expense_id ?? row.id, `exp-${idx + 1}`),
-      expenseDate: normalizeDatePrefix(row.date ?? row.expenseDate ?? row.createdAt),
-      category: toText(row.category ?? row.categoryName),
-      amount: toNum(row.amount ?? row.total),
-      status,
-      isVoided: isVoidedStatus(status) ? 1 : 0,
-    };
-  });
+  const expenses = deduplicateById(
+    rawExpenses.map((row, idx) => {
+      const status = toText(row.status, 'active');
+      return {
+        id: toText(row.expenseId ?? row.expense_id ?? row.id, `exp-${idx + 1}`),
+        expenseDate: normalizeDatePrefix(row.date ?? row.expenseDate ?? row.createdAt),
+        category: toText(row.category ?? row.categoryName),
+        amount: toNum(row.amount ?? row.total),
+        status,
+        isVoided: isVoidedStatus(status) ? 1 : 0,
+      };
+    }),
+  );
 
   const cleanSettings = stripSensitiveFields(asRecord(bundle.settings) ?? {});
   const settingsEntries: [string, string][] = Object.entries(cleanSettings).map(([k, v]) => [
@@ -591,7 +638,7 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
     bundle: Record<string, unknown>,
     opts: { readonly syncedAtMs?: number } = {},
   ): Promise<ShadowMirrorResult> {
-    const syncedAtMs = Math.trunc(Number(opts.syncedAtMs ?? Date.now()));
+    const syncedAtMs = resolveSyncedAtMs(opts.syncedAtMs);
     const norm = normalizeRawBundle(bundle);
 
     driver.exec('BEGIN IMMEDIATE');
@@ -839,6 +886,9 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
 
     const role = toText(filters.role).toLowerCase();
     if (role) {
+      if (role.includes('|')) {
+        return [];
+      }
       clauses.push("roles_text LIKE ? ESCAPE '\\'");
       params.push(`%|${escapeLikePattern(role)}|%`);
     }
