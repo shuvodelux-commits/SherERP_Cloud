@@ -115,7 +115,9 @@ test('M12 Restore Drill: full round-trip from real SQLite Shop D1 -> .hbr2.enc -
       env: { ...process.env, R2_BACKUP_MASTER_KEY: TEST_MASTER_KEY },
     },
   );
-  assert.equal(stderr, '');
+  // Node 22 emits ExperimentalWarning for node:sqlite on stderr; ensure zero CLI errors or secret leakage.
+  assert.doesNotMatch(stderr, /ERROR:/);
+  assert.equal(stderr.includes(TEST_MASTER_KEY), false, 'CLI stderr must never echo R2_BACKUP_MASTER_KEY');
   assert.equal(stdout.includes(TEST_MASTER_KEY), false, 'CLI must never echo R2_BACKUP_MASTER_KEY');
   const cliSummary = JSON.parse(stdout);
   assert.equal(cliSummary.verified, true);
