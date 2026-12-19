@@ -67,7 +67,7 @@ export function MotionTabIndicator({ active }: { active: boolean }) {
     <motion.span
       aria-hidden="true"
       data-motion-tab-indicator=""
-      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-primary"
+      className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] rounded-full bg-sidebar-primary"
       layoutId={reducedMotion ? undefined : 'erp-tab-selection'}
       initial={false}
       transition={reducedMotion ? { duration: 0 } : { duration: MOTION_MS.tab / 1000, ease: MOTION_EASE }}

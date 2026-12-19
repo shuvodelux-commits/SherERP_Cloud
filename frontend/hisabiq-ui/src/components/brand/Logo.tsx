@@ -59,7 +59,7 @@ export function Wordmark({ size = 24, tone = 'color', bangla = false, className 
   const base =
   tone === 'inverse' || tone === 'mono-white' ? '#FFFFFF' : tone === 'color' ? 'var(--foreground)' : '#0B1A2C';
   const iq =
-  tone === 'color' ? 'var(--primary)' : tone === 'inverse' ? '#3DD6B5' : base;
+  tone === 'color' ? 'var(--sidebar-primary)' : tone === 'inverse' ? '#3DD6B5' : base;
   return (
     <span
       className={className}

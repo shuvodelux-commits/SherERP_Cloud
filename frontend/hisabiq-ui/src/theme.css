@@ -8,6 +8,7 @@
   --color-primary: 13 124 116;
   --color-primary-hover: 10 98 92;
   --color-primary-foreground: 255 255 255;
+  --color-sidebar-primary: 13 124 116;
   --color-secondary: 241 244 247;
   --color-muted: 243 245 248;
   --color-muted-foreground: 90 107 128;
@@ -70,6 +71,7 @@
   --color-primary: 61 184 172;
   --color-primary-hover: 85 203 189;
   --color-primary-foreground: 11 26 44;
+  --color-sidebar-primary: 61 184 172;
   --color-secondary: 29 48 71;
   --color-muted: 29 48 71;
   --color-muted-foreground: 177 190 208;
@@ -190,7 +192,7 @@
   --destructive-foreground: rgb(var(--color-danger));
   --sidebar: rgb(var(--color-card));
   --sidebar-foreground: rgb(var(--color-foreground));
-  --sidebar-primary: rgb(var(--color-primary));
+  --sidebar-primary: rgb(var(--color-sidebar-primary));
   --sidebar-primary-foreground: rgb(var(--color-primary-foreground));
   --sidebar-accent: rgb(var(--color-accent));
   --sidebar-accent-foreground: rgb(var(--color-accent-foreground));
@@ -237,6 +239,7 @@ html.dark { color-scheme: dark; }
   --color-primary: 13 124 116;
   --color-primary-hover: 10 98 92;
   --color-primary-foreground: 255 255 255;
+  --color-sidebar-primary: 13 124 116;
   --color-secondary: 241 244 247;
   --color-muted: 243 245 248;
   --color-muted-foreground: 90 107 128;
