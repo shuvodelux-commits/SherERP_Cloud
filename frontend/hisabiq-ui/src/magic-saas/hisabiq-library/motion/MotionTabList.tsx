@@ -1,13 +1,59 @@
 import { MOTION_MS, MOTION_EASE } from './tokens';
 import { useId, type ComponentPropsWithoutRef } from 'react';
 import { LayoutGroup, motion, useReducedMotion } from 'framer-motion';
+import { HorizontalScrollRail, type ScrollRailSurface } from '../../../components/HorizontalScrollRail';
+
+const WRAPPER_TOKEN_RE = /^(?:(?:sm|md|lg|xl|2xl):)?(?:sticky|static|fixed|border-b|border-border|bg-card|bg-background|w-full|max-w-full|flex-1|(?:top|bottom|z|border-ink|mb|mt)-\S+)$/;
+const STRIP_SCROLL_TOKEN_RE = /^(?:overflow-x-auto|scrollbar-thin|\[scrollbar-width:none\]|\[&::-webkit-scrollbar\]:hidden|erp-scroll-rail)$/;
+
+function splitTabListClasses(raw: string) {
+  const wrapper: string[] = [];
+  const scroller: string[] = [];
+  for (const token of raw.split(/\s+/).filter(Boolean)) {
+    if (STRIP_SCROLL_TOKEN_RE.test(token)) continue;
+    if (WRAPPER_TOKEN_RE.test(token)) wrapper.push(token);
+    else scroller.push(token);
+  }
+  return { wrapperClass: wrapper.join(' '), scrollerClass: scroller.join(' ') };
+}
+
+export interface MotionTabListProps extends ComponentPropsWithoutRef<'div'> {
+  fadeSurface?: ScrollRailSurface;
+}
 
 /** Presentation-only tab wrapper: module state, handlers and focus remain with existing tabs. */
-export function MotionTabList({ children, className, ...props }: ComponentPropsWithoutRef<'div'>) {
+export function MotionTabList({ children, className = '', fadeSurface = 'card', ...props }: MotionTabListProps) {
   const scopeId = useId();
+  const isHorizontalScroll =
+    props['aria-orientation'] !== 'vertical' &&
+    /\boverflow-x-auto\b/.test(className) &&
+    !/\bflex-wrap\b/.test(className);
+
+  if (isHorizontalScroll) {
+    const { wrapperClass, scrollerClass } = splitTabListClasses(className);
+    const label = typeof props['aria-label'] === 'string' && props['aria-label'].trim()
+      ? props['aria-label'].trim()
+      : 'tabs';
+    return (
+      <LayoutGroup id={scopeId}>
+        <HorizontalScrollRail
+          surface={fadeSurface}
+          scrollLabel={label}
+          controlsId={props.id}
+          insetBottomPx={false}
+          className={wrapperClass}
+          scrollerClassName={`motion-tab-list ${scrollerClass}`.trim()}
+          scrollerProps={{ ...props, role: 'tablist' }}
+        >
+          {children}
+        </HorizontalScrollRail>
+      </LayoutGroup>
+    );
+  }
+
   return (
     <LayoutGroup id={scopeId}>
-      <div {...props} role="tablist" className={`motion-tab-list ${className ?? ""}`}>{children}</div>
+      <div {...props} role="tablist" className={`motion-tab-list ${className}`.trim()}>{children}</div>
     </LayoutGroup>
   );
 }

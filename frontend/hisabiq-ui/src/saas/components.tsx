@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Search, X, ChevronLeft, ChevronRight } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
+import { HorizontalScrollRail } from "../components/HorizontalScrollRail";
 import * as buttons from "../components/Button";
 import * as inputs from "../components/Input";
 import * as tables from "../components/Table";
@@ -314,22 +315,27 @@ export function Tabs({
   onChange: (v: string) => void;
 }) {
   return (
-    <div
-      className="mb-4 flex overflow-x-auto border-b border-border"
-      role="group"
-      aria-label="Sections"
+    <HorizontalScrollRail
+      surface="background"
+      scrollLabel="Sections"
+      insetBottomPx={false}
+      className="mb-4 border-b border-border"
+      scrollerClassName="flex"
+      scrollerProps={{ role: "group", "aria-label": "Sections" }}
+      autoRevealSelector='[aria-pressed="true"]'
+      revealDeps={[value, tabs.length]}
     >
       {tabs.map((t) => (
         <button
           key={t}
           aria-pressed={value === t}
           onClick={() => onChange(t)}
-          className={`whitespace-nowrap border-b-2 px-4 py-3 text-xs font-medium ${value === t ? "border-primary text-primary" : "border-transparent text-ink-500"}`}
+          className={`shrink-0 whitespace-nowrap border-b-2 px-4 py-3 text-xs font-medium ${value === t ? "border-primary text-primary" : "border-transparent text-ink-500"}`}
         >
           {t}
         </button>
       ))}
-    </div>
+    </HorizontalScrollRail>
   );
 }
 export function Metric({

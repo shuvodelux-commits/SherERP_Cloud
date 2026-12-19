@@ -2,6 +2,7 @@ import guide from '../../data/designGuide.json';
 import { useNavigate } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { Button } from '../Button';
+import { HorizontalScrollRail } from '../HorizontalScrollRail';
 import { LogoLockup } from './Logo';
 import { brandSections } from '../../data/brand';
 import { ThemePicker } from '../layout/ThemePicker';
@@ -15,13 +16,21 @@ export function BrandNav() {
           <LogoLockup size={26} />
           <span className="hidden rounded-md bg-ink-50 px-2 py-0.5 text-[11px] font-medium text-ink-500 sm:inline">Guide v{guide.version}</span>
         </button>
-        <nav className="hidden flex-1 items-center gap-1 overflow-x-auto lg:flex" aria-label="Brand guide sections">
+        <HorizontalScrollRail
+          as="nav"
+          surface="card"
+          scrollLabel="Brand guide sections"
+          insetBottomPx={false}
+          className="hidden flex-1 lg:block"
+          scrollerClassName="flex items-center gap-1"
+          scrollerProps={{ 'aria-label': 'Brand guide sections' }}
+        >
           {brandSections.filter((section) => ['component-library', 'complete-guide', 'logo', 'color', 'type', 'primitives'].includes(section.id)).map((s) =>
-          <button type="button" key={s.id} onClick={() => document.getElementById(s.id)?.scrollIntoView({ block: 'start' })} className="whitespace-nowrap rounded-md px-2.5 py-1 text-[13px] text-ink-600 hover:bg-ink-50 hover:text-ink">
+          <button type="button" key={s.id} onClick={() => document.getElementById(s.id)?.scrollIntoView({ block: 'start' })} className="shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-[13px] text-ink-600 hover:bg-ink-50 hover:text-ink">
               {s.label}
             </button>
           )}
-        </nav>
+        </HorizontalScrollRail>
         <div className="ml-auto"><ThemePicker /></div>
         <Button size="sm" onClick={() => navigate('/app/dashboard')}>
           Open the app <ArrowRight className="size-4" />

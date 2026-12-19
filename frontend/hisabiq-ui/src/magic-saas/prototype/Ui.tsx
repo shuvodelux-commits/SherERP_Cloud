@@ -54,7 +54,7 @@ export function Tabs({items,value,onChange,label='Section tabs'}:{
   };
   /* GitHub MotionTabList: one shared-layout underline glides between tabs (200ms, ease-out-expo). */
   return <MotionTabList aria-label={label} data-hisabiq-ledger-tabs=""
-    className="flex gap-1 overflow-x-auto border-b border-ink-100 px-3 scrollbar-thin">
+    className="flex gap-1 overflow-x-auto border-b border-ink-100 px-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
     {items.map((t,index)=><button
       type="button" key={t.id} role="tab" aria-selected={value===t.id}
       tabIndex={value===t.id?0:-1} onClick={()=>onChange(t.id)}

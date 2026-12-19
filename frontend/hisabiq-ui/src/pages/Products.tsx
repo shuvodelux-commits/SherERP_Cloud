@@ -634,7 +634,7 @@ export function Products() {
         ) : undefined} />
       
 
-      <MotionTabList className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
+      <MotionTabList fadeSurface="background" className="flex flex-nowrap gap-1 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist">
         {([
           ['list', 'Product list', 'পণ্য তালিকা'],
           ['lots', 'Stock lots', 'স্টক লট'],
