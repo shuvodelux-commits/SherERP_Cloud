@@ -469,7 +469,8 @@ test('M03 Phase 2-4: fails closed on invalid or duplicate SHERERP_SHOP_POOL_BIND
   'OWNER_QUICK_PIN_ENABLED',
   'OWNER_STAFF_LOGIN_ENABLED',
   'OWNER_STAFF_RBAC_ENABLED',
-  'OWNER_HISABIQ_UI_DEFAULT_ENABLED'
+  'OWNER_HISABIQ_UI_DEFAULT_ENABLED',
+  'OWNER_DELTA_SYNC_ENABLED'
  ]){
   assert.throws(
    ()=>buildShopUserDeployment({...buildEnv(),[flag]:'SECRET_CANARY_VALUE'}),
@@ -550,4 +551,23 @@ test('M12: preserves optional SHERERP_R2_BACKUP_BUCKET (HISABIQ_SYNC_R2), cron t
   ()=>buildShopUserDeployment({...buildEnv(),OWNER_R2_BACKUP_ENABLED:'yes'}),
   error=>error.code==='RELEASE_OWNER_MVP_FLAGS_INVALID'
  );
+});
+
+test('M12 Phase 4 (P4-T1) RED/GREEN: preserves optional OWNER_DELTA_SYNC_ENABLED (default-OFF) and fails closed on invalid values',()=>{
+ for(const base of [buildEnv(),devBuildEnv()]){
+  const plain=buildShopUserDeployment(base);
+  assert.equal(plain.vars.OWNER_DELTA_SYNC_ENABLED,undefined);
+
+  const enabledCfg=buildShopUserDeployment({...base,OWNER_DELTA_SYNC_ENABLED:'true'});
+  assert.equal(enabledCfg.vars.OWNER_DELTA_SYNC_ENABLED,'true');
+
+  const disabledCfg=buildShopUserDeployment({...base,OWNER_DELTA_SYNC_ENABLED:'false'});
+  assert.equal(disabledCfg.vars.OWNER_DELTA_SYNC_ENABLED,'false');
+ }
+ for(const badVal of ['yes','1','TRUE','SECRET_DELTA_CANARY']){
+  assert.throws(
+   ()=>buildShopUserDeployment({...buildEnv(),OWNER_DELTA_SYNC_ENABLED:badVal}),
+   error=>error.code==='RELEASE_OWNER_MVP_FLAGS_INVALID'&&!error.message.includes('SECRET_DELTA_CANARY')
+  );
+ }
 });

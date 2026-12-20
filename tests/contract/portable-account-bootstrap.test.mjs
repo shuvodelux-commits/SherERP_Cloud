@@ -146,11 +146,35 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     err => err.code === 'PORTABLE_CONFIG_RATELIMIT_INVALID',
   );
 
-  // Default portable Owner config omits r2_buckets, triggers, and OWNER_R2_BACKUP_ENABLED
+  // Default portable Owner config omits r2_buckets, triggers, OWNER_R2_BACKUP_ENABLED, and OWNER_DELTA_SYNC_ENABLED
   assert.equal(ownerCfg.r2_buckets, undefined);
   assert.equal(ownerCfg.triggers, undefined);
   assert.equal(ownerCfg.vars.OWNER_R2_BACKUP_ENABLED, undefined);
   assert.equal(ownerCfg.vars.OWNER_R2_BACKUP_RETENTION_DAYS, undefined);
+  assert.equal(ownerCfg.vars.OWNER_DELTA_SYNC_ENABLED, undefined);
+  assert.equal(adminCfg.vars.OWNER_DELTA_SYNC_ENABLED, undefined);
+
+  // P4-T1: Optional deltaSyncEnabled toggles OWNER_DELTA_SYNC_ENABLED on Owner Worker only (default-OFF)
+  const deltaOnCfg = validatePortableAccountConfig({
+    ...samplePortableConfig(),
+    deltaSyncEnabled: true,
+  });
+  assert.equal(buildPortableOwnerConfig(deltaOnCfg).vars.OWNER_DELTA_SYNC_ENABLED, 'true');
+  assert.equal(buildPortableAdminConfig(deltaOnCfg).vars.OWNER_DELTA_SYNC_ENABLED, undefined);
+
+  const deltaOffCfg = validatePortableAccountConfig({
+    ...samplePortableConfig(),
+    deltaSyncEnabled: false,
+  });
+  assert.equal(buildPortableOwnerConfig(deltaOffCfg).vars.OWNER_DELTA_SYNC_ENABLED, 'false');
+  assert.equal(buildPortableAdminConfig(deltaOffCfg).vars.OWNER_DELTA_SYNC_ENABLED, undefined);
+
+  for (const badDelta of ['true', 'false', 1, 'SECRET_DELTA_CANARY']) {
+    assert.throws(
+      () => validatePortableAccountConfig({ ...samplePortableConfig(), deltaSyncEnabled: badDelta }),
+      err => err.code === 'PORTABLE_CONFIG_DELTA_SYNC_INVALID' && !err.message.includes('SECRET_DELTA_CANARY'),
+    );
+  }
 
   // Optional r2Backup binds HISABIQ_SYNC_R2 + OWNER_R2_BACKUP_ENABLED + optional cron/retention on Owner Worker only
   const r2Cfg = validatePortableAccountConfig({
