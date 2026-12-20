@@ -1,0 +1,35 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false,
+    "isolatedModules": true,
+    "noEmit": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/types/**/*.d.ts",
+    "src/backup/**/*.ts",
+    "src/modules/m12-*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "frontend",
+    "legacy",
+    "tests",
+    "qa",
+    "dist",
+    "dist-owner",
+    ".wrangler"
+  ]
+}

@@ -7,6 +7,7 @@
   },
   "scripts": {
     "test": "node --test",
+    "typecheck:worker": "node scripts/typecheck-worker.mjs",
     "audit": "node scripts/audit-source.mjs legacy/source",
     "verify:source": "node scripts/verify-source.mjs legacy/source docs/baseline/source-manifest.json",
     "docs:check": "node scripts/check-project-docs.mjs",
