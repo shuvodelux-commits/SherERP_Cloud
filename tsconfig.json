@@ -20,7 +20,10 @@
   "include": [
     "src/types/**/*.d.ts",
     "src/backup/**/*.ts",
-    "src/modules/m12-*.ts"
+    "src/modules/m12-*.ts",
+    "src/notifications/**/*.ts",
+    "src/auth/m04-staff-rbac-policy.ts",
+    "src/auth/session-token.ts"
   ],
   "exclude": [
     "node_modules",
