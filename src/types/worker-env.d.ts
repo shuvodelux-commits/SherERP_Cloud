@@ -1,0 +1,172 @@
+/**
+ * M13 Wave 1: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
+ *
+ * Keeps root `package.json` / `package-lock.json` free of extra runtime type packages
+ * while giving strict TypeScript modules under `src/` authoritative types for D1, R2,
+ * Rate Limiters, Hono route registration, verified Owner/Staff scopes, and Cron triggers.
+ */
+
+export interface D1QueryResultLike<TRow = Record<string, unknown>> {
+  readonly results?: readonly TRow[];
+  readonly success?: boolean;
+}
+
+export interface D1PreparedStatementLike {
+  bind(...values: readonly unknown[]): D1PreparedStatementLike;
+  first<TRow = Record<string, unknown>>(): Promise<TRow | null>;
+  all<TRow = Record<string, unknown>>(): Promise<D1QueryResultLike<TRow>>;
+  run(): Promise<{ readonly success?: boolean; readonly meta?: Record<string, unknown> }>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+  batch?<T = unknown>(statements: readonly D1PreparedStatementLike[]): Promise<readonly T[]>;
+  exec?(query: string): Promise<unknown>;
+}
+
+export interface R2ObjectLike {
+  readonly key?: string;
+  readonly size?: number;
+  readonly httpMetadata?: Record<string, string>;
+  readonly customMetadata?: Record<string, string>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+}
+
+export interface R2PutOptionsLike {
+  readonly httpMetadata?: Record<string, string>;
+  readonly customMetadata?: Record<string, string>;
+}
+
+export interface R2ListOptionsLike {
+  readonly prefix?: string;
+  readonly cursor?: string;
+  readonly limit?: number;
+}
+
+export interface R2ListEntryLike {
+  readonly key?: string;
+  readonly size?: number;
+  readonly customMetadata?: Record<string, string>;
+}
+
+export interface R2ListResultLike {
+  readonly objects?: readonly R2ListEntryLike[];
+  readonly truncated?: boolean;
+  readonly cursor?: string;
+}
+
+export interface R2BucketLike {
+  get(key: string): Promise<R2ObjectLike | null>;
+  put(
+    key: string,
+    value: Uint8Array | ArrayBuffer | string,
+    options?: R2PutOptionsLike,
+  ): Promise<unknown>;
+  list(options?: R2ListOptionsLike): Promise<R2ListResultLike>;
+  delete?(key: string): Promise<void>;
+}
+
+export interface RateLimitBindingLike {
+  limit(options: { readonly key: string }): Promise<{ readonly success: boolean }>;
+}
+
+export interface OwnerWorkerEnv {
+  readonly CONTROL_DB?: D1DatabaseLike;
+  readonly PLATFORM_PILOT_DB?: D1DatabaseLike;
+  readonly PLATFORM_PILOT_SHOP_ID?: string;
+  readonly PLATFORM_PILOT_D1_ID?: string;
+  readonly PLATFORM_PILOT_MARKER?: string;
+  readonly HISABIQ_SYNC_R2?: R2BucketLike;
+  readonly R2_BACKUP_MASTER_KEY?: string;
+  readonly OWNER_R2_BACKUP_ENABLED?: string;
+  readonly OWNER_R2_BACKUP_RETENTION_DAYS?: string;
+  readonly OWNER_DELTA_SYNC_ENABLED?: string;
+  readonly OWNER_WRITE_GRANTS_ENABLED?: string;
+  readonly OWNER_CUSTOMERS_ENABLED?: string;
+  readonly OWNER_MVP_PURCHASE_ENABLED?: string;
+  readonly OWNER_INGRESS?: RateLimitBindingLike;
+  readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
+  readonly OWNER_SMS_LIMITER?: RateLimitBindingLike;
+  readonly [bindingKey: string]: unknown;
+}
+
+export interface VerifiedOwnerScope {
+  readonly shopId: string;
+  readonly databaseId?: string;
+  readonly databaseMarker?: string;
+  readonly shopDb: D1DatabaseLike;
+}
+
+export interface StaffSessionSnapshot {
+  readonly authenticated?: boolean;
+  readonly staffId?: string;
+  readonly roleName?: string;
+  readonly permissions?: readonly string[] | Record<string, unknown>;
+  readonly [key: string]: unknown;
+}
+
+export interface VerifiedOwnerContext {
+  readonly token?: string;
+  readonly ownerSubject?: string;
+  readonly isStaff?: boolean;
+  readonly staffSession?: StaffSessionSnapshot | null;
+  readonly scope?: VerifiedOwnerScope | null;
+}
+
+export interface WorkerExecutionContextLike {
+  waitUntil?(promise: Promise<unknown>): void;
+  passThroughOnException?(): void;
+}
+
+export interface ScheduledControllerLike {
+  readonly scheduledTime?: number;
+  readonly cron?: string;
+}
+
+export interface HonoRouteRequestLike {
+  readonly url: string;
+  header(name: string): string | undefined;
+  text(): Promise<string>;
+}
+
+export interface HonoRouteContextLike<TEnv = OwnerWorkerEnv> {
+  readonly env?: TEnv;
+  readonly req: HonoRouteRequestLike;
+  notFound(): Response;
+  header(name: string, value: string): void;
+  json(body: unknown, status?: number): Response;
+  body(
+    data: Uint8Array | ArrayBuffer | string | null,
+    status?: number,
+    headers?: Record<string, string>,
+  ): Response;
+}
+
+export type HonoRouteHandlerLike<TEnv = OwnerWorkerEnv> = (
+  c: HonoRouteContextLike<TEnv>,
+) => Response | Promise<Response>;
+
+export type HonoRouteMiddlewareLike<TEnv = OwnerWorkerEnv> = (
+  c: HonoRouteContextLike<TEnv>,
+  next: () => Promise<void>,
+) => Response | void | Promise<Response | void>;
+
+export interface HonoRouteAppLike<TEnv = OwnerWorkerEnv> {
+  get(
+    path: string,
+    ...handlers: readonly (HonoRouteMiddlewareLike<TEnv> | HonoRouteHandlerLike<TEnv>)[]
+  ): unknown;
+  post(
+    path: string,
+    ...handlers: readonly (HonoRouteMiddlewareLike<TEnv> | HonoRouteHandlerLike<TEnv>)[]
+  ): unknown;
+}
+
+export interface OwnerRouteInstallerDeps<TEnv = OwnerWorkerEnv> {
+  readonly protectLogin?: HonoRouteMiddlewareLike<TEnv>;
+  readonly limitBody?: HonoRouteMiddlewareLike<TEnv>;
+  readonly currentOwnerContext?: (
+    c: HonoRouteContextLike<TEnv>,
+  ) => Promise<VerifiedOwnerContext | null>;
+}
