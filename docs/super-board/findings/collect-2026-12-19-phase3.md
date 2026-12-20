@@ -1,6 +1,6 @@
 # Super-Board Collect Findings — M12 Phase 3 Offline Write-Path & Delta Sync (2026-12-19)
 
-**Lane:** `super-collect`
+**Lane:** `super-collect` → **Closed (`2026-12-20`)**
 **Base SHA:** `f5e2a0549a82b3aa0569934ad940eec5bb2a5226` (`main`)
 **Scope:** Offline-first Local SQLite write-path, conflict-safe FIFO outbox, temp-ID remapping, and read-only delta sync for HisabIQ (`frontend/hisabiq-ui` + read-only Worker delta route), with **zero production D1 schema mutations**.
 
@@ -55,4 +55,13 @@
 | **P3-T2** | Additive Local SQLite schema `v2` (`m12_outbox`, `m12_sync_cursors`, `m12_local_id_map`), transactional optimistic writes, and allowlisted Worker RPCs | PR #1133 (`675eb053`) | **Merged** |
 | **P3-T3** | Dependency-aware FIFO replay engine, authoritative server ID capture (`m12_local_id_map`), and child payload temp-ID remapping | PR #1134 (`e78c3a15`) | **Merged** |
 | **P3-T4** | Flag-gated, read-only `POST /api/owner/sync/delta` Worker route with RBAC policy and fail-closed full-refresh fallback (zero D1 migrations) | PR #1135 (`0dd40b33`) | **Merged** |
-| **P3-T5** | Opt-in Phase 3 write-path & delta sync bridge (`hisabiq_local_sqlite_write_path_v1`), bilingual conflict inspector in `Settings → Offline`, and headless Chromium offline-write → reconnect-replay E2E in CI | `feat/m12-p3-t5-write-path-ui-and-e2e` | **Active (`super-build`)** |
+| **P3-T5** | Opt-in Phase 3 write-path & delta sync bridge (`hisabiq_local_sqlite_write_path_v1`), bilingual conflict inspector in `Settings → Offline`, and headless Chromium offline-write → reconnect-replay E2E in CI | PR #1136 (`3b7456dd`) | **Merged** |
+
+---
+
+## Closure & Verification (`2026-12-20`)
+
+- **Board Status:** **Closed** — all 5 tickets (`P3-T1` through `P3-T5`) implemented via strict RED-then-GREEN TDD, verified through `super-qa`, `pr-security-review`, and `super-review`, and squash-merged into `main`.
+- **Final Phase 3 `main` SHA:** `3b7456dd` (`PR #1132`–`#1136`, all GitHub Actions CI gates 100% green including `Verify repository and test-only Worker isolation policy`, `HisabIQ React UI build, offline tests & Playwright 1440px/390px screenshots` with real Chromium OPFS-SAHPool + Conflict Inspector E2E, `Local Workerd/D1 exact coverage` shards 1–6, and `Full SherERP Acceptance Gate`).
+- **Zero Production D1 Mutations Verified:** Zero Shop or Control D1 schema migrations added; `POST /api/owner/sync/delta` (`OWNER_DELTA_SYNC_ENABLED` + `OWNER_WRITE_GRANTS_ENABLED`) and Local SQLite write-path (`hisabiq_local_sqlite_write_path_v1`) remain strictly default-OFF; `wrangler.preview.jsonc`, `wrangler.demo.jsonc`, and frozen `legacy/source` untouched.
+- **Security & QA Hardening Closed:** Same-millisecond topological outbox replay (`P3-QA-01`), strict server-computed `payloadSha256` & `idMappings` guards (`P3-SEC-01`, `P3-QA-02`), fail-closed empty `allowedSlices` Staff RBAC enforcement (`P3-T4-SEC-01`), and single shared OPFS-SAHPool Worker across shadow-read and write-path (`P3-T5-QA-01`).
