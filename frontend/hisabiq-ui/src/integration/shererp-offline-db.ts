@@ -1,7 +1,7 @@
 /**
  * SherERP Offline IndexedDB Store (`shererp-offline-v1`).
  * Stores ONLY non-secret verified session metadata, read snapshots, and
- * FIFO idempotent outbox operations. HttpOnly auth cookies stay in the browser jar.
+ * shop-scoped FIFO idempotent outbox operations. HttpOnly auth cookies stay in the browser jar.
  */
 
 export interface VerifiedOfflineSession {
@@ -29,13 +29,22 @@ export type OutboxItemStatus = 'queued' | 'syncing' | 'conflict' | 'failed';
 
 export interface OutboxRecord {
   readonly operationId: string;
+  readonly shopId?: string;
   readonly endpoint: `/api/owner/${string}`;
   readonly method: 'POST';
   readonly payload: Record<string, unknown>;
+  readonly payloadSha256?: string;
+  readonly dependsOnOperationId?: string;
   readonly createdAtMs: number;
+  readonly updatedAtMs?: number;
   readonly status: OutboxItemStatus;
   readonly retryCount: number;
+  readonly interruptedRecoveryCount?: number;
   readonly lastError?: string;
+}
+
+export interface ListOutboxOptions {
+  readonly shopId?: string;
 }
 
 export interface SherErpOfflineDb {
@@ -44,8 +53,11 @@ export interface SherErpOfflineDb {
   putSnapshot<T>(key: string, data: T): Promise<OfflineSnapshotRecord<T>>;
   getSnapshot<T = unknown>(key: string): Promise<OfflineSnapshotRecord<T> | null>;
   enqueueOutbox(record: OutboxRecord): Promise<void>;
-  listOutbox(): Promise<OutboxRecord[]>;
-  updateOutboxItem(operationId: string, patch: Partial<Omit<OutboxRecord, 'operationId'>>): Promise<void>;
+  listOutbox(options?: ListOutboxOptions): Promise<OutboxRecord[]>;
+  updateOutboxItem(
+    operationId: string,
+    patch: Partial<Omit<OutboxRecord, 'operationId' | 'shopId'>>,
+  ): Promise<void>;
   removeOutboxItem(operationId: string): Promise<void>;
   clearAllOfflineData(): Promise<void>;
 }
@@ -56,6 +68,12 @@ const STORE_META = 'meta';
 const STORE_SNAPSHOTS = 'snapshots';
 const STORE_OUTBOX = 'outbox';
 const SESSION_KEY = 'verified_session';
+
+function normalizeOutboxShopFilter(options?: ListOutboxOptions): string | null {
+  return typeof options?.shopId === 'string' && options.shopId.trim().length > 0
+    ? options.shopId.trim()
+    : null;
+}
 
 export function createMemoryOfflineDb(): SherErpOfflineDb {
   let session: VerifiedOfflineSession | null = null;
@@ -81,15 +99,25 @@ export function createMemoryOfflineDb(): SherErpOfflineDb {
     async enqueueOutbox(record) {
       outbox.set(record.operationId, structuredClone(record));
     },
-    async listOutbox() {
+    async listOutbox(options?: ListOutboxOptions) {
+      const targetShopId = normalizeOutboxShopFilter(options);
       return Array.from(outbox.values())
+        .filter(r => (targetShopId ? r.shopId === targetShopId : true))
         .sort((a, b) => a.createdAtMs - b.createdAtMs || a.operationId.localeCompare(b.operationId))
         .map(r => structuredClone(r));
     },
     async updateOutboxItem(operationId, patch) {
       const existing = outbox.get(operationId);
       if (!existing) return;
-      outbox.set(operationId, structuredClone({ ...existing, ...patch, operationId }));
+      outbox.set(
+        operationId,
+        structuredClone({
+          ...existing,
+          ...patch,
+          operationId,
+          ...(existing.shopId !== undefined ? { shopId: existing.shopId } : {}),
+        }),
+      );
     },
     async removeOutboxItem(operationId) {
       outbox.delete(operationId);
@@ -161,14 +189,22 @@ export function getBrowserOfflineDb(): SherErpOfflineDb {
     async enqueueOutbox(record) {
       await txRun(STORE_OUTBOX, 'readwrite', store => store.put(record));
     },
-    async listOutbox() {
+    async listOutbox(options?: ListOutboxOptions) {
       const rows = await txRun<OutboxRecord[]>(STORE_OUTBOX, 'readonly', store => store.getAll());
-      return (rows ?? []).sort((a, b) => a.createdAtMs - b.createdAtMs || a.operationId.localeCompare(b.operationId));
+      const targetShopId = normalizeOutboxShopFilter(options);
+      return (rows ?? [])
+        .filter(r => (targetShopId ? r.shopId === targetShopId : true))
+        .sort((a, b) => a.createdAtMs - b.createdAtMs || a.operationId.localeCompare(b.operationId));
     },
     async updateOutboxItem(operationId, patch) {
       const existing = await txRun<OutboxRecord | undefined>(STORE_OUTBOX, 'readonly', store => store.get(operationId));
       if (!existing) return;
-      await txRun(STORE_OUTBOX, 'readwrite', store => store.put({ ...existing, ...patch, operationId }));
+      await txRun(STORE_OUTBOX, 'readwrite', store => store.put({
+        ...existing,
+        ...patch,
+        operationId,
+        ...(existing.shopId !== undefined ? { shopId: existing.shopId } : {}),
+      }));
     },
     async removeOutboxItem(operationId) {
       await txRun(STORE_OUTBOX, 'readwrite', store => store.delete(operationId));

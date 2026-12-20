@@ -1,8 +1,13 @@
 /**
- * SherERP Offline Sync Engine & Safety Guardrails.
+ * SherERP Offline Sync Engine & Safety Guardrails (M12 Phase 3 / P3-T1 Hardened).
  * - Blocks irreversible/accounting-critical writes while offline (Delete Engine, Edit Engine,
  *   Close Cash Session, Settings, Roles, Users).
- * - Enqueues safe day-to-day writes in strict FIFO order with client operationId idempotency.
+ * - Generates strict RFC 4122 lowercase UUID-v4 `operationId`s (36 chars) compatible with
+ *   every strict D1 receipt table and V2 endpoint.
+ * - Scopes outbox reads, writes, conflicts, and recovery per `shopId` with canonical
+ *   `payloadSha256` intent digests and duplicate-ID conflict detection.
+ * - Recovers outbox records interrupted mid-flight in `'syncing'` back to `'queued'` while
+ *   preserving the exact `operationId`, and holds dependent child writes behind unresolved parents.
  * - Replays FIFO on reconnect: removes on 200/201, pauses on 401 without dropping,
  *   marks 409/4xx conflicts explicitly for user review, retries on network/5xx errors.
  */
@@ -11,6 +16,13 @@ import {
   type OutboxRecord,
   type SherErpOfflineDb,
 } from './shererp-offline-db.ts';
+
+export const STRICT_UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+const OUTBOX_SHOP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/;
+const UNSAFE_OP_ID_CHAR_RE = /[\s\u0000-\u001f\u007f]/;
+const MAX_CANONICAL_DEPTH = 32;
 
 const OFFLINE_BLOCKED_PREFIXES = [
   '/api/owner/delete-engine/',
@@ -28,10 +40,83 @@ const OFFLINE_BLOCKED_PREFIXES = [
   '/api/owner/bank/ledger/reverse',
 ] as const;
 
+export function isStrictUuidV4(value: unknown): value is string {
+  return typeof value === 'string' && STRICT_UUID_V4_RE.test(value);
+}
+
+export function isValidOutboxShopId(shopId: unknown): shopId is string {
+  return typeof shopId === 'string' && OUTBOX_SHOP_ID_RE.test(shopId);
+}
+
 export function isOfflineBlockedEndpoint(endpoint: string): boolean {
   if (typeof endpoint !== 'string' || !endpoint.startsWith('/api/owner/')) return true;
   if (endpoint.includes('?')) return true;
   return OFFLINE_BLOCKED_PREFIXES.some(prefix => endpoint === prefix || endpoint.startsWith(prefix));
+}
+
+export function generateOperationId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    const candidate = globalThis.crypto.randomUUID().toLowerCase();
+    if (STRICT_UUID_V4_RE.test(candidate)) return candidate;
+  }
+  if (typeof globalThis.crypto?.getRandomValues !== 'function') {
+    throw new Error('Cryptographically secure UUID generation is unavailable.');
+  }
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40; // RFC 4122 version 4
+  bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant 10xx
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function canonicalizeForHash(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (depth > MAX_CANONICAL_DEPTH) {
+    throw new Error('Offline outbox payload exceeds maximum nesting depth.');
+  }
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'object') return value;
+
+  if (seen.has(value)) {
+    throw new Error('Offline outbox payload must not contain cyclic references.');
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map(item => (item === undefined ? null : canonicalizeForHash(item, depth + 1, seen)));
+    }
+    const record = value as Record<string, unknown>;
+    const sortedKeys = Object.keys(record).sort();
+    const out: Record<string, unknown> = {};
+    for (const key of sortedKeys) {
+      const val = record[key];
+      if (val === undefined) continue;
+      out[key] = canonicalizeForHash(val, depth + 1, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export async function computeOutboxPayloadSha256(payload: unknown): Promise<string> {
+  const canonicalJson = JSON.stringify(canonicalizeForHash(payload, 0, new WeakSet<object>()));
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle || typeof subtle.digest !== 'function') {
+    throw new Error('Web Crypto SHA-256 unavailable');
+  }
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(canonicalJson));
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function validateExplicitOperationId(raw: string, fieldName: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || UNSAFE_OP_ID_CHAR_RE.test(trimmed)) {
+    throw new Error(`Invalid ${fieldName} for offline outbox write.`);
+  }
+  return trimmed;
 }
 
 export interface OfflineSyncSnapshot {
@@ -47,6 +132,8 @@ export interface OfflineSyncSnapshot {
 
 export interface EnqueueWriteInput {
   readonly operationId?: string;
+  readonly shopId?: string;
+  readonly dependsOnOperationId?: string;
   readonly endpoint: `/api/owner/${string}`;
   readonly method: 'POST';
   readonly payload: Record<string, unknown>;
@@ -63,14 +150,7 @@ export interface SherErpOfflineSyncOptions {
   readonly db?: SherErpOfflineDb;
   readonly fetchImpl?: typeof fetch;
   readonly isOnline?: () => boolean;
-}
-
-function generateOperationId(): string {
-  const ts = Date.now().toString(36);
-  const rand = typeof globalThis.crypto?.randomUUID === 'function'
-    ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-    : Math.random().toString(36).slice(2, 14);
-  return `op-${ts}-${rand}`;
+  readonly shopId?: string;
 }
 
 async function readErrorMessage(res: Response): Promise<string> {
@@ -89,13 +169,18 @@ export class SherErpOfflineSyncEngine {
   private readonly fetchImpl: typeof fetch;
   private readonly checkOnline: () => boolean;
   private readonly listeners = new Set<() => void>();
+  private activeShopId: string | null;
   private syncPromise: Promise<SyncRunResult> | null = null;
   private snapshot: OfflineSyncSnapshot;
 
   constructor(options: SherErpOfflineSyncOptions = {}) {
+    if (options.shopId !== undefined && !isValidOutboxShopId(options.shopId)) {
+      throw new Error('Invalid shopId for SherErpOfflineSyncEngine.');
+    }
     this.db = options.db ?? getBrowserOfflineDb();
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.checkOnline = options.isOnline ?? (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+    this.activeShopId = options.shopId ?? null;
     this.snapshot = {
       isOnline: this.checkOnline(),
       syncing: false,
@@ -117,6 +202,33 @@ export class SherErpOfflineSyncEngine {
 
   getSnapshot = (): OfflineSyncSnapshot => this.snapshot;
 
+  setShopId(shopId: string | null): void {
+    if (shopId !== null && !isValidOutboxShopId(shopId)) {
+      throw new Error('Invalid shopId for SherErpOfflineSyncEngine.');
+    }
+    this.activeShopId = shopId;
+  }
+
+  private async resolveShopId(explicitShopId?: string): Promise<string | undefined> {
+    if (explicitShopId !== undefined) {
+      if (!isValidOutboxShopId(explicitShopId)) {
+        throw new Error('Invalid shopId for offline outbox write.');
+      }
+      if (this.activeShopId !== null && this.activeShopId !== explicitShopId) {
+        throw new Error('Cross-shop offline outbox write blocked.');
+      }
+      return explicitShopId;
+    }
+    if (this.activeShopId !== null) {
+      return this.activeShopId;
+    }
+    const session = await this.db.loadVerifiedSession().catch(() => null);
+    if (session && isValidOutboxShopId(session.shopId)) {
+      return session.shopId;
+    }
+    return undefined;
+  }
+
   private emit(patch: Partial<OfflineSyncSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of this.listeners) {
@@ -124,8 +236,35 @@ export class SherErpOfflineSyncEngine {
     }
   }
 
+  private async recoverInterruptedSyncingItemsForShop(scopedShopId?: string): Promise<number> {
+    const items = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
+    let recovered = 0;
+    const nowMs = Date.now();
+    for (const item of items) {
+      if (item.status !== 'syncing') continue;
+      await this.db.updateOutboxItem(item.operationId, {
+        status: 'queued',
+        updatedAtMs: nowMs,
+        interruptedRecoveryCount: (item.interruptedRecoveryCount ?? 0) + 1,
+        lastError: 'Previous sync was interrupted before confirmation; queued for safe idempotent replay.',
+      });
+      recovered += 1;
+    }
+    return recovered;
+  }
+
+  async recoverInterruptedSyncingItems(): Promise<number> {
+    const scopedShopId = await this.resolveShopId();
+    const recovered = await this.recoverInterruptedSyncingItemsForShop(scopedShopId);
+    if (recovered > 0) {
+      await this.refreshFromDb();
+    }
+    return recovered;
+  }
+
   async refreshFromDb(): Promise<OfflineSyncSnapshot> {
-    const items = await this.db.listOutbox();
+    const scopedShopId = await this.resolveShopId();
+    const items = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
     const pendingCount = items.filter(i => i.status === 'queued' || i.status === 'syncing' || i.status === 'failed').length;
     const conflictCount = items.filter(i => i.status === 'conflict').length;
     this.emit({
@@ -138,6 +277,8 @@ export class SherErpOfflineSyncEngine {
   }
 
   async init(): Promise<OfflineSyncSnapshot> {
+    const scopedShopId = await this.resolveShopId();
+    await this.recoverInterruptedSyncingItemsForShop(scopedShopId);
     return this.refreshFromDb();
   }
 
@@ -153,13 +294,59 @@ export class SherErpOfflineSyncEngine {
     if (isOfflineBlockedEndpoint(input.endpoint)) {
       throw new Error('This action requires an active online connection. এই কাজটি করতে ইন্টারনেট সংযোগ প্রয়োজন।');
     }
-    const operationId = (input.operationId && input.operationId.trim()) || generateOperationId();
+    const shopId = await this.resolveShopId(input.shopId);
+    const operationId =
+      input.operationId !== undefined && input.operationId !== ''
+        ? validateExplicitOperationId(input.operationId, 'operationId')
+        : generateOperationId();
+
+    let dependsOnOperationId: string | undefined;
+    if (input.dependsOnOperationId !== undefined && input.dependsOnOperationId !== '') {
+      dependsOnOperationId = validateExplicitOperationId(input.dependsOnOperationId, 'dependsOnOperationId');
+      if (dependsOnOperationId === operationId) {
+        throw new Error('Invalid dependsOnOperationId: operation cannot depend on itself.');
+      }
+    }
+
+    const payloadWithOp: Record<string, unknown> = { ...input.payload, operationId };
+    let payloadSha256: string | undefined;
+    try {
+      payloadSha256 = await computeOutboxPayloadSha256(payloadWithOp);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'Web Crypto SHA-256 unavailable') {
+        payloadSha256 = undefined;
+      } else {
+        throw err;
+      }
+    }
+
+    const existingAll = await this.db.listOutbox();
+    const existing = existingAll.find(item => item.operationId === operationId);
+    if (existing) {
+      const existingHash = existing.payloadSha256
+        ?? (await computeOutboxPayloadSha256(existing.payload).catch(() => undefined));
+      if (
+        existing.shopId === shopId &&
+        existing.endpoint === input.endpoint &&
+        existingHash === payloadSha256
+      ) {
+        await this.refreshFromDb();
+        return existing;
+      }
+      throw new Error('Conflicting payload or shop scope for existing operationId.');
+    }
+
+    const nowMs = Date.now();
     const record: OutboxRecord = {
       operationId,
+      ...(shopId ? { shopId } : {}),
       endpoint: input.endpoint,
       method: 'POST',
-      payload: { ...input.payload, operationId },
-      createdAtMs: Date.now(),
+      payload: payloadWithOp,
+      ...(payloadSha256 ? { payloadSha256 } : {}),
+      ...(dependsOnOperationId ? { dependsOnOperationId } : {}),
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
       status: 'queued',
       retryCount: 0,
     };
@@ -169,12 +356,22 @@ export class SherErpOfflineSyncEngine {
   }
 
   async dismissConflict(operationId: string): Promise<void> {
+    const scopedShopId = await this.resolveShopId();
+    const scopedItems = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
+    if (!scopedItems.some(item => item.operationId === operationId)) return;
     await this.db.removeOutboxItem(operationId);
     await this.refreshFromDb();
   }
 
   async retryConflict(operationId: string): Promise<void> {
-    await this.db.updateOutboxItem(operationId, { status: 'queued', lastError: undefined });
+    const scopedShopId = await this.resolveShopId();
+    const scopedItems = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
+    if (!scopedItems.some(item => item.operationId === operationId)) return;
+    await this.db.updateOutboxItem(operationId, {
+      status: 'queued',
+      updatedAtMs: Date.now(),
+      lastError: undefined,
+    });
     await this.refreshFromDb();
     if (this.checkOnline()) {
       await this.syncNow();
@@ -196,7 +393,10 @@ export class SherErpOfflineSyncEngine {
       return { syncedCount: 0, conflictCount: this.snapshot.conflictCount, failedCount: 0, pausedForAuth: false };
     }
 
-    const items = await this.db.listOutbox();
+    const scopedShopId = await this.resolveShopId();
+    await this.recoverInterruptedSyncingItemsForShop(scopedShopId);
+
+    const items = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
     const queue = items.filter(i => i.status === 'queued' || i.status === 'failed');
     if (queue.length === 0) {
       await this.refreshFromDb();
@@ -209,9 +409,18 @@ export class SherErpOfflineSyncEngine {
     let failedCount = 0;
     let pausedForAuth = false;
 
+    const unresolvedIds = new Set(items.map(i => i.operationId));
+
     for (const item of queue) {
       if (!this.checkOnline()) break;
-      await this.db.updateOutboxItem(item.operationId, { status: 'syncing' });
+      if (item.dependsOnOperationId && unresolvedIds.has(item.dependsOnOperationId)) {
+        continue;
+      }
+
+      await this.db.updateOutboxItem(item.operationId, {
+        status: 'syncing',
+        updatedAtMs: Date.now(),
+      });
 
       let res: Response;
       try {
@@ -226,6 +435,7 @@ export class SherErpOfflineSyncEngine {
         await this.db.updateOutboxItem(item.operationId, {
           status: 'queued',
           retryCount: item.retryCount + 1,
+          updatedAtMs: Date.now(),
           lastError: message,
         });
         failedCount += 1;
@@ -237,6 +447,7 @@ export class SherErpOfflineSyncEngine {
         const message = 'Session expired. Sign in again to resume syncing.';
         await this.db.updateOutboxItem(item.operationId, {
           status: 'queued',
+          updatedAtMs: Date.now(),
           lastError: message,
         });
         pausedForAuth = true;
@@ -246,6 +457,7 @@ export class SherErpOfflineSyncEngine {
 
       if (res.ok) {
         await this.db.removeOutboxItem(item.operationId);
+        unresolvedIds.delete(item.operationId);
         syncedCount += 1;
         continue;
       }
@@ -255,6 +467,7 @@ export class SherErpOfflineSyncEngine {
         await this.db.updateOutboxItem(item.operationId, {
           status: 'conflict',
           retryCount: item.retryCount + 1,
+          updatedAtMs: Date.now(),
           lastError: reason,
         });
         conflictCount += 1;
@@ -266,6 +479,7 @@ export class SherErpOfflineSyncEngine {
       await this.db.updateOutboxItem(item.operationId, {
         status: 'failed',
         retryCount: item.retryCount + 1,
+        updatedAtMs: Date.now(),
         lastError: reason,
       });
       failedCount += 1;
@@ -273,7 +487,7 @@ export class SherErpOfflineSyncEngine {
       break;
     }
 
-    const latest = await this.db.listOutbox();
+    const latest = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
     const pendingCount = latest.filter(i => i.status === 'queued' || i.status === 'syncing' || i.status === 'failed').length;
     const totalConflicts = latest.filter(i => i.status === 'conflict').length;
     this.emit({
