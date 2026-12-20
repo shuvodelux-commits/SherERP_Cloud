@@ -27,8 +27,8 @@
 
 #### P4-F04 (Low): `hisabiq-react-ui-qa.yml` does not trigger on or run `tests/m12-phase3-*.test.mjs`
 - **Source:** `.github/workflows/hisabiq-react-ui-qa.yml` (`paths:` and `node --test` command list only `tests/m12-phase2-*.test.mjs`).
-- **Impact:** Edits scoped to `tests/m12-phase3-*.test.mjs` skip the fast HisabIQ React UI & Playwright workflow (still covered by `m03-d1-workerd.yml`).
-- **Resolution:** Include `tests/m12-phase3-*.test.mjs` in `.github/workflows/hisabiq-react-ui-qa.yml` paths and unit test step (P4-T1).
+- **Impact:** Edits scoped to `tests/m12-phase3-*.test.mjs` skip the fast HisabIQ React UI & Playwright workflow (still covered by `m03-d1-workerd.yml` via `npm test`).
+- **Resolution:** Include `tests/m12-phase3-*.test.mjs` in `.github/workflows/hisabiq-react-ui-qa.yml` paths and unit test step (**deferred from P4-T1 for local `workflow`-scoped push** because the GitHub MCP token lacks `workflow` scope).
 
 ---
 
@@ -52,7 +52,7 @@
 
 | Ticket | Scope | Target Branch / PR | Status |
 |---|---|---|---|
-| **P4-T1** | Allowlist optional `OWNER_DELTA_SYNC_ENABLED` (default-OFF) in `scripts/build-shop-user-deploy.mjs` & `scripts/portable-account-config.mjs` with contract tests, and add `tests/m12-phase3-*.test.mjs` to `.github/workflows/hisabiq-react-ui-qa.yml` | `feat/m12-p4-t1-delta-sync-deploy-flag` | **Active (`super-build`)** |
+| **P4-T1** | Allowlist optional `OWNER_DELTA_SYNC_ENABLED` (default-OFF) in `scripts/build-shop-user-deploy.mjs` & `scripts/portable-account-config.mjs` with contract tests (`hisabiq-react-ui-qa.yml` `P4-F04` update deferred for local `workflow`-scoped push) | `feat/m12-p4-t1-delta-sync-deploy-flag` | **Active (`super-qa`)** |
 | **P4-T2** | Wire opted-in `tryEnqueueLocalSqliteOfflineWrite` (with automatic IndexedDB fallback) in `shererp-live-store.ts` and automatic reconnect `syncLocalSqliteWritePathNow({ pullDelta: true })` in `SessionProvider.tsx` | `feat/m12-p4-t2-live-write-and-reconnect-sync` | Queued |
 | **P4-T3** | Add safe `m12_local_id_map` pruning + newest-first `loadIdMap()` and real live POS offline-write → reconnect-replay → delta-sync Chromium E2E in `qa/m12-opfs-sahpool-browser.spec.mjs` | `feat/m12-p4-t3-idmap-pruning-and-pos-e2e` | Queued |
 | **P4-T4** | Hosted rollout runbook & read-only verification checklist for enabling `OWNER_DELTA_SYNC_ENABLED=true` on `shererp` (Owner + restricted Staff RBAC) | `docs/m12-p4-t4-delta-sync-rollout-runbook` | Queued |
