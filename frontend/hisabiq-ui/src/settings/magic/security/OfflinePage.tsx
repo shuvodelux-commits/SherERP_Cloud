@@ -1,5 +1,5 @@
 import { SettingsToggle } from '../SettingsToggle';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, CloudOff, Monitor, RefreshCw, Smartphone, Tablet, WifiOff } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,12 +13,21 @@ import { PinConfirmDialog } from './PinConfirmDialog';
 import { ago, dhakaTime } from './sessionPreview';
 import { useOfflinePreview } from './offlinePreview';
 import { lakhGroup } from './activityPreview';
+import { useUiCopy } from '../../../i18n/useUiCopy';
 import {
   getSherErpOfflineSyncEngine,
   isSherErpLiveModeActive,
 } from '../../../integration/shererp-live-store';
 import { getBrowserOfflineDb } from '../../../integration/shererp-offline-db';
 import type { OfflineSyncSnapshot } from '../../../integration/shererp-offline-sync';
+import {
+  describeOfflineOperation,
+  dismissLocalSqliteConflict,
+  getLocalSqliteWritePathSnapshot,
+  retryLocalSqliteConflict,
+  subscribeLocalSqliteWritePath,
+  syncLocalSqliteWritePathNow,
+} from '../../../integration/local-sqlite-write-bridge';
 import { products as liveProducts } from '../../../data/products';
 
 const OFFLINE_ENABLED_STORAGE_KEY = 'shererp-offline-selling-enabled-v1';
@@ -31,7 +40,21 @@ function readLiveOfflineEnabled(): boolean {
   }
 }
 
+interface UnifiedOutboxEntry {
+  readonly source: 'indexeddb' | 'sqlite';
+  readonly operationId: string;
+  readonly endpoint: string;
+  readonly payload: Record<string, unknown>;
+  readonly status: 'queued' | 'syncing' | 'conflict' | 'failed';
+  readonly retryCount: number;
+  readonly createdAtMs: number;
+  readonly lastError: string | null;
+  readonly blockedByParent: boolean;
+  readonly dependentCount: number;
+}
+
 function LiveOfflinePage({ canManage }: { canManage: boolean }) {
+  const { text } = useUiCopy();
   const engine = getSherErpOfflineSyncEngine();
   const [enabled, setEnabled] = useState<boolean>(() => readLiveOfflineEnabled());
   const [snap, setSnap] = useState<OfflineSyncSnapshot>(() =>
@@ -48,7 +71,13 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
           items: [],
         },
   );
+  const writePathSnap = useSyncExternalStore(
+    subscribeLocalSqliteWritePath,
+    getLocalSqliteWritePathSnapshot,
+    getLocalSqliteWritePathSnapshot,
+  );
   const [busy, setBusy] = useState(false);
+  const [confirmCascadeId, setConfirmCascadeId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!engine) {
@@ -73,55 +102,176 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
       // ignore storage quota error
     }
     toast.success(
-      next ? 'Offline selling enabled on this browser' : 'Offline selling paused on this browser',
+      next
+        ? text('Offline selling enabled on this browser', 'এই ব্রাউজারে অফলাইন বিক্রি চালু হয়েছে')
+        : text('Offline selling paused on this browser', 'এই ব্রাউজারে অফলাইন বিক্রি স্থগিত করা হয়েছে'),
       {
         description: next
-          ? 'POS sales and receipts save on this device if internet drops and sync automatically in order on reconnect.'
-          : 'This browser will require an active internet connection for new POS writes.',
+          ? text(
+              'POS sales and receipts save on this device if internet drops and sync automatically in order on reconnect.',
+              'ইন্টারনেট চলে গেলে পস বিক্রি ও রশিদ এই ডিভাইসে সংরক্ষিত হবে এবং সংযোগ ফিরলে সঠিক ক্রমে সিঙ্ক হবে।',
+            )
+          : text(
+              'This browser will require an active internet connection for new POS writes.',
+              'নতুন পস বিক্রির জন্য এই ব্রাউজারে সক্রিয় ইন্টারনেট সংযোগ প্রয়োজন হবে।',
+            ),
       },
     );
   };
 
+  const anySyncing = busy || snap.syncing || writePathSnap.syncing;
+  const totalPending = snap.pendingCount + writePathSnap.pendingCount;
+  const totalConflicts = snap.conflictCount + writePathSnap.conflictCount;
+  const pausedForAuth = snap.pausedForAuth || writePathSnap.pausedForAuth;
+  const lastSyncedAtMs = Math.max(snap.lastSyncedAtMs ?? 0, writePathSnap.lastSyncedAtMs ?? 0) || null;
+
   const handleSyncNow = async () => {
-    if (!engine) {
-      toast.success('Everything is up to date');
-      return;
-    }
     setBusy(true);
     try {
-      const res = await engine.syncNow();
-      setSnap(engine.getSnapshot());
-      if (res.pausedForAuth) {
-        toast.error('Session expired — please sign in again to resume syncing.');
-      } else if (res.conflictCount > 0) {
-        toast.error(`${res.conflictCount} queued operation(s) need review below.`);
-      } else if (res.syncedCount > 0) {
-        toast.success(`${res.syncedCount} offline operation(s) synced to cloud.`);
+      let syncedTotal = 0;
+      let conflictTotal = 0;
+      let authPaused = false;
+
+      if (engine) {
+        const res = await engine.syncNow();
+        setSnap(engine.getSnapshot());
+        syncedTotal += res.syncedCount;
+        conflictTotal += res.conflictCount;
+        authPaused = authPaused || res.pausedForAuth;
+      }
+
+      if (writePathSnap.writePathEnabled) {
+        const wpRes = await syncLocalSqliteWritePathNow({ pullDelta: true });
+        syncedTotal += wpRes.syncedCount;
+        conflictTotal += wpRes.conflictCount;
+        authPaused = authPaused || wpRes.pausedForAuth;
+      }
+
+      if (authPaused) {
+        toast.error(
+          text(
+            'Session expired — please sign in again to resume syncing.',
+            'সেশন শেষ হয়ে গেছে — সিঙ্ক চালু রাখতে আবার সাইন ইন করুন।',
+          ),
+        );
+      } else if (conflictTotal > 0) {
+        toast.error(
+          text(
+            `${conflictTotal} queued entry(s) need your review below.`,
+            `${conflictTotal}টি অপেক্ষমাণ এন্ট্রি নিচে যাচাই করা প্রয়োজন।`,
+          ),
+        );
+      } else if (syncedTotal > 0) {
+        toast.success(
+          text(
+            `${syncedTotal} offline entry(s) synced to cloud.`,
+            `${syncedTotal}টি অফলাইন এন্ট্রি ক্লাউডে সিঙ্ক হয়েছে।`,
+          ),
+        );
       } else {
-        toast.success('All offline records are up to date.');
+        toast.success(text('All offline records are up to date.', 'সব অফলাইন রেকর্ড হালনাগাদ আছে।'));
       }
     } finally {
       setBusy(false);
     }
   };
 
+  const handleRetryEntry = async (entry: UnifiedOutboxEntry) => {
+    if (anySyncing) return;
+    setBusy(true);
+    try {
+      if (entry.source === 'sqlite') {
+        await retryLocalSqliteConflict(entry.operationId);
+      } else if (engine) {
+        await engine.retryConflict(entry.operationId);
+        setSnap(engine.getSnapshot());
+        if (writePathSnap.writePathEnabled) {
+          await syncLocalSqliteWritePathNow({ pullDelta: true });
+        }
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDismissEntry = async (entry: UnifiedOutboxEntry, cascadeDependents = false) => {
+    if (anySyncing) return;
+    if (entry.source === 'sqlite' && entry.dependentCount > 0 && !cascadeDependents) {
+      setConfirmCascadeId(entry.operationId);
+      return;
+    }
+    setBusy(true);
+    try {
+      if (entry.source === 'sqlite') {
+        await dismissLocalSqliteConflict(entry.operationId, { cascadeDependents });
+      } else if (engine) {
+        await engine.dismissConflict(entry.operationId);
+        setSnap(engine.getSnapshot());
+      }
+      setConfirmCascadeId(null);
+      toast.success(
+        cascadeDependents
+          ? text('Entry and waiting follow-ups discarded.', 'এন্ট্রি ও অপেক্ষমাণ পরবর্তী এন্ট্রি বাতিল করা হয়েছে।')
+          : text('Conflict entry discarded.', 'সমস্যাযুক্ত এন্ট্রি বাতিল করা হয়েছে।'),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleClearCache = async () => {
-    if (snap.pendingCount > 0) {
-      toast.error('Sync pending offline sales before clearing local cache.');
+    if (totalPending > 0 || totalConflicts > 0) {
+      toast.error(
+        text(
+          'Sync or resolve pending offline entries before clearing local cache.',
+          'লোকাল ক্যাশ মোছার আগে অপেক্ষমাণ অফলাইন এন্ট্রি সিঙ্ক বা সমাধান করুন।',
+        ),
+      );
       return;
     }
     setBusy(true);
     try {
       await getBrowserOfflineDb().clearAllOfflineData();
       if (engine) await engine.refreshFromDb();
-      toast.success('Local offline snapshot cleared.');
+      toast.success(text('Local offline snapshot cleared.', 'লোকাল অফলাইন স্ন্যাপশট মুছে ফেলা হয়েছে।'));
     } finally {
       setBusy(false);
     }
   };
 
-  const conflicts = snap.items.filter((i) => i.status === 'conflict');
-  const queued = snap.items.filter((i) => i.status !== 'conflict');
+  const idbUnresolved = new Set(snap.items.map((i) => i.operationId));
+  const idbEntries: UnifiedOutboxEntry[] = snap.items.map((item) => ({
+    source: 'indexeddb',
+    operationId: item.operationId,
+    endpoint: item.endpoint,
+    payload: item.payload,
+    status: item.status,
+    retryCount: item.retryCount,
+    createdAtMs: item.createdAtMs,
+    lastError: item.lastError ?? null,
+    blockedByParent: Boolean(item.dependsOnOperationId && idbUnresolved.has(item.dependsOnOperationId)),
+    dependentCount: snap.items.filter((other) => other.dependsOnOperationId === item.operationId).length,
+  }));
+
+  const sqliteBlockedSet = new Set(writePathSnap.blockedOperationIds);
+  const sqliteEntries: UnifiedOutboxEntry[] = writePathSnap.items.map((item) => ({
+    source: 'sqlite',
+    operationId: item.operationId,
+    endpoint: item.endpoint,
+    payload: item.payload,
+    status: item.status,
+    retryCount: item.retryCount,
+    createdAtMs: item.createdAtMs,
+    lastError: item.lastError ?? null,
+    blockedByParent: sqliteBlockedSet.has(item.operationId),
+    dependentCount: writePathSnap.items.filter((other) => other.dependsOnOperationId === item.operationId).length,
+  }));
+
+  const unifiedEntries = [...idbEntries, ...sqliteEntries].sort(
+    (a, b) => a.createdAtMs - b.createdAtMs || a.operationId.localeCompare(b.operationId),
+  );
+  const conflicts = unifiedEntries.filter((i) => i.status === 'conflict');
+  const queued = unifiedEntries.filter((i) => i.status !== 'conflict');
 
   return (
     <div className="min-w-0 max-w-full space-y-4 overflow-x-hidden" data-settings-live-offline>
@@ -132,24 +282,28 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-[15px] font-semibold text-ink">
-              {enabled ? 'Offline selling is ready on this browser' : 'Offline selling is paused'}
+              {enabled
+                ? text('Offline selling is ready on this browser', 'এই ব্রাউজারে অফলাইন বিক্রি প্রস্তুত')
+                : text('Offline selling is paused', 'অফলাইন বিক্রি স্থগিত আছে')}
             </p>
             <p className="text-xs text-ink-500">
-              {snap.isOnline ? 'Connected to HisabIQ Cloud' : 'Offline mode active — saving POS & payment entries on this device'}
-              {snap.lastSyncedAtMs ? ` · Last synced ${dhakaTime(new Date(snap.lastSyncedAtMs).toISOString())}` : ''}
+              {snap.isOnline
+                ? text('Connected to HisabIQ Cloud', 'হিসাবআইকিউ ক্লাউডের সাথে সংযুক্ত')
+                : text('Offline mode active — saving POS & payment entries on this device', 'অফলাইন মোড চালু — বিক্রি ও পেমেন্ট এই ডিভাইসে সংরক্ষিত হচ্ছে')}
+              {lastSyncedAtMs ? ` · ${text('Last synced', 'সর্বশেষ সিঙ্ক')} ${dhakaTime(new Date(lastSyncedAtMs).toISOString())}` : ''}
             </p>
           </div>
           <Tag color={snap.isOnline ? 'success' : 'warning'}>
-            {snap.isOnline ? '● Online' : 'Offline · queueing'}
+            {snap.isOnline ? text('● Online', '● অনলাইন') : text('Offline · queueing', 'অফলাইন · সংরক্ষণ চলছে')}
           </Tag>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => void handleSyncNow()} disabled={busy || snap.syncing || !snap.isOnline}>
-              <RefreshCw className={`size-4 ${snap.syncing ? 'animate-spin' : ''}`} />
-              {snap.syncing ? 'Syncing…' : 'Sync now'}
+            <Button onClick={() => void handleSyncNow()} disabled={anySyncing || !snap.isOnline}>
+              <RefreshCw className={`size-4 ${anySyncing ? 'animate-spin' : ''}`} />
+              {anySyncing ? text('Syncing…', 'সিঙ্ক হচ্ছে…') : text('Sync now', 'এখনই সিঙ্ক করুন')}
             </Button>
             {canManage && (
               <Button kind="ghost" onClick={() => toggleEnabled(!enabled)}>
-                {enabled ? 'Pause offline mode' : 'Enable offline mode'}
+                {enabled ? text('Pause offline mode', 'অফলাইন মোড স্থগিত করুন') : text('Enable offline mode', 'অফলাইন মোড চালু করুন')}
               </Button>
             )}
           </div>
@@ -157,52 +311,186 @@ function LiveOfflinePage({ canManage }: { canManage: boolean }) {
       </section>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Waiting to sync" value={snap.pendingCount} tone={snap.pendingCount ? 'warning' : 'neutral'} hint={snap.pendingCount ? 'Syncs in order on reconnect' : 'All changes uploaded'} />
-        <StatTile label="Products cached" value={lakhGroup(liveProducts.length, 0)} hint="Available for offline POS" />
-        <StatTile label="Conflicts" value={snap.conflictCount} tone={snap.conflictCount ? 'danger' : 'success'} hint={snap.conflictCount ? 'Needs owner decision' : 'No sync conflicts'} />
-        <StatTile label="Connection" value={snap.isOnline ? 'Online' : 'Offline'} tone={snap.isOnline ? 'success' : 'warning'} hint={snap.pausedForAuth ? 'Sign-in required' : 'Offline sync ready'} />
+        <StatTile
+          label={text('Waiting to sync', 'সিঙ্কের অপেক্ষায়')}
+          value={totalPending}
+          tone={totalPending ? 'warning' : 'neutral'}
+          hint={totalPending ? text('Syncs in order on reconnect', 'সংযোগ ফিরলে ক্রমানুসারে সিঙ্ক হবে') : text('All changes uploaded', 'সব পরিবর্তন আপলোড হয়েছে')}
+        />
+        <StatTile
+          label={text('Products cached', 'সংরক্ষিত পণ্য')}
+          value={lakhGroup(liveProducts.length, 0)}
+          hint={text('Available for offline POS', 'অফলাইন পস-এ ব্যবহারযোগ্য')}
+        />
+        <StatTile
+          label={text('Conflicts', 'সমাধান প্রয়োজন')}
+          value={totalConflicts}
+          tone={totalConflicts ? 'danger' : 'success'}
+          hint={totalConflicts ? text('Needs owner decision', 'মালিকের সিদ্ধান্ত প্রয়োজন') : text('No sync conflicts', 'কোনো সিঙ্ক সমস্যা নেই')}
+        />
+        <StatTile
+          label={text('Connection', 'সংযোগ অবস্থা')}
+          value={snap.isOnline ? text('Online', 'অনলাইন') : text('Offline', 'অফলাইন')}
+          tone={snap.isOnline ? 'success' : 'warning'}
+          hint={pausedForAuth ? text('Sign-in required', 'আবার সাইন-ইন প্রয়োজন') : text('Offline sync ready', 'অফলাইন সিঙ্ক প্রস্তুত')}
+        />
       </div>
 
       {conflicts.length > 0 && (
-        <SettingCard title="Sync conflicts needing review" titleBn="সিঙ্ক সমস্যা সমাধান করুন">
-          <div className="space-y-2">
-            {conflicts.map((item) => (
-              <div key={item.operationId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger-bg/30 px-3 py-2 text-xs">
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium text-ink">{item.endpoint} · {item.operationId}</p>
-                  <p className="text-ink-600">{item.lastError || 'Server rejected this queued change.'}</p>
-                </div>
-                <div className="flex gap-2">
-                  <Button onClick={() => engine && void engine.retryConflict(item.operationId)}>Retry</Button>
-                  <Button kind="ghost" onClick={() => engine && void engine.dismissConflict(item.operationId)}>Dismiss</Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </SettingCard>
+        <div data-offline-conflict-inspector="">
+          <SettingCard
+            title={text('Sync conflicts needing review', 'সিঙ্ক সমস্যা সমাধান করুন')}
+            titleBn={text('সিঙ্ক সমস্যা সমাধান করুন', '')}
+            description={text(
+              'These offline entries could not be saved automatically. Review the reason below and retry or discard.',
+              'এই অফলাইন এন্ট্রিগুলো স্বয়ংক্রিয়ভাবে সংরক্ষণ করা যায়নি। নিচের কারণ দেখে পুনরায় চেষ্টা করুন অথবা বাতিল করুন।',
+            )}
+          >
+            <div className="space-y-2.5">
+              {conflicts.map((item) => {
+                const desc = describeOfflineOperation(item.endpoint, item.payload);
+                const awaitingCascade = confirmCascadeId === item.operationId;
+                return (
+                  <div
+                    key={`${item.source}-${item.operationId}`}
+                    data-offline-conflict-item=""
+                    className="space-y-2 rounded-lg border border-danger/30 bg-danger-bg/30 px-3.5 py-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <AlertTriangle className="size-3.5 shrink-0 text-danger" aria-hidden="true" />
+                          <p className="font-semibold text-ink">
+                            {text(desc.titleEn, desc.titleBn)}
+                          </p>
+                          <span className="text-ink-500">
+                            · {text(desc.summaryEn, desc.summaryBn)}
+                          </span>
+                          {item.dependentCount > 0 && (
+                            <Tag color="warning">
+                              {text(
+                                `${item.dependentCount} follow-up waiting`,
+                                `${item.dependentCount}টি পরবর্তী এন্ট্রি অপেক্ষায়`,
+                              )}
+                            </Tag>
+                          )}
+                        </div>
+                        <p className="text-ink-700">
+                          {item.lastError ||
+                            text(
+                              'Server data changed while you were offline. Retry or discard this entry.',
+                              'অফলাইনে থাকাকালীন সার্ভারের তথ্য পরিবর্তিত হয়েছে। পুনরায় চেষ্টা করুন বা বাতিল করুন।',
+                            )}
+                        </p>
+                        <p className="text-[11px] text-ink-500">
+                          {dhakaTime(new Date(item.createdAtMs).toISOString())}
+                          {item.retryCount > 0
+                            ? ` · ${text(`${item.retryCount} attempt(s)`, `${item.retryCount} বার চেষ্টা করা হয়েছে`)}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          disabled={anySyncing || !snap.isOnline}
+                          onClick={() => void handleRetryEntry(item)}
+                        >
+                          {text('Retry', 'পুনরায় চেষ্টা করুন')}
+                        </Button>
+                        <Button
+                          kind="ghost"
+                          disabled={anySyncing}
+                          onClick={() => void handleDismissEntry(item, false)}
+                        >
+                          {text('Discard', 'বাতিল করুন')}
+                        </Button>
+                      </div>
+                    </div>
+
+                    {awaitingCascade && (
+                      <div
+                        role="alert"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning-bg/70 px-3 py-2 text-[11px] text-ink-700"
+                      >
+                        <span>
+                          {text(
+                            `Discarding this entry will also remove ${item.dependentCount} waiting follow-up entry(s) that depend on it.`,
+                            `এই এন্ট্রি বাতিল করলে এর উপর নির্ভরশীল ${item.dependentCount}টি অপেক্ষমাণ এন্ট্রিও বাতিল হবে।`,
+                          )}
+                        </span>
+                        <div className="flex gap-2">
+                          <Button
+                            kind="danger"
+                            disabled={anySyncing}
+                            onClick={() => void handleDismissEntry(item, true)}
+                          >
+                            {text('Discard with waiting entries', 'অপেক্ষমাণ এন্ট্রিসহ বাতিল করুন')}
+                          </Button>
+                          <Button
+                            kind="ghost"
+                            disabled={anySyncing}
+                            onClick={() => setConfirmCascadeId(null)}
+                          >
+                            {text('Cancel', 'থাক')}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </SettingCard>
+        </div>
       )}
 
-      <SettingCard title="Pending offline outbox" titleBn="অপেক্ষমাণ অফলাইন তালিকা">
+      <SettingCard title={text('Pending offline outbox', 'অপেক্ষমাণ অফলাইন তালিকা')} titleBn={text('অপেক্ষমাণ অফলাইন তালিকা', '')}>
         {queued.length === 0 ? (
-          <p className="text-xs text-ink-500">No pending offline writes. Safe POS sales and payments made while offline will appear here and sync automatically when internet returns.</p>
+          <p className="text-xs text-ink-500">
+            {text(
+              'No pending offline writes. Safe POS sales and payments made while offline will appear here and sync automatically when internet returns.',
+              'কোনো অপেক্ষমাণ অফলাইন এন্ট্রি নেই। অফলাইনে করা পস বিক্রি ও পেমেন্ট এখানে দেখাবে এবং ইন্টারনেট ফিরলে স্বয়ংক্রিয়ভাবে সিঙ্ক হবে।',
+            )}
+          </p>
         ) : (
           <ul className="divide-y divide-ink-100 text-xs">
-            {queued.map((item) => (
-              <li key={item.operationId} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <div>
-                  <p className="font-medium text-ink">{item.endpoint}</p>
-                  <p className="text-ink-500">{item.operationId} · {dhakaTime(new Date(item.createdAtMs).toISOString())}</p>
-                </div>
-                <Tag color={item.status === 'failed' ? 'danger' : 'warning'}>{item.status}</Tag>
-              </li>
-            ))}
+            {queued.map((item) => {
+              const desc = describeOfflineOperation(item.endpoint, item.payload);
+              return (
+                <li key={`${item.source}-${item.operationId}`} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium text-ink">
+                      {text(desc.titleEn, desc.titleBn)}{' '}
+                      <span className="font-normal text-ink-500">· {text(desc.summaryEn, desc.summaryBn)}</span>
+                    </p>
+                    <p className="text-[11px] text-ink-500">
+                      {dhakaTime(new Date(item.createdAtMs).toISOString())}
+                      {item.blockedByParent
+                        ? ` · ${text('Waiting on parent entry', 'আগের এন্ট্রির অপেক্ষায়')}`
+                        : ''}
+                    </p>
+                  </div>
+                  <Tag color={item.status === 'failed' ? 'danger' : 'warning'}>
+                    {item.blockedByParent
+                      ? text('Waiting', 'অপেক্ষায়')
+                      : item.status === 'failed'
+                        ? text('Retry queued', 'পুনরায় সিঙ্ক হবে')
+                        : text('Queued', 'অপেক্ষমাণ')}
+                  </Tag>
+                </li>
+              );
+            })}
           </ul>
         )}
         {canManage && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-ink-100 pt-3">
-            <p className="text-[11px] text-ink-500">Destructive actions (Delete Engine, Cash Session close, Roles, Settings) always require an online connection.</p>
-            <Button kind="ghost" onClick={() => void handleClearCache()} disabled={busy || snap.pendingCount > 0}>
-              Clear local snapshot
+            <p className="text-[11px] text-ink-500">
+              {text(
+                'Destructive actions (Delete Engine, Cash Session close, Roles, Settings) always require an online connection.',
+                'গুরুত্বপূর্ণ পরিবর্তন (ডিলিট ইঞ্জিন, ক্যাশ ক্লোজ, রোল, সেটিংস) সবসময় অনলাইন সংযোগ ছাড়া করা যাবে না।',
+              )}
+            </p>
+            <Button kind="ghost" onClick={() => void handleClearCache()} disabled={anySyncing || totalPending > 0 || totalConflicts > 0}>
+              {text('Clear local snapshot', 'লোকাল স্ন্যাপশট মুছুন')}
             </Button>
           </div>
         )}

@@ -54,5 +54,5 @@
 | **P3-T1** | Strict RFC 4122 UUID-v4 `operationId`, shop-scoped outbox (`shopId`, `payloadSha256`, `dependsOnOperationId`, duplicate-ID conflict guard), and crash-safe interrupted `'syncing'` recovery | PR #1132 (`b3f5b3f2`) | **Merged** |
 | **P3-T2** | Additive Local SQLite schema `v2` (`m12_outbox`, `m12_sync_cursors`, `m12_local_id_map`), transactional optimistic writes, and allowlisted Worker RPCs | PR #1133 (`675eb053`) | **Merged** |
 | **P3-T3** | Dependency-aware FIFO replay engine, authoritative server ID capture (`m12_local_id_map`), and child payload temp-ID remapping | PR #1134 (`e78c3a15`) | **Merged** |
-| **P3-T4** | Flag-gated, read-only `POST /api/owner/sync/delta` Worker route with RBAC policy and fail-closed full-refresh fallback (zero D1 migrations) | `feat/m12-p3-t4-readonly-delta-sync-route` | **Active (`super-build`)** |
-| **P3-T5** | Opt-in Phase 3 write-path wire-up, bilingual conflict inspector in `Settings → Offline`, and headless Chromium offline-write → reconnect-replay E2E in CI | `feat/m12-p3-t5-write-path-ui-and-e2e` | Queued |
+| **P3-T4** | Flag-gated, read-only `POST /api/owner/sync/delta` Worker route with RBAC policy and fail-closed full-refresh fallback (zero D1 migrations) | PR #1135 (`0dd40b33`) | **Merged** |
+| **P3-T5** | Opt-in Phase 3 write-path & delta sync bridge (`hisabiq_local_sqlite_write_path_v1`), bilingual conflict inspector in `Settings → Offline`, and headless Chromium offline-write → reconnect-replay E2E in CI | `feat/m12-p3-t5-write-path-ui-and-e2e` | **Active (`super-build`)** |

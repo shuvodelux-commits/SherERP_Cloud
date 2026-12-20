@@ -1,12 +1,14 @@
 /**
- * M12 Phase 2 (P2-T5): Single-Call Live Store & Session Integration Bridge.
+ * M12 Phase 2 & Phase 3 (P2-T5 / P3-T5): Single-Call Live Store & Session Integration Bridge.
  *
  * Provides thin, non-throwing lifecycle hooks designed to drop into:
  * - `shererp-live-store.ts` (`notifyLiveBundlePersisted`, `hydrateOffline*`)
  * - `shererp-session-bridge.ts` (`wipeLocalSqliteOnSessionLogout`)
  *
  * Guarantees:
- * - Strictly no-op when default-OFF flag is unset (zero Worker startup cost).
+ * - Strictly no-op when default-OFF flags are unset (zero Worker startup cost).
+ * - Initializes the single shop-scoped OPFS-SAHPool Worker via `shadowCoordinator`
+ *   first so Phase 3 `writeBridge` shares it without dual-Worker lock contention.
  * - Coalesces duplicate `(shopId, syncedAtMs)` mirror requests when already verified.
  * - Never throws into live ERP hydration or blocks user sign-out.
  */
@@ -28,6 +30,10 @@ import {
   type ShadowReadDiagnosticsSnapshot,
   type ShadowReadDiagnosticsStatus,
 } from './local-sqlite-shadow-coordinator.ts';
+import {
+  bindLocalSqliteWritePathShop,
+  resetLocalSqliteWritePathOnLogout,
+} from './local-sqlite-write-bridge.ts';
 
 export interface LiveBundlePersistedInput {
   readonly shopId: string;
@@ -96,11 +102,15 @@ export function createLocalSqliteLiveBridge(
     input: LiveBundlePersistedInput,
   ): Promise<LiveBundleMirrorOutcome> {
     const currentSnap = coordinator.getSnapshot();
+    const shopId = typeof input?.shopId === 'string' ? input.shopId : '';
+
     if (!coordinator.isEnabled()) {
+      if (isValidLocalSqliteShopId(shopId)) {
+        void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
+      }
       return { status: 'disabled', deduped: false, snapshot: currentSnap };
     }
 
-    const shopId = typeof input?.shopId === 'string' ? input.shopId : '';
     const bundle = asPlainBundle(input?.bundle);
     const syncedAtMs =
       typeof input?.syncedAtMs === 'number' && Number.isFinite(input.syncedAtMs) && input.syncedAtMs > 0
@@ -122,6 +132,7 @@ export function createLocalSqliteLiveBridge(
       currentSnap.shopId === shopId &&
       currentSnap.lastSyncedAtMs === syncedAtMs
     ) {
+      void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
       return {
         status: currentSnap.status,
         deduped: true,
@@ -135,6 +146,8 @@ export function createLocalSqliteLiveBridge(
         bundle,
         syncedAtMs !== undefined ? { syncedAtMs } : {},
       );
+      // Bind Phase 3 write-path AFTER shadowCoordinator initialized the single OPFS-SAHPool Worker
+      void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
       return {
         status: nextSnap.status,
         deduped: false,
@@ -150,6 +163,11 @@ export function createLocalSqliteLiveBridge(
   }
 
   async function onSessionLogout(): Promise<void> {
+    try {
+      resetLocalSqliteWritePathOnLogout();
+    } catch {
+      // Never block logout
+    }
     try {
       hydrator.resetCircuit();
     } catch {
