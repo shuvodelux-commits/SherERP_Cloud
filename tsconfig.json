@@ -23,7 +23,12 @@
     "src/modules/m12-*.ts",
     "src/notifications/**/*.ts",
     "src/auth/m04-staff-rbac-policy.ts",
-    "src/auth/session-token.ts"
+    "src/auth/session-token.ts",
+    "src/modules/m06-owner-full-transactions-v2-routes.ts",
+    "src/modules/m06-owner-pos-drafts-routes.ts",
+    "src/modules/m08-owner-delete-engine-routes.ts",
+    "src/modules/m09-owner-analytics-routes.ts",
+    "src/modules/m09-owner-audit-recycle-alerts-routes.ts"
   ],
   "exclude": [
     "node_modules",
