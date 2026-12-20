@@ -1,13 +1,16 @@
 /**
- * M12 Phase 3 (P3-T5): Opt-In Local SQLite Write-Path & Read-Only Delta Sync Bridge.
+ * M12 Phase 3 & Phase 4 (P3-T5 / P4-T2): Opt-In Local SQLite Write-Path & Read-Only Delta Sync Bridge.
  *
  * - Strictly default-OFF (`hisabiq_local_sqlite_write_path_v1` unset) with zero
  *   Worker startup cost until explicitly opted in.
  * - Shares the single shop-scoped OPFS-SAHPool Worker client with
  *   `local-sqlite-shadow-coordinator.ts` whenever available so two Workers never
  *   contend on `/hisabiq-opfs-sahpool` SyncAccessHandles.
- * - Automatic fallback to IndexedDB (`SherErpOfflineSyncEngine`) whenever the flag
- *   is off or `opfs-sahpool` is unavailable.
+ * - Lazily binds `shopId` on first opted-in offline write, fails closed on
+ *   cross-shop/conflict/blocked-endpoint errors, and falls back to IndexedDB
+ *   (`SherErpOfflineSyncEngine`) whenever disabled or `opfs-sahpool` is unavailable.
+ * - Deduplicates concurrent `syncNow()` / reconnect passes so outbox replay and
+ *   `POST /api/owner/sync/delta` never double-dispatch.
  * - Wraps `createLocalSqliteSyncCoordinator` + `POST /api/owner/sync/delta` into a
  *   reactive `useSyncExternalStore`-ready singleton with human-friendly bilingual
  *   operation labels (zero developer jargon).
@@ -67,6 +70,7 @@ export interface LocalSqliteWritePathSnapshot {
 
 export interface BridgeEnqueueWriteInput {
   readonly operationId?: string;
+  readonly shopId?: string;
   readonly endpoint: `/api/owner/${string}`;
   readonly payload: Record<string, unknown>;
   readonly dependsOnOperationId?: string | null;
@@ -171,6 +175,13 @@ function asPlainObject(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function isNonFallbackBridgeError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return /(?:conflicting|conflict|cross-shop|online connection|blocked|invalid\s+(?:operationid|dependsonoperationid|shopid))/i.test(
+    err.message,
+  );
 }
 
 function pickDisplayText(payload: Record<string, unknown> | null, keys: readonly string[]): string {
@@ -303,6 +314,7 @@ export function createLocalSqliteWriteBridge(
   let activeCoordinator: LocalSqliteSyncCoordinator | null = null;
   let unsubCoordinator: (() => void) | null = null;
   let lastBoundShopId: string | null = null;
+  let syncNowPromise: Promise<BridgeSyncRunResult> | null = null;
   let bindEpoch = 0;
   const listeners = new Set<() => void>();
 
@@ -371,6 +383,7 @@ export function createLocalSqliteWriteBridge(
     enabled = flag;
     writeFlag(storage, flag);
     if (!flag) {
+      syncNowPromise = null;
       teardownActive();
       snapshot = buildResetSnapshot(false);
       for (const fn of listeners) {
@@ -475,7 +488,23 @@ export function createLocalSqliteWriteBridge(
   async function enqueueOfflineWrite(
     input: BridgeEnqueueWriteInput,
   ): Promise<BridgeEnqueueWriteResult> {
-    if (!enabled || !activeCoordinator || !activeClient?.available) {
+    if (!enabled) {
+      return { backend: 'fallback-indexeddb', enqueued: false };
+    }
+    if (input.shopId !== undefined) {
+      if (!isValidLocalSqliteShopId(input.shopId)) {
+        throw new Error('Invalid shopId for offline outbox write.');
+      }
+      if (activeShopId !== null && activeShopId !== input.shopId) {
+        throw new Error('Cross-shop offline outbox write blocked.');
+      }
+      if (!activeCoordinator || !activeClient?.available) {
+        await bindShop(input.shopId);
+      }
+    } else if ((!activeCoordinator || !activeClient?.available) && lastBoundShopId) {
+      await bindShop(lastBoundShopId);
+    }
+    if (!activeCoordinator || !activeClient?.available) {
       return { backend: 'fallback-indexeddb', enqueued: false };
     }
     try {
@@ -487,7 +516,10 @@ export function createLocalSqliteWriteBridge(
         duplicate: res.duplicate,
         operationId: res.record.operationId,
       };
-    } catch {
+    } catch (err) {
+      if (isNonFallbackBridgeError(err)) {
+        throw err;
+      }
       return { backend: 'fallback-indexeddb', enqueued: false };
     }
   }
@@ -601,7 +633,7 @@ export function createLocalSqliteWriteBridge(
     }
   }
 
-  async function syncNow(
+  async function runSyncNow(
     opts: { readonly pullDelta?: boolean } = {},
   ): Promise<BridgeSyncRunResult> {
     if (!enabled) {
@@ -648,6 +680,19 @@ export function createLocalSqliteWriteBridge(
     return { ...syncRes, delta };
   }
 
+  function syncNow(
+    opts: { readonly pullDelta?: boolean } = {},
+  ): Promise<BridgeSyncRunResult> {
+    if (syncNowPromise) return syncNowPromise;
+    const current = runSyncNow(opts).finally(() => {
+      if (syncNowPromise === current) {
+        syncNowPromise = null;
+      }
+    });
+    syncNowPromise = current;
+    return current;
+  }
+
   async function retryConflict(operationId: string): Promise<BridgeSyncRunResult | null> {
     if (!enabled || !activeCoordinator || snapshot.syncing) return null;
     const syncRes = await activeCoordinator.retryConflict(operationId);
@@ -674,6 +719,7 @@ export function createLocalSqliteWriteBridge(
 
   function detachClient(): void {
     bindEpoch += 1;
+    syncNowPromise = null;
     teardownActive();
     snapshot = buildResetSnapshot(enabled);
     for (const fn of listeners) {
@@ -687,6 +733,7 @@ export function createLocalSqliteWriteBridge(
 
   function resetOnLogout(): void {
     bindEpoch += 1;
+    syncNowPromise = null;
     lastBoundShopId = null;
     teardownActive();
     snapshot = buildResetSnapshot(enabled);

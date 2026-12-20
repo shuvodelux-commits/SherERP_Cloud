@@ -9,9 +9,16 @@ import {
 import { getBrowserOfflineDb } from './shererp-offline-db.ts';
 import {
   getBrowserOfflineSyncEngine,
+  isValidOutboxShopId,
   type OfflineSyncSnapshot,
   type SherErpOfflineSyncEngine,
 } from './shererp-offline-sync.ts';
+import {
+  bindLocalSqliteWritePathShop,
+  isLocalSqliteWritePathEnabled,
+  syncLocalSqliteWritePathNow,
+  tryEnqueueLocalSqliteOfflineWrite,
+} from './local-sqlite-write-bridge.ts';
 
 export interface SessionContextValue {
   mode: IntegrationMode;
@@ -39,6 +46,7 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     storeRef.current = new SessionStore({ mode: mode === 'connected' ? 'connected' : 'preview' });
   }
   const store = storeRef.current;
+  const activeShopIdRef = useRef<string | null>(null);
   const rawSnapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [bootstrapDone, setBootstrapDone] = useState(() => (mode === 'shererp' ? false : !hasStoredTabSession(mode)));
   const [shererpSnapshot, setShererpSnapshot] = useState<SessionSnapshot>({ status: 'authenticating', epoch: 0 });
@@ -100,9 +108,21 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     if (mode !== 'shererp' || !syncEngine) return;
     let active = true;
     registerHisabiqServiceWorker();
+    syncEngine.setSqliteEnqueueDelegate(tryEnqueueLocalSqliteOfflineWrite);
     void syncEngine.init();
 
+    const bindAuthenticatedShop = (shopId: string) => {
+      if (!isValidOutboxShopId(shopId)) return;
+      activeShopIdRef.current = shopId;
+      syncEngine.setShopId(shopId);
+      if (isLocalSqliteWritePathEnabled()) {
+        void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
+      }
+    };
+
     store.logout = async () => {
+      activeShopIdRef.current = null;
+      syncEngine.setShopId(null);
       await logoutSherErpSession();
       setShererpSnapshot({ status: 'signed-out', epoch: Date.now() });
       window.location.replace('/');
@@ -112,6 +132,7 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
       // Instant cache-first session paint so returning users never wait on a blank screen
       const cachedSession = await getBrowserOfflineDb().loadVerifiedSession().catch(() => null);
       if (active && cachedSession) {
+        bindAuthenticatedShop(cachedSession.shopId);
         setShererpSnapshot({
           status: 'authenticated',
           epoch: cachedSession.verifiedAtMs || Date.now(),
@@ -134,6 +155,7 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
       if (!active) return;
       setOfflineMode(boot.offlineMode);
       if (boot.status === 'authenticated') {
+        bindAuthenticatedShop(boot.shopId);
         setShererpSnapshot({
           status: 'authenticated',
           epoch: boot.verifiedAtMs || Date.now(),
@@ -149,6 +171,8 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
           features: [...boot.features],
         });
       } else {
+        activeShopIdRef.current = null;
+        syncEngine.setShopId(null);
         setShererpSnapshot({ status: 'signed-out', epoch: Date.now() });
       }
       setBootstrapDone(true);
@@ -158,6 +182,12 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     const onOnline = () => {
       setOfflineMode(false);
       syncEngine.setOnlineState(true);
+      const shopId = activeShopIdRef.current;
+      if (shopId && isLocalSqliteWritePathEnabled()) {
+        void bindLocalSqliteWritePathShop(shopId)
+          .then(() => syncLocalSqliteWritePathNow({ pullDelta: true }))
+          .catch(() => undefined);
+      }
     };
     const onOffline = () => {
       setOfflineMode(true);
@@ -167,6 +197,7 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
     window.addEventListener('offline', onOffline);
     return () => {
       active = false;
+      syncEngine.setSqliteEnqueueDelegate(null);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
     };
