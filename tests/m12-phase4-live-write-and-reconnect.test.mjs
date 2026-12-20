@@ -9,6 +9,7 @@ import {
 } from '../frontend/hisabiq-ui/src/integration/shererp-offline-sync.ts';
 import { createLocalSqliteWorkerHandler } from '../frontend/hisabiq-ui/src/integration/local-sqlite-worker-runtime.ts';
 import { createLocalSqliteWorkerClient } from '../frontend/hisabiq-ui/src/integration/local-sqlite-worker-client.ts';
+import { createLocalSqliteShadowCoordinator } from '../frontend/hisabiq-ui/src/integration/local-sqlite-shadow-coordinator.ts';
 import { createLocalSqliteWriteBridge } from '../frontend/hisabiq-ui/src/integration/local-sqlite-write-bridge.ts';
 
 const SHOP_A = '14b0d3af-fa43-4018-8882-62b7efa90276';
@@ -331,6 +332,78 @@ test('P4-T2 RED/GREEN: opted-in SherErpOfflineSyncEngine lazily binds SQLite wri
   assert.equal(saleDispatches[0].body.operationId, saleRec.operationId);
 });
 
+test('P4-T2-QA-01 regression: writeBridge binding BEFORE shadowCoordinator.mirrorAndVerifyBundle shares ONE OPFS-SAHPool Worker via ensureActiveClient with zero lock contention', async (t) => {
+  const sqlite = new DatabaseSync(':memory:');
+  const handler = createLocalSqliteWorkerHandler({
+    openDriver: () => createNodeSqliteDriver(sqlite),
+  });
+  t.after(() => handler.dispose());
+
+  let shadowFactoryCalls = 0;
+  let writeFactoryCalls = 0;
+  const shadowStorage = createMemoryStorage();
+  const shadowCoordinator = createLocalSqliteShadowCoordinator({
+    storage: shadowStorage,
+    purgeOpfsStorage: async () => undefined,
+    clientFactory: ({ shopId }) => {
+      shadowFactoryCalls += 1;
+      return createLocalSqliteWorkerClient({
+        shopId,
+        workerFactory: () => createMockWorkerTransport(handler),
+        capabilityProbe: {
+          hasWorker: true,
+          hasStorageGetDirectory: true,
+          hasWebAssembly: true,
+          crossOriginIsolated: false,
+          isSecureContext: true,
+        },
+        timeoutMs: 3000,
+      });
+    },
+  });
+  t.after(() => shadowCoordinator.wipeOnLogout());
+
+  const writeBridge = createLocalSqliteWriteBridge({
+    storage: createMemoryStorage(),
+    sharedClientResolver: (shopId) => shadowCoordinator.ensureActiveClient(shopId),
+    clientFactory: () => {
+      writeFactoryCalls += 1;
+      throw new Error('Write bridge must borrow shadowCoordinator client via ensureActiveClient');
+    },
+  });
+  t.after(() => writeBridge.resetOnLogout());
+
+  shadowCoordinator.setEnabled(true);
+  writeBridge.setEnabled(true);
+
+  // Reproduces SessionProvider cold-reload order: two overlapping bindShop calls BEFORE mirrorAndVerifyBundle
+  await Promise.all([
+    writeBridge.bindShop(SHOP_A),
+    writeBridge.bindShop(SHOP_A),
+  ]);
+  assert.equal(shadowFactoryCalls, 1, 'Only ONE shared OPFS-SAHPool Worker may be created');
+  assert.equal(writeFactoryCalls, 0, 'Write bridge must not spawn a competing Worker');
+  assert.equal(writeBridge.getSnapshot().active, true);
+
+  // Subsequent shadow mirror reuses the exact same active client and verifies parity cleanly
+  const snap = await shadowCoordinator.mirrorAndVerifyBundle(SHOP_A, {
+    catalog: [
+      { productId: 'PRD-1', name: 'Cement', stock: 10, listedPrice: 500 },
+    ],
+    parties: [
+      { partyId: 'PTY-1', displayName: 'Karim Traders', roles: ['Customer'] },
+    ],
+    sales: [],
+    purchases: [],
+    bankAccounts: [],
+    expenses: { expenses: [] },
+    settings: { settings: { 'Shop Name': 'Test Shop' } },
+  });
+  assert.equal(shadowFactoryCalls, 1, 'Shadow mirror must reuse the already-created Worker');
+  assert.equal(snap.status, 'ready');
+  assert.equal(snap.parityMatched, true);
+});
+
 test('P4-T2 RED/GREEN: SessionProvider wires SQLite enqueue delegate, shopId scoping, and guarded auto-reconnect sync while shererp-offline-sync stays free of circular imports', () => {
   const providerSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/integration/SessionProvider.tsx', import.meta.url),
@@ -342,6 +415,10 @@ test('P4-T2 RED/GREEN: SessionProvider wires SQLite enqueue delegate, shopId sco
   );
   const writeBridgeSrc = readFileSync(
     new URL('../frontend/hisabiq-ui/src/integration/local-sqlite-write-bridge.ts', import.meta.url),
+    'utf8',
+  );
+  const shadowCoordSrc = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/integration/local-sqlite-shadow-coordinator.ts', import.meta.url),
     'utf8',
   );
 
@@ -361,6 +438,8 @@ test('P4-T2 RED/GREEN: SessionProvider wires SQLite enqueue delegate, shopId sco
     'shererp-offline-sync.ts must not statically import local-sqlite-write-bridge.ts (circular import)',
   );
 
-  // local-sqlite-write-bridge deduplicates concurrent syncNow and supports optional shopId
+  // local-sqlite-write-bridge & shadow coordinator share ONE OPFS Worker via ensureActiveClient
   assert.match(writeBridgeSrc, /readonly\s+shopId\?:\s*string/);
+  assert.match(writeBridgeSrc, /ensureActiveClient/);
+  assert.match(shadowCoordSrc, /ensureActiveClient\(shopId:\s*string\)/);
 });

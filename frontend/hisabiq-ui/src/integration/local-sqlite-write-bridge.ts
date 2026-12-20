@@ -4,11 +4,13 @@
  * - Strictly default-OFF (`hisabiq_local_sqlite_write_path_v1` unset) with zero
  *   Worker startup cost until explicitly opted in.
  * - Shares the single shop-scoped OPFS-SAHPool Worker client with
- *   `local-sqlite-shadow-coordinator.ts` whenever available so two Workers never
- *   contend on `/hisabiq-opfs-sahpool` SyncAccessHandles.
- * - Lazily binds `shopId` on first opted-in offline write, fails closed on
- *   cross-shop/conflict/blocked-endpoint errors, and falls back to IndexedDB
- *   (`SherErpOfflineSyncEngine`) whenever disabled or `opfs-sahpool` is unavailable.
+ *   `local-sqlite-shadow-coordinator.ts` (`ensureActiveClient`) whenever shadow
+ *   mirror is enabled so two Workers never contend on `/hisabiq-opfs-sahpool`
+ *   SyncAccessHandles regardless of boot order.
+ * - Lazily binds `shopId` on first opted-in offline write, deduplicates concurrent
+ *   same-shop `bindShop()` calls, fails closed on cross-shop/conflict/blocked-endpoint
+ *   errors, and falls back to IndexedDB (`SherErpOfflineSyncEngine`) whenever disabled
+ *   or `opfs-sahpool` is unavailable.
  * - Deduplicates concurrent `syncNow()` / reconnect passes so outbox replay and
  *   `POST /api/owner/sync/delta` never double-dispatch.
  * - Wraps `createLocalSqliteSyncCoordinator` + `POST /api/owner/sync/delta` into a
@@ -299,7 +301,7 @@ export function createLocalSqliteWriteBridge(
   const storage = options.storage !== undefined ? options.storage : resolveDefaultStorage();
   const sharedClientResolver =
     options.sharedClientResolver ??
-    ((shopId: string) => getBrowserLocalSqliteShadowCoordinator().getActiveClient(shopId));
+    ((shopId: string) => getBrowserLocalSqliteShadowCoordinator().ensureActiveClient(shopId));
   const clientFactory =
     options.clientFactory ?? (({ shopId }) => createLocalSqliteWorkerClient({ shopId }));
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -314,6 +316,8 @@ export function createLocalSqliteWriteBridge(
   let activeCoordinator: LocalSqliteSyncCoordinator | null = null;
   let unsubCoordinator: (() => void) | null = null;
   let lastBoundShopId: string | null = null;
+  let inFlightBindShopId: string | null = null;
+  let inFlightBindPromise: Promise<void> | null = null;
   let syncNowPromise: Promise<BridgeSyncRunResult> | null = null;
   let bindEpoch = 0;
   const listeners = new Set<() => void>();
@@ -380,6 +384,8 @@ export function createLocalSqliteWriteBridge(
     const flag = Boolean(nextEnabled);
     if (flag === enabled) return;
     bindEpoch += 1;
+    inFlightBindShopId = null;
+    inFlightBindPromise = null;
     enabled = flag;
     writeFlag(storage, flag);
     if (!flag) {
@@ -404,7 +410,7 @@ export function createLocalSqliteWriteBridge(
     }
   }
 
-  async function bindShop(shopId: string): Promise<void> {
+  async function runBindShop(shopId: string): Promise<void> {
     if (!isValidLocalSqliteShopId(shopId)) return;
     lastBoundShopId = shopId;
     if (!enabled) return;
@@ -483,6 +489,24 @@ export function createLocalSqliteWriteBridge(
         });
       }
     }
+  }
+
+  function bindShop(shopId: string): Promise<void> {
+    if (!isValidLocalSqliteShopId(shopId)) return Promise.resolve();
+    lastBoundShopId = shopId;
+    if (!enabled) return Promise.resolve();
+    if (inFlightBindPromise && inFlightBindShopId === shopId) {
+      return inFlightBindPromise;
+    }
+    const current = runBindShop(shopId).finally(() => {
+      if (inFlightBindPromise === current) {
+        inFlightBindPromise = null;
+        inFlightBindShopId = null;
+      }
+    });
+    inFlightBindShopId = shopId;
+    inFlightBindPromise = current;
+    return current;
   }
 
   async function enqueueOfflineWrite(
@@ -719,6 +743,8 @@ export function createLocalSqliteWriteBridge(
 
   function detachClient(): void {
     bindEpoch += 1;
+    inFlightBindShopId = null;
+    inFlightBindPromise = null;
     syncNowPromise = null;
     teardownActive();
     snapshot = buildResetSnapshot(enabled);
@@ -733,6 +759,8 @@ export function createLocalSqliteWriteBridge(
 
   function resetOnLogout(): void {
     bindEpoch += 1;
+    inFlightBindShopId = null;
+    inFlightBindPromise = null;
     syncNowPromise = null;
     lastBoundShopId = null;
     teardownActive();
