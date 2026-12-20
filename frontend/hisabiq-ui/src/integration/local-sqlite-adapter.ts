@@ -1,5 +1,5 @@
 /**
- * M12 Phase 2 & Phase 3 (P2-T1 / P3-T2): Local SQLite Shadow-Read & Outbox Adapter.
+ * M12 Phase 2, Phase 3 & Phase 4 (P2-T1 / P3-T2 / P4-T3): Local SQLite Shadow-Read & Outbox Adapter.
  *
  * - Pure TypeScript core operating over an injectable `SqliteStatementDriver`
  *   (mounted on `@sqlite.org/sqlite-wasm` `opfs-sahpool` in the browser Worker
@@ -8,7 +8,8 @@
  *   sensitive auth/credential keys and isolating data per shop.
  * - Schema v2 (additive, non-destructive upgrade): adds `m12_outbox`,
  *   `m12_sync_cursors`, and `m12_local_id_map` for transactional optimistic
- *   writes, crash-safe outbox recovery, temp-ID remapping, and delta sync.
+ *   writes, crash-safe outbox recovery, newest-first temp-ID remapping with
+ *   safe empty-outbox pruning, and delta sync.
  */
 import {
   LOCAL_SQLITE_SCHEMA_VERSION,
@@ -217,7 +218,20 @@ export interface MarkSqliteOutboxResultOutput {
 export interface ListLocalIdMappingsOptions {
   readonly entityType?: SqliteEntityType;
   readonly localId?: string;
+  readonly order?: 'asc' | 'desc';
   readonly limit?: number;
+}
+
+export interface PruneLocalIdMappingsOptions {
+  readonly maxEntries?: number;
+  readonly olderThanMs?: number;
+  readonly requireEmptyOutbox?: boolean;
+}
+
+export interface PruneLocalIdMappingsResult {
+  readonly prunedCount: number;
+  readonly remainingCount: number;
+  readonly skippedBecauseOutboxNotEmpty: boolean;
 }
 
 export interface SqliteSyncCursor {
@@ -296,6 +310,9 @@ export interface LocalSqliteAdapter {
   listLocalIdMappings(
     options?: ListLocalIdMappingsOptions,
   ): Promise<readonly SqliteLocalIdMappingRecord[]>;
+  pruneLocalIdMappings(
+    options?: PruneLocalIdMappingsOptions,
+  ): Promise<PruneLocalIdMappingsResult>;
   getSyncCursors(): Promise<Record<string, SqliteSyncCursor>>;
   applyDeltaBatch(input: ApplyDeltaBatchInput): Promise<ApplyDeltaBatchResult>;
   wipeShopData(): Promise<void>;
@@ -473,6 +490,8 @@ CREATE TABLE IF NOT EXISTS m12_local_id_map (
 );
 CREATE INDEX IF NOT EXISTS idx_m12_local_id_map_entity
   ON m12_local_id_map(entity_type, server_id);
+CREATE INDEX IF NOT EXISTS idx_m12_local_id_map_mapped_at
+  ON m12_local_id_map(mapped_at_ms DESC, local_id DESC);
 `;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -1727,6 +1746,7 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
     }
 
     const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const orderDir = opts.order === 'asc' ? 'ASC' : 'DESC';
     const limit = clampLimit(opts.limit);
     params.push(limit);
 
@@ -1734,7 +1754,7 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
       `SELECT local_id, entity_type, server_id, operation_id, mapped_at_ms
        FROM m12_local_id_map
        ${where}
-       ORDER BY mapped_at_ms ASC, local_id ASC
+       ORDER BY mapped_at_ms ${orderDir}, local_id ${orderDir}
        LIMIT ?`,
       params,
     );
@@ -1746,6 +1766,99 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
       operationId: toText(r.operation_id),
       mappedAtMs: Math.trunc(toNum(r.mapped_at_ms)),
     }));
+  }
+
+  async function pruneLocalIdMappings(
+    opts: PruneLocalIdMappingsOptions = {},
+  ): Promise<PruneLocalIdMappingsResult> {
+    let maxEntries: number | null = null;
+    if (opts.maxEntries !== undefined) {
+      if (
+        typeof opts.maxEntries !== 'number' ||
+        !Number.isInteger(opts.maxEntries) ||
+        opts.maxEntries < 0
+      ) {
+        throw new Error('Invalid maxEntries for pruneLocalIdMappings');
+      }
+      maxEntries = opts.maxEntries;
+    }
+
+    let olderThanMs: number | null = null;
+    if (opts.olderThanMs !== undefined) {
+      if (
+        typeof opts.olderThanMs !== 'number' ||
+        !Number.isFinite(opts.olderThanMs) ||
+        opts.olderThanMs < 0
+      ) {
+        throw new Error('Invalid olderThanMs for pruneLocalIdMappings');
+      }
+      olderThanMs = Math.trunc(opts.olderThanMs);
+    }
+
+    const requireEmptyOutbox = opts.requireEmptyOutbox !== false;
+
+    driver.exec('BEGIN IMMEDIATE');
+    try {
+      if (requireEmptyOutbox) {
+        const outboxRow = driver.get(
+          'SELECT COUNT(*) AS cnt FROM m12_outbox WHERE shop_id = ?',
+          [shopId],
+        );
+        const pendingOutbox = Math.trunc(toNum(outboxRow?.cnt));
+        if (pendingOutbox > 0) {
+          const remRow = driver.get('SELECT COUNT(*) AS cnt FROM m12_local_id_map');
+          driver.exec('COMMIT');
+          return {
+            prunedCount: 0,
+            remainingCount: Math.trunc(toNum(remRow?.cnt)),
+            skippedBecauseOutboxNotEmpty: true,
+          };
+        }
+      }
+
+      let prunedCount = 0;
+      if (olderThanMs !== null) {
+        const res = driver.run(
+          'DELETE FROM m12_local_id_map WHERE mapped_at_ms < ?',
+          [olderThanMs],
+        );
+        prunedCount += res.changes;
+      }
+
+      if (maxEntries !== null) {
+        if (maxEntries === 0) {
+          const res = driver.run('DELETE FROM m12_local_id_map');
+          prunedCount += res.changes;
+        } else {
+          const res = driver.run(
+            `DELETE FROM m12_local_id_map
+             WHERE local_id NOT IN (
+               SELECT local_id
+               FROM m12_local_id_map
+               ORDER BY mapped_at_ms DESC, local_id DESC
+               LIMIT ?
+             )`,
+            [maxEntries],
+          );
+          prunedCount += res.changes;
+        }
+      }
+
+      const remRow = driver.get('SELECT COUNT(*) AS cnt FROM m12_local_id_map');
+      driver.exec('COMMIT');
+      return {
+        prunedCount,
+        remainingCount: Math.trunc(toNum(remRow?.cnt)),
+        skippedBecauseOutboxNotEmpty: false,
+      };
+    } catch (err) {
+      try {
+        driver.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
   }
 
   async function getSyncCursors(): Promise<Record<string, SqliteSyncCursor>> {
@@ -1926,6 +2039,7 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
     listPendingOutbox,
     markOutboxResult,
     listLocalIdMappings,
+    pruneLocalIdMappings,
     getSyncCursors,
     applyDeltaBatch,
     wipeShopData,

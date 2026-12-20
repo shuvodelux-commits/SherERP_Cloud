@@ -1,5 +1,5 @@
 /**
- * M12 Phase 2 & Phase 3 (P2-T2 / P2-T4 / P3-T2): Main-Thread RPC Client for the Local SQLite OPFS-SAHPool Worker.
+ * M12 Phase 2, Phase 3 & Phase 4 (P2-T2 / P2-T4 / P3-T2 / P4-T3): Main-Thread RPC Client for the Local SQLite OPFS-SAHPool Worker.
  *
  * - Implements the exact `LocalSqliteAdapter` interface (v1 shadow reads + v2 outbox/cursors/id-map) over `postMessage`.
  * - Probes `detectOpfsSahPoolSupport()` before spawning any Worker; degrades
@@ -18,6 +18,8 @@ import type {
   LocalSqliteAdapter,
   MarkSqliteOutboxResultInput,
   MarkSqliteOutboxResultOutput,
+  PruneLocalIdMappingsOptions,
+  PruneLocalIdMappingsResult,
   ShadowDashboardSummary,
   ShadowMirrorResult,
   ShadowParityResult,
@@ -298,6 +300,12 @@ export function createLocalSqliteWorkerClient(
       opts: ListLocalIdMappingsOptions = {},
     ): Promise<readonly SqliteLocalIdMappingRecord[]> {
       return invoke<readonly SqliteLocalIdMappingRecord[]>('listLocalIdMappings', { options: opts });
+    },
+
+    pruneLocalIdMappings(
+      opts: PruneLocalIdMappingsOptions = {},
+    ): Promise<PruneLocalIdMappingsResult> {
+      return invoke<PruneLocalIdMappingsResult>('pruneLocalIdMappings', { options: opts });
     },
 
     getSyncCursors(): Promise<Record<string, SqliteSyncCursor>> {

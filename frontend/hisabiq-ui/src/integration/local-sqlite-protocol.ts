@@ -1,5 +1,5 @@
 /**
- * M12 Phase 2 / Phase 3 (P2-T1 / P3-T2): Local SQLite WASM / OPFS-SAHPool Protocol & Capability Guards.
+ * M12 Phase 2 / Phase 3 / Phase 4 (P2-T1 / P3-T2 / P4-T3): Local SQLite WASM / OPFS-SAHPool Protocol & Capability Guards.
  *
  * - Pure Web/ES2022 module (zero Node imports, safe for Vite & Node 22 strip-types).
  * - Targets `opfs-sahpool` VFS inside a Dedicated Web Worker so Google Sign-In's
@@ -31,6 +31,7 @@ export const LOCAL_SQLITE_RPC_METHODS = Object.freeze([
   'getSyncCursors',
   'applyDeltaBatch',
   'listLocalIdMappings',
+  'pruneLocalIdMappings',
 ] as const);
 
 export type LocalSqliteRpcMethod = (typeof LOCAL_SQLITE_RPC_METHODS)[number];
