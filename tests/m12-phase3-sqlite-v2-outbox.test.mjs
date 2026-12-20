@@ -145,7 +145,7 @@ test('P3-T2 RED/GREEN: non-destructive v1 -> v2 migration preserves existing v1 
   assert.equal(tables.has('m12_local_id_map'), true);
 });
 
-test('P3-T2 RED/GREEN: transactional enqueueOutboxWrite applies optimistic projection, strips secrets, guards conflicts/blocked endpoints, rolls back on error, and survives mirrorRawBundle', async (t) => {
+test('P3-T2 RED/GREEN: transactional enqueueOutboxWrite applies optimistic projection, strips secrets, guards conflicts/forged hashes/blocked endpoints, rolls back on error, and survives mirrorRawBundle', async (t) => {
   const sqlite = new DatabaseSync(':memory:');
   const adapter = createLocalSqliteAdapter({ shopId: SHOP_ID, driver: createNodeSqliteDriver(sqlite) });
   t.after(() => adapter.close());
@@ -211,7 +211,7 @@ test('P3-T2 RED/GREEN: transactional enqueueOutboxWrite applies optimistic proje
   assert.equal(dup.duplicate, true);
   assert.equal((await adapter.listPendingOutbox()).length, 1);
 
-  // 3. Conflicting payload for same operationId fails closed
+  // 3. Conflicting payload or forged payloadSha256 fails closed
   await assert.rejects(
     () => adapter.enqueueOutboxWrite({
       operationId: OP_1,
@@ -219,6 +219,15 @@ test('P3-T2 RED/GREEN: transactional enqueueOutboxWrite applies optimistic proje
       payload: { operationId: OP_1, total: 9999 },
     }),
     /Conflicting/i,
+  );
+  await assert.rejects(
+    () => adapter.enqueueOutboxWrite({
+      operationId: OP_1,
+      endpoint: '/api/owner/v2/sales',
+      payload: { operationId: OP_1, total: 9999 },
+      payloadSha256: enqueued.record.payloadSha256,
+    }),
+    /SHA-256 mismatch/i,
   );
 
   // 4. Blocked offline endpoints and self-dependency fail closed
@@ -334,7 +343,15 @@ test('P3-T2 RED/GREEN: listPendingOutbox recovery, markOutboxResult + idMappings
   assert.equal(recovered[0].interruptedRecoveryCount, 1);
   assert.equal(recovered[1].dependsOnOperationId, OP_1);
 
-  // 3. Mark parent 'synced' with authoritative server ID mapping (atomic outbox delete + m12_local_id_map insert)
+  // 3. Unknown operationId must NOT record orphan idMappings; real parent 'synced' records atomically
+  const orphanMark = await client.markOutboxResult({
+    operationId: OP_3,
+    status: 'synced',
+    idMappings: [{ localId: 'TMP-ORPHAN', entityType: 'party', serverId: 'PTY-999' }],
+  });
+  assert.equal(orphanMark.removed, false);
+  assert.equal(orphanMark.mappingsRecorded, 0);
+
   const syncedMark = await client.markOutboxResult({
     operationId: OP_1,
     status: 'synced',

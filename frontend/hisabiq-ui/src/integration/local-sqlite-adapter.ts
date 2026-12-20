@@ -307,7 +307,6 @@ const SENSITIVE_KEY_RE =
 const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SANITIZE_DEPTH = 32;
 const UNSAFE_ID_CHAR_RE = /[\s\u0000-\u001f\u007f]/;
-const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
 const OFFLINE_BLOCKED_ENDPOINT_PREFIXES = [
   '/api/owner/delete-engine/',
@@ -1484,10 +1483,14 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
       operationId,
     };
 
-    const payloadSha256 =
-      typeof input.payloadSha256 === 'string' && SHA256_HEX_RE.test(input.payloadSha256)
-        ? input.payloadSha256
-        : await computeCanonicalSha256(sanitizedPayload);
+    const computedSha256 = await computeCanonicalSha256(sanitizedPayload);
+    if (
+      input.payloadSha256 !== undefined &&
+      (typeof input.payloadSha256 !== 'string' || input.payloadSha256 !== computedSha256)
+    ) {
+      throw new Error('Payload SHA-256 mismatch for enqueueOutboxWrite');
+    }
+    const payloadSha256 = computedSha256;
 
     const createdAtMs = resolveSyncedAtMs(input.createdAtMs);
     const payloadJson = JSON.stringify(sanitizedPayload);
@@ -1650,21 +1653,26 @@ export function createLocalSqliteAdapter(options: LocalSqliteAdapterOptions): Lo
           'DELETE FROM m12_outbox WHERE shop_id = ? AND operation_id = ?',
           [shopId, operationId],
         );
-        for (const m of validatedMappings) {
-          driver.run(
-            `INSERT OR REPLACE INTO m12_local_id_map
-             (local_id, entity_type, server_id, operation_id, mapped_at_ms)
-             VALUES (?, ?, ?, ?, ?)`,
-            [m.localId, m.entityType, m.serverId, operationId, updatedAtMs],
-          );
+        const removed = del.changes > 0;
+        let mappingsRecorded = 0;
+        if (removed) {
+          for (const m of validatedMappings) {
+            driver.run(
+              `INSERT OR REPLACE INTO m12_local_id_map
+               (local_id, entity_type, server_id, operation_id, mapped_at_ms)
+               VALUES (?, ?, ?, ?, ?)`,
+              [m.localId, m.entityType, m.serverId, operationId, updatedAtMs],
+            );
+            mappingsRecorded += 1;
+          }
         }
         driver.exec('COMMIT');
         return {
           operationId,
           status: 'synced',
-          removed: del.changes > 0,
+          removed,
           updated: false,
-          mappingsRecorded: validatedMappings.length,
+          mappingsRecorded,
         };
       }
 

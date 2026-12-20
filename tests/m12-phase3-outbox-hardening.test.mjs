@@ -269,27 +269,40 @@ test('P3-T1 RED/GREEN: interrupted syncing items recover safely to queued with i
   assert.deepEqual(sentIds, [strandedOpA]);
 
   // 3. Dependency hold: child op with dependsOnOperationId must NOT fire when parent hits 409 Conflict
+  //    Force child UUID < parent UUID on the exact same timestamp to verify multi-pass topological replay!
   failNextParent = true;
-  const parent = await engineA.enqueue({
+  const parentId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  const childId = '00000000-0000-4000-8000-000000000001';
+  await db.enqueueOutbox({
+    operationId: parentId,
+    shopId: SHOP_A,
     endpoint: '/api/owner/parties',
     method: 'POST',
-    payload: { kind: 'parent', name: 'Rahim Hardware' },
+    payload: { operationId: parentId, kind: 'parent', name: 'Rahim Hardware' },
+    createdAtMs: 5000,
+    status: 'queued',
+    retryCount: 0,
   });
-  const child = await engineA.enqueue({
+  await db.enqueueOutbox({
+    operationId: childId,
+    shopId: SHOP_A,
+    dependsOnOperationId: parentId,
     endpoint: '/api/owner/v2/sales',
     method: 'POST',
-    dependsOnOperationId: parent.operationId,
-    payload: { kind: 'child', total: 3500 },
+    payload: { operationId: childId, kind: 'child', total: 3500 },
+    createdAtMs: 5000,
+    status: 'queued',
+    retryCount: 0,
   });
 
   const conflictSync = await engineA.syncNow();
   assert.equal(conflictSync.conflictCount, 1);
   assert.equal(conflictSync.syncedCount, 0);
-  assert.deepEqual(sentIds, [strandedOpA, parent.operationId], 'Child op must NOT be dispatched while parent is in conflict');
+  assert.deepEqual(sentIds, [strandedOpA, parentId], 'Child op must NOT be dispatched while parent is in conflict');
 
-  // 4. Once parent is retried and succeeds, child op proceeds cleanly in order
+  // 4. Once parent is retried and succeeds, child op proceeds cleanly in topological order in the same sync pass
   failNextParent = false;
-  await engineA.retryConflict(parent.operationId);
-  assert.deepEqual(sentIds, [strandedOpA, parent.operationId, parent.operationId, child.operationId]);
+  await engineA.retryConflict(parentId);
+  assert.deepEqual(sentIds, [strandedOpA, parentId, parentId, childId]);
   assert.equal((await db.listOutbox({ shopId: SHOP_A })).length, 0);
 });
