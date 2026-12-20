@@ -1,7 +1,7 @@
 /**
- * M12 Phase 2 (P2-T2 / P2-T4): Main-Thread RPC Client for the Local SQLite OPFS-SAHPool Worker.
+ * M12 Phase 2 & Phase 3 (P2-T2 / P2-T4 / P3-T2): Main-Thread RPC Client for the Local SQLite OPFS-SAHPool Worker.
  *
- * - Implements the exact `LocalSqliteAdapter` interface over `postMessage`.
+ * - Implements the exact `LocalSqliteAdapter` interface (v1 shadow reads + v2 outbox/cursors/id-map) over `postMessage`.
  * - Probes `detectOpfsSahPoolSupport()` before spawning any Worker; degrades
  *   gracefully to `vfs: 'fallback-indexeddb'` without throwing into UI flows.
  * - Enforces bounded per-request timeouts (`LocalSqliteWorkerTimeoutError`),
@@ -9,13 +9,24 @@
  *   and fails closed on Worker crash (`error` event) or `close()`.
  */
 import type {
+  ApplyDeltaBatchInput,
+  ApplyDeltaBatchResult,
+  EnqueueSqliteOutboxWriteInput,
+  EnqueueSqliteOutboxWriteResult,
+  ListLocalIdMappingsOptions,
+  ListPendingOutboxOptions,
   LocalSqliteAdapter,
+  MarkSqliteOutboxResultInput,
+  MarkSqliteOutboxResultOutput,
   ShadowDashboardSummary,
   ShadowMirrorResult,
   ShadowParityResult,
   ShadowPartyRow,
   ShadowProductRow,
   ShadowReportsSummary,
+  SqliteLocalIdMappingRecord,
+  SqliteOutboxRecord,
+  SqliteSyncCursor,
 } from './local-sqlite-adapter.ts';
 import {
   buildShopSqliteFilename,
@@ -263,6 +274,38 @@ export function createLocalSqliteWorkerClient(
           error: err instanceof Error ? err.message : 'Local SQLite Worker parity check failed',
         };
       }
+    },
+
+    enqueueOutboxWrite(
+      input: EnqueueSqliteOutboxWriteInput,
+    ): Promise<EnqueueSqliteOutboxWriteResult> {
+      return invoke<EnqueueSqliteOutboxWriteResult>('enqueueOutboxWrite', { input });
+    },
+
+    listPendingOutbox(
+      opts: ListPendingOutboxOptions = {},
+    ): Promise<readonly SqliteOutboxRecord[]> {
+      return invoke<readonly SqliteOutboxRecord[]>('listPendingOutbox', { options: opts });
+    },
+
+    markOutboxResult(
+      input: MarkSqliteOutboxResultInput,
+    ): Promise<MarkSqliteOutboxResultOutput> {
+      return invoke<MarkSqliteOutboxResultOutput>('markOutboxResult', { input });
+    },
+
+    listLocalIdMappings(
+      opts: ListLocalIdMappingsOptions = {},
+    ): Promise<readonly SqliteLocalIdMappingRecord[]> {
+      return invoke<readonly SqliteLocalIdMappingRecord[]>('listLocalIdMappings', { options: opts });
+    },
+
+    getSyncCursors(): Promise<Record<string, SqliteSyncCursor>> {
+      return invoke<Record<string, SqliteSyncCursor>>('getSyncCursors');
+    },
+
+    applyDeltaBatch(input: ApplyDeltaBatchInput): Promise<ApplyDeltaBatchResult> {
+      return invoke<ApplyDeltaBatchResult>('applyDeltaBatch', { input });
     },
 
     async wipeShopData(): Promise<void> {

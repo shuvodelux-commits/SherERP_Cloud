@@ -1,14 +1,19 @@
 /**
- * M12 Phase 2 (P2-T1): Local SQLite WASM / OPFS-SAHPool Protocol & Capability Guards.
+ * M12 Phase 2 / Phase 3 (P2-T1 / P3-T2): Local SQLite WASM / OPFS-SAHPool Protocol & Capability Guards.
  *
  * - Pure Web/ES2022 module (zero Node imports, safe for Vite & Node 22 strip-types).
  * - Targets `opfs-sahpool` VFS inside a Dedicated Web Worker so Google Sign-In's
  *   `Cross-Origin-Opener-Policy: same-origin-allow-popups` stays intact (no COEP /
  *   `SharedArrayBuffer` required).
  * - Enforces strict per-shop OPFS filenames and allowlisted Worker RPC methods.
+ * - Schema v2 adds `m12_outbox`, `m12_sync_cursors`, and `m12_local_id_map` while
+ *   remaining backward-compatible with v1 RPC envelopes.
  */
 
-export const LOCAL_SQLITE_SCHEMA_VERSION = 1 as const;
+export const LOCAL_SQLITE_SCHEMA_VERSION = 2 as const;
+export const SUPPORTED_LOCAL_SQLITE_RPC_VERSIONS = Object.freeze([1, 2] as const);
+
+export type SupportedLocalSqliteRpcVersion = (typeof SUPPORTED_LOCAL_SQLITE_RPC_VERSIONS)[number];
 
 export const LOCAL_SQLITE_RPC_METHODS = Object.freeze([
   'init',
@@ -20,12 +25,24 @@ export const LOCAL_SQLITE_RPC_METHODS = Object.freeze([
   'compareShadowReadParity',
   'wipeShopData',
   'close',
+  'enqueueOutboxWrite',
+  'listPendingOutbox',
+  'markOutboxResult',
+  'getSyncCursors',
+  'applyDeltaBatch',
+  'listLocalIdMappings',
 ] as const);
 
 export type LocalSqliteRpcMethod = (typeof LOCAL_SQLITE_RPC_METHODS)[number];
 
 const RPC_METHOD_SET: ReadonlySet<string> = new Set(LOCAL_SQLITE_RPC_METHODS);
 const SHOP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/;
+
+export function isSupportedLocalSqliteRpcVersion(
+  value: unknown,
+): value is SupportedLocalSqliteRpcVersion {
+  return value === 1 || value === 2;
+}
 
 export interface OpfsCapabilityProbe {
   readonly hasWorker: boolean;
