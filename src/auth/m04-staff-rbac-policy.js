@@ -85,6 +85,13 @@ export function resolveStaffRouteRequirement(method, pathname) {
     return { ownerOnly: false, module: 'dashboard', action: 'edit' };
   }
 
+  // M12 Phase 3 Read-Only Delta Sync (POST JSON body only; per-slice RBAC enforced in route handler)
+  if (path === '/api/owner/sync/delta') {
+    return m === 'POST'
+      ? { ownerOnly: false, module: 'dashboard', action: 'view' }
+      : { ownerOnly: true, module: null, action: null };
+  }
+
   // Full Transactions V2
   if (path === '/api/owner/v2/sales') {
     return { ownerOnly: false, module: 'pos', action: isRead ? 'view' : 'add' };
