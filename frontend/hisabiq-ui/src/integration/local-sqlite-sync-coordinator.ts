@@ -1,5 +1,5 @@
 /**
- * M12 Phase 3 (P3-T3): Dependency-Aware FIFO Replay & Temp-ID Remapping Coordinator.
+ * M12 Phase 3 & Phase 4 (P3-T3 / P4-T3): Dependency-Aware FIFO Replay & Temp-ID Remapping Coordinator.
  *
  * - Pure Web/ES2022 TypeScript module (zero Node imports, safe for Vite & Node 22 strip-types).
  * - Runs over any `LocalSqliteAdapter` (direct `node:sqlite` in CI or Dedicated OPFS-SAHPool
@@ -8,13 +8,17 @@
  *   references (`__m12LocalRef`, stripped strictly before HTTP dispatch so backend strict
  *   field allowlists never see unknown keys).
  * - Recovers crash-stranded `'syncing'` rows, replays in multi-pass topological FIFO order,
- *   captures authoritative server IDs into `m12_local_id_map`, rewrites dependent child
- *   payloads on allowlisted ID reference fields only, holds dependent children behind
- *   conflicted parents, and fails closed locally if an orphaned unmapped temp ID is detected.
+ *   captures authoritative server IDs into `m12_local_id_map`, loads newest mappings first
+ *   (DESC) so long-lived sessions past 500 records never miss recent temp IDs, rewrites
+ *   dependent child payloads on allowlisted ID reference fields only, holds dependent children
+ *   behind conflicted parents, fails closed locally on orphaned unmapped temp IDs, and safely
+ *   prunes settled `m12_local_id_map` entries once `m12_outbox` is completely drained.
  */
 import type {
   EnqueueSqliteOutboxWriteResult,
   LocalSqliteAdapter,
+  PruneLocalIdMappingsOptions,
+  PruneLocalIdMappingsResult,
   SqliteEntityType,
   SqliteLocalIdMappingInput,
   SqliteOptimisticProjection,
@@ -24,6 +28,9 @@ import {
   generateOperationId,
   isOfflineBlockedEndpoint,
 } from './shererp-offline-sync.ts';
+
+export const DEFAULT_MAX_RETAINED_ID_MAPPINGS = 200;
+export const DEFAULT_ID_MAPPING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 const LOCAL_TEMP_ID_RE = /^(?:TMP|tmp|LOCAL|local)-[A-Za-z0-9_-]{1,58}$/;
 const SAFE_SERVER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -139,6 +146,9 @@ export interface CreateLocalSqliteSyncCoordinatorOptions {
   readonly adapter: LocalSqliteAdapter;
   readonly fetchImpl?: typeof fetch;
   readonly isOnline?: () => boolean;
+  readonly maxRetainedIdMappings?: number;
+  readonly idMappingMaxAgeMs?: number;
+  readonly now?: () => number;
 }
 
 export interface LocalSqliteSyncCoordinator {
@@ -154,6 +164,9 @@ export interface LocalSqliteSyncCoordinator {
     operationId: string,
     options?: { readonly cascadeDependents?: boolean },
   ): Promise<DismissConflictResult>;
+  pruneSettledIdMappings(
+    options?: PruneLocalIdMappingsOptions,
+  ): Promise<PruneLocalIdMappingsResult>;
 }
 
 function asPlainObject(value: unknown): Record<string, unknown> | null {
@@ -430,6 +443,19 @@ export function createLocalSqliteSyncCoordinator(
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   const checkOnline =
     options.isOnline ?? (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
+  const maxRetainedIdMappings =
+    typeof options.maxRetainedIdMappings === 'number' &&
+    Number.isInteger(options.maxRetainedIdMappings) &&
+    options.maxRetainedIdMappings >= 0
+      ? options.maxRetainedIdMappings
+      : DEFAULT_MAX_RETAINED_ID_MAPPINGS;
+  const idMappingMaxAgeMs =
+    typeof options.idMappingMaxAgeMs === 'number' &&
+    Number.isFinite(options.idMappingMaxAgeMs) &&
+    options.idMappingMaxAgeMs >= 0
+      ? Math.trunc(options.idMappingMaxAgeMs)
+      : DEFAULT_ID_MAPPING_MAX_AGE_MS;
+  const nowFn = options.now ?? (() => Date.now());
 
   const listeners = new Set<() => void>();
   let syncPromise: Promise<CoordinatorSyncRunResult> | null = null;
@@ -455,7 +481,7 @@ export function createLocalSqliteSyncCoordinator(
   }
 
   async function loadIdMap(): Promise<Map<string, string>> {
-    const rows = await adapter.listLocalIdMappings({ limit: 500 });
+    const rows = await adapter.listLocalIdMappings({ limit: 500, order: 'desc' });
     const map = new Map<string, string>();
     for (const row of rows) {
       map.set(row.localId, row.serverId);
@@ -635,7 +661,7 @@ export function createLocalSqliteSyncCoordinator(
             status: 'conflict',
             incrementRetry: true,
             lastError: `Unresolved local reference (${missingList}); parent record must sync before this entry can be sent.`,
-            updatedAtMs: Date.now(),
+            updatedAtMs: nowFn(),
           });
           conflictCount += 1;
           continue;
@@ -644,7 +670,7 @@ export function createLocalSqliteSyncCoordinator(
         await adapter.markOutboxResult({
           operationId: item.operationId,
           status: 'syncing',
-          updatedAtMs: Date.now(),
+          updatedAtMs: nowFn(),
         });
 
         let res: Response;
@@ -662,7 +688,7 @@ export function createLocalSqliteSyncCoordinator(
             status: 'queued',
             incrementRetry: true,
             lastError: message,
-            updatedAtMs: Date.now(),
+            updatedAtMs: nowFn(),
           });
           failedCount += 1;
           emit({ isOnline: false, lastError: message });
@@ -677,7 +703,7 @@ export function createLocalSqliteSyncCoordinator(
             status: 'queued',
             incrementRetry: false,
             lastError: message,
-            updatedAtMs: Date.now(),
+            updatedAtMs: nowFn(),
           });
           pausedForAuth = true;
           emit({ pausedForAuth: true, lastError: message });
@@ -696,7 +722,7 @@ export function createLocalSqliteSyncCoordinator(
           const marked = await adapter.markOutboxResult({
             operationId: item.operationId,
             status: 'synced',
-            updatedAtMs: Date.now(),
+            updatedAtMs: nowFn(),
             idMappings,
           });
           for (const mapping of idMappings) {
@@ -718,7 +744,7 @@ export function createLocalSqliteSyncCoordinator(
             status: 'conflict',
             incrementRetry: true,
             lastError: reason,
-            updatedAtMs: Date.now(),
+            updatedAtMs: nowFn(),
           });
           conflictCount += 1;
           continue;
@@ -731,7 +757,7 @@ export function createLocalSqliteSyncCoordinator(
           status: 'failed',
           incrementRetry: true,
           lastError: reason,
-          updatedAtMs: Date.now(),
+          updatedAtMs: nowFn(),
         });
         failedCount += 1;
         emit({ lastError: reason });
@@ -742,11 +768,24 @@ export function createLocalSqliteSyncCoordinator(
       if (!progressed) break;
     }
 
+    if (syncedCount > 0 && typeof adapter.pruneLocalIdMappings === 'function') {
+      const olderThanMs = Math.max(0, nowFn() - idMappingMaxAgeMs);
+      try {
+        await adapter.pruneLocalIdMappings({
+          maxEntries: maxRetainedIdMappings,
+          olderThanMs,
+          requireEmptyOutbox: true,
+        });
+      } catch {
+        // Non-fatal: outbox already synced; pruning will retry after next drain
+      }
+    }
+
     const latestSnap = await refreshFromAdapter();
     emit({
       syncing: false,
       pausedForAuth,
-      lastSyncedAtMs: syncedCount > 0 ? Date.now() : latestSnap.lastSyncedAtMs,
+      lastSyncedAtMs: syncedCount > 0 ? nowFn() : latestSnap.lastSyncedAtMs,
     });
 
     return {
@@ -778,7 +817,7 @@ export function createLocalSqliteSyncCoordinator(
       status: 'queued',
       incrementRetry: false,
       lastError: null,
-      updatedAtMs: Date.now(),
+      updatedAtMs: nowFn(),
     });
     await refreshFromAdapter();
     if (checkOnline()) {
@@ -847,7 +886,7 @@ export function createLocalSqliteSyncCoordinator(
       const res = await adapter.markOutboxResult({
         operationId: id,
         status: 'synced',
-        updatedAtMs: Date.now(),
+        updatedAtMs: nowFn(),
       });
       if (res.removed) {
         removedOperationIds.push(id);
@@ -860,6 +899,25 @@ export function createLocalSqliteSyncCoordinator(
       removedCount: removedOperationIds.length,
       removedOperationIds,
     };
+  }
+
+  async function pruneSettledIdMappings(
+    opts: PruneLocalIdMappingsOptions = {},
+  ): Promise<PruneLocalIdMappingsResult> {
+    if (typeof adapter.pruneLocalIdMappings !== 'function') {
+      return {
+        prunedCount: 0,
+        remainingCount: snapshot.idMappingCount,
+        skippedBecauseOutboxNotEmpty: false,
+      };
+    }
+    const res = await adapter.pruneLocalIdMappings({
+      maxEntries: opts.maxEntries ?? maxRetainedIdMappings,
+      olderThanMs: opts.olderThanMs ?? Math.max(0, nowFn() - idMappingMaxAgeMs),
+      requireEmptyOutbox: opts.requireEmptyOutbox !== false,
+    });
+    await refreshFromAdapter();
+    return res;
   }
 
   return {
@@ -879,5 +937,6 @@ export function createLocalSqliteSyncCoordinator(
     syncNow,
     retryConflict,
     dismissConflict,
+    pruneSettledIdMappings,
   };
 }

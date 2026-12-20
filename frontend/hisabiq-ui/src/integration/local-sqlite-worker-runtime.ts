@@ -1,5 +1,5 @@
 /**
- * M12 Phase 2 & Phase 3 (P2-T2 / P3-T2): Dedicated Web Worker RPC Runtime for Local SQLite.
+ * M12 Phase 2, Phase 3 & Phase 4 (P2-T2 / P3-T2 / P4-T3): Dedicated Web Worker RPC Runtime for Local SQLite.
  *
  * - Strictly validates incoming RPC envelopes against allowlisted methods and
  *   binds each Worker session to a single verified `shopId` (fail-closed on
@@ -19,6 +19,7 @@ import {
   type ListPendingOutboxOptions,
   type LocalSqliteAdapter,
   type MarkSqliteOutboxResultInput,
+  type PruneLocalIdMappingsOptions,
   type SqliteStatementDriver,
 } from './local-sqlite-adapter.ts';
 import {
@@ -186,6 +187,10 @@ export function createLocalSqliteWorkerHandler(
       case 'listLocalIdMappings': {
         const opts = asPlainObject(params.options) ?? {};
         return adapter.listLocalIdMappings(opts as unknown as ListLocalIdMappingsOptions);
+      }
+      case 'pruneLocalIdMappings': {
+        const opts = asPlainObject(params.options) ?? {};
+        return adapter.pruneLocalIdMappings(opts as unknown as PruneLocalIdMappingsOptions);
       }
       case 'getSyncCursors': {
         return adapter.getSyncCursors();
