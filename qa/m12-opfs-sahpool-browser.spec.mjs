@@ -601,3 +601,134 @@ test('P3-T5 Chromium E2E: default-OFF Phase 3 write-path toggle, offline POS que
     await context.close();
   }
 });
+
+test('P4-T3 Chromium E2E: live POS offline sale writes directly to Local SQLite OPFS outbox (0 IndexedDB duplicates) and auto-replays + delta-syncs on reconnect', async () => {
+  wasmRequests = [];
+  salePosts = [];
+  deltaSyncPosts = 0;
+  conflictSaleOnce = false;
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+
+  try {
+    // 1. Boot online and opt into Local SQLite mirror + Phase 3/4 offline write-path
+    await page.goto(`${baseUrl}/hisabiq`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#erp-main', { timeout: 15_000 });
+    await page.evaluate(() => { window.location.hash = '#/app/settings/offline'; });
+
+    const card = page.locator('[data-local-storage-shadow-card]');
+    await card.waitFor({ state: 'visible', timeout: 15_000 });
+    await card.locator('[data-slot="switch"]').first().click();
+    await page.locator('[data-local-storage-write-path-toggle] [data-slot="switch"]').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('[data-local-storage-write-path-toggle] [data-slot="switch"]').click();
+    await page.waitForFunction(
+      () => localStorage.getItem('hisabiq_local_sqlite_write_path_v1') === '1',
+      null,
+      { timeout: 5_000 },
+    );
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await card.waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForFunction(
+      () => (document.querySelector('[data-local-storage-shadow-card]')?.textContent || '').includes('Verified'),
+      null,
+      { timeout: 20_000 },
+    );
+
+    // 2. Open live POS, add Basin Mixer Tap (৳1,450), and set Exact Cash payment
+    await page.evaluate(() => { window.location.hash = '#/app/pos'; });
+    const posRoot = page.locator('[data-pos-compact]');
+    await posRoot.waitFor({ state: 'visible', timeout: 15_000 });
+    await posRoot.locator('button', { hasText: 'Basin Mixer Tap' }).first().click();
+    const checkout = page.locator('[data-pos-checkout]');
+    await checkout.locator('button', { hasText: 'Exact' }).click();
+
+    // 3. Go genuinely offline and complete the POS sale through the live UI review dialog
+    await context.setOffline(true);
+    await page.waitForFunction(() => navigator.onLine === false, null, { timeout: 5_000 });
+
+    await checkout.locator('[data-erp-workflow-action="complete"]').click();
+    const confirmBtn = page.locator('[role="dialog"] button', { hasText: 'Confirm sale' });
+    await confirmBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    await confirmBtn.click();
+
+    const completedDialog = page.locator('[role="dialog"]', { hasText: 'Sale completed' });
+    await completedDialog.waitFor({ state: 'visible', timeout: 10_000 });
+
+    // Zero HTTP posts while offline AND zero duplicates in IndexedDB outbox (stored in OPFS SQLite only)
+    assert.equal(salePosts.length, 0, 'Must not dispatch HTTP sale while offline');
+    const idbOutboxCount = await page.evaluate(async () => {
+      const db = await new Promise((resolveDb, rejectDb) => {
+        const req = indexedDB.open('shererp-offline-v1', 1);
+        req.onsuccess = () => resolveDb(req.result);
+        req.onerror = () => rejectDb(req.error);
+      });
+      return new Promise((resolveTx, rejectTx) => {
+        const tx = db.transaction('outbox', 'readonly');
+        const countReq = tx.objectStore('outbox').count();
+        countReq.onsuccess = () => { db.close(); resolveTx(countReq.result); };
+        countReq.onerror = () => { db.close(); rejectTx(countReq.error); };
+      });
+    });
+    assert.equal(idbOutboxCount, 0, 'Opted-in live POS offline sale must enqueue in Local SQLite OPFS without duplicating in IndexedDB');
+
+    // 4. Inspect Settings -> Offline while still offline: queued SQLite POS Sale renders cleanly
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { window.location.hash = '#/app/settings/offline'; });
+    const offlinePanel = page.locator('[data-settings-live-offline]');
+    await offlinePanel.waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForFunction(
+      () => {
+        const txt = document.querySelector('[data-settings-live-offline]')?.textContent || '';
+        return txt.includes('POS Sale') && txt.includes('1,450');
+      },
+      null,
+      { timeout: 10_000 },
+    );
+
+    const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(desktopOverflow <= 1, `Desktop 1440px live POS offline queue overflow: ${desktopOverflow}px`);
+    await captureScreenshot(page, '11-desktop-1440-m12-phase4-live-pos-offline-queue.png');
+
+    // 5. Reconnect online WITHOUT clicking Sync now -> SessionProvider auto-replays SQLite outbox + pulls delta sync
+    const saleReplayResPromise = page.waitForResponse(
+      (res) => res.url().endsWith('/api/owner/v2/sales') && res.request().method() === 'POST' && res.status() === 201,
+      { timeout: 15_000 },
+    );
+    const deltaSyncResPromise = page.waitForResponse(
+      (res) => res.url().endsWith('/api/owner/sync/delta') && res.request().method() === 'POST' && res.status() === 200,
+      { timeout: 15_000 },
+    );
+
+    await context.setOffline(false);
+    await Promise.all([saleReplayResPromise, deltaSyncResPromise]);
+
+    await page.waitForFunction(
+      () => (document.querySelector('[data-settings-live-offline]')?.textContent || '').includes('No pending offline writes'),
+      null,
+      { timeout: 15_000 },
+    );
+
+    assert.equal(salePosts.length, 1, 'Live POS offline sale must auto-replay exactly once on reconnect');
+    assert.match(
+      String(salePosts[0].operationId || ''),
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      'Replayed live POS sale must carry strict RFC 4122 UUID-v4 operationId',
+    );
+    assert.equal(salePosts[0].total, 1450);
+    assert.equal(salePosts[0].items?.[0]?.productId, 'PRD-000002');
+    assert.ok(deltaSyncPosts >= 1, 'Auto-reconnect must trigger POST /api/owner/sync/delta after SQLite outbox replay');
+
+    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join(' | ')}`);
+  } finally {
+    await context.close();
+  }
+});
