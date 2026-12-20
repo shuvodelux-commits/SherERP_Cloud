@@ -1,11 +1,14 @@
 /**
- * SherERP Offline Sync Engine & Safety Guardrails (M12 Phase 3 / P3-T1 Hardened).
+ * SherERP Offline Sync Engine & Safety Guardrails (M12 Phase 3 & Phase 4 Hardened).
  * - Blocks irreversible/accounting-critical writes while offline (Delete Engine, Edit Engine,
  *   Close Cash Session, Settings, Roles, Users).
  * - Generates strict RFC 4122 lowercase UUID-v4 `operationId`s (36 chars) compatible with
  *   every strict D1 receipt table and V2 endpoint.
  * - Scopes outbox reads, writes, conflicts, and recovery per `shopId` with canonical
  *   `payloadSha256` intent digests and duplicate-ID conflict detection.
+ * - Supports opt-in dependency-inverted delegation to the Local SQLite OPFS write-path
+ *   (`sqliteEnqueue` / `setSqliteEnqueueDelegate`) with automatic fallback to IndexedDB
+ *   when default-OFF or unavailable, without circular imports or duplicate writes.
  * - Recovers outbox records interrupted mid-flight in `'syncing'` back to `'queued'` while
  *   preserving the exact `operationId`, and holds dependent child writes behind unresolved parents
  *   (including multi-pass topological replay when parent & child share the same timestamp).
@@ -120,6 +123,33 @@ function validateExplicitOperationId(raw: string, fieldName: string): string {
   return trimmed;
 }
 
+function isNonFallbackOutboxError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return /(?:conflicting|conflict|cross-shop|online connection|blocked|invalid\s+(?:operationid|dependsonoperationid|shopid))/i.test(
+    err.message,
+  );
+}
+
+export interface SqliteOutboxEnqueueInput {
+  readonly operationId: string;
+  readonly shopId?: string;
+  readonly endpoint: `/api/owner/${string}`;
+  readonly payload: Record<string, unknown>;
+  readonly dependsOnOperationId?: string | null;
+  readonly createdAtMs?: number;
+}
+
+export interface SqliteOutboxEnqueueResult {
+  readonly backend: 'sqlite-opfs' | 'fallback-indexeddb';
+  readonly enqueued: boolean;
+  readonly duplicate?: boolean;
+  readonly operationId?: string;
+}
+
+export type SqliteOutboxEnqueueDelegate = (
+  input: SqliteOutboxEnqueueInput,
+) => Promise<SqliteOutboxEnqueueResult>;
+
 export interface OfflineSyncSnapshot {
   readonly isOnline: boolean;
   readonly syncing: boolean;
@@ -152,6 +182,7 @@ export interface SherErpOfflineSyncOptions {
   readonly fetchImpl?: typeof fetch;
   readonly isOnline?: () => boolean;
   readonly shopId?: string;
+  readonly sqliteEnqueue?: SqliteOutboxEnqueueDelegate | null;
 }
 
 async function readErrorMessage(res: Response): Promise<string> {
@@ -171,6 +202,7 @@ export class SherErpOfflineSyncEngine {
   private readonly checkOnline: () => boolean;
   private readonly listeners = new Set<() => void>();
   private activeShopId: string | null;
+  private sqliteEnqueueDelegate: SqliteOutboxEnqueueDelegate | null;
   private syncPromise: Promise<SyncRunResult> | null = null;
   private snapshot: OfflineSyncSnapshot;
 
@@ -182,6 +214,7 @@ export class SherErpOfflineSyncEngine {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.checkOnline = options.isOnline ?? (() => (typeof navigator === 'undefined' ? true : navigator.onLine !== false));
     this.activeShopId = options.shopId ?? null;
+    this.sqliteEnqueueDelegate = options.sqliteEnqueue ?? null;
     this.snapshot = {
       isOnline: this.checkOnline(),
       syncing: false,
@@ -208,6 +241,10 @@ export class SherErpOfflineSyncEngine {
       throw new Error('Invalid shopId for SherErpOfflineSyncEngine.');
     }
     this.activeShopId = shopId;
+  }
+
+  setSqliteEnqueueDelegate(delegate: SqliteOutboxEnqueueDelegate | null): void {
+    this.sqliteEnqueueDelegate = delegate;
   }
 
   private async resolveShopId(explicitShopId?: string): Promise<string | undefined> {
@@ -352,6 +389,27 @@ export class SherErpOfflineSyncEngine {
       status: 'queued',
       retryCount: 0,
     };
+
+    if (this.sqliteEnqueueDelegate) {
+      try {
+        const sqliteRes = await this.sqliteEnqueueDelegate({
+          operationId,
+          ...(shopId ? { shopId } : {}),
+          endpoint: input.endpoint,
+          payload: payloadWithOp,
+          ...(dependsOnOperationId ? { dependsOnOperationId } : {}),
+          createdAtMs: nowMs,
+        });
+        if (sqliteRes?.backend === 'sqlite-opfs' && sqliteRes.enqueued === true) {
+          return record;
+        }
+      } catch (err) {
+        if (isNonFallbackOutboxError(err)) {
+          throw err;
+        }
+      }
+    }
+
     await this.db.enqueueOutbox(record);
     await this.refreshFromDb();
     return record;

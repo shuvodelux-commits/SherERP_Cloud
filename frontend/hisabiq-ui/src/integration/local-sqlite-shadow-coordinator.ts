@@ -1,5 +1,5 @@
 /**
- * M12 Phase 2 & Phase 3 (P2-T3 / P2-T4 / P3-T5): Flag-Gated Local SQLite Shadow-Read Coordinator & Logout Wipe.
+ * M12 Phase 2, Phase 3 & Phase 4 (P2-T3 / P2-T4 / P3-T5 / P4-T2): Flag-Gated Local SQLite Shadow-Read Coordinator & Logout Wipe.
  *
  * - Default-OFF (`hisabiq_local_sqlite_shadow_v1` unset) so live UI behavior
  *   is 100% unchanged unless explicitly opted in.
@@ -8,9 +8,10 @@
  * - Uses an operation epoch counter so in-flight mirrors cancelled by logout,
  *   clear, disable, or shop switch never overwrite newer state.
  * - Exposes `getVerifiedReadClient(shopId)` for P2-T4 read-first offline
- *   hydration strictly gated on matching shopId and verified parity, and
- *   `getActiveClient(shopId)` so Phase 3 write-path shares the single
- *   OPFS-SAHPool Worker per shop without lock contention.
+ *   hydration strictly gated on matching shopId and verified parity, plus
+ *   `getActiveClient(shopId)` and `ensureActiveClient(shopId)` so Phase 3/4
+ *   write-path shares the single OPFS-SAHPool Worker per shop regardless of
+ *   whether SessionProvider or live hydration initializes first.
  * - Completely non-throwing: shadow-read mirror, parity check, clear, and
  *   logout wipe never break live ERP hydration or block sign-out.
  */
@@ -82,6 +83,7 @@ export interface LocalSqliteShadowCoordinator {
     options?: { readonly syncedAtMs?: number },
   ): Promise<ShadowReadDiagnosticsSnapshot>;
   getActiveClient(shopId: string): LocalSqliteWorkerClient | null;
+  ensureActiveClient(shopId: string): LocalSqliteWorkerClient | null;
   getVerifiedReadClient(shopId: string): LocalSqliteWorkerClient | null;
   clearMirror(): Promise<void>;
   wipeOnLogout(): Promise<void>;
@@ -355,6 +357,29 @@ export function createLocalSqliteShadowCoordinator(
     return activeClient;
   }
 
+  function ensureActiveClient(shopId: string): LocalSqliteWorkerClient | null {
+    if (!enabled) return null;
+    if (!isValidLocalSqliteShopId(shopId)) return null;
+    if (activeClient && activeShopId !== shopId) {
+      closeActiveClient();
+    }
+    if (!activeClient) {
+      const created = clientFactory({ shopId });
+      if (!created.available) {
+        try {
+          created.close();
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+      activeClient = created;
+      activeShopId = shopId;
+      initializedShopId = null;
+    }
+    return activeClient.available ? activeClient : null;
+  }
+
   function getVerifiedReadClient(shopId: string): LocalSqliteWorkerClient | null {
     if (!enabled) return null;
     if (!isValidLocalSqliteShopId(shopId)) return null;
@@ -393,6 +418,7 @@ export function createLocalSqliteShadowCoordinator(
     subscribe,
     mirrorAndVerifyBundle,
     getActiveClient,
+    ensureActiveClient,
     getVerifiedReadClient,
     clearMirror: wipeAndReset,
     wipeOnLogout: wipeAndReset,
