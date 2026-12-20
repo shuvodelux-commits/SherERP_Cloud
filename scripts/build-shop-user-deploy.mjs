@@ -39,7 +39,8 @@ const OWNER_MVP_FLAG_NAMES=Object.freeze([
   'OWNER_STAFF_LOGIN_ENABLED',
   'OWNER_STAFF_RBAC_ENABLED',
   'OWNER_HISABIQ_UI_DEFAULT_ENABLED',
-  'OWNER_R2_BACKUP_ENABLED'
+  'OWNER_R2_BACKUP_ENABLED',
+  'OWNER_DELTA_SYNC_ENABLED'
 ]);
 // Fixed codes identify a failed protected build gate without printing any
 // account, Shop, Google client, release evidence or user-supplied value.

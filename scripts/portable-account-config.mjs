@@ -351,6 +351,11 @@ export function validatePortableAccountConfig(input) {
   }
   const hostedSupportEnabled = input.hostedSupportEnabled === true;
 
+  if (input.deltaSyncEnabled !== undefined && typeof input.deltaSyncEnabled !== 'boolean') {
+    fail('PORTABLE_CONFIG_DELTA_SYNC_INVALID');
+  }
+  const deltaSyncEnabled = typeof input.deltaSyncEnabled === 'boolean' ? input.deltaSyncEnabled : undefined;
+
   let r2Backup = null;
   if (input.r2Backup !== undefined && input.r2Backup !== null) {
     if (!isPlainObject(input.r2Backup)) fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
@@ -415,6 +420,7 @@ export function validatePortableAccountConfig(input) {
     provisioningMode,
     smsProvider,
     ...(hostedSupportEnabled ? { hostedSupportEnabled: true } : {}),
+    ...(deltaSyncEnabled !== undefined ? { deltaSyncEnabled } : {}),
     ...(r2Backup ? { r2Backup } : {}),
   };
 }
@@ -568,6 +574,9 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
     PLATFORM_PILOT_MARKER: cfg.d1.pilot.marker,
     ...Object.fromEntries(PORTABLE_OWNER_ENABLED_FLAGS.map(k => [k, 'true'])),
     ...Object.fromEntries(PORTABLE_OWNER_DISABLED_FLAGS.map(k => [k, 'false'])),
+    ...(typeof cfg.deltaSyncEnabled === 'boolean'
+      ? { OWNER_DELTA_SYNC_ENABLED: cfg.deltaSyncEnabled ? 'true' : 'false' }
+      : {}),
     ...(cfg.r2Backup ? { OWNER_R2_BACKUP_ENABLED: cfg.r2Backup.enabled ? 'true' : 'false' } : {}),
     ...(cfg.r2Backup?.retentionDays !== undefined
       ? { OWNER_R2_BACKUP_RETENTION_DAYS: String(cfg.r2Backup.retentionDays) }
