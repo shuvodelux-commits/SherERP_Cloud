@@ -81,6 +81,7 @@ function extractEnabledFeatures(raw: Record<string, unknown>): string[] {
     ['staffVendorsEnabled', 'staff-vendors'],
     ['deleteEngineEnabled', 'delete-engine'],
     ['r2BackupEnabled', 'r2-backup'],
+    ['deltaSyncEnabled', 'delta-sync'],
     ['supportAuditEnabled', 'support-audit'],
   ];
   for (const [flag, feature] of flagMap) {

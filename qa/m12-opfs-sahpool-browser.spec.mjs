@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve } from 'node:path';
@@ -9,6 +9,9 @@ import { buildHisabiqReact } from '../scripts/build-hisabiq-react.mjs';
 
 const DIST_DIR = resolve('dist-owner/hisabiq');
 const SHOP_ID = '14b0d3af-fa43-4018-8882-62b7efa90276';
+const SCREENSHOT_DIR = process.env.HISABIQ_SCREENSHOT_DIR
+  ? resolve(process.env.HISABIQ_SCREENSHOT_DIR)
+  : '';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -33,10 +36,19 @@ function readProductionHisabiqCsp() {
   return parts.join('; ');
 }
 
+async function captureScreenshot(page, name) {
+  if (!SCREENSHOT_DIR) return;
+  mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: join(SCREENSHOT_DIR, name), fullPage: true });
+}
+
 let server;
 let browser;
 let baseUrl;
 let wasmRequests = [];
+let conflictSaleOnce = false;
+let salePosts = [];
+let deltaSyncPosts = 0;
 
 before(async () => {
   if (!existsSync(join(DIST_DIR, 'index.html')) || !existsSync(join(DIST_DIR, 'sw.js'))) {
@@ -67,6 +79,7 @@ before(async () => {
           returnsEditsEnabled: true,
           staffVendorsEnabled: true,
           deleteEngineEnabled: true,
+          deltaSyncEnabled: true,
         }));
         return;
       }
@@ -154,6 +167,68 @@ before(async () => {
                 ],
               },
             ],
+          },
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/v2/sales' && req.method === 'POST') {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const raw = Buffer.concat(chunks).toString('utf8');
+        let parsed = {};
+        try { parsed = JSON.parse(raw || '{}'); } catch { parsed = {}; }
+        salePosts.push(parsed);
+        if (conflictSaleOnce) {
+          conflictSaleOnce = false;
+          res.writeHead(409, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({
+            success: false,
+            message: 'Stock quantity changed on server while offline.',
+          }));
+          return;
+        }
+        res.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: { invoiceId: 'INV-2026-0999' },
+        }));
+        return;
+      }
+      if (pathname === '/api/owner/sync/delta' && req.method === 'POST') {
+        deltaSyncPosts += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({
+          success: true,
+          data: {
+            format: 'hisabiq-delta-sync-v1',
+            shopId: SHOP_ID,
+            generatedAtMs: Date.now(),
+            fullRefreshRequired: false,
+            slices: {
+              sales: {
+                mode: 'incremental',
+                cursor: 'v1:1797770000000:1',
+                watermarkMs: 1797770000000,
+                fullRefreshRequired: false,
+                upserts: [
+                  {
+                    invoiceId: 'INV-2026-0999',
+                    date: '2026-12-20',
+                    partyId: 'PTY-000001',
+                    partyName: 'Karim Traders',
+                    total: 2940,
+                    paid: 2940,
+                    due: 0,
+                    status: 'Posted',
+                  },
+                ],
+                deletes: [],
+              },
+            },
+            cursors: [
+              { slice: 'sales', cursor: 'v1:1797770000000:1', watermarkMs: 1797770000000 },
+            ],
+            deniedSlices: [],
           },
         }));
         return;
@@ -381,6 +456,122 @@ test('P2-T7 Chromium E2E: OPFS-SAHPool sqlite-wasm runs under production CSP wit
       null,
       { timeout: 10_000 },
     );
+
+    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
+    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join(' | ')}`);
+  } finally {
+    await context.close();
+  }
+});
+
+test('P3-T5 Chromium E2E: default-OFF Phase 3 write-path toggle, offline POS queue -> 409 conflict inspector -> Retry -> delta sync at 1440px & 390px', async () => {
+  wasmRequests = [];
+  salePosts = [];
+  deltaSyncPosts = 0;
+  conflictSaleOnce = true;
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  const consoleErrors = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+
+  try {
+    await page.goto(`${baseUrl}/hisabiq`, { waitUntil: 'networkidle' });
+    await page.waitForSelector('#erp-main', { timeout: 15_000 });
+    await page.evaluate(() => { window.location.hash = '#/app/settings/offline'; });
+
+    const card = page.locator('[data-local-storage-shadow-card]');
+    await card.waitFor({ state: 'visible', timeout: 15_000 });
+
+    // 1. Phase 3 write-path flag is strictly default-OFF
+    const initialFlag = await page.evaluate(() => localStorage.getItem('hisabiq_local_sqlite_write_path_v1'));
+    assert.equal(initialFlag, null, 'Phase 3 write-path flag must be default-OFF');
+
+    // 2. Opt into local mirror + Phase 3 offline write-path toggle
+    await card.locator('[data-slot="switch"]').first().click();
+    await page.locator('[data-local-storage-write-path-toggle] [data-slot="switch"]').waitFor({ state: 'visible', timeout: 5_000 });
+    await page.locator('[data-local-storage-write-path-toggle] [data-slot="switch"]').click();
+    await page.waitForFunction(
+      () => localStorage.getItem('hisabiq_local_sqlite_write_path_v1') === '1',
+      null,
+      { timeout: 5_000 },
+    );
+
+    // 3. Reload so OPFS-SAHPool initializes cleanly with Phase 3 active
+    await page.reload({ waitUntil: 'networkidle' });
+    await card.waitFor({ state: 'visible', timeout: 15_000 });
+    await page.waitForFunction(
+      () => (document.querySelector('[data-local-storage-shadow-card]')?.textContent || '').includes('Verified'),
+      null,
+      { timeout: 20_000 },
+    );
+
+    // 4. Queue an offline POS sale with strict UUID-v4 operationId directly in IndexedDB outbox while offline
+    const opId = '99999999-9999-4999-8999-999999999999';
+    await page.evaluate(async ({ operationId, shopId }) => {
+      const db = await new Promise((resolveDb, rejectDb) => {
+        const req = indexedDB.open('shererp-offline-v1', 1);
+        req.onsuccess = () => resolveDb(req.result);
+        req.onerror = () => rejectDb(req.error);
+      });
+      await new Promise((resolveTx, rejectTx) => {
+        const tx = db.transaction('outbox', 'readwrite');
+        tx.objectStore('outbox').put({
+          operationId,
+          shopId,
+          endpoint: '/api/owner/v2/sales',
+          method: 'POST',
+          payload: {
+            operationId,
+            customerName: 'Karim Traders',
+            total: 2940,
+            paid: 2940,
+          },
+          createdAtMs: Date.now(),
+          status: 'queued',
+          retryCount: 0,
+        });
+        tx.oncomplete = () => { db.close(); resolveTx(); };
+        tx.onerror = () => { db.close(); rejectTx(tx.error); };
+      });
+    }, { operationId: opId, shopId: SHOP_ID });
+
+    // Trigger Sync now -> server returns 409 Conflict -> Bilingual Conflict Inspector displays cleanly
+    await page.locator('[data-settings-live-offline] button', { hasText: 'Sync now' }).click();
+    const inspector = page.locator('[data-offline-conflict-inspector]');
+    await inspector.waitFor({ state: 'visible', timeout: 15_000 });
+
+    const inspectorText = await inspector.innerText();
+    assert.match(inspectorText, /POS Sale/);
+    assert.match(inspectorText, /Karim Traders/);
+    assert.match(inspectorText, /Stock quantity changed on server while offline/);
+    assert.doesNotMatch(inspectorText, /\/api\/owner\//, 'Conflict inspector must never show raw API paths');
+
+    // Capture 1440px desktop screenshot + verify zero horizontal overflow
+    const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(desktopOverflow <= 1, `Desktop 1440px Offline Conflict Inspector overflow: ${desktopOverflow}px`);
+    await captureScreenshot(page, '09-desktop-1440-m12-phase3-conflict-inspector.png');
+
+    // Capture 390px mobile screenshot + verify zero horizontal overflow
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(200);
+    const mobileOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(mobileOverflow <= 1, `Mobile 390px Offline Conflict Inspector overflow: ${mobileOverflow}px`);
+    await captureScreenshot(page, '10-mobile-390-m12-phase3-conflict-inspector.png');
+
+    // 5. Click Retry -> server returns 201 Created -> conflict clears & POST /api/owner/sync/delta executes
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await inspector.locator('button', { hasText: 'Retry' }).click();
+    await inspector.waitFor({ state: 'detached', timeout: 15_000 });
+
+    assert.equal(salePosts.length, 2, 'Sale must be retried with the exact original UUID-v4 operationId');
+    assert.equal(salePosts[0].operationId, opId);
+    assert.equal(salePosts[1].operationId, opId);
+    assert.ok(deltaSyncPosts >= 1, 'POST /api/owner/sync/delta must run after conflict retry succeeds');
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join(' | ')}`);

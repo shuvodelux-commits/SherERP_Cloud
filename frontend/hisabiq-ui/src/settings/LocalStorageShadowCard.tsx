@@ -13,6 +13,11 @@ import {
   setLocalSqliteShadowFlag,
   subscribeShadowReadDiagnostics,
 } from '../integration/local-sqlite-shadow-coordinator';
+import {
+  getLocalSqliteWritePathSnapshot,
+  setLocalSqliteWritePathFlag,
+  subscribeLocalSqliteWritePath,
+} from '../integration/local-sqlite-write-bridge';
 import { SettingCard, Switch } from './ui';
 
 function formatSyncTime(ms: number | null): string {
@@ -35,6 +40,7 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
   const { text } = useUiCopy();
   const toggleId = useId();
   const cutoverToggleId = useId();
+  const writePathToggleId = useId();
   const [clearing, setClearing] = useState(false);
   const diag = useSyncExternalStore(
     subscribeShadowReadDiagnostics,
@@ -45,6 +51,11 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
     subscribeLocalSqliteReadCutover,
     getLocalSqliteReadCutoverSnapshot,
     getLocalSqliteReadCutoverSnapshot,
+  );
+  const writePath = useSyncExternalStore(
+    subscribeLocalSqliteWritePath,
+    getLocalSqliteWritePathSnapshot,
+    getLocalSqliteWritePathSnapshot,
   );
 
   const handleClear = async () => {
@@ -170,6 +181,37 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
           </div>
         )}
 
+        {diag.enabled && diag.status !== 'fallback' && (
+          <div
+            data-local-storage-write-path-toggle=""
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-background/60 px-3 py-2.5"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <label htmlFor={writePathToggleId} className="block text-[13px] font-medium text-ink">
+                {text('Use local offline queue & fast sync', 'অফলাইন লোকাল কিউ ও দ্রুত সিঙ্ক চালু করুন')}
+              </label>
+              <p className="text-xs text-ink-500">
+                {writePath.writePathEnabled && writePath.lastDeltaAtMs
+                  ? text(
+                      `Syncs only recent changes on reconnect · Last quick sync ${formatSyncTime(writePath.lastDeltaAtMs)}.`,
+                      `সংযোগ ফিরলে কেবল সাম্প্রতিক পরিবর্তন সিঙ্ক হয় · সর্বশেষ দ্রুত সিঙ্ক ${formatSyncTime(writePath.lastDeltaAtMs)}।`,
+                    )
+                  : text(
+                      'Saves offline entries in strict order and syncs only recent changes when internet returns.',
+                      'অফলাইন এন্ট্রি সঠিক ক্রমে সংরক্ষণ করে এবং ইন্টারনেট ফিরলে কেবল সাম্প্রতিক পরিবর্তন সিঙ্ক করে।',
+                    )}
+              </p>
+            </div>
+            <Switch
+              id={writePathToggleId}
+              checked={writePath.writePathEnabled}
+              disabled={!canManage}
+              aria-label={text('Use local offline queue & fast sync', 'অফলাইন লোকাল কিউ ও দ্রুত সিঙ্ক চালু করুন')}
+              onCheckedChange={(checked) => setLocalSqliteWritePathFlag(checked)}
+            />
+          </div>
+        )}
+
         {diag.enabled && diag.status === 'fallback' && (
           <p className="flex items-start gap-2 rounded-lg border border-border bg-ink-50/60 p-3 text-xs text-ink-600">
             <HardDrive className="mt-0.5 size-4 shrink-0 text-ink-500" aria-hidden="true" />
@@ -230,7 +272,7 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
                 <button
                   type="button"
                   data-local-storage-shadow-clear=""
-                  disabled={clearing}
+                  disabled={clearing || writePath.pendingCount > 0}
                   onClick={() => void handleClear()}
                   className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-ink-600 transition-colors hover:bg-ink-50 hover:text-ink disabled:opacity-50"
                 >
