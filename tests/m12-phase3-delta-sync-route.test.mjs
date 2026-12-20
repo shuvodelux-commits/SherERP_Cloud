@@ -151,6 +151,16 @@ test('P3-T4 RED/GREEN: readOwnerDeltaSyncBatch runs read-only SELECTs over real 
   sqlite.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run('Invoice Logo Data URI', 'data:image/png;base64,AAA');
   sqlite.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run('apiSecretToken', 'MUST_NEVER_LEAK');
 
+  // 0. Explicit empty slices array MUST return empty slices/cursors fail-closed (never default to all slices!)
+  const emptyBatch = await readOwnerDeltaSyncBatch(scope.shopDb, {
+    shopId: scope.shopId,
+    slices: [],
+    nowMs: 1797750005000,
+  });
+  assert.deepEqual(emptyBatch.slices, {});
+  assert.deepEqual(emptyBatch.cursors, []);
+  assert.equal(emptyBatch.fullRefreshRequired, false);
+
   // 1. Initial delta sync (no cursors) returns seeded rows and advances cursors
   const batch1 = await readOwnerDeltaSyncBatch(scope.shopDb, {
     shopId: scope.shopId,
@@ -260,7 +270,7 @@ test('P3-T4 RED/GREEN: readOwnerDeltaSyncBatch runs read-only SELECTs over real 
   assert.deepEqual(tablesAfter, tablesBefore);
 });
 
-test('P3-T4 RED/GREEN: POST /api/owner/sync/delta enforces default-OFF flag, 401 auth, strict JSON body allowlist, per-slice Staff RBAC filtering, and fail-closed fullRefreshRequired on invalid cursor or missing V2 tables', async (t) => {
+test('P3-T4 RED/GREEN: POST /api/owner/sync/delta enforces default-OFF flag, 401 auth, strict JSON body allowlist, per-slice Staff RBAC filtering (including all-denied), and fail-closed fullRefreshRequired on invalid cursor or missing V2 tables', async (t) => {
   const { sqlite, scope, token, ownerSubject } = await openRealOwnerShopDb();
   t.after(() => sqlite.close());
   // Intentionally do NOT apply 0034 here to test pre-V2 fail-closed fullRefreshRequired!
@@ -374,6 +384,23 @@ test('P3-T4 RED/GREEN: POST /api/owner/sync/delta enforces default-OFF flag, 401
   assert.equal(Object.hasOwn(staffBody.data.slices, 'expenses'), false);
   assert.deepEqual(
     [...staffBody.data.deniedSlices].sort(),
+    ['bankAccounts', 'expenses', 'settings'],
+  );
+
+  // 5b. P3-T4-SEC-01 regression: requesting ONLY forbidden slices MUST return empty slices: {} (NEVER expand to all 7 slices!)
+  const allDeniedRes = await app.request('https://erp.test/api/owner/sync/delta', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      slices: ['bankAccounts', 'settings', 'expenses'],
+    }),
+  }, enabledEnv);
+  assert.equal(allDeniedRes.status, 200);
+  const allDeniedBody = await allDeniedRes.json();
+  assert.deepEqual(allDeniedBody.data.slices, {});
+  assert.deepEqual(allDeniedBody.data.cursors, []);
+  assert.deepEqual(
+    [...allDeniedBody.data.deniedSlices].sort(),
     ['bankAccounts', 'expenses', 'settings'],
   );
 

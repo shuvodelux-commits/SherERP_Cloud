@@ -9,7 +9,8 @@
  * - Zero URL query string parsing; all parameters arrive in a strictly allowlisted
  *   JSON body (`slices`, `cursors`, `limit`) so `shopId` can never be spoofed by clients.
  * - Enforces per-slice Staff RBAC (`hasStaffModulePermission`) so restricted staff
- *   only receive slices their role can view; Owner sessions receive all requested slices.
+ *   only receive slices their role can view (including empty `slices: {}` when every
+ *   requested slice is denied); Owner sessions receive all requested slices.
  * - Strips all sensitive/credential setting keys and base64 logo blobs before response.
  * - Fails closed with `fullRefreshRequired: true` whenever a cursor is invalid/corrupt,
  *   a required table is not yet installed, or incremental changes exceed the batch cap.
@@ -337,7 +338,8 @@ export async function readOwnerDeltaSyncBatch(shopDb, {
       ? limit
       : DEFAULT_DELTA_LIMIT;
 
-  const requestedSlices = Array.isArray(slices) && slices.length > 0
+  // Respect explicit empty `slices: []` fail-closed (never expand to all slices!)
+  const requestedSlices = Array.isArray(slices)
     ? slices.filter((s) => DELTA_SYNC_SLICE_SET.has(s))
     : [...DELTA_SYNC_SLICES];
 
@@ -701,6 +703,24 @@ export function registerOwnerDeltaSyncRoutes(
         }
       }
       allowedSlices.push(slice);
+    }
+
+    if (allowedSlices.length === 0) {
+      return c.json(
+        {
+          success: true,
+          data: {
+            format: DELTA_SYNC_FORMAT,
+            shopId: ctx.scope.shopId,
+            generatedAtMs: Date.now(),
+            fullRefreshRequired: false,
+            slices: {},
+            cursors: [],
+            deniedSlices,
+          },
+        },
+        200,
+      );
     }
 
     try {
