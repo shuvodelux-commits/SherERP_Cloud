@@ -97,7 +97,7 @@ test('minting reads exactly 32 Web Crypto random bytes (not Math.random or UUID 
 });
 
 test('token primitive remains internal: no Worker routing, persistence, logs or insecure RNG',()=>{
-  const source=readFileSync(new URL('../src/auth/session-token.js',import.meta.url),'utf8');
+  const source=readFileSync(new URL('../src/auth/session-token.ts',import.meta.url),'utf8');
   assert.doesNotMatch(source,/Math\.random|Date\.now|console\.|\.prepare\(|\bfetch\(/);
   assert.match(source,/getRandomValues/);
   const registry=readFileSync(new URL('../src/rpc/registry.js',import.meta.url),'utf8');

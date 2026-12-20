@@ -1,9 +1,10 @@
 /**
- * M13 Wave 1: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
+ * M13 Waves 1–2: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
  *
  * Keeps root `package.json` / `package-lock.json` free of extra runtime type packages
  * while giving strict TypeScript modules under `src/` authoritative types for D1, R2,
- * Rate Limiters, Hono route registration, verified Owner/Staff scopes, and Cron triggers.
+ * Rate Limiters, Email/SMS notifications, Hono route registration, verified Owner/Staff
+ * scopes, Staff RBAC permissions, and Cron triggers.
  */
 
 export interface D1QueryResultLike<TRow = Record<string, unknown>> {
@@ -71,7 +72,20 @@ export interface RateLimitBindingLike {
   limit(options: { readonly key: string }): Promise<{ readonly success: boolean }>;
 }
 
-export interface OwnerWorkerEnv {
+export interface NotificationWorkerEnv {
+  readonly EMAIL_PROVIDER?: string;
+  readonly EMAIL_FROM?: string;
+  readonly EMAIL_FROM_NAME?: string;
+  readonly BREVO_API_KEY?: string;
+  readonly RESEND_API_KEY?: string;
+  readonly SMS_PROVIDER?: string;
+  readonly SMS_API_KEY?: string;
+  readonly SMS_SENDER_ID?: string;
+  readonly SMS_API_URL?: string;
+  readonly [bindingKey: string]: unknown;
+}
+
+export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly CONTROL_DB?: D1DatabaseLike;
   readonly PLATFORM_PILOT_DB?: D1DatabaseLike;
   readonly PLATFORM_PILOT_SHOP_ID?: string;
@@ -88,7 +102,6 @@ export interface OwnerWorkerEnv {
   readonly OWNER_INGRESS?: RateLimitBindingLike;
   readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
   readonly OWNER_SMS_LIMITER?: RateLimitBindingLike;
-  readonly [bindingKey: string]: unknown;
 }
 
 export interface VerifiedOwnerScope {
@@ -98,11 +111,25 @@ export interface VerifiedOwnerScope {
   readonly shopDb: D1DatabaseLike;
 }
 
+export interface StaffModulePermissionEntry {
+  readonly view?: boolean;
+  readonly add?: boolean;
+  readonly edit?: boolean;
+  readonly delete?: boolean | string;
+  readonly [action: string]: unknown;
+}
+
+export interface StaffPermissionMap {
+  readonly all?: boolean;
+  readonly [moduleKey: string]: boolean | StaffModulePermissionEntry | unknown;
+}
+
 export interface StaffSessionSnapshot {
   readonly authenticated?: boolean;
   readonly staffId?: string;
+  readonly role?: string;
   readonly roleName?: string;
-  readonly permissions?: readonly string[] | Record<string, unknown>;
+  readonly permissions?: readonly string[] | StaffPermissionMap | Record<string, unknown>;
   readonly [key: string]: unknown;
 }
 
