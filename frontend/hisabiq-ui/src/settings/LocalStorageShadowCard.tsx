@@ -14,6 +14,7 @@ import {
   subscribeShadowReadDiagnostics,
 } from '../integration/local-sqlite-shadow-coordinator';
 import {
+  detachLocalSqliteWritePathClient,
   getLocalSqliteWritePathSnapshot,
   setLocalSqliteWritePathFlag,
   subscribeLocalSqliteWritePath,
@@ -62,6 +63,7 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
     if (clearing || !canManage) return;
     setClearing(true);
     try {
+      detachLocalSqliteWritePathClient();
       await clearLocalSqliteShadowMirror();
     } finally {
       setClearing(false);
@@ -146,7 +148,10 @@ export function LocalStorageShadowCard({ canManage = true }: { readonly canManag
             checked={diag.enabled}
             disabled={!canManage}
             aria-label={text('Enable local verification mirror', 'লোকাল যাচাই মিরর চালু করুন')}
-            onCheckedChange={(checked) => setLocalSqliteShadowFlag(checked)}
+            onCheckedChange={(checked) => {
+              if (!checked) detachLocalSqliteWritePathClient();
+              setLocalSqliteShadowFlag(checked);
+            }}
           />
         </div>
 

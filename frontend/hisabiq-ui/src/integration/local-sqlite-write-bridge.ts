@@ -3,6 +3,9 @@
  *
  * - Strictly default-OFF (`hisabiq_local_sqlite_write_path_v1` unset) with zero
  *   Worker startup cost until explicitly opted in.
+ * - Shares the single shop-scoped OPFS-SAHPool Worker client with
+ *   `local-sqlite-shadow-coordinator.ts` whenever available so two Workers never
+ *   contend on `/hisabiq-opfs-sahpool` SyncAccessHandles.
  * - Automatic fallback to IndexedDB (`SherErpOfflineSyncEngine`) whenever the flag
  *   is off or `opfs-sahpool` is unavailable.
  * - Wraps `createLocalSqliteSyncCoordinator` + `POST /api/owner/sync/delta` into a
@@ -16,6 +19,7 @@ import type {
   SqliteOutboxRecord,
 } from './local-sqlite-adapter.ts';
 import { isValidLocalSqliteShopId } from './local-sqlite-protocol.ts';
+import { getBrowserLocalSqliteShadowCoordinator } from './local-sqlite-shadow-coordinator.ts';
 import {
   createLocalSqliteSyncCoordinator,
   type CoordinatorSyncRunResult,
@@ -99,6 +103,7 @@ export interface OfflineOperationDescription {
 
 export interface CreateLocalSqliteWriteBridgeOptions {
   readonly storage?: WritePathStorageLike | null;
+  readonly sharedClientResolver?: (shopId: string) => LocalSqliteWorkerClient | null;
   readonly clientFactory?: (args: { readonly shopId: string }) => LocalSqliteWorkerClient;
   readonly fetchImpl?: typeof fetch;
   readonly isOnline?: () => boolean;
@@ -118,6 +123,7 @@ export interface LocalSqliteWriteBridge {
     operationId: string,
     options?: { readonly cascadeDependents?: boolean },
   ): Promise<DismissConflictResult>;
+  detachClient(): void;
   resetOnLogout(): void;
 }
 
@@ -280,6 +286,9 @@ export function createLocalSqliteWriteBridge(
   options: CreateLocalSqliteWriteBridgeOptions = {},
 ): LocalSqliteWriteBridge {
   const storage = options.storage !== undefined ? options.storage : resolveDefaultStorage();
+  const sharedClientResolver =
+    options.sharedClientResolver ??
+    ((shopId: string) => getBrowserLocalSqliteShadowCoordinator().getActiveClient(shopId));
   const clientFactory =
     options.clientFactory ?? (({ shopId }) => createLocalSqliteWorkerClient({ shopId }));
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -290,6 +299,7 @@ export function createLocalSqliteWriteBridge(
   let snapshot: LocalSqliteWritePathSnapshot = buildResetSnapshot(enabled);
   let activeShopId: string | null = null;
   let activeClient: LocalSqliteWorkerClient | null = null;
+  let ownsActiveClient = false;
   let activeCoordinator: LocalSqliteSyncCoordinator | null = null;
   let unsubCoordinator: (() => void) | null = null;
   let lastBoundShopId: string | null = null;
@@ -338,14 +348,15 @@ export function createLocalSqliteWriteBridge(
       unsubCoordinator = null;
     }
     activeCoordinator = null;
-    if (activeClient) {
+    if (activeClient && ownsActiveClient) {
       try {
         activeClient.close();
       } catch {
         // ignore
       }
-      activeClient = null;
     }
+    activeClient = null;
+    ownsActiveClient = false;
     activeShopId = null;
   }
 
@@ -384,7 +395,14 @@ export function createLocalSqliteWriteBridge(
     if (!isValidLocalSqliteShopId(shopId)) return;
     lastBoundShopId = shopId;
     if (!enabled) return;
-    if (activeShopId === shopId && activeClient && activeCoordinator) {
+
+    const sharedClient = sharedClientResolver(shopId);
+    if (
+      activeShopId === shopId &&
+      activeClient &&
+      activeCoordinator &&
+      (!sharedClient || activeClient === sharedClient)
+    ) {
       await activeCoordinator.refreshFromAdapter().catch(() => undefined);
       syncSnapshotFromCoordinator();
       return;
@@ -393,12 +411,15 @@ export function createLocalSqliteWriteBridge(
     const myEpoch = ++bindEpoch;
     teardownActive();
 
-    const client = clientFactory({ shopId });
+    const borrowed = Boolean(sharedClient && sharedClient.available);
+    const client = borrowed ? sharedClient! : clientFactory({ shopId });
     if (!client.available) {
-      try {
-        client.close();
-      } catch {
-        // ignore
+      if (!borrowed) {
+        try {
+          client.close();
+        } catch {
+          // ignore
+        }
       }
       emit({
         writePathEnabled: enabled,
@@ -412,7 +433,7 @@ export function createLocalSqliteWriteBridge(
     try {
       await client.init();
       if (!enabled || myEpoch !== bindEpoch) {
-        client.close();
+        if (!borrowed) client.close();
         return;
       }
       const coordinator = createLocalSqliteSyncCoordinator({
@@ -422,6 +443,7 @@ export function createLocalSqliteWriteBridge(
       });
       activeShopId = shopId;
       activeClient = client;
+      ownsActiveClient = !borrowed;
       activeCoordinator = coordinator;
       unsubCoordinator = coordinator.subscribe(() => syncSnapshotFromCoordinator());
       await coordinator.init();
@@ -431,10 +453,12 @@ export function createLocalSqliteWriteBridge(
       }
       syncSnapshotFromCoordinator();
     } catch {
-      try {
-        client.close();
-      } catch {
-        // ignore
+      if (!borrowed) {
+        try {
+          client.close();
+        } catch {
+          // ignore
+        }
       }
       if (myEpoch === bindEpoch) {
         teardownActive();
@@ -469,9 +493,21 @@ export function createLocalSqliteWriteBridge(
   }
 
   async function pullDeltaSync(): Promise<DeltaSyncPullResult> {
-    if (!enabled || !activeClient?.available || !checkOnline()) {
+    if (!enabled || !checkOnline()) {
       return {
         mode: enabled ? 'idle' : 'disabled',
+        fullRefreshRequired: false,
+        upsertedCount: 0,
+        deletedCount: 0,
+        cursorsUpdated: 0,
+      };
+    }
+    if (!activeClient?.available && lastBoundShopId) {
+      await bindShop(lastBoundShopId);
+    }
+    if (!activeClient?.available) {
+      return {
+        mode: 'idle',
         fullRefreshRequired: false,
         upsertedCount: 0,
         deletedCount: 0,
@@ -568,7 +604,22 @@ export function createLocalSqliteWriteBridge(
   async function syncNow(
     opts: { readonly pullDelta?: boolean } = {},
   ): Promise<BridgeSyncRunResult> {
-    if (!enabled || !activeCoordinator || !activeClient?.available) {
+    if (!enabled) {
+      return {
+        syncedCount: 0,
+        conflictCount: 0,
+        failedCount: 0,
+        blockedCount: 0,
+        remappedOperationCount: 0,
+        mappingsRecorded: 0,
+        pausedForAuth: false,
+        delta: null,
+      };
+    }
+    if ((!activeCoordinator || !activeClient?.available) && lastBoundShopId) {
+      await bindShop(lastBoundShopId);
+    }
+    if (!activeCoordinator || !activeClient?.available) {
       return {
         syncedCount: 0,
         conflictCount: 0,
@@ -621,6 +672,19 @@ export function createLocalSqliteWriteBridge(
     return res;
   }
 
+  function detachClient(): void {
+    bindEpoch += 1;
+    teardownActive();
+    snapshot = buildResetSnapshot(enabled);
+    for (const fn of listeners) {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   function resetOnLogout(): void {
     bindEpoch += 1;
     lastBoundShopId = null;
@@ -651,6 +715,7 @@ export function createLocalSqliteWriteBridge(
     pullDeltaSync,
     retryConflict,
     dismissConflict,
+    detachClient,
     resetOnLogout,
   };
 }
@@ -711,6 +776,10 @@ export function dismissLocalSqliteConflict(
   options?: { readonly cascadeDependents?: boolean },
 ): Promise<DismissConflictResult> {
   return getBrowserLocalSqliteWriteBridge().dismissConflict(operationId, options);
+}
+
+export function detachLocalSqliteWritePathClient(): void {
+  getBrowserLocalSqliteWriteBridge().detachClient();
 }
 
 export function resetLocalSqliteWritePathOnLogout(): void {

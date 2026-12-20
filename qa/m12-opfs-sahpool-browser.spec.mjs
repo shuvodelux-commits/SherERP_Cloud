@@ -501,7 +501,7 @@ test('P3-T5 Chromium E2E: default-OFF Phase 3 write-path toggle, offline POS que
       { timeout: 5_000 },
     );
 
-    // 3. Reload so OPFS-SAHPool initializes cleanly with Phase 3 active
+    // 3. Reload so OPFS-SAHPool initializes cleanly with Phase 3 sharing the single OPFS Worker
     await page.reload({ waitUntil: 'networkidle' });
     await card.waitFor({ state: 'visible', timeout: 15_000 });
     await page.waitForFunction(
@@ -563,10 +563,25 @@ test('P3-T5 Chromium E2E: default-OFF Phase 3 write-path toggle, offline POS que
     assert.ok(mobileOverflow <= 1, `Mobile 390px Offline Conflict Inspector overflow: ${mobileOverflow}px`);
     await captureScreenshot(page, '10-mobile-390-m12-phase3-conflict-inspector.png');
 
-    // 5. Click Retry -> server returns 201 Created -> conflict clears & POST /api/owner/sync/delta executes
+    // 5. Click Retry -> await both the 201 retry response AND the post-retry POST /api/owner/sync/delta response
     await page.setViewportSize({ width: 1440, height: 900 });
+    const retrySaleResPromise = page.waitForResponse(
+      (res) => res.url().endsWith('/api/owner/v2/sales') && res.request().method() === 'POST' && res.status() === 201,
+      { timeout: 15_000 },
+    );
+    const deltaSyncResPromise = page.waitForResponse(
+      (res) => res.url().endsWith('/api/owner/sync/delta') && res.request().method() === 'POST' && res.status() === 200,
+      { timeout: 15_000 },
+    );
+
     await inspector.locator('button', { hasText: 'Retry' }).click();
+    await Promise.all([retrySaleResPromise, deltaSyncResPromise]);
     await inspector.waitFor({ state: 'detached', timeout: 15_000 });
+    await page.waitForFunction(
+      () => (document.querySelector('[data-settings-live-offline]')?.textContent || '').includes('No pending offline writes'),
+      null,
+      { timeout: 10_000 },
+    );
 
     assert.equal(salePosts.length, 2, 'Sale must be retried with the exact original UUID-v4 operationId');
     assert.equal(salePosts[0].operationId, opId);
@@ -574,7 +589,14 @@ test('P3-T5 Chromium E2E: default-OFF Phase 3 write-path toggle, offline POS que
     assert.ok(deltaSyncPosts >= 1, 'POST /api/owner/sync/delta must run after conflict retry succeeds');
 
     assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
-    assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join(' | ')}`);
+    const unexpectedConsoleErrors = consoleErrors.filter(
+      (e) => !/Failed to load resource: the server responded with a status of 409/i.test(e),
+    );
+    assert.deepEqual(
+      unexpectedConsoleErrors,
+      [],
+      `Unexpected console errors: ${unexpectedConsoleErrors.join(' | ')}`,
+    );
   } finally {
     await context.close();
   }

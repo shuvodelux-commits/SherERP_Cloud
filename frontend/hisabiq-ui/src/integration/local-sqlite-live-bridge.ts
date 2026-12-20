@@ -7,6 +7,8 @@
  *
  * Guarantees:
  * - Strictly no-op when default-OFF flags are unset (zero Worker startup cost).
+ * - Initializes the single shop-scoped OPFS-SAHPool Worker via `shadowCoordinator`
+ *   first so Phase 3 `writeBridge` shares it without dual-Worker lock contention.
  * - Coalesces duplicate `(shopId, syncedAtMs)` mirror requests when already verified.
  * - Never throws into live ERP hydration or blocks user sign-out.
  */
@@ -102,12 +104,10 @@ export function createLocalSqliteLiveBridge(
     const currentSnap = coordinator.getSnapshot();
     const shopId = typeof input?.shopId === 'string' ? input.shopId : '';
 
-    // Bind Phase 3 write-path shop lazily (strict no-op when default-OFF write-path flag is unset)
-    if (isValidLocalSqliteShopId(shopId)) {
-      void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
-    }
-
     if (!coordinator.isEnabled()) {
+      if (isValidLocalSqliteShopId(shopId)) {
+        void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
+      }
       return { status: 'disabled', deduped: false, snapshot: currentSnap };
     }
 
@@ -132,6 +132,7 @@ export function createLocalSqliteLiveBridge(
       currentSnap.shopId === shopId &&
       currentSnap.lastSyncedAtMs === syncedAtMs
     ) {
+      void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
       return {
         status: currentSnap.status,
         deduped: true,
@@ -145,6 +146,8 @@ export function createLocalSqliteLiveBridge(
         bundle,
         syncedAtMs !== undefined ? { syncedAtMs } : {},
       );
+      // Bind Phase 3 write-path AFTER shadowCoordinator initialized the single OPFS-SAHPool Worker
+      void bindLocalSqliteWritePathShop(shopId).catch(() => undefined);
       return {
         status: nextSnap.status,
         deduped: false,

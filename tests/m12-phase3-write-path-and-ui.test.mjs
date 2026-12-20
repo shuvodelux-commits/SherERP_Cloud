@@ -122,12 +122,13 @@ test('P3-T5 RED/GREEN: describeOfflineOperation produces clean bilingual human-r
   assert.equal(unknown.titleEn.includes('/api/'), false);
 });
 
-test('P3-T5 RED/GREEN: LocalSqliteWriteBridge stays default-OFF with zero Worker startup, falls back cleanly when disabled or OPFS unavailable, and persists flag', async () => {
+test('P3-T5 RED/GREEN: LocalSqliteWriteBridge stays default-OFF with zero Worker startup, falls back cleanly when disabled or OPFS unavailable, and reuses shared OPFS Worker without closing it', async (t) => {
   const storage = createMemoryStorage();
   let clientSpawned = 0;
 
   const bridge = createLocalSqliteWriteBridge({
     storage,
+    sharedClientResolver: () => null,
     clientFactory: () => {
       clientSpawned += 1;
       throw new Error('Must not spawn Worker while write-path flag is default-OFF');
@@ -149,9 +150,57 @@ test('P3-T5 RED/GREEN: LocalSqliteWriteBridge stays default-OFF with zero Worker
   assert.equal(offEnqueue.enqueued, false);
   assert.equal(clientSpawned, 0);
 
+  // Shared OPFS-SAHPool client reuse: avoids spawning a second Worker and never closes borrowed client on detach/disable
+  const sqlite = new DatabaseSync(':memory:');
+  const handler = createLocalSqliteWorkerHandler({
+    openDriver: () => createNodeSqliteDriver(sqlite),
+  });
+  t.after(() => handler.dispose());
+  const sharedTransport = createMockWorkerTransport(handler);
+  const sharedClient = createLocalSqliteWorkerClient({
+    shopId: SHOP_ID,
+    workerFactory: () => sharedTransport,
+    capabilityProbe: {
+      hasWorker: true,
+      hasStorageGetDirectory: true,
+      hasWebAssembly: true,
+      crossOriginIsolated: false,
+      isSecureContext: true,
+    },
+  });
+  t.after(() => sharedClient.close());
+
+  let closeCalls = 0;
+  const origClose = sharedClient.close.bind(sharedClient);
+  const wrappedSharedClient = {
+    ...sharedClient,
+    close() {
+      closeCalls += 1;
+      origClose();
+    },
+  };
+
+  let extraFactoryCalls = 0;
+  const sharedBridge = createLocalSqliteWriteBridge({
+    storage: createMemoryStorage(),
+    sharedClientResolver: (sid) => (sid === SHOP_ID ? wrappedSharedClient : null),
+    clientFactory: () => {
+      extraFactoryCalls += 1;
+      throw new Error('Must reuse shared Worker client instead of opening a second OPFS-SAHPool Worker');
+    },
+  });
+  sharedBridge.setEnabled(true);
+  await sharedBridge.bindShop(SHOP_ID);
+  assert.equal(extraFactoryCalls, 0);
+  assert.equal(sharedBridge.getSnapshot().active, true);
+  sharedBridge.detachClient();
+  sharedBridge.setEnabled(false);
+  assert.equal(closeCalls, 0, 'Detaching/disabling writeBridge must NEVER close a borrowed shadow Worker');
+
   // Enabling flag with unavailable OPFS degrades gracefully without throwing
   const unavailableBridge = createLocalSqliteWriteBridge({
     storage: createMemoryStorage(),
+    sharedClientResolver: () => null,
     clientFactory: ({ shopId }) =>
       createLocalSqliteWorkerClient({
         shopId,
@@ -190,6 +239,7 @@ test('P3-T5 RED/GREEN: opted-in LocalSqliteWriteBridge runs chained offline enqu
   const storage = createMemoryStorage();
   const bridge = createLocalSqliteWriteBridge({
     storage,
+    sharedClientResolver: () => null,
     isOnline: () => online,
     clientFactory: ({ shopId }) =>
       createLocalSqliteWorkerClient({
