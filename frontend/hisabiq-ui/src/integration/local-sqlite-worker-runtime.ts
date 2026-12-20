@@ -1,22 +1,30 @@
 /**
- * M12 Phase 2 (P2-T2): Dedicated Web Worker RPC Runtime for Local SQLite.
+ * M12 Phase 2 & Phase 3 (P2-T2 / P3-T2): Dedicated Web Worker RPC Runtime for Local SQLite.
  *
  * - Strictly validates incoming RPC envelopes against allowlisted methods and
  *   binds each Worker session to a single verified `shopId` (fail-closed on
  *   cross-shop requests until explicit `close`).
+ * - Accepts supported RPC schema versions (v1 & v2) while rejecting unknown versions.
  * - Serializes all requests through an internal FIFO promise chain so OPFS
  *   transactions (`BEGIN IMMEDIATE` ... `COMMIT`) never interleave or race.
  * - Closes newly opened drivers if `adapter.init()` fails (preventing OPFS
- *   SyncAccessHandle leaks) and sanitizes RPC errors.
+ *   SyncAccessHandle leaks), unlinks physical OPFS files on `wipeShopData`,
+ *   and sanitizes RPC errors.
  */
 import {
   createLocalSqliteAdapter,
+  type ApplyDeltaBatchInput,
+  type EnqueueSqliteOutboxWriteInput,
+  type ListLocalIdMappingsOptions,
+  type ListPendingOutboxOptions,
   type LocalSqliteAdapter,
+  type MarkSqliteOutboxResultInput,
   type SqliteStatementDriver,
 } from './local-sqlite-adapter.ts';
 import {
   LOCAL_SQLITE_RPC_METHODS,
   LOCAL_SQLITE_SCHEMA_VERSION,
+  isSupportedLocalSqliteRpcVersion,
   isValidLocalSqliteShopId,
   type LocalSqliteRpcMethod,
   type LocalSqliteRpcResponse,
@@ -163,6 +171,29 @@ export function createLocalSqliteWorkerHandler(
         }
         return adapter.compareShadowReadParity(bundle);
       }
+      case 'enqueueOutboxWrite': {
+        const input = asPlainObject(params.input) ?? params;
+        return adapter.enqueueOutboxWrite(input as unknown as EnqueueSqliteOutboxWriteInput);
+      }
+      case 'listPendingOutbox': {
+        const opts = asPlainObject(params.options) ?? {};
+        return adapter.listPendingOutbox(opts as unknown as ListPendingOutboxOptions);
+      }
+      case 'markOutboxResult': {
+        const input = asPlainObject(params.input) ?? params;
+        return adapter.markOutboxResult(input as unknown as MarkSqliteOutboxResultInput);
+      }
+      case 'listLocalIdMappings': {
+        const opts = asPlainObject(params.options) ?? {};
+        return adapter.listLocalIdMappings(opts as unknown as ListLocalIdMappingsOptions);
+      }
+      case 'getSyncCursors': {
+        return adapter.getSyncCursors();
+      }
+      case 'applyDeltaBatch': {
+        const input = asPlainObject(params.input) ?? params;
+        return adapter.applyDeltaBatch(input as unknown as ApplyDeltaBatchInput);
+      }
       case 'wipeShopData': {
         await adapter.wipeShopData();
         const driverToUnlink = activeDriver;
@@ -194,7 +225,7 @@ export function createLocalSqliteWorkerHandler(
         reply({ id: reqId, ok: false, error: 'Malformed Local SQLite RPC message' });
         return;
       }
-      if (msg.schemaVersion !== LOCAL_SQLITE_SCHEMA_VERSION) {
+      if (!isSupportedLocalSqliteRpcVersion(msg.schemaVersion)) {
         reply({ id: reqId, ok: false, error: 'Unsupported Local SQLite RPC schema version' });
         return;
       }

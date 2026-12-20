@@ -7,7 +7,8 @@
  * - Scopes outbox reads, writes, conflicts, and recovery per `shopId` with canonical
  *   `payloadSha256` intent digests and duplicate-ID conflict detection.
  * - Recovers outbox records interrupted mid-flight in `'syncing'` back to `'queued'` while
- *   preserving the exact `operationId`, and holds dependent child writes behind unresolved parents.
+ *   preserving the exact `operationId`, and holds dependent child writes behind unresolved parents
+ *   (including multi-pass topological replay when parent & child share the same timestamp).
  * - Replays FIFO on reconnect: removes on 200/201, pauses on 401 without dropping,
  *   marks 409/4xx conflicts explicitly for user review, retries on network/5xx errors.
  */
@@ -328,6 +329,7 @@ export class SherErpOfflineSyncEngine {
       if (
         existing.shopId === shopId &&
         existing.endpoint === input.endpoint &&
+        existingHash !== undefined &&
         existingHash === payloadSha256
       ) {
         await this.refreshFromDb();
@@ -410,81 +412,101 @@ export class SherErpOfflineSyncEngine {
     let pausedForAuth = false;
 
     const unresolvedIds = new Set(items.map(i => i.operationId));
+    const attemptedIds = new Set<string>();
+    let stopped = false;
 
-    for (const item of queue) {
-      if (!this.checkOnline()) break;
-      if (item.dependsOnOperationId && unresolvedIds.has(item.dependsOnOperationId)) {
-        continue;
-      }
+    while (!stopped && this.checkOnline()) {
+      let progressed = false;
 
-      await this.db.updateOutboxItem(item.operationId, {
-        status: 'syncing',
-        updatedAtMs: Date.now(),
-      });
+      for (const item of queue) {
+        if (!this.checkOnline()) {
+          stopped = true;
+          break;
+        }
+        if (attemptedIds.has(item.operationId)) {
+          continue;
+        }
+        if (item.dependsOnOperationId && unresolvedIds.has(item.dependsOnOperationId)) {
+          continue;
+        }
 
-      let res: Response;
-      try {
-        res = await this.fetchImpl(item.endpoint, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(item.payload),
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Network unavailable';
+        attemptedIds.add(item.operationId);
+        progressed = true;
+
         await this.db.updateOutboxItem(item.operationId, {
-          status: 'queued',
-          retryCount: item.retryCount + 1,
+          status: 'syncing',
           updatedAtMs: Date.now(),
-          lastError: message,
         });
-        failedCount += 1;
-        this.emit({ isOnline: false, lastError: message });
-        break;
-      }
 
-      if (res.status === 401 || res.status === 403) {
-        const message = 'Session expired. Sign in again to resume syncing.';
-        await this.db.updateOutboxItem(item.operationId, {
-          status: 'queued',
-          updatedAtMs: Date.now(),
-          lastError: message,
-        });
-        pausedForAuth = true;
-        this.emit({ pausedForAuth: true, lastError: message });
-        break;
-      }
+        let res: Response;
+        try {
+          res = await this.fetchImpl(item.endpoint, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(item.payload),
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Network unavailable';
+          await this.db.updateOutboxItem(item.operationId, {
+            status: 'queued',
+            retryCount: item.retryCount + 1,
+            updatedAtMs: Date.now(),
+            lastError: message,
+          });
+          failedCount += 1;
+          this.emit({ isOnline: false, lastError: message });
+          stopped = true;
+          break;
+        }
 
-      if (res.ok) {
-        await this.db.removeOutboxItem(item.operationId);
-        unresolvedIds.delete(item.operationId);
-        syncedCount += 1;
-        continue;
-      }
+        if (res.status === 401 || res.status === 403) {
+          const message = 'Session expired. Sign in again to resume syncing.';
+          await this.db.updateOutboxItem(item.operationId, {
+            status: 'queued',
+            updatedAtMs: Date.now(),
+            lastError: message,
+          });
+          pausedForAuth = true;
+          this.emit({ pausedForAuth: true, lastError: message });
+          stopped = true;
+          break;
+        }
 
-      if (res.status === 409 || (res.status >= 400 && res.status < 500)) {
+        if (res.ok) {
+          await this.db.removeOutboxItem(item.operationId);
+          unresolvedIds.delete(item.operationId);
+          syncedCount += 1;
+          continue;
+        }
+
+        if (res.status === 409 || (res.status >= 400 && res.status < 500)) {
+          const reason = await readErrorMessage(res);
+          await this.db.updateOutboxItem(item.operationId, {
+            status: 'conflict',
+            retryCount: item.retryCount + 1,
+            updatedAtMs: Date.now(),
+            lastError: reason,
+          });
+          conflictCount += 1;
+          continue;
+        }
+
+        // 5xx transient server failure: keep queued and stop FIFO replay to preserve order
         const reason = await readErrorMessage(res);
         await this.db.updateOutboxItem(item.operationId, {
-          status: 'conflict',
+          status: 'failed',
           retryCount: item.retryCount + 1,
           updatedAtMs: Date.now(),
           lastError: reason,
         });
-        conflictCount += 1;
-        continue;
+        failedCount += 1;
+        this.emit({ lastError: reason });
+        stopped = true;
+        break;
       }
 
-      // 5xx transient server failure: keep queued and stop FIFO replay to preserve order
-      const reason = await readErrorMessage(res);
-      await this.db.updateOutboxItem(item.operationId, {
-        status: 'failed',
-        retryCount: item.retryCount + 1,
-        updatedAtMs: Date.now(),
-        lastError: reason,
-      });
-      failedCount += 1;
-      this.emit({ lastError: reason });
-      break;
+      if (!progressed) break;
     }
 
     const latest = await this.db.listOutbox(scopedShopId ? { shopId: scopedShopId } : undefined);
