@@ -186,6 +186,59 @@ test('M13-W8 RED/GREEN: all 7 migrated cloud auth .ts modules preserve exact fai
   assert.match(demoAccessGateTs.buildDemoSessionClearCookie(), /Max-Age=0/);
 });
 
+test('M13-W8 backlog RED/GREEN: quickLoginOwnerWithPinAndDevice fails closed before DB reads when controlDb.batch is missing (no optional chaining)', async () => {
+  let prepareCalls = 0;
+  const dbWithoutBatch = {
+    prepare() {
+      prepareCalls += 1;
+      return {
+        bind() {
+          return {
+            async first() {
+              return null;
+            },
+            async run() {
+              return { success: true };
+            },
+          };
+        },
+      };
+    },
+  };
+
+  const quickLoginRes = await trustedDevicePinTs.quickLoginOwnerWithPinAndDevice(dbWithoutBatch, {
+    mobile: '01711223344',
+    pin: '492817',
+    deviceToken: 'a'.repeat(64),
+    nowMs: 1_800_000_000_000,
+  });
+  assert.deepEqual(quickLoginRes, { authenticated: false });
+  assert.equal(prepareCalls, 0, 'quickLoginOwnerWithPinAndDevice must fail closed before calling controlDb.prepare when batch is missing');
+
+  const regRes = await trustedDevicePinTs.registerOwnerQuickPinAndDevice(dbWithoutBatch, {
+    shopId: '11111111-1111-4111-8111-111111111111',
+    ownerSubject: 'sub-1',
+    mobile: '01711223344',
+    pin: '492817',
+    nowMs: 1_800_000_000_000,
+  });
+  assert.deepEqual(regRes, { status: 'unavailable' });
+
+  const disableRes = await trustedDevicePinTs.disableOwnerQuickPin(dbWithoutBatch, {
+    shopId: '11111111-1111-4111-8111-111111111111',
+    nowMs: 1_800_000_000_000,
+  });
+  assert.deepEqual(disableRes, { status: 'invalid' });
+  assert.equal(prepareCalls, 0);
+
+  const pinSrc = readRepoFile('src/auth/m04-owner-trusted-device-pin.ts');
+  assert.doesNotMatch(
+    pinSrc,
+    /controlDb\.batch\?\./,
+    'm04-owner-trusted-device-pin.ts must guard controlDb.batch explicitly instead of using optional chaining',
+  );
+});
+
 test('M13-W8 RED/GREEN (M13-F02 & M13-F06): all 53+ backend src/**/*.ts modules pass Node 22 strip + GAS audit, and src/modules/*.ts has zero c.req.query calls', async () => {
   const tsFiles = await collectBackendTsFiles(join(ROOT, 'src'));
   assert.ok(tsFiles.length >= 53, `Expected at least 53 migrated backend .ts files, found ${tsFiles.length}`);
