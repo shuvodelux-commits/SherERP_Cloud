@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {requestSupportEditGrant} from '../../src/modules/m03-support-write-authority.js';
 import {createSupportProduct} from '../../src/db/m03-support-product-create.js';
 const S='1'.repeat(64), K='b'.repeat(64);

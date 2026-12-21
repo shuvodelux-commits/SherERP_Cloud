@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { createTestHarness, unstable_splitSqlQuery } from 'wrangler';
 import platform from '../../src/m03-private-platform-auth-worker.js';
 import { applyLocalShopMigrations, shopMigrationPlan, ownerReadyShopMigrationPlan, loadLocalShopMigrations } from '../fixtures/port-p2-local-shop-migrations.mjs';
-import { hashOpaqueSessionToken } from '../../src/auth/session-token.js';
+import { hashOpaqueSessionToken } from '../../src/auth/session-token.ts';
 
 const origin = 'https://platform.example.test';
 const issuer = 'https://accounts.google.com';

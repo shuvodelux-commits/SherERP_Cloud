@@ -347,7 +347,7 @@ test('T8 RED/GREEN: owner_delete_log unfiltered read uses idx_owner_delete_log_t
   }
 
   for (const entry of readdirSync('src/modules', { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith('.js')) continue;
+    if (!entry.isFile() || entry.name.endsWith('.d.ts') || (!entry.name.endsWith('.js') && !entry.name.endsWith('.ts'))) continue;
     const src = readFileSync(join('src/modules', entry.name), 'utf8');
     assert.doesNotMatch(
       src,

@@ -10,7 +10,7 @@ import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
 import { recordOwnerVendorEntry } from '../src/db/m03-owner-staff-vendors.js';
 import { readOwnerPartiesDirectory, readOwnerPartyDetail, readOwnerPartyRoleLedger } from '../src/db/m03-owner-parties-read.js';
 import { createOwnerParty, updateOwnerParty, searchOwnerPartyMatches } from '../src/db/m03-owner-parties-write.js';
-import { registerOwnerPartiesRoutes } from '../src/modules/m03-owner-parties-routes.js';
+import { registerOwnerPartiesRoutes } from '../src/modules/m03-owner-parties-routes.ts';
 import { normalizePartyDirectory } from '../src/ui/hisabiq/party-workspace.mjs';
 import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 

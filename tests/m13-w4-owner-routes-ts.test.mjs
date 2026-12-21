@@ -14,14 +14,6 @@ import * as importDraftsRoutesTs from '../src/modules/m05-owner-import-drafts-ro
 import * as productsMasterRoutesTs from '../src/modules/m05-owner-products-master-routes.ts';
 import * as warrantyRoutesTs from '../src/modules/m05-owner-warranty-routes.ts';
 import * as returnsEditsRoutesTs from '../src/modules/m07-owner-returns-edits-routes.ts';
-import * as partiesRoutesShim from '../src/modules/m03-owner-parties-routes.js';
-import * as quickPinRoutesShim from '../src/modules/m04-owner-quick-pin-routes.js';
-import * as staffAuthRoutesShim from '../src/modules/m04-owner-staff-auth-routes.js';
-import * as staffVendorsRoutesShim from '../src/modules/m04-owner-staff-vendors-routes.js';
-import * as importDraftsRoutesShim from '../src/modules/m05-owner-import-drafts-routes.js';
-import * as productsMasterRoutesShim from '../src/modules/m05-owner-products-master-routes.js';
-import * as warrantyRoutesShim from '../src/modules/m05-owner-warranty-routes.js';
-import * as returnsEditsRoutesShim from '../src/modules/m07-owner-returns-edits-routes.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -87,35 +79,22 @@ test('M13-W4 RED/GREEN: tsconfig.json includes all 8 Wave 4 modules and worker-e
   }
 });
 
-test('M13-W4 RED/GREEN: all 8 Wave 4 Owner HTTP route modules are migrated to erasable strict .ts with 1-line .js shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/modules/m03-owner-parties-routes', partiesRoutesTs, partiesRoutesShim],
-    ['src/modules/m04-owner-quick-pin-routes', quickPinRoutesTs, quickPinRoutesShim],
-    ['src/modules/m04-owner-staff-auth-routes', staffAuthRoutesTs, staffAuthRoutesShim],
-    ['src/modules/m04-owner-staff-vendors-routes', staffVendorsRoutesTs, staffVendorsRoutesShim],
-    ['src/modules/m05-owner-import-drafts-routes', importDraftsRoutesTs, importDraftsRoutesShim],
-    ['src/modules/m05-owner-products-master-routes', productsMasterRoutesTs, productsMasterRoutesShim],
-    ['src/modules/m05-owner-warranty-routes', warrantyRoutesTs, warrantyRoutesShim],
-    ['src/modules/m07-owner-returns-edits-routes', returnsEditsRoutesTs, returnsEditsRoutesShim],
+test('M13-W4/W1b: all 8 Wave 4 Owner HTTP route modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/modules/m03-owner-parties-routes', partiesRoutesTs],
+    ['src/modules/m04-owner-quick-pin-routes', quickPinRoutesTs],
+    ['src/modules/m04-owner-staff-auth-routes', staffAuthRoutesTs],
+    ['src/modules/m04-owner-staff-vendors-routes', staffVendorsRoutesTs],
+    ['src/modules/m05-owner-import-drafts-routes', importDraftsRoutesTs],
+    ['src/modules/m05-owner-products-master-routes', productsMasterRoutesTs],
+    ['src/modules/m05-owner-warranty-routes', warrantyRoutesTs],
+    ['src/modules/m07-owner-returns-edits-routes', returnsEditsRoutesTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 

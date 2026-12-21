@@ -1,7 +1,7 @@
 import {fenceOwnerSession,finishOwnerLogin} from './platform-owner-write-session.js';
-import {OWNER_SESSION_FRESH_SQL} from './platform-owner-session-deadline.js';
+import {OWNER_SESSION_FRESH_SQL} from './platform-owner-session-deadline.ts';
 import {verifyGoogleLoginIdToken} from './google-id-token.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

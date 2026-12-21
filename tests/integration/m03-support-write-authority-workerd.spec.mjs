@@ -3,7 +3,7 @@ import {createHmac,randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {requestSupportEditGrant,authorizeSupportWriteIntent}
   from '../../src/modules/m03-support-write-authority.js';
 

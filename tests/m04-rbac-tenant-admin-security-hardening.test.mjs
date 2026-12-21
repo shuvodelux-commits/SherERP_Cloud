@@ -6,22 +6,22 @@ import { Hono } from 'hono';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import controlCenterWorker from '../src/m03-platform-control-center-worker.js';
 import { createRealD1Adapter, openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import { createOwnerUser, resetOwnerUserPassword } from '../src/db/m03-owner-staff-vendors.js';
 import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.js';
 import {
   evaluateStaffRouteAccess,
   resolveStaffRouteRequirement,
-} from '../src/auth/m04-staff-rbac-policy.js';
-import { registerOwnerImportDraftsRoutes } from '../src/modules/m05-owner-import-drafts-routes.js';
-import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.js';
+} from '../src/auth/m04-staff-rbac-policy.ts';
+import { registerOwnerImportDraftsRoutes } from '../src/modules/m05-owner-import-drafts-routes.ts';
+import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.ts';
 import {
   freezeOwnerShop,
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
 } from '../src/auth/platform-owner-recovery.js';
-import { setPlatformShopFeatureGrant } from '../src/auth/platform-shop-entitlements.js';
-import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.js';
+import { setPlatformShopFeatureGrant } from '../src/auth/platform-shop-entitlements.ts';
+import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.ts';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 const ADMIN_ORIGIN = 'https://admin.example.test';

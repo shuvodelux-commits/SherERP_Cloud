@@ -1,4 +1,4 @@
-import { hashOpaqueSessionToken } from './session-token.js';
+import { hashOpaqueSessionToken } from './session-token.ts';
 import { prepareCurrentOwnerPlacement } from './platform-owner-sessions.js';
 import { pilotShopIdentityMatches } from './platform-shop-binding.js';
 import { matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint } from '../db/port-p2-shop-schema.js';

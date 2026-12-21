@@ -12,7 +12,7 @@ import {
   issuePlatformSuperAdminSession,revokePlatformSuperAdminSession,signOutPlatformBrowser,
   validatePlatformSuperAdminSession,
 } from './auth/platform-superadmin-session.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './auth/session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './auth/session-token.ts';
 import {PLATFORM_ADMIN_TRUSTED_SESSION_SECONDS} from './auth/platform-admin-trusted-session.js';
 import {reservePlatformShop} from './auth/platform-shop-reservations.js';
 import {pilotShopConfiguration,verifyPlatformShopBinding} from './auth/platform-shop-binding.js';

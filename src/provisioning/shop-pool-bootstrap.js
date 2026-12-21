@@ -17,7 +17,7 @@ import { runChunkedShopMigrations } from './shop-provisioning-router.js';
 import {
   BUSINESS_PROFILE_V1_KEY,
   buildInitialBusinessProfileV1,
-} from '../modules/business-type-presets.js';
+} from '../modules/business-type-presets.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

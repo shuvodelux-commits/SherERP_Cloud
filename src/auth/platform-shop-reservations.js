@@ -1,4 +1,4 @@
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.js';
 
 const UUID_V4=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

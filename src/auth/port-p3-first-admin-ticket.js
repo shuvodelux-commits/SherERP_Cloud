@@ -8,7 +8,7 @@
  *
  * No factor, session, account or recovery credential is issued here.
  */
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const ISSUER='https://accounts.google.com';

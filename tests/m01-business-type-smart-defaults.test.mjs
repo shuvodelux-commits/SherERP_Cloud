@@ -12,7 +12,7 @@ test('Business-type presets: covers Fabric & Cloth Shop, Pharmacy & Medicine, Ti
     getBusinessTypePreset,
     buildInitialBusinessProfileV1,
     normalizeHisabiqBusinessProfileV1,
-  } = await import('../src/modules/business-type-presets.js');
+  } = await import('../src/modules/business-type-presets.ts');
 
   assert.ok(BD_BUSINESS_CATEGORIES.includes('Fabric & Cloth Shop'));
   assert.ok(BD_BUSINESS_CATEGORIES.includes('Pharmacy & Medicine'));

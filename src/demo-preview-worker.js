@@ -20,8 +20,8 @@ import {
 import {
   resolveTurnstileSiteKey,
   verifyTurnstileToken,
-} from './auth/turnstile-verify.js';
-import { sendOtpEmail } from './notifications/otp-email-sender.js';
+} from './auth/turnstile-verify.ts';
+import { sendOtpEmail } from './notifications/otp-email-sender.ts';
 import { renderDemoAccessGateHtml } from './ui/demo-access-gate-page.js';
 
 const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;

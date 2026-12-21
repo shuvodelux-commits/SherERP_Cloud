@@ -196,7 +196,7 @@ export function registerOwnerAuditRecycleAlertsRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         alertKey: body.alertKey,
-        snoozeMinutes: body.snoozeMinutes ?? 0,
+        snoozeMinutes: (body.snoozeMinutes ?? 0) as number,
       })) as AlertAckResult;
       if (res.status === 'acknowledged') {
         return c.json({ success: true, data: { alertKey: res.alertKey, snoozeUntilMs: res.snoozeUntilMs } }, 200);

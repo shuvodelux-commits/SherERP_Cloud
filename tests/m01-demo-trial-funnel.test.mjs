@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { issueEmailOtp } from '../src/auth/platform-email-otp.ts';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   submitBusinessSignup,
   listBusinessSignups,

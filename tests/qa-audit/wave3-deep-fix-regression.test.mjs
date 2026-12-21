@@ -32,10 +32,10 @@ import { readOwnerPartyRoleLedger } from '../../src/db/m03-owner-parties-read.js
 import { createOwnerParty } from '../../src/db/m03-owner-parties-write.js';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.js';
-import { evaluateStaffDeleteWindow } from '../../src/auth/m04-staff-rbac-policy.js';
+import { evaluateStaffDeleteWindow } from '../../src/auth/m04-staff-rbac-policy.ts';
 import { projectProfitReport } from '../../src/modules/profit-report-read.js';
 import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';
-import { registerOwnerFullTransactionsV2Routes } from '../../src/modules/m06-owner-full-transactions-v2-routes.js';
+import { registerOwnerFullTransactionsV2Routes } from '../../src/modules/m06-owner-full-transactions-v2-routes.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

@@ -6,8 +6,8 @@ import platformControlCenterWorker from '../src/m03-platform-control-center-work
 import multiShopOwnerWorker from '../src/m03-owner-multi-shop-worker.js';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
-import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
+import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.ts';
 import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.js';
 import { createOwnerProduct } from '../src/db/m03-owner-product-create.js';
 

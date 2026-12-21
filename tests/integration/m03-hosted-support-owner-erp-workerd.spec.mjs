@@ -8,7 +8,7 @@ import {chromium} from 'playwright';
 import {buildSupportOwnerErp} from '../../scripts/build-support-owner-erp.mjs';
 import {generateHostedPilotMigrations} from '../../scripts/m03-hosted-pilot-migrations.mjs';
 import {generateHostedSupportMigration} from '../../scripts/m03-hosted-support-migration.mjs';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 const root=resolve('.');
 const origin='https://admin.fixture.workers.dev';

@@ -15,7 +15,7 @@
  * - Verifies `security_epoch` and `platform_shop_owner_access.enabled = 1` so Admin
  *   freeze or Owner recovery instantly kills all existing trusted devices and PINs.
  */
-import { createOpaqueSessionToken, hashOpaqueSessionToken } from './session-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from './session-token.ts';
 import { canonicalStaffLoginPhone } from './m04-shop-staff-session-scope.js';
 
 export const QUICK_PIN_PBKDF2_ITERATIONS = 100_000;

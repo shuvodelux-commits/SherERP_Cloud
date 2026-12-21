@@ -1,5 +1,5 @@
 import {verifyGoogleLoginIdToken} from './google-id-token.js';
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 
 const D1_NOW_MS="CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const ACTIVE_TICKET=`token_hash=? AND issued_at_ms<=${D1_NOW_MS} AND expires_at_ms>${D1_NOW_MS}

@@ -9,11 +9,11 @@ import {
   parseDeltaCursor,
   readOwnerDeltaSyncBatch,
   registerOwnerDeltaSyncRoutes,
-} from '../src/modules/m12-owner-delta-sync-routes.js';
+} from '../src/modules/m12-owner-delta-sync-routes.ts';
 import {
   evaluateStaffRouteAccess,
   resolveStaffRouteRequirement,
-} from '../src/auth/m04-staff-rbac-policy.js';
+} from '../src/auth/m04-staff-rbac-policy.ts';
 import { createLocalSqliteAdapter } from '../frontend/hisabiq-ui/src/integration/local-sqlite-adapter.ts';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 

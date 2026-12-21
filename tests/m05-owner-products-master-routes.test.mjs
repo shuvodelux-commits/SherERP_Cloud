@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.js';
+import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.ts';
 
 function createProductsDb({ allowed = true, stockMicro = 5_000_000 } = {}) {
   let currentStock = stockMicro;

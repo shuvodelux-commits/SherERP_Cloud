@@ -1,5 +1,5 @@
 import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 
 const GOOGLE_ISSUER='https://accounts.google.com';

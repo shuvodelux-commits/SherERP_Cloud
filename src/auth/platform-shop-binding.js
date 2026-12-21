@@ -1,5 +1,5 @@
 import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.js';
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 
 const UUID=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

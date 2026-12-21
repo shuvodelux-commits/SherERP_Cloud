@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import platform from '../../src/m03-private-platform-auth-worker.js';
 import {createPrivateShopProvisioner} from '../../src/m03-private-shop-provisioner-worker.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 const origin='https://platform.example.test';
 const account='0123456789abcdef0123456789abcdef';

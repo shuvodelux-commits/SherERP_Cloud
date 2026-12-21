@@ -6,7 +6,7 @@ import {createM04RealAuthCashProbe} from '../fixtures/m04-real-auth-cash-probe.m
 import {createTestHarness} from 'wrangler';
 import {createOfflinePasswordCredential,loginWithD1,validateSessionWithD1} from '../../src/auth/d1-auth-core.js';
 import {authorizeStaffReadWithD1} from '../../src/auth/d1-staff-read-gate.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 const harness=createTestHarness({workers:[{configPath:'./wrangler.m04-auth-test.jsonc'}]});
 const worker=harness.getWorker('shererp-m04-auth-workerd-local-only');

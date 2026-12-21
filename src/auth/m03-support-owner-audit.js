@@ -6,8 +6,8 @@
  * This does not create or permit a support grant; no financial data is read.
  * Its HTTP route remains default-off until a separately reviewed migration.
  */
-import {hashOpaqueSessionToken} from './session-token.js';
-import {OWNER_SESSION_FRESH_SQL} from './platform-owner-session-deadline.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
+import {OWNER_SESSION_FRESH_SQL} from './platform-owner-session-deadline.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 
 const OWNER_AUDIT_SQL=`WITH current_owner AS (

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.js';
+import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.ts';
 
 function createPcDb({ allowed = true } = {}) {
   const customers = new Map([

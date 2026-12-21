@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {INVOICE_PROFILE_KEY,normalizeInvoiceProfile,defaultInvoiceProfile}
-  from '../src/modules/m09-owner-invoice-profile.js';
+  from '../src/modules/m09-owner-invoice-profile.ts';
 
 test('normalize only the supported preview fields, without adding print authority',()=>{
   const x=defaultInvoiceProfile();

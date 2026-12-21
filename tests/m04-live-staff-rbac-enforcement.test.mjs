@@ -17,7 +17,7 @@ import {
   resolveStaffRouteRequirement,
   STAFF_SESSION_COOKIE,
   STAFF_SHOP_COOKIE,
-} from '../src/auth/m04-staff-rbac-policy.js';
+} from '../src/auth/m04-staff-rbac-policy.ts';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 const ADMIN_ORIGIN = 'https://admin.example.test';

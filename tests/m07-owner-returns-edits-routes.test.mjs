@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerReturnsEditsRoutes } from '../src/modules/m07-owner-returns-edits-routes.js';
+import { registerOwnerReturnsEditsRoutes } from '../src/modules/m07-owner-returns-edits-routes.ts';
 
 function createReDb({ allowed = true } = {}) {
   const purReturns = new Map();

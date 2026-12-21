@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   hashOwnerQuickPin,
   isAcceptableQuickPin,
@@ -26,11 +26,11 @@ import {
   OWNER_SESSION_COOKIE,
   registerOwnerQuickPinRoutes,
   TRUSTED_DEVICE_COOKIE,
-} from '../src/modules/m04-owner-quick-pin-routes.js';
+} from '../src/modules/m04-owner-quick-pin-routes.ts';
 import {
   PLATFORM_SESSION_COOKIE,
   registerPlatformSignupAdminRoutes,
-} from '../src/modules/m03-platform-signup-admin-routes.js';
+} from '../src/modules/m03-platform-signup-admin-routes.ts';
 
 async function openFullControlDbWithShop() {
   const sqlite = new DatabaseSync(':memory:');

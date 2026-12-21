@@ -6,7 +6,7 @@
  * No browser-controlled Shop ID, database name, binding or session selection.
  * Never called without the future private Worker release publication gates.
  */
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 import {prepareCurrentOwnerPlacement} from './platform-owner-sessions.js';
 import {pilotShopIdentityMatches} from './platform-shop-binding.js';
 import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../db/m03-owner-ready-shop-migrations.js';

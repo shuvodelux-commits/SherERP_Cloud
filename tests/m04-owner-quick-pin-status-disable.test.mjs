@@ -11,11 +11,11 @@ import {
   readOwnerQuickPinStatus,
   registerOwnerQuickPinAndDevice,
 } from '../src/auth/m04-owner-trusted-device-pin.js';
-import { resolveStaffRouteRequirement } from '../src/auth/m04-staff-rbac-policy.js';
+import { resolveStaffRouteRequirement } from '../src/auth/m04-staff-rbac-policy.ts';
 import {
   registerOwnerQuickPinRoutes,
   TRUSTED_DEVICE_COOKIE,
-} from '../src/modules/m04-owner-quick-pin-routes.js';
+} from '../src/modules/m04-owner-quick-pin-routes.ts';
 
 function openControlDbWithShop() {
   const sqlite = new DatabaseSync(':memory:');

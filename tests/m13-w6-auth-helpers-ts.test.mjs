@@ -11,11 +11,6 @@ import * as emailOtpTs from '../src/auth/platform-email-otp.ts';
 import * as shopEntitlementsTs from '../src/auth/platform-shop-entitlements.ts';
 import * as staffSimpleCodeTs from '../src/auth/platform-staff-simple-code.ts';
 import * as ownerSessionDeadlineTs from '../src/auth/platform-owner-session-deadline.ts';
-import * as turnstileVerifyShim from '../src/auth/turnstile-verify.js';
-import * as emailOtpShim from '../src/auth/platform-email-otp.js';
-import * as shopEntitlementsShim from '../src/auth/platform-shop-entitlements.js';
-import * as staffSimpleCodeShim from '../src/auth/platform-staff-simple-code.js';
-import * as ownerSessionDeadlineShim from '../src/auth/platform-owner-session-deadline.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -66,32 +61,19 @@ test('M13-W6 RED/GREEN: tsconfig.json includes all 5 Wave 6 auth helpers and wor
   }
 });
 
-test('M13-W6 RED/GREEN: all 5 Wave 6 auth helper modules are migrated to erasable strict .ts with 1-line .js shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/auth/turnstile-verify', turnstileVerifyTs, turnstileVerifyShim],
-    ['src/auth/platform-email-otp', emailOtpTs, emailOtpShim],
-    ['src/auth/platform-shop-entitlements', shopEntitlementsTs, shopEntitlementsShim],
-    ['src/auth/platform-staff-simple-code', staffSimpleCodeTs, staffSimpleCodeShim],
-    ['src/auth/platform-owner-session-deadline', ownerSessionDeadlineTs, ownerSessionDeadlineShim],
+test('M13-W6/W1b: all 5 Wave 6 auth helper modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/auth/turnstile-verify', turnstileVerifyTs],
+    ['src/auth/platform-email-otp', emailOtpTs],
+    ['src/auth/platform-shop-entitlements', shopEntitlementsTs],
+    ['src/auth/platform-staff-simple-code', staffSimpleCodeTs],
+    ['src/auth/platform-owner-session-deadline', ownerSessionDeadlineTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 

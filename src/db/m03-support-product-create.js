@@ -4,7 +4,7 @@
  * This module needs the separately approved Control D1 0002 and staged
  * Shop D1 0013 migration; it is NOT a production HTTP endpoint.
  */
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {validatePlatformSuperAdminSession,CURRENT_PLATFORM_ADMIN_FROM}
   from '../auth/platform-superadmin-session.js';
 import {pilotShopConfiguration,pilotShopIdentityMatches}

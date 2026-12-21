@@ -5,7 +5,7 @@ import {chromium} from 'playwright';
 import {createTestHarness, unstable_splitSqlQuery} from 'wrangler';
 import platform from '../src/m03-private-platform-auth-worker.js';
 import {applyLocalShopMigrations, shopMigrationPlan} from '../tests/fixtures/port-p2-local-shop-migrations.mjs';
-import {hashOpaqueSessionToken} from '../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../src/auth/session-token.ts';
 
 const origin='https://platform.example.test';
 const shopIdPattern=/^[0-9a-f-]{36}$/;

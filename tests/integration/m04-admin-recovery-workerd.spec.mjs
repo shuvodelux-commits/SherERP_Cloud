@@ -3,7 +3,7 @@ import {createHash,createHmac,generateKeyPairSync,randomBytes,sign} from 'node:c
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {issueAdminRecoveryCodes,beginAdminMfaRecovery,finishAdminMfaRecovery}
   from '../../src/auth/platform-admin-recovery.js';
 import {readBrowserAdminFactorRecord}

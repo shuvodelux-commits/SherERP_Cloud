@@ -250,7 +250,7 @@ test('PR 3.2 RED/GREEN: Finance enforces 9 canonical types, isolates Opening non
 });
 
 test('PR 3.2 RED/GREEN: Finance enforces person role membership, non-netting multi-person buckets, and HTTP 409 route mapping', async () => {
-  const { registerOwnerExpenseFinanceRoutes } = await import('../src/modules/m08-owner-expense-finance-routes.js');
+  const { registerOwnerExpenseFinanceRoutes } = await import('../src/modules/m08-owner-expense-finance-routes.ts');
   const h = await openRealOwnerShopDb();
   try {
     const cs = h.seedOpenCashSession();

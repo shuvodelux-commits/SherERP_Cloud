@@ -13,10 +13,10 @@
  * Every mutation enforces SQL-time `shop_identity` + `shop_owner_write_grant` authority
  * and exact integer paisa / micro-unit arithmetic.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
-import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.js';
+import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.ts';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i

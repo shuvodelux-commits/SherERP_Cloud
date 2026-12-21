@@ -4,7 +4,7 @@
  * the last active Administrator, hashes staff passwords via PBKDF2-SHA256, and
  * preserves strictly gross Vendor payable/receivable balances.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';

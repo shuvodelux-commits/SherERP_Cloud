@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 import {
   encryptSnapshotEnvelope,
   exportShopD1Snapshot,
-} from '../src/backup/r2-encrypted-backup.js';
+} from '../src/backup/r2-encrypted-backup.ts';
 import {
   parseBackupFilename,
   restoreSnapshotToLocalSqlite,

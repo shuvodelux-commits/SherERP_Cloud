@@ -9,7 +9,7 @@
  *   automatically enforces permanent per-Gmail / per-mobile category lock + lead capture when
  *   an isolated `DEMO_DB` D1 binding is attached (never touches production Shop/Control D1s).
  */
-import { canonicalGmailKey, normalizeGmail, normalizeOtpCode } from './platform-email-otp.js';
+import { canonicalGmailKey, normalizeGmail, normalizeOtpCode } from './platform-email-otp.ts';
 
 export const DEMO_SESSION_COOKIE = '__Host-hisabiq-demo-session';
 export const DEMO_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes

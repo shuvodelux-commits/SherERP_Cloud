@@ -14,14 +14,6 @@ import * as settingsRoutesTs from '../src/modules/m09-owner-settings-routes.ts';
 import * as smsRoutesTs from '../src/modules/m09-owner-sms-routes.ts';
 import * as invoiceProfileRoutesTs from '../src/modules/m09-owner-invoice-profile-routes.ts';
 import * as invoiceProfileTs from '../src/modules/m09-owner-invoice-profile.ts';
-import * as quotationsChequesRoutesShim from '../src/modules/m06-owner-quotations-cheques-routes.js';
-import * as bankCashRoutesShim from '../src/modules/m08-owner-bank-cash-routes.js';
-import * as expenseFinanceRoutesShim from '../src/modules/m08-owner-expense-finance-routes.js';
-import * as partyCounterRoutesShim from '../src/modules/m08-owner-party-counter-routes.js';
-import * as settingsRoutesShim from '../src/modules/m09-owner-settings-routes.js';
-import * as smsRoutesShim from '../src/modules/m09-owner-sms-routes.js';
-import * as invoiceProfileRoutesShim from '../src/modules/m09-owner-invoice-profile-routes.js';
-import * as invoiceProfileShim from '../src/modules/m09-owner-invoice-profile.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -80,35 +72,22 @@ test('M13-W3b RED/GREEN: tsconfig.json includes all 8 Wave 3b modules and worker
   }
 });
 
-test('M13-W3b RED/GREEN: all 8 remaining active Owner route/profile modules are migrated to erasable strict .ts with 1-line .js shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/modules/m06-owner-quotations-cheques-routes', quotationsChequesRoutesTs, quotationsChequesRoutesShim],
-    ['src/modules/m08-owner-bank-cash-routes', bankCashRoutesTs, bankCashRoutesShim],
-    ['src/modules/m08-owner-expense-finance-routes', expenseFinanceRoutesTs, expenseFinanceRoutesShim],
-    ['src/modules/m08-owner-party-counter-routes', partyCounterRoutesTs, partyCounterRoutesShim],
-    ['src/modules/m09-owner-settings-routes', settingsRoutesTs, settingsRoutesShim],
-    ['src/modules/m09-owner-sms-routes', smsRoutesTs, smsRoutesShim],
-    ['src/modules/m09-owner-invoice-profile-routes', invoiceProfileRoutesTs, invoiceProfileRoutesShim],
-    ['src/modules/m09-owner-invoice-profile', invoiceProfileTs, invoiceProfileShim],
+test('M13-W3b/W1b: all 8 remaining active Owner route/profile modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/modules/m06-owner-quotations-cheques-routes', quotationsChequesRoutesTs],
+    ['src/modules/m08-owner-bank-cash-routes', bankCashRoutesTs],
+    ['src/modules/m08-owner-expense-finance-routes', expenseFinanceRoutesTs],
+    ['src/modules/m08-owner-party-counter-routes', partyCounterRoutesTs],
+    ['src/modules/m09-owner-settings-routes', settingsRoutesTs],
+    ['src/modules/m09-owner-sms-routes', smsRoutesTs],
+    ['src/modules/m09-owner-invoice-profile-routes', invoiceProfileRoutesTs],
+    ['src/modules/m09-owner-invoice-profile', invoiceProfileTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 

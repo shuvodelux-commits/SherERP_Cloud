@@ -18,13 +18,13 @@ import {
   getSmsGatewayStatus,
   sendBangladeshSmsMessage,
   validateSafeHttpsGatewayUrl,
-} from '../src/notifications/sms-provider.js';
-import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.js';
-import { registerOwnerSmsRoutes } from '../src/modules/m09-owner-sms-routes.js';
+} from '../src/notifications/sms-provider.ts';
+import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.ts';
+import { registerOwnerSmsRoutes } from '../src/modules/m09-owner-sms-routes.ts';
 import {
   evaluateStaffRouteAccess,
   resolveStaffRouteRequirement,
-} from '../src/auth/m04-staff-rbac-policy.js';
+} from '../src/auth/m04-staff-rbac-policy.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
 import {

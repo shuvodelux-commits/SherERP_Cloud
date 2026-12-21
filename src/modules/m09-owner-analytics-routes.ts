@@ -104,7 +104,7 @@ export function registerOwnerAnalyticsRoutes(
     if (!filters) return c.json({ success: false, message: 'Invalid Day Book filters.' }, 400);
     try {
       const snap = (await loadOwnerOperationalSnapshot(ctx.scope.shopDb)) as OperationalSnapshotLike;
-      return c.json({ success: true, data: projectDayBookCompleteSnapshot(snap.daybookSnapshot, filters, true) });
+      return c.json({ success: true, data: projectDayBookCompleteSnapshot(snap.daybookSnapshot as object, filters, true) });
     } catch {
       return unavailable(c, 'Day Book transactions unavailable.');
     }

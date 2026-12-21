@@ -20,16 +20,16 @@
  */
 import { normalizeGoogleGmail } from './google-id-token.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
-import { hashOpaqueSessionToken } from './session-token.js';
+import { hashOpaqueSessionToken } from './session-token.ts';
 import { canonicalStaffLoginPhone, requestValues } from './m04-shop-staff-session-scope.js';
-import { buildShopApprovedEmail, sendPlatformEmail } from '../notifications/email-provider.js';
+import { buildShopApprovedEmail, sendPlatformEmail } from '../notifications/email-provider.ts';
 import {
   listAvailablePoolSlots,
   resolveProvisioningMode,
   resolveShopDbBinding,
 } from '../provisioning/shop-provisioning-router.js';
 import { bootstrapPoolShopDatabase } from '../provisioning/shop-pool-bootstrap.js';
-import { BD_BUSINESS_CATEGORIES } from '../modules/business-type-presets.js';
+import { BD_BUSINESS_CATEGORIES } from '../modules/business-type-presets.ts';
 
 export { BD_BUSINESS_CATEGORIES };
 

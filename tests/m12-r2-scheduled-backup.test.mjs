@@ -6,7 +6,7 @@ import {
   buildShopR2Keys,
   readEncryptedShopSnapshotFromR2,
   readShopManifestFromR2,
-} from '../src/backup/r2-encrypted-backup.js';
+} from '../src/backup/r2-encrypted-backup.ts';
 import {
   DEFAULT_R2_BACKUP_CRON,
   DEFAULT_R2_BACKUP_RETENTION_DAYS,
@@ -14,7 +14,7 @@ import {
   pruneExpiredDailySnapshotsFromR2,
   resolveBackupRetentionDays,
   runScheduledDailyR2Backups,
-} from '../src/backup/r2-scheduled-backup.js';
+} from '../src/backup/r2-scheduled-backup.ts';
 import multiShopWorker from '../src/m03-owner-multi-shop-worker.js';
 import ownerRedemptionWorker from '../src/m03-owner-redemption-worker.js';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';

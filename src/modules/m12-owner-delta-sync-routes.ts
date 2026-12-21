@@ -23,7 +23,7 @@ import type {
 } from '../types/worker-env.js';
 import { readCleanOwnerCatalog } from '../db/m03-owner-catalog-read.js';
 import { readOwnerPartiesDirectory } from '../db/m03-owner-parties-read.js';
-import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.js';
+import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
 
 export const DELTA_SYNC_FORMAT = 'hisabiq-delta-sync-v1' as const;
 export const DELTA_SYNC_SLICES = Object.freeze([

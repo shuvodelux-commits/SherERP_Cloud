@@ -14,9 +14,9 @@ import {
   exportShopD1Snapshot,
   readEncryptedShopSnapshotFromR2,
   writeEncryptedShopSnapshotToR2,
-} from '../src/backup/r2-encrypted-backup.js';
-import { pruneExpiredDailySnapshotsFromR2 } from '../src/backup/r2-scheduled-backup.js';
-import { registerOwnerR2BackupRoutes } from '../src/modules/m12-owner-r2-backup-routes.js';
+} from '../src/backup/r2-encrypted-backup.ts';
+import { pruneExpiredDailySnapshotsFromR2 } from '../src/backup/r2-scheduled-backup.ts';
+import { registerOwnerR2BackupRoutes } from '../src/modules/m12-owner-r2-backup-routes.ts';
 import { restoreSnapshotToLocalSqlite } from '../scripts/m12-decrypt-r2-backup.mjs';
 import { createOpfsSahPoolDriver } from '../frontend/hisabiq-ui/src/integration/local-sqlite-opfs-driver.ts';
 import { createLocalSqliteWorkerHandler } from '../frontend/hisabiq-ui/src/integration/local-sqlite-worker-runtime.ts';

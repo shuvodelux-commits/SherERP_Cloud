@@ -5,9 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import platformControlCenterWorker from '../src/m03-platform-control-center-worker.js';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
-import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.js';
-import { TRUSTED_DEVICE_COOKIE } from '../src/modules/m04-owner-quick-pin-routes.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
+import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.ts';
+import { TRUSTED_DEVICE_COOKIE } from '../src/modules/m04-owner-quick-pin-routes.ts';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 const ADMIN_ORIGIN = 'https://admin.example.test';

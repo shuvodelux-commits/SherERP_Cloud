@@ -19,7 +19,7 @@ import {
   readOwnerCustomerPaymentContext,
   readOwnerCounterCustomers,
 } from '../src/db/m03-owner-party-counter.js';
-import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.js';
+import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.ts';
 
 test('PR 3.3 RED/GREEN: Cash customer payment requires Open session, posts owner_cash_book (excluding discount), derives gross balance, and reconciles Close Day', async () => {
   const h = await openRealOwnerShopDb();

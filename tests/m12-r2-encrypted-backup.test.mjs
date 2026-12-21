@@ -14,12 +14,12 @@ import {
   listShopSnapshotsFromR2,
   readEncryptedShopSnapshotFromR2,
   writeEncryptedShopSnapshotToR2,
-} from '../src/backup/r2-encrypted-backup.js';
-import { registerOwnerR2BackupRoutes } from '../src/modules/m12-owner-r2-backup-routes.js';
+} from '../src/backup/r2-encrypted-backup.ts';
+import { registerOwnerR2BackupRoutes } from '../src/modules/m12-owner-r2-backup-routes.ts';
 import {
   evaluateStaffRouteAccess,
   resolveStaffRouteRequirement,
-} from '../src/auth/m04-staff-rbac-policy.js';
+} from '../src/auth/m04-staff-rbac-policy.ts';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 
 const STRONG_MASTER_KEY = 'hisabiq-phase1-test-master-key-0123456789abcdef';

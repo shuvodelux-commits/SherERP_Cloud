@@ -11,10 +11,6 @@ import * as r2EncryptedBackupTs from '../src/backup/r2-encrypted-backup.ts';
 import * as r2ScheduledBackupTs from '../src/backup/r2-scheduled-backup.ts';
 import * as m12R2RoutesTs from '../src/modules/m12-owner-r2-backup-routes.ts';
 import * as m12DeltaRoutesTs from '../src/modules/m12-owner-delta-sync-routes.ts';
-import * as r2EncryptedBackupShim from '../src/backup/r2-encrypted-backup.js';
-import * as r2ScheduledBackupShim from '../src/backup/r2-scheduled-backup.js';
-import * as m12R2RoutesShim from '../src/modules/m12-owner-r2-backup-routes.js';
-import * as m12DeltaRoutesShim from '../src/modules/m12-owner-delta-sync-routes.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -90,31 +86,18 @@ test('M13-W1 RED/GREEN: root tsconfig.json, package.json typecheck:worker, and s
   }
 });
 
-test('M13-W1 RED/GREEN: all 4 M12 backend modules are migrated to erasable strict .ts with 1-line .js forwarding shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/backup/r2-encrypted-backup', r2EncryptedBackupTs, r2EncryptedBackupShim],
-    ['src/backup/r2-scheduled-backup', r2ScheduledBackupTs, r2ScheduledBackupShim],
-    ['src/modules/m12-owner-r2-backup-routes', m12R2RoutesTs, m12R2RoutesShim],
-    ['src/modules/m12-owner-delta-sync-routes', m12DeltaRoutesTs, m12DeltaRoutesShim],
+test('M13-W1/W1b: all 4 M12 backend modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/backup/r2-encrypted-backup', r2EncryptedBackupTs],
+    ['src/backup/r2-scheduled-backup', r2ScheduledBackupTs],
+    ['src/modules/m12-owner-r2-backup-routes', m12R2RoutesTs],
+    ['src/modules/m12-owner-delta-sync-routes', m12DeltaRoutesTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 
@@ -138,14 +121,11 @@ test('M13-W1 RED/GREEN (M13-F02): every backend src/**/*.ts module strips cleanl
   assert.equal(auditRes.violations, 0);
 });
 
-test('M13-W1 RED/GREEN: local tsc --noEmit passes with zero errors when a local TypeScript compiler is present', async () => {
+test('M13-W1/W1b: pinned root typescript@5.5.4 passes tsc --noEmit unconditionally with zero errors', async () => {
+  const pkg = JSON.parse(readRepoFile('package.json'));
+  assert.equal(pkg.devDependencies?.typescript, '5.5.4', 'Root devDependencies.typescript must be pinned to 5.5.4');
   const localTsc = resolveTscCommand({ allowNpxFallback: false });
-  if (!localTsc) {
-    // Root CI (npm ci without frontend deps) has no local tsc; verify script fails closed cleanly when local-only
-    const res = await runWorkerTypecheck({ allowNpxFallback: false, silent: true });
-    assert.equal(res.skipped, true);
-    return;
-  }
+  assert.ok(localTsc, 'Local tsc binary must resolve from root node_modules/.bin/tsc');
   const res = await runWorkerTypecheck({ allowNpxFallback: false, silent: true });
   assert.equal(res.ok, true, `tsc --noEmit failed:\n${res.stderr || res.stdout}`);
   assert.equal(res.skipped, false);

@@ -16,7 +16,7 @@ import {
   saveOwnerInvoiceProfile,
   type ReadOwnerInvoiceProfileResult,
 } from './m09-owner-invoice-profile.ts';
-import { readShopEntitlementsFromControlDb } from '../auth/platform-shop-entitlements.js';
+import { readShopEntitlementsFromControlDb } from '../auth/platform-shop-entitlements.ts';
 
 interface ShopEntitlementsLike {
   readonly tableReady?: boolean;

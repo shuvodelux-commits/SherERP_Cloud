@@ -8,7 +8,7 @@ import {chromium} from 'playwright';
 import {buildOwnerFrontend} from '../scripts/build-owner-frontend.mjs';
 import {buildSourceAppShellData} from '../src/modules/source-app-shell-reader.js';
 import {defaultInvoiceProfile,normalizeInvoiceProfile}
-  from '../src/modules/m09-owner-invoice-profile.js';
+  from '../src/modules/m09-owner-invoice-profile.ts';
 
 let browser,server,temp,url;
 const shopId='22222222-2222-4222-8222-222222222222';

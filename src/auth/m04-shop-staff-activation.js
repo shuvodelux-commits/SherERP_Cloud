@@ -8,7 +8,7 @@
  * offline delivery and sets their own password with the existing PBKDF2 core.
  */
 import {AUTH_POLICY,createOfflinePasswordCredential} from './d1-auth-core.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {canonicalStaffLoginPhone,requestValues,trustedShop}
   from './m04-shop-staff-session-scope.js';
 

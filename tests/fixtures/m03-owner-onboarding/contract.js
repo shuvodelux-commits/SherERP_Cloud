@@ -1,5 +1,5 @@
 // Local D1 proof only. No request handlers, remote credentials or cloud provisioning.
-import {hashOpaqueSessionToken} from '../../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../../src/auth/session-token.ts';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const GOOGLE_ISSUER='https://accounts.google.com';

@@ -25,7 +25,7 @@ import {
   revokeOwnerTrustedDevice,
   TRUSTED_DEVICE_LIFETIME_MS,
 } from '../auth/m04-owner-trusted-device-pin.js';
-import { resolveTurnstileSiteKey } from '../auth/turnstile-verify.js';
+import { resolveTurnstileSiteKey } from '../auth/turnstile-verify.ts';
 
 export const TRUSTED_DEVICE_COOKIE = '__Host-shererp-trusted-device' as const;
 export const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session' as const;

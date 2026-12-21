@@ -7,7 +7,7 @@
  * - Exact integer paisa math; bank balance changes ONLY on Cleared (or reverses on Bounced/Returned from Cleared).
  * - Idempotent creation via `operationId`.
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
 

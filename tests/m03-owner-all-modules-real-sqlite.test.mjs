@@ -126,8 +126,8 @@ import {
   readOwnerRecordForEdit,
   updateOwnerEditableRecord,
 } from '../src/db/m03-owner-delete-engine.js';
-import { registerOwnerStaffVendorsRoutes } from '../src/modules/m04-owner-staff-vendors-routes.js';
-import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.js';
+import { registerOwnerStaffVendorsRoutes } from '../src/modules/m04-owner-staff-vendors-routes.ts';
+import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.ts';
 
 test('1. m03-owner-parties-read (#901): reads unified Suppliers + Customers from real SQLite', async () => {
   const h = await openRealOwnerShopDb();

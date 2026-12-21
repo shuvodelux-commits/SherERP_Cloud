@@ -12,7 +12,7 @@ import { planSettingsUpdate } from '../modules/settings-update-preflight.js';
 import {
   BUSINESS_PROFILE_V1_KEY,
   normalizeHisabiqBusinessProfileV1,
-} from '../modules/business-type-presets.js';
+} from '../modules/business-type-presets.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
 

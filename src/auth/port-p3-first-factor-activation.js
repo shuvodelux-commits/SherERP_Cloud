@@ -9,7 +9,7 @@
  * This module is deliberately not imported from any deployed Worker.
  */
 import {verifyGoogleLoginIdToken} from './google-id-token.js';
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const CURRENT_STEP=`CAST(${NOW}/30000 AS INTEGER)`;

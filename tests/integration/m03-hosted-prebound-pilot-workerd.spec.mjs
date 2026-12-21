@@ -13,7 +13,7 @@ import {matchesApprovedSupplierCashSchemaOverlay,
   matchesApprovedSupportProductSchemaOverlay}
   from '../../src/db/m03-approved-supplier-overlay.js';
 import {beginFirstOwnerGmailLogin} from '../../src/auth/platform-owner-gmail-login.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 const root=resolve('.');
 const origin='https://admin.fixture.workers.dev';

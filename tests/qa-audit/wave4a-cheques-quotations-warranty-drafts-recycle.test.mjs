@@ -44,8 +44,8 @@ import {
   readOwnerAuditLedger,
   readOwnerOperationalAlerts,
 } from '../../src/db/m03-owner-audit-recycle-alerts.js';
-import { registerOwnerImportDraftsRoutes } from '../../src/modules/m05-owner-import-drafts-routes.js';
-import { registerOwnerQuotationsChequesRoutes } from '../../src/modules/m06-owner-quotations-cheques-routes.js';
+import { registerOwnerImportDraftsRoutes } from '../../src/modules/m05-owner-import-drafts-routes.ts';
+import { registerOwnerQuotationsChequesRoutes } from '../../src/modules/m06-owner-quotations-cheques-routes.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0027_owner_products_bilingual_and_units.sql',

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerAnalyticsRoutes } from '../src/modules/m09-owner-analytics-routes.js';
+import { registerOwnerAnalyticsRoutes } from '../src/modules/m09-owner-analytics-routes.ts';
 
 function emptyShopDb() {
   return {

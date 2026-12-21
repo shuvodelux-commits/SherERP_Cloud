@@ -43,7 +43,7 @@ import { projectStockReport } from '../src/modules/stock-report-read.js';
 import { projectCashBankReport } from '../src/modules/cash-bank-report-read.js';
 import { projectProfitReport } from '../src/modules/profit-report-read.js';
 import { projectBalanceSheetReport } from '../src/modules/balance-sheet-report-read.js';
-import { registerOwnerAnalyticsRoutes } from '../src/modules/m09-owner-analytics-routes.js';
+import { registerOwnerAnalyticsRoutes } from '../src/modules/m09-owner-analytics-routes.ts';
 import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 
 const TODAY = dhakaTodayIso();

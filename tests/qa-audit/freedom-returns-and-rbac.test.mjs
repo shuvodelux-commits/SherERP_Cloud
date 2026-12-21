@@ -16,7 +16,7 @@ import {
   deleteOwnerSalesReturn,
 } from '../../src/db/m03-owner-returns-edits.js';
 import { readOwnerCustomerDetail } from '../../src/db/m03-owner-party-counter.js';
-import { evaluateStaffRouteAccess } from '../../src/auth/m04-staff-rbac-policy.js';
+import { evaluateStaffRouteAccess } from '../../src/auth/m04-staff-rbac-policy.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',
