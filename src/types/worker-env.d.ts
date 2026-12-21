@@ -1,10 +1,10 @@
 /**
- * M13 Waves 1–4: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
+ * M13 Waves 1–5: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
  *
  * Keeps root `package.json` / `package-lock.json` free of extra runtime type packages
  * while giving strict TypeScript modules under `src/` authoritative types for D1, R2,
  * Rate Limiters, Email/SMS notifications, Hono route registration, verified Owner/Staff
- * scopes, Staff RBAC permissions, and Cron triggers.
+ * scopes, Staff RBAC permissions, Platform Admin routes, and Cron triggers.
  */
 
 export interface D1QueryResultLike<TRow = Record<string, unknown>> {
@@ -88,15 +88,23 @@ export interface NotificationWorkerEnv {
 export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly CONTROL_DB?: D1DatabaseLike;
   readonly PLATFORM_PILOT_DB?: D1DatabaseLike;
+  readonly PILOT_SHOP_DB?: D1DatabaseLike;
   readonly PLATFORM_PILOT_SHOP_ID?: string;
+  readonly PILOT_SHOP_ID?: string;
+  readonly PILOT_SHOP_NAME?: string;
   readonly PLATFORM_PILOT_D1_ID?: string;
   readonly PLATFORM_PILOT_MARKER?: string;
+  readonly PLATFORM_OWNER_CLIENT_ID?: string;
+  readonly PLATFORM_SIGNUP_APPROVALS_ENABLED?: string;
+  readonly PLATFORM_OWNER_RECOVERY_ENABLED?: string;
   readonly HISABIQ_SYNC_R2?: R2BucketLike;
   readonly R2_BACKUP_MASTER_KEY?: string;
   readonly OWNER_R2_BACKUP_ENABLED?: string;
   readonly OWNER_R2_BACKUP_RETENTION_DAYS?: string;
   readonly OWNER_DELTA_SYNC_ENABLED?: string;
   readonly OWNER_WRITE_GRANTS_ENABLED?: string;
+  readonly OWNER_LOGIN_ENABLED?: string;
+  readonly OWNER_AUTH_ORIGIN?: string;
   readonly OWNER_CUSTOMERS_ENABLED?: string;
   readonly OWNER_PARTIES_ENABLED?: string;
   readonly OWNER_CLEAN_PRODUCTS_ENABLED?: string;
@@ -126,6 +134,8 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_SIGNUP_INGRESS?: RateLimitBindingLike;
   readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
   readonly OWNER_SMS_LIMITER?: RateLimitBindingLike;
+  readonly __TURNSTILE_FETCH_IMPL?: typeof fetch;
+  readonly __EMAIL_FETCH_IMPL?: typeof fetch;
 }
 
 export interface VerifiedOwnerScope {
@@ -179,6 +189,7 @@ export interface HonoRouteRequestLike {
   readonly url: string;
   readonly method?: string;
   readonly path?: string;
+  readonly raw?: Request;
   header(name: string): string | undefined;
   text(): Promise<string>;
   json<T = unknown>(): Promise<T>;
@@ -190,6 +201,7 @@ export interface HonoRouteContextLike<TEnv = OwnerWorkerEnv> {
   readonly req: HonoRouteRequestLike;
   res?: Response;
   notFound(): Response;
+  redirect?(location: string, status?: number): Response;
   header(name: string, value: string): void;
   json(body: unknown, status?: number): Response;
   body(
@@ -231,4 +243,10 @@ export interface OwnerRouteInstallerDeps<TEnv = OwnerWorkerEnv> {
     c: HonoRouteContextLike<TEnv>,
   ) => Promise<VerifiedOwnerContext | null>;
   readonly fetchImpl?: typeof fetch;
+}
+
+export interface PlatformAdminRouteInstallerDeps<TEnv = OwnerWorkerEnv> {
+  readonly limitIngress?: HonoRouteMiddlewareLike<TEnv>;
+  readonly limitBody?: HonoRouteMiddlewareLike<TEnv>;
+  readonly sessionCookie?: string;
 }

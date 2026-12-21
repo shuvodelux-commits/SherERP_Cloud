@@ -45,7 +45,7 @@ test('parseSignupPrefillParams safely parses trial, shop, category aliases, and 
 
 test('m03-public-signup-routes forwards URL query prefill and demo fabric preset targets Fabric & Cloth Shop', () => {
   const routeSrc = readFileSync(
-    new URL('../src/modules/m03-public-signup-routes.js', import.meta.url),
+    new URL('../src/modules/m03-public-signup-routes.ts', import.meta.url),
     'utf8',
   );
   assert.match(routeSrc, /renderPublicSignupHtml\([\s\S]*prefill:/);
