@@ -103,9 +103,15 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_MVP_POS_CASH_ENABLED?: string;
   readonly OWNER_POS_DRAFTS_ENABLED?: string;
   readonly OWNER_FULL_TRANSACTIONS_V2_ENABLED?: string;
+  readonly OWNER_QUOTATIONS_CHEQUES_ENABLED?: string;
+  readonly OWNER_BANK_ENABLED?: string;
+  readonly OWNER_EXPENSE_FINANCE_ENABLED?: string;
+  readonly OWNER_PARTY_COUNTER_ENABLED?: string;
   readonly OWNER_DELETE_ENGINE_ENABLED?: string;
   readonly OWNER_ANALYTICS_ENABLED?: string;
   readonly OWNER_AUDIT_ALERTS_ENABLED?: string;
+  readonly OWNER_SETTINGS_ENABLED?: string;
+  readonly OWNER_INVOICE_PROFILE_ENABLED?: string;
   readonly OWNER_INGRESS?: RateLimitBindingLike;
   readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
   readonly OWNER_SMS_LIMITER?: RateLimitBindingLike;
@@ -202,6 +208,8 @@ export interface HonoRouteAppLike<TEnv = OwnerWorkerEnv> {
 export interface OwnerRouteInstallerDeps<TEnv = OwnerWorkerEnv> {
   readonly protectLogin?: HonoRouteMiddlewareLike<TEnv>;
   readonly limitBody?: HonoRouteMiddlewareLike<TEnv>;
+  readonly limitLogoBody?: HonoRouteMiddlewareLike<TEnv>;
+  readonly fetchImpl?: typeof fetch;
   readonly currentOwnerContext?: (
     c: HonoRouteContextLike<TEnv>,
   ) => Promise<VerifiedOwnerContext | null>;
