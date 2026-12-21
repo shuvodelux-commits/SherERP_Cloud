@@ -321,7 +321,12 @@ export async function quickLoginOwnerWithPinAndDevice(
   { mobile, pin, deviceToken, nowMs = Date.now() }: QuickLoginOptions = {},
 ): Promise<QuickLoginResult> {
   const deny = (extra: Partial<QuickLoginResult> = {}): QuickLoginResult => ({ authenticated: false, ...extra });
-  if (typeof controlDb?.prepare !== 'function' || !Number.isSafeInteger(nowMs) || nowMs <= 0) {
+  if (
+    typeof controlDb?.prepare !== 'function' ||
+    typeof controlDb?.batch !== 'function' ||
+    !Number.isSafeInteger(nowMs) ||
+    nowMs <= 0
+  ) {
     return deny();
   }
   const phoneKey = canonicalStaffLoginPhone(mobile);
@@ -391,7 +396,7 @@ export async function quickLoginOwnerWithPinAndDevice(
 
   // Success: reset failure counter, roll trusted-device activity timestamp
   const newDeviceExpiry = nowMs + TRUSTED_DEVICE_LIFETIME_MS;
-  await controlDb.batch?.([
+  await controlDb.batch([
     controlDb
       .prepare(`
         UPDATE platform_owner_quick_pins
