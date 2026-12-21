@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {reserveHostedShop,advanceHostedShopCreate,readHostedShopCreate}
-  from '../../src/provisioning/hosted-shop-create.js';
+  from '../../src/provisioning/hosted-shop-create.ts';
 
 const ACCOUNT='0123456789abcdef0123456789abcdef';
 const token='1'.repeat(64);

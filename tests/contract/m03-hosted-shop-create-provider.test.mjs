@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {createCloudflareD1Provider} from '../../src/provisioning/cloudflare-d1-provider.js';
+import {createCloudflareD1Provider} from '../../src/provisioning/cloudflare-d1-provider.ts';
 
 const ACCOUNT='0123456789abcdef0123456789abcdef';
 const DB_ID='9bc4c0f2-d92c-4c3a-a0c9-a81721d93f81';

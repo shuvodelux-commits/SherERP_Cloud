@@ -9,9 +9,9 @@
  * This milestone reserves an immutable Shop and creates its D1 (no Ready).
  * Migration, Worker release publication and Owner routing are separate gates.
  */
-import {createCloudflareD1Provider} from './provisioning/cloudflare-d1-provider.js';
+import {createCloudflareD1Provider} from './provisioning/cloudflare-d1-provider.ts';
 import {reserveHostedShop,advanceHostedShopCreate,readHostedShopCreate}
-  from './provisioning/hosted-shop-create.js';
+  from './provisioning/hosted-shop-create.ts';
 import {validatePlatformSuperAdminSession}
   from './auth/platform-superadmin-session.js';
 

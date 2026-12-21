@@ -3,7 +3,7 @@
  *
  * Used by:
  * - Public signup category validation (`src/auth/platform-signup-requests.js`)
- * - New Shop D1 pool bootstrap seeding (`src/provisioning/shop-pool-bootstrap.js`)
+ * - New Shop D1 pool bootstrap seeding (`src/provisioning/shop-pool-bootstrap.ts`)
  * - Owner Settings persistence (`src/db/m03-owner-settings.js`, `POST /api/owner/settings/business-profile`)
  */
 

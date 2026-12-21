@@ -20,7 +20,7 @@ import {
 import { registerOwnerQuotationsChequesRoutes } from '../src/modules/m06-owner-quotations-cheques-routes.ts';
 import { evaluateStaffRouteAccess } from '../src/auth/m04-staff-rbac-policy.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

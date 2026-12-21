@@ -12,7 +12,7 @@ import {
   TARGET_RELATIVE_PATH,
   writeAdminControlDeployment,
 } from '../../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../../src/provisioning/shop-pool-bootstrap.ts';
 import { createRealD1Adapter } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 
 const baseEnv = () => ({

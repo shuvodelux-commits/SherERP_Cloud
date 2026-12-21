@@ -27,8 +27,8 @@ import {
   listAvailablePoolSlots,
   resolveProvisioningMode,
   resolveShopDbBinding,
-} from '../provisioning/shop-provisioning-router.js';
-import { bootstrapPoolShopDatabase } from '../provisioning/shop-pool-bootstrap.js';
+} from '../provisioning/shop-provisioning-router.ts';
+import { bootstrapPoolShopDatabase } from '../provisioning/shop-pool-bootstrap.ts';
 import { BD_BUSINESS_CATEGORIES } from '../modules/business-type-presets.ts';
 
 export { BD_BUSINESS_CATEGORIES };

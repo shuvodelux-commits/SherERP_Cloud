@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {composeCandidateBindingRoster,verifyCompleteBindingRoster}
-  from '../../src/provisioning/verified-binding-roster.js';
+  from '../../src/provisioning/verified-binding-roster.ts';
 import {publishShopBinding} from
-  '../../src/provisioning/owner-worker-release-publisher.js';
+  '../../src/provisioning/owner-worker-release-publisher.ts';
 
 const ACCOUNT='0123456789abcdef0123456789abcdef';
 const firstShop='11111111-1111-4111-8111-111111111111';

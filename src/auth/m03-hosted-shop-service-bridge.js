@@ -5,7 +5,7 @@
  */
 import {validatePlatformSuperAdminSession} from './platform-superadmin-session.js';
 import {readLocalProvisioning,listLocalProvisioning} from './port-p4-local-provisioning.js';
-import {readHostedShopCreate} from '../provisioning/hosted-shop-create.js';
+import {readHostedShopCreate} from '../provisioning/hosted-shop-create.ts';
 
 const KEY=/^[A-Za-z0-9_-]{64}$/;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;

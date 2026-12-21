@@ -1,4 +1,4 @@
-import {verifyCompleteBindingRoster} from '../src/provisioning/verified-binding-roster.js';
+import {verifyCompleteBindingRoster} from '../src/provisioning/verified-binding-roster.ts';
 
 /**
  * Pure, fail-closed preflight. NEVER calls Cloudflare APIs or publishes.

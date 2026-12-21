@@ -30,7 +30,7 @@ import {
   unfreezeOwnerShop,
 } from '../auth/platform-owner-recovery.js';
 import { resolveEmailProviderMode } from '../notifications/email-provider.ts';
-import { resolveProvisioningMode } from '../provisioning/shop-provisioning-router.js';
+import { resolveProvisioningMode } from '../provisioning/shop-provisioning-router.ts';
 import { renderPlatformControlMvpHtml } from '../ui/platform-control-mvp-page.js';
 import {
   listPlatformShopFeatureGrants,

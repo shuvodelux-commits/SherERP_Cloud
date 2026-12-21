@@ -22,7 +22,7 @@ import {
   resolveProvisioningMode,
   resolveShopDbBinding,
   runChunkedShopMigrations,
-} from '../src/provisioning/shop-provisioning-router.js';
+} from '../src/provisioning/shop-provisioning-router.ts';
 
 async function openControlDbWithSignupMigration() {
   const sqlite = new DatabaseSync(':memory:');

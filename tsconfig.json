@@ -22,6 +22,7 @@
     "src/backup/**/*.ts",
     "src/modules/m12-*.ts",
     "src/notifications/**/*.ts",
+    "src/provisioning/**/*.ts",
     "src/auth/m04-staff-rbac-policy.ts",
     "src/auth/platform-email-otp.ts",
     "src/auth/platform-owner-session-deadline.ts",
