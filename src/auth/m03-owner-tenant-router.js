@@ -12,7 +12,7 @@ import {pilotShopIdentityMatches} from './platform-shop-binding.js';
 import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../db/m03-owner-ready-shop-migrations.js';
 import {readPortP2ShopCheckpoint,matchesPortP2MigrationPrefix}
   from '../db/port-p2-shop-schema.js';
-import {verifyReleaseRoster} from '../provisioning/verified-binding-roster.js';
+import {verifyReleaseRoster} from '../provisioning/verified-binding-roster.ts';
 import {matchesApprovedSupplierCashSchemaOverlay}
   from '../db/m03-approved-supplier-overlay.js';
 

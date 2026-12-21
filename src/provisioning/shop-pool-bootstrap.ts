@@ -1,5 +1,5 @@
 /**
- * M03 Phase 5: Automatic Pre-Warmed Shop D1 Pool Bootstrapper.
+ * M03 Phase 5 (M13-W7 TypeScript): Automatic Pre-Warmed Shop D1 Pool Bootstrapper.
  *
  * Safely initializes a newly claimed `SHOP_POOL_01..09` D1 database inside the
  * Cloudflare Worker Free tier (<= 30 statements/batch, well under the 50-subrequest
@@ -13,17 +13,51 @@
  *      upgrade statements (`upgradeSql`, `0031`–`0037`) cleanly
  *   5. Verifies `shop_identity` and `shop_owner_write_grant` before returning ready.
  */
-import { runChunkedShopMigrations } from './shop-provisioning-router.js';
+import type { D1DatabaseLike, D1PreparedStatementLike } from '../types/worker-env.js';
+import { runChunkedShopMigrations } from './shop-provisioning-router.ts';
 import {
   BUSINESS_PROFILE_V1_KEY,
   buildInitialBusinessProfileV1,
 } from '../modules/business-type-presets.ts';
 
+export interface BootstrapPoolShopOptions {
+  readonly shopDb?: D1DatabaseLike | null;
+  readonly shopId?: unknown;
+  readonly databaseId?: unknown;
+  readonly databaseMarker?: unknown;
+  readonly identitySql?: readonly string[];
+  readonly schemaSql?: readonly string[];
+  readonly upgradeSql?: readonly string[];
+  readonly chunkSize?: number;
+  readonly businessName?: unknown;
+  readonly businessCategory?: unknown;
+}
+
+export interface BootstrapPoolShopResult {
+  readonly status: 'bootstrapped' | 'upgraded' | 'already-initialized';
+  readonly executedStatements: number;
+  readonly batches: number;
+}
+
+interface ShopIdentityRow {
+  readonly shop_id?: string;
+  readonly database_id?: string;
+  readonly database_marker?: string;
+}
+
+interface CountRow {
+  readonly n?: number | string;
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function isWordChar(ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-    (ch >= '0' && ch <= '9') || ch === '_';
+function isWordChar(ch: string): boolean {
+  return (
+    (ch >= 'a' && ch <= 'z') ||
+    (ch >= 'A' && ch <= 'Z') ||
+    (ch >= '0' && ch <= '9') ||
+    ch === '_'
+  );
 }
 
 /**
@@ -31,9 +65,9 @@ function isWordChar(ch) {
  * preserving `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... [CASE ... END] ... END;`
  * blocks and string literals containing semicolons or SQL keywords.
  */
-export function splitSqlStatements(sql) {
+export function splitSqlStatements(sql: unknown): string[] {
   if (typeof sql !== 'string' || !sql.trim()) return [];
-  const statements = [];
+  const statements: string[] = [];
   let buf = '';
   let inSingle = false;
   let inDouble = false;
@@ -43,7 +77,7 @@ export function splitSqlStatements(sql) {
   let inTriggerBody = false;
   let caseDepth = 0;
 
-  const pushCurrent = () => {
+  const pushCurrent = (): void => {
     const trimmed = buf.trim();
     if (trimmed) statements.push(trimmed);
     buf = '';
@@ -175,17 +209,26 @@ export async function bootstrapPoolShopDatabase({
   chunkSize = 30,
   businessName = '',
   businessCategory = '',
-} = {}) {
+}: BootstrapPoolShopOptions = {}): Promise<BootstrapPoolShopResult> {
   if (typeof shopDb?.prepare !== 'function' || typeof shopDb?.batch !== 'function') {
     throw new TypeError('SHOP_DB_BINDING_REQUIRED');
   }
-  if (typeof shopId !== 'string' || !UUID_RE.test(shopId) ||
-      typeof databaseId !== 'string' || !UUID_RE.test(databaseId) ||
-      typeof databaseMarker !== 'string' || !UUID_RE.test(databaseMarker)) {
+  if (
+    typeof shopId !== 'string' ||
+    !UUID_RE.test(shopId) ||
+    typeof databaseId !== 'string' ||
+    !UUID_RE.test(databaseId) ||
+    typeof databaseMarker !== 'string' ||
+    !UUID_RE.test(databaseMarker)
+  ) {
     throw new TypeError('SHOP_IDENTITY_SCOPE_INVALID');
   }
-  if (!Array.isArray(identitySql) || identitySql.length === 0 ||
-      !Array.isArray(schemaSql) || schemaSql.length === 0) {
+  if (
+    !Array.isArray(identitySql) ||
+    identitySql.length === 0 ||
+    !Array.isArray(schemaSql) ||
+    schemaSql.length === 0
+  ) {
     throw new TypeError('SHOP_BOOTSTRAP_SQL_REQUIRED');
   }
 
@@ -206,7 +249,7 @@ export async function bootstrapPoolShopDatabase({
   // 2. Check or seed immutable shop_identity singleton row (MUST precede 0002_shop_owner_write_grant FK)
   const existingIdentity = await shopDb.prepare(
     'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1',
-  ).first();
+  ).first<ShopIdentityRow>();
 
   if (existingIdentity) {
     if (
@@ -227,7 +270,7 @@ export async function bootstrapPoolShopDatabase({
   // 3. Check whether base ERP schema (0002..0030) is already installed
   const schemaCheck = await shopDb.prepare(
     "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('shop_owner_write_grant', 'owner_staff_sessions')",
-  ).first();
+  ).first<CountRow>();
   const alreadyInitialized = Number(schemaCheck?.n ?? 0) === 2;
   let upgraded = false;
 
@@ -238,7 +281,7 @@ export async function bootstrapPoolShopDatabase({
   } else if (Array.isArray(upgradeSql) && upgradeSql.length > 0) {
     const extCheck = await shopDb.prepare(
       "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events', 'owner_v2_sales', 'owner_quotations', 'owner_cheques', 'owner_product_tile_specs', 'owner_sms_logs', 'owner_v2_stock_lots')",
-    ).first();
+    ).first<CountRow>();
     if (Number(extCheck?.n ?? 0) < 9) {
       const res = await runChunkedShopMigrations(shopDb, upgradeSql, { chunkSize });
       executedStatements += res.executed;
@@ -250,7 +293,7 @@ export async function bootstrapPoolShopDatabase({
   // 4. Fail-closed verification of immutable identity + write-grant singleton
   const verifiedIdentity = await shopDb.prepare(
     'SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1',
-  ).first();
+  ).first<ShopIdentityRow>();
   if (
     verifiedIdentity?.shop_id !== shopId ||
     verifiedIdentity?.database_id !== databaseId ||
@@ -270,7 +313,7 @@ export async function bootstrapPoolShopDatabase({
   const cleanName = typeof businessName === 'string' ? businessName.trim() : '';
   const cleanCategory = typeof businessCategory === 'string' ? businessCategory.trim() : '';
   if (!alreadyInitialized && (cleanName || cleanCategory)) {
-    const seedStmts = [];
+    const seedStmts: D1PreparedStatementLike[] = [];
     if (cleanName) {
       seedStmts.push(
         shopDb.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)')
@@ -292,7 +335,7 @@ export async function bootstrapPoolShopDatabase({
   }
 
   return {
-    status: !alreadyInitialized ? 'bootstrapped' : (upgraded ? 'upgraded' : 'already-initialized'),
+    status: !alreadyInitialized ? 'bootstrapped' : upgraded ? 'upgraded' : 'already-initialized',
     executedStatements,
     batches,
   };

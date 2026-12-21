@@ -16,7 +16,7 @@ import {
 } from '../src/db/m03-owner-full-transactions-v2.js';
 import { registerOwnerFullTransactionsV2Routes } from '../src/modules/m06-owner-full-transactions-v2-routes.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

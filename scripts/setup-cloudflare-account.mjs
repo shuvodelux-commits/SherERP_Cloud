@@ -26,7 +26,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.js';
+import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.ts';
 import { loadShopBootstrapSql } from './build-admin-control-deploy.mjs';
 import {
   buildPortableAdminConfig,

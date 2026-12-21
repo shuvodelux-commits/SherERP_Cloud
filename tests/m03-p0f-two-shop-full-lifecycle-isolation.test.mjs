@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import platformControlCenterWorker from '../src/m03-platform-control-center-worker.js';
 import multiShopOwnerWorker from '../src/m03-owner-multi-shop-worker.js';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.ts';

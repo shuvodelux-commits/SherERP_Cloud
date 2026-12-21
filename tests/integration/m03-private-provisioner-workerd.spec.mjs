@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness} from 'wrangler';
 import {prepareVerifiedShop}
-  from '../../src/provisioning/shop-schema-initializer.js';
+  from '../../src/provisioning/shop-schema-initializer.ts';
 import {applyLocalShopMigrations,ownerReadyShopMigrationPlan}
   from '../fixtures/port-p2-local-shop-migrations.mjs';
 

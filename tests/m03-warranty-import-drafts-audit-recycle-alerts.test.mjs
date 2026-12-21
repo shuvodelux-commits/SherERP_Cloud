@@ -31,7 +31,7 @@ import { registerOwnerWarrantyRoutes } from '../src/modules/m05-owner-warranty-r
 import { registerOwnerImportDraftsRoutes } from '../src/modules/m05-owner-import-drafts-routes.ts';
 import { registerOwnerAuditRecycleAlertsRoutes } from '../src/modules/m09-owner-audit-recycle-alerts-routes.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 
 const NEW_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0031_owner_warranty_and_serials.sql',

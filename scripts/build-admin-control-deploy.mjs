@@ -25,7 +25,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateCloudflarePreviewConfig } from './check-cloudflare-preview.mjs';
 import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../src/db/m03-owner-ready-shop-migrations.js';
-import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.js';
+import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.ts';
 import {
   buildPortableAdminConfig,
   parsePortableAccountConfigJson,

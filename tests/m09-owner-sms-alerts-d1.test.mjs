@@ -26,7 +26,7 @@ import {
   resolveStaffRouteRequirement,
 } from '../src/auth/m04-staff-rbac-policy.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 import {
   clearSherErpSmsLogs,
   dispatchSherErpSmsReminder,

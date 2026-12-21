@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {composeCandidateBindingRoster,verifyCompleteBindingRoster}
-  from '../../src/provisioning/verified-binding-roster.js';
+  from '../../src/provisioning/verified-binding-roster.ts';
 
 const account='0123456789abcdef0123456789abcdef';
 const controlId='33333333-3333-4333-8333-333333333333';

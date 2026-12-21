@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import multiShopOwnerWorker from '../src/m03-owner-multi-shop-worker.js';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
-import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
+import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.js';
 import { addOwnerRole } from '../src/db/m03-owner-staff-vendors.js';

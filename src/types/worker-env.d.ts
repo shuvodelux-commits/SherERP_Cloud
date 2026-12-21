@@ -100,6 +100,8 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly TURNSTILE_SECRET?: string;
   readonly TURNSTILE_SITE_KEY?: string;
   readonly TURNSTILE_HOSTNAMES?: string;
+  readonly D1_PROVISION_MODE?: string;
+  readonly SHOP_POOL_INVENTORY?: string | readonly unknown[];
   readonly HISABIQ_SYNC_R2?: R2BucketLike;
   readonly R2_BACKUP_MASTER_KEY?: string;
   readonly OWNER_R2_BACKUP_ENABLED?: string;
