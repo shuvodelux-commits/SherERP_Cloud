@@ -22,13 +22,13 @@ import {
   bootstrapApprovedPoolShop,
   listBusinessSignups,
   rejectBusinessSignup,
-} from '../auth/platform-signup-requests.js';
+} from '../auth/platform-signup-requests.ts';
 import {
   freezeOwnerShop,
   listOwnerRecoveryEvents,
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
-} from '../auth/platform-owner-recovery.js';
+} from '../auth/platform-owner-recovery.ts';
 import { resolveEmailProviderMode } from '../notifications/email-provider.ts';
 import { resolveProvisioningMode } from '../provisioning/shop-provisioning-router.ts';
 import { renderPlatformControlMvpHtml } from '../ui/platform-control-mvp-page.js';
@@ -158,7 +158,7 @@ export function registerPlatformSignupAdminRoutes(
     }
     const res = (await approveBusinessSignup(c.env, readSessionToken(c), {
       signupId: body.signupId,
-      operationId: (typeof body.operationId === 'string' ? body.operationId : crypto.randomUUID()) as `${string}-${string}-${string}-${string}-${string}`,
+      operationId: typeof body.operationId === 'string' ? body.operationId : crypto.randomUUID(),
     })) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);
     if (res.status === 'invalid') return c.json({ error: res.message }, 400);
@@ -264,7 +264,7 @@ export function registerPlatformSignupAdminRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = (await listOwnerRecoveryEvents(c.env?.CONTROL_DB, readSessionToken(c), {
-      shopId: (typeof body.shopId === 'string' ? body.shopId : null) as never,
+      shopId: typeof body.shopId === 'string' ? body.shopId : null,
       limit: Number.isSafeInteger(body.limit) ? (body.limit as number) : 50,
     })) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);

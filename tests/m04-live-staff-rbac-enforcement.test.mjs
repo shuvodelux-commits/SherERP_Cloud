@@ -10,7 +10,7 @@ import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.js';
 import { addOwnerRole } from '../src/db/m03-owner-staff-vendors.js';
 import { createOwnerProduct } from '../src/db/m03-owner-product-create.js';
 import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.js';
-import { issueOwnerStaffInvite } from '../src/auth/m04-owner-staff-browser-auth.js';
+import { issueOwnerStaffInvite } from '../src/auth/m04-owner-staff-browser-auth.ts';
 import {
   evaluateStaffRouteAccess,
   hasStaffModulePermission,

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {createOfflinePasswordCredential} from '../../src/auth/d1-auth-core.js';
-import {loginStaffForShop} from '../../src/auth/m04-shop-staff-session-scope.js';
+import {loginStaffForShop} from '../../src/auth/m04-shop-staff-session-scope.ts';
 import {issueStaffInviteForShop,reissueStaffInviteForShop,activateInvitedStaffForShop}
   from '../../src/auth/m04-shop-staff-activation.js';
 

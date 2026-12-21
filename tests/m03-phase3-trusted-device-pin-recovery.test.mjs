@@ -15,13 +15,13 @@ import {
   registerOwnerQuickPinAndDevice,
   revokeOwnerTrustedDevice,
   verifyOwnerQuickPin,
-} from '../src/auth/m04-owner-trusted-device-pin.js';
+} from '../src/auth/m04-owner-trusted-device-pin.ts';
 import {
   freezeOwnerShop,
   listOwnerRecoveryEvents,
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
-} from '../src/auth/platform-owner-recovery.js';
+} from '../src/auth/platform-owner-recovery.ts';
 import {
   OWNER_SESSION_COOKIE,
   registerOwnerQuickPinRoutes,

@@ -1,4 +1,4 @@
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {hashOpaqueSessionToken} from './session-token.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 

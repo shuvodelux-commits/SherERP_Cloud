@@ -1,4 +1,4 @@
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {PLATFORM_ADMIN_TRUSTED_SESSION_MS} from './platform-admin-trusted-session.js';
 

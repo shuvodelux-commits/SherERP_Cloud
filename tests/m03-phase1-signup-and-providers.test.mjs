@@ -10,7 +10,7 @@ import {
   listBusinessSignups,
   rejectBusinessSignup,
   submitBusinessSignup,
-} from '../src/auth/platform-signup-requests.js';
+} from '../src/auth/platform-signup-requests.ts';
 import {
   buildAccountRecoveryEmail,
   buildShopApprovedEmail,

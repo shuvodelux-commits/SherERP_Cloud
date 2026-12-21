@@ -8,7 +8,7 @@ import controlCenterWorker from '../src/m03-platform-control-center-worker.js';
 import { createRealD1Adapter, openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import { createOwnerUser, resetOwnerUserPassword } from '../src/db/m03-owner-staff-vendors.js';
-import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.js';
+import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.ts';
 import {
   evaluateStaffRouteAccess,
   resolveStaffRouteRequirement,
@@ -19,7 +19,7 @@ import {
   freezeOwnerShop,
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
-} from '../src/auth/platform-owner-recovery.js';
+} from '../src/auth/platform-owner-recovery.ts';
 import { setPlatformShopFeatureGrant } from '../src/auth/platform-shop-entitlements.ts';
 import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.ts';
 

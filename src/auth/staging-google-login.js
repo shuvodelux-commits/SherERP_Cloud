@@ -3,7 +3,7 @@ import {bodyLimit} from 'hono/body-limit';
 import {getCookie,setCookie} from 'hono/cookie';
 import {buildSourceAppShellData} from '../modules/source-app-shell-reader.js';
 import {tokenFingerprint} from './d1-legacy-rpc.js';
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 
 const CHALLENGE_COOKIE='__Host-shererp-google-challenge';
 const SESSION_COOKIE='__Host-shererp-google-session';

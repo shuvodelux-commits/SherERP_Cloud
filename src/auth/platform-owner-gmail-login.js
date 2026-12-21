@@ -1,5 +1,5 @@
 import {finishOwnerLogin} from './platform-owner-write-session.js';
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 

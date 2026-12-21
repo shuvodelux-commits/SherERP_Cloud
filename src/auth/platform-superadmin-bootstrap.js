@@ -1,4 +1,4 @@
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {hashOpaqueSessionToken} from './session-token.ts';
 
 const D1_NOW_MS="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

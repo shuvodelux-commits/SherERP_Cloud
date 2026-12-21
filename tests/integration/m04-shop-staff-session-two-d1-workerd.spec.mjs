@@ -5,7 +5,7 @@ import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {createOfflinePasswordCredential}
   from '../../src/auth/d1-auth-core.js';
 import {loginStaffForShop,validateStaffForShop,revokeStaffForShop}
-  from '../../src/auth/m04-shop-staff-session-scope.js';
+  from '../../src/auth/m04-shop-staff-session-scope.ts';
 
 const A={
   shopId:'11111111-1111-4111-8111-111111111111',

@@ -27,8 +27,8 @@ import type {
 import {
   BD_BUSINESS_CATEGORIES,
   submitBusinessSignup,
-} from '../auth/platform-signup-requests.js';
-import { verifyGoogleLoginIdToken } from '../auth/google-id-token.js';
+} from '../auth/platform-signup-requests.ts';
+import { verifyGoogleLoginIdToken } from '../auth/google-id-token.ts';
 import {
   canonicalGmailKey,
   issueEmailOtp,
@@ -45,7 +45,7 @@ import {
 } from '../auth/turnstile-verify.ts';
 import { OWNER_SESSION_FRESH_SQL } from '../auth/platform-owner-session-deadline.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
-import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
+import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.ts';
 import { sendOtpEmail } from '../notifications/otp-email-sender.ts';
 import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
 
@@ -566,7 +566,6 @@ export function registerPublicSignupRoutes(
       token: body.credential,
       clientId: c.env?.PLATFORM_OWNER_CLIENT_ID,
       expectedNonce: body.nonce,
-      onRejected: undefined,
       requireGmail: true,
     })) as { readonly email?: string } | null;
     if (!verified?.email) {

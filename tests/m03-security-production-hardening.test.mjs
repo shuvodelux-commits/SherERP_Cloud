@@ -10,7 +10,7 @@ import platformAuthWorker from '../src/m03-private-platform-auth-worker.js';
 import {
   quickLoginOwnerWithPinAndDevice,
   registerOwnerQuickPinAndDevice,
-} from '../src/auth/m04-owner-trusted-device-pin.js';
+} from '../src/auth/m04-owner-trusted-device-pin.ts';
 import {
   buildPortableOwnerConfig,
   PORTABLE_CONFIG_VERSION,

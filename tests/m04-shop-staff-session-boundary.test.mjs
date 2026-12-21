@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {canonicalStaffLoginPhone,loginStaffForShop,validateStaffForShop,revokeStaffForShop}
-  from '../src/auth/m04-shop-staff-session-scope.js';
+  from '../src/auth/m04-shop-staff-session-scope.ts';
 
 const shopId='11111111-1111-4111-8111-111111111111';
 const dbId='22222222-2222-4222-8222-222222222222';
