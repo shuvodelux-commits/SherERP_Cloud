@@ -1,5 +1,5 @@
 /**
- * M13 Waves 1–3: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
+ * M13 Waves 1–4: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
  *
  * Keeps root `package.json` / `package-lock.json` free of extra runtime type packages
  * while giving strict TypeScript modules under `src/` authoritative types for D1, R2,
@@ -98,12 +98,22 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_DELTA_SYNC_ENABLED?: string;
   readonly OWNER_WRITE_GRANTS_ENABLED?: string;
   readonly OWNER_CUSTOMERS_ENABLED?: string;
+  readonly OWNER_PARTIES_ENABLED?: string;
+  readonly OWNER_CLEAN_PRODUCTS_ENABLED?: string;
   readonly OWNER_CATALOG_ENABLED?: string;
+  readonly OWNER_QUICK_PIN_ENABLED?: string;
+  readonly OWNER_PUBLIC_SIGNUP_ENABLED?: string;
+  readonly OWNER_STAFF_LOGIN_ENABLED?: string;
+  readonly OWNER_STAFF_VENDORS_ENABLED?: string;
+  readonly OWNER_IMPORT_DRAFTS_ENABLED?: string;
+  readonly OWNER_PRODUCTS_MASTER_ENABLED?: string;
+  readonly OWNER_WARRANTY_ENABLED?: string;
   readonly OWNER_MVP_PURCHASE_ENABLED?: string;
   readonly OWNER_MVP_POS_CASH_ENABLED?: string;
   readonly OWNER_POS_DRAFTS_ENABLED?: string;
   readonly OWNER_FULL_TRANSACTIONS_V2_ENABLED?: string;
   readonly OWNER_QUOTATIONS_CHEQUES_ENABLED?: string;
+  readonly OWNER_RETURNS_EDITS_ENABLED?: string;
   readonly OWNER_BANK_ENABLED?: string;
   readonly OWNER_EXPENSE_FINANCE_ENABLED?: string;
   readonly OWNER_PARTY_COUNTER_ENABLED?: string;
@@ -113,6 +123,7 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_SETTINGS_ENABLED?: string;
   readonly OWNER_INVOICE_PROFILE_ENABLED?: string;
   readonly OWNER_INGRESS?: RateLimitBindingLike;
+  readonly OWNER_SIGNUP_INGRESS?: RateLimitBindingLike;
   readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
   readonly OWNER_SMS_LIMITER?: RateLimitBindingLike;
 }
@@ -166,6 +177,8 @@ export interface ScheduledControllerLike {
 
 export interface HonoRouteRequestLike {
   readonly url: string;
+  readonly method?: string;
+  readonly path?: string;
   header(name: string): string | undefined;
   text(): Promise<string>;
   json<T = unknown>(): Promise<T>;
@@ -175,6 +188,7 @@ export interface HonoRouteRequestLike {
 export interface HonoRouteContextLike<TEnv = OwnerWorkerEnv> {
   readonly env?: TEnv;
   readonly req: HonoRouteRequestLike;
+  res?: Response;
   notFound(): Response;
   header(name: string, value: string): void;
   json(body: unknown, status?: number): Response;
@@ -195,6 +209,10 @@ export type HonoRouteMiddlewareLike<TEnv = OwnerWorkerEnv> = (
 ) => Response | void | Promise<Response | void>;
 
 export interface HonoRouteAppLike<TEnv = OwnerWorkerEnv> {
+  use?(
+    path: string,
+    ...handlers: readonly HonoRouteMiddlewareLike<TEnv>[]
+  ): unknown;
   get(
     path: string,
     ...handlers: readonly (HonoRouteMiddlewareLike<TEnv> | HonoRouteHandlerLike<TEnv>)[]
