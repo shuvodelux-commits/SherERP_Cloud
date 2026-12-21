@@ -33,10 +33,10 @@
     "src/modules/m08-owner-party-counter-routes.ts",
     "src/modules/m09-owner-analytics-routes.ts",
     "src/modules/m09-owner-audit-recycle-alerts-routes.ts",
-    "src/modules/m09-owner-invoice-profile-routes.ts",
-    "src/modules/m09-owner-invoice-profile.ts",
     "src/modules/m09-owner-settings-routes.ts",
-    "src/modules/m09-owner-sms-routes.ts"
+    "src/modules/m09-owner-sms-routes.ts",
+    "src/modules/m09-owner-invoice-profile-routes.ts",
+    "src/modules/m09-owner-invoice-profile.ts"
   ],
   "exclude": [
     "node_modules",

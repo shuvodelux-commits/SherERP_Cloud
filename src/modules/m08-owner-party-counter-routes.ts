@@ -31,9 +31,9 @@ interface PartyCounterWriteResult {
   readonly message?: string;
   readonly customerId?: string;
   readonly supplierId?: string;
+  readonly itemStatus?: string;
   readonly entryId?: string;
   readonly amount?: number;
-  readonly itemStatus?: string;
 }
 
 export function registerOwnerPartyCounterRoutes(

@@ -23,9 +23,10 @@ import {
   saveOwnerCashReconciliationExplanation,
 } from '../db/m03-owner-bank-cash.js';
 
-interface BankCashWriteResult {
+interface BankCashResult {
   readonly status?: string;
   readonly message?: string;
+  readonly data?: unknown;
   readonly id?: string;
   readonly accountStatus?: string;
   readonly transferId?: string;
@@ -33,7 +34,6 @@ interface BankCashWriteResult {
   readonly reversalEntryId?: string;
   readonly sessionId?: string;
   readonly phase?: string;
-  readonly data?: unknown;
 }
 
 export function registerOwnerBankCashRoutes(
@@ -76,7 +76,7 @@ export function registerOwnerBankCashRoutes(
 
   function mapRes(
     c: HonoRouteContextLike,
-    res: BankCashWriteResult,
+    res: BankCashResult,
     okData: Record<string, unknown>,
     errMsg: string,
   ): Response {
@@ -108,10 +108,7 @@ export function registerOwnerBankCashRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await addOwnerBankAccount(ctx.scope, {
-        token: ctx.token,
-        payload: body,
-      })) as BankCashWriteResult;
+      const res = (await addOwnerBankAccount(ctx.scope, { token: ctx.token, payload: body })) as BankCashResult;
       return mapRes(c, res, { id: res.id }, 'Bank account create unavailable.');
     } catch {
       return unavailable(c, 'Bank account create unavailable.');
@@ -129,7 +126,7 @@ export function registerOwnerBankCashRoutes(
         token: ctx.token,
         bankAccountId: body.bankAccountId,
         payload: body.payload,
-      })) as BankCashWriteResult;
+      })) as BankCashResult;
       return mapRes(c, res, { id: res.id }, 'Bank account update unavailable.');
     } catch {
       return unavailable(c, 'Bank account update unavailable.');
@@ -147,7 +144,7 @@ export function registerOwnerBankCashRoutes(
         token: ctx.token,
         bankAccountId: body.bankAccountId,
         status: body.status,
-      })) as BankCashWriteResult;
+      })) as BankCashResult;
       return mapRes(c, res, { id: res.id, status: res.accountStatus }, 'Bank status update unavailable.');
     } catch {
       return unavailable(c, 'Bank status update unavailable.');
@@ -176,7 +173,7 @@ export function registerOwnerBankCashRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         payload: body,
-      })) as BankCashWriteResult;
+      })) as BankCashResult;
       return mapRes(c, res, { transferId: res.transferId }, 'Bank transfer unavailable.');
     } catch {
       return unavailable(c, 'Bank transfer unavailable.');
@@ -201,7 +198,7 @@ export function registerOwnerBankCashRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await readOwnerBankLedger(ctx.scope.shopDb, body)) as BankCashWriteResult;
+      const res = (await readOwnerBankLedger(ctx.scope.shopDb, body)) as BankCashResult;
       if (res.status === 'ok') return c.json({ success: true, data: res.data });
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'not-found') return c.json({ success: false, message: 'Bank account not found.' }, 404);
@@ -222,7 +219,7 @@ export function registerOwnerBankCashRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         payload: body,
-      })) as BankCashWriteResult;
+      })) as BankCashResult;
       return mapRes(c, res, { entryId: res.entryId }, 'Bank manual entry unavailable.');
     } catch {
       return unavailable(c, 'Bank manual entry unavailable.');
@@ -241,7 +238,7 @@ export function registerOwnerBankCashRoutes(
         ownerSubject: ctx.ownerSubject,
         entryId: body.entryId,
         reason: body.reason,
-      })) as BankCashWriteResult;
+      })) as BankCashResult;
       return mapRes(c, res, { reversalEntryId: res.reversalEntryId }, 'Bank reversal unavailable.');
     } catch {
       return unavailable(c, 'Bank reversal unavailable.');
@@ -266,10 +263,7 @@ export function registerOwnerBankCashRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await readOwnerCashReconciliationCandidates(
-        ctx.scope.shopDb,
-        body,
-      )) as BankCashWriteResult;
+      const res = (await readOwnerCashReconciliationCandidates(ctx.scope.shopDb, body)) as BankCashResult;
       if (res.status === 'ok') return c.json({ success: true, data: res.data });
       return c.json({ success: false, message: res.message }, 400);
     } catch {
@@ -290,7 +284,7 @@ export function registerOwnerBankCashRoutes(
         sessionId: body.sessionId,
         phase: body.phase,
         entryIds: body.entryIds,
-      })) as BankCashWriteResult;
+      })) as BankCashResult;
       return mapRes(c, res, { sessionId: res.sessionId, phase: res.phase }, 'Cash reconciliation save unavailable.');
     } catch {
       return unavailable(c, 'Cash reconciliation save unavailable.');

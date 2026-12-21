@@ -209,8 +209,8 @@ export interface OwnerRouteInstallerDeps<TEnv = OwnerWorkerEnv> {
   readonly protectLogin?: HonoRouteMiddlewareLike<TEnv>;
   readonly limitBody?: HonoRouteMiddlewareLike<TEnv>;
   readonly limitLogoBody?: HonoRouteMiddlewareLike<TEnv>;
-  readonly fetchImpl?: typeof fetch;
   readonly currentOwnerContext?: (
     c: HonoRouteContextLike<TEnv>,
   ) => Promise<VerifiedOwnerContext | null>;
+  readonly fetchImpl?: typeof fetch;
 }

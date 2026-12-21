@@ -36,8 +36,8 @@ interface ExpenseFinanceWriteResult {
   readonly name?: string;
   readonly itemStatus?: string;
   readonly expenseId?: string;
-  readonly financeId?: string;
   readonly roles?: unknown;
+  readonly financeId?: string;
 }
 
 export function registerOwnerExpenseFinanceRoutes(
@@ -126,10 +126,7 @@ export function registerOwnerExpenseFinanceRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await addOwnerExpenseCategory(ctx.scope, {
-        token: ctx.token,
-        payload: body,
-      })) as ExpenseFinanceWriteResult;
+      const res = (await addOwnerExpenseCategory(ctx.scope, { token: ctx.token, payload: body })) as ExpenseFinanceWriteResult;
       return mapRes(c, res, { id: res.id, name: res.name }, 'Category create unavailable.');
     } catch {
       return unavailable(c, 'Category create unavailable.');
@@ -179,10 +176,7 @@ export function registerOwnerExpenseFinanceRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await addOwnerExpensePayee(ctx.scope, {
-        token: ctx.token,
-        payload: body,
-      })) as ExpenseFinanceWriteResult;
+      const res = (await addOwnerExpensePayee(ctx.scope, { token: ctx.token, payload: body })) as ExpenseFinanceWriteResult;
       return mapRes(c, res, { id: res.id, name: res.name }, 'Payee create unavailable.');
     } catch {
       return unavailable(c, 'Payee create unavailable.');
@@ -318,10 +312,7 @@ export function registerOwnerExpenseFinanceRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await addOwnerFinancePerson(ctx.scope, {
-        token: ctx.token,
-        payload: body,
-      })) as ExpenseFinanceWriteResult;
+      const res = (await addOwnerFinancePerson(ctx.scope, { token: ctx.token, payload: body })) as ExpenseFinanceWriteResult;
       return mapRes(c, res, { id: res.id, name: res.name, roles: res.roles }, 'Finance person create unavailable.');
     } catch {
       return unavailable(c, 'Finance person create unavailable.');
