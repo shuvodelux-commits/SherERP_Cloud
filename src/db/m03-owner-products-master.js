@@ -13,7 +13,7 @@ import {
   formatCompoundStock,
   resolveCompoundQuantityToBase,
   resolveUnitDisplayMeta,
-} from '../modules/m05-product-unit-display.js';
+} from '../modules/m05-product-unit-display.ts';
 
 const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const LOT_ID = /^LOT-([0-9]{6,})$/;

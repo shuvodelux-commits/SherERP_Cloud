@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
+import { renderPublicSignupHtml } from '../src/ui/public-signup-page.ts';
 
 test('Wave 16 HisabIQ Brand Guide auth pages: Phone + Google on same screen, clean 6-slot PIN, red alert banner, zero-UUID mobile-only Staff & 6-digit Gmail OTP', () => {
   const html = readFileSync(new URL('../frontend/owner-auth/index.html', import.meta.url), 'utf8');

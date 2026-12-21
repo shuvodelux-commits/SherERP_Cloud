@@ -9,8 +9,8 @@ import {
   submitBusinessSignup,
   listBusinessSignups,
 } from '../src/auth/platform-signup-requests.ts';
-import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
-import { renderPlatformControlMvpHtml } from '../src/ui/platform-control-mvp-page.js';
+import { renderPublicSignupHtml } from '../src/ui/public-signup-page.ts';
+import { renderPlatformControlMvpHtml } from '../src/ui/platform-control-mvp-page.ts';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 

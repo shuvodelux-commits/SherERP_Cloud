@@ -1,5 +1,5 @@
 import {CLEAN_PRODUCT_SOURCE} from './m03-owner-product-create.js';
-import {formatCompoundStock, resolveUnitDisplayMeta} from '../modules/m05-product-unit-display.js';
+import {formatCompoundStock, resolveUnitDisplayMeta} from '../modules/m05-product-unit-display.ts';
 import {formatTileSpecRow, projectOwnerTileStock} from '../modules/m05-owner-tile-calculator.ts';
 
 const MAX_PRODUCTS=1000;

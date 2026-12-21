@@ -1,3 +1,4 @@
+/** M13-W9 TypeScript */
 /**
  * Standalone Server-Rendered Demo Access Gate HTML (Zero React ERP Bundle Leak).
  *
@@ -7,7 +8,7 @@
  */
 import { DEMO_CATEGORIES } from '../auth/demo-access-gate.ts';
 
-function escapeHtml(value) {
+function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -16,11 +17,17 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+export interface DemoAccessGatePageOptions {
+  readonly turnstileSiteKey?: string;
+  readonly signupUrl?: string;
+  readonly preselectedCategory?: string;
+}
+
 export function renderDemoAccessGateHtml({
   turnstileSiteKey = '',
   signupUrl = 'https://pos.myhisabiq.com/signup',
   preselectedCategory = '',
-} = {}) {
+}: DemoAccessGatePageOptions = {}): string {
   const safeSiteKey = /^[A-Za-z0-9_-]{8,128}$/.test(String(turnstileSiteKey || '').trim())
     ? String(turnstileSiteKey).trim()
     : '';
@@ -28,6 +35,8 @@ export function renderDemoAccessGateHtml({
     ? signupUrl
     : 'https://pos.myhisabiq.com/signup';
   const defaultCat = DEMO_CATEGORIES.some((c) => c.id === preselectedCategory)
+    ? preselectedCategory
+    : 'hardware';
   const categoryCardsHtml = DEMO_CATEGORIES.map((cat) => {
     const selected = cat.id === defaultCat;
     return `<label class="cat-card${selected ? ' is-selected' : ''}" data-cat-card="${escapeHtml(cat.id)}">

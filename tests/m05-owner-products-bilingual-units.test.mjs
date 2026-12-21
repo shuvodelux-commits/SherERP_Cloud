@@ -19,7 +19,7 @@ import {
   formatCompoundStock,
   resolveCompoundQuantityToBase,
   resolveUnitDisplayMeta,
-} from '../src/modules/m05-product-unit-display.js';
+} from '../src/modules/m05-product-unit-display.ts';
 import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.ts';
 
 const MIGRATION_0027 = 'staging-migrations/shop-owner-write/0027_owner_products_bilingual_and_units.sql';

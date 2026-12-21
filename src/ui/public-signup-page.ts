@@ -1,3 +1,4 @@
+/** M13-W9 TypeScript */
 /**
  * Public Business Signup HTML renderer (HisabIQ Brand Guide split-card, Bangladesh-first 1-step registration + 6-digit Gmail OTP).
  * Collects Business Name, Bangladeshi Business Category, Owner Gmail, and BD Mobile Number,
@@ -8,7 +9,7 @@
  */
 import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.ts';
 
-function escapeHtml(value) {
+function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -17,7 +18,7 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-function resolveCategoryMatch(rawCategory, categories) {
+function resolveCategoryMatch(rawCategory: unknown, categories: readonly string[]): string {
   const clean = String(rawCategory ?? '').trim();
   if (!clean) return '';
   const lower = clean.toLowerCase();
@@ -44,8 +45,21 @@ function resolveCategoryMatch(rawCategory, categories) {
   return '';
 }
 
-export function parseSignupPrefillParams(input, categories = BD_BUSINESS_CATEGORIES) {
-  let params = null;
+export interface SignupPrefillParams {
+  readonly category: string;
+  readonly shopName: string;
+  readonly trialDays: number | null;
+  readonly source: string;
+}
+
+export interface PublicSignupPageOptions {
+  readonly categories?: readonly string[];
+  readonly turnstileSiteKey?: string;
+  readonly prefill?: URLSearchParams | string | null;
+}
+
+export function parseSignupPrefillParams(input: unknown, categories: readonly string[] = BD_BUSINESS_CATEGORIES): SignupPrefillParams {
+  let params: URLSearchParams | null = null;
   if (input instanceof URLSearchParams) {
     params = input;
   } else if (typeof input === 'string' && input.trim()) {
@@ -79,7 +93,7 @@ export function renderPublicSignupHtml({
   categories = BD_BUSINESS_CATEGORIES,
   turnstileSiteKey = '',
   prefill = null,
-} = {}) {
+}: PublicSignupPageOptions = {}): string {
   const pre = parseSignupPrefillParams(prefill, categories);
   const optionsHtml = categories
     .map(cat => {
