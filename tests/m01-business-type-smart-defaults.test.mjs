@@ -144,7 +144,7 @@ test('Frontend businessProfiles & initialProductDraft apply category-specific de
 
   // Verify backend route /api/owner/settings/business-profile is mounted
   const routesSrc = readFileSync(
-    new URL('../src/modules/m09-owner-settings-routes.js', import.meta.url),
+    new URL('../src/modules/m09-owner-settings-routes.ts', import.meta.url),
     'utf8',
   );
   assert.match(routesSrc, /\/api\/owner\/settings\/business-profile/);

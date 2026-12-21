@@ -26,9 +26,17 @@
     "src/auth/session-token.ts",
     "src/modules/m06-owner-full-transactions-v2-routes.ts",
     "src/modules/m06-owner-pos-drafts-routes.ts",
+    "src/modules/m06-owner-quotations-cheques-routes.ts",
+    "src/modules/m08-owner-bank-cash-routes.ts",
     "src/modules/m08-owner-delete-engine-routes.ts",
+    "src/modules/m08-owner-expense-finance-routes.ts",
+    "src/modules/m08-owner-party-counter-routes.ts",
     "src/modules/m09-owner-analytics-routes.ts",
-    "src/modules/m09-owner-audit-recycle-alerts-routes.ts"
+    "src/modules/m09-owner-audit-recycle-alerts-routes.ts",
+    "src/modules/m09-owner-settings-routes.ts",
+    "src/modules/m09-owner-sms-routes.ts",
+    "src/modules/m09-owner-invoice-profile-routes.ts",
+    "src/modules/m09-owner-invoice-profile.ts"
   ],
   "exclude": [
     "node_modules",
