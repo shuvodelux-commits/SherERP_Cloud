@@ -1,10 +1,10 @@
 /**
- * M13 Waves 1–5: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
+ * M13 Waves 1–6: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
  *
  * Keeps root `package.json` / `package-lock.json` free of extra runtime type packages
  * while giving strict TypeScript modules under `src/` authoritative types for D1, R2,
- * Rate Limiters, Email/SMS notifications, Hono route registration, verified Owner/Staff
- * scopes, Staff RBAC permissions, Platform Admin routes, and Cron triggers.
+ * Rate Limiters, Email/SMS notifications, Turnstile verification, Hono route registration,
+ * verified Owner/Staff scopes, Staff RBAC permissions, Platform Admin routes, and Cron triggers.
  */
 
 export interface D1QueryResultLike<TRow = Record<string, unknown>> {
@@ -97,6 +97,9 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly PLATFORM_OWNER_CLIENT_ID?: string;
   readonly PLATFORM_SIGNUP_APPROVALS_ENABLED?: string;
   readonly PLATFORM_OWNER_RECOVERY_ENABLED?: string;
+  readonly TURNSTILE_SECRET?: string;
+  readonly TURNSTILE_SITE_KEY?: string;
+  readonly TURNSTILE_HOSTNAMES?: string;
   readonly HISABIQ_SYNC_R2?: R2BucketLike;
   readonly R2_BACKUP_MASTER_KEY?: string;
   readonly OWNER_R2_BACKUP_ENABLED?: string;
