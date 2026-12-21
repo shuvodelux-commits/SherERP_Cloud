@@ -1,5 +1,5 @@
 /**
- * M13 Waves 1–2: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
+ * M13 Waves 1–3: Self-Contained Cloudflare Worker & SherERP Backend Type Contracts.
  *
  * Keeps root `package.json` / `package-lock.json` free of extra runtime type packages
  * while giving strict TypeScript modules under `src/` authoritative types for D1, R2,
@@ -98,7 +98,14 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_DELTA_SYNC_ENABLED?: string;
   readonly OWNER_WRITE_GRANTS_ENABLED?: string;
   readonly OWNER_CUSTOMERS_ENABLED?: string;
+  readonly OWNER_CATALOG_ENABLED?: string;
   readonly OWNER_MVP_PURCHASE_ENABLED?: string;
+  readonly OWNER_MVP_POS_CASH_ENABLED?: string;
+  readonly OWNER_POS_DRAFTS_ENABLED?: string;
+  readonly OWNER_FULL_TRANSACTIONS_V2_ENABLED?: string;
+  readonly OWNER_DELETE_ENGINE_ENABLED?: string;
+  readonly OWNER_ANALYTICS_ENABLED?: string;
+  readonly OWNER_AUDIT_ALERTS_ENABLED?: string;
   readonly OWNER_INGRESS?: RateLimitBindingLike;
   readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
   readonly OWNER_SMS_LIMITER?: RateLimitBindingLike;
@@ -155,6 +162,8 @@ export interface HonoRouteRequestLike {
   readonly url: string;
   header(name: string): string | undefined;
   text(): Promise<string>;
+  json<T = unknown>(): Promise<T>;
+  param(name: string): string;
 }
 
 export interface HonoRouteContextLike<TEnv = OwnerWorkerEnv> {
