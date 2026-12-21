@@ -30,7 +30,7 @@ import {
   revokeOwnerStaffSession,
   validateOwnerStaffSession,
 } from '../auth/m04-owner-staff-browser-auth.js';
-import { registerPublicSignupRoutes } from './m03-public-signup-routes.js';
+import { registerPublicSignupRoutes } from './m03-public-signup-routes.ts';
 import { registerOwnerQuickPinRoutes } from './m04-owner-quick-pin-routes.ts';
 import { registerOwnerWarrantyRoutes } from './m05-owner-warranty-routes.ts';
 import { registerOwnerImportDraftsRoutes } from './m05-owner-import-drafts-routes.ts';

@@ -6,7 +6,7 @@
  * SQL tables below are disposable. Tests prove an end-to-end model only.
  */
 import {createHash} from 'node:crypto';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {allocateInvoicePaisa} from '../../src/modules/m08-exact-decimal-proposal.js';
 // Frozen M04 session-idle policy; no password verifier needed in this probe.
 const SESSION_IDLE_MS=30*60*1000;

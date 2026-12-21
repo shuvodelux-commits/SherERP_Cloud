@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerExpenseFinanceRoutes } from '../src/modules/m08-owner-expense-finance-routes.js';
+import { registerOwnerExpenseFinanceRoutes } from '../src/modules/m08-owner-expense-finance-routes.ts';
 
 function createEfDb({ allowed = true } = {}) {
   const categories = new Map();

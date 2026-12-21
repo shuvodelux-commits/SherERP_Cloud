@@ -149,7 +149,7 @@ export function registerOwnerReturnsEditsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     try {
-      return c.json({ success: true, data: await searchOwnerPurchasesForReturn(ctx.scope.shopDb, body?.query || '') });
+      return c.json({ success: true, data: await searchOwnerPurchasesForReturn(ctx.scope.shopDb, (body?.query || '') as string) });
     } catch {
       return unavailable(c, 'Purchase return search unavailable.');
     }
@@ -222,7 +222,7 @@ export function registerOwnerReturnsEditsRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         returnId: body.returnId,
-        reason: body.reason || '',
+        reason: (body.reason || '') as string,
       })) as ReturnsEditsWriteResult;
       return mapRes(
         c,
@@ -299,7 +299,7 @@ export function registerOwnerReturnsEditsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     try {
-      return c.json({ success: true, data: await searchOwnerCustomersForReturn(ctx.scope.shopDb, body?.query || '') });
+      return c.json({ success: true, data: await searchOwnerCustomersForReturn(ctx.scope.shopDb, (body?.query || '') as string) });
     } catch {
       return unavailable(c, 'Customer return search unavailable.');
     }
@@ -450,7 +450,7 @@ export function registerOwnerReturnsEditsRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         returnId: body.returnId,
-        reason: body.reason,
+        reason: body.reason as string | undefined,
       })) as ReturnsEditsWriteResult;
       return mapRes(
         c,

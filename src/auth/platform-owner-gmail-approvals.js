@@ -1,6 +1,6 @@
 import {normalizeGoogleGmail} from './google-id-token.js';
 import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.js';
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

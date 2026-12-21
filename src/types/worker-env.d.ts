@@ -230,11 +230,11 @@ export interface HonoRouteAppLike<TEnv = OwnerWorkerEnv> {
   ): unknown;
   get(
     path: string,
-    ...handlers: readonly (HonoRouteMiddlewareLike<TEnv> | HonoRouteHandlerLike<TEnv>)[]
+    ...handlers: readonly HonoRouteMiddlewareLike<TEnv>[]
   ): unknown;
   post(
     path: string,
-    ...handlers: readonly (HonoRouteMiddlewareLike<TEnv> | HonoRouteHandlerLike<TEnv>)[]
+    ...handlers: readonly HonoRouteMiddlewareLike<TEnv>[]
   ): unknown;
 }
 

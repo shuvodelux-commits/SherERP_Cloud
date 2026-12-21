@@ -5,11 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   PLATFORM_SESSION_COOKIE,
   registerPlatformSignupAdminRoutes,
-} from '../src/modules/m03-platform-signup-admin-routes.js';
+} from '../src/modules/m03-platform-signup-admin-routes.ts';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 const ADMIN_ORIGIN = 'https://admin.example.test';
@@ -282,8 +282,8 @@ test('Phase 2: Protected Admin Control Center routes enforce TOTP cookie, serve 
 
     // Static contract check: zero c.req.query in new route modules & React LiveApprovalQueueCard exports present
     for (const file of [
-      'src/modules/m03-public-signup-routes.js',
-      'src/modules/m03-platform-signup-admin-routes.js',
+      'src/modules/m03-public-signup-routes.ts',
+      'src/modules/m03-platform-signup-admin-routes.ts',
     ]) {
       assert.doesNotMatch(readFileSync(file, 'utf8'), /\bc\.req\.query\b/);
     }

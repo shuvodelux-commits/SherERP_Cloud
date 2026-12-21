@@ -103,7 +103,7 @@ export function registerOwnerImportDraftsRoutes(
       }, 403);
     }
     try {
-      const res = (await previewOwnerBulkImport(ctx.scope.shopDb, body)) as ImportDraftsWriteResult;
+      const res = (await previewOwnerBulkImport(ctx.scope.shopDb, body as never)) as ImportDraftsWriteResult;
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       return c.json({ success: true, data: res }, 200);
     } catch {

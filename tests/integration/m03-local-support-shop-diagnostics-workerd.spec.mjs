@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {
   LOCAL_SUPPORT_READ_DDL,issueLocalSupportReadGrant,revokeLocalSupportReadGrant,
 } from '../../src/modules/m03-local-support-read-grants.js';

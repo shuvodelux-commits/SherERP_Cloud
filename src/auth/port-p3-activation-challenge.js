@@ -6,7 +6,7 @@
  * Deployed Workers must not expose this operator API.
  */
 import {verifyGoogleLoginIdToken} from './google-id-token.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {proveTotpStep,validFirstFactorTotp} from './port-p3-first-factor-activation.js';
 import {createD1ExactlyOneBatchGuard} from '../db/exactly-one-batch.js';
 

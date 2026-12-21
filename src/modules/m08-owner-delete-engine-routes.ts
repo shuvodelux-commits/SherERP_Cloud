@@ -174,7 +174,7 @@ export function registerOwnerDeleteEngineRoutes(
         ownerSubject: ctx.ownerSubject,
         moduleKey: body.moduleKey,
         recordId: body.recordId,
-        reason: body.reason || '',
+        reason: (body.reason || '') as string,
       })) as DeleteEngineWriteResult;
       return mapWriteRes(
         c,
@@ -202,7 +202,7 @@ export function registerOwnerDeleteEngineRoutes(
         ownerSubject: ctx.ownerSubject,
         moduleKey,
         recordId: body.recordId,
-        reason: body.reason || '',
+        reason: (body.reason || '') as string,
         clearStock: body.clearStock === true,
       })) as DeleteEngineWriteResult;
       return mapWriteRes(

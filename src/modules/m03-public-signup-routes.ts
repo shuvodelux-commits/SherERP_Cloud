@@ -34,16 +34,16 @@ import {
   issueEmailOtp,
   normalizeGmail,
   verifyEmailOtp,
-} from '../auth/platform-email-otp.js';
+} from '../auth/platform-email-otp.ts';
 import {
   consumeStaffActivationCode,
   issueStaffActivationCode,
-} from '../auth/platform-staff-simple-code.js';
+} from '../auth/platform-staff-simple-code.ts';
 import {
   resolveTurnstileSiteKey,
   verifyTurnstileToken,
-} from '../auth/turnstile-verify.js';
-import { OWNER_SESSION_FRESH_SQL } from '../auth/platform-owner-session-deadline.js';
+} from '../auth/turnstile-verify.ts';
+import { OWNER_SESSION_FRESH_SQL } from '../auth/platform-owner-session-deadline.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
 import { sendOtpEmail } from '../notifications/otp-email-sender.ts';
@@ -542,7 +542,7 @@ export function registerPublicSignupRoutes(
     c.header('Referrer-Policy', 'no-referrer');
     return c.body(renderPublicSignupHtml({
       turnstileSiteKey: resolveTurnstileSiteKey(c.env),
-      prefill: new URL(c.req.url).searchParams,
+      prefill: new URL(c.req.url).searchParams as never,
     }), 200, {
       'Content-Type': 'text/html; charset=utf-8',
     });
@@ -566,6 +566,7 @@ export function registerPublicSignupRoutes(
       token: body.credential,
       clientId: c.env?.PLATFORM_OWNER_CLIENT_ID,
       expectedNonce: body.nonce,
+      onRejected: undefined,
       requireGmail: true,
     })) as { readonly email?: string } | null;
     if (!verified?.email) {

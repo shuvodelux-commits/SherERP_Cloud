@@ -36,7 +36,7 @@ import {
   listPlatformShopFeatureGrants,
   PREMIUM_INVOICE_FEATURE,
   setPlatformShopFeatureGrant,
-} from '../auth/platform-shop-entitlements.js';
+} from '../auth/platform-shop-entitlements.ts';
 
 export const PLATFORM_SESSION_COOKIE = '__Host-shererp-platform-session' as const;
 
@@ -158,7 +158,7 @@ export function registerPlatformSignupAdminRoutes(
     }
     const res = (await approveBusinessSignup(c.env, readSessionToken(c), {
       signupId: body.signupId,
-      operationId: typeof body.operationId === 'string' ? body.operationId : crypto.randomUUID(),
+      operationId: (typeof body.operationId === 'string' ? body.operationId : crypto.randomUUID()) as `${string}-${string}-${string}-${string}-${string}`,
     })) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);
     if (res.status === 'invalid') return c.json({ error: res.message }, 400);
@@ -264,7 +264,7 @@ export function registerPlatformSignupAdminRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = (await listOwnerRecoveryEvents(c.env?.CONTROL_DB, readSessionToken(c), {
-      shopId: typeof body.shopId === 'string' ? body.shopId : null,
+      shopId: (typeof body.shopId === 'string' ? body.shopId : null) as never,
       limit: Number.isSafeInteger(body.limit) ? (body.limit as number) : 50,
     })) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);

@@ -10,10 +10,6 @@ import * as publicSignupRoutesTs from '../src/modules/m03-public-signup-routes.t
 import * as platformSignupAdminRoutesTs from '../src/modules/m03-platform-signup-admin-routes.ts';
 import * as businessTypePresetsTs from '../src/modules/business-type-presets.ts';
 import * as ownerTileCalculatorTs from '../src/modules/m05-owner-tile-calculator.ts';
-import * as publicSignupRoutesShim from '../src/modules/m03-public-signup-routes.js';
-import * as platformSignupAdminRoutesShim from '../src/modules/m03-platform-signup-admin-routes.js';
-import * as businessTypePresetsShim from '../src/modules/business-type-presets.js';
-import * as ownerTileCalculatorShim from '../src/modules/m05-owner-tile-calculator.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -69,31 +65,18 @@ test('M13-W5 RED/GREEN: tsconfig.json includes all 4 Wave 5 modules and worker-e
   }
 });
 
-test('M13-W5 RED/GREEN: all 4 Wave 5 signup/admin & V2 helper modules are migrated to erasable strict .ts with 1-line .js shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/modules/m03-public-signup-routes', publicSignupRoutesTs, publicSignupRoutesShim],
-    ['src/modules/m03-platform-signup-admin-routes', platformSignupAdminRoutesTs, platformSignupAdminRoutesShim],
-    ['src/modules/business-type-presets', businessTypePresetsTs, businessTypePresetsShim],
-    ['src/modules/m05-owner-tile-calculator', ownerTileCalculatorTs, ownerTileCalculatorShim],
+test('M13-W5/W1b: all 4 Wave 5 signup/admin & V2 helper modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/modules/m03-public-signup-routes', publicSignupRoutesTs],
+    ['src/modules/m03-platform-signup-admin-routes', platformSignupAdminRoutesTs],
+    ['src/modules/business-type-presets', businessTypePresetsTs],
+    ['src/modules/m05-owner-tile-calculator', ownerTileCalculatorTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 

@@ -9,8 +9,8 @@ import {
   canonicalGmailKey,
   issueEmailOtp,
   verifyEmailOtp,
-} from '../src/auth/platform-email-otp.js';
-import { verifyTurnstileToken } from '../src/auth/turnstile-verify.js';
+} from '../src/auth/platform-email-otp.ts';
+import { verifyTurnstileToken } from '../src/auth/turnstile-verify.ts';
 import {
   buildPortableOwnerConfig,
   DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE,

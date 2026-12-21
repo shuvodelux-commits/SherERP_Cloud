@@ -14,7 +14,7 @@ import {
   readOwnerSupplierPaymentsV2,
   voidOwnerSaleV2,
 } from '../src/db/m03-owner-full-transactions-v2.js';
-import { registerOwnerFullTransactionsV2Routes } from '../src/modules/m06-owner-full-transactions-v2-routes.js';
+import { registerOwnerFullTransactionsV2Routes } from '../src/modules/m06-owner-full-transactions-v2-routes.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
 
@@ -323,7 +323,7 @@ test('Full Transactions V2 HTTP routes stay 404 when off, enforce auth, have zer
 
     assert.equal((await app.request('https://owner.example.test/api/owner/v2/sales', {}, onEnv)).status, 200);
     assert.equal((await app.request('https://owner.example.test/api/owner/v2/purchases', {}, onEnv)).status, 200);
-    assert.doesNotMatch(readFileSync('src/modules/m06-owner-full-transactions-v2-routes.js', 'utf8'), /\bc\.req\.query\b/);
+    assert.doesNotMatch(readFileSync('src/modules/m06-owner-full-transactions-v2-routes.ts', 'utf8'), /\bc\.req\.query\b/);
 
     // 2. Existing pre-0034 shop upgrades cleanly to include owner_v2_sales via bootstrapPoolShopDatabase
     const legacy = await openRealOwnerShopDb();

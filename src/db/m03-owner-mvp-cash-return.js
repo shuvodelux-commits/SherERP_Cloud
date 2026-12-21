@@ -7,7 +7,7 @@
  * lot restore and money conservation are REQUIRED for every mutation.
  */
 import {pilotShopIdentityMatches} from '../auth/platform-shop-binding.js';
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 
 const OP=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 import {
   createOpaqueSessionToken,
   hashOpaqueSessionToken,
-} from '../src/auth/session-token.js';
+} from '../src/auth/session-token.ts';
 
 const tokenPattern=/^[0-9a-f]{64}$/;
 const independentDigest=(token)=>createHash('sha256').update(token,'utf8').digest('hex');

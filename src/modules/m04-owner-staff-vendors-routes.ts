@@ -375,7 +375,7 @@ export function registerOwnerStaffVendorsRoutes(
           token: ctx.token,
           ownerSubject: ctx.ownerSubject,
           entryType,
-        })) as StaffVendorsWriteResult;
+        } as never)) as StaffVendorsWriteResult;
         return mapRes(c, res, { entryId: res.entryId, amount: res.amount }, errMsg);
       } catch {
         return unavailable(c, errMsg);

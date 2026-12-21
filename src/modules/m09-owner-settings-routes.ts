@@ -8,7 +8,7 @@ import type {
   HonoRouteContextLike,
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
-import { readShopEntitlementsFromControlDb } from '../auth/platform-shop-entitlements.js';
+import { readShopEntitlementsFromControlDb } from '../auth/platform-shop-entitlements.ts';
 import {
   readOwnerSettingsBootstrap,
   readOwnerInvoiceDesignBootstrap,

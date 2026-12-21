@@ -152,7 +152,7 @@ export function registerOwnerPartyCounterRoutes(
         ...body,
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
-      })) as PartyCounterWriteResult;
+      } as never)) as PartyCounterWriteResult;
       return mapRes(c, res, { entryId: res.entryId, amount: res.amount }, 'Customer payment unavailable.');
     } catch {
       return unavailable(c, 'Customer payment unavailable.');
@@ -170,7 +170,7 @@ export function registerOwnerPartyCounterRoutes(
         ...body,
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
-      })) as PartyCounterWriteResult;
+      } as never)) as PartyCounterWriteResult;
       return mapRes(c, res, { entryId: res.entryId, amount: res.amount }, 'Customer refund unavailable.');
     } catch {
       return unavailable(c, 'Customer refund unavailable.');
@@ -283,7 +283,7 @@ export function registerOwnerPartyCounterRoutes(
       const body = await readJson(c);
       if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
       try {
-        const data = await readOwnerCustomerLedgerPage(ctx.scope.shopDb, body);
+        const data = await readOwnerCustomerLedgerPage(ctx.scope.shopDb, body as never);
         return data ? c.json({ success: true, data }) : c.notFound();
       } catch (e: unknown) {
         if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
@@ -299,7 +299,7 @@ export function registerOwnerPartyCounterRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const data = await readOwnerCustomerLedgerStatement(ctx.scope.shopDb, body);
+      const data = await readOwnerCustomerLedgerStatement(ctx.scope.shopDb, body as never);
       return data ? c.json({ success: true, data }) : c.notFound();
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
@@ -315,7 +315,7 @@ export function registerOwnerPartyCounterRoutes(
       const body = await readJson(c);
       if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
       try {
-        const data = await readOwnerSupplierLedgerPage(ctx.scope.shopDb, body);
+        const data = await readOwnerSupplierLedgerPage(ctx.scope.shopDb, body as never);
         return data ? c.json({ success: true, data }) : c.notFound();
       } catch (e: unknown) {
         if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
@@ -331,7 +331,7 @@ export function registerOwnerPartyCounterRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const data = await readOwnerSupplierLedgerStatement(ctx.scope.shopDb, body);
+      const data = await readOwnerSupplierLedgerStatement(ctx.scope.shopDb, body as never);
       return data ? c.json({ success: true, data }) : c.notFound();
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);

@@ -6,7 +6,7 @@ const source=readFileSync(new URL('../src/m03-owner-redemption-worker.js',import
 const ui=readFileSync(new URL('../src/ui/hisabiq/invoice-profile-bridge.mjs',import.meta.url),'utf8');
 
 test('M03 private Owner Worker installs M09 Invoice Studio once, using current Control+Shop session',()=>{
-  assert.match(source,/import\s*\{registerOwnerInvoiceProfileRoutes\}\s*from\s*['"]\.\/modules\/m09-owner-invoice-profile-routes\.js['"]/);
+  assert.match(source,/import\s*\{registerOwnerInvoiceProfileRoutes\}\s*from\s*['"]\.\/modules\/m09-owner-invoice-profile-routes\.ts['"]/);
   assert.equal((source.match(/registerOwnerInvoiceProfileRoutes\(app,/g)||[]).length,1);
   assert.match(source,/currentOwnerContext:\s*c\s*=>\s*verifiedOwnerPurchaseContext\(c,true\)/);
   assert.match(source,/protectLogin,\s*limitBody,/);

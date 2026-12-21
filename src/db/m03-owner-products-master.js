@@ -6,7 +6,7 @@
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { createOwnerProduct } from './m03-owner-product-create.js';
-import { normalizeOwnerTileSpec } from '../modules/m05-owner-tile-calculator.js';
+import { normalizeOwnerTileSpec } from '../modules/m05-owner-tile-calculator.ts';
 import {
   normalizeUnitConfig,
   validateUnitShortName,

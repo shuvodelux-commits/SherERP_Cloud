@@ -1,4 +1,4 @@
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {originalSourceIdPrefix} from './m03-source-id-families.js';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 

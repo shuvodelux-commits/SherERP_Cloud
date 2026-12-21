@@ -7,7 +7,7 @@
  * No Cloudflare Worker or public RPC imports this fixture.
  */
 import {AUTH_POLICY} from '../../src/auth/d1-auth-core.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {roleMetadata,roleNavigationConsistent} from '../../src/auth/d1-legacy-rpc.js';
 
 // Literal source contract from merged M04 #738: do not accept user-supplied

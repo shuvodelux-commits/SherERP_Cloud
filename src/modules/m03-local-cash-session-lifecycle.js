@@ -12,7 +12,7 @@
  * getCashSessionSummary => pos.view. Per-shop flag OFF remains auth-gated.
  */
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {roleMetadata,roleNavigationConsistent} from '../auth/d1-legacy-rpc.js';
 
 const OP=/^[A-Z0-9][A-Z0-9-]{2,63}$/;

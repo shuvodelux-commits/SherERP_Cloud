@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   approveBusinessSignup,
   BD_BUSINESS_CATEGORIES,
@@ -15,8 +15,8 @@ import {
   buildAccountRecoveryEmail,
   buildShopApprovedEmail,
   sendPlatformEmail,
-} from '../src/notifications/email-provider.js';
-import { sendBangladeshSmsOtp } from '../src/notifications/sms-provider.js';
+} from '../src/notifications/email-provider.ts';
+import { sendBangladeshSmsOtp } from '../src/notifications/sms-provider.ts';
 import {
   listAvailablePoolSlots,
   resolveProvisioningMode,

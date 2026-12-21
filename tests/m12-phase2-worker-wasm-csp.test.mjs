@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 
 const ORIGIN = 'https://owner.example.test';
 const SHOP_ID = '14b0d3af-fa43-4018-8882-62b7efa90276';

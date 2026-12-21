@@ -190,7 +190,7 @@ export function registerOwnerPartiesRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         partyId: c.req.param('partyId'),
-        role: body.role || '',
+        role: (body.role || '') as string,
         text: body.text,
         date: body.date,
       })) as PartyWriteResult;

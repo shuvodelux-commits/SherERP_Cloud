@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../../src/auth/session-token.js';
+import { hashOpaqueSessionToken } from '../../src/auth/session-token.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.js';
 import {
   addOwnerExpenseCategory,

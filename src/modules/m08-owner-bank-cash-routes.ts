@@ -237,7 +237,7 @@ export function registerOwnerBankCashRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         entryId: body.entryId,
-        reason: body.reason,
+        reason: body.reason as string | undefined,
       })) as BankCashResult;
       return mapRes(c, res, { reversalEntryId: res.reversalEntryId }, 'Bank reversal unavailable.');
     } catch {
@@ -263,7 +263,7 @@ export function registerOwnerBankCashRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const res = (await readOwnerCashReconciliationCandidates(ctx.scope.shopDb, body)) as BankCashResult;
+      const res = (await readOwnerCashReconciliationCandidates(ctx.scope.shopDb, body as never)) as BankCashResult;
       if (res.status === 'ok') return c.json({ success: true, data: res.data });
       return c.json({ success: false, message: res.message }, 400);
     } catch {

@@ -25,7 +25,7 @@ import {
   isValidBackupShopId,
   isValidSnapshotId,
   sha256Hex,
-} from '../src/backup/r2-encrypted-backup.js';
+} from '../src/backup/r2-encrypted-backup.ts';
 
 const FILENAME_RE = /^hisabiq-([A-Za-z0-9][A-Za-z0-9_-]{1,63})-(snap-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8})(?:\.hbr2)?\.enc$/;
 const SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;

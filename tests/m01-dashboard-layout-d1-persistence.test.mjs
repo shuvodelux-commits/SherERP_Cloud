@@ -5,7 +5,7 @@ import {
   DASHBOARD_LAYOUT_V1_KEY,
   normalizeHisabiqDashboardLayoutV1,
 } from '../src/db/m03-owner-settings.js';
-import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.js';
+import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.ts';
 import { createMemoryOfflineDb } from '../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts';
 import {
   DASHBOARD_LAYOUT_SETTING_KEY,

@@ -6,7 +6,7 @@ import {
   computeOwnerTileLine,
   normalizeOwnerTileSpec,
   projectOwnerTileStock,
-} from '../src/modules/m05-owner-tile-calculator.js';
+} from '../src/modules/m05-owner-tile-calculator.ts';
 import {
   applyWastageExact as frontendWastage,
   computeTileLine,

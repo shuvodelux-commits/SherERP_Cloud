@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import multiShopOwnerWorker from '../src/m03-owner-multi-shop-worker.js';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   freezeOwnerShop,
   recoverOwnerAccountGmail,

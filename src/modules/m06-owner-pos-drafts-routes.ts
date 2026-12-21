@@ -123,7 +123,7 @@ export function registerOwnerPosDraftsRoutes(
         token: ctx.token,
         draftId: body.draftId,
         expectedVersion: body.version,
-        reason: body.reason,
+        reason: body.reason as string | undefined,
       })) as DraftWriteResult;
       if (res.status === 'deleted') {
         return c.json({ success: true, data: { draftId: res.draftId, deleted: true } });
@@ -171,8 +171,8 @@ export function registerOwnerPosDraftsRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid phone query JSON.' }, 400);
     try {
       const data = await findOwnerSalesByPhone(ctx.scope.shopDb, {
-        phone: body.phone,
-        customerId: body.customerId,
+        phone: body.phone as string | undefined,
+        customerId: body.customerId as string | undefined,
       });
       return c.json({ success: true, data });
     } catch {

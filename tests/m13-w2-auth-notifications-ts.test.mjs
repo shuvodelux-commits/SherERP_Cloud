@@ -11,11 +11,6 @@ import * as otpEmailSenderTs from '../src/notifications/otp-email-sender.ts';
 import * as smsProviderTs from '../src/notifications/sms-provider.ts';
 import * as staffRbacPolicyTs from '../src/auth/m04-staff-rbac-policy.ts';
 import * as sessionTokenTs from '../src/auth/session-token.ts';
-import * as emailProviderShim from '../src/notifications/email-provider.js';
-import * as otpEmailSenderShim from '../src/notifications/otp-email-sender.js';
-import * as smsProviderShim from '../src/notifications/sms-provider.js';
-import * as staffRbacPolicyShim from '../src/auth/m04-staff-rbac-policy.js';
-import * as sessionTokenShim from '../src/auth/session-token.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -69,32 +64,19 @@ test('M13-W2 RED/GREEN: tsconfig.json includes notifications & auth TS targets a
   }
 });
 
-test('M13-W2 RED/GREEN: all 5 Wave 2 auth & notifications modules are migrated to erasable strict .ts with 1-line .js forwarding shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/notifications/email-provider', emailProviderTs, emailProviderShim],
-    ['src/notifications/otp-email-sender', otpEmailSenderTs, otpEmailSenderShim],
-    ['src/notifications/sms-provider', smsProviderTs, smsProviderShim],
-    ['src/auth/m04-staff-rbac-policy', staffRbacPolicyTs, staffRbacPolicyShim],
-    ['src/auth/session-token', sessionTokenTs, sessionTokenShim],
+test('M13-W2/W1b: all 5 Wave 2 auth & notifications modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/notifications/email-provider', emailProviderTs],
+    ['src/notifications/otp-email-sender', otpEmailSenderTs],
+    ['src/notifications/sms-provider', smsProviderTs],
+    ['src/auth/m04-staff-rbac-policy', staffRbacPolicyTs],
+    ['src/auth/session-token', sessionTokenTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 

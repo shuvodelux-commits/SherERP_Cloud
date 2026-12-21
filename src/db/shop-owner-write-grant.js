@@ -1,5 +1,5 @@
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
-import {OWNER_SESSION_MAX_AGE_SECONDS} from '../auth/platform-owner-session-deadline.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
+import {OWNER_SESSION_MAX_AGE_SECONDS} from '../auth/platform-owner-session-deadline.ts';
 
 // Scope and generation must come from a trusted Control D1 decision. This
 // repository is a Shop D1 boundary, not an Owner authentication service.

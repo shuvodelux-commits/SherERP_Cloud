@@ -5,7 +5,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import platform from '../src/m03-private-platform-auth-worker.js';
-import {hashOpaqueSessionToken} from '../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../src/auth/session-token.ts';
 import {LOCAL_SUPPORT_READ_DDL} from '../src/modules/m03-local-support-read-grants.js';
 
 const origin='https://platform.example.test';

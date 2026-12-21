@@ -7,7 +7,7 @@
  *   `owner_staff_sessions` joined to active `owner_staff_users` and matching
  *   `auth_version` / `role_name` (requires 0030 migration).
  */
-import { hashOpaqueSessionToken } from '../auth/session-token.js';
+import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 

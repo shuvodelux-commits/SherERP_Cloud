@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerPosDraftsRoutes } from '../src/modules/m06-owner-pos-drafts-routes.js';
+import { registerOwnerPosDraftsRoutes } from '../src/modules/m06-owner-pos-drafts-routes.ts';
 
 function createDraftsDb({ allowed = true } = {}) {
   const drafts = new Map();

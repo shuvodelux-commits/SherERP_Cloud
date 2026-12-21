@@ -24,7 +24,7 @@ import {
 import {
   registerOwnerStaffAuthRoutes,
   STAFF_SESSION_COOKIE,
-} from '../src/modules/m04-owner-staff-auth-routes.js';
+} from '../src/modules/m04-owner-staff-auth-routes.ts';
 import { AUTH_POLICY } from '../src/auth/d1-auth-core.js';
 
 const MIGRATION_0030 = 'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql';

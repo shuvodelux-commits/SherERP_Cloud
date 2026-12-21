@@ -20,9 +20,9 @@
  */
 import { normalizeGoogleGmail } from './google-id-token.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
-import { hashOpaqueSessionToken } from './session-token.js';
+import { hashOpaqueSessionToken } from './session-token.ts';
 import { fenceOwnerWriteGrant } from '../db/shop-owner-write-grant.js';
-import { buildAccountRecoveryEmail, sendPlatformEmail } from '../notifications/email-provider.js';
+import { buildAccountRecoveryEmail, sendPlatformEmail } from '../notifications/email-provider.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;

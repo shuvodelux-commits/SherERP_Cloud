@@ -7,7 +7,7 @@
  * approved production Cash Session schema. No public Worker imports it.
  */
 import {AUTH_POLICY} from '../../src/auth/d1-auth-core.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 const OPERATION=/^[A-Z0-9][A-Z0-9_-]{0,63}$/;
 const CASH_SESSION=/^[A-Z0-9][A-Z0-9_-]{0,63}$/;

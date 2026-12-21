@@ -5,7 +5,7 @@
  * Original source: Mohim_ERP@29aa4a5c7a7062a49e6bf4758beda3a8d62d9ff2
  * SQL-time Owner lease, Open Cash Session and Supplier role are mandatory.
  */
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 import {originalSourceIdPrefix} from './m03-source-id-families.js';
 

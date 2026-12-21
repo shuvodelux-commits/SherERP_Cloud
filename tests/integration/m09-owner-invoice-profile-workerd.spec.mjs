@@ -5,9 +5,9 @@ import {createHash} from 'node:crypto';
 import {createTestHarness} from 'wrangler';
 import {Hono} from 'hono';
 import {registerOwnerInvoiceProfileRoutes}
-  from '../../src/modules/m09-owner-invoice-profile-routes.js';
+  from '../../src/modules/m09-owner-invoice-profile-routes.ts';
 import {defaultInvoiceProfile,readOwnerInvoiceProfile,saveOwnerInvoiceProfile,INVOICE_PROFILE_KEY}
-  from '../../src/modules/m09-owner-invoice-profile.js';
+  from '../../src/modules/m09-owner-invoice-profile.ts';
 
 const server=createTestHarness({workers:[{
   configPath:'./wrangler.m09-owner-invoice-profile-test.jsonc'

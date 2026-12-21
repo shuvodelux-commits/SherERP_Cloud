@@ -5,7 +5,7 @@
  * client-provided identifier. No operational ERP read or write is exposed.
  */
 import {CURRENT_PLATFORM_ADMIN_FROM} from '../auth/platform-superadmin-session.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from '../auth/session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from '../auth/session-token.ts';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const GRANT_MS=300000;

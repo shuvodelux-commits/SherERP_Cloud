@@ -8,7 +8,7 @@ import owner from '../../src/m03-owner-redemption-worker.js';
 import {beginFirstOwnerGmailLogin,loginFirstOwnerWithGmail} from '../../src/auth/platform-owner-gmail-login.js';
 import {validateOwnerSession} from '../../src/auth/platform-owner-sessions.js';
 import {publishCurrentOwnerWriteSession} from '../../src/auth/platform-owner-write-session.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {applyLocalShopMigrations,ownerReadyShopMigrationPlan} from '../fixtures/port-p2-local-shop-migrations.mjs';
 import {makeSignedGmailOwnerToken,ownerJwk} from '../fixtures/m03-clean-shop-owner-jwt.mjs';
 

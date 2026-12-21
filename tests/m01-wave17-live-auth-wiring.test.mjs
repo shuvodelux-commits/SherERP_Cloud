@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import { lookupOwnerApprovalStatus } from '../src/modules/m03-public-signup-routes.js';
-import { issueEmailOtp } from '../src/auth/platform-email-otp.js';
-import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.js';
-import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { lookupOwnerApprovalStatus } from '../src/modules/m03-public-signup-routes.ts';
+import { issueEmailOtp } from '../src/auth/platform-email-otp.ts';
+import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code.ts';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.js';
-import { sendOtpEmail } from '../src/notifications/otp-email-sender.js';
+import { sendOtpEmail } from '../src/notifications/otp-email-sender.ts';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 
 const OWNER_ORIGIN = 'https://owner.example.test';

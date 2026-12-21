@@ -1,6 +1,6 @@
 import { normalizeGoogleGmail } from './google-id-token.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
-import { hashOpaqueSessionToken } from './session-token.js';
+import { hashOpaqueSessionToken } from './session-token.ts';
 import { pilotShopIdentityMatches } from './platform-shop-binding.js';
 import { matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint } from '../db/port-p2-shop-schema.js';
 import {isOwnerReadyShopMigrationPlan} from '../db/m03-owner-ready-shop-migrations.js';

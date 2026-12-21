@@ -1,7 +1,7 @@
 import {getCookie,setCookie} from 'hono/cookie';
 import {Hono} from 'hono';
 import {signOutOwnerBrowser,validateOwnerSession} from '../../src/auth/platform-owner-sessions.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 // Local test fixture only. Neither the route nor its synthetic shop selection
 // is a deployed write authority. The local grant tests the SQL boundary.

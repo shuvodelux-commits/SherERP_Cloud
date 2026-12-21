@@ -7,7 +7,7 @@
  * recovery codes are invalidated atomically on success.
  */
 import {verifyGoogleLoginIdToken} from './google-id-token.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {matchingStep,CURRENT_PLATFORM_ADMIN_FROM,
   validatePlatformSuperAdminSession} from './platform-superadmin-session.js';
 import {PLATFORM_ADMIN_TRUSTED_SESSION_MS} from './platform-admin-trusted-session.js';

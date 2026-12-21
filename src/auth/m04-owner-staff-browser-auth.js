@@ -16,7 +16,7 @@
 import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { AUTH_POLICY, createOfflinePasswordCredential } from './d1-auth-core.js';
-import { createOpaqueSessionToken, hashOpaqueSessionToken } from './session-token.js';
+import { createOpaqueSessionToken, hashOpaqueSessionToken } from './session-token.ts';
 import {
   canonicalStaffLoginPhone,
   requestValues,

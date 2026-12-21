@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerStaffVendorsRoutes } from '../src/modules/m04-owner-staff-vendors-routes.js';
+import { registerOwnerStaffVendorsRoutes } from '../src/modules/m04-owner-staff-vendors-routes.ts';
 
 function createSvDb({ allowed = true } = {}) {
   const roles = new Map();

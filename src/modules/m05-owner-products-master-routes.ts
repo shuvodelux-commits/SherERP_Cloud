@@ -196,10 +196,10 @@ export function registerOwnerProductsMasterRoutes(
         ownerSubject: ctx.ownerSubject,
         productId: body.productId,
         delta: body.delta,
-        parts: body.parts || null,
-        reason: body.reason,
-        movementType: body.movementType,
-        note: body.note,
+        parts: (body.parts || null) as never,
+        reason: body.reason as string | undefined,
+        movementType: body.movementType as string | undefined,
+        note: body.note as string | undefined,
       })) as ProductsMasterWriteResult;
       return mapWriteResult(
         c,
@@ -222,7 +222,7 @@ export function registerOwnerProductsMasterRoutes(
       const res = (await addOwnerProductCategory(ctx.scope, {
         token: ctx.token,
         name: body.name,
-        nameBn: body.nameBn ?? '',
+        nameBn: (body.nameBn ?? '') as string,
       })) as ProductsMasterWriteResult;
       return mapWriteResult(
         c,
@@ -246,7 +246,7 @@ export function registerOwnerProductsMasterRoutes(
         token: ctx.token,
         categoryId: body.categoryId,
         name: body.name,
-        nameBn: body.nameBn ?? '',
+        nameBn: (body.nameBn ?? '') as string,
       })) as ProductsMasterWriteResult;
       return mapWriteResult(
         c,
@@ -309,8 +309,8 @@ export function registerOwnerProductsMasterRoutes(
       const res = (await addOwnerProductUnit(ctx.scope, {
         token: ctx.token,
         name: body.name,
-        nameBn: body.nameBn ?? '',
-        shortName: body.shortName ?? body.symbol ?? '',
+        nameBn: (body.nameBn ?? '') as string,
+        shortName: (body.shortName ?? body.symbol ?? '') as string,
       })) as ProductsMasterWriteResult;
       return mapWriteResult(
         c,
@@ -339,8 +339,8 @@ export function registerOwnerProductsMasterRoutes(
         token: ctx.token,
         unitId: body.unitId,
         name: body.name,
-        nameBn: body.nameBn ?? '',
-        shortName: body.shortName ?? body.symbol ?? '',
+        nameBn: (body.nameBn ?? '') as string,
+        shortName: (body.shortName ?? body.symbol ?? '') as string,
       })) as ProductsMasterWriteResult;
       return mapWriteResult(
         c,

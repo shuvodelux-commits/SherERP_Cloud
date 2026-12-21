@@ -6,9 +6,9 @@ import {buildOwnerFrontend} from '../../scripts/build-owner-frontend.mjs';
 import ownerWorker from '../../src/m03-owner-redemption-worker.js';
 import {issueOwnerSession,revokeOwnerSession}
   from '../../src/auth/platform-owner-sessions.js';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {defaultInvoiceProfile,INVOICE_PROFILE_KEY}
-  from '../../src/modules/m09-owner-invoice-profile.js';
+  from '../../src/modules/m09-owner-invoice-profile.ts';
 
 const ORIGIN='https://owner.example.test';
 const SHOP_ID='22222222-2222-4222-8222-222222222222';

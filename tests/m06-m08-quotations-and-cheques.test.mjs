@@ -17,8 +17,8 @@ import {
   transitionOwnerChequeStatus,
   updateOwnerCheque,
 } from '../src/db/m08-owner-cheques.js';
-import { registerOwnerQuotationsChequesRoutes } from '../src/modules/m06-owner-quotations-cheques-routes.js';
-import { evaluateStaffRouteAccess } from '../src/auth/m04-staff-rbac-policy.js';
+import { registerOwnerQuotationsChequesRoutes } from '../src/modules/m06-owner-quotations-cheques-routes.ts';
+import { evaluateStaffRouteAccess } from '../src/auth/m04-staff-rbac-policy.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
 

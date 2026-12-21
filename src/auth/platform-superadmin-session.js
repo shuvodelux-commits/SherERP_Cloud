@@ -1,5 +1,5 @@
 import {verifyGoogleLoginIdToken} from './google-id-token.js';
-import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.js';
+import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {PLATFORM_ADMIN_TRUSTED_SESSION_MS} from './platform-admin-trusted-session.js';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

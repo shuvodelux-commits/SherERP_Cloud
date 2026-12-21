@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {after,before,describe,test} from 'node:test';
 import {createTestHarness} from 'wrangler';
-import {hashOpaqueSessionToken} from '../../src/auth/session-token.js';
+import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {reserveShop,acceptOwnerInvite,recordShopReadiness} from '../fixtures/m03-owner-onboarding/contract.js';
 
 describe('local Owner onboarding',()=>{

@@ -5,7 +5,7 @@
  * mutations exist here. Later approved transaction adapters must prove
  * a distinct Support actor in the SAME Shop D1 atomic write predicate.
  */
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {CURRENT_PLATFORM_ADMIN_FROM,matchingStep}
   from '../auth/platform-superadmin-session.js';
 import {readBrowserAdminFactorRecord}

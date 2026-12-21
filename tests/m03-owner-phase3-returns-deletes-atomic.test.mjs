@@ -319,7 +319,7 @@ test('PR 3.5 RED/GREEN: DeleteEngine atomic deletes, DayBook dispatch, admin aud
 });
 
 test('PR 3.5 RED/GREEN: DeleteEngine HTTP routes expose modules/deleted/daybook/per-module delete with 404/401/403/409 guards', async () => {
-  const { registerOwnerDeleteEngineRoutes } = await import('../src/modules/m08-owner-delete-engine-routes.js');
+  const { registerOwnerDeleteEngineRoutes } = await import('../src/modules/m08-owner-delete-engine-routes.ts');
   const h = await openRealOwnerShopDb();
   try {
     h.seedOpenCashSession();

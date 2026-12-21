@@ -22,7 +22,7 @@ import {
 import { deleteOwnerRecord } from '../src/db/m03-owner-delete-engine.js';
 import { completeOwnerPurchaseReturn, completeOwnerReturnBatch } from '../src/db/m03-owner-returns-edits.js';
 import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.js';
-import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.js';
+import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.ts';
 import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
 
 function createRouteInvoker(h, { enabled = true, authed = true } = {}) {

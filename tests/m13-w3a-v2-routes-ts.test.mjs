@@ -11,11 +11,6 @@ import * as posDraftsRoutesTs from '../src/modules/m06-owner-pos-drafts-routes.t
 import * as deleteEngineRoutesTs from '../src/modules/m08-owner-delete-engine-routes.ts';
 import * as analyticsRoutesTs from '../src/modules/m09-owner-analytics-routes.ts';
 import * as auditAlertsRoutesTs from '../src/modules/m09-owner-audit-recycle-alerts-routes.ts';
-import * as fullTxV2RoutesShim from '../src/modules/m06-owner-full-transactions-v2-routes.js';
-import * as posDraftsRoutesShim from '../src/modules/m06-owner-pos-drafts-routes.js';
-import * as deleteEngineRoutesShim from '../src/modules/m08-owner-delete-engine-routes.js';
-import * as analyticsRoutesShim from '../src/modules/m09-owner-analytics-routes.js';
-import * as auditAlertsRoutesShim from '../src/modules/m09-owner-audit-recycle-alerts-routes.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 
@@ -72,32 +67,19 @@ test('M13-W3a RED/GREEN: tsconfig.json includes all 5 Wave 3a V2 route modules a
   }
 });
 
-test('M13-W3a RED/GREEN: all 5 active V2 Owner route modules are migrated to erasable strict .ts with 1-line .js forwarding shims preserving 100% export parity', () => {
-  const pairs = [
-    ['src/modules/m06-owner-full-transactions-v2-routes', fullTxV2RoutesTs, fullTxV2RoutesShim],
-    ['src/modules/m06-owner-pos-drafts-routes', posDraftsRoutesTs, posDraftsRoutesShim],
-    ['src/modules/m08-owner-delete-engine-routes', deleteEngineRoutesTs, deleteEngineRoutesShim],
-    ['src/modules/m09-owner-analytics-routes', analyticsRoutesTs, analyticsRoutesShim],
-    ['src/modules/m09-owner-audit-recycle-alerts-routes', auditAlertsRoutesTs, auditAlertsRoutesShim],
+test('M13-W3a/W1b: all 5 active V2 Owner route modules are migrated to erasable strict .ts with legacy .js shims removed', () => {
+  const modules = [
+    ['src/modules/m06-owner-full-transactions-v2-routes', fullTxV2RoutesTs],
+    ['src/modules/m06-owner-pos-drafts-routes', posDraftsRoutesTs],
+    ['src/modules/m08-owner-delete-engine-routes', deleteEngineRoutesTs],
+    ['src/modules/m09-owner-analytics-routes', analyticsRoutesTs],
+    ['src/modules/m09-owner-audit-recycle-alerts-routes', auditAlertsRoutesTs],
   ];
 
-  for (const [basePath, tsMod, jsShim] of pairs) {
+  for (const [basePath, tsMod] of modules) {
     assert.equal(existsSync(join(ROOT, `${basePath}.ts`)), true, `Missing migrated ${basePath}.ts`);
-    const shimSrc = readRepoFile(`${basePath}.js`).trim();
-    const baseName = basePath.split('/').pop();
-    assert.equal(
-      shimSrc,
-      `export * from './${baseName}.ts';`,
-      `${basePath}.js must be a pure 1-line ESM forwarding shim to ${baseName}.ts`,
-    );
-
-    const tsExports = Object.keys(tsMod).sort();
-    const shimExports = Object.keys(jsShim).sort();
-    assert.ok(tsExports.length > 0, `${basePath}.ts must export symbols`);
-    assert.deepEqual(shimExports, tsExports, `${basePath}.js shim must match ${basePath}.ts exports`);
-    for (const key of tsExports) {
-      assert.equal(jsShim[key], tsMod[key], `${basePath} export ${key} must be identical reference`);
-    }
+    assert.equal(existsSync(join(ROOT, `${basePath}.js`)), false, `Legacy shim ${basePath}.js must be removed`);
+    assert.ok(Object.keys(tsMod).length > 0, `${basePath}.ts must export symbols`);
   }
 });
 

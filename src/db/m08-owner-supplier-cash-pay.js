@@ -6,7 +6,7 @@
  * reconciliation calculation is integrated; never fabricate cash balances.
  */
 import {pilotShopIdentityMatches} from '../auth/platform-shop-binding.js';
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 
 const OP=/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;

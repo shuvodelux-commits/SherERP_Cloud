@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.js';
+import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.ts';
 
 function createSettingsDb({ allowed = true, initial = {} } = {}) {
   const store = new Map(Object.entries(initial));

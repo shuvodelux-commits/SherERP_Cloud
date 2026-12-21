@@ -4,7 +4,7 @@
  * the verified Shop D1 (`PLATFORM_PILOT_DB` or `SHOP_POOL_01..09`) and an
  * active 5-minute support grant.
  */
-import { hashOpaqueSessionToken } from './session-token.js';
+import { hashOpaqueSessionToken } from './session-token.ts';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
 import {
   hostedSupportEnabled,

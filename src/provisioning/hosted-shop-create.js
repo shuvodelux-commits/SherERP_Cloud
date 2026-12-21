@@ -6,7 +6,7 @@
  * authorized provider permissions, and Worker publication before Ready.
  */
 import {startLocalProvisioning} from '../auth/port-p4-local-provisioning.js';
-import {hashOpaqueSessionToken} from '../auth/session-token.js';
+import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {CURRENT_PLATFORM_ADMIN_FROM} from '../auth/platform-superadmin-session.js';
 import {validatedReceipt} from '../auth/port-p2-create-attempt.js';
 

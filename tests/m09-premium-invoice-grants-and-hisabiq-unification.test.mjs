@@ -4,20 +4,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
 import { createRealD1Adapter, openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { hashOpaqueSessionToken } from '../src/auth/session-token.js';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   listPlatformShopFeatureGrants,
   PREMIUM_INVOICE_FEATURE,
   readShopEntitlementsFromControlDb,
   setPlatformShopFeatureGrant,
-} from '../src/auth/platform-shop-entitlements.js';
+} from '../src/auth/platform-shop-entitlements.ts';
 import {
   PLATFORM_SESSION_COOKIE,
   registerPlatformSignupAdminRoutes,
-} from '../src/modules/m03-platform-signup-admin-routes.js';
-import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.js';
-import { registerOwnerInvoiceProfileRoutes } from '../src/modules/m09-owner-invoice-profile-routes.js';
-import { defaultInvoiceProfile } from '../src/modules/m09-owner-invoice-profile.js';
+} from '../src/modules/m03-platform-signup-admin-routes.ts';
+import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.ts';
+import { registerOwnerInvoiceProfileRoutes } from '../src/modules/m09-owner-invoice-profile-routes.ts';
+import { defaultInvoiceProfile } from '../src/modules/m09-owner-invoice-profile.ts';
 import { INVOICE_DESIGN_V2_KEY } from '../src/db/m03-owner-settings.js';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 

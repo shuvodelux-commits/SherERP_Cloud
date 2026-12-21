@@ -1,8 +1,8 @@
 import {publishOwnerWriteGrant,fenceOwnerWriteGrant} from '../db/shop-owner-write-grant.js';
-import {OWNER_SESSION_FRESH_SQL,OWNER_SESSION_MAX_AGE_SECONDS} from './platform-owner-session-deadline.js';
+import {OWNER_SESSION_FRESH_SQL,OWNER_SESSION_MAX_AGE_SECONDS} from './platform-owner-session-deadline.ts';
 import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.js';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
-import {hashOpaqueSessionToken} from './session-token.js';
+import {hashOpaqueSessionToken} from './session-token.ts';
 
 // Reserve before publishing. Session rotation, deletion and disable cannot
 // commit while a publication is outstanding, including a lost Shop response.

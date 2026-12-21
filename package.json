@@ -25,7 +25,8 @@
   },
   "devDependencies": {
     "acorn": "8.19.0",
-    "playwright": "1.65.1"
+    "playwright": "1.65.1",
+    "typescript": "5.5.4"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",

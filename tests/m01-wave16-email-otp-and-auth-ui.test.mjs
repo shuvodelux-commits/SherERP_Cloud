@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { issueEmailOtp, normalizeGmail, normalizeOtpCode, verifyEmailOtp } from '../src/auth/platform-email-otp.js';
-import { buildOtpEmail } from '../src/notifications/otp-email-sender.js';
+import { issueEmailOtp, normalizeGmail, normalizeOtpCode, verifyEmailOtp } from '../src/auth/platform-email-otp.ts';
+import { buildOtpEmail } from '../src/notifications/otp-email-sender.ts';
 
 function createMemoryOtpDb() {
   const rows = new Map();

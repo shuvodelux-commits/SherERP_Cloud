@@ -27,9 +27,9 @@ import {
   recordOwnerAuditEvent,
   restoreOwnerRecycleBinItem,
 } from '../src/db/m03-owner-audit-recycle-alerts.js';
-import { registerOwnerWarrantyRoutes } from '../src/modules/m05-owner-warranty-routes.js';
-import { registerOwnerImportDraftsRoutes } from '../src/modules/m05-owner-import-drafts-routes.js';
-import { registerOwnerAuditRecycleAlertsRoutes } from '../src/modules/m09-owner-audit-recycle-alerts-routes.js';
+import { registerOwnerWarrantyRoutes } from '../src/modules/m05-owner-warranty-routes.ts';
+import { registerOwnerImportDraftsRoutes } from '../src/modules/m05-owner-import-drafts-routes.ts';
+import { registerOwnerAuditRecycleAlertsRoutes } from '../src/modules/m09-owner-audit-recycle-alerts-routes.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.js';
 
@@ -462,9 +462,9 @@ test('HTTP routes stay 404 when flags off, enforce Owner auth & write grants, us
 
     // 3. Zero c.req.query in any new route module
     for (const file of [
-      'src/modules/m05-owner-warranty-routes.js',
-      'src/modules/m05-owner-import-drafts-routes.js',
-      'src/modules/m09-owner-audit-recycle-alerts-routes.js',
+      'src/modules/m05-owner-warranty-routes.ts',
+      'src/modules/m05-owner-import-drafts-routes.ts',
+      'src/modules/m09-owner-audit-recycle-alerts-routes.ts',
     ]) {
       assert.doesNotMatch(readFileSync(file, 'utf8'), /\bc\.req\.query\b/, file);
     }
