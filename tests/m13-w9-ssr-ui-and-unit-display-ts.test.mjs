@@ -63,24 +63,35 @@ test('M13-W9 RED/GREEN: all 4 Wave 9 modules are migrated directly to strict era
 });
 
 test('M13-W9 RED/GREEN: all 4 migrated modules preserve exact runtime contracts under Node 22 strip-types', () => {
-  const demoHtml = demoGatePageTs.renderDemoAccessGateHtml({ siteKey: 'site-key-1' });
-  assert.match(demoHtml, /data-demo-access-gate="true"/);
+  const demoHtmlDefault = demoGatePageTs.renderDemoAccessGateHtml({ turnstileSiteKey: 'site-key-1' });
+  assert.match(demoHtmlDefault, /data-demo-access-gate="true"/);
+  assert.match(demoHtmlDefault, /value="hardware" checked/);
+  const demoHtmlTiles = demoGatePageTs.renderDemoAccessGateHtml({ preselectedCategory: 'tiles' });
+  assert.match(demoHtmlTiles, /value="tiles" checked/);
 
-  const controlHtml = controlMvpPageTs.renderPlatformControlMvpHtml({ adminEmail: 'admin@example.com' });
+  const controlHtml = controlMvpPageTs.renderPlatformControlMvpHtml({ provisioningMode: 'pool', emailProvider: 'resend' });
   assert.match(controlHtml, /<html/i);
 
-  const prefill = publicSignupPageTs.parseSignupPrefillParams({ category: 'tiles', trial: '14', source: 'demo' });
+  const prefill = publicSignupPageTs.parseSignupPrefillParams('?category=tiles&trial=14&source=demo');
   assert.equal(prefill.category, 'Tiles & Ceramics');
-  const signupHtml = publicSignupPageTs.renderPublicSignupHtml({ prefill });
+  assert.equal(prefill.trialDays, 14);
+  assert.equal(prefill.source, 'demo');
+  const signupHtml = publicSignupPageTs.renderPublicSignupHtml({ prefill: '?category=tiles&trial=14&source=demo' });
   assert.match(signupHtml, /Tiles &amp; Ceramics|Tiles & Ceramics/);
 
-  assert.equal(unitDisplayTs.cleanSafeText('  Hello\nWorld  ', 20), 'Hello World');
-  assert.equal(unitDisplayTs.validateUnitShortName('Box'), true);
-  assert.equal(unitDisplayTs.validateUnitShortName(''), false);
+  assert.equal(unitDisplayTs.cleanSafeText('  Hello  ', 20), 'Hello');
+  assert.equal(unitDisplayTs.cleanSafeText('Hello\nWorld', 20), null);
+  assert.equal(unitDisplayTs.validateUnitShortName('Box'), 'Box');
+  assert.equal(unitDisplayTs.validateUnitShortName(''), '');
+  assert.equal(unitDisplayTs.validateUnitShortName('too long name'), null);
   const meta = unitDisplayTs.resolveUnitDisplayMeta('Box');
   assert.equal(meta.shortName, 'Box');
-  assert.equal(unitDisplayTs.formatCompoundStock(24, { baseUnit: 'pcs', unitConfig: { secondaryUnit: 'Box', factor: 12 } }), '2 Box');
-  assert.equal(unitDisplayTs.resolveCompoundQuantityToBase({ secondary: 2, base: 3 }, { baseUnit: 'pcs', unitConfig: { secondaryUnit: 'Box', factor: 12 } }), 27);
+  const unitConfig = unitDisplayTs.normalizeUnitConfig(
+    { conversions: [{ unitName: 'Box', relationQty: 12, relationUnitName: 'pcs' }] },
+    'pcs',
+  );
+  assert.equal(unitDisplayTs.formatCompoundStock(24, { baseUnit: 'pcs', unitConfig }), '2 Box');
+  assert.equal(unitDisplayTs.resolveCompoundQuantityToBase({ Box: 2, pcs: 3 }, { baseUnit: 'pcs', unitConfig }), 27);
 });
 
 test('M13-W9 RED/GREEN (M13-F02 & M13-F06): all 57+ backend src/**/*.ts modules pass Node 22 strip + GAS audit, and src/modules/*.ts has zero c.req.query calls', async () => {

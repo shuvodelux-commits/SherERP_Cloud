@@ -22,7 +22,7 @@ import {
   verifyTurnstileToken,
 } from './auth/turnstile-verify.ts';
 import { sendOtpEmail } from './notifications/otp-email-sender.ts';
-import { renderDemoAccessGateHtml } from './ui/demo-access-gate-page.js';
+import { renderDemoAccessGateHtml } from './ui/demo-access-gate-page.ts';
 
 const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
 const MAX_JSON_BYTES = 16 * 1024;

@@ -47,7 +47,7 @@ import { OWNER_SESSION_FRESH_SQL } from '../auth/platform-owner-session-deadline
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.ts';
 import { sendOtpEmail } from '../notifications/otp-email-sender.ts';
-import { renderPublicSignupHtml } from '../ui/public-signup-page.js';
+import { renderPublicSignupHtml } from '../ui/public-signup-page.ts';
 
 export interface OwnerApprovalStatusResult {
   readonly status: 'NOT_REGISTERED' | 'PENDING' | 'REJECTED' | 'APPROVED';
@@ -542,7 +542,7 @@ export function registerPublicSignupRoutes(
     c.header('Referrer-Policy', 'no-referrer');
     return c.body(renderPublicSignupHtml({
       turnstileSiteKey: resolveTurnstileSiteKey(c.env),
-      prefill: new URL(c.req.url).searchParams as never,
+      prefill: new URL(c.req.url).searchParams,
     }), 200, {
       'Content-Type': 'text/html; charset=utf-8',
     });

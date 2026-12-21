@@ -31,7 +31,7 @@ import {
 } from '../auth/platform-owner-recovery.ts';
 import { resolveEmailProviderMode } from '../notifications/email-provider.ts';
 import { resolveProvisioningMode } from '../provisioning/shop-provisioning-router.ts';
-import { renderPlatformControlMvpHtml } from '../ui/platform-control-mvp-page.js';
+import { renderPlatformControlMvpHtml } from '../ui/platform-control-mvp-page.ts';
 import {
   listPlatformShopFeatureGrants,
   PREMIUM_INVOICE_FEATURE,

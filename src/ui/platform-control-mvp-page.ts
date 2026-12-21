@@ -1,9 +1,10 @@
+/** M13-W9 TypeScript */
 /**
  * Protected Control Center MVP Approval Queue & Shop Security/Recovery HTML workspace
  * (served at GET /control). Origin-agnostic (same-origin /api/platform/*),
  * mobile-friendly, zero hardcoded hostnames.
  */
-function escapeHtml(value) {
+function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -12,10 +13,15 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+export interface PlatformControlMvpPageOptions {
+  readonly provisioningMode?: string;
+  readonly emailProvider?: string;
+}
+
 export function renderPlatformControlMvpHtml({
   provisioningMode = 'pool',
   emailProvider = 'disabled',
-} = {}) {
+}: PlatformControlMvpPageOptions = {}): string {
   return `<!doctype html>
 <html lang="en">
 <head>

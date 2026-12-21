@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 
 test('parseSignupPrefillParams safely parses trial, shop, category aliases, and blocks injection', async () => {
   const { parseSignupPrefillParams, renderPublicSignupHtml } = await import(
-    '../src/ui/public-signup-page.js'
+    '../src/ui/public-signup-page.ts'
   );
 
   // 1. Exact demo CTA query string

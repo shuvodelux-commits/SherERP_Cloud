@@ -9,7 +9,7 @@ import { issueStaffActivationCode } from '../src/auth/platform-staff-simple-code
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.ts';
 import { sendOtpEmail } from '../src/notifications/otp-email-sender.ts';
-import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
+import { renderPublicSignupHtml } from '../src/ui/public-signup-page.ts';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 

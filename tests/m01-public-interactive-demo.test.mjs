@@ -519,8 +519,8 @@ test('App.tsx, Sidebar, TopBar & DemoModeBanner enforce locked single-category U
 });
 
 test('Demo gate & Public Signup share HisabIQ Brand Guide split-card and 3-step progressive UX (Contact -> Shop -> 6-slot OTP)', async () => {
-  const { renderDemoAccessGateHtml } = await import('../src/ui/demo-access-gate-page.js');
-  const { renderPublicSignupHtml } = await import('../src/ui/public-signup-page.js');
+  const { renderDemoAccessGateHtml } = await import('../src/ui/demo-access-gate-page.ts');
+  const { renderPublicSignupHtml } = await import('../src/ui/public-signup-page.ts');
 
   const demoHtml = renderDemoAccessGateHtml();
   const signupHtml = renderPublicSignupHtml();

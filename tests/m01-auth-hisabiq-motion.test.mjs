@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
-import { renderDemoAccessGateHtml } from '../src/ui/demo-access-gate-page.js';
+import { renderPublicSignupHtml } from '../src/ui/public-signup-page.ts';
+import { renderDemoAccessGateHtml } from '../src/ui/demo-access-gate-page.ts';
 
 test('HisabIQ auth motion: Sign-In, Public Sign-Up, Demo Gate, and React Auth share tokens, brand reveal, directional steps, OTP states, 280ms spinner-to-green-check & reduced motion', () => {
   const ownerCss = readFileSync(new URL('../frontend/owner-auth/owner-auth.css', import.meta.url), 'utf8');
