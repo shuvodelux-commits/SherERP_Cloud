@@ -85,8 +85,17 @@ export interface NotificationWorkerEnv {
   readonly [bindingKey: string]: unknown;
 }
 
+export interface ShopBootstrapMigrationSqlLike {
+  readonly identitySql?: readonly string[];
+  readonly schemaSql?: readonly string[];
+  readonly upgradeSql?: readonly string[];
+}
+
 export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly CONTROL_DB?: D1DatabaseLike;
+  readonly DEMO_DB?: D1DatabaseLike;
+  readonly DEMO_SESSION_SECRET?: string;
+  readonly SHOP_BOOTSTRAP_MIGRATION_SQL?: ShopBootstrapMigrationSqlLike;
   readonly PLATFORM_PILOT_DB?: D1DatabaseLike;
   readonly PILOT_SHOP_DB?: D1DatabaseLike;
   readonly PLATFORM_PILOT_SHOP_ID?: string;

@@ -20,7 +20,7 @@ import {
   revokeOwnerStaffSession,
   validateOwnerStaffSession,
   verifyOwnerStaffPassword,
-} from '../src/auth/m04-owner-staff-browser-auth.js';
+} from '../src/auth/m04-owner-staff-browser-auth.ts';
 import {
   registerOwnerStaffAuthRoutes,
   STAFF_SESSION_COOKIE,

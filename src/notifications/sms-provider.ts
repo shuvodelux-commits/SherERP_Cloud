@@ -8,7 +8,7 @@
  *   SMS_API_URL=<optional HTTPS gateway override; required for custom_http>
  */
 import type { NotificationWorkerEnv } from '../types/worker-env.js';
-import { canonicalStaffLoginPhone } from '../auth/m04-shop-staff-session-scope.js';
+import { canonicalStaffLoginPhone } from '../auth/m04-shop-staff-session-scope.ts';
 
 export type SmsProviderMode =
   | 'disabled'

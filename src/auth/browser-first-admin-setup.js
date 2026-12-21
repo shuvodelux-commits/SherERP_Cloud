@@ -1,4 +1,4 @@
-import {normalizeGoogleGmail,verifyGoogleLoginIdToken} from './google-id-token.js';
+import {normalizeGoogleGmail,verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {matchingStep} from './platform-superadmin-session.js';
 import {commitFirstAdminEnrollment} from './browser-first-admin-enrollment.js';

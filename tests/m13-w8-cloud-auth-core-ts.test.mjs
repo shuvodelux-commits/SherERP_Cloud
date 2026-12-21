@@ -107,7 +107,7 @@ test('M13-W8 RED/GREEN: all 7 migrated cloud auth .ts modules preserve exact fai
   assert.equal(trustedDevicePinTs.isAcceptableQuickPin('123456'), false);
   assert.equal(trustedDevicePinTs.isAcceptableQuickPin('492817'), true);
   assert.equal(await trustedDevicePinTs.hashOwnerQuickPin('000000'), null);
-  assert.equal(await trustedDevicePinTs.readOwnerQuickPinStatus(null, {}), {
+  assert.deepEqual(await trustedDevicePinTs.readOwnerQuickPinStatus(null, {}), {
     status: 'invalid',
     configured: false,
     mobileKey: null,

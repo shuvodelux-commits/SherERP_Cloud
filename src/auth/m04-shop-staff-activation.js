@@ -10,7 +10,7 @@
 import {AUTH_POLICY,createOfflinePasswordCredential} from './d1-auth-core.js';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {canonicalStaffLoginPhone,requestValues,trustedShop}
-  from './m04-shop-staff-session-scope.js';
+  from './m04-shop-staff-session-scope.ts';
 
 const TOKEN=/^[0-9a-f]{64}$/;
 const ROLE=/^[^\u0000-\u001f\u007f]{1,80}$/u;

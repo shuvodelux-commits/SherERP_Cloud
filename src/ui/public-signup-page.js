@@ -6,7 +6,7 @@
  * forwards optional Demo-to-Trial metadata (`trialDays`, `source`),
  * then submits same-origin POST /api/owner/signup.
  */
-import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.js';
+import { BD_BUSINESS_CATEGORIES } from '../auth/platform-signup-requests.ts';
 
 function escapeHtml(value) {
   return String(value ?? '')

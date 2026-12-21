@@ -5,7 +5,7 @@
  * HisabIQ React ERP HTML or `/assets/*` JS bundles are accessible.
  * Enforces: 1 selected shop category + valid BD mobile (01XXXXXXXXX) + 6-digit Gmail OTP.
  */
-import { DEMO_CATEGORIES } from '../auth/demo-access-gate.js';
+import { DEMO_CATEGORIES } from '../auth/demo-access-gate.ts';
 
 function escapeHtml(value) {
   return String(value ?? '')

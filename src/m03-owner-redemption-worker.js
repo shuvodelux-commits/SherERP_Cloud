@@ -45,7 +45,7 @@ import {registerOwnerPartiesRoutes} from './modules/m03-owner-parties-routes.ts'
 import {registerOwnerR2BackupRoutes} from './modules/m12-owner-r2-backup-routes.ts';
 import {registerOwnerDeltaSyncRoutes} from './modules/m12-owner-delta-sync-routes.ts';
 import {runScheduledDailyR2Backups} from './backup/r2-scheduled-backup.ts';
-import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.js';
+import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.ts';
 import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from './auth/m04-staff-rbac-policy.ts';
 
 const app=new Hono();

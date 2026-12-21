@@ -16,7 +16,7 @@ import {
   normalizeDemoCategory,
   readVerifiedDemoSession,
   verifyDemoChallenge,
-} from './auth/demo-access-gate.js';
+} from './auth/demo-access-gate.ts';
 import {
   resolveTurnstileSiteKey,
   verifyTurnstileToken,

@@ -6,7 +6,7 @@
  * Admin role until the NEW TOTP is verified. Old factor, sessions and
  * recovery codes are invalidated atomically on success.
  */
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './session-token.ts';
 import {matchingStep,CURRENT_PLATFORM_ADMIN_FROM,
   validatePlatformSuperAdminSession} from './platform-superadmin-session.js';

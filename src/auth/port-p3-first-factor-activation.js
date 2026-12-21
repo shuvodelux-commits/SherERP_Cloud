@@ -8,7 +8,7 @@
  *
  * This module is deliberately not imported from any deployed Worker.
  */
-import {verifyGoogleLoginIdToken} from './google-id-token.js';
+import {verifyGoogleLoginIdToken} from './google-id-token.ts';
 import {hashOpaqueSessionToken} from './session-token.ts';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

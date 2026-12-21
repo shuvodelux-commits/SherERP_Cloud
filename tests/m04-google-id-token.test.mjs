@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, randomBytes, sign} from 'node:crypto';
 import {test} from 'node:test';
-import {verifyGoogleLoginIdToken} from '../src/auth/google-id-token.js';
+import {verifyGoogleLoginIdToken} from '../src/auth/google-id-token.ts';
 
 const clientId='123456-example.apps.googleusercontent.com';
 const subject='123456789012345678901';

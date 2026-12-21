@@ -353,7 +353,7 @@ test('DEMO_DB migration 0001_demo_access_leads.sql is idempotent and enforces 60
     DEMO_OTP_MAX_PER_DAY,
     issueDemoChallenge,
     verifyDemoChallenge,
-  } = await import('../src/auth/demo-access-gate.js');
+  } = await import('../src/auth/demo-access-gate.ts');
 
   const migrationSql = readFileSync(
     new URL('../staging-migrations/demo-leads/0001_demo_access_leads.sql', import.meta.url),

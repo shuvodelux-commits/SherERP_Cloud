@@ -10,7 +10,7 @@ import {
   quickLoginOwnerWithPinAndDevice,
   readOwnerQuickPinStatus,
   registerOwnerQuickPinAndDevice,
-} from '../src/auth/m04-owner-trusted-device-pin.js';
+} from '../src/auth/m04-owner-trusted-device-pin.ts';
 import { resolveStaffRouteRequirement } from '../src/auth/m04-staff-rbac-policy.ts';
 import {
   registerOwnerQuickPinRoutes,

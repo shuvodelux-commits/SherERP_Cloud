@@ -5,7 +5,7 @@
  * preserves strictly gross Vendor payable/receivable balances.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
-import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.js';
+import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.ts';
 import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.js';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.js';

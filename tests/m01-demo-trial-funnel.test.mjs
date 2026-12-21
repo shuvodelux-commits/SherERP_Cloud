@@ -8,7 +8,7 @@ import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import {
   submitBusinessSignup,
   listBusinessSignups,
-} from '../src/auth/platform-signup-requests.js';
+} from '../src/auth/platform-signup-requests.ts';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.js';
 import { renderPlatformControlMvpHtml } from '../src/ui/platform-control-mvp-page.js';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';

@@ -29,7 +29,7 @@ import {
   reissueOwnerStaffInvite,
   revokeOwnerStaffSession,
   validateOwnerStaffSession,
-} from '../auth/m04-owner-staff-browser-auth.js';
+} from '../auth/m04-owner-staff-browser-auth.ts';
 import { registerPublicSignupRoutes } from './m03-public-signup-routes.ts';
 import { registerOwnerQuickPinRoutes } from './m04-owner-quick-pin-routes.ts';
 import { registerOwnerWarrantyRoutes } from './m05-owner-warranty-routes.ts';

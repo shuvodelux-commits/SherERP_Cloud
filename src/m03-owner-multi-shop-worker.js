@@ -24,7 +24,7 @@
  *   request-scoped `env` bound exclusively to that shop's D1 database.
  */
 import ownerRedemptionWorker from './m03-owner-redemption-worker.js';
-import { verifyGoogleLoginIdToken } from './auth/google-id-token.js';
+import { verifyGoogleLoginIdToken } from './auth/google-id-token.ts';
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from './auth/session-token.ts';
 import { pilotShopConfiguration, pilotShopIdentityMatches } from './auth/platform-shop-binding.js';
 import { issueOwnerSession } from './auth/platform-owner-sessions.js';

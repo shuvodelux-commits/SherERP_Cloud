@@ -10,7 +10,7 @@ import {
   freezeOwnerShop,
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
-} from '../src/auth/platform-owner-recovery.js';
+} from '../src/auth/platform-owner-recovery.ts';
 import { validateOwnerSession } from '../src/auth/platform-owner-sessions.js';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 
