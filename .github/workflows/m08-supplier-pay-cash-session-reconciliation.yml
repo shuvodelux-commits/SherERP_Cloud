@@ -5,8 +5,8 @@ on:
     paths:
       - "staging-migrations/shop-owner-write/0011_owner_supplier_cash_reconciliation.sql"
       - "tests/integration/m08-supplier-pay-cash-session-reconciliation-workerd.spec.mjs"
-      - "src/db/m03-owner-mvp-purchase.js"
-      - "src/db/m03-owner-pilot-ledger-read.js"
+      - "src/db/m03-owner-mvp-purchase.ts"
+      - "src/db/m03-owner-pilot-ledger-read.ts"
       - ".github/workflows/m08-supplier-pay-cash-session-reconciliation.yml"
 
 permissions:

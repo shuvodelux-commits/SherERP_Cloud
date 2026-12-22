@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
+import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
@@ -24,7 +24,7 @@ import {
   readOwnerAllStockLots,
   correctOwnerStockLotCosts,
 } from '../../src/db/m03-owner-products-master.ts';
-import { postOwnerSupplierCashPayment } from '../../src/db/m08-owner-supplier-cash-pay.js';
+import { postOwnerSupplierCashPayment } from '../../src/db/m08-owner-supplier-cash-pay.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

@@ -9,10 +9,10 @@ import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
-import {createOwnerProduct} from '../../src/db/m03-owner-product-create.js';
-import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.js';
-import {openOwnerCashSession,postOwnerCreditPurchase} from '../../src/db/m03-owner-mvp-purchase.js';
-import {postOwnerCashSale} from '../../src/db/m03-owner-mvp-cash-sale.js';
+import {createOwnerProduct} from '../../src/db/m03-owner-product-create.ts';
+import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.ts';
+import {openOwnerCashSession,postOwnerCreditPurchase} from '../../src/db/m03-owner-mvp-purchase.ts';
+import {postOwnerCashSale} from '../../src/db/m03-owner-mvp-cash-sale.ts';
 import {auditM10OperationalOwnerSaleD1} from '../../src/migration/m10-operational-owner-sale-parity.js';
 
 const uuid=()=>crypto.randomUUID();

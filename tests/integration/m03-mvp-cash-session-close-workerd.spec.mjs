@@ -5,13 +5,13 @@ import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
-import {createOwnerProduct} from '../../src/db/m03-owner-product-create.js';
-import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.js';
+import {createOwnerProduct} from '../../src/db/m03-owner-product-create.ts';
+import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.ts';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,
   readOwnerCashOpeningSuggestion,postOwnerCreditPurchase}
-  from '../../src/db/m03-owner-mvp-purchase.js';
-import {postOwnerCashSale} from '../../src/db/m03-owner-mvp-cash-sale.js';
-import {postOwnerCashReturn} from '../../src/db/m03-owner-mvp-cash-return.js';
+  from '../../src/db/m03-owner-mvp-purchase.ts';
+import {postOwnerCashSale} from '../../src/db/m03-owner-mvp-cash-sale.ts';
+import {postOwnerCashReturn} from '../../src/db/m03-owner-mvp-cash-return.ts';
 
 const scope=o=>pilotShopConfiguration(o.env);
 const auth=o=>({token:o.token,ownerSubject:o.env.PLATFORM_PILOT_SHOP_ID});

@@ -1093,7 +1093,7 @@ test('Workflow 8: Duplicate product flow, Inactive/Active preservation & multi-u
 });
 
 test('T3 RED/GREEN: replay recovers opening stock without clobbering metadata, adjustOwnerProductStock is single-batch atomic, updateOwnerProduct CAS guards concurrent stock changes, and Stock History includes returns & vendor movements', async () => {
-  const { createOwnerProduct } = await import('../src/db/m03-owner-product-create.js');
+  const { createOwnerProduct } = await import('../src/db/m03-owner-product-create.ts');
   const { addOwnerVendor, recordOwnerVendorEntry } = await import('../src/db/m03-owner-staff-vendors.ts');
   const h = await openRealOwnerShopDb();
   const TODAY = new Date(Date.now() + 21_600_000).toISOString().slice(0, 10);

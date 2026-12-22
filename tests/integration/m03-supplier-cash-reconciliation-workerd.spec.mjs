@@ -5,12 +5,12 @@ import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
-import {createOwnerProduct} from '../../src/db/m03-owner-product-create.js';
-import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.js';
-import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,postOwnerCreditPurchase} from '../../src/db/m03-owner-mvp-purchase.js';
-import {postOwnerCashSale} from '../../src/db/m03-owner-mvp-cash-sale.js';
-import {postOwnerSupplierCashPayment} from '../../src/db/m08-owner-supplier-cash-pay.js';
-import {readOwnerPilotCashBook,readOwnerPilotSupplierPurchaseLedger} from '../../src/db/m03-owner-pilot-ledger-read.js';
+import {createOwnerProduct} from '../../src/db/m03-owner-product-create.ts';
+import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.ts';
+import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,postOwnerCreditPurchase} from '../../src/db/m03-owner-mvp-purchase.ts';
+import {postOwnerCashSale} from '../../src/db/m03-owner-mvp-cash-sale.ts';
+import {postOwnerSupplierCashPayment} from '../../src/db/m08-owner-supplier-cash-pay.ts';
+import {readOwnerPilotCashBook,readOwnerPilotSupplierPurchaseLedger} from '../../src/db/m03-owner-pilot-ledger-read.ts';
 
 const files=[
   'migrations/0002_party_identity.sql',

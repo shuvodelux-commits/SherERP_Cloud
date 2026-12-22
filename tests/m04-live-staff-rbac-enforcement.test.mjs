@@ -8,8 +8,8 @@ import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstr
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.ts';
 import { addOwnerRole } from '../src/db/m03-owner-staff-vendors.ts';
-import { createOwnerProduct } from '../src/db/m03-owner-product-create.js';
-import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.js';
+import { createOwnerProduct } from '../src/db/m03-owner-product-create.ts';
+import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.ts';
 import { issueOwnerStaffInvite } from '../src/auth/m04-owner-staff-browser-auth.ts';
 import {
   evaluateStaffRouteAccess,

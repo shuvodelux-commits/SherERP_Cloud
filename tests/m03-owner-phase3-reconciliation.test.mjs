@@ -10,7 +10,7 @@ import {
 import {
   readOwnerCashSession,
   closeOwnerCashSession,
-} from '../src/db/m03-owner-mvp-purchase.js';
+} from '../src/db/m03-owner-mvp-purchase.ts';
 import {
   addOwnerExpense,
   updateOwnerExpense,
@@ -397,7 +397,7 @@ test('PR 3.6 RED/GREEN: End-to-end conservation proof (Purchase -> Sale -> Retur
 });
 
 test('T7 RED/GREEN: closed-session shortage and overage variances reconcile across Dashboard, Cash & Bank Report, Balance Sheet, DayBook, and live Cash Session expectedCash', async () => {
-  const { openOwnerCashSession } = await import('../src/db/m03-owner-mvp-purchase.js');
+  const { openOwnerCashSession } = await import('../src/db/m03-owner-mvp-purchase.ts');
   const h = await openRealOwnerShopDb();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement 50kg', unit: 'Bag' });

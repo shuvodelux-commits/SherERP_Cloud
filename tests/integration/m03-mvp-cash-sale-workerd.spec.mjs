@@ -4,12 +4,12 @@ import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
-import {createOwnerProduct} from '../../src/db/m03-owner-product-create.js';
-import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.js';
+import {createOwnerProduct} from '../../src/db/m03-owner-product-create.ts';
+import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.ts';
 import {openOwnerCashSession,postOwnerCreditPurchase,readOwnerCashSession}
-  from '../../src/db/m03-owner-mvp-purchase.js';
+  from '../../src/db/m03-owner-mvp-purchase.ts';
 import {postOwnerCashSale,readOwnerPosBootstrap,readOwnerCashSaleInvoice}
-  from '../../src/db/m03-owner-mvp-cash-sale.js';
+  from '../../src/db/m03-owner-mvp-cash-sale.ts';
 
 const origin='https://owner.example.test';
 const scope=o=>pilotShopConfiguration(o.env);

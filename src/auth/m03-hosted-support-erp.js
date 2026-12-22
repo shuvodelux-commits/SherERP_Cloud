@@ -12,18 +12,18 @@ import {
 } from './m03-hosted-support-scope.js';
 import { buildSourceAppShellData } from '../modules/source-app-shell-reader.js';
 import { readCleanOwnerCatalog, readOwnerCatalog } from '../db/m03-owner-catalog-read.ts';
-import { readOwnerSupplierBootstrap } from '../db/m03-owner-supplier-create.js';
+import { readOwnerSupplierBootstrap } from '../db/m03-owner-supplier-create.ts';
 import {
   readOwnerPurchaseBootstrap,
   readOwnerCashSession,
   readOwnerPurchaseHistory,
   readOwnerPurchaseDetail,
-} from '../db/m03-owner-mvp-purchase.js';
-import { readOwnerPosBootstrap, readOwnerCashSaleInvoice } from '../db/m03-owner-mvp-cash-sale.js';
+} from '../db/m03-owner-mvp-purchase.ts';
+import { readOwnerPosBootstrap, readOwnerCashSaleInvoice } from '../db/m03-owner-mvp-cash-sale.ts';
 import {
   readOwnerInvoiceForReturn,
   searchOwnerInvoicesForReturn,
-} from '../db/m03-owner-mvp-cash-return.js';
+} from '../db/m03-owner-mvp-cash-return.ts';
 
 const NOW = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const ABSOLUTE_ID = /^(?:INV|PUR)-[0-9]{6,}$/;

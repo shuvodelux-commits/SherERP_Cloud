@@ -6,24 +6,24 @@ import {getCookie,setCookie} from 'hono/cookie';
 import {acceptOwnerInvite,readOwnerInviteChallenge} from './auth/platform-owner-acceptance.js';
 import {buildSourceAppShellData} from './modules/source-app-shell-reader.js';
 import {readCleanOwnerCatalog,readOwnerCatalog} from './db/m03-owner-catalog-read.ts';
-import {createOwnerProduct} from './db/m03-owner-product-create.js';
+import {createOwnerProduct} from './db/m03-owner-product-create.ts';
 import {createOwnerSupplier,readOwnerSupplierBootstrap,
-  recordOwnerSupplierOpening} from './db/m03-owner-supplier-create.js';
+  recordOwnerSupplierOpening} from './db/m03-owner-supplier-create.ts';
 import {createOwnerCustomer,readOwnerCustomerBootstrap,readOwnerPosCustomers}
   from './db/m03-owner-customer.ts';
 import {readOwnerPartiesDirectory} from './db/m03-owner-parties-read.ts';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,
   postOwnerCreditPurchase,readOwnerPurchaseBootstrap,readOwnerPurchaseHistory,
-  readOwnerPurchaseDetail} from './db/m03-owner-mvp-purchase.js';
+  readOwnerPurchaseDetail} from './db/m03-owner-mvp-purchase.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches,readPilotShopIdentityMatch} from './auth/platform-shop-binding.js';
 import {readOwnerPosBootstrap,postOwnerCashSale,readOwnerCashSaleInvoice,
   ownerInvoiceSequence,ownerSalesSchemaReady,readOwnerSalesManagement,OwnerSalesHistoryLimitError}
-  from './db/m03-owner-mvp-cash-sale.js';
+  from './db/m03-owner-mvp-cash-sale.ts';
 import {postOwnerCashReturn,readOwnerInvoiceForReturn,searchOwnerInvoicesForReturn}
-  from './db/m03-owner-mvp-cash-return.js';
+  from './db/m03-owner-mvp-cash-return.ts';
 import {readOwnerPilotCashBook,readOwnerPilotSupplierPurchaseLedger}
-  from './db/m03-owner-pilot-ledger-read.js';
-import {postOwnerSupplierCashPayment} from './db/m08-owner-supplier-cash-pay.js';
+  from './db/m03-owner-pilot-ledger-read.ts';
+import {postOwnerSupplierCashPayment} from './db/m08-owner-supplier-cash-pay.ts';
 
 import {beginOwnerGoogleLogin,loginOwnerWithGoogle,signOutOwnerBrowser,validateOwnerSession,prepareCurrentOwnerPlacement} from './auth/platform-owner-sessions.js';
 import {hashOpaqueSessionToken} from './auth/session-token.ts';
