@@ -103,6 +103,10 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly PILOT_SHOP_NAME?: string;
   readonly PLATFORM_PILOT_D1_ID?: string;
   readonly PLATFORM_PILOT_MARKER?: string;
+  readonly PLATFORM_CLIENT_ID?: string;
+  readonly PLATFORM_BOOTSTRAP_CODE?: string;
+  readonly PLATFORM_BROWSER_SETUP?: string;
+  readonly PLATFORM_FACTOR_ENCRYPTION_KEY?: string;
   readonly PLATFORM_OWNER_CLIENT_ID?: string;
   readonly PLATFORM_SIGNUP_APPROVALS_ENABLED?: string;
   readonly PLATFORM_OWNER_RECOVERY_ENABLED?: string;

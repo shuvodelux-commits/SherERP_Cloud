@@ -26,7 +26,7 @@ import type {
   OwnerWorkerEnv,
 } from '../types/worker-env.js';
 import { normalizeGoogleGmail } from './google-id-token.ts';
-import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from './session-token.ts';
 import { fenceOwnerWriteGrant } from '../db/shop-owner-write-grant.js';
 import { buildAccountRecoveryEmail, sendPlatformEmail } from '../notifications/email-provider.ts';

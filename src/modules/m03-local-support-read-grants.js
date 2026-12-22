@@ -4,7 +4,7 @@
  * The caller MUST supply a trusted Shop D1 binding. Never select a D1 from a
  * client-provided identifier. No operational ERP read or write is exposed.
  */
-import {CURRENT_PLATFORM_ADMIN_FROM} from '../auth/platform-superadmin-session.js';
+import {CURRENT_PLATFORM_ADMIN_FROM} from '../auth/platform-superadmin-session.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from '../auth/session-token.ts';
 
 const NOW="CAST(unixepoch('subsec') * 1000 AS INTEGER)";

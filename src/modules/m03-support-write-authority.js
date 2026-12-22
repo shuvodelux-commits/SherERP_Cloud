@@ -7,9 +7,9 @@
  */
 import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {CURRENT_PLATFORM_ADMIN_FROM,matchingStep}
-  from '../auth/platform-superadmin-session.js';
+  from '../auth/platform-superadmin-session.ts';
 import {readBrowserAdminFactorRecord}
-  from '../auth/browser-first-admin-setup.js';
+  from '../auth/browser-first-admin-setup.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches}
   from '../auth/platform-shop-binding.js';
 

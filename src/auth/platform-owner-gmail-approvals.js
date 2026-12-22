@@ -1,5 +1,5 @@
 import {normalizeGoogleGmail} from './google-id-token.ts';
-import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.js';
+import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.ts';
 import {hashOpaqueSessionToken} from './session-token.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
 

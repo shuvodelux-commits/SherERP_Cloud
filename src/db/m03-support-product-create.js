@@ -6,7 +6,7 @@
  */
 import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {validatePlatformSuperAdminSession,CURRENT_PLATFORM_ADMIN_FROM}
-  from '../auth/platform-superadmin-session.js';
+  from '../auth/platform-superadmin-session.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches}
   from '../auth/platform-shop-binding.js';
 import {authorizeSupportWriteIntent}

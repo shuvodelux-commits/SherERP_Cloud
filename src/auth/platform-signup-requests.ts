@@ -26,7 +26,7 @@ import type {
   ShopBootstrapMigrationSqlLike,
 } from '../types/worker-env.js';
 import { normalizeGoogleGmail } from './google-id-token.ts';
-import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from './session-token.ts';
 import { canonicalStaffLoginPhone, requestValues } from './m04-shop-staff-session-scope.ts';
 import { buildShopApprovedEmail, sendPlatformEmail } from '../notifications/email-provider.ts';

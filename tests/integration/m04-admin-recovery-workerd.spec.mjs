@@ -5,11 +5,11 @@ import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {issueAdminRecoveryCodes,beginAdminMfaRecovery,finishAdminMfaRecovery}
-  from '../../src/auth/platform-admin-recovery.js';
+  from '../../src/auth/platform-admin-recovery.ts';
 import {readBrowserAdminFactorRecord}
-  from '../../src/auth/browser-first-admin-setup.js';
+  from '../../src/auth/browser-first-admin-setup.ts';
 import {validatePlatformSuperAdminSession}
-  from '../../src/auth/platform-superadmin-session.js';
+  from '../../src/auth/platform-superadmin-session.ts';
 
 const subject='123456789012345678901';
 const clientId='888-fixture.apps.googleusercontent.com';

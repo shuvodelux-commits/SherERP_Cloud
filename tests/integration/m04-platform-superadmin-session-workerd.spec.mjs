@@ -5,7 +5,7 @@ import {after,before,beforeEach,test} from 'node:test';
 import {createTestHarness} from 'wrangler';
 import {
   issuePlatformSuperAdminSession,validatePlatformSuperAdminSession,revokePlatformSuperAdminSession,
-} from '../../src/auth/platform-superadmin-session.js';
+} from '../../src/auth/platform-superadmin-session.ts';
 
 const clientId='101-fixture.apps.googleusercontent.com';
 const issuer='https://accounts.google.com';

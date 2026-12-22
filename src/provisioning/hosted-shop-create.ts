@@ -10,7 +10,7 @@ import type { D1DatabaseLike } from '../types/worker-env.js';
 import type { CloudflareD1Provider } from './cloudflare-d1-provider.ts';
 import { startLocalProvisioning } from '../auth/port-p4-local-provisioning.js';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
-import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.ts';
 import { validatedReceipt } from '../auth/port-p2-create-attempt.js';
 
 export interface HostedShopCreateStateBody {
