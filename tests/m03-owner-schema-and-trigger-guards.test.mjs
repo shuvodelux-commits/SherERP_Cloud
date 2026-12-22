@@ -15,7 +15,7 @@ import {
   updateOwnerExpenseCategory,
   setOwnerExpenseCategoryStatus,
   readOwnerExpenseSettingsBootstrap,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 import { readOwnerCounterBootstrap } from '../src/db/m03-owner-party-counter.ts';
 
 const OVERLAY_MIGRATIONS = [

@@ -16,7 +16,7 @@ import { projectStockReport } from './stock-report-read.js';
 import { projectCashBankReport } from './cash-bank-report-read.js';
 import { projectProfitReport } from './profit-report-read.js';
 import { projectBalanceSheetReport } from './balance-sheet-report-read.js';
-import { loadOwnerOperationalSnapshot } from '../db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../db/m03-owner-analytics-snapshot.ts';
 
 interface OperationalSnapshotLike {
   readonly dashboardStats?: unknown;

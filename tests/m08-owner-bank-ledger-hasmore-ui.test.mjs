@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import vm from 'node:vm';
 import { buildOwnerFrontend } from '../scripts/build-owner-frontend.mjs';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { addOwnerBankAccount, readOwnerBankLedger } from '../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount, readOwnerBankLedger } from '../src/db/m03-owner-bank-cash.ts';
 
 function createLedgerDom(accountId = 'BNK-000001') {
   const elements = new Map();

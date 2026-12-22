@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
-import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.ts';
 import {
   postOwnerFullSaleV2,
   postOwnerFullPurchaseV2,
@@ -19,7 +19,7 @@ import {
   voidOwnerSaleV2,
 } from '../../src/db/m03-owner-full-transactions-v2.js';
 import { completeOwnerPurchaseReturn } from '../../src/db/m03-owner-returns-edits.js';
-import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { projectStockReport } from '../../src/modules/stock-report-read.js';
 import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.js';
 

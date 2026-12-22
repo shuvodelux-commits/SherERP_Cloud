@@ -27,7 +27,7 @@ import {
   setOwnerFinancePersonStatus,
   addOwnerFinanceTransaction,
   readOwnerFinanceLedger,
-} from '../db/m03-owner-expense-finance.js';
+} from '../db/m03-owner-expense-finance.ts';
 
 interface ExpenseFinanceWriteResult {
   readonly status?: string;

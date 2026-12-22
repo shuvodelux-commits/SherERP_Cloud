@@ -1443,7 +1443,7 @@ test('Wave 1 live persistence: error handler surfacing, Party/Product server ID 
     );
 
     // 4. Analytics snapshot includes owner_v2_purchases and owner_v2_sales for Daybook & Reports
-    const snapSrc = readFileSync(new URL('../src/db/m03-owner-analytics-snapshot.js', import.meta.url), 'utf8');
+    const snapSrc = readFileSync(new URL('../src/db/m03-owner-analytics-snapshot.ts', import.meta.url), 'utf8');
     assert.match(snapSrc, /owner_v2_purchases/);
     assert.match(snapSrc, /owner_v2_sales/);
   } finally {

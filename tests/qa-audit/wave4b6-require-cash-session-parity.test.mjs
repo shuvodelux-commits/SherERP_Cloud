@@ -15,7 +15,7 @@ import {
   updateOwnerExpense,
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
-} from '../../src/db/m03-owner-expense-finance.js';
+} from '../../src/db/m03-owner-expense-finance.ts';
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,

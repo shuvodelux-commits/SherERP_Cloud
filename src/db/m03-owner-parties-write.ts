@@ -18,7 +18,7 @@ import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js'
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { PARTY_ROLES, readOwnerPartyDetail, type PartyRole } from './m03-owner-parties-read.ts';
 import { recordOwnerSupplierOpening } from './m03-owner-supplier-create.js';
-import { addOwnerFinanceTransaction } from './m03-owner-expense-finance.js';
+import { addOwnerFinanceTransaction } from './m03-owner-expense-finance.ts';
 
 export interface OwnerPartySearchMatch {
   readonly partyId: string;

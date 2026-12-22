@@ -10,7 +10,7 @@ import {
   transferOwnerBankAccounts,
   addOwnerBankManualEntry,
   readOwnerBankLedger,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 
 test('T18 RED/GREEN: Bank UI bootstrap, Mobile Banking mapping, transfer legacy keys, and fixed-direction manual entry signs', async () => {
   const h = await openRealOwnerShopDb();

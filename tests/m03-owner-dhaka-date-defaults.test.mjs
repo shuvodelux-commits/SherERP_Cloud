@@ -7,7 +7,7 @@ import {
   updateOwnerExpense,
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
@@ -16,7 +16,7 @@ import {
   addOwnerVendor,
   recordOwnerVendorEntry,
 } from '../src/db/m03-owner-staff-vendors.ts';
-import { readOwnerCashReconciliationRows } from '../src/db/m03-owner-bank-cash.js';
+import { readOwnerCashReconciliationRows } from '../src/db/m03-owner-bank-cash.ts';
 import {
   readOwnerSaleForUpdate,
   readOwnerCustomerInvoicesForReturn,
@@ -41,7 +41,7 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
       customerName: 'Dhaka Buyer', customerPhone: '01755001122',
     });
 
-    // 1. m03-owner-expense-finance.js: addOwnerExpense, updateOwnerExpense, addOwnerFinanceTransaction
+    // 1. m03-owner-expense-finance.ts: addOwnerExpense, updateOwnerExpense, addOwnerFinanceTransaction
     const exp = await addOwnerExpense(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
       payload: { categoryName: 'Utilities', amount: '100', paymentMethod: 'Cash', notes: 'Night bill' },
@@ -117,7 +117,7 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
       'recordOwnerVendorEntry must default to Dhaka date'
     );
 
-    // 4. m03-owner-bank-cash.js: readOwnerCashReconciliationRows
+    // 4. m03-owner-bank-cash.ts: readOwnerCashReconciliationRows
     const recon = await readOwnerCashReconciliationRows(h.shopDb);
     assert.equal(recon.rows[0].date, EXPECTED_DHAKA_DATE, 'readOwnerCashReconciliationRows must format session date in Dhaka timezone');
 
@@ -139,10 +139,10 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
 
 test('T14 static guard: the 6 Owner adapters never fall back to raw UTC new Date(...).toISOString().slice(0, 10)', () => {
   const files = [
-    'src/db/m03-owner-expense-finance.js',
+    'src/db/m03-owner-expense-finance.ts',
     'src/db/m03-owner-party-counter.ts',
     'src/db/m03-owner-staff-vendors.ts',
-    'src/db/m03-owner-bank-cash.js',
+    'src/db/m03-owner-bank-cash.ts',
     'src/db/m03-owner-returns-edits.js',
     'src/db/m03-owner-pos-drafts.ts',
   ];

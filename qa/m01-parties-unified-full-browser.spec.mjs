@@ -28,8 +28,8 @@ import {
   refundOwnerCustomerAdvance,
 } from '../src/db/m03-owner-party-counter.ts';
 import { postOwnerSupplierCashPayment } from '../src/db/m08-owner-supplier-cash-pay.js';
-import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
-import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.js';
+import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';
+import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.ts';
 
 const DHAKA_TODAY = new Date(Date.now() + 21600000).toISOString().slice(0, 10);
 

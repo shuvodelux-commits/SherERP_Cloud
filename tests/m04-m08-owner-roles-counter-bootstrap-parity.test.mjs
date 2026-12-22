@@ -11,11 +11,11 @@ import {
   readOwnerCounterCustomers,
   readOwnerCounterSuppliers,
 } from '../src/db/m03-owner-party-counter.ts';
-import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';
 import {
   addOwnerExpenseCategory,
   addOwnerExpensePayee,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 
 test('T20 RED/GREEN: readOwnerRolesBootstrap returns moduleOptions, deleteWindowOptions, and legacy roles.html row keys', async () => {
   const h = await openRealOwnerShopDb();

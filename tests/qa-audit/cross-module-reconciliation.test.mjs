@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
-import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.ts';
 import {
   addOwnerVendor,
   readOwnerVendorDetail,
   recordOwnerVendorEntry,
 } from '../../src/db/m03-owner-staff-vendors.ts';
-import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.js';
+import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.ts';
 import {
   createOwnerParty,
   setOwnerPartyOpening,
@@ -33,7 +33,7 @@ import {
   readOwnerRecycleBin,
   restoreOwnerRecycleBinItem,
 } from '../../src/db/m03-owner-audit-recycle-alerts.ts';
-import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { projectSalesReport } from '../../src/modules/sales-report-read.js';
 import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';
 import { projectStockReport } from '../../src/modules/stock-report-read.js';

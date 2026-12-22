@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.ts';
 
 // 2026-11-28T20:30:00.000Z === 2026-11-29 02:30:00 Asia/Dhaka (UTC+6)
 const DHAKA_AFTER_MIDNIGHT_MS = Date.UTC(2026, 10, 28, 20, 30, 0);
@@ -52,11 +52,11 @@ test('T17 RED/GREEN: loadOwnerOperationalSnapshot defaults today and projects ms
   }
 });
 
-test('T17 static guard: m03-owner-analytics-snapshot.js never uses raw UTC new Date(...).toISOString().slice(0, 10|19)', () => {
-  const src = readFileSync(new URL('../src/db/m03-owner-analytics-snapshot.js', import.meta.url), 'utf8');
+test('T17 static guard: m03-owner-analytics-snapshot.ts never uses raw UTC new Date(...).toISOString().slice(0, 10|19)', () => {
+  const src = readFileSync(new URL('../src/db/m03-owner-analytics-snapshot.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(
     src,
     /new Date\([^)]*\)\.toISOString\(\)\.slice\(0,\s*(?:10|19)\)/,
-    'm03-owner-analytics-snapshot.js must use Asia/Dhaka (UTC+6) helpers instead of raw UTC toISOString().slice(...)'
+    'm03-owner-analytics-snapshot.ts must use Asia/Dhaka (UTC+6) helpers instead of raw UTC toISOString().slice(...)'
   );
 });

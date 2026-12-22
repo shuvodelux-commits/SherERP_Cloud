@@ -9,7 +9,7 @@ import {
   setOwnerFinancePersonStatus,
   readOwnerFinanceBootstrap,
   readOwnerFinanceLedger,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 
 test('T19 RED/GREEN: readOwnerExpenseLedger pushes filters before LIMIT 1001, computes unbounded SQL totals, and matches expenseList.html contract', async () => {
   const h = await openRealOwnerShopDb();
