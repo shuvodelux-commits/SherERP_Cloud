@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const source=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 const utils=readFileSync(new URL('../legacy/source/Utils.gs',import.meta.url),'utf8');
@@ -19,7 +19,7 @@ const frozen=utils.slice(roundStart,roundEnd+2)+'\n'+
 const oracle=runInNewContext('(function(rows,cashBookRows) {\n'+frozen+
   '\nreturn rows;\n})');
 const plain=x=>JSON.parse(JSON.stringify(x));
-const impl=await import('../src/modules/daybook-running-cash.js').catch(error=>{
+const impl=await import('../src/modules/daybook-running-cash.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -204,7 +204,7 @@ test('source UI and public registry stay unchanged; projector performs no D1, RP
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof impl?.projectDayBookRunningCash,'function',
     'M09 Day Book running Cash Book projector not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-running-cash.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-running-cash.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(code,/CacheService|globalThis/);
 });

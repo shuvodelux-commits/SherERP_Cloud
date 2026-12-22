@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const source=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 const slice=(from,to)=>{
@@ -35,7 +35,7 @@ const oracle=runInNewContext('(function(snapshot,isAdmin,includeDeleted){\n'+
   '\nreturn rows;\n})');
 
 const json=v=>JSON.parse(JSON.stringify(v));
-const impl=await import('../src/modules/daybook-returns.js').catch(e=>{
+const impl=await import('../src/modules/daybook-returns.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -229,7 +229,7 @@ test('source UI remains intact, RPC denylist frozen and no D1/financial writes',
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof impl?.projectDayBookReturnRows,'function',
     'M09 Sales/Purchase Return Day Book projector not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-returns.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-returns.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(code,/CacheService|globalThis|new Date\(/);
 });

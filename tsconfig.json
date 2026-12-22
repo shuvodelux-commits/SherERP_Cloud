@@ -1,7 +1,11 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "resolveJsonModule": true,
@@ -20,6 +24,16 @@
   "include": [
     "src/types/**/*.d.ts",
     "src/backup/**/*.ts",
+    "src/modules/daybook-bank-dedup.ts",
+    "src/modules/daybook-bootstrap-read.ts",
+    "src/modules/daybook-complete-snapshot.ts",
+    "src/modules/daybook-expense-finance.ts",
+    "src/modules/daybook-party-settlements.ts",
+    "src/modules/daybook-returns.ts",
+    "src/modules/daybook-running-cash.ts",
+    "src/modules/daybook-sales-purchases.ts",
+    "src/modules/daybook-transfers-stock.ts",
+    "src/modules/daybook-window-totals.ts",
     "src/modules/m12-*.ts",
     "src/notifications/**/*.ts",
     "src/provisioning/**/*.ts",

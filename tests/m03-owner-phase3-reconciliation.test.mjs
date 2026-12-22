@@ -36,7 +36,7 @@ import {
   deleteOwnerRecord,
 } from '../src/db/m03-owner-delete-engine.ts';
 import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.ts';
-import { projectDayBookCompleteSnapshot } from '../src/modules/daybook-complete-snapshot.js';
+import { projectDayBookCompleteSnapshot } from '../src/modules/daybook-complete-snapshot.ts';
 import { projectSalesReport } from '../src/modules/sales-report-read.js';
 import { projectPurchaseReport } from '../src/modules/purchase-report-read.js';
 import { projectStockReport } from '../src/modules/stock-report-read.js';

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const source=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 const mapsStart=source.indexOf('const DAY_BOOK_DELETE_MAP = {');
@@ -29,7 +29,7 @@ const original=runInNewContext('(function (snapshot, includeDeleted) {\n'+frozen
   "if (key==='BANK_BOOK') return snapshot.bankEntries; throw Error('unexpected '+key); }"+
   'function safeDateOnly_(value) { return value; }\n'+bankCode+
   '\nreturn rows;\n})');
-const pure=await import('../src/modules/daybook-bank-dedup.js').catch(error=>{
+const pure=await import('../src/modules/daybook-bank-dedup.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -210,7 +210,7 @@ test('original GAS/UI, frozen public RPC allowlist and DB-free preview remain un
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof pure?.projectDayBookBankRows,'function',
     'M09 Day Book Bank reference deduplication not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-bank-dedup.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-bank-dedup.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(code,/getDayBookTransactions\s*\(/);
   assert.doesNotMatch(code,/globalThis|CacheService|new Date\(/);

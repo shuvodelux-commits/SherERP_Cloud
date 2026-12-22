@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const source=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 const util=readFileSync(new URL('../legacy/source/Utils.gs',import.meta.url),'utf8');
@@ -29,7 +29,7 @@ const oracle=runInNewContext('(function(snapshot,isAdmin,includeDeleted){\n'+
   "deleteReason:r['Delete Reason']||''};};\n"+
   'const rows=[];\n'+salesBlock+'\n'+purchasesBlock+'\nreturn rows;\n})');
 const clean=x=>JSON.parse(JSON.stringify(x));
-const impl=await import('../src/modules/daybook-sales-purchases.js').catch(error=>{
+const impl=await import('../src/modules/daybook-sales-purchases.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -183,7 +183,7 @@ test('read-only source projection cannot register RPC, write D1 or alter origina
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof impl?.projectDayBookSalesPurchases,'function',
     'M09 Sales and Purchase Day Book projector not implemented');
-  const implementation=readFileSync(new URL('../src/modules/daybook-sales-purchases.js',import.meta.url),'utf8');
+  const implementation=readFileSync(new URL('../src/modules/daybook-sales-purchases.ts',import.meta.url),'utf8');
   assert.doesNotMatch(implementation,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(implementation,/CacheService|globalThis|new Date\(/);
 });
