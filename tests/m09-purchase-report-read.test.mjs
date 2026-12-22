@@ -91,7 +91,7 @@ function originalOracle(snapshot,filters,today='2026-11-15'){
   const result=runInNewContext(sourceCode+'\ngetPurchaseReport("authorized-fixture",nativeFilters)',env);
   return copy(result);
 }
-const impl=await import('../src/modules/purchase-report-read.js').catch(e=>{
+const impl=await import('../src/modules/purchase-report-read.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -225,7 +225,7 @@ test('purity, frozen RPC and original purchase print/DOM contract remain intact'
   assert.deepEqual(s,before);
   assert.match(originalUI,/id="rpCount"/);
   assert.match(originalUI,/id="rpSupBody"/);
-  const module=readFileSync(new URL('../src/modules/purchase-report-read.js',import.meta.url),'utf8');
+  const module=readFileSync(new URL('../src/modules/purchase-report-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(module,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(module,/function\s+getPurchaseReport\s*\(/);
 });

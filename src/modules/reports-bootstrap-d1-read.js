@@ -1,6 +1,6 @@
 import {createSettingsReadAdapter} from '../db/settings-read.js';
-import {projectReportsBootstrap} from './reports-bootstrap-read.js';
-import {reportDefaultRange} from './report-date-range.js';
+import {projectReportsBootstrap} from './reports-bootstrap-read.ts';
+import {reportDefaultRange} from './report-date-range.ts';
 
 /**
  * Internal read-only M09 bootstrap from the existing M03 D1 Settings adapter.

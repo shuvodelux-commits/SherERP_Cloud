@@ -78,7 +78,7 @@ function oracle(snapshot,asOf='2026-11-15'){
   return clone(runInNewContext(
     oracleCode+'\ngetBalanceSheetReport("authorized-fixture")',ctx));
 }
-const impl=await import('../src/modules/balance-sheet-report-read.js').catch(error=>{
+const impl=await import('../src/modules/balance-sheet-report-read.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -238,7 +238,7 @@ test('the original DOM, formatting, and balance sheet report RPC remain untouche
   assert.match(ui,/id="rbInventory"/);
   assert.match(ui,/id="rbCapital"/);
   assert.match(reports,/function getBalanceSheetReport\(token\)/);
-  const path=new URL('../src/modules/balance-sheet-report-read.js',import.meta.url);
+  const path=new URL('../src/modules/balance-sheet-report-read.ts',import.meta.url);
   const source=readFileSync(path,'utf8');
   assert.doesNotMatch(source,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(source,/function\s+getBalanceSheetReport\s*\(/);

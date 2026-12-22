@@ -5,7 +5,7 @@
  * Input is two complete, pre-authorized, shop-local-normalized source lists.
  * This is NOT a D1 reader, posting engine, valuation, RPC or auth gate.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 import type { DayBookRow } from './daybook-window-totals.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;

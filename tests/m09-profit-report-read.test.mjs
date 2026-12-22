@@ -110,7 +110,7 @@ function oracle(snapshot,filters,today='2026-11-15'){
     sourceCode+'\ngetProfitReport("authorized-fixture",nativeFilters)',ctx
   ));
 }
-const impl=await import('../src/modules/profit-report-read.js').catch(error=>{
+const impl=await import('../src/modules/profit-report-read.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -298,7 +298,7 @@ test('projection does not mutate snapshots, query D1, create RPCs or change orig
   assert.deepEqual(s,before);
   assert.match(html,/id="rptProfit"/);
   assert.match(reports,/function getProfitReport\(token, filters\)/);
-  const source=readFileSync(new URL('../src/modules/profit-report-read.js',import.meta.url),'utf8');
+  const source=readFileSync(new URL('../src/modules/profit-report-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(source,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(source,/function\s+getProfitReport\s*\(/);
 });

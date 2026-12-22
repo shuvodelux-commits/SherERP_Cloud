@@ -73,7 +73,7 @@ function oracle(snapshot){
     supplierPayable:response.supplierPayable,lowStockCount:response.lowStockCount});
 }
 
-const impl=await import('../src/modules/dashboard-due-stock.js').catch(e=>{
+const impl=await import('../src/modules/dashboard-due-stock.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -195,7 +195,7 @@ test('projection is pure and cannot launch RPC, mutate source, or combine role a
   compare(input);
   assert.deepEqual(input,before);
   assert.equal(typeof impl?.projectDashboardDueStock,'function');
-  const source=readFileSync(new URL('../src/modules/dashboard-due-stock.js',import.meta.url),'utf8');
+  const source=readFileSync(new URL('../src/modules/dashboard-due-stock.ts',import.meta.url),'utf8');
   assert.doesNotMatch(source,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(source,/function\s+getDashboardStats\s*\(/);
 });

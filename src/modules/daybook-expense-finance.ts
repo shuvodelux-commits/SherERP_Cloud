@@ -6,7 +6,7 @@
  * Caller must provide complete, authorized, shop-local-normalized source
  * snapshots. No D1, financial posting, Party netting, RPC or caching.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 import type { DayBookRow } from './daybook-window-totals.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;

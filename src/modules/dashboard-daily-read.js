@@ -5,7 +5,7 @@
  * No D1 query, RPC registration, cache, Party balance, financial posting or
  * source time-zone guessing. Full DashboardStats is NOT implemented here.
  */
-import {reportDefaultRange} from './report-date-range.js';
+import {reportDefaultRange} from './report-date-range.ts';
 
 const required=['today','todaySales','customerLedgerRows','expenseRows','purchaseRows'];
 

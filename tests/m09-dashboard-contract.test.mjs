@@ -105,7 +105,7 @@ function oracle(snapshot,today){
   };
   return json(runInNewContext(original+'\ngetDashboardStats("authorized-source-fixture")',vm));
 }
-const impl=await import('../src/modules/dashboard-contract.js').catch(error=>{
+const impl=await import('../src/modules/dashboard-contract.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -226,7 +226,7 @@ test('no mutation, no live RPC/export drift, and all original UI card fields are
   for(const key of expectedKeys)
     assert.ok(gas.includes(key),'Original GAS response no longer includes '+key);
   assert.match(html,/serverCall\('getDashboardStats', authToken\)/);
-  const code=readFileSync(new URL('../src/modules/dashboard-contract.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/dashboard-contract.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(code,/function\s+getDashboardStats\s*\(/);
 });

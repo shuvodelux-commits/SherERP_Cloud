@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
-import {normalizeMvpPosV2SaleIntent} from '../src/modules/mvp-pos-v2-sale-intent.js';
+import {normalizeMvpPosV2SaleIntent} from '../src/modules/mvp-pos-v2-sale-intent.ts';
 
 const context=()=>({tenantId:'SHOP-A',actorId:'USER-A',invoiceId:'INV-MVP-0001',operationId:'OP-MVP-0000000001'});
 const item=()=>({productId:'PIPE-001',name:'1 inch pipe',qty:2,unitPrice:'100.00',

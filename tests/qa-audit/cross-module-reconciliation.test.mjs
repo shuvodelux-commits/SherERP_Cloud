@@ -34,11 +34,11 @@ import {
   restoreOwnerRecycleBinItem,
 } from '../../src/db/m03-owner-audit-recycle-alerts.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
-import { projectSalesReport } from '../../src/modules/sales-report-read.js';
-import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';
-import { projectStockReport } from '../../src/modules/stock-report-read.js';
-import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.js';
-import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.js';
+import { projectSalesReport } from '../../src/modules/sales-report-read.ts';
+import { projectPurchaseReport } from '../../src/modules/purchase-report-read.ts';
+import { projectStockReport } from '../../src/modules/stock-report-read.ts';
+import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.ts';
+import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.ts';
 import { projectDayBookCompleteSnapshot } from '../../src/modules/daybook-complete-snapshot.ts';
 
 const EXTRA_MIGRATIONS = [

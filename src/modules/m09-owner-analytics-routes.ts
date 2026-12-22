@@ -10,12 +10,12 @@ import type {
 } from '../types/worker-env.js';
 import { projectDayBookBootstrap } from './daybook-bootstrap-read.ts';
 import { projectDayBookCompleteSnapshot } from './daybook-complete-snapshot.ts';
-import { projectSalesReport } from './sales-report-read.js';
-import { projectPurchaseReport } from './purchase-report-read.js';
-import { projectStockReport } from './stock-report-read.js';
-import { projectCashBankReport } from './cash-bank-report-read.js';
-import { projectProfitReport } from './profit-report-read.js';
-import { projectBalanceSheetReport } from './balance-sheet-report-read.js';
+import { projectSalesReport } from './sales-report-read.ts';
+import { projectPurchaseReport } from './purchase-report-read.ts';
+import { projectStockReport } from './stock-report-read.ts';
+import { projectCashBankReport } from './cash-bank-report-read.ts';
+import { projectProfitReport } from './profit-report-read.ts';
+import { projectBalanceSheetReport } from './balance-sheet-report-read.ts';
 import { loadOwnerOperationalSnapshot } from '../db/m03-owner-analytics-snapshot.ts';
 
 interface OperationalSnapshotLike {

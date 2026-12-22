@@ -7,7 +7,7 @@
  * arrays, full Bank Book and dates normalized to business YYYY-MM-DD.
  * There is no D1 query, permission check, cash movement or public RPC here.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 import type { DayBookRow } from './daybook-window-totals.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;

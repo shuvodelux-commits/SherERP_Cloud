@@ -20,8 +20,8 @@ import {
 } from '../../src/db/m03-owner-full-transactions-v2.ts';
 import { completeOwnerPurchaseReturn } from '../../src/db/m03-owner-returns-edits.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
-import { projectStockReport } from '../../src/modules/stock-report-read.js';
-import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.js';
+import { projectStockReport } from '../../src/modules/stock-report-read.ts';
+import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

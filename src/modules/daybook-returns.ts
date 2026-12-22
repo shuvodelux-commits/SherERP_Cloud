@@ -6,7 +6,7 @@
  * Caller supplies full, pre-authorized and shop-local-normalized snapshots.
  * This pure projection never reads/writes D1, posts refunds or enables RPC.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 import type { DayBookRow } from './daybook-window-totals.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;

@@ -91,7 +91,7 @@ function sourceOracle(snapshot,filters,today='2026-11-15'){
     ...env,nativeFilters:filters
   }));
 }
-const impl=await import('../src/modules/sales-report-read.js').catch(error=>{
+const impl=await import('../src/modules/sales-report-read.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -211,7 +211,7 @@ test('report is pure and never exposes RPC or changes source, frontend or financ
   const d=base(),before=clone(d);
   parity(d);
   assert.deepEqual(d,before);
-  const source=readFileSync(new URL('../src/modules/sales-report-read.js',import.meta.url),'utf8');
+  const source=readFileSync(new URL('../src/modules/sales-report-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(source,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(source,/function\s+getSalesReport\s*\(/);
 });

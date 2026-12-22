@@ -73,7 +73,7 @@ function oracle(snapshot){
     nativeCode+'\ngetStockReport("authorized-internal-fixture")',context
   ));
 }
-const impl=await import('../src/modules/stock-report-read.js').catch(e=>{
+const impl=await import('../src/modules/stock-report-read.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -245,7 +245,7 @@ test('source and original Stock Report DOM remain unchanged; projection is pure 
   assert.deepEqual(s,before);
   assert.match(frozenUI,/id="rkMismatchCard"/);
   assert.match(frozenUI,/id="rkProdBody"/);
-  const module=readFileSync(new URL('../src/modules/stock-report-read.js',import.meta.url),'utf8');
+  const module=readFileSync(new URL('../src/modules/stock-report-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(module,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(module,/function\s+getStockReport\s*\(/);
 });

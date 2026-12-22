@@ -5,7 +5,7 @@
  *
  * No D1, RPC, cache, time-of-day fallback, financial posting or Party netting.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;
 type PlainRecord = Record<string, TrustedScalar>;

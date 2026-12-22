@@ -6,7 +6,7 @@
  * settings.edit permission and old-value CAS in the SAME SQL mutation.
  * NOT a public RPC, all-30-key updater, multi-tenant endpoint, or preview.
  */
-import {planSettingsUpdate} from './settings-update-preflight.js';
+import {planSettingsUpdate} from './settings-update-preflight.ts';
 import {createM04AuthorizedShellSettingsUpdateAdapter}
   from '../db/m04-settings-update.js';
 

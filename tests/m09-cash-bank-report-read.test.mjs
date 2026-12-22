@@ -80,7 +80,7 @@ function oracle(snapshot,filters,today='2026-11-15'){
   };
   return clone(runInNewContext(code+'\ngetCashBankReport("authorized-source-test",nativeFilters)',ctx));
 }
-const impl=await import('../src/modules/cash-bank-report-read.js').catch(e=>{
+const impl=await import('../src/modules/cash-bank-report-read.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -252,7 +252,7 @@ test('the original report UI and native RPC contract remain unchanged; projectio
   assert.match(html,/id="rcOpening"/);
   assert.match(html,/id="rcBankBody"/);
   assert.match(reports,/function getCashBankReport\(token, filters\)/);
-  const module=readFileSync(new URL('../src/modules/cash-bank-report-read.js',import.meta.url),'utf8');
+  const module=readFileSync(new URL('../src/modules/cash-bank-report-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(module,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(module,/function\s+getCashBankReport\s*\(/);
 });

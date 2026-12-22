@@ -13,7 +13,7 @@
 import {createM04AuthorizedShellSettingsReadAdapter}
   from '../db/m04-settings-view.js';
 import {projectInvoiceDesignBootstrap}
-  from './settings-invoice-bootstrap-read.js';
+  from './settings-invoice-bootstrap-read.ts';
 
 export function createM09AuthorizedInvoiceDesignD1Reader(env){
   const settings=createM04AuthorizedShellSettingsReadAdapter(env);

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createTestHarness} from 'wrangler';
-import {normalizeMvpPosV2SaleIntent} from '../../src/modules/mvp-pos-v2-sale-intent.js';
+import {normalizeMvpPosV2SaleIntent} from '../../src/modules/mvp-pos-v2-sale-intent.ts';
 import {createSyntheticD1SalePostingContract} from '../fixtures/m06-sale-posting-contract.mjs';
 import {M06_SALE_TEST_DDL,M06_SALE_TEST_SEED} from '../fixtures/m06-sale-posting-schema.mjs';
 

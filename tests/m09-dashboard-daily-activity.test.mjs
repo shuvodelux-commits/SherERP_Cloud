@@ -82,7 +82,7 @@ function sourceOracle(snapshot,today){
     todayPurchaseTotal:originalResult.todayPurchaseTotal
   });
 }
-const impl=await import('../src/modules/dashboard-daily-activity.js').catch(e=>{
+const impl=await import('../src/modules/dashboard-daily-activity.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -186,7 +186,7 @@ test('no input mutation and no bundled authorization, D1 query, or live Dashboar
   matchesSource(s);
   assert.deepEqual(s,before);
   assert.equal(typeof impl?.projectDashboardDailyActivity,'function');
-  const file=readFileSync(new URL('../src/modules/dashboard-daily-activity.js',import.meta.url),'utf8');
+  const file=readFileSync(new URL('../src/modules/dashboard-daily-activity.ts',import.meta.url),'utf8');
   assert.doesNotMatch(file,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(file,/getDashboardStats\s*\(/);
 });

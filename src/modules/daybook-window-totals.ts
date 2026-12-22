@@ -7,7 +7,7 @@
  * balance computation. This pure function cannot authorize data or create
  * missing financial facts. No D1, network, RPC, cache or posting path.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 
 export interface DayBookRow {
   ts: string;

@@ -66,7 +66,7 @@ function oracle(payload,accounts=banks()){
   assert.equal(locks,1);assert.equal(unlocks,1);
   return {response,writes:json(writes)};
 }
-const impl=await import('../src/modules/settings-update-preflight.js').catch(error=>{
+const impl=await import('../src/modules/settings-update-preflight.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -246,7 +246,7 @@ test('preflight is deterministic/read-only, with original Settings UI and public
   assert.match(html,/serverCall\('updateSettings', authToken, payload\)/);
   assert.match(invoiceHtml,/serverCall\('updateSettings', authToken, ivCollectPayload_\(\)\)/);
   assert.match(rpc,/Object\.freeze\(Object\.create\(null\)\)/);
-  const code=readFileSync(new URL('../src/modules/settings-update-preflight.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/settings-update-preflight.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:fetch|prepare|batch|exec|setSetting_)\s*\(/);
   assert.doesNotMatch(code,/function\s+updateSettings\s*\(/);
 });
