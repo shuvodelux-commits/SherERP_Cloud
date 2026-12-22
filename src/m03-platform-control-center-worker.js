@@ -14,6 +14,10 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import platformAuthWorker from './m03-private-platform-auth-worker.js';
 import { registerPlatformSignupAdminRoutes } from './modules/m03-platform-signup-admin-routes.ts';
+import {
+  PLATFORM_SAAS_ROUTES,
+  registerPlatformSaasRoutes,
+} from './modules/m14-platform-saas-routes.ts';
 import { hostedSupportEnabled } from './auth/m03-hosted-support-scope.ts';
 
 const CONTROL_ROUTES = new Set([
@@ -29,6 +33,7 @@ const CONTROL_ROUTES = new Set([
   '/api/platform/shops/recovery-events',
   '/api/platform/shops/feature-grants/list',
   '/api/platform/shops/feature-grants/set',
+  ...PLATFORM_SAAS_ROUTES,
 ]);
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -106,6 +111,7 @@ const limitBody = bodyLimit({
 });
 
 registerPlatformSignupAdminRoutes(controlApp, { limitIngress, limitBody });
+registerPlatformSaasRoutes(controlApp, { limitIngress, limitBody });
 
 export default {
   async fetch(request, env, ctx) {

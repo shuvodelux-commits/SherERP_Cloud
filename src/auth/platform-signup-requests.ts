@@ -483,6 +483,44 @@ export async function approveBusinessSignup(
   const databaseMarker = crypto.randomUUID();
   const identityId = crypto.randomUUID();
 
+  let saasCoreReady = false;
+  let trialDays = 14;
+  try {
+    const saasTables = await controlDb
+      .prepare(`
+        SELECT COUNT(*) AS n FROM sqlite_master
+        WHERE type = 'table'
+          AND name IN ('saas_plans', 'saas_owner_accounts', 'saas_subscriptions', 'saas_shop_billing_state')
+      `)
+      .first<{ readonly n?: number }>();
+    saasCoreReady = Number(saasTables?.n ?? 0) === 4;
+    if (saasCoreReady) {
+      const settingRow = await controlDb
+        .prepare("SELECT value_json FROM saas_platform_settings WHERE key = 'default_trial_days' LIMIT 1")
+        .first<{ readonly value_json?: string }>()
+        .catch(() => null);
+      if (typeof settingRow?.value_json === 'string') {
+        const parsedSetting = Number(JSON.parse(settingRow.value_json));
+        if (Number.isInteger(parsedSetting) && parsedSetting >= 1 && parsedSetting <= 90) {
+          trialDays = parsedSetting;
+        }
+      }
+      if (await hasFunnelMetadataTable(controlDb)) {
+        const funnelRow = await controlDb
+          .prepare('SELECT trial_days FROM platform_signup_funnel_metadata WHERE signup_id = ? LIMIT 1')
+          .bind(signupId)
+          .first<{ readonly trial_days?: number | null }>()
+          .catch(() => null);
+        const funnelDays = funnelRow?.trial_days != null ? Number(funnelRow.trial_days) : null;
+        if (funnelDays !== null && Number.isInteger(funnelDays) && funnelDays >= 1 && funnelDays <= 90) {
+          trialDays = funnelDays;
+        }
+      }
+    }
+  } catch {
+    saasCoreReady = false;
+  }
+
   const provisioningStmt = poolSlot
     ? controlDb
         .prepare(`
@@ -505,7 +543,7 @@ export async function approveBusinessSignup(
         `)
         .bind(shopId, signup.gmail, databaseMarker, signupId, shopId);
 
-  const results = await controlDb.batch<D1QueryResultLike>([
+  const approvalStmts = [
     controlDb
       .prepare(`
         INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, created_by_subject, created_at_ms)
@@ -534,7 +572,47 @@ export async function approveBusinessSignup(
       `)
       .bind(identityId, shopId, signup.gmail, signup.mobile_key, nowMs, signupId, shopId),
     provisioningStmt,
-  ]);
+  ];
+
+  if (saasCoreReady) {
+    const newOwnerAccountId = crypto.randomUUID();
+    const trialEndsAtMs = nowMs + trialDays * 24 * 60 * 60 * 1000;
+    approvalStmts.push(
+      controlDb
+        .prepare(`
+          INSERT OR IGNORE INTO saas_owner_accounts(
+            owner_account_id, primary_email, google_subject, display_name, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, NULL, ?, ?, ?
+          WHERE EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        `)
+        .bind(newOwnerAccountId, signup.gmail, signup.business_name, nowMs, nowMs, signupId, shopId),
+      controlDb
+        .prepare(`
+          INSERT OR IGNORE INTO saas_subscriptions(
+            owner_account_id, plan_code, status, starts_at_ms, ends_at_ms, grace_ends_at_ms, expiry_note, updated_at_ms
+          )
+          SELECT oa.owner_account_id, 'PRO', 'TRIAL', ?, ?, NULL, '', ?
+          FROM saas_owner_accounts oa
+          WHERE oa.primary_email = ?
+            AND EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        `)
+        .bind(nowMs, trialEndsAtMs, nowMs, signup.gmail, signupId, shopId),
+      controlDb
+        .prepare(`
+          INSERT OR IGNORE INTO saas_shop_billing_state(
+            shop_id, owner_account_id, billing_state, legacy_full_access, frozen_reason, updated_at_ms
+          )
+          SELECT ?, oa.owner_account_id, 'ACTIVE', 0, '', ?
+          FROM saas_owner_accounts oa
+          WHERE oa.primary_email = ?
+            AND EXISTS(SELECT 1 FROM platform_signup_requests WHERE signup_id = ? AND status = 'APPROVED' AND shop_id = ?)
+        `)
+        .bind(shopId, nowMs, signup.gmail, signupId, shopId),
+    );
+  }
+
+  const results = await controlDb.batch<D1QueryResultLike>(approvalStmts);
 
   if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
     return { status: 'conflict', message: 'Signup could not be approved (already reviewed or session expired).' };

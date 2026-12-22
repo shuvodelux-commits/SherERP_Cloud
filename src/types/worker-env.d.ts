@@ -111,6 +111,9 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly PLATFORM_OWNER_CLIENT_ID?: string;
   readonly PLATFORM_SIGNUP_APPROVALS_ENABLED?: string;
   readonly PLATFORM_OWNER_RECOVERY_ENABLED?: string;
+  readonly PLATFORM_SAAS_CONTROL_ENABLED?: string;
+  readonly PLATFORM_TOTP_SECRET?: string;
+  readonly PLATFORM_FACTOR_VERSION?: string;
   readonly PLATFORM_HOSTED_PILOT_ENABLED?: string;
   readonly PLATFORM_HOSTED_SUPPORT_ENABLED?: string;
   readonly PLATFORM_HOSTED_SUPPORT_POOL_ENABLED?: string;

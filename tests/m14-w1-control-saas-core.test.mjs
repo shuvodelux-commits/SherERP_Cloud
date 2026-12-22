@@ -1,0 +1,1062 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import controlCenterWorker from '../src/m03-platform-control-center-worker.js';
+import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
+import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
+import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
+import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.ts';
+import {
+  listPlatformShopFeatureGrants,
+  setPlatformShopFeatureGrant,
+} from '../src/auth/platform-shop-entitlements.ts';
+import {
+  approveBusinessSignup,
+  submitBusinessSignup,
+} from '../src/auth/platform-signup-requests.ts';
+import {
+  freezeOwnerShop,
+  recoverOwnerAccountGmail,
+} from '../src/auth/platform-owner-recovery.ts';
+import {
+  PLATFORM_SESSION_COOKIE,
+} from '../src/modules/m03-platform-signup-admin-routes.ts';
+import {
+  submitSaasPaymentProof,
+  verifySaasPayment,
+  createSaasRefund,
+  adjustSaasSmsCredits,
+} from '../src/db/m14-saas-commerce.ts';
+import {
+  createSaasSupportRequest,
+  startSaasSupportSession,
+  extendSaasSupportSession,
+  endSaasSupportSession,
+} from '../src/db/m14-saas-support.ts';
+
+const ADMIN_ORIGIN = 'https://admin.example.test';
+const OWNER_ORIGIN = 'https://owner.example.test';
+const TEST_TOTP_SECRET = '1234567890abcdef1234567890abcdef12345678';
+const MIGRATION_0019_PATH = 'staging-migrations/platform-onboarding/0019_control_saas_core.sql';
+const MASTER_SPEC_PATH = 'docs/superpowers/plans/2026-12-22-m14-unified-saas-control-center.md';
+
+async function generateTotpCode(hexSecret, nowMs = Date.now()) {
+  const step = Math.floor(nowMs / 30_000);
+  const pairs = hexSecret.match(/../g);
+  const raw = Uint8Array.from(pairs, byte => Number.parseInt(byte, 16));
+  const key = await crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const counter = new DataView(new ArrayBuffer(8));
+  counter.setBigUint64(0, BigInt(step));
+  const sig = new DataView(await crypto.subtle.sign('HMAC', key, counter));
+  const offset = sig.getUint8(sig.byteLength - 1) & 15;
+  const num = (sig.getUint32(offset) & 0x7fffffff) % 1_000_000;
+  return String(num).padStart(6, '0');
+}
+
+const PRE_0019_CONTROL_FILES = [
+  'staging-migrations/platform-auth/0001_platform_bootstrap.sql',
+  'staging-migrations/platform-auth/0002_platform_sessions.sql',
+  'staging-migrations/platform-auth/0003_platform_first_mfa_activation.sql',
+  'staging-migrations/platform-auth/0004_platform_browser_first_factor.sql',
+  'staging-migrations/platform-auth/0005_platform_admin_recovery.sql',
+  'staging-migrations/platform-onboarding/0001_shop_reservations.sql',
+  'staging-migrations/platform-onboarding/0002_shop_bindings.sql',
+  'staging-migrations/platform-onboarding/0003_owner_invitations.sql',
+  'staging-migrations/platform-onboarding/0004_first_shop_owner.sql',
+  'staging-migrations/platform-onboarding/0005_owner_sessions.sql',
+  'staging-migrations/platform-onboarding/0006_owner_login_challenges.sql',
+  'staging-migrations/platform-onboarding/0007_owner_gmail_approvals.sql',
+  'staging-migrations/platform-onboarding/0008_owner_gmail_challenges.sql',
+  'staging-migrations/platform-owner-write/0009_owner_session_generation.sql',
+  'staging-migrations/platform-owner-write/0010_owner_grant_claim.sql',
+  'staging-migrations/platform-onboarding/0011_control_center_provisioning.sql',
+  'staging-migrations/platform-onboarding/0012_hosted_shop_provisioning_journal.sql',
+  'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql',
+  'staging-migrations/platform-onboarding/0014_owner_trusted_device_pin_and_recovery.sql',
+  'staging-migrations/platform-onboarding/0015_platform_shop_feature_grants.sql',
+  'staging-migrations/platform-onboarding/0016_platform_support_grants_and_events.sql',
+  'staging-migrations/platform-onboarding/0017_owner_recovery_subject_rotation.sql',
+  'staging-migrations/platform-onboarding/0018_platform_signup_funnel_metadata.sql',
+];
+
+async function openControlDb({ apply0019 = true, seedLegacyShops = true, useSplitRunner = false } = {}) {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+  for (const file of PRE_0019_CONTROL_FILES) {
+    sqlite.exec(readFileSync(file, 'utf8'));
+  }
+
+  const now = Date.now();
+  const adminToken = 'e'.repeat(64);
+  const setupHash = '1'.repeat(64);
+  const bindingHash = '2'.repeat(64);
+  sqlite.prepare('INSERT INTO platform_setup_tickets VALUES (?,?,?,?,?,?,NULL)')
+    .run(setupHash, 'n'.repeat(43), 'https://accounts.google.com', 'super-admin-m14', now - 10_000, now + 60_000);
+  sqlite.prepare('INSERT INTO platform_first_superadmin VALUES (1,?,?,?,?)')
+    .run('https://accounts.google.com', 'super-admin-m14', setupHash, now - 5_000);
+  sqlite.prepare('INSERT INTO platform_admin_auth VALUES (1,1,1)').run();
+  sqlite.prepare('INSERT INTO platform_login_challenges VALUES (?,?,?)')
+    .run(bindingHash, 'c'.repeat(43), now + 60_000);
+  sqlite.prepare('INSERT INTO platform_login_attempts VALUES (?,?)').run(bindingHash, now - 500);
+  sqlite.prepare(`
+    INSERT INTO platform_admin_sessions(token_hash, binding_hash, singleton, factor_version, otp_step, issued_at_ms, expires_at_ms)
+    VALUES (?, ?, 1, 1, 1, ?, ?)
+  `).run(await hashOpaqueSessionToken(adminToken), bindingHash, now - 200, now + 3_600_000);
+
+  let shopA = null;
+  let shopB = null;
+  let shopFallback = null;
+  if (seedLegacyShops) {
+    shopA = crypto.randomUUID();
+    shopB = crypto.randomUUID();
+    shopFallback = crypto.randomUUID();
+    const dbA = crypto.randomUUID();
+    const markerA = crypto.randomUUID();
+    const dbB = crypto.randomUUID();
+    const markerB = crypto.randomUUID();
+    const inviteHashA = 'a'.repeat(64);
+    const inviteHashB = 'b'.repeat(64);
+
+    // Shop A & Shop B share the same approved owner email
+    sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopA, crypto.randomUUID(), 'Kathmahal Tiles', 'super-admin-m14', now - 20_000);
+    sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopA, dbA, markerA, 'super-admin-m14', now - 19_000);
+    sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+      .run(shopA, 'legacy.owner@gmail.com', 'super-admin-m14', now - 18_000);
+    sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+      .run(inviteHashA, shopA, 'https://accounts.google.com', 'sub-legacy-1', 'super-admin-m14', now - 17_000, now + 60_000);
+    sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+      .run(shopA, inviteHashA, 'https://accounts.google.com', 'sub-legacy-1', now - 16_000);
+    sqlite.prepare(`
+      INSERT INTO platform_owner_identities(identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms)
+      VALUES (?, ?, 'google_gmail', 'legacy.owner@gmail.com', '01712345678', 'Active', 1, ?)
+    `).run(crypto.randomUUID(), shopA, now - 15_000);
+
+    // Existing 0015 feature grant + audit event row to verify 100% preservation during 0019 rebuild
+    sqlite.prepare(`
+      INSERT INTO platform_shop_feature_grants(shop_id, feature_key, enabled, grant_type, expires_at_ms, reason, granted_by, updated_at_ms)
+      VALUES (?, 'invoices.premium', 1, 'GRANT', NULL, 'Pre-0019 premium grant', 'super-admin-m14', ?)
+    `).run(shopA, now - 12_000);
+    sqlite.prepare(`
+      INSERT INTO platform_shop_feature_grant_events(event_id, shop_id, feature_key, action, grant_type, expires_at_ms, actor_subject, reason, created_at_ms)
+      VALUES (?, ?, 'invoices.premium', 'GRANT', 'GRANT', NULL, 'super-admin-m14', 'Pre-0019 premium grant', ?)
+    `).run(crypto.randomUUID(), shopA, now - 12_000);
+
+    // Shop B belongs to the same owner email
+    sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopB, crypto.randomUUID(), 'Kathmahal Sanitary', 'super-admin-m14', now - 14_000);
+    sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopB, dbB, markerB, 'super-admin-m14', now - 13_500);
+    sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+      .run(shopB, 'legacy.owner@gmail.com', 'super-admin-m14', now - 13_000);
+    sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+      .run(inviteHashB, shopB, 'https://accounts.google.com', 'sub-legacy-1', 'super-admin-m14', now - 12_500, now + 60_000);
+    sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+      .run(shopB, inviteHashB, 'https://accounts.google.com', 'sub-legacy-1', now - 12_000);
+    sqlite.prepare(`
+      INSERT INTO platform_owner_identities(identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms)
+      VALUES (?, ?, 'google_gmail', 'legacy.owner@gmail.com', '01712345678', 'Active', 1, ?)
+    `).run(crypto.randomUUID(), shopB, now - 11_500);
+
+    // Shop with no email in approvals/provisioning/identities -> fallback legacy-<shop_id>@gmail.com
+    sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopFallback, crypto.randomUUID(), 'Orphan Legacy Shop', 'super-admin-m14', now - 10_000);
+  }
+
+  if (apply0019) {
+    const sql0019 = readFileSync(MIGRATION_0019_PATH, 'utf8');
+    if (useSplitRunner) {
+      for (const stmt of splitSqlStatements(sql0019)) {
+        sqlite.exec(stmt.endsWith(';') ? stmt : `${stmt};`);
+      }
+    } else {
+      sqlite.exec(sql0019);
+    }
+  }
+
+  return {
+    sqlite,
+    controlDb: createRealD1Adapter(sqlite),
+    adminToken,
+    shopA,
+    shopB,
+    shopFallback,
+    now,
+    close: () => sqlite.close(),
+  };
+}
+
+function adminWorkerEnv(controlDb, overrides = {}) {
+  return {
+    PLATFORM_AUTH_SCOPE: 'private-platform-auth',
+    PLATFORM_AUTH_ORIGIN: ADMIN_ORIGIN,
+    OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
+    PLATFORM_CLIENT_ID: '1234567890-abcdefg.apps.googleusercontent.com',
+    PLATFORM_TOTP_SECRET: TEST_TOTP_SECRET,
+    PLATFORM_FACTOR_VERSION: '1',
+    PLATFORM_SIGNUP_APPROVALS_ENABLED: 'true',
+    PLATFORM_OWNER_RECOVERY_ENABLED: 'true',
+    PLATFORM_SAAS_CONTROL_ENABLED: 'true',
+    PLATFORM_INGRESS: { limit: async () => ({ success: true }) },
+    CONTROL_DB: controlDb,
+    ...overrides,
+  };
+}
+
+async function callAdminApi(env, adminToken, path, { method = 'POST', body = undefined, origin = ADMIN_ORIGIN, cookie = true } = {}) {
+  const headers = {};
+  if (cookie && adminToken) {
+    headers.Cookie = `${PLATFORM_SESSION_COOKIE}=${adminToken}`;
+  }
+  if (origin !== null) {
+    headers.Origin = origin;
+  }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  const req = new Request(`${ADMIN_ORIGIN}${path}`, {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  return controlCenterWorker.fetch(req, env, {});
+}
+
+test('M14-W1: Master spec doc & 0019 migration registration, rebuild preservation, backfill, triggers & constraints', async () => {
+  assert.equal(existsSync(MASTER_SPEC_PATH), true, 'Locked M14 master spec doc must exist');
+  const specText = readFileSync(MASTER_SPEC_PATH, 'utf8');
+  assert.match(specText, /#1176/);
+  assert.match(specText, /#1182/);
+  assert.match(specText, /PLAN_FROZEN/);
+  assert.match(specText, /402 SUBSCRIPTION_EXPIRED/);
+
+  assert.ok(
+    CONTROL_D1_MIGRATIONS.some(
+      m => m.path === MIGRATION_0019_PATH && m.table === 'saas_plans',
+    ),
+    'CONTROL_D1_MIGRATIONS must register 0019_control_saas_core.sql with sentinel saas_plans',
+  );
+
+  // Run via splitSqlStatements (same path as setup-cloudflare-account.mjs)
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true, useSplitRunner: true });
+  try {
+    // 1. SQLite integrity & foreign key checks
+    assert.equal(h.sqlite.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(h.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+
+    // 2. Seeded plans, addons, settings
+    const plans = h.sqlite.prepare('SELECT code, price_minor, max_shops, max_users FROM saas_plans ORDER BY price_minor ASC').all();
+    assert.deepEqual(plans.map(p => p.code), ['FREE', 'COUNTER', 'PRO', 'PLUS']);
+    assert.equal(plans.find(p => p.code === 'PLUS').max_shops, 3);
+    assert.equal(plans.find(p => p.code === 'PLUS').max_users, 5);
+
+    const addons = h.sqlite.prepare('SELECT code FROM saas_addons ORDER BY code ASC').all().map(a => a.code);
+    for (const code of ['RECEIPT_PRINT_100', 'REPORTS_PLUS', 'SMS_2000', 'SMS_500']) {
+      assert.ok(addons.includes(code), `Missing seeded addon ${code}`);
+    }
+
+    const trialSetting = h.sqlite.prepare("SELECT value_json FROM saas_platform_settings WHERE key = 'default_trial_days'").get();
+    assert.equal(JSON.parse(trialSetting.value_json), 14);
+
+    // 3. Existing 0015 feature grant & event rows preserved during 0019 rebuild + triggers intact
+    const preservedGrant = h.sqlite.prepare(
+      "SELECT shop_id, feature_key, enabled, usage_limit, usage_used, usage_period FROM platform_shop_feature_grants WHERE shop_id = ?",
+    ).get(h.shopA);
+    assert.equal(preservedGrant.feature_key, 'invoices.premium');
+    assert.equal(preservedGrant.enabled, 1);
+    assert.equal(preservedGrant.usage_limit, null);
+    assert.equal(preservedGrant.usage_used, 0);
+    assert.equal(preservedGrant.usage_period, 'NONE');
+
+    const preservedEvents = h.sqlite.prepare('SELECT COUNT(*) AS n FROM platform_shop_feature_grant_events WHERE shop_id = ?').get(h.shopA);
+    assert.equal(preservedEvents.n, 1);
+    assert.throws(() => h.sqlite.exec("UPDATE platform_shop_feature_grant_events SET reason='tampered'"), /immutable/i);
+    assert.throws(() => h.sqlite.exec('DELETE FROM platform_shop_feature_grant_events'), /immutable/i);
+
+    // 4. Existing shops backfilled to ACTIVE (no expiry, legacy_full_access=1); shared email shares one owner_account_id
+    const bsA = h.sqlite.prepare('SELECT * FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA);
+    const bsB = h.sqlite.prepare('SELECT * FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopB);
+    const bsFallback = h.sqlite.prepare('SELECT * FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopFallback);
+    assert.equal(bsA.billing_state, 'ACTIVE');
+    assert.equal(bsA.legacy_full_access, 1);
+    assert.equal(bsA.owner_account_id, bsB.owner_account_id, 'Two legacy shops with same Gmail must share one saas_owner_accounts row');
+    assert.equal(bsFallback.legacy_full_access, 1);
+
+    const subA = h.sqlite.prepare('SELECT plan_code, status, ends_at_ms FROM saas_subscriptions WHERE owner_account_id = ?').get(bsA.owner_account_id);
+    assert.equal(subA.plan_code, 'PLUS');
+    assert.equal(subA.status, 'ACTIVE');
+    assert.equal(subA.ends_at_ms, null);
+
+    const oaFallback = h.sqlite.prepare('SELECT primary_email FROM saas_owner_accounts WHERE owner_account_id = ?').get(bsFallback.owner_account_id);
+    assert.equal(oaFallback.primary_email, `legacy-${h.shopFallback}@gmail.com`);
+
+    // 5. saas_shop_freeze_swaps enforces max 1 swap per owner per Asia/Dhaka YYYY-MM + immutability
+    h.sqlite.prepare(`
+      INSERT INTO saas_shop_freeze_swaps(swap_id, owner_account_id, dhaka_year_month, frozen_shop_id, unfrozen_shop_id, created_at_ms)
+      VALUES (?, ?, '2026-12', ?, ?, ?)
+    `).run(crypto.randomUUID(), bsA.owner_account_id, h.shopA, h.shopB, h.now);
+    assert.throws(() => {
+      h.sqlite.prepare(`
+        INSERT INTO saas_shop_freeze_swaps(swap_id, owner_account_id, dhaka_year_month, frozen_shop_id, unfrozen_shop_id, created_at_ms)
+        VALUES (?, ?, '2026-12', ?, ?, ?)
+      `).run(crypto.randomUUID(), bsA.owner_account_id, h.shopB, h.shopA, h.now + 1000);
+    }, /UNIQUE/i);
+    assert.throws(() => {
+      h.sqlite.prepare(`
+        INSERT INTO saas_shop_freeze_swaps(swap_id, owner_account_id, dhaka_year_month, frozen_shop_id, unfrozen_shop_id, created_at_ms)
+        VALUES (?, ?, '2027-01', ?, ?, ?)
+      `).run(crypto.randomUUID(), bsA.owner_account_id, h.shopA, h.shopA, h.now + 2000);
+    }, /CHECK/i);
+    assert.throws(() => h.sqlite.exec("UPDATE saas_shop_freeze_swaps SET dhaka_year_month = '2027-02'"), /immutable/i);
+    assert.throws(() => h.sqlite.exec('DELETE FROM saas_shop_freeze_swaps'), /immutable/i);
+
+    // 6. saas_feature_usage_receipts enforces 1 unique invoice = 1 print credit + immutability
+    h.sqlite.prepare(`
+      INSERT INTO saas_feature_usage_receipts(id, shop_id, feature_key, reference_id, period_key, created_at_ms)
+      VALUES (?, ?, 'pos.receipt_print', 'INV-0001', 'LIFETIME', ?)
+    `).run(crypto.randomUUID(), h.shopA, h.now);
+    assert.throws(() => {
+      h.sqlite.prepare(`
+        INSERT INTO saas_feature_usage_receipts(id, shop_id, feature_key, reference_id, period_key, created_at_ms)
+        VALUES (?, ?, 'pos.receipt_print', 'INV-0001', 'LIFETIME', ?)
+      `).run(crypto.randomUUID(), h.shopA, h.now + 10);
+    }, /UNIQUE/i);
+    assert.throws(() => h.sqlite.exec("UPDATE saas_feature_usage_receipts SET reference_id = 'INV-0002'"), /immutable/i);
+    assert.throws(() => h.sqlite.exec('DELETE FROM saas_feature_usage_receipts'), /immutable/i);
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1: New signup approval auto-starts 14-day TRIAL, granular quota feature grants work, and multi-shop owner recovery rotates all shops', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    // 1. New signup approval auto-starts 14-day TRIAL (legacy_full_access=0)
+    const created = await submitBusinessSignup(h.controlDb, {
+      gmail: 'new.trial.merchant@gmail.com',
+      mobile: '01812345678',
+      businessName: 'Padma Ceramic House',
+      businessCategory: 'Tiles & Ceramics',
+    }, { nowMs: h.now });
+    assert.equal(created.status, 'created');
+
+    const approved = await approveBusinessSignup(
+      { CONTROL_DB: h.controlDb, D1_PROVISION_MODE: 'dynamic' },
+      h.adminToken,
+      { signupId: created.signupId, nowMs: h.now + 1000 },
+    );
+    assert.equal(approved.status, 'approved');
+    assert.ok(approved.shopId);
+
+    const oa = h.sqlite.prepare("SELECT owner_account_id FROM saas_owner_accounts WHERE primary_email = 'new.trial.merchant@gmail.com'").get();
+    assert.ok(oa?.owner_account_id);
+    const sub = h.sqlite.prepare('SELECT status, starts_at_ms, ends_at_ms FROM saas_subscriptions WHERE owner_account_id = ?').get(oa.owner_account_id);
+    assert.equal(sub.status, 'TRIAL');
+    assert.equal(sub.ends_at_ms - sub.starts_at_ms, 14 * 24 * 60 * 60 * 1000);
+    const bs = h.sqlite.prepare('SELECT billing_state, legacy_full_access FROM saas_shop_billing_state WHERE shop_id = ?').get(approved.shopId);
+    assert.equal(bs.billing_state, 'ACTIVE');
+    assert.equal(bs.legacy_full_access, 0);
+
+    // 2. Granular feature + usage quota grants (pos.receipt_print + reports.profit)
+    const printGrant = await setPlatformShopFeatureGrant(h.controlDb, h.adminToken, {
+      shopId: approved.shopId,
+      featureKey: 'pos.receipt_print',
+      enabled: true,
+      grantType: 'GRANT',
+      usageLimit: 50,
+      usagePeriod: 'LIFETIME',
+      reason: '50 free trial receipt prints',
+      nowMs: h.now + 2000,
+    });
+    assert.equal(printGrant.status, 'granted');
+    assert.equal(printGrant.featureKey, 'pos.receipt_print');
+    assert.equal(printGrant.usageLimit, 50);
+    assert.equal(printGrant.usagePeriod, 'LIFETIME');
+
+    const profitGrant = await setPlatformShopFeatureGrant(h.controlDb, h.adminToken, {
+      shopId: approved.shopId,
+      featureKey: 'reports.profit',
+      enabled: true,
+      grantType: 'PLAN',
+      days: 30,
+      reason: 'Profit report unlocked',
+      nowMs: h.now + 2100,
+    });
+    assert.equal(profitGrant.status, 'granted');
+
+    const badKey = await setPlatformShopFeatureGrant(h.controlDb, h.adminToken, {
+      shopId: approved.shopId,
+      featureKey: 'INVALID.KEY',
+      enabled: true,
+    });
+    assert.equal(badKey.status, 'invalid');
+
+    const listed = await listPlatformShopFeatureGrants(h.controlDb, h.adminToken, { shopId: approved.shopId });
+    assert.equal(listed.status, 'ok');
+    assert.equal(listed.grants.length, 2);
+    const listedPrint = listed.grants.find(g => g.featureKey === 'pos.receipt_print');
+    assert.equal(listedPrint.usageLimit, 50);
+    assert.equal(listedPrint.usageUsed, 0);
+    assert.equal(listedPrint.usagePeriod, 'LIFETIME');
+
+    // 3. Multi-shop owner Gmail recovery (`applyToAllOwnerShops: true`) rotates both Shop A and Shop B + saas_owner_accounts
+    const rec = await recoverOwnerAccountGmail(
+      { CONTROL_DB: h.controlDb },
+      h.adminToken,
+      {
+        shopId: h.shopA,
+        newGmail: 'recovered.multi@gmail.com',
+        reason: 'Owner lost phone across both branches',
+        applyToAllOwnerShops: true,
+        nowMs: h.now + 3000,
+      },
+    );
+    assert.equal(rec.status, 'recovered');
+    assert.equal(rec.newGmail, 'recovered.multi@gmail.com');
+    assert.ok(Array.isArray(rec.recoveredShopIds) && rec.recoveredShopIds.includes(h.shopA) && rec.recoveredShopIds.includes(h.shopB));
+
+    const emailA = h.sqlite.prepare('SELECT email FROM platform_owner_gmail_approvals WHERE shop_id = ?').get(h.shopA).email;
+    const emailB = h.sqlite.prepare('SELECT email FROM platform_owner_gmail_approvals WHERE shop_id = ?').get(h.shopB).email;
+    assert.equal(emailA, 'recovered.multi@gmail.com');
+    assert.equal(emailB, 'recovered.multi@gmail.com');
+    const updatedOa = h.sqlite.prepare("SELECT primary_email FROM saas_owner_accounts WHERE primary_email = 'recovered.multi@gmail.com'").get();
+    assert.ok(updatedOa);
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1: Atomic CAS payment verify, duplicate TrxID 409, reject->UNPAID re-submit, early renewal stacking, cumulative refund cap & SMS non-negative ledger', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const env = adminWorkerEnv(h.controlDb);
+    const ownerAccountId = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA).owner_account_id;
+
+    // Set existing subscription to expire 10 days from now so we can prove early renewal stacking
+    const futureEndsAt = h.now + 10 * 24 * 60 * 60 * 1000;
+    const subUpd = await callAdminApi(env, h.adminToken, '/api/platform/saas/subscriptions/update', {
+      body: {
+        ownerAccountId,
+        planCode: 'PRO',
+        status: 'ACTIVE',
+        endsAtMs: futureEndsAt,
+        reason: 'Set 10-day baseline for renewal stacking proof',
+      },
+    });
+    assert.equal(subUpd.status, 200);
+
+    // Create an active offer (10% off) via catalog/upsert
+    const offerRes = await callAdminApi(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      body: {
+        entity: 'offer',
+        code: 'EID10',
+        name: 'Eid 10% Discount',
+        discountType: 'PERCENT',
+        discountValue: 10,
+        maxRedemptions: 5,
+        status: 'ACTIVE',
+      },
+    });
+    assert.equal(offerRes.status, 200);
+
+    // Create a 2-month PRO renewal invoice with EID10 offer -> 39900 * 2 = 79800 -> 10% off = 71820
+    const invOp = 'op-inv-renewal-001';
+    const invRes = await callAdminApi(env, h.adminToken, '/api/platform/saas/invoices/create', {
+      body: {
+        ownerAccountId,
+        shopId: h.shopA,
+        kind: 'PLAN_RENEWAL',
+        planCode: 'PRO',
+        offerCode: 'EID10',
+        months: 2,
+        operationId: invOp,
+        description: '2-month Pro renewal',
+      },
+    });
+    assert.equal(invRes.status, 200);
+    const invJson = await invRes.json();
+    assert.equal(invJson.invoice.amountMinor, 71820);
+    assert.equal(invJson.invoice.status, 'UNPAID');
+
+    // Idempotent replay with same operationId returns exact same invoice
+    const invReplay = await callAdminApi(env, h.adminToken, '/api/platform/saas/invoices/create', {
+      body: {
+        ownerAccountId,
+        shopId: h.shopA,
+        kind: 'PLAN_RENEWAL',
+        planCode: 'PRO',
+        offerCode: 'EID10',
+        months: 2,
+        operationId: invOp,
+        description: '2-month Pro renewal',
+      },
+    });
+    assert.equal(invReplay.status, 200);
+    assert.equal((await invReplay.json()).invoice.id, invJson.invoice.id);
+
+    // Submit payment proof 1
+    const pay1 = await submitSaasPaymentProof(h.controlDb, {
+      invoiceId: invJson.invoice.id,
+      ownerAccountId,
+      shopId: h.shopA,
+      method: 'BKASH',
+      senderNumber: '01712345678',
+      trxId: 'TRX-TYPO-001',
+      amountMinor: 71820,
+      operationId: 'op-pay-submit-001',
+      actorType: 'OWNER',
+      actorId: ownerAccountId,
+      nowMs: h.now + 1000,
+    });
+    assert.equal(pay1.status, 'created');
+
+    // Duplicate active TrxID on another invoice MUST fail with conflict (409)
+    const inv2Res = await callAdminApi(env, h.adminToken, '/api/platform/saas/invoices/create', {
+      body: {
+        ownerAccountId,
+        shopId: h.shopA,
+        kind: 'SMS_PACK',
+        addonCode: 'SMS_500',
+        description: 'SMS 500 pack',
+      },
+    });
+    assert.equal(inv2Res.status, 200);
+    const inv2Id = (await inv2Res.json()).invoice.id;
+
+    const dupTrx = await submitSaasPaymentProof(h.controlDb, {
+      invoiceId: inv2Id,
+      ownerAccountId,
+      shopId: h.shopA,
+      method: 'BKASH',
+      senderNumber: '01712345678',
+      trxId: 'TRX-TYPO-001',
+      amountMinor: 25000,
+      operationId: 'op-pay-dup-001',
+      actorType: 'OWNER',
+      actorId: ownerAccountId,
+      nowMs: h.now + 1100,
+    });
+    assert.equal(dupTrx.status, 'conflict');
+
+    // Reject pay1 -> invoice flips VERIFICATION_PENDING -> UNPAID, allowing clean re-submission
+    const rejectRes = await callAdminApi(env, h.adminToken, '/api/platform/saas/payments/verify', {
+      body: {
+        paymentId: pay1.payment.id,
+        decision: 'REJECT',
+        rejectionReason: 'TrxID typo in sender receipt',
+      },
+    });
+    assert.equal(rejectRes.status, 200);
+    assert.equal(h.sqlite.prepare('SELECT status FROM saas_invoices WHERE id = ?').get(invJson.invoice.id).status, 'UNPAID');
+
+    // Re-submit corrected TrxID (also proves rejected TrxID does not poison invoice!)
+    const pay2 = await submitSaasPaymentProof(h.controlDb, {
+      invoiceId: invJson.invoice.id,
+      ownerAccountId,
+      shopId: h.shopA,
+      method: 'BKASH',
+      senderNumber: '01712345678',
+      trxId: 'TRX-REAL-999',
+      amountMinor: 71820,
+      operationId: 'op-pay-submit-002',
+      actorType: 'OWNER',
+      actorId: ownerAccountId,
+      nowMs: h.now + 2000,
+    });
+    assert.equal(pay2.status, 'created');
+
+    // Concurrent double-verify race: ONLY ONE succeeds, second returns conflict, early renewal stacks ONCE!
+    const verifyTs = h.now + 3000;
+    const [v1, v2] = await Promise.all([
+      verifySaasPayment(h.controlDb, h.adminToken, { paymentId: pay2.payment.id, decision: 'APPROVE', nowMs: verifyTs }),
+      verifySaasPayment(h.controlDb, h.adminToken, { paymentId: pay2.payment.id, decision: 'APPROVE', nowMs: verifyTs }),
+    ]);
+    const statuses = [v1.status, v2.status].sort();
+    assert.deepEqual(statuses, ['approved', 'conflict']);
+
+    // Subscription stacked +60 days on top of futureEndsAt (10d -> 70d)
+    const stackedSub = h.sqlite.prepare('SELECT status, ends_at_ms FROM saas_subscriptions WHERE owner_account_id = ?').get(ownerAccountId);
+    assert.equal(stackedSub.status, 'ACTIVE');
+    assert.equal(stackedSub.ends_at_ms, futureEndsAt + 60 * 24 * 60 * 60 * 1000);
+
+    // Offer redemption incremented exactly once
+    assert.equal(h.sqlite.prepare("SELECT redemptions_count FROM saas_offers WHERE code = 'EID10'").get().redemptions_count, 1);
+
+    // Approve SMS_500 pack -> credits +500 to saas_sms_ledger atomically
+    const paySms = await submitSaasPaymentProof(h.controlDb, {
+      invoiceId: inv2Id,
+      ownerAccountId,
+      shopId: h.shopA,
+      method: 'NAGAD',
+      senderNumber: '01812345678',
+      trxId: 'NGD-SMS-500',
+      amountMinor: 25000,
+      operationId: 'op-pay-sms-001',
+      actorType: 'OWNER',
+      actorId: ownerAccountId,
+      nowMs: h.now + 4000,
+    });
+    assert.equal(paySms.status, 'created');
+    const smsApprove = await callAdminApi(env, h.adminToken, '/api/platform/saas/payments/verify', {
+      body: { paymentId: paySms.payment.id, decision: 'APPROVE' },
+    });
+    assert.equal(smsApprove.status, 200);
+
+    // Cumulative refund cap on pay2 (71820 minor): 40000 + 31820 OK, +1 MUST fail with 409!
+    const r1 = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay2.payment.id,
+      amountMinor: 40000,
+      method: 'BKASH',
+      reason: 'Partial refund part 1',
+      operationId: 'op-rfd-001',
+      nowMs: h.now + 5000,
+    });
+    assert.equal(r1.status, 'created');
+
+    const r2 = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay2.payment.id,
+      amountMinor: 31820,
+      method: 'BKASH',
+      reason: 'Partial refund part 2',
+      operationId: 'op-rfd-002',
+      nowMs: h.now + 5100,
+    });
+    assert.equal(r2.status, 'created');
+
+    const r3Exceed = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay2.payment.id,
+      amountMinor: 1,
+      method: 'BKASH',
+      reason: 'Over-cap refund must fail',
+      operationId: 'op-rfd-003',
+      nowMs: h.now + 5200,
+    });
+    assert.equal(r3Exceed.status, 'conflict');
+
+    // Process both refunds to COMPLETED -> invoice becomes REFUNDED
+    const proc1 = await callAdminApi(env, h.adminToken, '/api/platform/saas/refunds/process', {
+      body: { refundId: r1.refund.id, decision: 'COMPLETE' },
+    });
+    assert.equal(proc1.status, 200);
+    const proc2 = await callAdminApi(env, h.adminToken, '/api/platform/saas/refunds/process', {
+      body: { refundId: r2.refund.id, decision: 'COMPLETE' },
+    });
+    assert.equal(proc2.status, 200);
+    assert.equal(h.sqlite.prepare('SELECT status FROM saas_invoices WHERE id = ?').get(invJson.invoice.id).status, 'REFUNDED');
+
+    // SMS ledger: balance is 500; debit -200 -> 300; debit -301 -> conflict (non-negative guard); triggers immutable
+    const debitOk = await adjustSaasSmsCredits(h.controlDb, h.adminToken, {
+      ownerAccountId,
+      shopId: h.shopA,
+      deltaCredits: -200,
+      kind: 'USAGE',
+      referenceId: 'sms-batch-1',
+      note: 'Usage debit test',
+      operationId: 'op-sms-debit-001',
+      nowMs: h.now + 6000,
+    });
+    assert.equal(debitOk.status, 'ok');
+    assert.equal(debitOk.balanceAfter, 300);
+
+    const debitOver = await adjustSaasSmsCredits(h.controlDb, h.adminToken, {
+      ownerAccountId,
+      shopId: h.shopA,
+      deltaCredits: -301,
+      kind: 'USAGE',
+      referenceId: 'sms-batch-2',
+      note: 'Negative guard test',
+      operationId: 'op-sms-debit-002',
+      nowMs: h.now + 6100,
+    });
+    assert.equal(debitOver.status, 'conflict');
+    assert.throws(() => h.sqlite.exec('UPDATE saas_sms_ledger SET delta_credits = 999'), /immutable/i);
+    assert.throws(() => h.sqlite.exec('DELETE FROM saas_sms_ledger'), /immutable/i);
+    assert.throws(() => h.sqlite.exec("UPDATE saas_audit_log SET action = 'TAMPERED'"), /immutable/i);
+    assert.throws(() => h.sqlite.exec('DELETE FROM saas_audit_log'), /immutable/i);
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1: Support access consent flow (10m default, +10/+15 extend up to 60m cap) & Super Admin live TOTP emergency override on frozen shop', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const baseMs = Date.now();
+    // 1. Create support access request -> PENDING (30-min window)
+    const req = await createSaasSupportRequest(h.controlDb, h.adminToken, {
+      shopId: h.shopA,
+      reason: 'Investigating invoice printer formatting issue',
+      nowMs: baseMs,
+    });
+    assert.equal(req.status, 'created');
+    assert.equal(req.request.requestExpiresAtMs - req.request.requestedAtMs, 30 * 60 * 1000);
+
+    // Cannot start normal session while PENDING
+    const pendingStart = await startSaasSupportSession(h.controlDb, h.adminToken, {
+      shopId: h.shopA,
+      requestId: req.request.requestId,
+      nowMs: baseMs + 1000,
+    });
+    assert.equal(pendingStart.status, 'conflict');
+
+    // Simulate Owner approval in /app/support
+    h.sqlite.prepare(`
+      UPDATE saas_support_access_requests
+      SET status = 'APPROVED', decided_at_ms = ?, approved_until_ms = ?
+      WHERE request_id = ?
+    `).run(baseMs + 2000, baseMs + 2000 + 30 * 60 * 1000, req.request.requestId);
+
+    // Start normal support session -> 10m default, owner_visible = 1
+    const started = await startSaasSupportSession(h.controlDb, h.adminToken, {
+      shopId: h.shopA,
+      requestId: req.request.requestId,
+      nowMs: baseMs + 3000,
+    });
+    assert.equal(started.status, 'started');
+    assert.equal(started.session.accessMode, 'OWNER_APPROVED');
+    assert.equal(started.session.ownerVisible, true);
+    assert.equal(started.session.expiresAtMs - started.session.startedAtMs, 10 * 60 * 1000);
+    assert.equal(started.session.maxExpiresAtMs - started.session.startedAtMs, 60 * 60 * 1000);
+
+    // Extend +15m, +15m, +15m, +10m (caps cleanly at 60m), then next extend rejected with conflict!
+    const ext1 = await extendSaasSupportSession(h.controlDb, h.adminToken, { sessionId: started.session.sessionId, addMinutes: 15, nowMs: baseMs + 4000 });
+    assert.equal(ext1.status, 'extended');
+    assert.equal(ext1.session.expiresAtMs - started.session.startedAtMs, 25 * 60 * 1000);
+
+    const ext2 = await extendSaasSupportSession(h.controlDb, h.adminToken, { sessionId: started.session.sessionId, addMinutes: 15, nowMs: baseMs + 5000 });
+    assert.equal(ext2.status, 'extended');
+    const ext3 = await extendSaasSupportSession(h.controlDb, h.adminToken, { sessionId: started.session.sessionId, addMinutes: 15, nowMs: baseMs + 6000 });
+    assert.equal(ext3.status, 'extended');
+    const ext4 = await extendSaasSupportSession(h.controlDb, h.adminToken, { sessionId: started.session.sessionId, addMinutes: 10, nowMs: baseMs + 7000 });
+    assert.equal(ext4.status, 'extended');
+    assert.equal(ext4.session.expiresAtMs, started.session.maxExpiresAtMs, 'Must cap strictly at 60 min from started_at_ms');
+
+    const extOverCap = await extendSaasSupportSession(h.controlDb, h.adminToken, { sessionId: started.session.sessionId, addMinutes: 10, nowMs: baseMs + 8000 });
+    assert.equal(extOverCap.status, 'conflict');
+
+    const ended = await endSaasSupportSession(h.controlDb, h.adminToken, { sessionId: started.session.sessionId, nowMs: baseMs + 9000 });
+    assert.equal(ended.status, 'ended');
+
+    // 2. Freeze Shop A (Security Freeze: platform_shop_owner_access.enabled = 0)
+    const frozen = await freezeOwnerShop({ CONTROL_DB: h.controlDb }, h.adminToken, {
+      shopId: h.shopA,
+      reason: 'Suspected account compromise',
+      nowMs: baseMs + 10_000,
+    });
+    assert.equal(frozen.status, 'frozen');
+
+    // Wrong 6-digit TOTP MUST be denied
+    const badTotp = await startSaasSupportSession(h.controlDb, h.adminToken, {
+      shopId: h.shopA,
+      overrideMode: true,
+      totpCode: '000000',
+      reason: 'Emergency fraud forensics on frozen shop',
+      env: { PLATFORM_TOTP_SECRET: TEST_TOTP_SECRET },
+      nowMs: baseMs + 11_000,
+    });
+    assert.equal(badTotp.status, 'totp-denied');
+
+    // Valid live 6-digit TOTP SUCCEEDS even on frozen shop, hidden from Owner audit (owner_visible = 0), logged in saas_audit_log!
+    const validCode = await generateTotpCode(TEST_TOTP_SECRET, baseMs + 12_000);
+    const override = await startSaasSupportSession(h.controlDb, h.adminToken, {
+      shopId: h.shopA,
+      overrideMode: true,
+      totpCode: validCode,
+      reason: 'Emergency fraud forensics on frozen shop',
+      env: { PLATFORM_TOTP_SECRET: TEST_TOTP_SECRET },
+      nowMs: baseMs + 12_000,
+    });
+    assert.equal(override.status, 'started');
+    assert.equal(override.session.accessMode, 'SUPER_ADMIN_TOTP_OVERRIDE');
+    assert.equal(override.session.ownerVisible, false);
+
+    // Owner-visible events contain ZERO override events
+    const ownerVisibleOverrides = h.sqlite.prepare(`
+      SELECT COUNT(*) AS n FROM saas_support_session_events
+      WHERE session_id = ? AND owner_visible = 1
+    `).get(override.session.sessionId);
+    assert.equal(ownerVisibleOverrides.n, 0);
+
+    // saas_audit_log records SUPPORT_OVERRIDE_START exclusively
+    const auditOverride = h.sqlite.prepare(`
+      SELECT action FROM saas_audit_log
+      WHERE target_id = ? AND action = 'SUPPORT_OVERRIDE_START'
+    `).get(override.session.sessionId);
+    assert.equal(auditOverride.action, 'SUPPORT_OVERRIDE_START');
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1: HTTP routes enforce flag-off 404, query-string 400, bad-origin 403, missing-auth 401, and full Control D1-only endpoints', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    // 1. Flag OFF -> 404
+    const offEnv = adminWorkerEnv(h.controlDb, { PLATFORM_SAAS_CONTROL_ENABLED: 'false' });
+    const offRes = await callAdminApi(offEnv, h.adminToken, '/api/platform/saas/inbox', { body: {} });
+    assert.equal(offRes.status, 404);
+
+    const onEnv = adminWorkerEnv(h.controlDb);
+
+    // 2. Query string -> 400
+    const qsRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/settings?foo=bar', { method: 'GET', origin: null });
+    assert.equal(qsRes.status, 400);
+
+    // 3. Wrong Origin -> 403
+    const badOrigin = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/inbox', { body: {}, origin: 'https://evil.example' });
+    assert.equal(badOrigin.status, 403);
+
+    // 4. Missing Admin cookie -> 401
+    const noAuth = await callAdminApi(onEnv, null, '/api/platform/saas/inbox', { body: {}, cookie: false });
+    assert.equal(noAuth.status, 401);
+
+    // 5. All major Control D1-only endpoints return 200 + no-store + API_CSP without any Shop D1 binding
+    const inboxRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/inbox', { body: {} });
+    assert.equal(inboxRes.status, 200);
+    assert.equal(inboxRes.headers.get('Cache-Control'), 'no-store');
+    assert.match(inboxRes.headers.get('Content-Security-Policy') || '', /default-src 'none'/);
+
+    const listRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/shops/list', { body: {} });
+    assert.equal(listRes.status, 200);
+    const listJson = await listRes.json();
+    assert.ok(listJson.shops.length >= 3);
+
+    const detailRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/shops/detail', { body: { shopId: h.shopA } });
+    assert.equal(detailRes.status, 200);
+    const detailJson = await detailRes.json();
+    assert.equal(detailJson.shop.shopId, h.shopA);
+    assert.equal(detailJson.subscription.planCode, 'PLUS');
+
+    const catalogRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/catalog/list', { body: {} });
+    assert.equal(catalogRes.status, 200);
+    assert.equal((await catalogRes.json()).plans.length, 4);
+
+    const summaryRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/reports/summary', { method: 'GET', origin: null });
+    assert.equal(summaryRes.status, 200);
+    assert.ok((await summaryRes.json()).summary.shopsTotal >= 3);
+
+    const settingsGet = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/settings', { method: 'GET', origin: null });
+    assert.equal(settingsGet.status, 200);
+    assert.equal((await settingsGet.json()).settings.default_trial_days, 14);
+
+    const settingsUpd = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/settings/update', {
+      body: { settings: { default_trial_days: 21 } },
+    });
+    assert.equal(settingsUpd.status, 200);
+
+    const auditRes = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/audit/list', { body: {} });
+    assert.equal(auditRes.status, 200);
+    assert.ok((await auditRes.json()).events.length >= 1);
+
+    // Wrong TOTP over HTTP returns 403
+    const badTotpHttp = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/sessions/start', {
+      body: { shopId: h.shopA, overrideMode: true, totpCode: '111111', reason: 'HTTP wrong TOTP check' },
+    });
+    assert.equal(badTotpHttp.status, 403);
+
+    // Valid TOTP over HTTP returns 200
+    const liveCode = await generateTotpCode(TEST_TOTP_SECRET);
+    const okTotpHttp = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/sessions/start', {
+      body: { shopId: h.shopA, overrideMode: true, totpCode: liveCode, reason: 'HTTP valid TOTP emergency support check' },
+    });
+    assert.equal(okTotpHttp.status, 200);
+    const sessionsList = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/sessions/list', {
+      body: { shopId: h.shopA },
+    });
+    assert.equal(sessionsList.status, 200);
+    const sessionsData = await sessionsList.json();
+    assert.equal(sessionsData.sessions.length, 1);
+
+    // Extend & end over HTTP
+    const sid = sessionsData.sessions[0].sessionId;
+    const extHttp = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/sessions/extend', {
+      body: { sessionId: sid, addMinutes: 10 },
+    });
+    assert.equal(extHttp.status, 200);
+    const endHttp = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/sessions/end', {
+      body: { sessionId: sid, reason: 'Completed forensics' },
+    });
+    assert.equal(endHttp.status, 200);
+
+    // Remaining HTTP routes: invoices/list, payments/list, refunds/list, sms/ledger, sms/adjust, support/requests/create+list, catalog/upsert (plan+addon)
+    const planUpsert = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      body: { entity: 'plan', code: 'ENTERPRISE', name: 'Enterprise', priceMinor: 149900, maxShops: 10, maxUsers: 25, features: ['pos.basic', 'reports.profit'] },
+    });
+    assert.equal(planUpsert.status, 200);
+    const addonUpsert = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      body: { entity: 'addon', code: 'SMS_5000', name: 'SMS Pack 5000', kind: 'SMS_PACK', priceMinor: 199000, payload: { credits: 5000 } },
+    });
+    assert.equal(addonUpsert.status, 200);
+
+    const invList = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/invoices/list', { body: {} });
+    assert.equal(invList.status, 200);
+    const payList = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/payments/list', { body: {} });
+    assert.equal(payList.status, 200);
+    const rfdList = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/refunds/list', { body: {} });
+    assert.equal(rfdList.status, 200);
+    const smsAdj = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/sms/adjust', {
+      body: { shopId: h.shopA, deltaCredits: 100, kind: 'GRANT', note: 'Welcome grant' },
+    });
+    assert.equal(smsAdj.status, 200);
+    const smsLed = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/sms/ledger', {
+      body: { shopId: h.shopA },
+    });
+    assert.equal(smsLed.status, 200);
+    assert.equal((await smsLed.json()).balance, 100);
+
+    const supReqCreate = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/requests/create', {
+      body: { shopId: h.shopA, reason: 'Checking stock ledger sync report' },
+    });
+    assert.equal(supReqCreate.status, 200);
+    const supReqList = await callAdminApi(onEnv, h.adminToken, '/api/platform/saas/support/requests/list', {
+      body: { shopId: h.shopA },
+    });
+    assert.equal(supReqList.status, 200);
+    assert.equal((await supReqList.json()).requests.length, 1);
+
+    // Feature grant HTTP endpoint with quota fields
+    const fgSet = await callAdminApi(onEnv, h.adminToken, '/api/platform/shops/feature-grants/set', {
+      body: { shopId: h.shopA, featureKey: 'pos.receipt_print', enabled: true, usageLimit: 75, usagePeriod: 'MONTHLY', reason: 'Monthly print quota' },
+    });
+    assert.equal(fgSet.status, 200);
+    const fgJson = await fgSet.json();
+    assert.equal(fgJson.usageLimit, 75);
+    assert.equal(fgJson.usagePeriod, 'MONTHLY');
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1: Feature addon approval grants quota, rejected refund frees cap, concurrent support start CAS wins once, encrypted browser TOTP override works & 0019 re-apply is idempotent', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    // 1. Direct re-apply of 0019 succeeds cleanly with 0 integrity/FK errors
+    h.sqlite.exec(readFileSync(MIGRATION_0019_PATH, 'utf8'));
+    assert.equal(h.sqlite.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(h.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+
+    const env = adminWorkerEnv(h.controlDb);
+    const ownerAccountId = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA).owner_account_id;
+
+    // 2. Approving RECEIPT_PRINT_100 addon invoice atomically grants pos.receipt_print (usageLimit=100, LIFETIME)
+    const invRes = await callAdminApi(env, h.adminToken, '/api/platform/saas/invoices/create', {
+      body: { ownerAccountId, shopId: h.shopA, kind: 'ADDON', addonCode: 'RECEIPT_PRINT_100', description: 'Receipt print 100 pack' },
+    });
+    assert.equal(invRes.status, 200);
+    const invId = (await invRes.json()).invoice.id;
+
+    const pay = await submitSaasPaymentProof(h.controlDb, {
+      invoiceId: invId,
+      ownerAccountId,
+      shopId: h.shopA,
+      method: 'ROCKET',
+      trxId: 'RKT-PRINT-100',
+      amountMinor: 10000,
+      nowMs: h.now + 100,
+    });
+    assert.equal(pay.status, 'created');
+
+    const approved = await verifySaasPayment(h.controlDb, h.adminToken, {
+      paymentId: pay.payment.id,
+      decision: 'APPROVE',
+      nowMs: h.now + 200,
+    });
+    assert.equal(approved.status, 'approved');
+
+    const grant = h.sqlite.prepare("SELECT enabled, usage_limit, usage_period FROM platform_shop_feature_grants WHERE shop_id = ? AND feature_key = 'pos.receipt_print'").get(h.shopA);
+    assert.equal(grant.enabled, 1);
+    assert.equal(grant.usage_limit, 100);
+    assert.equal(grant.usage_period, 'LIFETIME');
+
+    // 3. Rejected refund frees cumulative refund cap capacity
+    const rFull = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay.payment.id,
+      amountMinor: 10000,
+      method: 'ROCKET',
+      reason: 'Full refund request 1',
+      nowMs: h.now + 300,
+    });
+    assert.equal(rFull.status, 'created');
+    const rBlocked = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay.payment.id,
+      amountMinor: 1,
+      method: 'ROCKET',
+      reason: 'Blocked while full refund pending',
+      nowMs: h.now + 310,
+    });
+    assert.equal(rBlocked.status, 'conflict');
+
+    const rReject = await callAdminApi(env, h.adminToken, '/api/platform/saas/refunds/process', {
+      body: { refundId: rFull.refund.id, decision: 'REJECT', note: 'Duplicate request' },
+    });
+    assert.equal(rReject.status, 200);
+    const rAfterReject = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay.payment.id,
+      amountMinor: 10000,
+      method: 'ROCKET',
+      reason: 'Re-requested after rejection',
+      nowMs: h.now + 320,
+    });
+    assert.equal(rAfterReject.status, 'created');
+
+    // 4. Concurrent double-start on same approved support request wins ONCE
+    const baseMs = Date.now();
+    const sReq = await createSaasSupportRequest(h.controlDb, h.adminToken, {
+      shopId: h.shopB,
+      reason: 'Concurrent double-start guard test',
+      nowMs: baseMs,
+    });
+    assert.equal(sReq.status, 'created');
+    h.sqlite.prepare(`
+      UPDATE saas_support_access_requests
+      SET status = 'APPROVED', decided_at_ms = ?, approved_until_ms = ?
+      WHERE request_id = ?
+    `).run(baseMs + 100, baseMs + 1_800_000, sReq.request.requestId);
+
+    const [st1, st2] = await Promise.all([
+      startSaasSupportSession(h.controlDb, h.adminToken, { shopId: h.shopB, requestId: sReq.request.requestId, nowMs: baseMs + 200 }),
+      startSaasSupportSession(h.controlDb, h.adminToken, { shopId: h.shopB, requestId: sReq.request.requestId, nowMs: baseMs + 200 }),
+    ]);
+    assert.deepEqual([st1.status, st2.status].sort(), ['conflict', 'started']);
+    assert.equal(
+      h.sqlite.prepare('SELECT COUNT(*) AS n FROM saas_support_sessions WHERE request_id = ?').get(sReq.request.requestId).n,
+      1,
+    );
+
+    // 5. Encrypted browser-first-factor (AES-GCM) TOTP emergency override works without PLATFORM_TOTP_SECRET
+    const encKeyHex = 'a'.repeat(64);
+    const secretBytes = Uint8Array.from(TEST_TOTP_SECRET.match(/../g), b => Number.parseInt(b, 16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const aesKey = await crypto.subtle.importKey(
+      'raw',
+      Uint8Array.from(encKeyHex.match(/../g), b => Number.parseInt(b, 16)),
+      'AES-GCM',
+      false,
+      ['encrypt'],
+    );
+    const enc = new Uint8Array(await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode('shererp:platform:first-factor:v1') },
+      aesKey,
+      secretBytes,
+    ));
+    const ciphertext = `${btoa(String.fromCharCode(...iv))}.${btoa(String.fromCharCode(...enc))}`;
+    h.sqlite.prepare('INSERT INTO platform_browser_first_factor(singleton, encrypted_secret) VALUES (1, ?)')
+      .run(ciphertext);
+
+    const liveCode = await generateTotpCode(TEST_TOTP_SECRET, baseMs + 500);
+    const encOverride = await startSaasSupportSession(h.controlDb, h.adminToken, {
+      shopId: h.shopB,
+      overrideMode: true,
+      totpCode: liveCode,
+      reason: 'Encrypted browser factor TOTP override proof',
+      env: { PLATFORM_FACTOR_ENCRYPTION_KEY: encKeyHex },
+      nowMs: baseMs + 500,
+    });
+    assert.equal(encOverride.status, 'started');
+    assert.equal(encOverride.session.ownerVisible, false);
+  } finally {
+    h.close();
+  }
+});

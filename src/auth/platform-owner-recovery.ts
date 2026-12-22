@@ -41,6 +41,7 @@ export interface RecoverOwnerGmailOptions {
   readonly shopId?: unknown;
   readonly newGmail?: unknown;
   readonly reason?: unknown;
+  readonly applyToAllOwnerShops?: boolean;
   readonly nowMs?: number;
   readonly fetchImpl?: typeof fetch;
 }
@@ -54,6 +55,7 @@ export interface RecoveryOperationResult {
   readonly status: 'unavailable' | 'invalid' | 'denied' | 'not-found' | 'frozen' | 'unfrozen' | 'recovered' | 'ok';
   readonly message?: string;
   readonly shopId?: string;
+  readonly recoveredShopIds?: readonly string[];
   readonly eventId?: string;
   readonly securityEpoch?: number;
   readonly writeGrantFenced?: boolean;
@@ -484,6 +486,7 @@ export async function recoverOwnerAccountGmail(
     shopId,
     newGmail,
     reason = 'Owner account recovery',
+    applyToAllOwnerShops = false,
     nowMs = Date.now(),
     fetchImpl = globalThis.fetch,
   }: RecoverOwnerGmailOptions = {},
@@ -507,135 +510,201 @@ export async function recoverOwnerAccountGmail(
   const admin = await requireSuperAdmin(controlDb, sessionToken);
   if (!admin) return { status: 'denied' };
 
-  const snap = await readShopRecoverySnapshot(controlDb, shopId);
-  if (!snap) return { status: 'not-found' };
-
-  const grantFence = await fenceActiveOwnerWriteGrantIfClaimed(env || {}, controlDb, shopId);
-  if (!grantFence.ok) {
-    return { status: 'unavailable', message: grantFence.message };
-  }
+  const primarySnap = await readShopRecoverySnapshot(controlDb, shopId);
+  if (!primarySnap) return { status: 'not-found' };
 
   const hasOverrideTable = await hasControlTable(controlDb, 'platform_owner_recovery_overrides');
   const hasApprovalTable =
-    snap.hasApprovalRow || (await hasControlTable(controlDb, 'platform_owner_gmail_approvals'));
+    primarySnap.hasApprovalRow || (await hasControlTable(controlDb, 'platform_owner_gmail_approvals'));
+  const hasSaasOwnerTables =
+    (await hasControlTable(controlDb, 'saas_owner_accounts')) &&
+    (await hasControlTable(controlDb, 'saas_shop_billing_state'));
 
-  const nextEpoch = snap.currentEpoch + 1;
-  const newIdentityId = crypto.randomUUID();
-  const eventId = crypto.randomUUID();
+  let ownerAccountId: string | null = null;
+  const targetSnapshots: RecoverySnapshot[] = [primarySnap];
+  if (applyToAllOwnerShops === true && hasSaasOwnerTables) {
+    const billingRow = await controlDb
+      .prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ? LIMIT 1')
+      .bind(shopId)
+      .first<{ readonly owner_account_id?: string }>()
+      .catch(() => null);
+    if (billingRow?.owner_account_id) {
+      ownerAccountId = billingRow.owner_account_id;
+      const conflictOwner = await controlDb
+        .prepare('SELECT owner_account_id FROM saas_owner_accounts WHERE primary_email = ? AND owner_account_id <> ? LIMIT 1')
+        .bind(cleanGmail, ownerAccountId)
+        .first<{ readonly owner_account_id?: string }>()
+        .catch(() => null);
+      if (conflictOwner?.owner_account_id) {
+        return { status: 'invalid', message: 'Replacement Gmail already belongs to another owner account.' };
+      }
+      const siblingRes = await controlDb
+        .prepare('SELECT shop_id FROM saas_shop_billing_state WHERE owner_account_id = ? AND shop_id <> ?')
+        .bind(ownerAccountId, shopId)
+        .all<{ readonly shop_id?: string }>()
+        .catch(() => ({ results: [] }));
+      for (const sibling of siblingRes?.results || []) {
+        if (typeof sibling.shop_id === 'string' && UUID_RE.test(sibling.shop_id)) {
+          const sibSnap = await readShopRecoverySnapshot(controlDb, sibling.shop_id);
+          if (sibSnap) targetSnapshots.push(sibSnap);
+        }
+      }
+    }
+  }
+
+  // Fence active Shop D1 write grants on every target shop BEFORE revoking Control D1 sessions
+  const fencedByShop = new Map<string, ActiveClaimFenceResult['claim']>();
+  for (const snap of targetSnapshots) {
+    const grantFence = await fenceActiveOwnerWriteGrantIfClaimed(env || {}, controlDb, snap.shopId);
+    if (!grantFence.ok) {
+      return { status: 'unavailable', message: grantFence.message };
+    }
+    fencedByShop.set(snap.shopId, grantFence.claim ?? null);
+  }
+
   const h = admin.sessionHash;
-
   const stmts: D1PreparedStatementLike[] = [];
-  if (grantFence.claim) {
-    stmts.push(
-      controlDb
-        .prepare(`
-          DELETE FROM platform_owner_grant_claim
-          WHERE shop_id = ? AND token_hash = ? AND generation = ? AND ${ADMIN_EXISTS_SQL}
-        `)
-        .bind(shopId, grantFence.claim.tokenHash, grantFence.claim.generation, h),
-    );
-  }
-  stmts.push(
-    controlDb
-      .prepare(`DELETE FROM platform_shop_owner_sessions WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
-      .bind(shopId, h),
-    controlDb
-      .prepare(`
-        UPDATE platform_shop_trusted_devices
-        SET status = 'Revoked', revoked_at_ms = ?
-        WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
-      `)
-      .bind(nowMs, shopId, h),
-    controlDb
-      .prepare(`
-        UPDATE platform_owner_quick_pins
-        SET status = 'Revoked', updated_at_ms = ?
-        WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
-      `)
-      .bind(nowMs, shopId, h),
-    controlDb
-      .prepare(`
-        UPDATE platform_owner_identities
-        SET status = 'Revoked', revoked_at_ms = ?
-        WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
-      `)
-      .bind(nowMs, shopId, h),
-    controlDb
-      .prepare(`
-        INSERT INTO platform_owner_identities(
-          identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms
-        )
-        SELECT ?, ?, 'google_gmail', ?, ?, 'Active', ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-        ON CONFLICT(identity_type, identity_key, shop_id) DO UPDATE SET
-          status = 'Active',
-          revoked_at_ms = NULL,
-          security_epoch = excluded.security_epoch,
-          mobile_key = COALESCE(excluded.mobile_key, platform_owner_identities.mobile_key)
-        WHERE ${ADMIN_EXISTS_SQL}
-      `)
-      .bind(newIdentityId, shopId, cleanGmail, snap.mobileKey, nextEpoch, nowMs, h, h),
-  );
-  const auditIdx = stmts.length;
-  stmts.push(
-    controlDb
-      .prepare(`
-        INSERT INTO platform_owner_recovery_events(
-          event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
-          new_security_epoch, reason, created_at_ms
-        )
-        SELECT ?, ?, 'RECOVER_OWNER_GMAIL', f.subject, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-        RETURNING event_id
-      `)
-      .bind(eventId, shopId, snap.previousGmail, cleanGmail, nextEpoch, reason.trim(), nowMs, h),
-  );
+  let primaryAuditIdx = -1;
+  let primaryEventId = '';
+  let primaryNextEpoch = primarySnap.currentEpoch + 1;
 
-  if (hasOverrideTable) {
+  for (const snap of targetSnapshots) {
+    const nextEpoch = snap.currentEpoch + 1;
+    const newIdentityId = crypto.randomUUID();
+    const eventId = crypto.randomUUID();
+    const claim = fencedByShop.get(snap.shopId);
+    if (snap.shopId === shopId) {
+      primaryEventId = eventId;
+      primaryNextEpoch = nextEpoch;
+    }
+
+    if (claim) {
+      stmts.push(
+        controlDb
+          .prepare(`
+            DELETE FROM platform_owner_grant_claim
+            WHERE shop_id = ? AND token_hash = ? AND generation = ? AND ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(snap.shopId, claim.tokenHash, claim.generation, h),
+      );
+    }
     stmts.push(
       controlDb
+        .prepare(`DELETE FROM platform_shop_owner_sessions WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}`)
+        .bind(snap.shopId, h),
+      controlDb
         .prepare(`
-          INSERT INTO platform_owner_recovery_overrides(
-            shop_id, recovery_event_id, approved_email, issuer, subject, security_epoch, status, updated_at_ms
+          UPDATE platform_shop_trusted_devices
+          SET status = 'Revoked', revoked_at_ms = ?
+          WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+        `)
+        .bind(nowMs, snap.shopId, h),
+      controlDb
+        .prepare(`
+          UPDATE platform_owner_quick_pins
+          SET status = 'Revoked', updated_at_ms = ?
+          WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+        `)
+        .bind(nowMs, snap.shopId, h),
+      controlDb
+        .prepare(`
+          UPDATE platform_owner_identities
+          SET status = 'Revoked', revoked_at_ms = ?
+          WHERE shop_id = ? AND status = 'Active' AND ${ADMIN_EXISTS_SQL}
+        `)
+        .bind(nowMs, snap.shopId, h),
+      controlDb
+        .prepare(`
+          INSERT INTO platform_owner_identities(
+            identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms
           )
-          SELECT ?, ?, ?, NULL, NULL, ?, 'PENDING_REENROLL', ? ${CURRENT_PLATFORM_ADMIN_FROM}
-            AND EXISTS(SELECT 1 FROM platform_shop_bindings WHERE shop_id = ?)
-          ON CONFLICT(shop_id) DO UPDATE SET
-            recovery_event_id = excluded.recovery_event_id,
-            approved_email = excluded.approved_email,
-            issuer = NULL,
-            subject = NULL,
+          SELECT ?, ?, 'google_gmail', ?, ?, 'Active', ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          ON CONFLICT(identity_type, identity_key, shop_id) DO UPDATE SET
+            status = 'Active',
+            revoked_at_ms = NULL,
             security_epoch = excluded.security_epoch,
-            status = 'PENDING_REENROLL',
-            updated_at_ms = excluded.updated_at_ms
+            mobile_key = COALESCE(excluded.mobile_key, platform_owner_identities.mobile_key)
           WHERE ${ADMIN_EXISTS_SQL}
         `)
-        .bind(shopId, eventId, cleanGmail, nextEpoch, nowMs, h, shopId, h),
+        .bind(newIdentityId, snap.shopId, cleanGmail, snap.mobileKey, nextEpoch, nowMs, h, h),
     );
+    const auditIdx = stmts.length;
+    if (snap.shopId === shopId) {
+      primaryAuditIdx = auditIdx;
+    }
+    stmts.push(
+      controlDb
+        .prepare(`
+          INSERT INTO platform_owner_recovery_events(
+            event_id, shop_id, action, actor_subject, previous_gmail, new_gmail,
+            new_security_epoch, reason, created_at_ms
+          )
+          SELECT ?, ?, 'RECOVER_OWNER_GMAIL', f.subject, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          RETURNING event_id
+        `)
+        .bind(eventId, snap.shopId, snap.previousGmail, cleanGmail, nextEpoch, reason.trim(), nowMs, h),
+    );
+
+    if (hasOverrideTable) {
+      stmts.push(
+        controlDb
+          .prepare(`
+            INSERT INTO platform_owner_recovery_overrides(
+              shop_id, recovery_event_id, approved_email, issuer, subject, security_epoch, status, updated_at_ms
+            )
+            SELECT ?, ?, ?, NULL, NULL, ?, 'PENDING_REENROLL', ? ${CURRENT_PLATFORM_ADMIN_FROM}
+              AND EXISTS(SELECT 1 FROM platform_shop_bindings WHERE shop_id = ?)
+            ON CONFLICT(shop_id) DO UPDATE SET
+              recovery_event_id = excluded.recovery_event_id,
+              approved_email = excluded.approved_email,
+              issuer = NULL,
+              subject = NULL,
+              security_epoch = excluded.security_epoch,
+              status = 'PENDING_REENROLL',
+              updated_at_ms = excluded.updated_at_ms
+            WHERE ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(snap.shopId, eventId, cleanGmail, nextEpoch, nowMs, h, snap.shopId, h),
+      );
+    }
+
+    if (snap.hasApprovalRow) {
+      stmts.push(
+        controlDb
+          .prepare(`
+            UPDATE platform_owner_gmail_approvals
+            SET email = ?, approved_by_subject = ?, approved_at_ms = ?
+            WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(cleanGmail, admin.subject, nowMs, snap.shopId, h),
+      );
+    } else if (hasApprovalTable) {
+      stmts.push(
+        controlDb
+          .prepare(`
+            INSERT INTO platform_owner_gmail_approvals(shop_id, email, approved_by_subject, approved_at_ms)
+            SELECT ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+              AND EXISTS(SELECT 1 FROM platform_shop_bindings WHERE shop_id = ?)
+            ON CONFLICT(shop_id) DO UPDATE SET
+              email = excluded.email,
+              approved_by_subject = excluded.approved_by_subject,
+              approved_at_ms = excluded.approved_at_ms
+            WHERE ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(snap.shopId, cleanGmail, nowMs, h, snap.shopId, h),
+      );
+    }
   }
 
-  if (snap.hasApprovalRow) {
+  if (applyToAllOwnerShops === true && ownerAccountId) {
     stmts.push(
       controlDb
         .prepare(`
-          UPDATE platform_owner_gmail_approvals
-          SET email = ?, approved_by_subject = ?, approved_at_ms = ?
-          WHERE shop_id = ? AND ${ADMIN_EXISTS_SQL}
+          UPDATE saas_owner_accounts
+          SET primary_email = ?, google_subject = NULL, updated_at_ms = ?
+          WHERE owner_account_id = ? AND ${ADMIN_EXISTS_SQL}
         `)
-        .bind(cleanGmail, admin.subject, nowMs, shopId, h),
-    );
-  } else if (hasApprovalTable) {
-    stmts.push(
-      controlDb
-        .prepare(`
-          INSERT INTO platform_owner_gmail_approvals(shop_id, email, approved_by_subject, approved_at_ms)
-          SELECT ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-            AND EXISTS(SELECT 1 FROM platform_shop_bindings WHERE shop_id = ?)
-          ON CONFLICT(shop_id) DO UPDATE SET
-            email = excluded.email,
-            approved_by_subject = excluded.approved_by_subject,
-            approved_at_ms = excluded.approved_at_ms
-          WHERE ${ADMIN_EXISTS_SQL}
-        `)
-        .bind(shopId, cleanGmail, nowMs, h, shopId, h),
+        .bind(cleanGmail, nowMs, ownerAccountId, h),
     );
   }
 
@@ -643,14 +712,14 @@ export async function recoverOwnerAccountGmail(
   if (!Array.isArray(results) || results.some((r) => r?.success !== true)) {
     return { status: 'unavailable' };
   }
-  if (results[auditIdx]?.results?.length !== 1) return { status: 'denied' };
+  if (primaryAuditIdx < 0 || results[primaryAuditIdx]?.results?.length !== 1) return { status: 'denied' };
 
   let emailResult: Record<string, unknown> = { sent: false, skipped: true, provider: 'disabled' };
   const loginOrigin = String((env as OwnerWorkerEnv | null | undefined)?.OWNER_AUTH_ORIGIN || '');
   if (loginOrigin) {
     try {
       const template = buildAccountRecoveryEmail({
-        businessName: snap.displayName,
+        businessName: primarySnap.displayName,
         newGmail: cleanGmail,
         loginOrigin,
       });
@@ -664,14 +733,16 @@ export async function recoverOwnerAccountGmail(
     }
   }
 
+  const recoveredShopIds = targetSnapshots.map((s) => s.shopId);
   return {
     status: 'recovered',
     shopId,
-    eventId,
-    previousGmail: snap.previousGmail,
+    ...(applyToAllOwnerShops === true ? { recoveredShopIds } : {}),
+    eventId: primaryEventId,
+    previousGmail: primarySnap.previousGmail,
     newGmail: cleanGmail,
-    securityEpoch: nextEpoch,
-    writeGrantFenced: Boolean(grantFence.claim),
+    securityEpoch: primaryNextEpoch,
+    writeGrantFenced: Array.from(fencedByShop.values()).some(Boolean),
     subjectRotationArmed: hasOverrideTable,
     email: emailResult,
   };
