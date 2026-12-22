@@ -8,6 +8,7 @@
  * activation of client-accessible RPC occurs here.
  */
 import {parse} from 'acorn';
+import {stripTypeScriptTypes} from 'node:module';
 import {readFile,readdir} from 'node:fs/promises';
 import {resolve,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,7 +16,9 @@ import {rpcRegistry} from '../src/rpc/registry.js';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const GITHUB_SOURCE_COMMIT='29aa4a5c7a7062a49e6bf4758beda3a8d62d9ff2';
-const PRIVATE_PATH=/^src\/(?:db|rpc)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.js$/;
+const PRIVATE_PATH=/^src\/(?:db|rpc)\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+\.(?:js|ts)$/;
+const isRuntimePrivatePath=path=>typeof path==='string'&&PRIVATE_PATH.test(path)&&
+ !path.endsWith('.d.ts')&&!path.split('/').some(x=>x==='.'||x==='..');
 const TERMINALS=new Set(['all','first','run','batch','exec']);
 const METHODS=Object.freeze(['all','first','run','batch','exec']);
 const deny=()=>new Error('M03 private D1 terminal await/alias review required');
@@ -31,8 +34,7 @@ function sourceEntries(sources){
   if(keys.length===0)throw unsafe();
   const entries=[];
   for(const key of keys){
-   if(typeof key!=='string'||!PRIVATE_PATH.test(key)||
-      key.split('/').some(x=>x==='.'||x==='..'))throw unsafe();
+   if(!isRuntimePrivatePath(key))throw unsafe();
    const desc=Object.getOwnPropertyDescriptor(sources,key);
    if(!desc?.enumerable||!Object.hasOwn(desc,'value')||
       typeof desc.value!=='string'||!desc.value.trim())throw unsafe();
@@ -94,8 +96,13 @@ function reviewCall(node){
  return name;
 }
 function scanModule(file,code){
+ let parseable=code;
+ if(file.endsWith('.ts')){
+  try{parseable=stripTypeScriptTypes(code,{mode:'strip'});}
+  catch{throw new Error('M03 private D1 module TS strip failed: '+file);}
+ }
  let ast;
- try{ast=parse(code,{sourceType:'module',ecmaVersion:'latest',allowHashBang:true});}
+ try{ast=parse(parseable,{sourceType:'module',ecmaVersion:'latest',allowHashBang:true});}
  catch{throw new Error('M03 private D1 module AST parse failed: '+file);}
  const calls=Object.fromEntries(METHODS.map(name=>[name,0]));
  const visit=(node,parents=[])=>{
@@ -151,10 +158,12 @@ export function auditM03PrivateD1Terminals(sources){
 }
 
 /** Read ONLY M03 single-owner private code; refuse symlinks. */
-export async function readM03PrivateRuntimeSources(){
+export async function readM03PrivateRuntimeSources(root=ROOT){
+ if(typeof root!=='string'||!root.trim())throw unsafe();
+ const resolvedRoot=resolve(root);
  const records=[];
  for(const directory of ['db','rpc']){
-  const base=join(ROOT,'src',directory);
+  const base=join(resolvedRoot,'src',directory);
   async function visit(dir){
    const entries=(await readdir(dir,{withFileTypes:true}))
      .sort((a,b)=>a.name.localeCompare(b.name,'en'));
@@ -162,9 +171,10 @@ export async function readM03PrivateRuntimeSources(){
     if(item.isSymbolicLink())throw unsafe();
     const absolute=join(dir,item.name);
     if(item.isDirectory())await visit(absolute);
-    else if(item.isFile() && item.name.endsWith('.js')){
+    else if(item.isFile() && (item.name.endsWith('.js') ||
+            (item.name.endsWith('.ts') && !item.name.endsWith('.d.ts')))){
      const path='src/'+directory+'/'+relative(base,absolute).split(sep).join('/');
-     if(!PRIVATE_PATH.test(path))throw unsafe();
+     if(!isRuntimePrivatePath(path))throw unsafe();
      records.push([path,await readFile(absolute,'utf8')]);
     }
    }
