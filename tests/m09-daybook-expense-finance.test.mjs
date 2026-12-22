@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const dayBook=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 const finance=readFileSync(new URL('../legacy/source/FinanceModule.gs',import.meta.url),'utf8');
@@ -34,7 +34,7 @@ const oracle=runInNewContext('(function(snapshot,isAdmin,includeDeleted){\n'+
   expenses+'\n'+financeBlock+'\nreturn rows;\n})');
 
 const plain=x=>JSON.parse(JSON.stringify(x));
-const impl=await import('../src/modules/daybook-expense-finance.js').catch(error=>{
+const impl=await import('../src/modules/daybook-expense-finance.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -258,7 +258,7 @@ test('original UI/serverCall and closed public RPC remain unchanged, no D1/finan
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof impl?.projectDayBookExpenseFinanceRows,'function',
     'M09 Day Book Expense Finance projector not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-expense-finance.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-expense-finance.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(code,/CacheService|globalThis|new Date\(/);
 });

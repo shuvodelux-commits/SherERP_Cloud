@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const source=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 const settlement=readFileSync(new URL('../legacy/source/SettlementDiscount.gs',import.meta.url),'utf8');
@@ -36,7 +36,7 @@ const oracle=runInNewContext('(function(snapshot,isAdmin,includeDeleted){\n'+
   'const rows=[];\n'+paidBlock+'\nreturn rows;\n})');
 
 const plain=v=>JSON.parse(JSON.stringify(v));
-const impl=await import('../src/modules/daybook-party-settlements.js').catch(error=>{
+const impl=await import('../src/modules/daybook-party-settlements.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -245,7 +245,7 @@ test('read-only helper leaves original Day Book UI, RPC denylist and Cloudflare 
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof impl?.projectDayBookPartySettlements,'function',
     'M09 Day Book Party settlements projector not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-party-settlements.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-party-settlements.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(code,/CacheService|globalThis|new Date\(/);
 });

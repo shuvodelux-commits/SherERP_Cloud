@@ -7,7 +7,7 @@
  */
 import {requireD1Binding} from '../db/d1-binding.js';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
-import {projectDayBookBootstrap} from './daybook-bootstrap-read.js';
+import {projectDayBookBootstrap} from './daybook-bootstrap-read.ts';
 
 const TOKEN=/^[0-9a-f]{64}$/;
 const KEYS=new Set(['Currency Symbol','Day Book Editable Days']);

@@ -39,7 +39,7 @@ import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js
 import { projectStockReport } from '../../src/modules/stock-report-read.js';
 import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.js';
 import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.js';
-import { projectDayBookCompleteSnapshot } from '../../src/modules/daybook-complete-snapshot.js';
+import { projectDayBookCompleteSnapshot } from '../../src/modules/daybook-complete-snapshot.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

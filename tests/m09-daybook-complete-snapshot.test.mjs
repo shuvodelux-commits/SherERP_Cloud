@@ -12,7 +12,7 @@ const positions=sections.map(x=>GAS.indexOf('// ---------------- '+x+' ---------
 assert.ok(positions.every((x,i)=>x>=0 && (i===0 || x>positions[i-1])),
   'Pinned GAS DayBook section sequence changed; re-audit before composing');
 
-const mod=await import('../src/modules/daybook-complete-snapshot.js').catch(e=>{
+const mod=await import('../src/modules/daybook-complete-snapshot.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -258,7 +258,7 @@ test('input filters remain fail closed, and no new public RPC, D1 or source muta
   const x=blank();
   assert.throws(()=>render(x,{dateFrom:'2026-02-30'}),/invalid|date/i);
   assert.throws(()=>render(x,{includeDeleted:'true'}),/invalid|boolean|filter/i);
-  const file=readFileSync(new URL('../src/modules/daybook-complete-snapshot.js',import.meta.url),'utf8');
+  const file=readFileSync(new URL('../src/modules/daybook-complete-snapshot.ts',import.meta.url),'utf8');
   const rpc=readFileSync(new URL('../src/rpc/registry.js',import.meta.url),'utf8');
   const preview=JSON.parse(readFileSync(new URL('../wrangler.preview.jsonc',import.meta.url),'utf8'));
   assert.match(rpc,/Object\.freeze\(Object\.create\(null\)\)/);

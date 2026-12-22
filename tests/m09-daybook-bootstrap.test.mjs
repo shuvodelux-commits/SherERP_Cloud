@@ -30,7 +30,7 @@ function oracle(settings,actor){
   };
   return json(runInNewContext(native+'\ngetDayBookBootstrap(token)',ctx));
 }
-const impl=await import('../src/modules/daybook-bootstrap-read.js').catch(error=>{
+const impl=await import('../src/modules/daybook-bootstrap-read.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -103,7 +103,7 @@ test('original Day Book UI continues its own calls and public RPC stays fail-clo
   assert.match(source,/requirePermission_\(token, 'daybook', 'view'\)/);
   assert.equal(typeof impl?.projectDayBookBootstrap,'function',
     'M09 Day Book bootstrap projection not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-bootstrap-read.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-bootstrap-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(code,/function\s+getDayBookBootstrap\s*\(/);
 });

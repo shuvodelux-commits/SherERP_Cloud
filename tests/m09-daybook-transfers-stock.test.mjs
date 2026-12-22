@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {projectDayBookWindow} from '../src/modules/daybook-window-totals.js';
+import {projectDayBookWindow} from '../src/modules/daybook-window-totals.ts';
 
 const source=readFileSync(new URL('../legacy/source/DayBook.gs',import.meta.url),'utf8');
 function chunk(start,end){
@@ -24,7 +24,7 @@ const oracle=runInNewContext('(function(snapshot){\n'+maps+'\n'+row+'\n'+
   transferBlock+'\n'+stockBlock+'\nreturn rows;\n})');
 
 const json=value=>JSON.parse(JSON.stringify(value));
-const impl=await import('../src/modules/daybook-transfers-stock.js').catch(error=>{
+const impl=await import('../src/modules/daybook-transfers-stock.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -221,7 +221,7 @@ test('original UI, allowlist and DB-free public Worker preview unchanged; helper
   assert.equal(preview.d1_databases,undefined);
   assert.equal(typeof impl?.projectDayBookTransferStockRows,'function',
     'M09 Day Book Bank Transfer / Stock Adjustment projector not implemented');
-  const moduleCode=readFileSync(new URL('../src/modules/daybook-transfers-stock.js',import.meta.url),'utf8');
+  const moduleCode=readFileSync(new URL('../src/modules/daybook-transfers-stock.ts',import.meta.url),'utf8');
   assert.doesNotMatch(moduleCode,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(moduleCode,/CacheService|globalThis|new Date\(/);
 });

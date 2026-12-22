@@ -8,8 +8,8 @@ import type {
   HonoRouteContextLike,
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
-import { projectDayBookBootstrap } from './daybook-bootstrap-read.js';
-import { projectDayBookCompleteSnapshot } from './daybook-complete-snapshot.js';
+import { projectDayBookBootstrap } from './daybook-bootstrap-read.ts';
+import { projectDayBookCompleteSnapshot } from './daybook-complete-snapshot.ts';
 import { projectSalesReport } from './sales-report-read.js';
 import { projectPurchaseReport } from './purchase-report-read.js';
 import { projectStockReport } from './stock-report-read.js';

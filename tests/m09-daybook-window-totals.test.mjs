@@ -22,7 +22,7 @@ const oracle=runInNewContext('(function (rows, f, isAdmin) {'+
   'return {rows:filtered,totals,isAdmin,count:filtered.length};})');
 const json=x=>JSON.parse(JSON.stringify(x));
 
-const impl=await import('../src/modules/daybook-window-totals.js').catch(error=>{
+const impl=await import('../src/modules/daybook-window-totals.ts').catch(error=>{
   if(error.code==='ERR_MODULE_NOT_FOUND')return null;
   throw error;
 });
@@ -143,7 +143,7 @@ test('original Day Book UI/RPC unmodified; new projection contains no D1 or fina
   assert.match(rpc,/Object\.freeze\(Object\.create\(null\)\)/);
   assert.equal(typeof impl?.projectDayBookWindow,'function',
     'M09 Day Book window and totals projection not implemented');
-  const code=readFileSync(new URL('../src/modules/daybook-window-totals.js',import.meta.url),'utf8');
+  const code=readFileSync(new URL('../src/modules/daybook-window-totals.ts',import.meta.url),'utf8');
   assert.doesNotMatch(code,/\b(?:prepare|batch|exec|fetch)\s*\(/);
   assert.doesNotMatch(code,/getDayBookTransactions\s*\(/);
   assert.doesNotMatch(code,/globalThis|CacheService|Date\.parse|new Date\(/);
