@@ -10,6 +10,7 @@
 export interface D1QueryResultLike<TRow = Record<string, unknown>> {
   readonly results?: readonly TRow[];
   readonly success?: boolean;
+  readonly meta?: { readonly changes?: number; readonly [key: string]: unknown };
 }
 
 export interface D1PreparedStatementLike {
@@ -121,6 +122,7 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_R2_BACKUP_RETENTION_DAYS?: string;
   readonly OWNER_DELTA_SYNC_ENABLED?: string;
   readonly OWNER_WRITE_GRANTS_ENABLED?: string;
+  readonly OWNER_GMAIL_SIGNUP_ENABLED?: string;
   readonly OWNER_LOGIN_ENABLED?: string;
   readonly OWNER_AUTH_ORIGIN?: string;
   readonly OWNER_CUSTOMERS_ENABLED?: string;

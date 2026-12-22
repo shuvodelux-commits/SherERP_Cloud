@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { createTestHarness, unstable_splitSqlQuery } from 'wrangler';
-import { issueOwnerSession } from '../../src/auth/platform-owner-sessions.js';
+import { issueOwnerSession } from '../../src/auth/platform-owner-sessions.ts';
 import { resolvePortP2OwnerShop } from '../../src/auth/port-p2-owner-shop-binding.js';
 
 import {

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
-import {issueOwnerSession,validateOwnerSession,revokeOwnerSession} from '../../src/auth/platform-owner-sessions.js';
+import {issueOwnerSession,validateOwnerSession,revokeOwnerSession} from '../../src/auth/platform-owner-sessions.ts';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
-import {publishCurrentOwnerWriteSession} from '../../src/auth/platform-owner-write-session.js';
+import {publishCurrentOwnerWriteSession} from '../../src/auth/platform-owner-write-session.ts';
 
 test('a new Owner creates a first zero-stock product in an empty shop without archive rows or cross-shop access',async()=>{
   const {worker,ownerA,ownerB,SHOP_A_DB,SHOP_B_DB,close}=await startCleanShopHarness();
@@ -122,7 +122,7 @@ test('withdrawal fences a reserved generation before its first Shop publication'
   const {ownerA,SHOP_A_DB,close}=await startCleanShopHarness();
   try{
     const env=ownerA.env;
-    const {pilotShopConfiguration}=await import('../../src/auth/platform-shop-binding.js');
+    const {pilotShopConfiguration}=await import('../../src/auth/platform-shop-binding.ts');
     const {publishOwnerWriteGrant}=await import('../../src/db/shop-owner-write-grant.ts');
     await revokeOwnerSession(env,ownerA.token);
     // Obtain a read-only session, then simulate a temporarily unavailable Shop

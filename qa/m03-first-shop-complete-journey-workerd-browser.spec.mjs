@@ -13,7 +13,7 @@ import {chromium} from 'playwright';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../tests/fixtures/m03-clean-shop-harness.mjs';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import {issueOwnerSession} from '../src/auth/platform-owner-sessions.js';
+import {issueOwnerSession} from '../src/auth/platform-owner-sessions.ts';
 import {buildOwnerFrontend} from '../scripts/build-owner-frontend.mjs';
 
 const ORIGIN='https://first-shop-browser.example.test';

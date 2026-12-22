@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import { issueOwnerSession } from '../src/auth/platform-owner-sessions.js';
+import { issueOwnerSession } from '../src/auth/platform-owner-sessions.ts';
 import { openRealOwnerShopDb, OWNER_WRITE_OVERLAY_MIGRATIONS } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import {
   readOwnerPartiesDirectory,

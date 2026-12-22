@@ -12,7 +12,7 @@ import {matchesApprovedSupplierCashSchemaOverlay,
   matchesApprovedFirstDayOpeningSchemaOverlay,matchesApprovedSupplierOpeningSchemaOverlay,
   matchesApprovedSupportProductSchemaOverlay}
   from '../../src/db/m03-approved-supplier-overlay.js';
-import {beginFirstOwnerGmailLogin} from '../../src/auth/platform-owner-gmail-login.js';
+import {beginFirstOwnerGmailLogin} from '../../src/auth/platform-owner-gmail-login.ts';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 
 const root=resolve('.');

@@ -5,7 +5,7 @@ import {createTestHarness} from 'wrangler';
 import {buildOwnerFrontend} from '../../scripts/build-owner-frontend.mjs';
 import ownerWorker from '../../src/m03-owner-redemption-worker.js';
 import {issueOwnerSession,revokeOwnerSession}
-  from '../../src/auth/platform-owner-sessions.js';
+  from '../../src/auth/platform-owner-sessions.ts';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {defaultInvoiceProfile,INVOICE_PROFILE_KEY}
   from '../../src/modules/m09-owner-invoice-profile.ts';

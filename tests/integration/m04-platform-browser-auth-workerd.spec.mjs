@@ -332,8 +332,8 @@ test('operator ticket setup and MFA login use separate browser cookies and real 
   assert.equal((await invite()).status,409);
   await assert.rejects(db.prepare('DELETE FROM platform_owner_invitations').run(),/immutable/);
 
-  const {readOwnerInviteChallenge,acceptOwnerInvite}=await import('../../src/auth/platform-owner-acceptance.js');
-  const {issueOwnerSession,validateOwnerSession,revokeOwnerSession}=await import('../../src/auth/platform-owner-sessions.js');
+  const {readOwnerInviteChallenge,acceptOwnerInvite}=await import('../../src/auth/platform-owner-acceptance.ts');
+  const {issueOwnerSession,validateOwnerSession,revokeOwnerSession}=await import('../../src/auth/platform-owner-sessions.ts');
   const ownerSessionMigration=await readFile(new URL('../../staging-migrations/platform-onboarding/0005_owner_sessions.sql',import.meta.url),'utf8');
   await db.batch(ownerSessionMigration.trim().split('-- next statement').map(statement=>db.prepare(statement.trim())));
   const expiredCode=randomBytes(32).toString('hex');

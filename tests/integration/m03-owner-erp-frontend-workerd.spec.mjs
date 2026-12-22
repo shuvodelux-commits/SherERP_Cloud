@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {test} from 'node:test';
 import {createTestHarness} from 'wrangler';
 import ownerWorker from '../../src/m03-owner-redemption-worker.js';
-import {issueOwnerSession,revokeOwnerSession,validateOwnerSession} from '../../src/auth/platform-owner-sessions.js';
+import {issueOwnerSession,revokeOwnerSession,validateOwnerSession} from '../../src/auth/platform-owner-sessions.ts';
 import {buildOwnerFrontend} from '../../scripts/build-owner-frontend.mjs';
 
 test('Owner frontend is a separate compiled copy with no staff password login or business RPC transport',{concurrency:false},async()=>{

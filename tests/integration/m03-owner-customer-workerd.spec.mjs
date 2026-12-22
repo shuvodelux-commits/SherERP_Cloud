@@ -3,9 +3,9 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
-import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
+import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.ts';
 import {createOwnerSupplier} from '../../src/db/m03-owner-supplier-create.ts';
-import {revokeOwnerSession} from '../../src/auth/platform-owner-sessions.js';
+import {revokeOwnerSession} from '../../src/auth/platform-owner-sessions.ts';
 import worker from '../../src/m03-owner-redemption-worker.js';
 
 const ORIGIN='https://owner.example.test';

@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
-import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
+import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.ts';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,
   readOwnerCashOpeningSuggestion} from '../../src/db/m03-owner-mvp-purchase.ts';
 

@@ -9,7 +9,7 @@ import type { D1DatabaseLike, D1PreparedStatementLike, OwnerWorkerEnv } from '..
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { CURRENT_PLATFORM_ADMIN_FROM, matchingStep } from '../auth/platform-superadmin-session.ts';
 import { readBrowserAdminFactorRecord } from '../auth/browser-first-admin-setup.ts';
-import { pilotShopConfiguration, pilotShopIdentityMatches } from '../auth/platform-shop-binding.js';
+import { pilotShopConfiguration, pilotShopIdentityMatches } from '../auth/platform-shop-binding.ts';
 
 export interface SupportWriteAuthorityEnv extends Partial<OwnerWorkerEnv> {
   readonly M03_SUPPORT_WRITE_ENABLED?: string;

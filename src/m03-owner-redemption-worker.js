@@ -1,9 +1,9 @@
-import {beginFirstOwnerGmailLogin,loginFirstOwnerWithGmail} from './auth/platform-owner-gmail-login.js';
+import {beginFirstOwnerGmailLogin,loginFirstOwnerWithGmail} from './auth/platform-owner-gmail-login.ts';
 import {OWNER_SESSION_MAX_AGE_SECONDS} from './auth/platform-owner-session-deadline.ts';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {getCookie,setCookie} from 'hono/cookie';
-import {acceptOwnerInvite,readOwnerInviteChallenge} from './auth/platform-owner-acceptance.js';
+import {acceptOwnerInvite,readOwnerInviteChallenge} from './auth/platform-owner-acceptance.ts';
 import {buildSourceAppShellData} from './modules/source-app-shell-reader.js';
 import {readCleanOwnerCatalog,readOwnerCatalog} from './db/m03-owner-catalog-read.ts';
 import {createOwnerProduct} from './db/m03-owner-product-create.ts';
@@ -15,7 +15,7 @@ import {readOwnerPartiesDirectory} from './db/m03-owner-parties-read.ts';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,
   postOwnerCreditPurchase,readOwnerPurchaseBootstrap,readOwnerPurchaseHistory,
   readOwnerPurchaseDetail} from './db/m03-owner-mvp-purchase.ts';
-import {pilotShopConfiguration,pilotShopIdentityMatches,readPilotShopIdentityMatch} from './auth/platform-shop-binding.js';
+import {pilotShopConfiguration,pilotShopIdentityMatches,readPilotShopIdentityMatch} from './auth/platform-shop-binding.ts';
 import {readOwnerPosBootstrap,postOwnerCashSale,readOwnerCashSaleInvoice,
   ownerInvoiceSequence,ownerSalesSchemaReady,readOwnerSalesManagement,OwnerSalesHistoryLimitError}
   from './db/m03-owner-mvp-cash-sale.ts';
@@ -25,7 +25,7 @@ import {readOwnerPilotCashBook,readOwnerPilotSupplierPurchaseLedger}
   from './db/m03-owner-pilot-ledger-read.ts';
 import {postOwnerSupplierCashPayment} from './db/m08-owner-supplier-cash-pay.ts';
 
-import {beginOwnerGoogleLogin,loginOwnerWithGoogle,signOutOwnerBrowser,validateOwnerSession,prepareCurrentOwnerPlacement} from './auth/platform-owner-sessions.js';
+import {beginOwnerGoogleLogin,loginOwnerWithGoogle,signOutOwnerBrowser,validateOwnerSession,prepareCurrentOwnerPlacement} from './auth/platform-owner-sessions.ts';
 import {hashOpaqueSessionToken} from './auth/session-token.ts';
 import {readOwnerSupportAudit} from './auth/m03-support-owner-audit.js';
 import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-profile-routes.ts';
