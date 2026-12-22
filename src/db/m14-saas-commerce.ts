@@ -40,14 +40,15 @@ import {
   SHOP_BILLING_STATES,
   SMS_LEDGER_KINDS,
   SUBSCRIPTION_STATUSES,
-  TRX_ID_RE,
   USAGE_PERIODS,
   applyOfferDiscount,
   cleanText,
   generateDocumentNumber,
+  isOperationIdUniqueError,
   isPlainObject,
   isUniqueConstraintError,
   isUuid,
+  normalizeTrxId,
   parseIntInRange,
   parseSafeLimit,
   parseTimestampMs,
@@ -309,26 +310,50 @@ function mapSmsRow(row: SmsLedgerRow): Record<string, unknown> {
   };
 }
 
+interface ResolvedOwnerResult {
+  readonly ownerAccountId: string | null;
+  readonly mismatch?: boolean;
+}
+
+async function verifyShopBelongsToOwner(
+  db: D1DatabaseLike,
+  shopId: string,
+  ownerAccountId: string,
+): Promise<boolean> {
+  const row = await db
+    .prepare('SELECT 1 AS ok FROM saas_shop_billing_state WHERE shop_id = ? AND owner_account_id = ? LIMIT 1')
+    .bind(shopId, ownerAccountId)
+    .first<{ readonly ok?: number }>();
+  return Boolean(row?.ok);
+}
+
 async function resolveOwnerAccountId(
   db: D1DatabaseLike,
   ownerAccountId: unknown,
   shopId: unknown,
-): Promise<string | null> {
-  if (isUuid(ownerAccountId)) {
+): Promise<ResolvedOwnerResult> {
+  const hasOwner = isUuid(ownerAccountId);
+  const hasShop = isUuid(shopId);
+  if (hasOwner && hasShop) {
+    const owned = await verifyShopBelongsToOwner(db, shopId, ownerAccountId);
+    if (!owned) return { ownerAccountId: null, mismatch: true };
+    return { ownerAccountId };
+  }
+  if (hasOwner) {
     const row = await db
       .prepare('SELECT owner_account_id FROM saas_owner_accounts WHERE owner_account_id = ? LIMIT 1')
       .bind(ownerAccountId)
       .first<{ readonly owner_account_id?: string }>();
-    return row?.owner_account_id ?? null;
+    return { ownerAccountId: row?.owner_account_id ?? null };
   }
-  if (isUuid(shopId)) {
+  if (hasShop) {
     const row = await db
       .prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ? LIMIT 1')
       .bind(shopId)
       .first<{ readonly owner_account_id?: string }>();
-    return row?.owner_account_id ?? null;
+    return { ownerAccountId: row?.owner_account_id ?? null };
   }
-  return null;
+  return { ownerAccountId: null };
 }
 
 /** 1. Actionable SaaS Control Center Inbox (Control D1 metadata only). */
@@ -589,14 +614,13 @@ export async function getSaasShopDetail(
 
     const balRow = await db
       .prepare(`
-        SELECT balance_after FROM saas_sms_ledger
+        SELECT COALESCE(SUM(delta_credits), 0) AS balance
+        FROM saas_sms_ledger
         WHERE owner_account_id = ?
-        ORDER BY created_at_ms DESC, rowid DESC
-        LIMIT 1
       `)
       .bind(ownerAccountId)
-      .first<{ readonly balance_after?: number }>();
-    smsBalance = Number(balRow?.balance_after ?? 0);
+      .first<{ readonly balance?: number }>();
+    smsBalance = Number(balRow?.balance ?? 0);
 
     const invRes = await db
       .prepare(`
@@ -621,11 +645,16 @@ export async function getSaasShopDetail(
 
   const grantsRes = await db
     .prepare(`
-      SELECT feature_key, enabled, grant_type, expires_at_ms, usage_limit, usage_used,
-             usage_period, usage_period_key, reason, granted_by, updated_at_ms
-      FROM platform_shop_feature_grants
-      WHERE shop_id = ?
-      ORDER BY feature_key ASC
+      SELECT g.feature_key, g.enabled, g.grant_type, g.expires_at_ms,
+             q.usage_limit, COALESCE(q.usage_used, 0) AS usage_used,
+             COALESCE(q.usage_period, 'NONE') AS usage_period,
+             COALESCE(q.usage_period_key, '') AS usage_period_key,
+             g.reason, g.granted_by, g.updated_at_ms
+      FROM platform_shop_feature_grants g
+      LEFT JOIN saas_shop_feature_quotas q
+        ON q.shop_id = g.shop_id AND q.feature_key = g.feature_key
+      WHERE g.shop_id = ?
+      ORDER BY g.feature_key ASC
     `)
     .bind(shopId)
     .all<Record<string, unknown>>();
@@ -717,7 +746,14 @@ export async function updateSaasSubscription(
   if (!admin) return { status: 'denied' };
 
   const ts = parseTimestampMs(nowMs) ?? Date.now();
-  const resolvedOwnerId = await resolveOwnerAccountId(db, ownerAccountId, shopId);
+  if (shopId !== undefined && shopId !== null && shopId !== '' && !isUuid(shopId)) {
+    return { status: 'invalid', message: 'shopId must be a valid UUID.' };
+  }
+  const resolved = await resolveOwnerAccountId(db, ownerAccountId, shopId);
+  if (resolved.mismatch) {
+    return { status: 'invalid', code: 'SHOP_OWNER_MISMATCH', message: 'shopId does not belong to ownerAccountId.' };
+  }
+  const resolvedOwnerId = resolved.ownerAccountId;
   if (!resolvedOwnerId) {
     return { status: 'not-found', message: 'Owner account not found.' };
   }
@@ -1230,13 +1266,17 @@ export async function createSaasInvoice(
     }
   }
 
-  const resolvedOwnerId = await resolveOwnerAccountId(db, input.ownerAccountId, input.shopId);
-  if (!resolvedOwnerId) {
-    return { status: 'not-found', message: 'Owner account not found.' };
-  }
   const shopId = isUuid(input.shopId) ? input.shopId : null;
   if (input.shopId !== undefined && input.shopId !== null && input.shopId !== '' && !shopId) {
     return { status: 'invalid', message: 'shopId must be a valid UUID.' };
+  }
+  const resolved = await resolveOwnerAccountId(db, input.ownerAccountId, shopId);
+  if (resolved.mismatch) {
+    return { status: 'invalid', code: 'SHOP_OWNER_MISMATCH', message: 'shopId does not belong to ownerAccountId.' };
+  }
+  const resolvedOwnerId = resolved.ownerAccountId;
+  if (!resolvedOwnerId) {
+    return { status: 'not-found', message: 'Owner account not found.' };
   }
 
   const kind = typeof input.kind === 'string' ? input.kind.trim().toUpperCase() : '';
@@ -1331,58 +1371,81 @@ export async function createSaasInvoice(
   const auditId = crypto.randomUUID();
   const h = admin.sessionHash;
 
-  const results = await db.batch<D1QueryResultLike>([
-    db
-      .prepare(`
-        INSERT INTO saas_invoices(
-          id, invoice_number, operation_id, owner_account_id, shop_id, kind,
-          plan_code, addon_code, offer_code, months, description, amount_minor,
-          currency, status, due_date_ms, paid_at_ms, meta_json, created_at_ms, updated_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'UNPAID', ?, NULL, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-        RETURNING id
-      `)
-      .bind(
-        invoiceId,
-        invoiceNumber,
-        operationId,
-        resolvedOwnerId,
-        shopId,
-        kind,
-        planCode,
-        addonCode,
-        offerCode,
-        months,
-        description,
-        finalAmountMinor,
-        dueDateMs,
-        JSON.stringify(meta),
-        ts,
-        ts,
-        h,
-      ),
-    db
-      .prepare(`
-        INSERT INTO saas_audit_log(
-          id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-        )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'INVOICE_CREATED', 'INVOICE', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          AND EXISTS(SELECT 1 FROM saas_invoices WHERE id = ?)
-        RETURNING id
-      `)
-      .bind(
-        auditId,
-        resolvedOwnerId,
-        shopId,
-        invoiceId,
-        JSON.stringify({ invoiceNumber, kind, amountMinor: finalAmountMinor, offerCode }),
-        ts,
-        h,
-        invoiceId,
-      ),
-  ]);
+  let results: readonly D1QueryResultLike[];
+  try {
+    results = await db.batch<D1QueryResultLike>([
+      db
+        .prepare(`
+          INSERT INTO saas_invoices(
+            id, invoice_number, operation_id, owner_account_id, shop_id, kind,
+            plan_code, addon_code, offer_code, months, description, amount_minor,
+            currency, status, due_date_ms, paid_at_ms, meta_json, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'UNPAID', ?, NULL, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            AND (? IS NULL OR EXISTS(SELECT 1 FROM saas_shop_billing_state WHERE shop_id = ? AND owner_account_id = ?))
+          RETURNING id
+        `)
+        .bind(
+          invoiceId,
+          invoiceNumber,
+          operationId,
+          resolvedOwnerId,
+          shopId,
+          kind,
+          planCode,
+          addonCode,
+          offerCode,
+          months,
+          description,
+          finalAmountMinor,
+          dueDateMs,
+          JSON.stringify(meta),
+          ts,
+          ts,
+          h,
+          shopId,
+          shopId,
+          resolvedOwnerId,
+        ),
+      db
+        .prepare(`
+          INSERT INTO saas_audit_log(
+            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+          )
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'INVOICE_CREATED', 'INVOICE', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            AND EXISTS(SELECT 1 FROM saas_invoices WHERE id = ?)
+          RETURNING id
+        `)
+        .bind(
+          auditId,
+          resolvedOwnerId,
+          shopId,
+          invoiceId,
+          JSON.stringify({ invoiceNumber, kind, amountMinor: finalAmountMinor, offerCode }),
+          ts,
+          h,
+          invoiceId,
+        ),
+    ]);
+  } catch (err: unknown) {
+    if (isUniqueConstraintError(err) && operationId) {
+      const existing = await db
+        .prepare('SELECT * FROM saas_invoices WHERE operation_id = ? LIMIT 1')
+        .bind(operationId)
+        .first<InvoiceRow>();
+      if (existing) {
+        return { status: 'ok', idempotentReplay: true, invoice: mapInvoiceRow(existing) };
+      }
+    }
+    throw err;
+  }
 
-  if (results[0]?.results?.length !== 1) return { status: 'denied' };
+  if (results[0]?.results?.length !== 1) {
+    if (shopId && !(await verifyShopBelongsToOwner(db, shopId, resolvedOwnerId))) {
+      return { status: 'invalid', code: 'SHOP_OWNER_MISMATCH', message: 'shopId does not belong to ownerAccountId.' };
+    }
+    return { status: 'denied' };
+  }
 
   const created = await db
     .prepare('SELECT * FROM saas_invoices WHERE id = ? LIMIT 1')
@@ -1394,7 +1457,7 @@ export async function createSaasInvoice(
 /**
  * 9a. Submit Payment Proof (shared atomic D1 helper for W1 verification tests & W2 Owner Portal).
  * Transitions `saas_invoices` via CAS `UNPAID -> VERIFICATION_PENDING` and inserts `saas_payments`
- * protected by partial unique index `UNIQUE(method, trx_id) WHERE status <> 'REJECTED'`.
+ * protected by partial unique index `UNIQUE(method, trx_id COLLATE NOCASE) WHERE status <> 'REJECTED'`.
  */
 export async function submitSaasPaymentProof(
   db: D1DatabaseLike | null | undefined,
@@ -1433,15 +1496,18 @@ export async function submitSaasPaymentProof(
   }
 
   const normMethod = typeof method === 'string' ? method.trim().toUpperCase() : '';
-  const cleanTrx = typeof trxId === 'string' ? trxId.trim() : '';
+  const cleanTrx = normalizeTrxId(trxId);
   const cleanSender = cleanText(senderNumber, 0, 40);
   const cleanNote = cleanText(referenceNote, 0, 250);
   const parsedAmount = parseIntInRange(amountMinor, 1, 100_000_000);
+  if (shopId !== null && shopId !== undefined && shopId !== '' && !isUuid(shopId)) {
+    return { status: 'invalid', message: 'shopId must be a valid UUID.' };
+  }
   if (
     !isUuid(invoiceId) ||
     !isUuid(ownerAccountId) ||
     !PAYMENT_METHODS.has(normMethod) ||
-    !TRX_ID_RE.test(cleanTrx) ||
+    !cleanTrx ||
     cleanSender === null ||
     cleanNote === null ||
     parsedAmount === null
@@ -1457,11 +1523,34 @@ export async function submitSaasPaymentProof(
   if (inv.status !== 'UNPAID') {
     return { status: 'conflict', code: 'INVOICE_NOT_UNPAID', message: `Invoice status is ${inv.status}.` };
   }
+  if (parsedAmount !== Number(inv.amount_minor)) {
+    return {
+      status: 'invalid',
+      code: 'AMOUNT_MISMATCH',
+      message: 'Payment amountMinor must exactly match invoice amountMinor.',
+    };
+  }
+
+  const requestedShopId = isUuid(shopId) ? shopId : null;
+  if (inv.shop_id && requestedShopId && requestedShopId !== inv.shop_id) {
+    return {
+      status: 'invalid',
+      code: 'SHOP_OWNER_MISMATCH',
+      message: 'Submitted shopId does not match the invoice shopId.',
+    };
+  }
+  const resolvedShopId = inv.shop_id ?? requestedShopId;
+  if (resolvedShopId && !(await verifyShopBelongsToOwner(db, resolvedShopId, ownerAccountId))) {
+    return {
+      status: 'invalid',
+      code: 'SHOP_OWNER_MISMATCH',
+      message: 'shopId does not belong to the invoice ownerAccountId.',
+    };
+  }
 
   const paymentId = crypto.randomUUID();
   const paymentNumber = generateDocumentNumber('PAY', ts);
   const auditId = crypto.randomUUID();
-  const resolvedShopId = isUuid(shopId) ? shopId : inv.shop_id;
   const resolvedActorType = actorType === 'ADMIN' || actorType === 'SYSTEM' ? actorType : 'OWNER';
   const resolvedActorId = cleanText(actorId, 1, 128) ?? ownerAccountId;
 
@@ -1476,8 +1565,12 @@ export async function submitSaasPaymentProof(
           SELECT ?, ?, ?, ?, ?, 'PAYMENT_SUBMITTED', 'PAYMENT', ?, ?, ?
           WHERE EXISTS(
             SELECT 1 FROM saas_invoices
-            WHERE id = ? AND owner_account_id = ? AND status = 'UNPAID'
+            WHERE id = ? AND owner_account_id = ? AND status = 'UNPAID' AND amount_minor = ?
           )
+          AND (? IS NULL OR EXISTS(
+            SELECT 1 FROM saas_shop_billing_state
+            WHERE shop_id = ? AND owner_account_id = ?
+          ))
           RETURNING id
         `)
         .bind(
@@ -1491,16 +1584,20 @@ export async function submitSaasPaymentProof(
           ts,
           invoiceId,
           ownerAccountId,
+          parsedAmount,
+          resolvedShopId,
+          resolvedShopId,
+          ownerAccountId,
         ),
       db
         .prepare(`
           UPDATE saas_invoices
           SET status = 'VERIFICATION_PENDING', updated_at_ms = ?
-          WHERE id = ? AND owner_account_id = ? AND status = 'UNPAID'
+          WHERE id = ? AND owner_account_id = ? AND status = 'UNPAID' AND amount_minor = ?
             AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
           RETURNING id
         `)
-        .bind(ts, invoiceId, ownerAccountId, auditId),
+        .bind(ts, invoiceId, ownerAccountId, parsedAmount, auditId),
       db
         .prepare(`
           INSERT INTO saas_payments(
@@ -1529,6 +1626,22 @@ export async function submitSaasPaymentProof(
     ]);
   } catch (err: unknown) {
     if (isUniqueConstraintError(err)) {
+      if (cleanOpId) {
+        const existingByOp = await db
+          .prepare('SELECT * FROM saas_payments WHERE operation_id = ? LIMIT 1')
+          .bind(cleanOpId)
+          .first<PaymentRow>();
+        if (existingByOp) {
+          return { status: 'created', idempotentReplay: true, payment: mapPaymentRow(existingByOp) };
+        }
+      }
+      if (isOperationIdUniqueError(err)) {
+        return {
+          status: 'conflict',
+          code: 'DUPLICATE_OPERATION_ID',
+          message: 'This operationId has already been used.',
+        };
+      }
       return {
         status: 'conflict',
         code: 'DUPLICATE_TRX_ID',
@@ -1692,7 +1805,30 @@ export async function verifySaasPayment(
     return { status: 'rejected', paymentId: payment.id, invoiceId: payment.invoice_id, invoiceStatus: 'UNPAID', auditId };
   }
 
-  // APPROVE path: resolve optional addon & meta before assembling single atomic SQL batch
+  // APPROVE path: enforce exact amount & shop ownership before assembling single atomic SQL batch
+  if (Number(payment.amount_minor) !== Number(invoice.amount_minor)) {
+    return {
+      status: 'conflict',
+      code: 'AMOUNT_MISMATCH',
+      message: 'Payment amount does not match invoice amount.',
+    };
+  }
+  if (invoice.shop_id && payment.shop_id && invoice.shop_id !== payment.shop_id) {
+    return {
+      status: 'conflict',
+      code: 'SHOP_OWNER_MISMATCH',
+      message: 'Payment shopId does not match invoice shopId.',
+    };
+  }
+  const targetShopId = invoice.shop_id ?? payment.shop_id;
+  if (targetShopId && !(await verifyShopBelongsToOwner(db, targetShopId, invoice.owner_account_id))) {
+    return {
+      status: 'conflict',
+      code: 'SHOP_OWNER_MISMATCH',
+      message: 'Target shopId does not belong to invoice ownerAccountId.',
+    };
+  }
+
   const addon = invoice.addon_code
     ? await db
         .prepare('SELECT * FROM saas_addons WHERE code = ? LIMIT 1')
@@ -1702,34 +1838,66 @@ export async function verifySaasPayment(
   const addonPayload = addon ? safeJsonParse<Record<string, unknown>>(addon.payload_json, {}) : {};
   const invoiceMeta = safeJsonParse<Record<string, unknown>>(invoice.meta_json, {});
 
+  const offerGuardSql = invoice.offer_code
+    ? `AND EXISTS(
+         SELECT 1 FROM saas_offers o
+         WHERE o.code = ? AND o.status = 'ACTIVE'
+           AND (o.valid_from_ms IS NULL OR ? >= o.valid_from_ms)
+           AND (o.valid_to_ms IS NULL OR ? <= o.valid_to_ms)
+           AND (o.max_redemptions IS NULL OR o.redemptions_count < o.max_redemptions)
+       )`
+    : '';
+  const sentinelBinds: unknown[] = [
+    auditId,
+    invoice.owner_account_id,
+    targetShopId,
+    payment.id,
+    JSON.stringify({
+      invoiceId: payment.invoice_id,
+      kind: invoice.kind,
+      amountMinor: Number(payment.amount_minor),
+      trxId: payment.trx_id,
+    }),
+    ts,
+    h,
+    payment.id,
+    payment.invoice_id,
+  ];
+  if (invoice.offer_code) {
+    sentinelBinds.push(invoice.offer_code, ts, ts);
+  }
+
   const stmts: D1PreparedStatementLike[] = [
-    // Statement 0: atomic sentinel — succeeds ONLY if payment & invoice are still VERIFICATION_PENDING
+    // Statement 0: atomic sentinel — succeeds ONLY if payment & invoice are VERIFICATION_PENDING,
+    // amount & owner/shop invariants match, and any applied offer is still active & below max_redemptions
     db
       .prepare(`
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
         SELECT ?, 'ADMIN', f.subject, ?, ?, 'PAYMENT_APPROVED', 'PAYMENT', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          AND EXISTS(SELECT 1 FROM saas_payments WHERE id = ? AND status = 'VERIFICATION_PENDING')
-          AND EXISTS(SELECT 1 FROM saas_invoices WHERE id = ? AND status = 'VERIFICATION_PENDING')
+          AND EXISTS(
+            SELECT 1 FROM saas_payments p
+            JOIN saas_invoices i ON i.id = p.invoice_id
+            WHERE p.id = ? AND i.id = ?
+              AND p.status = 'VERIFICATION_PENDING'
+              AND i.status = 'VERIFICATION_PENDING'
+              AND p.owner_account_id = i.owner_account_id
+              AND p.amount_minor = i.amount_minor
+              AND (i.shop_id IS NULL OR p.shop_id IS NULL OR p.shop_id = i.shop_id)
+              AND (
+                COALESCE(i.shop_id, p.shop_id) IS NULL
+                OR EXISTS(
+                  SELECT 1 FROM saas_shop_billing_state bs
+                  WHERE bs.shop_id = COALESCE(i.shop_id, p.shop_id)
+                    AND bs.owner_account_id = i.owner_account_id
+                )
+              )
+          )
+          ${offerGuardSql}
         RETURNING id
       `)
-      .bind(
-        auditId,
-        payment.owner_account_id,
-        payment.shop_id,
-        payment.id,
-        JSON.stringify({
-          invoiceId: payment.invoice_id,
-          kind: invoice.kind,
-          amountMinor: Number(payment.amount_minor),
-          trxId: payment.trx_id,
-        }),
-        ts,
-        h,
-        payment.id,
-        payment.invoice_id,
-      ),
+      .bind(...sentinelBinds),
     // Statement 1: CAS payment status -> APPROVED
     db
       .prepare(`
@@ -1777,7 +1945,7 @@ export async function verifySaasPayment(
           WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
         `)
         .bind(
-          payment.owner_account_id,
+          invoice.owner_account_id,
           invoice.plan_code,
           ts,
           ts,
@@ -1793,7 +1961,7 @@ export async function verifySaasPayment(
     );
   }
 
-  // Side effect B: SMS pack credits (SQL-computed running balance)
+  // Side effect B: SMS pack credits (SQL commit-order SUM running balance, immune to clock skew)
   const creditsCandidate =
     invoice.kind === 'SMS_PACK' || addon?.kind === 'SMS_PACK'
       ? parseIntInRange(addonPayload.credits ?? invoiceMeta.credits, 1, 1_000_000)
@@ -1810,22 +1978,17 @@ export async function verifySaasPayment(
           )
           SELECT
             ?, ?, ?, ?, ?,
-            COALESCE((
-              SELECT balance_after FROM saas_sms_ledger
-              WHERE owner_account_id = ?
-              ORDER BY created_at_ms DESC, rowid DESC
-              LIMIT 1
-            ), 0) + ?,
+            COALESCE((SELECT SUM(delta_credits) FROM saas_sms_ledger WHERE owner_account_id = ?), 0) + ?,
             'PURCHASE', ?, ?, ?, ?
           WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
         `)
         .bind(
           smsRowId,
           smsOpId,
-          payment.owner_account_id,
-          payment.shop_id,
+          invoice.owner_account_id,
+          targetShopId,
           creditsCandidate,
-          payment.owner_account_id,
+          invoice.owner_account_id,
           creditsCandidate,
           payment.id,
           `Approved ${invoice.addon_code || 'SMS_PACK'} payment ${payment.payment_number}`,
@@ -1836,8 +1999,7 @@ export async function verifySaasPayment(
     );
   }
 
-  // Side effect C: Granular feature + usage quota unlock
-  const targetShopId = payment.shop_id || invoice.shop_id;
+  // Side effect C: Granular feature + additive usage quota unlock (lossless across 0019 re-apply)
   const featureKeyRaw = addonPayload.featureKey ?? invoiceMeta.featureKey;
   if (
     targetShopId &&
@@ -1856,22 +2018,14 @@ export async function verifySaasPayment(
       db
         .prepare(`
           INSERT INTO platform_shop_feature_grants(
-            shop_id, feature_key, enabled, grant_type, expires_at_ms,
-            usage_limit, usage_used, usage_period, usage_period_key,
-            reason, granted_by, updated_at_ms
+            shop_id, feature_key, enabled, grant_type, expires_at_ms, reason, granted_by, updated_at_ms
           )
-          SELECT ?, ?, 1, 'GRANT', ?, ?, 0, ?, '', ?, ?, ?
+          SELECT ?, ?, 1, 'GRANT', ?, ?, ?, ?
           WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
           ON CONFLICT(shop_id, feature_key) DO UPDATE SET
             enabled = 1,
             grant_type = 'GRANT',
             expires_at_ms = excluded.expires_at_ms,
-            usage_limit = CASE
-              WHEN excluded.usage_limit IS NOT NULL AND platform_shop_feature_grants.usage_limit IS NOT NULL
-              THEN platform_shop_feature_grants.usage_limit + excluded.usage_limit
-              ELSE excluded.usage_limit
-            END,
-            usage_period = excluded.usage_period,
             reason = excluded.reason,
             granted_by = excluded.granted_by,
             updated_at_ms = excluded.updated_at_ms
@@ -1881,8 +2035,6 @@ export async function verifySaasPayment(
           targetShopId,
           featureKeyRaw,
           featureExpiresAt,
-          usageLimitVal,
-          usagePeriodVal,
           grantReason,
           admin.subject,
           ts,
@@ -1892,10 +2044,9 @@ export async function verifySaasPayment(
       db
         .prepare(`
           INSERT INTO platform_shop_feature_grant_events(
-            event_id, shop_id, feature_key, action, grant_type, expires_at_ms,
-            usage_limit, usage_period, actor_subject, reason, created_at_ms
+            event_id, shop_id, feature_key, action, grant_type, expires_at_ms, actor_subject, reason, created_at_ms
           )
-          SELECT ?, ?, ?, 'GRANT', 'GRANT', ?, ?, ?, ?, ?, ?
+          SELECT ?, ?, ?, 'GRANT', 'GRANT', ?, ?, ?, ?
           WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
         `)
         .bind(
@@ -1903,10 +2054,52 @@ export async function verifySaasPayment(
           targetShopId,
           featureKeyRaw,
           featureExpiresAt,
+          admin.subject,
+          grantReason,
+          ts,
+          auditId,
+        ),
+      db
+        .prepare(`
+          INSERT INTO saas_shop_feature_quotas(
+            shop_id, feature_key, usage_limit, usage_used, usage_period, usage_period_key, updated_at_ms
+          )
+          SELECT ?, ?, ?, 0, ?, '', ?
+          WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+          ON CONFLICT(shop_id, feature_key) DO UPDATE SET
+            usage_limit = CASE
+              WHEN excluded.usage_limit IS NOT NULL AND saas_shop_feature_quotas.usage_limit IS NOT NULL
+              THEN saas_shop_feature_quotas.usage_limit + excluded.usage_limit
+              ELSE excluded.usage_limit
+            END,
+            usage_period = excluded.usage_period,
+            updated_at_ms = excluded.updated_at_ms
+          WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+        `)
+        .bind(
+          targetShopId,
+          featureKeyRaw,
+          usageLimitVal,
+          usagePeriodVal,
+          ts,
+          auditId,
+          auditId,
+        ),
+      db
+        .prepare(`
+          INSERT INTO saas_shop_feature_quota_events(
+            event_id, shop_id, feature_key, action, usage_limit, usage_period, actor_subject, created_at_ms
+          )
+          SELECT ?, ?, ?, 'GRANT', ?, ?, ?, ?
+          WHERE EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+        `)
+        .bind(
+          grantEventId,
+          targetShopId,
+          featureKeyRaw,
           usageLimitVal,
           usagePeriodVal,
           admin.subject,
-          grantReason,
           ts,
           auditId,
         ),
@@ -1921,6 +2114,7 @@ export async function verifySaasPayment(
           UPDATE saas_offers
           SET redemptions_count = redemptions_count + 1, updated_at_ms = ?
           WHERE code = ?
+            AND status = 'ACTIVE'
             AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
             AND (max_redemptions IS NULL OR redemptions_count < max_redemptions)
         `)
@@ -1930,6 +2124,31 @@ export async function verifySaasPayment(
 
   const results = await db.batch<D1QueryResultLike>(stmts);
   if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1 || results[2]?.results?.length !== 1) {
+    if (invoice.offer_code) {
+      const latestPay = await db
+        .prepare('SELECT status FROM saas_payments WHERE id = ? LIMIT 1')
+        .bind(payment.id)
+        .first<{ readonly status?: string }>();
+      if (latestPay?.status === 'VERIFICATION_PENDING') {
+        const latestOffer = await db
+          .prepare('SELECT status, valid_from_ms, valid_to_ms, max_redemptions, redemptions_count FROM saas_offers WHERE code = ? LIMIT 1')
+          .bind(invoice.offer_code)
+          .first<OfferRow>();
+        if (
+          !latestOffer ||
+          latestOffer.status !== 'ACTIVE' ||
+          (latestOffer.valid_from_ms != null && ts < Number(latestOffer.valid_from_ms)) ||
+          (latestOffer.valid_to_ms != null && ts > Number(latestOffer.valid_to_ms)) ||
+          (latestOffer.max_redemptions != null && Number(latestOffer.redemptions_count) >= Number(latestOffer.max_redemptions))
+        ) {
+          return {
+            status: 'conflict',
+            code: 'OFFER_EXHAUSTED_OR_INACTIVE',
+            message: 'Applied offer is exhausted, expired, or no longer active.',
+          };
+        }
+      }
+    }
     return { status: 'conflict', code: 'ALREADY_VERIFIED', message: 'Payment was already processed.' };
   }
 
@@ -2044,45 +2263,59 @@ export async function createSaasRefund(
   const auditId = crypto.randomUUID();
   const h = admin.sessionHash;
 
-  const results = await db.batch<D1QueryResultLike>([
-    db
-      .prepare(`
-        INSERT INTO saas_refunds(
-          id, refund_number, operation_id, payment_id, invoice_id, owner_account_id, shop_id,
-          amount_minor, method, reason, status, created_at_ms
-        )
-        SELECT ?, ?, ?, p.id, p.invoice_id, p.owner_account_id, p.shop_id, ?, ?, ?, 'REQUESTED', ?
-        FROM saas_payments p
-        WHERE p.id = ? AND p.status = 'APPROVED'
-          AND ${ADMIN_EXISTS_SQL}
-          AND (
-            COALESCE((
-              SELECT SUM(r.amount_minor) FROM saas_refunds r
-              WHERE r.payment_id = p.id AND r.status IN ('REQUESTED', 'COMPLETED')
-            ), 0) + ? <= p.amount_minor
+  let results: readonly D1QueryResultLike[];
+  try {
+    results = await db.batch<D1QueryResultLike>([
+      db
+        .prepare(`
+          INSERT INTO saas_refunds(
+            id, refund_number, operation_id, payment_id, invoice_id, owner_account_id, shop_id,
+            amount_minor, method, reason, status, created_at_ms
           )
-        RETURNING id
-      `)
-      .bind(refundId, refundNumber, cleanOpId, parsedAmount, normMethod, cleanReason, ts, paymentId, h, parsedAmount),
-    db
-      .prepare(`
-        INSERT INTO saas_audit_log(
-          id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-        )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REQUESTED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          AND EXISTS(SELECT 1 FROM saas_refunds WHERE id = ?)
-      `)
-      .bind(
-        auditId,
-        payment.owner_account_id,
-        payment.shop_id,
-        refundId,
-        JSON.stringify({ paymentId, amountMinor: parsedAmount, method: normMethod, reason: cleanReason }),
-        ts,
-        h,
-        refundId,
-      ),
-  ]);
+          SELECT ?, ?, ?, p.id, p.invoice_id, p.owner_account_id, p.shop_id, ?, ?, ?, 'REQUESTED', ?
+          FROM saas_payments p
+          WHERE p.id = ? AND p.status = 'APPROVED'
+            AND ${ADMIN_EXISTS_SQL}
+            AND (
+              COALESCE((
+                SELECT SUM(r.amount_minor) FROM saas_refunds r
+                WHERE r.payment_id = p.id AND r.status IN ('REQUESTED', 'COMPLETED')
+              ), 0) + ? <= p.amount_minor
+            )
+          RETURNING id
+        `)
+        .bind(refundId, refundNumber, cleanOpId, parsedAmount, normMethod, cleanReason, ts, paymentId, h, parsedAmount),
+      db
+        .prepare(`
+          INSERT INTO saas_audit_log(
+            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+          )
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REQUESTED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            AND EXISTS(SELECT 1 FROM saas_refunds WHERE id = ?)
+        `)
+        .bind(
+          auditId,
+          payment.owner_account_id,
+          payment.shop_id,
+          refundId,
+          JSON.stringify({ paymentId, amountMinor: parsedAmount, method: normMethod, reason: cleanReason }),
+          ts,
+          h,
+          refundId,
+        ),
+    ]);
+  } catch (err: unknown) {
+    if (isUniqueConstraintError(err) && cleanOpId) {
+      const existing = await db
+        .prepare('SELECT * FROM saas_refunds WHERE operation_id = ? LIMIT 1')
+        .bind(cleanOpId)
+        .first<RefundRow>();
+      if (existing) {
+        return { status: 'created', idempotentReplay: true, refund: mapRefundRow(existing) };
+      }
+    }
+    throw err;
+  }
 
   if (results[0]?.results?.length !== 1) {
     return {
@@ -2192,7 +2425,7 @@ export async function processSaasRefund(
   return { status: 'ok', refundId: refund.id, refundStatus: nextStatus, auditId };
 }
 
-/** 12. Append-Only SMS Credit Ledger: list & adjust (with SQL non-negative balance guard). */
+/** 12. Append-Only SMS Credit Ledger: list & adjust (with SQL commit-order non-negative balance guard). */
 export async function listSaasSmsLedger(
   db: D1DatabaseLike | null | undefined,
   sessionToken: unknown,
@@ -2203,17 +2436,21 @@ export async function listSaasSmsLedger(
   if (!admin) return { status: 'denied' };
 
   const safeLimit = parseSafeLimit(limit, 50, 200);
-  const resolvedOwner =
-    isUuid(ownerAccountId) || isUuid(shopId)
-      ? await resolveOwnerAccountId(db, ownerAccountId, shopId)
-      : null;
+  let resolvedOwner: string | null = null;
+  if (isUuid(ownerAccountId) || isUuid(shopId)) {
+    const resolved = await resolveOwnerAccountId(db, ownerAccountId, shopId);
+    if (resolved.mismatch) {
+      return { status: 'invalid', code: 'SHOP_OWNER_MISMATCH', message: 'shopId does not belong to ownerAccountId.' };
+    }
+    resolvedOwner = resolved.ownerAccountId;
+  }
 
   const entriesRes = resolvedOwner
     ? await db
         .prepare(`
           SELECT * FROM saas_sms_ledger
           WHERE owner_account_id = ?
-          ORDER BY created_at_ms DESC, rowid DESC
+          ORDER BY rowid DESC
           LIMIT ?
         `)
         .bind(resolvedOwner, safeLimit)
@@ -2221,7 +2458,7 @@ export async function listSaasSmsLedger(
     : await db
         .prepare(`
           SELECT * FROM saas_sms_ledger
-          ORDER BY created_at_ms DESC, rowid DESC
+          ORDER BY rowid DESC
           LIMIT ?
         `)
         .bind(safeLimit)
@@ -2229,16 +2466,15 @@ export async function listSaasSmsLedger(
 
   let balance = 0;
   if (resolvedOwner) {
-    const latest = await db
+    const sumRow = await db
       .prepare(`
-        SELECT balance_after FROM saas_sms_ledger
+        SELECT COALESCE(SUM(delta_credits), 0) AS balance
+        FROM saas_sms_ledger
         WHERE owner_account_id = ?
-        ORDER BY created_at_ms DESC, rowid DESC
-        LIMIT 1
       `)
       .bind(resolvedOwner)
-      .first<{ readonly balance_after?: number }>();
-    balance = Number(latest?.balance_after ?? 0);
+      .first<{ readonly balance?: number }>();
+    balance = Number(sumRow?.balance ?? 0);
   }
 
   return {
@@ -2292,9 +2528,17 @@ export async function adjustSaasSmsCredits(
     }
   }
 
-  const resolvedOwner = await resolveOwnerAccountId(db, ownerAccountId, shopId);
-  if (!resolvedOwner) return { status: 'not-found', message: 'Owner account not found.' };
   const resolvedShop = isUuid(shopId) ? shopId : null;
+  if (shopId !== null && shopId !== undefined && shopId !== '' && !resolvedShop) {
+    return { status: 'invalid', message: 'shopId must be a valid UUID.' };
+  }
+  const resolved = await resolveOwnerAccountId(db, ownerAccountId, resolvedShop);
+  if (resolved.mismatch) {
+    return { status: 'invalid', code: 'SHOP_OWNER_MISMATCH', message: 'shopId does not belong to ownerAccountId.' };
+  }
+  const resolvedOwner = resolved.ownerAccountId;
+  if (!resolvedOwner) return { status: 'not-found', message: 'Owner account not found.' };
+
   const parsedDelta = parseIntInRange(deltaCredits, -1_000_000, 1_000_000);
   const normKind = typeof kind === 'string' ? kind.trim().toUpperCase() : '';
   const cleanRef = cleanText(referenceId, 0, 128);
@@ -2313,70 +2557,83 @@ export async function adjustSaasSmsCredits(
   const auditId = crypto.randomUUID();
   const h = admin.sessionHash;
 
-  const results = await db.batch<D1QueryResultLike>([
-    db
-      .prepare(`
-        INSERT INTO saas_sms_ledger(
-          id, operation_id, owner_account_id, shop_id, delta_credits, balance_after,
-          kind, reference_id, note, actor_id, created_at_ms
-        )
-        SELECT
-          ?, ?, ?, ?, ?,
-          COALESCE((
-            SELECT balance_after FROM saas_sms_ledger
-            WHERE owner_account_id = ?
-            ORDER BY created_at_ms DESC, rowid DESC
-            LIMIT 1
-          ), 0) + ?,
-          ?, ?, ?, f.subject, ?
-        ${CURRENT_PLATFORM_ADMIN_FROM}
-          AND EXISTS(SELECT 1 FROM saas_owner_accounts WHERE owner_account_id = ?)
-          AND (
-            COALESCE((
-              SELECT balance_after FROM saas_sms_ledger
-              WHERE owner_account_id = ?
-              ORDER BY created_at_ms DESC, rowid DESC
-              LIMIT 1
-            ), 0) + ? >= 0
+  let results: readonly D1QueryResultLike[];
+  try {
+    results = await db.batch<D1QueryResultLike>([
+      db
+        .prepare(`
+          INSERT INTO saas_sms_ledger(
+            id, operation_id, owner_account_id, shop_id, delta_credits, balance_after,
+            kind, reference_id, note, actor_id, created_at_ms
           )
-        RETURNING id, balance_after
-      `)
-      .bind(
-        entryId,
-        cleanOpId,
-        resolvedOwner,
-        resolvedShop,
-        parsedDelta,
-        resolvedOwner,
-        parsedDelta,
-        normKind,
-        cleanRef,
-        cleanNote,
-        ts,
-        h,
-        resolvedOwner,
-        resolvedOwner,
-        parsedDelta,
-      ),
-    db
-      .prepare(`
-        INSERT INTO saas_audit_log(
-          id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-        )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SMS_CREDITS_ADJUSTED', 'SMS_LEDGER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          AND EXISTS(SELECT 1 FROM saas_sms_ledger WHERE id = ?)
-      `)
-      .bind(
-        auditId,
-        resolvedOwner,
-        resolvedShop,
-        entryId,
-        JSON.stringify({ deltaCredits: parsedDelta, kind: normKind, referenceId: cleanRef, note: cleanNote }),
-        ts,
-        h,
-        entryId,
-      ),
-  ]);
+          SELECT
+            ?, ?, ?, ?, ?,
+            COALESCE((SELECT SUM(delta_credits) FROM saas_sms_ledger WHERE owner_account_id = ?), 0) + ?,
+            ?, ?, ?, f.subject, ?
+          ${CURRENT_PLATFORM_ADMIN_FROM}
+            AND EXISTS(SELECT 1 FROM saas_owner_accounts WHERE owner_account_id = ?)
+            AND (? IS NULL OR EXISTS(SELECT 1 FROM saas_shop_billing_state WHERE shop_id = ? AND owner_account_id = ?))
+            AND (
+              COALESCE((SELECT SUM(delta_credits) FROM saas_sms_ledger WHERE owner_account_id = ?), 0) + ? >= 0
+            )
+          RETURNING id, balance_after
+        `)
+        .bind(
+          entryId,
+          cleanOpId,
+          resolvedOwner,
+          resolvedShop,
+          parsedDelta,
+          resolvedOwner,
+          parsedDelta,
+          normKind,
+          cleanRef,
+          cleanNote,
+          ts,
+          h,
+          resolvedOwner,
+          resolvedShop,
+          resolvedShop,
+          resolvedOwner,
+          resolvedOwner,
+          parsedDelta,
+        ),
+      db
+        .prepare(`
+          INSERT INTO saas_audit_log(
+            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+          )
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'SMS_CREDITS_ADJUSTED', 'SMS_LEDGER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            AND EXISTS(SELECT 1 FROM saas_sms_ledger WHERE id = ?)
+        `)
+        .bind(
+          auditId,
+          resolvedOwner,
+          resolvedShop,
+          entryId,
+          JSON.stringify({ deltaCredits: parsedDelta, kind: normKind, referenceId: cleanRef, note: cleanNote }),
+          ts,
+          h,
+          entryId,
+        ),
+    ]);
+  } catch (err: unknown) {
+    if (isUniqueConstraintError(err) && cleanOpId) {
+      const existing = await db
+        .prepare('SELECT * FROM saas_sms_ledger WHERE operation_id = ? LIMIT 1')
+        .bind(cleanOpId)
+        .first<SmsLedgerRow>();
+      if (existing) {
+        return {
+          status: 'ok',
+          idempotentReplay: true,
+          balanceAfter: Number(existing.balance_after),
+          entry: mapSmsRow(existing),
+        };
+      }
+    }
+    throw err;
+  }
 
   const inserted = results[0]?.results?.[0] as { readonly id?: string; readonly balance_after?: number } | undefined;
   if (!inserted?.id) {

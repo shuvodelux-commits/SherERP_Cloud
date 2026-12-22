@@ -215,9 +215,21 @@ export function safeJsonParse<T>(raw: unknown, fallback: T): T {
   }
 }
 
+export function normalizeTrxId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toUpperCase();
+  if (!TRX_ID_RE.test(normalized)) return null;
+  return normalized;
+}
+
 export function isUniqueConstraintError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   return /UNIQUE constraint failed/i.test(msg);
+}
+
+export function isOperationIdUniqueError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /UNIQUE constraint failed:\s*[a-z0-9_]+\.operation_id\b/i.test(msg);
 }
 
 export function validateFeatureList(raw: unknown): string[] | null {

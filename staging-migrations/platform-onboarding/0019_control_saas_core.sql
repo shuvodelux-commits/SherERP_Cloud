@@ -216,7 +216,8 @@ CREATE TABLE IF NOT EXISTS saas_offers (
   redemptions_count INTEGER NOT NULL DEFAULT 0 CHECK(redemptions_count >= 0),
   status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('DRAFT', 'ACTIVE', 'PAUSED', 'ENDED')),
   created_at_ms INTEGER NOT NULL CHECK(created_at_ms > 0),
-  updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms > 0)
+  updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms > 0),
+  CHECK(max_redemptions IS NULL OR redemptions_count <= max_redemptions)
 ) STRICT;
 -- next statement
 
@@ -250,7 +251,7 @@ CREATE INDEX IF NOT EXISTS idx_saas_invoices_status_created
   ON saas_invoices(status, created_at_ms DESC);
 -- next statement
 
--- 9. SaaS Payments (partial unique index allows rejected TrxID re-submission)
+-- 9. SaaS Payments (uppercase normalized trx_id + NOCASE partial unique index allows rejected TrxID re-submission)
 CREATE TABLE IF NOT EXISTS saas_payments (
   id TEXT PRIMARY KEY CHECK(length(id) = 36),
   payment_number TEXT NOT NULL UNIQUE,
@@ -260,7 +261,7 @@ CREATE TABLE IF NOT EXISTS saas_payments (
   shop_id TEXT REFERENCES platform_shop_reservations(shop_id) ON DELETE RESTRICT,
   method TEXT NOT NULL CHECK(method IN ('BKASH', 'NAGAD', 'ROCKET', 'BANK', 'MANUAL')),
   sender_number TEXT NOT NULL DEFAULT '',
-  trx_id TEXT NOT NULL CHECK(length(trim(trx_id)) BETWEEN 3 AND 80),
+  trx_id TEXT NOT NULL CHECK(length(trim(trx_id)) BETWEEN 3 AND 80 AND trx_id = upper(trim(trx_id))),
   amount_minor INTEGER NOT NULL CHECK(amount_minor > 0),
   reference_note TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK(status IN ('VERIFICATION_PENDING', 'APPROVED', 'REJECTED')),
@@ -271,7 +272,7 @@ CREATE TABLE IF NOT EXISTS saas_payments (
 ) STRICT;
 -- next statement
 CREATE UNIQUE INDEX IF NOT EXISTS idx_saas_payments_method_trx_active
-  ON saas_payments(method, trx_id)
+  ON saas_payments(method, trx_id COLLATE NOCASE)
   WHERE status <> 'REJECTED';
 -- next statement
 CREATE INDEX IF NOT EXISTS idx_saas_payments_status_created
@@ -456,6 +457,19 @@ CREATE INDEX IF NOT EXISTS idx_saas_support_sessions_shop_start
 CREATE INDEX IF NOT EXISTS idx_saas_support_sessions_active
   ON saas_support_sessions(ended_at_ms, expires_at_ms);
 -- next statement
+CREATE UNIQUE INDEX IF NOT EXISTS idx_saas_support_sessions_totp_step
+  ON saas_support_sessions(actor_subject, totp_otp_step)
+  WHERE totp_otp_step IS NOT NULL;
+-- next statement
+CREATE TABLE IF NOT EXISTS saas_support_totp_attempts (
+  attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id) = 36),
+  admin_session_hash TEXT NOT NULL CHECK(length(admin_session_hash) = 64),
+  attempted_at_ms INTEGER NOT NULL CHECK(attempted_at_ms > 0)
+) STRICT;
+-- next statement
+CREATE INDEX IF NOT EXISTS idx_saas_support_totp_attempts_session_time
+  ON saas_support_totp_attempts(admin_session_hash, attempted_at_ms DESC);
+-- next statement
 CREATE TABLE IF NOT EXISTS saas_support_session_events (
   event_id TEXT PRIMARY KEY CHECK(length(event_id) = 36),
   session_id TEXT NOT NULL REFERENCES saas_support_sessions(session_id) ON DELETE RESTRICT,
@@ -515,7 +529,8 @@ BEGIN
 END;
 -- next statement
 
--- 17. Safe Row-Preserving Rebuild of platform_shop_feature_grants & events
+-- 17. Lossless Row-Preserving Rebuild of platform_shop_feature_grants & events (widens feature_key CHECK; 100% lossless on re-apply)
+--     Per-shop usage quota state and quota event metadata live in additive IF NOT EXISTS tables below so re-running 0019 never drops quota counters.
 DROP TABLE IF EXISTS platform_shop_feature_grants_v19;
 -- next statement
 CREATE TABLE platform_shop_feature_grants_v19 (
@@ -529,10 +544,6 @@ CREATE TABLE platform_shop_feature_grants_v19 (
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
   grant_type TEXT NOT NULL DEFAULT 'GRANT' CHECK(grant_type IN ('GRANT', 'TRIAL', 'PLAN')),
   expires_at_ms INTEGER CHECK(expires_at_ms IS NULL OR expires_at_ms > 0),
-  usage_limit INTEGER CHECK(usage_limit IS NULL OR usage_limit >= 0),
-  usage_used INTEGER NOT NULL DEFAULT 0 CHECK(usage_used >= 0),
-  usage_period TEXT NOT NULL DEFAULT 'NONE' CHECK(usage_period IN ('NONE', 'LIFETIME', 'MONTHLY', 'DAILY')),
-  usage_period_key TEXT NOT NULL DEFAULT '' CHECK(length(usage_period_key) <= 16),
   reason TEXT NOT NULL DEFAULT '' CHECK(length(reason) <= 250),
   granted_by TEXT NOT NULL CHECK(length(trim(granted_by)) BETWEEN 1 AND 255),
   updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms > 0),
@@ -566,8 +577,6 @@ CREATE TABLE platform_shop_feature_grant_events_v19 (
   action TEXT NOT NULL CHECK(action IN ('GRANT', 'REVOKE')),
   grant_type TEXT NOT NULL DEFAULT 'GRANT' CHECK(grant_type IN ('GRANT', 'TRIAL', 'PLAN')),
   expires_at_ms INTEGER CHECK(expires_at_ms IS NULL OR expires_at_ms > 0),
-  usage_limit INTEGER CHECK(usage_limit IS NULL OR usage_limit >= 0),
-  usage_period TEXT NOT NULL DEFAULT 'NONE' CHECK(usage_period IN ('NONE', 'LIFETIME', 'MONTHLY', 'DAILY')),
   actor_subject TEXT NOT NULL CHECK(length(trim(actor_subject)) BETWEEN 1 AND 255),
   reason TEXT NOT NULL DEFAULT '' CHECK(length(reason) <= 250),
   created_at_ms INTEGER NOT NULL CHECK(created_at_ms > 0)
@@ -596,6 +605,56 @@ CREATE TRIGGER IF NOT EXISTS platform_shop_feature_grant_events_no_delete
 BEFORE DELETE ON platform_shop_feature_grant_events
 BEGIN
   SELECT RAISE(ABORT, 'shop feature grant audit is immutable');
+END;
+-- next statement
+CREATE TABLE IF NOT EXISTS saas_shop_feature_quotas (
+  shop_id TEXT NOT NULL REFERENCES platform_shop_reservations(shop_id) ON DELETE RESTRICT,
+  feature_key TEXT NOT NULL CHECK(
+    length(feature_key) BETWEEN 3 AND 64
+    AND feature_key = lower(feature_key)
+    AND feature_key LIKE '%.%'
+    AND feature_key NOT GLOB '*[^a-z0-9._]*'
+  ),
+  usage_limit INTEGER CHECK(usage_limit IS NULL OR usage_limit >= 0),
+  usage_used INTEGER NOT NULL DEFAULT 0 CHECK(usage_used >= 0),
+  usage_period TEXT NOT NULL DEFAULT 'NONE' CHECK(usage_period IN ('NONE', 'LIFETIME', 'MONTHLY', 'DAILY')),
+  usage_period_key TEXT NOT NULL DEFAULT '' CHECK(length(usage_period_key) <= 16),
+  updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms > 0),
+  PRIMARY KEY (shop_id, feature_key)
+) STRICT;
+-- next statement
+CREATE INDEX IF NOT EXISTS idx_saas_shop_feature_quotas_feature
+  ON saas_shop_feature_quotas(feature_key, usage_period);
+-- next statement
+CREATE TABLE IF NOT EXISTS saas_shop_feature_quota_events (
+  event_id TEXT PRIMARY KEY CHECK(length(event_id) = 36),
+  shop_id TEXT NOT NULL REFERENCES platform_shop_reservations(shop_id) ON DELETE RESTRICT,
+  feature_key TEXT NOT NULL CHECK(
+    length(feature_key) BETWEEN 3 AND 64
+    AND feature_key = lower(feature_key)
+    AND feature_key LIKE '%.%'
+    AND feature_key NOT GLOB '*[^a-z0-9._]*'
+  ),
+  action TEXT NOT NULL CHECK(action IN ('GRANT', 'REVOKE')),
+  usage_limit INTEGER CHECK(usage_limit IS NULL OR usage_limit >= 0),
+  usage_period TEXT NOT NULL DEFAULT 'NONE' CHECK(usage_period IN ('NONE', 'LIFETIME', 'MONTHLY', 'DAILY')),
+  actor_subject TEXT NOT NULL CHECK(length(trim(actor_subject)) BETWEEN 1 AND 255),
+  created_at_ms INTEGER NOT NULL CHECK(created_at_ms > 0)
+) STRICT;
+-- next statement
+CREATE INDEX IF NOT EXISTS idx_saas_shop_feature_quota_events_shop
+  ON saas_shop_feature_quota_events(shop_id, created_at_ms DESC);
+-- next statement
+CREATE TRIGGER IF NOT EXISTS saas_shop_feature_quota_events_no_update
+BEFORE UPDATE ON saas_shop_feature_quota_events
+BEGIN
+  SELECT RAISE(ABORT, 'shop feature quota audit is immutable');
+END;
+-- next statement
+CREATE TRIGGER IF NOT EXISTS saas_shop_feature_quota_events_no_delete
+BEFORE DELETE ON saas_shop_feature_quota_events
+BEGIN
+  SELECT RAISE(ABORT, 'shop feature quota audit is immutable');
 END;
 -- next statement
 

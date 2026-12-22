@@ -33,6 +33,7 @@ import {
   SUPPORT_SESSION_MAX_MS,
   TOTP_CODE_RE,
   cleanText,
+  isUniqueConstraintError,
   isUuid,
   parseIntInRange,
   parseSafeLimit,
@@ -329,6 +330,31 @@ export async function startSaasSupportSession(
     if (!cleanReason) {
       return { status: 'invalid', message: 'Emergency override reason (8–250 chars) is required.' };
     }
+
+    // Record attempt atomically bounded to max 5 attempts per 60s window for this admin session
+    const attemptId = crypto.randomUUID();
+    const attemptRow = await db
+      .prepare(`
+        INSERT INTO saas_support_totp_attempts(attempt_id, admin_session_hash, attempted_at_ms)
+        SELECT ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          AND (
+            SELECT COUNT(*) FROM saas_support_totp_attempts
+            WHERE admin_session_hash = ? AND attempted_at_ms > ? - 60000
+          ) < 5
+        RETURNING attempt_id
+      `)
+      .bind(attemptId, h, ts, h, h, ts)
+      .first<{ readonly attempt_id?: string }>();
+    if (!attemptRow?.attempt_id) {
+      const stillAdmin = await requirePlatformSaasAdmin(db, sessionToken);
+      if (!stillAdmin) return { status: 'denied' };
+      return {
+        status: 'rate-limited',
+        code: 'TOTP_RATE_LIMITED',
+        message: 'Too many TOTP override attempts. Try again in a minute.',
+      };
+    }
+
     if (typeof totpCode !== 'string' || !TOTP_CODE_RE.test(totpCode.trim())) {
       return { status: 'totp-denied', message: 'Valid 6-digit Super Admin TOTP code is required.' };
     }
@@ -339,64 +365,92 @@ export async function startSaasSupportSession(
     if (!secret) {
       return { status: 'totp-denied', message: 'Super Admin TOTP factor is unavailable.' };
     }
-    const matchedStep = await matchingStep(secret, totpCode.trim(), Math.floor(ts / 30_000));
+    const currentStep = Math.floor(ts / 30_000);
+    const matchedStep = await matchingStep(secret, totpCode.trim(), currentStep);
     if (matchedStep === null) {
       return { status: 'totp-denied', message: 'Invalid Super Admin TOTP verification code.' };
     }
 
-    const results = await db.batch<D1QueryResultLike>([
-      db
-        .prepare(`
-          INSERT INTO saas_support_sessions(
-            session_id, shop_id, request_id, access_mode, owner_visible,
-            actor_subject, admin_session_hash, reason, totp_otp_step,
-            started_at_ms, expires_at_ms, max_expires_at_ms, extensions_count, ended_at_ms
-          )
-          SELECT ?, ?, NULL, 'SUPER_ADMIN_TOTP_OVERRIDE', 0, f.subject, ?, ?, ?, ?, ?, ?, 0, NULL
-          ${CURRENT_PLATFORM_ADMIN_FROM}
-          RETURNING session_id
-        `)
-        .bind(sessionId, shopId, h, cleanReason, matchedStep, ts, expiresAtMs, maxExpiresAtMs, h),
-      db
-        .prepare(`
-          INSERT INTO saas_support_session_events(
-            event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
-          )
-          SELECT ?, ?, ?, 'START', 0, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-            AND EXISTS(SELECT 1 FROM saas_support_sessions WHERE session_id = ?)
-        `)
-        .bind(
-          eventId,
-          sessionId,
-          shopId,
-          JSON.stringify({ accessMode: 'SUPER_ADMIN_TOTP_OVERRIDE', expiresAtMs }),
-          ts,
-          h,
-          sessionId,
-        ),
-      db
-        .prepare(`
-          INSERT INTO saas_audit_log(
-            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-          )
-          SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_OVERRIDE_START', 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-            AND EXISTS(SELECT 1 FROM saas_support_sessions WHERE session_id = ?)
-          RETURNING id
-        `)
-        .bind(
-          auditId,
-          ownerAccountId,
-          shopId,
-          sessionId,
-          JSON.stringify({ reason: cleanReason, expiresAtMs, maxExpiresAtMs, totpVerified: true }),
-          ts,
-          h,
-          sessionId,
-        ),
-    ]);
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await db.batch<D1QueryResultLike>([
+        // Statement 0: atomic sentinel enforcing monotonic TOTP step anti-replay in [currentStep-1, currentStep]
+        db
+          .prepare(`
+            INSERT INTO saas_audit_log(
+              id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+            )
+            SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_OVERRIDE_START', 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+              AND ? BETWEEN ? AND ?
+              AND NOT EXISTS(
+                SELECT 1 FROM saas_support_sessions
+                WHERE actor_subject = f.subject AND totp_otp_step >= ?
+              )
+            RETURNING id
+          `)
+          .bind(
+            auditId,
+            ownerAccountId,
+            shopId,
+            sessionId,
+            JSON.stringify({ reason: cleanReason, expiresAtMs, maxExpiresAtMs, totpVerified: true }),
+            ts,
+            h,
+            matchedStep,
+            currentStep - 1,
+            currentStep,
+            matchedStep,
+          ),
+        db
+          .prepare(`
+            INSERT INTO saas_support_sessions(
+              session_id, shop_id, request_id, access_mode, owner_visible,
+              actor_subject, admin_session_hash, reason, totp_otp_step,
+              started_at_ms, expires_at_ms, max_expires_at_ms, extensions_count, ended_at_ms
+            )
+            SELECT ?, ?, NULL, 'SUPER_ADMIN_TOTP_OVERRIDE', 0, f.subject, ?, ?, ?, ?, ?, ?, 0, NULL
+            ${CURRENT_PLATFORM_ADMIN_FROM}
+              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+            RETURNING session_id
+          `)
+          .bind(sessionId, shopId, h, cleanReason, matchedStep, ts, expiresAtMs, maxExpiresAtMs, h, auditId),
+        db
+          .prepare(`
+            INSERT INTO saas_support_session_events(
+              event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
+            )
+            SELECT ?, ?, ?, 'START', 0, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+          `)
+          .bind(
+            eventId,
+            sessionId,
+            shopId,
+            JSON.stringify({ accessMode: 'SUPER_ADMIN_TOTP_OVERRIDE', expiresAtMs }),
+            ts,
+            h,
+            auditId,
+          ),
+      ]);
+    } catch (err: unknown) {
+      if (isUniqueConstraintError(err)) {
+        return {
+          status: 'totp-denied',
+          code: 'TOTP_CODE_REPLAYED',
+          message: 'This TOTP code has already been used. Wait for the next 30-second code.',
+        };
+      }
+      throw err;
+    }
 
-    if (results[0]?.results?.length !== 1 || results[2]?.results?.length !== 1) {
-      return { status: 'denied' };
+    if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
+      const stillAdmin = await requirePlatformSaasAdmin(db, sessionToken);
+      if (!stillAdmin) return { status: 'denied' };
+      return {
+        status: 'totp-denied',
+        code: 'TOTP_CODE_REPLAYED',
+        message: 'This TOTP code has already been used. Wait for the next 30-second code.',
+      };
     }
     return {
       status: 'started',
@@ -425,7 +479,7 @@ export async function startSaasSupportSession(
     return { status: 'invalid', message: 'Valid approved requestId is required for standard support access.' };
   }
 
-  // Block normal support sessions on security-frozen shops (require TOTP override instead)
+  // Preflight check for security-frozen shop (re-enforced atomically inside SQL Statement 0 below)
   const accessRow = await db
     .prepare('SELECT enabled FROM platform_shop_owner_access WHERE shop_id = ? LIMIT 1')
     .bind(shopId)
@@ -464,6 +518,10 @@ export async function startSaasSupportSession(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
         SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_SESSION_START', 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          AND NOT EXISTS(
+            SELECT 1 FROM platform_shop_owner_access oa
+            WHERE oa.shop_id = ? AND oa.enabled = 0
+          )
           AND EXISTS(
             SELECT 1 FROM saas_support_access_requests
             WHERE request_id = ? AND shop_id = ? AND status = 'APPROVED'
@@ -479,6 +537,7 @@ export async function startSaasSupportSession(
         JSON.stringify({ requestId, reason: sessionReason, expiresAtMs, maxExpiresAtMs }),
         ts,
         h,
+        shopId,
         requestId,
         shopId,
         ts,
@@ -526,6 +585,17 @@ export async function startSaasSupportSession(
   ]);
 
   if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1 || results[2]?.results?.length !== 1) {
+    const latestAccess = await db
+      .prepare('SELECT enabled FROM platform_shop_owner_access WHERE shop_id = ? LIMIT 1')
+      .bind(shopId)
+      .first<{ readonly enabled?: number }>();
+    if (latestAccess && Number(latestAccess.enabled) === 0) {
+      return {
+        status: 'conflict',
+        code: 'SHOP_SECURITY_FROZEN',
+        message: 'Shop is security-frozen; Super Admin TOTP override is required.',
+      };
+    }
     return { status: 'conflict', code: 'REQUEST_NOT_APPROVED', message: 'Approved support request could not be consumed.' };
   }
 
@@ -584,6 +654,39 @@ export async function extendSaasSupportSession(
     return { status: 'conflict', code: 'SUPPORT_SESSION_MAX_CAP', message: 'Support session has reached the maximum 60-minute cap.' };
   }
 
+  const isOwnerApproved = session.access_mode === 'OWNER_APPROVED';
+  if (isOwnerApproved) {
+    const accessRow = await db
+      .prepare('SELECT enabled FROM platform_shop_owner_access WHERE shop_id = ? LIMIT 1')
+      .bind(session.shop_id)
+      .first<{ readonly enabled?: number }>();
+    if (accessRow && Number(accessRow.enabled) === 0) {
+      return {
+        status: 'conflict',
+        code: 'SHOP_SECURITY_FROZEN',
+        message: 'Shop is security-frozen; owner-approved support session cannot be extended.',
+      };
+    }
+    if (!session.request_id) {
+      return {
+        status: 'conflict',
+        code: 'REQUEST_REVOKED',
+        message: 'Linked support request is missing or revoked.',
+      };
+    }
+    const reqRow = await db
+      .prepare('SELECT status, revoked_at_ms FROM saas_support_access_requests WHERE request_id = ? AND shop_id = ? LIMIT 1')
+      .bind(session.request_id, session.shop_id)
+      .first<{ readonly status?: string; readonly revoked_at_ms?: number | null }>();
+    if (!reqRow || reqRow.status === 'REVOKED' || reqRow.revoked_at_ms != null) {
+      return {
+        status: 'conflict',
+        code: 'REQUEST_REVOKED',
+        message: 'Owner revoked support access; session cannot be extended.',
+      };
+    }
+  }
+
   const addMs = parsedMin * 60 * 1000;
   const currentExtCount = Number(session.extensions_count);
   const expectedNewExpiry = Math.min(Number(session.expires_at_ms) + addMs, Number(session.max_expires_at_ms));
@@ -598,6 +701,35 @@ export async function extendSaasSupportSession(
     .first<{ readonly owner_account_id?: string }>();
   const ownerAccountId = billing?.owner_account_id ?? null;
 
+  const ownerApprovedSqlGuards = isOwnerApproved
+    ? `AND NOT EXISTS(
+         SELECT 1 FROM platform_shop_owner_access oa
+         WHERE oa.shop_id = ? AND oa.enabled = 0
+       )
+       AND EXISTS(
+         SELECT 1 FROM saas_support_access_requests r
+         WHERE r.request_id = ? AND r.shop_id = ?
+           AND r.status <> 'REVOKED' AND r.revoked_at_ms IS NULL
+       )`
+    : '';
+  const extendSentinelBinds: unknown[] = [
+    auditId,
+    ownerAccountId,
+    session.shop_id,
+    ownerVisible === 1 ? 'SUPPORT_SESSION_EXTEND' : 'SUPPORT_OVERRIDE_EXTEND',
+    sessionId,
+    JSON.stringify({ addMinutes: parsedMin, newExpiresAtMs: expectedNewExpiry }),
+    ts,
+    h,
+    sessionId,
+    ts,
+    h,
+    currentExtCount,
+  ];
+  if (isOwnerApproved) {
+    extendSentinelBinds.push(session.shop_id, session.request_id, session.shop_id);
+  }
+
   const results = await db.batch<D1QueryResultLike>([
     db
       .prepare(`
@@ -611,22 +743,10 @@ export async function extendSaasSupportSession(
               AND expires_at_ms < max_expires_at_ms AND admin_session_hash = ?
               AND extensions_count = ?
           )
+          ${ownerApprovedSqlGuards}
         RETURNING id
       `)
-      .bind(
-        auditId,
-        ownerAccountId,
-        session.shop_id,
-        ownerVisible === 1 ? 'SUPPORT_SESSION_EXTEND' : 'SUPPORT_OVERRIDE_EXTEND',
-        sessionId,
-        JSON.stringify({ addMinutes: parsedMin, newExpiresAtMs: expectedNewExpiry }),
-        ts,
-        h,
-        sessionId,
-        ts,
-        h,
-        currentExtCount,
-      ),
+      .bind(...extendSentinelBinds),
     db
       .prepare(`
         UPDATE saas_support_sessions
