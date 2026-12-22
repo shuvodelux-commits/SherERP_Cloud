@@ -20,12 +20,12 @@ import {issuePlatformOwnerInvitation} from './auth/platform-owner-invitations.ts
 
 import {listLocalProvisioning,readLocalProvisioning,resumeLocalProvisioning,startLocalProvisioning} from './auth/port-p4-local-provisioning.js';
 import {hostedShopServiceEnabled,hostedShopOperation,readHostedShopSetup,listHostedShopSetups}
-  from './auth/m03-hosted-shop-service-bridge.js';
+  from './auth/m03-hosted-shop-service-bridge.ts';
 import {approvePlatformOwnerGmail} from './auth/platform-owner-gmail-approvals.ts';
 import {handleLocalSupportHttpRequest} from './modules/m03-local-support-http-contract.ts';
-import {hostedSupportRequest} from './auth/m03-hosted-support.js';
+import {hostedSupportRequest} from './auth/m03-hosted-support.ts';
 import {activeAdminSupportVisit,readSupportErpData,SUPPORT_ERP_PREFIX}
-  from './auth/m03-hosted-support-erp.js';
+  from './auth/m03-hosted-support-erp.ts';
 
 const SETUP_COOKIE='__Host-shererp-platform-setup';
 const CHALLENGE_COOKIE='__Host-shererp-platform-challenge';

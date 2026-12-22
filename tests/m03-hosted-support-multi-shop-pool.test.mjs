@@ -13,12 +13,12 @@ import { createOwnerProduct } from '../src/db/m03-owner-product-create.ts';
 import {
   hostedSupportEnabled,
   resolveVerifiedSupportShopScope,
-} from '../src/auth/m03-hosted-support-scope.js';
-import { hostedSupportRequest } from '../src/auth/m03-hosted-support.js';
+} from '../src/auth/m03-hosted-support-scope.ts';
+import { hostedSupportRequest } from '../src/auth/m03-hosted-support.ts';
 import {
   activeAdminSupportVisit,
   readSupportErpData,
-} from '../src/auth/m03-hosted-support-erp.js';
+} from '../src/auth/m03-hosted-support-erp.ts';
 
 const OWNER_ORIGIN = 'https://owner.example.test';
 const ADMIN_ORIGIN = 'https://admin.example.test';

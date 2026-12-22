@@ -10,12 +10,34 @@
  * `shop_identity` row (`shop_id`, `database_id`, `database_marker`) inside the
  * resolved Shop D1 so a swapped or misconfigured D1 binding fails closed.
  */
-import { verifiedPreboundPilot } from './m03-hosted-prebound-pilot.js';
+import type { D1DatabaseLike, OwnerWorkerEnv } from '../types/worker-env.js';
+import { verifiedPreboundPilot } from './m03-hosted-prebound-pilot.ts';
+
+export interface VerifiedSupportShopScope {
+  readonly shopId: string;
+  readonly databaseId: string;
+  readonly databaseMarker: string;
+  readonly shopDb: D1DatabaseLike;
+  readonly bindingKey: string;
+}
+
+interface ReadySupportShopRow {
+  readonly shopId: string;
+  readonly databaseId: string;
+  readonly databaseMarker: string;
+  readonly bindingKey?: string | null;
+}
+
+interface ShopIdentityRow {
+  readonly shop_id?: string | null;
+  readonly database_id?: string | null;
+  readonly database_marker?: string | null;
+}
 
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 
-export function hostedSupportEnabled(env) {
+export function hostedSupportEnabled(env: Partial<OwnerWorkerEnv> | null | undefined): boolean {
   if (
     env?.PLATFORM_HOSTED_SUPPORT_ENABLED !== 'true' ||
     typeof env?.CONTROL_DB?.prepare !== 'function'
@@ -31,28 +53,41 @@ export function hostedSupportEnabled(env) {
   return pilotMode || poolMode;
 }
 
-async function verifyPhysicalIdentity(shopDb, expected) {
-  if (typeof shopDb?.prepare !== 'function') return false;
+async function verifyPhysicalIdentity(
+  shopDb: unknown,
+  expected: ReadySupportShopRow,
+): Promise<boolean> {
+  const candidate = shopDb as D1DatabaseLike | null | undefined;
+  if (typeof candidate?.prepare !== 'function') return false;
   try {
-    const row = await shopDb
+    const row = await candidate
       .prepare('SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1')
-      .first();
-    return (
-      row?.shop_id === expected.shopId &&
-      row?.database_id === expected.databaseId &&
-      row?.database_marker === expected.databaseMarker
+      .first<ShopIdentityRow>();
+    return Boolean(
+      row &&
+        row.shop_id === expected.shopId &&
+        row.database_id === expected.databaseId &&
+        row.database_marker === expected.databaseMarker,
     );
   } catch {
     return false;
   }
 }
 
-export async function resolveVerifiedSupportShopScope(env, shopId) {
-  if (!hostedSupportEnabled(env) || typeof shopId !== 'string' || !UUID_RE.test(shopId)) {
+export async function resolveVerifiedSupportShopScope(
+  env: Partial<OwnerWorkerEnv> | null | undefined,
+  shopId: unknown,
+): Promise<VerifiedSupportShopScope | null> {
+  if (
+    !hostedSupportEnabled(env) ||
+    !env?.CONTROL_DB ||
+    typeof shopId !== 'string' ||
+    !UUID_RE.test(shopId)
+  ) {
     return null;
   }
 
-  let row;
+  let row: ReadySupportShopRow | null;
   try {
     row = await env.CONTROL_DB.prepare(`
       SELECT p.shop_id AS shopId,
@@ -69,7 +104,7 @@ export async function resolveVerifiedSupportShopScope(env, shopId) {
       LIMIT 1
     `)
       .bind(shopId)
-      .first();
+      .first<ReadySupportShopRow>();
   } catch {
     return null;
   }
@@ -84,7 +119,7 @@ export async function resolveVerifiedSupportShopScope(env, shopId) {
         shopId: row.shopId,
         databaseId: row.databaseId,
         databaseMarker: row.databaseMarker,
-        shopDb: poolDb,
+        shopDb: poolDb as D1DatabaseLike,
         bindingKey,
       };
     }

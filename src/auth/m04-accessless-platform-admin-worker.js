@@ -1,5 +1,5 @@
 import {browserSetupConfigured} from './browser-first-admin-setup.ts';
-import {attachHostedPilot} from './m03-hosted-prebound-pilot.js';
+import {attachHostedPilot} from './m03-hosted-prebound-pilot.ts';
 import platformAuth from '../m03-private-platform-auth-worker.js';
 import {hashOpaqueSessionToken} from './session-token.ts';
 import html from '../../frontend/platform-auth/index.html';
