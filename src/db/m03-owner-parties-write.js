@@ -4,9 +4,9 @@
  * Preserves immutable party_id and source IDs, SQL-time shop_identity + shop_owner_write_grant
  * checks, idempotent operation_id receipts, and zero changes to party_legacy_links.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
 import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { PARTY_ROLES, readOwnerPartyDetail } from './m03-owner-parties-read.js';
 import { recordOwnerSupplierOpening } from './m03-owner-supplier-create.js';
 import { addOwnerFinanceTransaction } from './m03-owner-expense-finance.js';

@@ -30,7 +30,7 @@ import {
   trustedShop,
   type TrustedStaffShopScope,
 } from './m04-shop-staff-session-scope.ts';
-import { nextOwnerRecordId } from '../db/m03-owner-record-id.js';
+import { nextOwnerRecordId } from '../db/m03-owner-record-id.ts';
 
 export interface StaffInviteOptions {
   readonly token?: unknown;

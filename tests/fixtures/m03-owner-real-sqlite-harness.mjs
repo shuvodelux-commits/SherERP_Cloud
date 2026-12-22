@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../../src/db/m03-owner-ready-shop-migrations.js';
-import { publishOwnerWriteGrant } from '../../src/db/shop-owner-write-grant.js';
+import { publishOwnerWriteGrant } from '../../src/db/shop-owner-write-grant.ts';
 
 export const OWNER_WRITE_OVERLAY_MIGRATIONS = Object.freeze([
   'staging-migrations/shop-owner-write/0010_owner_supplier_cash_pay.sql',

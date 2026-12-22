@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.js';
-import { createOwnerCustomer } from '../src/db/m03-owner-customer.js';
+import { createOwnerCustomer } from '../src/db/m03-owner-customer.ts';
 import { receiveOwnerCustomerPayment } from '../src/db/m03-owner-party-counter.js';
 import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.js';
 import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
@@ -12,7 +12,7 @@ import { readOwnerPartiesDirectory, readOwnerPartyDetail, readOwnerPartyRoleLedg
 import { createOwnerParty, updateOwnerParty, searchOwnerPartyMatches } from '../src/db/m03-owner-parties-write.js';
 import { registerOwnerPartiesRoutes } from '../src/modules/m03-owner-parties-routes.ts';
 import { normalizePartyDirectory } from '../src/ui/hisabiq/party-workspace.mjs';
-import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.js';
+import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.ts';
 
 const TODAY = dhakaTodayIso();
 

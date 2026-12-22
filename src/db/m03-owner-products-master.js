@@ -3,8 +3,8 @@
  * Categories/Units, Stock Lots & Chronological Stock History D1 adapter.
  * All mutations enforce SQL-time shop_identity + shop_owner_write_grant authority.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { createOwnerProduct } from './m03-owner-product-create.js';
 import { normalizeOwnerTileSpec } from '../modules/m05-owner-tile-calculator.ts';
 import {

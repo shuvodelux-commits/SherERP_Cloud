@@ -24,7 +24,7 @@ import {
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
 } from '../../src/db/m03-owner-returns-edits.js';
-import { updateOwnerSettings } from '../../src/db/m03-owner-settings.js';
+import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 import { projectStockReport } from '../../src/modules/stock-report-read.js';
 

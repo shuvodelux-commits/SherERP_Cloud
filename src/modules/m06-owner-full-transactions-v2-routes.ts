@@ -17,7 +17,7 @@ import {
   voidOwnerSaleV2,
 } from '../db/m03-owner-full-transactions-v2.js';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
-import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.js';
+import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface TxWriteResult {
   readonly status?: string;

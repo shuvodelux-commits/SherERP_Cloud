@@ -56,7 +56,7 @@ import {
   createOwnerCheque,
   transitionOwnerChequeStatus,
 } from '../../src/db/m08-owner-cheques.js';
-import { updateOwnerSettings } from '../../src/db/m03-owner-settings.js';
+import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 import { projectSalesReport } from '../../src/modules/sales-report-read.js';
 import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';

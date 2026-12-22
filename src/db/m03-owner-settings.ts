@@ -1,9 +1,13 @@
 /**
- * M03 Owner Shop D1 Settings & Invoice Design adapter.
+ * M03 Owner Shop D1 Settings & Invoice Design adapter (M13-DB1 TypeScript).
  * Reuses M09 source-faithful projections and update preflight, guarded by
  * SQL-time shop_identity + shop_owner_write_grant authority.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
+import type { D1DatabaseLike, D1QueryResultLike } from '../types/worker-env.js';
+import {
+  resolveOwnerOrStaffAuthContext,
+  type OwnerOrStaffWriteScopeLike,
+} from './m03-owner-sql-auth.ts';
 import {
   projectSettingsBootstrap,
   projectInvoiceDesignBootstrap,
@@ -12,9 +16,80 @@ import { planSettingsUpdate } from '../modules/settings-update-preflight.js';
 import {
   BUSINESS_PROFILE_V1_KEY,
   normalizeHisabiqBusinessProfileV1,
+  type BusinessProfileV1,
 } from '../modules/business-type-presets.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
+
+export interface SettingsWriteEntry {
+  readonly key: string;
+  readonly value: unknown;
+}
+
+export interface InvoiceDesignV2ContentToggles {
+  readonly logo: boolean;
+  readonly businessInfo: boolean;
+  readonly customer: boolean;
+  readonly phone: boolean;
+  readonly address: boolean;
+  readonly sku: boolean;
+  readonly discount: boolean;
+  readonly payments: boolean;
+  readonly due: boolean;
+  readonly amountWords: boolean;
+  readonly signatures: boolean;
+  readonly serial: boolean;
+  readonly warranty: boolean;
+  readonly servedBy: boolean;
+  readonly terms: boolean;
+}
+
+export interface NormalizedHisabiqInvoiceDesignV2 {
+  readonly design: string;
+  readonly paper: string;
+  readonly lang: string;
+  readonly accent: string;
+  readonly padOffset: number;
+  readonly footer: string;
+  readonly content: InvoiceDesignV2ContentToggles;
+}
+
+export type NormalizeInvoiceDesignV2Result =
+  | { readonly ok: true; readonly value: NormalizedHisabiqInvoiceDesignV2 }
+  | { readonly ok: false; readonly message: string };
+
+export interface DashboardLayoutWidgetV1 {
+  readonly id: string;
+  readonly visible: boolean;
+}
+
+export type NormalizeDashboardLayoutV1Result =
+  | { readonly ok: true; readonly value: DashboardLayoutWidgetV1[] }
+  | { readonly ok: false; readonly message: string };
+
+export interface SettingsWriteOutcome {
+  readonly status: 'saved' | 'denied' | 'invalid' | 'removed';
+  readonly message?: string;
+  readonly dataUri?: string;
+  readonly design?: NormalizedHisabiqInvoiceDesignV2;
+  readonly layout?: DashboardLayoutWidgetV1[];
+  readonly profile?: BusinessProfileV1;
+}
+
+interface SettingRow {
+  readonly key: unknown;
+  readonly value: unknown;
+}
+
+interface AllowedGateRow {
+  readonly allowed?: number;
+}
+
+interface PlanSettingsUpdateResult {
+  readonly success: boolean;
+  readonly message?: string;
+  readonly writes: readonly SettingsWriteEntry[];
+}
 
 const MAX_SETTINGS_ROWS = 256;
 const LOGO_KEY = 'Invoice Logo Data URI';
@@ -23,13 +98,15 @@ const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9
 const MAX_LOGO_BYTES = 1.5 * 1024 * 1024;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-async function readSettingsMap(db) {
-  const res = await db.prepare('SELECT key, value FROM settings ORDER BY row_id ASC LIMIT ?')
-    .bind(MAX_SETTINGS_ROWS + 1).all();
+async function readSettingsMap(db: D1DatabaseLike): Promise<Record<string, string>> {
+  const res = await db
+    .prepare('SELECT key, value FROM settings ORDER BY row_id ASC LIMIT ?')
+    .bind(MAX_SETTINGS_ROWS + 1)
+    .all<SettingRow>();
   if (res?.success !== true || !Array.isArray(res.results) || res.results.length > MAX_SETTINGS_ROWS) {
     throw new Error('Settings read unavailable');
   }
-  const map = Object.create(null);
+  const map: Record<string, string> = Object.create(null);
   for (const row of res.results) {
     if (!row || typeof row.key !== 'string' || typeof row.value !== 'string') {
       throw new Error('Invalid Settings row');
@@ -42,43 +119,47 @@ async function readSettingsMap(db) {
   return map;
 }
 
-export async function readOwnerSettingsBootstrap(db) {
+export async function readOwnerSettingsBootstrap(db: D1DatabaseLike): Promise<unknown> {
   const map = await readSettingsMap(db);
-  const publicSettings = Object.create(null);
+  const publicSettings: Record<string, string> = Object.create(null);
   for (const [k, v] of Object.entries(map)) {
     if (k !== LOGO_KEY) publicSettings[k] = v;
   }
   return projectSettingsBootstrap(publicSettings, []);
 }
 
-export async function readOwnerInvoiceDesignBootstrap(db) {
+export async function readOwnerInvoiceDesignBootstrap(db: D1DatabaseLike): Promise<unknown> {
   const map = await readSettingsMap(db);
   const logoDataUri = typeof map[LOGO_KEY] === 'string' ? map[LOGO_KEY] : '';
-  const publicSettings = Object.create(null);
+  const publicSettings: Record<string, string> = Object.create(null);
   for (const [k, v] of Object.entries(map)) {
     if (k !== LOGO_KEY) publicSettings[k] = v;
   }
   return projectInvoiceDesignBootstrap(publicSettings, logoDataUri);
 }
 
-async function applySettingsWrites(scope, token, writes) {
+async function applySettingsWrites(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  token: unknown,
+  writes: readonly SettingsWriteEntry[],
+): Promise<{ readonly status: 'saved' | 'denied' }> {
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
   const { db, sql, bindings: authBindings } = auth;
 
   const statements = writes.map(({ key, value }) =>
-    db.prepare(
-      `INSERT INTO settings(key, value)
+    db
+      .prepare(
+        `INSERT INTO settings(key, value)
        SELECT ?, ? WHERE ${sql}
-       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ${sql}`
-    ).bind(key, String(value), ...authBindings, ...authBindings)
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE ${sql}`,
+      )
+      .bind(key, String(value), ...authBindings, ...authBindings),
   );
-  statements.push(
-    db.prepare(`SELECT ${sql} AS allowed`).bind(...authBindings)
-  );
+  statements.push(db.prepare(`SELECT ${sql} AS allowed`).bind(...authBindings));
 
-  const results = await db.batch(statements);
-  if (results.some(r => r?.success !== true)) {
+  const results = await db.batch<D1QueryResultLike<AllowedGateRow>>(statements);
+  if (results.some((r) => r?.success !== true)) {
     throw new Error('Settings write unavailable');
   }
   const gate = results[results.length - 1]?.results?.[0];
@@ -86,14 +167,25 @@ async function applySettingsWrites(scope, token, writes) {
   return { status: 'saved' };
 }
 
-export async function updateOwnerSettings(scope, { token, payload } = {}) {
-  const plan = planSettingsUpdate(payload, []);
-  if (!plan.success) return { status: 'invalid', message: plan.message || 'Invalid settings payload.' };
-  const writes = [...plan.writes];
+export async function updateOwnerSettings(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, payload }: { readonly token?: unknown; readonly payload?: unknown } = {},
+): Promise<SettingsWriteOutcome> {
+  const plan = planSettingsUpdate(payload, []) as PlanSettingsUpdateResult;
+  if (!plan.success) {
+    return { status: 'invalid', message: plan.message || 'Invalid settings payload.' };
+  }
+  const writes: SettingsWriteEntry[] = [...plan.writes];
   if (payload && typeof payload === 'object' && Object.hasOwn(payload, 'Require Cash Session')) {
-    const raw = payload['Require Cash Session'];
-    const norm = typeof raw === 'boolean' ? raw : (String(raw ?? '').trim().toLowerCase() === 'true' || String(raw ?? '').trim() === '1');
-    if (typeof raw !== 'boolean' && !['true', 'false', '1', '0', ''].includes(String(raw ?? '').trim().toLowerCase())) {
+    const raw = (payload as Record<string, unknown>)['Require Cash Session'];
+    const norm =
+      typeof raw === 'boolean'
+        ? raw
+        : String(raw ?? '').trim().toLowerCase() === 'true' || String(raw ?? '').trim() === '1';
+    if (
+      typeof raw !== 'boolean' &&
+      !['true', 'false', '1', '0', ''].includes(String(raw ?? '').trim().toLowerCase())
+    ) {
       return { status: 'invalid', message: '"Require Cash Session" must be a boolean.' };
     }
     writes.push({ key: 'Require Cash Session', value: norm ? 'true' : 'false' });
@@ -102,9 +194,19 @@ export async function updateOwnerSettings(scope, { token, payload } = {}) {
   return applySettingsWrites(scope, token, writes);
 }
 
-export async function uploadOwnerInvoiceLogo(scope, { token, base64, mimeType } = {}) {
+export async function uploadOwnerInvoiceLogo(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  {
+    token,
+    base64,
+    mimeType,
+  }: { readonly token?: unknown; readonly base64?: unknown; readonly mimeType?: unknown } = {},
+): Promise<SettingsWriteOutcome> {
   if (typeof mimeType !== 'string' || !ALLOWED_LOGO_MIME.has(mimeType)) {
-    return { status: 'invalid', message: 'Unsupported logo image type. Use PNG, JPEG, WebP, or GIF.' };
+    return {
+      status: 'invalid',
+      message: 'Unsupported logo image type. Use PNG, JPEG, WebP, or GIF.',
+    };
   }
   if (typeof base64 !== 'string' || !base64 || !CANONICAL_BASE64.test(base64)) {
     return { status: 'invalid', message: 'Invalid base64 logo payload.' };
@@ -120,7 +222,10 @@ export async function uploadOwnerInvoiceLogo(scope, { token, base64, mimeType } 
   return { status: 'saved', dataUri };
 }
 
-export async function removeOwnerInvoiceLogo(scope, { token } = {}) {
+export async function removeOwnerInvoiceLogo(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token }: { readonly token?: unknown } = {},
+): Promise<SettingsWriteOutcome> {
   const res = await applySettingsWrites(scope, token, [{ key: LOGO_KEY, value: '' }]);
   if (res.status !== 'saved') return res;
   return { status: 'removed' };
@@ -131,24 +236,39 @@ const DESIGN_V2_IDS = new Set(['standard', 'classic', 'compact', 'modern', 'eleg
 const DESIGN_V2_PAPERS = new Set(['a4', '80mm', '58mm', 'pad']);
 const DESIGN_V2_LANGS = new Set(['en', 'mixed', 'bn']);
 const DESIGN_V2_HEX_RE = /^#[0-9a-f]{6}$/i;
-const DESIGN_V2_CONTENT_KEYS = [
-  'logo', 'businessInfo', 'customer', 'phone', 'address', 'sku', 'discount',
-  'payments', 'due', 'amountWords', 'signatures', 'serial', 'warranty', 'servedBy', 'terms',
+const DESIGN_V2_CONTENT_KEYS: readonly (keyof InvoiceDesignV2ContentToggles)[] = [
+  'logo',
+  'businessInfo',
+  'customer',
+  'phone',
+  'address',
+  'sku',
+  'discount',
+  'payments',
+  'due',
+  'amountWords',
+  'signatures',
+  'serial',
+  'warranty',
+  'servedBy',
+  'terms',
 ];
 const DEFAULT_ACCENT = '#0d7c74';
 
-export function normalizeHisabiqInvoiceDesignV2(input) {
+export function normalizeHisabiqInvoiceDesignV2(input: unknown): NormalizeInvoiceDesignV2Result {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, message: 'Invalid invoice design payload.' };
   }
-  const design = typeof input.design === 'string' ? input.design.trim().toLowerCase() : '';
-  const paper = typeof input.paper === 'string' ? input.paper.trim().toLowerCase() : '';
-  const lang = typeof input.lang === 'string' ? input.lang.trim().toLowerCase() : '';
-  const accent = typeof input.accent === 'string' && DESIGN_V2_HEX_RE.test(input.accent.trim())
-    ? input.accent.trim().toLowerCase()
-    : '';
-  const padOffset = Number(input.padOffset ?? 30);
-  const footer = typeof input.footer === 'string' ? input.footer.trim() : '';
+  const rec = input as Record<string, unknown>;
+  const design = typeof rec.design === 'string' ? rec.design.trim().toLowerCase() : '';
+  const paper = typeof rec.paper === 'string' ? rec.paper.trim().toLowerCase() : '';
+  const lang = typeof rec.lang === 'string' ? rec.lang.trim().toLowerCase() : '';
+  const accent =
+    typeof rec.accent === 'string' && DESIGN_V2_HEX_RE.test(rec.accent.trim())
+      ? rec.accent.trim().toLowerCase()
+      : '';
+  const padOffset = Number(rec.padOffset ?? 30);
+  const footer = typeof rec.footer === 'string' ? rec.footer.trim() : '';
 
   if (!DESIGN_V2_IDS.has(design)) {
     return { ok: false, message: 'Unsupported invoice design.' };
@@ -168,24 +288,35 @@ export function normalizeHisabiqInvoiceDesignV2(input) {
   if (footer.length > 2000) {
     return { ok: false, message: 'Invoice footer cannot exceed 2000 characters.' };
   }
-  if (!input.content || typeof input.content !== 'object' || Array.isArray(input.content)) {
+  if (!rec.content || typeof rec.content !== 'object' || Array.isArray(rec.content)) {
     return { ok: false, message: 'Invoice content toggles are required.' };
   }
-  const content = {};
+  const rawContent = rec.content as Record<string, unknown>;
+  const content: Record<string, boolean> = {};
   for (const key of DESIGN_V2_CONTENT_KEYS) {
-    if (typeof input.content[key] !== 'boolean') {
+    if (typeof rawContent[key] !== 'boolean') {
       return { ok: false, message: `Invalid invoice toggle: ${key}.` };
     }
-    content[key] = input.content[key];
+    content[key] = rawContent[key];
   }
 
   return {
     ok: true,
-    value: { design, paper, lang, accent, padOffset, footer, content },
+    value: {
+      design,
+      paper,
+      lang,
+      accent,
+      padOffset,
+      footer,
+      content: content as unknown as InvoiceDesignV2ContentToggles,
+    },
   };
 }
 
-export function isPremiumHisabiqInvoiceDesign(normalized) {
+export function isPremiumHisabiqInvoiceDesign(
+  normalized: Pick<NormalizedHisabiqInvoiceDesignV2, 'design' | 'paper' | 'accent'>,
+): boolean {
   return (
     normalized.design !== 'standard' ||
     normalized.paper === 'pad' ||
@@ -193,13 +324,16 @@ export function isPremiumHisabiqInvoiceDesign(normalized) {
   );
 }
 
-export async function saveOwnerInvoiceDesignV2(scope, { token, design } = {}) {
+export async function saveOwnerInvoiceDesignV2(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, design }: { readonly token?: unknown; readonly design?: unknown } = {},
+): Promise<SettingsWriteOutcome> {
   const checked = normalizeHisabiqInvoiceDesignV2(design);
   if (!checked.ok) return { status: 'invalid', message: checked.message };
   const val = checked.value;
   const receiptSize = val.paper === '58mm' ? '58mm' : val.paper === '80mm' ? '80mm' : 'A4';
   const legacyTemplate = val.design.charAt(0).toUpperCase() + val.design.slice(1);
-  const writes = [
+  const writes: SettingsWriteEntry[] = [
     { key: INVOICE_DESIGN_V2_KEY, value: JSON.stringify(val) },
     { key: 'Invoice Template', value: legacyTemplate },
     { key: 'Receipt Size', value: receiptSize },
@@ -225,30 +359,34 @@ const DASHBOARD_WIDGET_IDS = new Set([
   'dues',
 ]);
 
-export function normalizeHisabiqDashboardLayoutV1(input) {
+export function normalizeHisabiqDashboardLayoutV1(input: unknown): NormalizeDashboardLayoutV1Result {
   if (!Array.isArray(input) || input.length === 0 || input.length > DASHBOARD_WIDGET_IDS.size) {
     return { ok: false, message: 'Dashboard layout must be a non-empty widget array.' };
   }
-  const seen = new Set();
-  const normalized = [];
+  const seen = new Set<string>();
+  const normalized: DashboardLayoutWidgetV1[] = [];
   for (const item of input) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       return { ok: false, message: 'Invalid dashboard widget entry.' };
     }
-    const id = typeof item.id === 'string' ? item.id.trim() : '';
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
     if (!DASHBOARD_WIDGET_IDS.has(id) || seen.has(id)) {
       return { ok: false, message: `Invalid or duplicate dashboard widget: ${id || 'unknown'}.` };
     }
-    if (typeof item.visible !== 'boolean') {
+    if (typeof rec.visible !== 'boolean') {
       return { ok: false, message: `Invalid visibility flag for widget: ${id}.` };
     }
     seen.add(id);
-    normalized.push({ id, visible: item.visible });
+    normalized.push({ id, visible: rec.visible });
   }
   return { ok: true, value: normalized };
 }
 
-export async function saveOwnerDashboardLayoutV1(scope, { token, layout } = {}) {
+export async function saveOwnerDashboardLayoutV1(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, layout }: { readonly token?: unknown; readonly layout?: unknown } = {},
+): Promise<SettingsWriteOutcome> {
   const checked = normalizeHisabiqDashboardLayoutV1(layout);
   if (!checked.ok) return { status: 'invalid', message: checked.message };
   const res = await applySettingsWrites(scope, token, [
@@ -258,7 +396,10 @@ export async function saveOwnerDashboardLayoutV1(scope, { token, layout } = {}) 
   return { status: 'saved', layout: checked.value };
 }
 
-export async function saveOwnerBusinessProfileV1(scope, { token, profile } = {}) {
+export async function saveOwnerBusinessProfileV1(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, profile }: { readonly token?: unknown; readonly profile?: unknown } = {},
+): Promise<SettingsWriteOutcome> {
   const checked = normalizeHisabiqBusinessProfileV1(profile);
   if (!checked.ok) return { status: 'invalid', message: checked.message };
   const res = await applySettingsWrites(scope, token, [

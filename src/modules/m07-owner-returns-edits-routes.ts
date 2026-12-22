@@ -28,7 +28,7 @@ import {
   deleteOwnerSalesReturn,
 } from '../db/m03-owner-returns-edits.js';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
-import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.js';
+import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface ReturnsEditsWriteResult {
   readonly status?: string;

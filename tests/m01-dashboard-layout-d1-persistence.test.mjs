@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import {
   DASHBOARD_LAYOUT_V1_KEY,
   normalizeHisabiqDashboardLayoutV1,
-} from '../src/db/m03-owner-settings.js';
+} from '../src/db/m03-owner-settings.ts';
 import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.ts';
 import { createMemoryOfflineDb } from '../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts';
 import {

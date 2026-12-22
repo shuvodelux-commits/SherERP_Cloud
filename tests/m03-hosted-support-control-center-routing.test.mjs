@@ -8,7 +8,7 @@ import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs'
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { hashOpaqueSessionToken } from '../src/auth/session-token.ts';
 import { PLATFORM_SESSION_COOKIE } from '../src/modules/m03-platform-signup-admin-routes.ts';
-import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.js';
+import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.ts';
 import { createOwnerProduct } from '../src/db/m03-owner-product-create.js';
 
 const OWNER_ORIGIN = 'https://owner.example.test';

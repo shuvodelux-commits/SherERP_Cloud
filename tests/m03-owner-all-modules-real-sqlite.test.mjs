@@ -9,7 +9,7 @@ import {
   updateOwnerSettings,
   uploadOwnerInvoiceLogo,
   removeOwnerInvoiceLogo,
-} from '../src/db/m03-owner-settings.js';
+} from '../src/db/m03-owner-settings.ts';
 import {
   setOwnerProductStatus,
   adjustOwnerProductStock,

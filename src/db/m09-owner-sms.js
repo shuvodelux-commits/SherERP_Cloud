@@ -9,8 +9,8 @@
  * - Enforces SQL-time `shop_identity` + (`shop_owner_write_grant` or active
  *   Staff session) write authority via `resolveOwnerOrStaffAuthContext`.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 
 export const SMS_CONFIG_V1_KEY = 'HisabIQ SMS Config v1';
 

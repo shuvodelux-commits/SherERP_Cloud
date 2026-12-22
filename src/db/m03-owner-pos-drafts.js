@@ -2,9 +2,9 @@
  * M03/M06 Owner POS Drafts, Phone Sales History & FIFO Profit Preview D1 adapter.
  * Drafts are non-financial and guarded by SQL-time shop_identity + shop_owner_write_grant.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordSuffix } from './m03-owner-record-id.js';
-import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordSuffix } from './m03-owner-record-id.ts';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 
 const DRAFT_ID = /^DRF-[0-9]{6,}$/;
 const CUSTOMER_ID_RE = /^[A-Za-z0-9_-]{3,64}$/;

@@ -2,8 +2,8 @@
  * M03/M05/M07: Owner Warranty Cases & Serial/IMEI Unit Tracking D1 Adapter.
  * All mutations enforce SQL-time `shop_identity` + `shop_owner_write_grant` authority.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 
 const SERIAL_STATUSES = new Set(['In Stock', 'Sold', 'Under Warranty', 'Replaced', 'Returned', 'Defective']);
 const WARRANTY_STATUSES = new Set(['Received', 'Diagnosing', 'Sent to Supplier', 'Ready for Pickup', 'Delivered', 'Rejected']);

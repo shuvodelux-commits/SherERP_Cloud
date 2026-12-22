@@ -20,7 +20,7 @@ import {
   saveOwnerInvoiceDesignV2,
   saveOwnerDashboardLayoutV1,
   saveOwnerBusinessProfileV1,
-} from '../db/m03-owner-settings.js';
+} from '../db/m03-owner-settings.ts';
 import { registerOwnerSmsRoutes } from './m09-owner-sms-routes.ts';
 
 interface ShopEntitlementsLike {
@@ -37,12 +37,6 @@ interface SettingsWriteResult {
   readonly layout?: unknown;
   readonly profile?: unknown;
   readonly dataUri?: string;
-}
-
-interface NormalizedDesignResult {
-  readonly ok: boolean;
-  readonly message?: string;
-  readonly value?: unknown;
 }
 
 export function registerOwnerSettingsRoutes(
@@ -145,7 +139,7 @@ export function registerOwnerSettingsRoutes(
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
     const input = await readJsonBody(c);
     if (!input) return c.json({ success: false, message: 'Invalid invoice design JSON.' }, 400);
-    const checked = normalizeHisabiqInvoiceDesignV2(input.design ?? input) as NormalizedDesignResult;
+    const checked = normalizeHisabiqInvoiceDesignV2(input.design ?? input);
     if (!checked.ok) return c.json({ success: false, message: checked.message }, 400);
     if (isPremiumHisabiqInvoiceDesign(checked.value) && c.env?.CONTROL_DB) {
       const ent = (await readShopEntitlementsFromControlDb(

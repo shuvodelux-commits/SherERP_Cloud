@@ -31,7 +31,7 @@ import { readOwnerSupplierLedgerStatement } from '../../src/db/m03-owner-party-c
 import { readOwnerPartyRoleLedger } from '../../src/db/m03-owner-parties-read.js';
 import { createOwnerParty } from '../../src/db/m03-owner-parties-write.js';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
-import { updateOwnerSettings } from '../../src/db/m03-owner-settings.js';
+import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { evaluateStaffDeleteWindow } from '../../src/auth/m04-staff-rbac-policy.ts';
 import { projectProfitReport } from '../../src/modules/profit-report-read.js';
 import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';

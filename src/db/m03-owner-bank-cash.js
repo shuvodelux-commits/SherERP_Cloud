@@ -2,8 +2,8 @@
  * M03/M08 Owner Bank Accounts, Bank Transfers, Bank Ledger & Cash Reconciliation D1 adapter.
  * Exact integer paisa accounting with SQL-time shop_identity + shop_owner_write_grant checks.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId, nextOwnerRecordSuffix } from './m03-owner-record-id.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId, nextOwnerRecordSuffix } from './m03-owner-record-id.ts';
 
 const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;
 const ENTRY_ID = /^BKE-[A-Za-z0-9_-]{4,28}$/;

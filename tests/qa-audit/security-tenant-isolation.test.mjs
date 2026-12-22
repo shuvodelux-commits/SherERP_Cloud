@@ -81,7 +81,7 @@ test('QA-SEC-03: Strict two-Shop tenant isolation — Shop A token & identity ca
   const shopB = await openFullShop();
   try {
     // Rotate Shop B's write grant to a distinct token (generation 2) so Shop A's token is foreign to Shop B
-    const { publishOwnerWriteGrant } = await import('../../src/db/shop-owner-write-grant.js');
+    const { publishOwnerWriteGrant } = await import('../../src/db/shop-owner-write-grant.ts');
     const shopBToken = 'b'.repeat(64);
     assert.equal(await publishOwnerWriteGrant(shopB.shopDb, shopB.scope, shopBToken, 2, Date.now() + 3_600_000), true);
     shopB.seedProduct({ productId: 'PRD-000001', name: 'Shop B Item', unit: 'Pcs' });

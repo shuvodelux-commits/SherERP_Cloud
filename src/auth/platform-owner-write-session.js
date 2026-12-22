@@ -1,4 +1,4 @@
-import {publishOwnerWriteGrant,fenceOwnerWriteGrant} from '../db/shop-owner-write-grant.js';
+import {publishOwnerWriteGrant,fenceOwnerWriteGrant} from '../db/shop-owner-write-grant.ts';
 import {OWNER_SESSION_FRESH_SQL,OWNER_SESSION_MAX_AGE_SECONDS} from './platform-owner-session-deadline.ts';
 import {CURRENT_PLATFORM_ADMIN_FROM} from './platform-superadmin-session.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
