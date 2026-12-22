@@ -20,7 +20,7 @@ import { readOwnerCashReconciliationRows } from '../src/db/m03-owner-bank-cash.t
 import {
   readOwnerSaleForUpdate,
   readOwnerCustomerInvoicesForReturn,
-} from '../src/db/m03-owner-returns-edits.js';
+} from '../src/db/m03-owner-returns-edits.ts';
 import { findOwnerSalesByPhone } from '../src/db/m03-owner-pos-drafts.ts';
 
 // 2026-11-28T20:30:00.000Z === 2026-11-29 02:30:00 Asia/Dhaka (UTC+6)
@@ -121,7 +121,7 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
     const recon = await readOwnerCashReconciliationRows(h.shopDb);
     assert.equal(recon.rows[0].date, EXPECTED_DHAKA_DATE, 'readOwnerCashReconciliationRows must format session date in Dhaka timezone');
 
-    // 5. m03-owner-returns-edits.js: readOwnerSaleForUpdate, readOwnerCustomerInvoicesForReturn
+    // 5. m03-owner-returns-edits.ts: readOwnerSaleForUpdate, readOwnerCustomerInvoicesForReturn
     const saleForEdit = await readOwnerSaleForUpdate(h.shopDb, sale.invoiceId);
     assert.equal(saleForEdit.date, EXPECTED_DHAKA_DATE, 'readOwnerSaleForUpdate must format sale date in Dhaka timezone');
     const cusInvs = await readOwnerCustomerInvoicesForReturn(h.shopDb, cusId);
@@ -143,7 +143,7 @@ test('T14 static guard: the 6 Owner adapters never fall back to raw UTC new Date
     'src/db/m03-owner-party-counter.ts',
     'src/db/m03-owner-staff-vendors.ts',
     'src/db/m03-owner-bank-cash.ts',
-    'src/db/m03-owner-returns-edits.js',
+    'src/db/m03-owner-returns-edits.ts',
     'src/db/m03-owner-pos-drafts.ts',
   ];
   for (const file of files) {

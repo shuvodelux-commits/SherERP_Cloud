@@ -9,7 +9,7 @@ import {
   readOwnerProductLots,
   readOwnerUnpricedStockLots,
   correctOwnerStockLotCosts,
-} from '../src/db/m03-owner-products-master.js';
+} from '../src/db/m03-owner-products-master.ts';
 import {
   addOwnerExpenseCategory,
   updateOwnerExpenseCategory,

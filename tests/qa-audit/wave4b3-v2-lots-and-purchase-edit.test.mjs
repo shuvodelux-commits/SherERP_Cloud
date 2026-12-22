@@ -17,8 +17,8 @@ import {
   updateOwnerPurchaseV2,
   deleteOwnerPurchaseV2,
   voidOwnerSaleV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
-import { completeOwnerPurchaseReturn } from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
+import { completeOwnerPurchaseReturn } from '../../src/db/m03-owner-returns-edits.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { projectStockReport } from '../../src/modules/stock-report-read.js';
 import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.js';

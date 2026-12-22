@@ -17,13 +17,13 @@ import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
 import {
   postOwnerFullPurchaseV2,
   postOwnerFullSaleV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   completeOwnerPurchaseReturn,
   deleteOwnerPurchaseReturn,
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
-} from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-returns-edits.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { projectStockReport } from '../../src/modules/stock-report-read.js';

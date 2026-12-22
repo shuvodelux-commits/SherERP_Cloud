@@ -25,7 +25,7 @@ import {
   addOwnerRole,
   createOwnerUser,
 } from '../../src/db/m03-owner-staff-vendors.ts';
-import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
+import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   updateOwnerEditableRecord,
   deleteOwnerRecord,

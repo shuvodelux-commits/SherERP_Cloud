@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import publicWorker from '../../src/index.js';
 import { rpcRegistry } from '../../src/rpc/registry.js';
-import { postOwnerFullSaleV2, postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
+import { postOwnerFullSaleV2, postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.ts';
 import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.ts';
 import { createOwnerCheque } from '../../src/db/m08-owner-cheques.ts';
 import { deleteOwnerRecord } from '../../src/db/m03-owner-delete-engine.ts';

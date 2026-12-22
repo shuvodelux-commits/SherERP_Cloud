@@ -3,17 +3,53 @@
  * Categories/Units, Stock Lots & Chronological Stock History D1 adapter.
  * All mutations enforce SQL-time shop_identity + shop_owner_write_grant authority.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import type {
+  D1DatabaseLike,
+  D1QueryResultLike,
+} from '../types/worker-env.js';
+import {
+  resolveOwnerOrStaffAuthContext,
+  type OwnerOrStaffWriteScopeLike,
+  type ResolvedOwnerOrStaffAuthContext,
+} from './m03-owner-sql-auth.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { createOwnerProduct } from './m03-owner-product-create.js';
-import { normalizeOwnerTileSpec } from '../modules/m05-owner-tile-calculator.ts';
+import {
+  normalizeOwnerTileSpec,
+  type OwnerTileSpec,
+} from '../modules/m05-owner-tile-calculator.ts';
 import {
   normalizeUnitConfig,
   validateUnitShortName,
   formatCompoundStock,
   resolveCompoundQuantityToBase,
   resolveUnitDisplayMeta,
+  type UnitConfigLike,
+  type UnitDisplayOption,
 } from '../modules/m05-product-unit-display.ts';
+
+interface ProductMasterRow {
+  readonly [key: string]: unknown;
+  readonly allowed?: number;
+  readonly name?: string;
+  readonly nameBn?: string;
+  readonly shortName?: string;
+  readonly base_unit_name?: string;
+  readonly unit_config_json?: string;
+  readonly quantity_micro?: number;
+  readonly stock_micro?: number;
+  readonly current_micro?: number;
+  readonly product_id?: string;
+  readonly product_name?: string;
+  readonly product_name_bn?: string;
+  readonly sequence?: number;
+  readonly purchase_sequence?: number;
+  readonly purchase_id?: string;
+  readonly received_micro?: number;
+  readonly qty_micro?: number;
+  readonly unit_cost_paisa?: number;
+  readonly purchased_on?: string;
+}
 
 const PRODUCT_ID = /^PRD-[0-9]{6,}$/;
 const LOT_ID = /^LOT-([0-9]{6,})$/;
@@ -25,7 +61,7 @@ const QUANTITY = /^\d{1,10}$/;
 const STOCK_QTY = /^\d{1,10}(?:\.\d{1,6})?$/;
 const MICRO = 1_000_000;
 
-function toStockMicro(value) {
+function toStockMicro(value: unknown): number | null {
   const s = String(value ?? '').trim();
   if (!STOCK_QTY.test(s)) return null;
   const [w, f = ''] = s.split('.');
@@ -33,17 +69,17 @@ function toStockMicro(value) {
   return Number.isSafeInteger(micro) && micro >= 0 ? micro : null;
 }
 
-function cleanText(value, max = 120) {
+function cleanText(value: unknown, max = 120): string | null {
   if (typeof value !== 'string') return null;
   if (value.length > max || /[\u0000-\u001f\u007f]/.test(value)) return null;
   return value.trim();
 }
 
-function dhakaTodayIso(ms = Date.now()) {
+function dhakaTodayIso(ms: number = Date.now()): string {
   return new Date(ms + 21_600_000).toISOString().slice(0, 10);
 }
 
-function toPaisa(value) {
+function toPaisa(value: unknown): number | null {
   const s = String(value ?? '').trim();
   if (!PRICE.test(s)) return null;
   const [w, f = ''] = s.split('.');
@@ -51,49 +87,50 @@ function toPaisa(value) {
   return Number.isSafeInteger(paisa) ? paisa : null;
 }
 
-async function authContext(scope, token) {
+async function authContext(scope: OwnerOrStaffWriteScopeLike | null | undefined, token: unknown): Promise<ResolvedOwnerOrStaffAuthContext | null> {
   return resolveOwnerOrStaffAuthContext(scope, token);
 }
 
-async function existingTables(db, names) {
+async function existingTables(db: D1DatabaseLike | null | undefined, names: readonly string[]): Promise<Set<string>> {
+  if (!db) return new Set();
   try {
     const placeholders = names.map(() => '?').join(',');
     const res = await db.prepare(
       `SELECT name FROM sqlite_master WHERE type='table' AND name IN (${placeholders})`
     ).bind(...names).all();
-    return new Set((res?.results || []).map(r => r?.name).filter(Boolean));
+    return new Set((res?.results || []).map((r: ProductMasterRow) => r?.name).filter((n): n is string => Boolean(n)));
   } catch {
     return new Set();
   }
 }
 
-async function loadUnitMetaMap(db) {
+async function loadUnitMetaMap(db: D1DatabaseLike): Promise<Map<string, UnitDisplayOption>> {
   const tables = await existingTables(db, ['owner_unit_metadata']);
   const sql = tables.has('owner_unit_metadata')
     ? `SELECT u.unit_name AS name, COALESCE(m.name_bn,'') AS nameBn, COALESCE(m.short_name,'') AS shortName
        FROM product_units u LEFT JOIN owner_unit_metadata m ON m.unit_id=u.unit_id`
     : `SELECT unit_name AS name, '' AS nameBn, '' AS shortName FROM product_units`;
-  const map = new Map();
+  const map = new Map<string, UnitDisplayOption>();
   try {
-    const res = await db.prepare(sql).all();
+    const res = await db.prepare(sql).all<ProductMasterRow>();
     for (const r of (res?.results || [])) {
-      if (!r?.name) continue;
+      if (typeof r?.name !== 'string' || !r.name) continue;
       const fallback = resolveUnitDisplayMeta(r.name);
       map.set(String(r.name).trim().toLowerCase(), {
         name: r.name,
-        nameBn: r.nameBn || fallback.nameBn,
-        shortName: r.shortName || fallback.shortName,
+        nameBn: (typeof r.nameBn === 'string' && r.nameBn) || fallback.nameBn,
+        shortName: (typeof r.shortName === 'string' && r.shortName) || fallback.shortName,
       });
     }
   } catch { /* fallback defaults apply */ }
   return map;
 }
 
-function parseUnitConfigSafe(raw) {
+function parseUnitConfigSafe(raw: unknown): UnitConfigLike | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as UnitConfigLike) : null;
   } catch { return null; }
 }
 
@@ -102,8 +139,15 @@ function parseUnitConfigSafe(raw) {
  * Uses the existing immutable owner_product_create_receipts -> products path, then upserts
  * additive owner_product_metadata (0027) while keeping products.current_unit_revision = 0.
  */
-export async function createOwnerProductWithMetadata(scope, { token, ownerSubject, input } = {}) {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+export async function createOwnerProductWithMetadata(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, input: rawInput }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly input?: unknown } = {},
+) {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return { status: 'invalid', message: 'Invalid product payload.' };
+  }
+  const input = rawInput as Record<string, unknown>;
+  if (false) {
     return { status: 'invalid', message: 'Invalid product payload.' };
   }
   const nameBn = input.nameBn !== undefined ? cleanText(String(input.nameBn ?? ''), 160) : '';
@@ -117,10 +161,10 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
     return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid unit configuration.' };
   }
 
-  let normalizedTileSpec = null;
+  let normalizedTileSpec: OwnerTileSpec | null = null;
   if (Object.hasOwn(input, 'tileSpec') && input.tileSpec !== null && input.tileSpec !== undefined) {
     try {
-      normalizedTileSpec = normalizeOwnerTileSpec(input.tileSpec, input.unit ?? 'Pcs');
+      normalizedTileSpec = normalizeOwnerTileSpec(input.tileSpec, String(input.unit ?? 'Pcs'));
     } catch (err) {
       return { status: 'invalid', message: err instanceof Error ? err.message : 'Invalid tile specification.' };
     }
@@ -154,7 +198,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
     return created;
   }
 
-  const tables = await existingTables(scope.shopDb, ['owner_product_metadata', 'owner_mvp_product_stock', 'owner_stock_movements', 'owner_product_tile_specs']);
+  const tables = await existingTables(scope?.shopDb, ['owner_product_metadata', 'owner_mvp_product_stock', 'owner_stock_movements', 'owner_product_tile_specs']);
   const needMeta = tables.has('owner_product_metadata') && Boolean(nameBn || normalizedConfig);
   const needTileSpec = tables.has('owner_product_tile_specs') && Boolean(normalizedTileSpec);
   const needOpeningStock = openingMicro > 0 && tables.has('owner_mvp_product_stock');
@@ -175,7 +219,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
         `).bind(created.id, nameBn, unitConfigJson, nowMs, ...auth.bindings, created.id)
       );
     }
-    if (needTileSpec) {
+    if (needTileSpec && normalizedTileSpec) {
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_product_tile_specs(
@@ -255,7 +299,7 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
       auth.db.prepare(`SELECT ${auth.sql} AS allowed, ${stockReadSql} AS stock_micro`)
         .bind(...auth.bindings, ...stockReadBinds)
     );
-    const results = await auth.db.batch(stmts);
+    const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
     const gate = results[results.length - 1];
     if (results.some(r => !r?.success)) throw new Error('Product metadata or opening stock save unavailable');
     if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -272,9 +316,13 @@ export async function createOwnerProductWithMetadata(scope, { token, ownerSubjec
   };
 }
 
-export async function updateOwnerProduct(scope, { token, ownerSubject, productId, payload } = {}) {
+export async function updateOwnerProduct(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, productId, payload: rawPayload }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly productId?: unknown; readonly payload?: unknown } = {},
+) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) return { status: 'invalid', message: 'Invalid product ID.' };
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return { status: 'invalid', message: 'Invalid product payload.' };
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) return { status: 'invalid', message: 'Invalid product payload.' };
+  const payload = rawPayload as Record<string, unknown>;
 
   const name = cleanText(payload.name ?? payload['Product Name'], 120);
   if (!name) return { status: 'invalid', message: 'Product name is required.' };
@@ -314,8 +362,8 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
     if (!baseForValidation) {
       const existingRow = await auth.db.prepare(
         `SELECT base_unit_name FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
-      ).bind(productId).first().catch(() => null);
-      baseForValidation = existingRow?.base_unit_name || 'pcs';
+      ).bind(productId).first<ProductMasterRow>().catch(() => null);
+      baseForValidation = (typeof existingRow?.base_unit_name === 'string' && existingRow.base_unit_name) || 'pcs';
     }
     try {
       normalizedConfig = normalizeUnitConfig(payload.unitConfig, baseForValidation);
@@ -324,14 +372,14 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
     }
   }
 
-  let normalizedTileSpec = null;
+  let normalizedTileSpec: OwnerTileSpec | null = null;
   if (hasTileSpec && payload.tileSpec !== null && payload.tileSpec !== undefined) {
-    let baseForTile = requestedUnit;
+    let baseForTile: string = requestedUnit || '';
     if (!baseForTile) {
       const existingRow = await auth.db.prepare(
         `SELECT base_unit_name FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
-      ).bind(productId).first().catch(() => null);
-      baseForTile = existingRow?.base_unit_name || 'pcs';
+      ).bind(productId).first<ProductMasterRow>().catch(() => null);
+      baseForTile = (typeof existingRow?.base_unit_name === 'string' && existingRow.base_unit_name) || 'pcs';
     }
     try {
       normalizedTileSpec = normalizeOwnerTileSpec(payload.tileSpec, baseForTile);
@@ -343,10 +391,10 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
   let currentMicro = 0;
   let stockDeltaMicro = 0;
   let shouldUpdateStock = false;
-  if (hasStockInput && tables.has('owner_mvp_product_stock')) {
+  if (hasStockInput && targetStockMicro !== null && tables.has('owner_mvp_product_stock')) {
     const curRow = await auth.db.prepare(
       `SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=? LIMIT 1`
-    ).bind(productId).first().catch(() => null);
+    ).bind(productId).first<ProductMasterRow>().catch(() => null);
     currentMicro = Number(curRow?.quantity_micro ?? 0);
     stockDeltaMicro = targetStockMicro - currentMicro;
     if (stockDeltaMicro !== 0) shouldUpdateStock = true;
@@ -501,7 +549,7 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
     );
   }
 
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const [upd, existing, gate] = results;
   if (results.some(r => !r?.success)) throw new Error('Product update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -520,17 +568,20 @@ export async function updateOwnerProduct(scope, { token, ownerSubject, productId
     }
     return { status: 'not-found' };
   }
-  return { status: 'updated', productId, ...(shouldUpdateStock ? { stock: targetStockMicro / MICRO } : {}) };
+  return { status: 'updated', productId, ...(shouldUpdateStock && targetStockMicro !== null ? { stock: targetStockMicro / MICRO } : {}) };
 }
 
-export async function setOwnerProductStatus(scope, { token, productId, status } = {}) {
-  if (typeof productId !== 'string' || !PRODUCT_ID.test(productId) || !['Active', 'Inactive'].includes(status)) {
+export async function setOwnerProductStatus(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, productId, status }: { readonly token?: unknown; readonly productId?: unknown; readonly status?: unknown } = {},
+) {
+  if (typeof productId !== 'string' || !PRODUCT_ID.test(productId) || (status !== 'Active' && status !== 'Inactive')) {
     return { status: 'invalid', message: 'Invalid product ID or status.' };
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const [upd, gate] = await auth.db.batch([
+  const [upd, gate] = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>([
     auth.db.prepare(`
       UPDATE products SET status=?, record_version=record_version+1
       WHERE product_id=? AND is_deleted=0 AND ${auth.sql}
@@ -545,8 +596,17 @@ export async function setOwnerProductStatus(scope, { token, productId, status } 
 }
 
 export async function adjustOwnerProductStock(
-  scope,
-  { token, ownerSubject = 'owner', productId, delta, parts = null, reason = 'Manual Adjustment', movementType = 'Adjustment', note = '' } = {}
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject = 'owner', productId, delta, parts = null, reason = 'Manual Adjustment', movementType = 'Adjustment', note = '' }: {
+    readonly token?: unknown;
+    readonly ownerSubject?: unknown;
+    readonly productId?: unknown;
+    readonly delta?: unknown;
+    readonly parts?: unknown;
+    readonly reason?: unknown;
+    readonly movementType?: string;
+    readonly note?: unknown;
+  } = {},
 ) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) return { status: 'invalid', message: 'Invalid product ID.' };
   const cleanNote = cleanText(String(note ?? ''), 250);
@@ -572,12 +632,12 @@ export async function adjustOwnerProductStock(
           : `SELECT base_unit_name, '' AS unit_config_json FROM products WHERE product_id=? AND is_deleted=0 LIMIT 1`
       ).bind(productId).first();
       if (!prodRow) {
-        const [gate] = await auth.db.batch([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
+        const [gate] = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
         return gate?.results?.[0]?.allowed === 1
           ? { status: 'conflict', message: 'Product missing or deleted.' }
           : { status: 'denied' };
       }
-      baseUnit = prodRow.base_unit_name;
+      baseUnit = String(prodRow.base_unit_name || 'pcs');
       unitConfig = parseUnitConfigSafe(prodRow.unit_config_json);
       numDelta = resolveCompoundQuantityToBase(parts, { baseUnit, unitConfig });
     } catch (err) {
@@ -667,18 +727,21 @@ export async function adjustOwnerProductStock(
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   if (results.some(r => !r?.success)) throw new Error('Stock adjustment unavailable');
   const gate = results[results.length - 1];
   const upd = results[updIndex];
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!upd.results?.length) return { status: 'conflict', message: 'Product missing or adjustment would drop stock below zero.' };
 
-  const newMicro = upd.results[0].quantity_micro;
+  const newMicro = Number(upd.results[0].quantity_micro ?? 0);
   return { status: 'adjusted', productId, stock: newMicro / MICRO, referenceId: refId };
 }
 
-export async function addOwnerProductCategory(scope, { token, name, nameBn = '' } = {}) {
+export async function addOwnerProductCategory(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, name, nameBn = '' }: { readonly token?: unknown; readonly name?: unknown; readonly nameBn?: unknown } = {},
+) {
   const cleanName = cleanText(name, 120);
   const cleanBn = cleanText(String(nameBn ?? ''), 160);
   if (!cleanName || cleanBn === null) return { status: 'invalid', message: 'Valid category name is required.' };
@@ -706,7 +769,7 @@ export async function addOwnerProductCategory(scope, { token, name, nameBn = '' 
       `).bind(id, cleanBn, Date.now(), ...auth.bindings, id)
     );
   }
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const [ins, gate] = results;
   if (results.some(r => !r?.success)) throw new Error('Category create unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -714,7 +777,10 @@ export async function addOwnerProductCategory(scope, { token, name, nameBn = '' 
   return { status: 'created', id, name: cleanName, nameBn: cleanBn };
 }
 
-export async function updateOwnerProductCategory(scope, { token, categoryId, name, nameBn = '' } = {}) {
+export async function updateOwnerProductCategory(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, categoryId, name, nameBn = '' }: { readonly token?: unknown; readonly categoryId?: unknown; readonly name?: unknown; readonly nameBn?: unknown } = {},
+) {
   if (typeof categoryId !== 'string' || !CAT_ID.test(categoryId)) {
     return { status: 'invalid', message: 'Invalid category ID.' };
   }
@@ -760,7 +826,7 @@ export async function updateOwnerProductCategory(scope, { token, categoryId, nam
       `).bind(categoryId, cleanBn, Date.now(), ...auth.bindings, categoryId, ...auth.bindings)
     );
   }
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const [upd, gate] = results;
   if (results.some(r => !r?.success)) throw new Error('Category update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -770,14 +836,17 @@ export async function updateOwnerProductCategory(scope, { token, categoryId, nam
   return { status: 'updated', id: categoryId, name: cleanName, nameBn: cleanBn };
 }
 
-export async function setOwnerProductCategoryStatus(scope, { token, categoryId, status } = {}) {
-  if (typeof categoryId !== 'string' || !CAT_ID.test(categoryId) || !['Active', 'Inactive'].includes(status)) {
+export async function setOwnerProductCategoryStatus(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, categoryId, status }: { readonly token?: unknown; readonly categoryId?: unknown; readonly status?: unknown } = {},
+) {
+  if (typeof categoryId !== 'string' || !CAT_ID.test(categoryId) || (status !== 'Active' && status !== 'Inactive')) {
     return { status: 'invalid', message: 'Invalid category ID or status.' };
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const [upd, gate] = await auth.db.batch([
+  const [upd, gate] = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>([
     auth.db.prepare(`UPDATE product_categories SET status=? WHERE category_id=? AND ${auth.sql} RETURNING category_id`)
       .bind(status, categoryId, ...auth.bindings),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
@@ -788,7 +857,10 @@ export async function setOwnerProductCategoryStatus(scope, { token, categoryId, 
   return { status: 'updated', id: categoryId, categoryStatus: status };
 }
 
-export async function deleteOwnerProductCategory(scope, { token, categoryId } = {}) {
+export async function deleteOwnerProductCategory(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, categoryId }: { readonly token?: unknown; readonly categoryId?: unknown } = {},
+) {
   if (typeof categoryId !== 'string' || !CAT_ID.test(categoryId)) {
     return { status: 'invalid', message: 'Invalid category ID.' };
   }
@@ -809,7 +881,7 @@ export async function deleteOwnerProductCategory(scope, { token, categoryId } = 
       .bind(categoryId, ...auth.bindings),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)
   );
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const del = results[delIndex];
   const gate = results[delIndex + 1];
   if (results.some(r => !r?.success)) throw new Error('Category delete unavailable');
@@ -818,7 +890,10 @@ export async function deleteOwnerProductCategory(scope, { token, categoryId } = 
   return { status: 'updated', id: categoryId, deleted: true };
 }
 
-export async function addOwnerProductUnit(scope, { token, name, nameBn = '', shortName = '' } = {}) {
+export async function addOwnerProductUnit(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, name, nameBn = '', shortName = '' }: { readonly token?: unknown; readonly name?: unknown; readonly nameBn?: unknown; readonly shortName?: unknown } = {},
+) {
   const cleanName = cleanText(name, 80);
   const cleanBn = cleanText(String(nameBn ?? ''), 160);
   const cleanShort = validateUnitShortName(shortName);
@@ -849,7 +924,7 @@ export async function addOwnerProductUnit(scope, { token, name, nameBn = '', sho
       `).bind(id, cleanBn, cleanShort, Date.now(), ...auth.bindings, id)
     );
   }
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const [ins, gate] = results;
   if (results.some(r => !r?.success)) throw new Error('Unit create unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -864,7 +939,10 @@ export async function addOwnerProductUnit(scope, { token, name, nameBn = '', sho
   };
 }
 
-export async function updateOwnerProductUnit(scope, { token, unitId, name, nameBn = '', shortName = '' } = {}) {
+export async function updateOwnerProductUnit(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, unitId, name, nameBn = '', shortName = '' }: { readonly token?: unknown; readonly unitId?: unknown; readonly name?: unknown; readonly nameBn?: unknown; readonly shortName?: unknown } = {},
+) {
   if (typeof unitId !== 'string' || !UNIT_ID.test(unitId)) {
     return { status: 'invalid', message: 'Invalid unit ID.' };
   }
@@ -907,7 +985,7 @@ export async function updateOwnerProductUnit(scope, { token, unitId, name, nameB
       `).bind(unitId, cleanBn, cleanShort, Date.now(), ...auth.bindings, unitId, ...auth.bindings)
     );
   }
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const [upd, gate] = results;
   if (results.some(r => !r?.success)) throw new Error('Unit update unavailable');
   if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
@@ -924,14 +1002,17 @@ export async function updateOwnerProductUnit(scope, { token, unitId, name, nameB
   };
 }
 
-export async function setOwnerProductUnitStatus(scope, { token, unitId, status } = {}) {
-  if (typeof unitId !== 'string' || !UNIT_ID.test(unitId) || !['Active', 'Inactive'].includes(status)) {
+export async function setOwnerProductUnitStatus(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, unitId, status }: { readonly token?: unknown; readonly unitId?: unknown; readonly status?: unknown } = {},
+) {
+  if (typeof unitId !== 'string' || !UNIT_ID.test(unitId) || (status !== 'Active' && status !== 'Inactive')) {
     return { status: 'invalid', message: 'Invalid unit ID or status.' };
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const [upd, gate] = await auth.db.batch([
+  const [upd, gate] = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>([
     auth.db.prepare(`UPDATE product_units SET status=? WHERE unit_id=? AND ${auth.sql} RETURNING unit_id`)
       .bind(status, unitId, ...auth.bindings),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
@@ -942,7 +1023,10 @@ export async function setOwnerProductUnitStatus(scope, { token, unitId, status }
   return { status: 'updated', id: unitId, unitStatus: status };
 }
 
-export async function deleteOwnerProductUnit(scope, { token, unitId } = {}) {
+export async function deleteOwnerProductUnit(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, unitId }: { readonly token?: unknown; readonly unitId?: unknown } = {},
+) {
   if (typeof unitId !== 'string' || !UNIT_ID.test(unitId)) {
     return { status: 'invalid', message: 'Invalid unit ID.' };
   }
@@ -963,7 +1047,7 @@ export async function deleteOwnerProductUnit(scope, { token, unitId } = {}) {
       .bind(unitId, ...auth.bindings),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)
   );
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   const del = results[delIndex];
   const gate = results[delIndex + 1];
   if (results.some(r => !r?.success)) throw new Error('Unit delete unavailable');
@@ -972,13 +1056,13 @@ export async function deleteOwnerProductUnit(scope, { token, unitId } = {}) {
   return { status: 'updated', id: unitId, deleted: true };
 }
 
-async function hasLotCostCorrectionsTable(db) {
+async function hasLotCostCorrectionsTable(db: D1DatabaseLike): Promise<boolean> {
   try {
     const res = await db.prepare(
       `SELECT name FROM sqlite_master WHERE type='table' AND name='owner_stock_lot_cost_corrections' LIMIT 1`
     ).all();
     return res?.success === true && Array.isArray(res.results) &&
-      res.results.some(r => r?.name === 'owner_stock_lot_cost_corrections');
+      res.results.some((r: ProductMasterRow) => r?.name === 'owner_stock_lot_cost_corrections');
   } catch {
     return false;
   }
@@ -990,7 +1074,7 @@ const EFFECTIVE_LOT_COST_SQL = `COALESCE(
   l.unit_cost_paisa
 )`;
 
-export async function readOwnerProductLots(db, productId) {
+export async function readOwnerProductLots(db: D1DatabaseLike, productId: unknown) {
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) {
     throw new TypeError('Invalid product ID');
   }
@@ -1012,15 +1096,15 @@ export async function readOwnerProductLots(db, productId) {
   `).bind(productId).all();
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Product lots unavailable');
 
-  const combined = res.results.map(r => ({
+  const combined = (res.results as readonly ProductMasterRow[]).map((r) => ({
     lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
     purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
-    productId: r.product_id,
-    receivedQty: r.received_micro / MICRO,
-    remainingQty: r.qty_micro / MICRO,
-    unitCost: r.unit_cost_paisa / 100,
-    purchasedOn: r.purchased_on,
-    isUnpriced: r.unit_cost_paisa === 0,
+    productId: String(r.product_id || ''),
+    receivedQty: Number(r.received_micro || 0) / MICRO,
+    remainingQty: Number(r.qty_micro || 0) / MICRO,
+    unitCost: Number(r.unit_cost_paisa || 0) / 100,
+    purchasedOn: String(r.purchased_on || ''),
+    isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
     _origin: 0,
     _seq: Number(r.sequence || 0),
   }));
@@ -1033,16 +1117,16 @@ export async function readOwnerProductLots(db, productId) {
       ORDER BY purchased_on ASC, sequence ASC LIMIT 500
     `).bind(productId).all();
     if (v2Res?.success === true && Array.isArray(v2Res.results)) {
-      for (const r of v2Res.results) {
+      for (const r of v2Res.results as readonly ProductMasterRow[]) {
         combined.push({
           lotId: 'LOT-V2-' + String(r.sequence).padStart(6, '0'),
-          purchaseId: r.purchase_id,
-          productId: r.product_id,
-          receivedQty: r.received_micro / MICRO,
-          remainingQty: r.qty_micro / MICRO,
-          unitCost: r.unit_cost_paisa / 100,
-          purchasedOn: r.purchased_on,
-          isUnpriced: r.unit_cost_paisa === 0,
+          purchaseId: String(r.purchase_id || ''),
+          productId: String(r.product_id || ''),
+          receivedQty: Number(r.received_micro || 0) / MICRO,
+          remainingQty: Number(r.qty_micro || 0) / MICRO,
+          unitCost: Number(r.unit_cost_paisa || 0) / 100,
+          purchasedOn: String(r.purchased_on || ''),
+          isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
           _origin: 1,
           _seq: Number(r.sequence || 0),
         });
@@ -1059,7 +1143,7 @@ export async function readOwnerProductLots(db, productId) {
   return combined.slice(0, 500).map(({ _origin, _seq, ...lot }) => lot);
 }
 
-export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
+export async function readOwnerAllStockLots(db: D1DatabaseLike, { productId = '' }: { readonly productId?: unknown } = {}) {
   const filterProd = typeof productId === 'string' && productId.trim() ? productId.trim() : '';
   if (filterProd && !PRODUCT_ID.test(filterProd)) {
     throw new TypeError('Invalid product ID filter');
@@ -1088,32 +1172,33 @@ export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Stock lots unavailable');
 
   const unitMetaMap = await loadUnitMetaMap(db);
-  const formatLotRow = (r, isV2) => {
+  const formatLotRow = (r: ProductMasterRow, isV2: boolean) => {
     const unitConfig = parseUnitConfigSafe(r.unit_config_json);
-    const receivedQty = r.received_micro / MICRO;
-    const remainingQty = r.qty_micro / MICRO;
-    const unitCost = r.unit_cost_paisa / 100;
+    const receivedQty = Number(r.received_micro || 0) / MICRO;
+    const remainingQty = Number(r.qty_micro || 0) / MICRO;
+    const unitCost = Number(r.unit_cost_paisa || 0) / 100;
+    const baseUnit = String(r.base_unit_name || '');
     return {
       lotId: (isV2 ? 'LOT-V2-' : 'LOT-') + String(r.sequence).padStart(6, '0'),
-      purchaseId: isV2 ? r.purchase_id : ('PUR-' + String(r.purchase_sequence).padStart(6, '0')),
-      productId: r.product_id,
-      productName: r.product_name,
-      productNameBn: r.product_name_bn || '',
-      baseUnit: r.base_unit_name,
+      purchaseId: isV2 ? String(r.purchase_id || '') : ('PUR-' + String(r.purchase_sequence).padStart(6, '0')),
+      productId: String(r.product_id || ''),
+      productName: String(r.product_name || ''),
+      productNameBn: String(r.product_name_bn || ''),
+      baseUnit,
       receivedQty,
       remainingQty,
-      receivedDisplay: formatCompoundStock(receivedQty, { baseUnit: r.base_unit_name, unitConfig, unitMetaMap }),
-      remainingDisplay: formatCompoundStock(remainingQty, { baseUnit: r.base_unit_name, unitConfig, unitMetaMap }),
+      receivedDisplay: formatCompoundStock(receivedQty, { baseUnit, unitConfig, unitMetaMap }),
+      remainingDisplay: formatCompoundStock(remainingQty, { baseUnit, unitConfig, unitMetaMap }),
       unitCost,
       totalValue: Number((remainingQty * unitCost).toFixed(2)),
-      purchasedOn: r.purchased_on,
-      isUnpriced: r.unit_cost_paisa === 0,
+      purchasedOn: String(r.purchased_on || ''),
+      isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
       _origin: isV2 ? 1 : 0,
       _seq: Number(r.sequence || 0),
     };
   };
 
-  const combined = res.results.map(r => formatLotRow(r, false));
+  const combined = (res.results as readonly ProductMasterRow[]).map((r) => formatLotRow(r, false));
 
   if (tables.has('owner_v2_stock_lots')) {
     const v2Where = filterProd ? `WHERE l.status='Active' AND l.product_id=?` : `WHERE l.status='Active'`;
@@ -1152,7 +1237,7 @@ export async function readOwnerAllStockLots(db, { productId = '' } = {}) {
   };
 }
 
-export async function readOwnerStockHistory(db, { productId = '', type = '' } = {}) {
+export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = '', type = '' }: { readonly productId?: unknown; readonly type?: unknown } = {}) {
   const filterProd = typeof productId === 'string' && productId.trim() ? productId.trim() : '';
   if (filterProd && !PRODUCT_ID.test(filterProd)) {
     throw new TypeError('Invalid product ID filter');
@@ -1186,7 +1271,17 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     });
   }
   const unitMetaMap = await loadUnitMetaMap(db);
-  const events = [];
+  const events: {
+    readonly id: string;
+    readonly productId: string;
+    readonly date: string;
+    readonly type: string;
+    readonly qtyDelta: number;
+    readonly balanceAfter: number | null;
+    readonly reference: string;
+    readonly note: string;
+    readonly createdAtMs: number;
+  }[] = [];
 
   if (tables.has('owner_mvp_purchase_lines') && tables.has('owner_mvp_purchase_receipts')) {
     const sql = `
@@ -1200,17 +1295,17 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
       events.push({
-        id: `PUR-${row.purchase_sequence}-${row.product_id}`,
-        productId: row.product_id,
-        date: row.purchase_date,
+        id: `PUR-${String(row.purchase_sequence)}-${String(row.product_id)}`,
+        productId: String(row.product_id || ''),
+        date: String(row.purchase_date || ''),
         type: 'Purchase',
-        qtyDelta: row.quantity_micro / MICRO,
+        qtyDelta: Number(row.quantity_micro || 0) / MICRO,
         balanceAfter: null,
         reference: 'PUR-' + String(row.purchase_sequence).padStart(6, '0'),
-        note: 'Supplier ' + row.supplier_id,
-        createdAtMs: row.created_at_ms || 0,
+        note: 'Supplier ' + String(row.supplier_id || ''),
+        createdAtMs: Number(row.created_at_ms || 0),
       });
     }
   }
@@ -1225,17 +1320,17 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
       events.push({
-        id: `INV-${row.sequence}`,
-        productId: row.product_id,
-        date: dhakaTodayIso(row.created_at_ms || Date.now()),
+        id: `INV-${String(row.sequence)}`,
+        productId: String(row.product_id || ''),
+        date: dhakaTodayIso(Number(row.created_at_ms || Date.now())),
         type: 'Sale',
-        qtyDelta: -(row.quantity_micro / MICRO),
+        qtyDelta: -(Number(row.quantity_micro || 0) / MICRO),
         balanceAfter: null,
         reference: 'INV-' + String(row.sequence).padStart(6, '0'),
-        note: row.customer_name || 'Cash sale',
-        createdAtMs: row.created_at_ms || 0,
+        note: String(row.customer_name || 'Cash sale'),
+        createdAtMs: Number(row.created_at_ms || 0),
       });
     }
   }
@@ -1250,17 +1345,17 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
       events.push({
-        id: `RET-${row.sequence}`,
-        productId: row.product_id,
-        date: row.return_date,
+        id: `RET-${String(row.sequence)}`,
+        productId: String(row.product_id || ''),
+        date: String(row.return_date || ''),
         type: 'Return',
-        qtyDelta: row.quantity_micro / MICRO,
+        qtyDelta: Number(row.quantity_micro || 0) / MICRO,
         balanceAfter: null,
         reference: 'RET-' + String(row.sequence).padStart(6, '0'),
         note: [row.reason_text, row.notes_text].filter(Boolean).join(' · '),
-        createdAtMs: row.created_at_ms || 0,
+        createdAtMs: Number(row.created_at_ms || 0),
       });
     }
   }
@@ -1284,25 +1379,24 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
-      let items = [];
-      try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }
-      if (!Array.isArray(items)) continue;
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
+      let items: Record<string, unknown>[] = [];
+      try { const p: unknown = JSON.parse(String(row.items_json || '[]')); items = Array.isArray(p) ? (p as Record<string, unknown>[]) : []; } catch { items = []; }
       for (const it of items) {
         const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
         const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0);
         if (!pid || !Number.isFinite(qty) || qty <= 0) continue;
         if (filterProd && pid !== filterProd) continue;
         events.push({
-          id: `PRT-${row.return_id}-${pid}`,
+          id: `PRT-${String(row.return_id)}-${pid}`,
           productId: pid,
-          date: row.return_date,
+          date: String(row.return_date || ''),
           type: 'Return',
           qtyDelta: -qty,
           balanceAfter: null,
-          reference: row.return_id,
+          reference: String(row.return_id || ''),
           note: ['Purchase return', row.reason_text].filter(Boolean).join(' · '),
-          createdAtMs: row.created_at_ms || 0,
+          createdAtMs: Number(row.created_at_ms || 0),
         });
       }
     }
@@ -1318,25 +1412,24 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
-      let items = [];
-      try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }
-      if (!Array.isArray(items)) continue;
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
+      let items: Record<string, unknown>[] = [];
+      try { const p: unknown = JSON.parse(String(row.items_json || '[]')); items = Array.isArray(p) ? (p as Record<string, unknown>[]) : []; } catch { items = []; }
       for (const it of items) {
         const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
         const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0);
         if (!pid || !Number.isFinite(qty) || qty <= 0) continue;
         if (filterProd && pid !== filterProd) continue;
         events.push({
-          id: `SRB-${row.batch_id}-${pid}`,
+          id: `SRB-${String(row.batch_id)}-${pid}`,
           productId: pid,
-          date: row.return_date,
+          date: String(row.return_date || ''),
           type: 'Return',
           qtyDelta: qty,
           balanceAfter: null,
-          reference: row.batch_id,
-          note: row.reason_text || 'Sales return batch',
-          createdAtMs: row.created_at_ms || 0,
+          reference: String(row.batch_id || ''),
+          note: String(row.reason_text || 'Sales return batch'),
+          createdAtMs: Number(row.created_at_ms || 0),
         });
       }
     }
@@ -1352,10 +1445,9 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
-      let items = [];
-      try { items = JSON.parse(row.items_json || '[]'); } catch { items = []; }
-      if (!Array.isArray(items)) continue;
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
+      let items: Record<string, unknown>[] = [];
+      try { const p: unknown = JSON.parse(String(row.items_json || '[]')); items = Array.isArray(p) ? (p as Record<string, unknown>[]) : []; } catch { items = []; }
       const sign = row.entry_type === 'Vendor Return Received' ? 1 : -1;
       for (const it of items) {
         const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
@@ -1363,15 +1455,15 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
         if (!pid || !Number.isFinite(qty) || qty <= 0) continue;
         if (filterProd && pid !== filterProd) continue;
         events.push({
-          id: `VLE-${row.entry_id}-${pid}`,
+          id: `VLE-${String(row.entry_id)}-${pid}`,
           productId: pid,
-          date: row.entry_date,
+          date: String(row.entry_date || ''),
           type: 'Vendor',
           qtyDelta: sign * qty,
           balanceAfter: null,
-          reference: row.entry_id,
+          reference: String(row.entry_id || ''),
           note: [row.entry_type, row.notes_text].filter(Boolean).join(' · '),
-          createdAtMs: row.created_at_ms || 0,
+          createdAtMs: Number(row.created_at_ms || 0),
         });
       }
     }
@@ -1388,17 +1480,17 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
       : await db.prepare(sql).all();
-    for (const row of (r?.results || [])) {
+    for (const row of (r?.results || []) as readonly ProductMasterRow[]) {
       events.push({
-        id: `MOV-${row.sequence}`,
-        productId: row.product_id,
-        date: row.movement_date,
-        type: row.movement_type,
-        qtyDelta: row.qty_delta_micro / MICRO,
-        balanceAfter: row.balance_after_micro / MICRO,
-        reference: row.reference_id,
+        id: `MOV-${String(row.sequence)}`,
+        productId: String(row.product_id || ''),
+        date: String(row.movement_date || ''),
+        type: String(row.movement_type || ''),
+        qtyDelta: Number(row.qty_delta_micro || 0) / MICRO,
+        balanceAfter: Number(row.balance_after_micro || 0) / MICRO,
+        reference: String(row.reference_id || ''),
         note: [row.reason_text, row.notes_text].filter(Boolean).join(' · '),
-        createdAtMs: row.created_at_ms || 0,
+        createdAtMs: Number(row.created_at_ms || 0),
       });
     }
   }
@@ -1433,7 +1525,7 @@ export async function readOwnerStockHistory(db, { productId = '', type = '' } = 
   return { movements, count: movements.length };
 }
 
-export async function readOwnerUnpricedStockLots(db) {
+export async function readOwnerUnpricedStockLots(db: D1DatabaseLike) {
   const [hasCorrections, extraTables] = await Promise.all([
     hasLotCostCorrectionsTable(db),
     existingTables(db, ['owner_v2_stock_lots']),
@@ -1454,15 +1546,15 @@ export async function readOwnerUnpricedStockLots(db) {
     ORDER BY l.sequence ASC LIMIT 500
   `).all();
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Unpriced lots unavailable');
-  const lots = res.results.map(r => ({
+  const lots = (res.results as readonly ProductMasterRow[]).map((r) => ({
     lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
     purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
-    productId: r.product_id,
-    productName: r.product_name,
-    receivedQty: r.received_micro / MICRO,
-    remainingQty: r.qty_micro / MICRO,
+    productId: String(r.product_id || ''),
+    productName: String(r.product_name || ''),
+    receivedQty: Number(r.received_micro || 0) / MICRO,
+    remainingQty: Number(r.qty_micro || 0) / MICRO,
     unitCost: 0,
-    purchasedOn: r.purchased_on,
+    purchasedOn: String(r.purchased_on || ''),
   }));
 
   if (extraTables.has('owner_v2_stock_lots')) {
@@ -1475,16 +1567,16 @@ export async function readOwnerUnpricedStockLots(db) {
       ORDER BY l.sequence ASC LIMIT 500
     `).all();
     if (v2Res?.success === true && Array.isArray(v2Res.results)) {
-      for (const r of v2Res.results) {
+      for (const r of v2Res.results as readonly ProductMasterRow[]) {
         lots.push({
           lotId: 'LOT-V2-' + String(r.sequence).padStart(6, '0'),
-          purchaseId: r.purchase_id,
-          productId: r.product_id,
-          productName: r.product_name,
-          receivedQty: r.received_micro / MICRO,
-          remainingQty: r.qty_micro / MICRO,
+          purchaseId: String(r.purchase_id || ''),
+          productId: String(r.product_id || ''),
+          productName: String(r.product_name || ''),
+          receivedQty: Number(r.received_micro || 0) / MICRO,
+          remainingQty: Number(r.qty_micro || 0) / MICRO,
           unitCost: 0,
-          purchasedOn: r.purchased_on,
+          purchasedOn: String(r.purchased_on || ''),
         });
       }
     }
@@ -1492,7 +1584,10 @@ export async function readOwnerUnpricedStockLots(db) {
   return { lots, count: lots.length };
 }
 
-export async function correctOwnerStockLotCosts(scope, { token, ownerSubject, entries } = {}) {
+export async function correctOwnerStockLotCosts(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, entries }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly entries?: unknown } = {},
+) {
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
     return { status: 'invalid', message: 'Provide 1 to 100 stock lot cost corrections.' };
   }
@@ -1534,7 +1629,7 @@ export async function correctOwnerStockLotCosts(scope, { token, ownerSubject, en
   );
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<ProductMasterRow>>(stmts);
   if (results.some(r => r?.success !== true)) throw new Error('Stock lot cost correction unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 

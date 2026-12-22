@@ -15,7 +15,7 @@ import {
   postOwnerFullPurchaseV2,
   postOwnerFullSaleV2,
   postOwnerSupplierPaymentV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import { createOwnerCheque, transitionOwnerChequeStatus } from '../../src/db/m08-owner-cheques.ts';
 
 const EXTRA_MIGRATIONS = [

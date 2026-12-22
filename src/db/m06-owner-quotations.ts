@@ -15,7 +15,7 @@ import type {
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
-import { postOwnerFullSaleV2 } from './m03-owner-full-transactions-v2.js';
+import { postOwnerFullSaleV2 } from './m03-owner-full-transactions-v2.ts';
 import {
   formatTileSpecRow,
   computeOwnerTileLine,

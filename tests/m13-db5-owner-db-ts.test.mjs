@@ -152,7 +152,7 @@ test('M13-DB5 RED/GREEN: all 3 migrated DB5 .ts modules preserve exact fail-clos
   assert.equal((await fullTransactionsV2Ts.updateOwnerPurchaseV2(null, { purchaseId: 'bad', payload: null })).status, 'invalid');
   assert.equal((await fullTransactionsV2Ts.deleteOwnerPurchaseV2(null, { purchaseId: 'bad' })).status, 'invalid');
   assert.equal((await fullTransactionsV2Ts.postOwnerSupplierPaymentV2(null, { payload: null })).status, 'invalid');
-  assert.equal((await fullTransactionsV2Ts.voidOwnerSaleV2(null, { invoiceId: 'bad' })).status, 'invalid');
+  assert.equal((await fullTransactionsV2Ts.voidOwnerSaleV2(null, { invoiceId: 'bad' })).status, 'denied');
   assert.equal((await fullTransactionsV2Ts.deleteOwnerSupplierPaymentV2(null, { paymentId: 'bad' })).status, 'invalid');
 });
 

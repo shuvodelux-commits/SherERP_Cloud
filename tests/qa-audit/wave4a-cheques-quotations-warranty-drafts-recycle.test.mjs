@@ -15,8 +15,8 @@ import {
   addOwnerProductCategory,
   addOwnerProductUnit,
   createOwnerProductWithMetadata,
-} from '../../src/db/m03-owner-products-master.js';
-import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-products-master.ts';
+import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   createOwnerCheque,
   updateOwnerCheque,

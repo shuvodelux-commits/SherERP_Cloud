@@ -26,7 +26,7 @@ import {
   readOwnerReturnBatchDetail,
   updateOwnerSalesReturn,
   deleteOwnerSalesReturn,
-} from '../db/m03-owner-returns-edits.js';
+} from '../db/m03-owner-returns-edits.ts';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 

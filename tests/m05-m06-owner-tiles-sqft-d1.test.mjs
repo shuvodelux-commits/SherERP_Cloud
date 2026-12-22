@@ -13,12 +13,12 @@ import {
   addOwnerProductUnit,
   createOwnerProductWithMetadata,
   updateOwnerProduct,
-} from '../src/db/m03-owner-products-master.js';
+} from '../src/db/m03-owner-products-master.ts';
 import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.ts';
 import {
   postOwnerFullSaleV2,
   readOwnerFullSalesV2,
-} from '../src/db/m03-owner-full-transactions-v2.js';
+} from '../src/db/m03-owner-full-transactions-v2.ts';
 import {
   convertOwnerQuotationToSaleV2,
   readOwnerQuotations,

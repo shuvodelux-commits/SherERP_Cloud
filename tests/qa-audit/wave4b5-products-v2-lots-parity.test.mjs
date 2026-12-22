@@ -10,13 +10,13 @@ import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.m
 import {
   postOwnerFullPurchaseV2,
   deleteOwnerPurchaseV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   readOwnerProductLots,
   readOwnerAllStockLots,
   readOwnerUnpricedStockLots,
   correctOwnerStockLotCosts,
-} from '../../src/db/m03-owner-products-master.js';
+} from '../../src/db/m03-owner-products-master.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

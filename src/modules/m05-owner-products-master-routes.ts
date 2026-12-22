@@ -26,7 +26,7 @@ import {
   readOwnerStockHistory,
   readOwnerUnpricedStockLots,
   correctOwnerStockLotCosts,
-} from '../db/m03-owner-products-master.js';
+} from '../db/m03-owner-products-master.ts';
 
 interface ProductsMasterWriteResult {
   readonly status?: string;

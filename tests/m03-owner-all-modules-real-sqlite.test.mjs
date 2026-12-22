@@ -19,7 +19,7 @@ import {
   setOwnerProductUnitStatus,
   readOwnerProductLots,
   readOwnerUnpricedStockLots,
-} from '../src/db/m03-owner-products-master.js';
+} from '../src/db/m03-owner-products-master.ts';
 import {
   listOwnerSalesDrafts,
   readOwnerSalesDraft,
@@ -102,7 +102,7 @@ import {
   readOwnerReturnBatchDetail,
   updateOwnerSalesReturn,
   deleteOwnerSalesReturn,
-} from '../src/db/m03-owner-returns-edits.js';
+} from '../src/db/m03-owner-returns-edits.ts';
 import {
   readOwnerRolesBootstrap,
   addOwnerRole,
