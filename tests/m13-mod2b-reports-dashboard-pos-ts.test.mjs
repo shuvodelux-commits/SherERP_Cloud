@@ -214,6 +214,66 @@ test('M13-MOD2b RED/GREEN: all 15 migrated MOD2b .ts modules preserve exact fail
     ),
     [],
   );
+
+  // Regression: string money fields without a settlement entry must still coerce to numbers
+  const stringMoneyRows = salesManagementListTs.projectSalesManagementList(
+    {
+      sales: [
+        {
+          'Invoice ID': 'INV-000001',
+          Date: TODAY,
+          Time: '12:00:00',
+          'Created At': `${TODAY}T12:00:00Z`,
+          'Customer ID': '',
+          'Customer Name': 'Walk-in',
+          'Customer Phone': '',
+          Subtotal: '100.00',
+          'Grand Total': '100.00',
+          'Paid Amount': '100.00',
+          'Due Amount': '0.00',
+          'Payment Status': 'Paid',
+          'Is Deleted': 'FALSE',
+        },
+        {
+          'Invoice ID': 'INV-000002',
+          Date: TODAY,
+          Time: '11:00:00',
+          'Created At': `${TODAY}T11:00:00Z`,
+          'Customer ID': '',
+          'Customer Name': 'Walk-in Partial',
+          'Customer Phone': '',
+          Subtotal: '100.00',
+          'Grand Total': '100.00',
+          'Paid Amount': '60.00',
+          'Due Amount': '40.00',
+          'Payment Status': 'Partial',
+          'Is Deleted': 'FALSE',
+        },
+      ],
+      items: [
+        { 'Invoice ID': 'INV-000001', 'Product ID': 'PRD-000001', Quantity: 1 },
+        { 'Invoice ID': 'INV-000002', 'Product ID': 'PRD-000001', Quantity: 1 },
+      ],
+      returnItems: [],
+      sessions: [],
+      bundleComponents: [],
+      saleItemLots: [],
+      vendorSourcing: [],
+      settlementsByInvoice: {},
+    },
+    { canViewSales: true, canViewProfit: false },
+  );
+  assert.equal(stringMoneyRows.length, 2);
+  assert.strictEqual(stringMoneyRows[0].invoiceId, 'INV-000001');
+  assert.strictEqual(stringMoneyRows[0].grandTotal, 100);
+  assert.strictEqual(stringMoneyRows[0].paidAmount, 100);
+  assert.strictEqual(stringMoneyRows[0].dueAmount, 0);
+  assert.strictEqual(stringMoneyRows[0].customerCreditUsed, 0);
+  assert.strictEqual(stringMoneyRows[1].invoiceId, 'INV-000002');
+  assert.strictEqual(stringMoneyRows[1].grandTotal, 100);
+  assert.strictEqual(stringMoneyRows[1].paidAmount, 60);
+  assert.strictEqual(stringMoneyRows[1].dueAmount, 40);
+  assert.strictEqual(stringMoneyRows[1].customerCreditUsed, 0);
 });
 
 test('M13-MOD2b RED/GREEN (M13-F02 & M13-F06): 126+ backend .ts files pass Node 22 strip + GAS audit and zero c.req.query in src/modules/*.ts', async () => {
