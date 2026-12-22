@@ -11,8 +11,8 @@ import {
 import {
   issueLocalSupportReadGrant,
   revokeLocalSupportReadGrant,
-} from '../modules/m03-local-support-read-grants.js';
-import { inspectLocalSupportShop } from '../modules/m03-local-support-shop-diagnostics.js';
+} from '../modules/m03-local-support-read-grants.ts';
+import { inspectLocalSupportShop } from '../modules/m03-local-support-shop-diagnostics.ts';
 
 export { hostedSupportEnabled };
 

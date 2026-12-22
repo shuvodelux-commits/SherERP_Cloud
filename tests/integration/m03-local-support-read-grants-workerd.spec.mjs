@@ -10,7 +10,7 @@ import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {
   LOCAL_SUPPORT_READ_DDL,issueLocalSupportReadGrant,
   authorizeLocalSupportRead,revokeLocalSupportReadGrant,
-} from '../../src/modules/m03-local-support-read-grants.js';
+} from '../../src/modules/m03-local-support-read-grants.ts';
 
 const ADMIN_TOKEN='1'.repeat(64);
 const OTHER_SESSION='2'.repeat(64);

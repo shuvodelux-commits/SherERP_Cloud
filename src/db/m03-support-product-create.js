@@ -10,7 +10,7 @@ import {validatePlatformSuperAdminSession,CURRENT_PLATFORM_ADMIN_FROM}
 import {pilotShopConfiguration,pilotShopIdentityMatches}
   from '../auth/platform-shop-binding.js';
 import {authorizeSupportWriteIntent}
-  from '../modules/m03-support-write-authority.js';
+  from '../modules/m03-support-write-authority.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 import {validateOwnerProductDraft,CLEAN_PRODUCT_SOURCE}
   from './m03-owner-product-create.js';

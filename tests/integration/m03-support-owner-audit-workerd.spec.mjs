@@ -8,7 +8,7 @@ import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {
   LOCAL_SUPPORT_READ_DDL,issueLocalSupportReadGrant,
   authorizeLocalSupportRead,revokeLocalSupportReadGrant,
-} from '../../src/modules/m03-local-support-read-grants.js';
+} from '../../src/modules/m03-local-support-read-grants.ts';
 import {readOwnerSupportAudit} from '../../src/auth/m03-support-owner-audit.js';
 
 const ADMIN='1'.repeat(64),ownerTokens=['3'.repeat(64),'4'.repeat(64)];

@@ -6,8 +6,8 @@ import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {
   LOCAL_SUPPORT_READ_DDL,issueLocalSupportReadGrant,revokeLocalSupportReadGrant,
-} from '../../src/modules/m03-local-support-read-grants.js';
-import {inspectLocalSupportShop} from '../../src/modules/m03-local-support-shop-diagnostics.js';
+} from '../../src/modules/m03-local-support-read-grants.ts';
+import {inspectLocalSupportShop} from '../../src/modules/m03-local-support-shop-diagnostics.ts';
 
 const ADMIN='1'.repeat(64);
 const REASON='Investigate catalogue setup without customer or money data';
