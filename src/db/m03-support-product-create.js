@@ -13,7 +13,7 @@ import {authorizeSupportWriteIntent}
   from '../modules/m03-support-write-authority.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 import {validateOwnerProductDraft,CLEAN_PRODUCT_SOURCE}
-  from './m03-owner-product-create.js';
+  from './m03-owner-product-create.ts';
 import {originalSourceIdPrefix} from './m03-source-id-families.js';
 
 const NOW="CAST(unixepoch('subsec')*1000 AS INTEGER)";

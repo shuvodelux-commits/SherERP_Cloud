@@ -6,7 +6,7 @@ import type {
   D1PreparedStatementLike,
   D1QueryResultLike,
 } from '../types/worker-env.js';
-import { CLEAN_PRODUCT_SOURCE } from './m03-owner-product-create.js';
+import { CLEAN_PRODUCT_SOURCE } from './m03-owner-product-create.ts';
 import {
   formatCompoundStock,
   resolveUnitDisplayMeta,

@@ -135,7 +135,7 @@ test('ending Support before the Product write denies even a previously approved 
 });
 test('the original Owner still creates a Product with its separate lease',async t=>{
   const f=await fixture(t);
-  const {createOwnerProduct}=await import('../../src/db/m03-owner-product-create.js');
+  const {createOwnerProduct}=await import('../../src/db/m03-owner-product-create.ts');
   const e=f.ownerA.env;
   const s={shopDb:f.SHOP_A_DB,shopId:e.PLATFORM_PILOT_SHOP_ID,
     databaseId:e.PLATFORM_PILOT_D1_ID,databaseMarker:e.PLATFORM_PILOT_MARKER};

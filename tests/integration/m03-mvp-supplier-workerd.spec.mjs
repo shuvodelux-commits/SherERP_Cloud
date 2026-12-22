@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
-import {createOwnerSupplier,readOwnerSupplierBootstrap} from '../../src/db/m03-owner-supplier-create.js';
+import {createOwnerSupplier,readOwnerSupplierBootstrap} from '../../src/db/m03-owner-supplier-create.ts';
 
 async function apply(db,path){
   const sql=await readFile(path,'utf8');

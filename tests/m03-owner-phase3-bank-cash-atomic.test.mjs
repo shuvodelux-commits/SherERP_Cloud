@@ -12,7 +12,7 @@ import {
 import {
   readOwnerCashSession,
   closeOwnerCashSession,
-} from '../src/db/m03-owner-mvp-purchase.js';
+} from '../src/db/m03-owner-mvp-purchase.ts';
 
 const MIGRATION_0024 = 'staging-migrations/shop-owner-write/0024_owner_unified_cash_book.sql';
 

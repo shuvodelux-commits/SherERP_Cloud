@@ -6,9 +6,9 @@ import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
 import {createOwnerSupplier,readOwnerSupplierBootstrap,recordOwnerSupplierOpening}
-  from '../../src/db/m03-owner-supplier-create.js';
+  from '../../src/db/m03-owner-supplier-create.ts';
 import {readOwnerPilotSupplierPurchaseLedger,readOwnerPilotCashBook}
-  from '../../src/db/m03-owner-pilot-ledger-read.js';
+  from '../../src/db/m03-owner-pilot-ledger-read.ts';
 
 const migrationFiles=[
  'migrations/0002_party_identity.sql',

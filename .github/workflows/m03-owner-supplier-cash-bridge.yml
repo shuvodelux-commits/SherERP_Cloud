@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - "src/m03-owner-redemption-worker.js"
-      - "src/db/m03-owner-pilot-ledger-read.js"
+      - "src/db/m03-owner-pilot-ledger-read.ts"
       - "scripts/build-owner-frontend.mjs"
       - "qa/m03-owner-erp-browser.spec.mjs"
       - "tests/integration/m03-supplier-cash-reconciliation-workerd.spec.mjs"

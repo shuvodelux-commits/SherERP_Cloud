@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
-import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
+import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.ts';
 import { addOwnerBankAccount, setOwnerBankAccountStatus } from '../../src/db/m03-owner-bank-cash.ts';
 import {
   postOwnerFullSaleV2,

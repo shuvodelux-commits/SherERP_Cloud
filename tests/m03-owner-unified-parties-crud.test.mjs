@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.js';
+import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.ts';
 import { createOwnerCustomer } from '../src/db/m03-owner-customer.ts';
 import { receiveOwnerCustomerPayment } from '../src/db/m03-owner-party-counter.ts';
 import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.ts';

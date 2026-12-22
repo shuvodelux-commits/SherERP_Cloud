@@ -14,7 +14,7 @@ import {
   openOwnerCashSession,
   readOwnerCashSession,
   closeOwnerCashSession,
-} from '../../src/db/m03-owner-mvp-purchase.js';
+} from '../../src/db/m03-owner-mvp-purchase.ts';
 import { addOwnerBankAccount, transferOwnerBankAccounts } from '../../src/db/m03-owner-bank-cash.ts';
 import {
   postOwnerFullSaleV2,

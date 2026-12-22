@@ -12,9 +12,9 @@ import {chromium} from 'playwright';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../tests/fixtures/m03-clean-shop-harness.mjs';
 import {pilotShopConfiguration} from '../src/auth/platform-shop-binding.js';
-import {createOwnerProduct} from '../src/db/m03-owner-product-create.js';
-import {createOwnerSupplier} from '../src/db/m03-owner-supplier-create.js';
-import {openOwnerCashSession,postOwnerCreditPurchase} from '../src/db/m03-owner-mvp-purchase.js';
+import {createOwnerProduct} from '../src/db/m03-owner-product-create.ts';
+import {createOwnerSupplier} from '../src/db/m03-owner-supplier-create.ts';
+import {openOwnerCashSession,postOwnerCreditPurchase} from '../src/db/m03-owner-mvp-purchase.ts';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import {buildOwnerFrontend} from '../scripts/build-owner-frontend.mjs';
 

@@ -6,7 +6,7 @@ import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import {pilotShopConfiguration} from '../../src/auth/platform-shop-binding.js';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,
-  readOwnerCashOpeningSuggestion} from '../../src/db/m03-owner-mvp-purchase.js';
+  readOwnerCashOpeningSuggestion} from '../../src/db/m03-owner-mvp-purchase.ts';
 
 const migrations=[
  'migrations/0002_party_identity.sql',

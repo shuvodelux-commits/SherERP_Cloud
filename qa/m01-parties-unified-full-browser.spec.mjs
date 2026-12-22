@@ -27,7 +27,7 @@ import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
 } from '../src/db/m03-owner-party-counter.ts';
-import { postOwnerSupplierCashPayment } from '../src/db/m08-owner-supplier-cash-pay.js';
+import { postOwnerSupplierCashPayment } from '../src/db/m08-owner-supplier-cash-pay.ts';
 import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';
 import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.ts';
 

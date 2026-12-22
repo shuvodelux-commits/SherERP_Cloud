@@ -13,7 +13,7 @@ import {
   type ResolvedOwnerOrStaffAuthContext,
 } from './m03-owner-sql-auth.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
-import { createOwnerProduct } from './m03-owner-product-create.js';
+import { createOwnerProduct } from './m03-owner-product-create.ts';
 import {
   normalizeOwnerTileSpec,
   type OwnerTileSpec,

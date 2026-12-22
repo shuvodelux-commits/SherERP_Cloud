@@ -10,9 +10,9 @@ import {
   type OwnerOrStaffWriteScopeLike,
   type ResolvedOwnerOrStaffAuthContext,
 } from './m03-owner-sql-auth.ts';
-import { createOwnerProduct } from './m03-owner-product-create.js';
+import { createOwnerProduct } from './m03-owner-product-create.ts';
 import { createOwnerCustomer } from './m03-owner-customer.ts';
-import { createOwnerSupplier } from './m03-owner-supplier-create.js';
+import { createOwnerSupplier } from './m03-owner-supplier-create.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 
 export type BulkImportKind = 'products' | 'parties';

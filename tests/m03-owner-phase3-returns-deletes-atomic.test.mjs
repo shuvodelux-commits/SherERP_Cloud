@@ -8,7 +8,7 @@ import {
   addOwnerBankManualEntry,
   readOwnerUnifiedCashBook,
 } from '../src/db/m03-owner-bank-cash.ts';
-import { readOwnerCashSession, closeOwnerCashSession } from '../src/db/m03-owner-mvp-purchase.js';
+import { readOwnerCashSession, closeOwnerCashSession } from '../src/db/m03-owner-mvp-purchase.ts';
 import {
   addOwnerExpense,
   addOwnerFinancePerson,
@@ -831,7 +831,7 @@ test('T10 RED/GREEN: cumulative partial sales returns and purchase returns enfor
     assert.equal(h.sqlite.prepare(`SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id='PRD-000001'`).get().quantity_micro, 5_000_000);
 
     // 8. Cross-table cumulative qty guard: MVP single-SKU return (1 bag) + batch return (1.5 bags -> conflict, 1 bag -> created) on a 2-bag invoice.
-    const { postOwnerCashReturn } = await import('../src/db/m03-owner-mvp-cash-return.js');
+    const { postOwnerCashReturn } = await import('../src/db/m03-owner-mvp-cash-return.ts');
     h.seedProduct({ productId: 'PRD-000002', name: 'Steel Rod', unit: 'Kg' });
     h.seedCreditPurchase({
       supplierId: supId, cashSequence: cs,
@@ -882,7 +882,7 @@ test('T10 RED/GREEN: cumulative partial sales returns and purchase returns enfor
     });
     assert.equal(batchOnSale3.status, 'created');
 
-    const { readOwnerInvoiceForReturn } = await import('../src/db/m03-owner-mvp-cash-return.js');
+    const { readOwnerInvoiceForReturn } = await import('../src/db/m03-owner-mvp-cash-return.ts');
     const invBeforeMvp = await readOwnerInvoiceForReturn(h.shopDb, sale3.invoiceId);
     assert.ok(invBeforeMvp);
     assert.equal(invBeforeMvp.items[0].previouslyReturnedQty, 1);
