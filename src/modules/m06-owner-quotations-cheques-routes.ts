@@ -12,13 +12,13 @@ import {
   readOwnerQuotations,
   saveOwnerQuotation,
   transitionOwnerQuotationStatus,
-} from '../db/m06-owner-quotations.js';
+} from '../db/m06-owner-quotations.ts';
 import {
   createOwnerCheque,
   readOwnerCheques,
   transitionOwnerChequeStatus,
   updateOwnerCheque,
-} from '../db/m08-owner-cheques.js';
+} from '../db/m08-owner-cheques.ts';
 
 interface QuotationChequeWriteResult {
   readonly status?: string;

@@ -25,8 +25,8 @@ import {
   readOwnerPurchaseForReturn,
 } from '../../src/db/m03-owner-returns-edits.js';
 import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.js';
-import { registerOwnerProductSerials } from '../../src/db/m03-owner-warranty-serials.js';
-import { saveOwnerQuotation, convertOwnerQuotationToSaleV2 } from '../../src/db/m06-owner-quotations.js';
+import { registerOwnerProductSerials } from '../../src/db/m03-owner-warranty-serials.ts';
+import { saveOwnerQuotation, convertOwnerQuotationToSaleV2 } from '../../src/db/m06-owner-quotations.ts';
 import { readOwnerSupplierLedgerStatement } from '../../src/db/m03-owner-party-counter.js';
 import { readOwnerPartyRoleLedger } from '../../src/db/m03-owner-parties-read.js';
 import { createOwnerParty } from '../../src/db/m03-owner-parties-write.js';

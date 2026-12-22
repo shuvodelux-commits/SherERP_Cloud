@@ -23,7 +23,7 @@ import {
   convertOwnerQuotationToSaleV2,
   readOwnerQuotations,
   saveOwnerQuotation,
-} from '../src/db/m06-owner-quotations.js';
+} from '../src/db/m06-owner-quotations.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 
 const EXTRA_MIGRATIONS = [

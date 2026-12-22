@@ -21,7 +21,7 @@ import {
   readOwnerSaleForUpdate,
   readOwnerCustomerInvoicesForReturn,
 } from '../src/db/m03-owner-returns-edits.js';
-import { findOwnerSalesByPhone } from '../src/db/m03-owner-pos-drafts.js';
+import { findOwnerSalesByPhone } from '../src/db/m03-owner-pos-drafts.ts';
 
 // 2026-11-28T20:30:00.000Z === 2026-11-29 02:30:00 Asia/Dhaka (UTC+6)
 const DHAKA_AFTER_MIDNIGHT_MS = Date.UTC(2026, 10, 28, 20, 30, 0);
@@ -127,7 +127,7 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
     const cusInvs = await readOwnerCustomerInvoicesForReturn(h.shopDb, cusId);
     assert.equal(cusInvs[0].date, EXPECTED_DHAKA_DATE, 'readOwnerCustomerInvoicesForReturn must format sale date in Dhaka timezone');
 
-    // 6. m03-owner-pos-drafts.js: findOwnerSalesByPhone
+    // 6. m03-owner-pos-drafts.ts: findOwnerSalesByPhone
     const phoneSales = await findOwnerSalesByPhone(h.shopDb, { phone: '01755001122' });
     assert.equal(phoneSales[0].date, EXPECTED_DHAKA_DATE, 'findOwnerSalesByPhone must format sale date in Dhaka timezone');
 
@@ -144,7 +144,7 @@ test('T14 static guard: the 6 Owner adapters never fall back to raw UTC new Date
     'src/db/m03-owner-staff-vendors.js',
     'src/db/m03-owner-bank-cash.js',
     'src/db/m03-owner-returns-edits.js',
-    'src/db/m03-owner-pos-drafts.js',
+    'src/db/m03-owner-pos-drafts.ts',
   ];
   for (const file of files) {
     const src = readFileSync(file, 'utf8');

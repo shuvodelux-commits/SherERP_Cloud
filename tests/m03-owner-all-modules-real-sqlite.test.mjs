@@ -29,7 +29,7 @@ import {
   deleteOwnerSalesDraft,
   findOwnerSalesByPhone,
   previewOwnerPosProfit,
-} from '../src/db/m03-owner-pos-drafts.js';
+} from '../src/db/m03-owner-pos-drafts.ts';
 import {
   readOwnerBankAccountsBootstrap,
   readOwnerSalesBankAccounts,

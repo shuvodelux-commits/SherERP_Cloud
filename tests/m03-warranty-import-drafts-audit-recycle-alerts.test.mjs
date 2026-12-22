@@ -10,7 +10,7 @@ import {
   registerOwnerProductSerials,
   updateOwnerSerialStatus,
   updateOwnerWarrantyCaseStatus,
-} from '../src/db/m03-owner-warranty-serials.js';
+} from '../src/db/m03-owner-warranty-serials.ts';
 import {
   commitOwnerBulkImport,
   previewOwnerBulkImport,
@@ -18,7 +18,7 @@ import {
   readOwnerPurchaseDrafts,
   saveOwnerPurchaseDraft,
   setOwnerPurchaseDraftStatus,
-} from '../src/db/m03-owner-import-purchase-drafts.js';
+} from '../src/db/m03-owner-import-purchase-drafts.ts';
 import {
   acknowledgeOwnerAlert,
   readOwnerAuditLedger,
@@ -26,7 +26,7 @@ import {
   readOwnerRecycleBin,
   recordOwnerAuditEvent,
   restoreOwnerRecycleBinItem,
-} from '../src/db/m03-owner-audit-recycle-alerts.js';
+} from '../src/db/m03-owner-audit-recycle-alerts.ts';
 import { registerOwnerWarrantyRoutes } from '../src/modules/m05-owner-warranty-routes.ts';
 import { registerOwnerImportDraftsRoutes } from '../src/modules/m05-owner-import-drafts-routes.ts';
 import { registerOwnerAuditRecycleAlertsRoutes } from '../src/modules/m09-owner-audit-recycle-alerts-routes.ts';

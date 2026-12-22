@@ -23,16 +23,16 @@ import {
   updateOwnerWarrantyCaseStatus,
   registerOwnerProductSerials,
   readOwnerWarrantyBootstrap,
-} from '../../src/db/m03-owner-warranty-serials.js';
+} from '../../src/db/m03-owner-warranty-serials.ts';
 import {
   saveOwnerQuotation,
   transitionOwnerQuotationStatus,
   convertOwnerQuotationToSaleV2,
-} from '../../src/db/m06-owner-quotations.js';
+} from '../../src/db/m06-owner-quotations.ts';
 import {
   readOwnerRecycleBin,
   restoreOwnerRecycleBinItem,
-} from '../../src/db/m03-owner-audit-recycle-alerts.js';
+} from '../../src/db/m03-owner-audit-recycle-alerts.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 import { projectSalesReport } from '../../src/modules/sales-report-read.js';
 import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';

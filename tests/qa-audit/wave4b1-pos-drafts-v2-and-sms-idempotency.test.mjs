@@ -18,7 +18,7 @@ import {
   saveOwnerSalesDraft,
   findOwnerSalesByPhone,
   previewOwnerPosProfit,
-} from '../../src/db/m03-owner-pos-drafts.js';
+} from '../../src/db/m03-owner-pos-drafts.ts';
 import { registerOwnerSmsRoutes } from '../../src/modules/m09-owner-sms-routes.ts';
 
 const EXTRA_MIGRATIONS = [

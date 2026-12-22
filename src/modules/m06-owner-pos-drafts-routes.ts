@@ -15,7 +15,7 @@ import {
   deleteOwnerSalesDraft,
   findOwnerSalesByPhone,
   previewOwnerPosProfit,
-} from '../db/m03-owner-pos-drafts.js';
+} from '../db/m03-owner-pos-drafts.ts';
 
 interface DraftWriteResult {
   readonly status?: string;

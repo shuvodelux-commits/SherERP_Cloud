@@ -13,7 +13,7 @@ import {
   recordOwnerSmsLog,
   saveOwnerSmsSettings,
   SMS_CONFIG_V1_KEY,
-} from '../src/db/m09-owner-sms.js';
+} from '../src/db/m09-owner-sms.ts';
 import {
   getSmsGatewayStatus,
   sendBangladeshSmsMessage,

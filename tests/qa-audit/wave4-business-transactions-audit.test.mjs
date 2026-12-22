@@ -51,11 +51,11 @@ import {
 import {
   saveOwnerQuotation,
   convertOwnerQuotationToSaleV2,
-} from '../../src/db/m06-owner-quotations.js';
+} from '../../src/db/m06-owner-quotations.ts';
 import {
   createOwnerCheque,
   transitionOwnerChequeStatus,
-} from '../../src/db/m08-owner-cheques.js';
+} from '../../src/db/m08-owner-cheques.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 import { projectSalesReport } from '../../src/modules/sales-report-read.js';

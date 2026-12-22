@@ -24,7 +24,7 @@ import {
   createOwnerCheque,
   transitionOwnerChequeStatus,
   readOwnerCheques,
-} from '../../src/db/m08-owner-cheques.js';
+} from '../../src/db/m08-owner-cheques.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 
 const EXTRA_MIGRATIONS = [

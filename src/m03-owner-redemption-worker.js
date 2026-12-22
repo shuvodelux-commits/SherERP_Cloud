@@ -32,7 +32,7 @@ import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-pro
 import {registerOwnerAnalyticsRoutes} from './modules/m09-owner-analytics-routes.ts';
 import {registerOwnerSettingsRoutes} from './modules/m09-owner-settings-routes.ts';
 import {registerOwnerProductsMasterRoutes} from './modules/m05-owner-products-master-routes.ts';
-import {listOwnerSalesDrafts} from './db/m03-owner-pos-drafts.js';
+import {listOwnerSalesDrafts} from './db/m03-owner-pos-drafts.ts';
 import {registerOwnerPosDraftsRoutes} from './modules/m06-owner-pos-drafts-routes.ts';
 import {readOwnerSalesBankAccounts} from './db/m03-owner-bank-cash.js';
 import {registerOwnerBankCashRoutes} from './modules/m08-owner-bank-cash-routes.ts';

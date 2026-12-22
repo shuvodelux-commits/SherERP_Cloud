@@ -1,5 +1,5 @@
 /**
- * M09 Owner SMS Alerts, Templates & Outbox Log Shop D1 Adapter.
+ * M09 Owner SMS Alerts, Templates & Outbox Log Shop D1 Adapter (M13-DB2 TypeScript).
  *
  * - Persists non-secret SMS preferences & Bangla/English templates in `settings`
  *   under key `HisabIQ SMS Config v1` (never stores gateway API keys in D1).
@@ -9,10 +9,19 @@
  * - Enforces SQL-time `shop_identity` + (`shop_owner_write_grant` or active
  *   Staff session) write authority via `resolveOwnerOrStaffAuthContext`.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import type {
+  D1DatabaseLike,
+  D1PreparedStatementLike,
+  D1QueryResultLike,
+} from '../types/worker-env.js';
+import {
+  resolveOwnerOrStaffAuthContext,
+  type BatchCapableShopD1Database,
+  type OwnerOrStaffWriteScopeLike,
+} from './m03-owner-sql-auth.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 
-export const SMS_CONFIG_V1_KEY = 'HisabIQ SMS Config v1';
+export const SMS_CONFIG_V1_KEY = 'HisabIQ SMS Config v1' as const;
 
 export const SMS_ALERT_TYPE_IDS = Object.freeze([
   'customer_due',
@@ -21,7 +30,9 @@ export const SMS_ALERT_TYPE_IDS = Object.freeze([
   'lender_repayment',
   'supplier_payment',
   'payment_received',
-]);
+] as const);
+
+export type SmsAlertTypeId = (typeof SMS_ALERT_TYPE_IDS)[number];
 
 export const SMS_PROVIDER_IDS = Object.freeze([
   'none',
@@ -30,7 +41,9 @@ export const SMS_PROVIDER_IDS = Object.freeze([
   'greenweb',
   'alpha_sms',
   'custom_http',
-]);
+] as const);
+
+export type SmsProviderId = (typeof SMS_PROVIDER_IDS)[number];
 
 export const SMS_DELIVERY_STATUSES = Object.freeze([
   'queued_provider_pending',
@@ -38,11 +51,139 @@ export const SMS_DELIVERY_STATUSES = Object.freeze([
   'sent_via_phone',
   'copied',
   'failed',
-]);
+] as const);
 
-const VALID_ALERT_TYPES = new Set(SMS_ALERT_TYPE_IDS);
-const VALID_PROVIDERS = new Set(SMS_PROVIDER_IDS);
-const VALID_STATUSES = new Set(SMS_DELIVERY_STATUSES);
+export type SmsDeliveryStatus = (typeof SMS_DELIVERY_STATUSES)[number];
+
+export interface SmsTemplatePair {
+  readonly en: string;
+  readonly bn: string;
+}
+
+export type OwnerSmsTemplates = Record<SmsAlertTypeId, SmsTemplatePair>;
+
+export interface OwnerSmsAutoReminders {
+  readonly customerDue: boolean;
+  readonly customerOverdue: boolean;
+  readonly borrowerDue: boolean;
+  readonly lenderDue: boolean;
+  readonly supplierPayment: boolean;
+  readonly paymentReceived: boolean;
+}
+
+export interface OwnerSmsConfigV1 {
+  readonly providerId: SmsProviderId;
+  readonly senderId: string;
+  readonly defaultLanguage: 'bn' | 'en';
+  readonly overdueDays: number;
+  readonly autoReminders: OwnerSmsAutoReminders;
+  readonly templates: OwnerSmsTemplates;
+}
+
+export type NormalizeOwnerSmsConfigResult =
+  | { readonly ok: true; readonly value: OwnerSmsConfigV1 }
+  | { readonly ok: false; readonly message: string };
+
+export interface OwnerSmsSegmentCount {
+  readonly chars: number;
+  readonly encoding: 'GSM-7' | 'UCS-2';
+  readonly perSegment: number;
+  readonly segments: number;
+}
+
+export type ValidateOwnerSmsRequestFieldsResult =
+  | { readonly ok: false; readonly message: string }
+  | {
+      readonly ok: true;
+      readonly partyId: string;
+      readonly partyName: string;
+      readonly rawPhone: string;
+      readonly message: string;
+      readonly operationId: string | null;
+    };
+
+export interface OwnerSmsLogEntry {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly partyId: string;
+  readonly partyName: string;
+  readonly role: string;
+  readonly phone: string | null;
+  readonly alertType: string;
+  readonly language: 'bn' | 'en';
+  readonly message: string;
+  readonly segments: number;
+  readonly encoding: 'GSM-7' | 'UCS-2';
+  readonly status: string;
+  readonly providerId: string;
+  readonly providerMessageId?: string;
+  readonly error?: string;
+  readonly actorId?: string;
+}
+
+export interface SaveOwnerSmsSettingsResult {
+  readonly status: 'saved' | 'invalid' | 'denied';
+  readonly message?: string;
+  readonly config?: OwnerSmsConfigV1;
+}
+
+export interface RecordOwnerSmsLogOptions {
+  readonly token?: unknown;
+  readonly ownerSubject?: unknown;
+  readonly isStaff?: boolean;
+  readonly payload?: unknown;
+  readonly nowMs?: number;
+}
+
+export interface RecordOwnerSmsLogResult {
+  readonly status: 'created' | 'replayed' | 'invalid' | 'denied';
+  readonly message?: string;
+  readonly entry?: OwnerSmsLogEntry;
+}
+
+export interface ClearOwnerSmsLogsResult {
+  readonly status: 'cleared' | 'denied';
+  readonly cleared?: number;
+}
+
+interface TableExistsRow {
+  readonly ok?: number;
+}
+
+interface AllowedGateRow {
+  readonly allowed?: number;
+}
+
+interface SettingValueRow {
+  readonly value?: unknown;
+}
+
+interface SmsLogDbRow {
+  readonly log_id: string;
+  readonly party_id?: string | null;
+  readonly party_name: string;
+  readonly party_role: string;
+  readonly phone?: string | null;
+  readonly alert_type: string;
+  readonly language: string;
+  readonly message_text: string;
+  readonly segments?: number | null;
+  readonly encoding: string;
+  readonly delivery_status: string;
+  readonly provider_id?: string | null;
+  readonly provider_message_id?: string | null;
+  readonly error_text?: string | null;
+  readonly actor_id?: string | null;
+  readonly created_at_ms?: number | null;
+}
+
+interface BatchRunResultLike extends D1QueryResultLike {
+  readonly meta?: { readonly changes?: number };
+}
+
+const VALID_ALERT_TYPES = new Set<string>(SMS_ALERT_TYPE_IDS);
+const VALID_PROVIDERS = new Set<string>(SMS_PROVIDER_IDS);
+const VALID_STATUSES = new Set<string>(SMS_DELIVERY_STATUSES);
 const VALID_ROLES = new Set([
   'Customer',
   'Borrower',
@@ -90,18 +231,18 @@ const ENSURE_SMS_LOGS_TABLE_SQL = `CREATE TABLE IF NOT EXISTS owner_sms_logs (
 const ENSURE_SMS_LOGS_INDEX_SQL = `CREATE INDEX IF NOT EXISTS idx_owner_sms_logs_active_time
   ON owner_sms_logs(is_cleared, created_at_ms DESC, sequence DESC)`;
 
-function cleanText(value, maxLen) {
+function cleanText(value: unknown, maxLen: number): string | null {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') return null;
   const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim();
   return cleaned.length <= maxLen ? cleaned : cleaned.slice(0, maxLen);
 }
 
-function toLatinDigits(raw) {
-  return raw.replace(/[০-৯]/g, d => String(BN_DIGITS.indexOf(d)));
+function toLatinDigits(raw: string): string {
+  return raw.replace(/[০-৯]/g, (d) => String(BN_DIGITS.indexOf(d)));
 }
 
-export function normalizeOwnerSmsPhone(raw) {
+export function normalizeOwnerSmsPhone(raw: unknown): string | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   const cleaned = toLatinDigits(raw).trim().replace(/[\s\-()]/g, '');
   if (/^\+?8801[3-9]\d{8}$/.test(cleaned)) {
@@ -116,11 +257,11 @@ export function normalizeOwnerSmsPhone(raw) {
   return null;
 }
 
-export function countOwnerSmsSegments(message) {
+export function countOwnerSmsSegments(message: unknown): OwnerSmsSegmentCount {
   const text = typeof message === 'string' ? message : '';
   const chars = text.length;
   const isGsm = GSM7_RE.test(text);
-  const encoding = isGsm ? 'GSM-7' : 'UCS-2';
+  const encoding: 'GSM-7' | 'UCS-2' = isGsm ? 'GSM-7' : 'UCS-2';
   if (chars === 0) {
     return { chars: 0, encoding, perSegment: isGsm ? 160 : 70, segments: 0 };
   }
@@ -137,7 +278,7 @@ export function countOwnerSmsSegments(message) {
   };
 }
 
-export function defaultOwnerSmsTemplates() {
+export function defaultOwnerSmsTemplates(): OwnerSmsTemplates {
   return {
     customer_due: {
       en: 'Dear {{party}}, your current due at {{shop}} is BDT {{amount}} as of {{date}}. Please pay at your convenience. Call: {{phone}}',
@@ -166,7 +307,7 @@ export function defaultOwnerSmsTemplates() {
   };
 }
 
-export function defaultOwnerSmsConfig() {
+export function defaultOwnerSmsConfig(): OwnerSmsConfigV1 {
   return {
     providerId: 'none',
     senderId: '',
@@ -184,65 +325,83 @@ export function defaultOwnerSmsConfig() {
   };
 }
 
-export function normalizeOwnerSmsConfigV1(input) {
+export function normalizeOwnerSmsConfigV1(input: unknown): NormalizeOwnerSmsConfigResult {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return { ok: false, message: 'Valid SMS configuration object is required.' };
   }
+  const rec = input as Record<string, unknown>;
   const base = defaultOwnerSmsConfig();
 
-  const providerId = input.providerId !== undefined
-    ? String(input.providerId).trim().toLowerCase()
-    : base.providerId;
+  const providerId =
+    rec.providerId !== undefined ? String(rec.providerId).trim().toLowerCase() : base.providerId;
   if (!VALID_PROVIDERS.has(providerId)) {
     return { ok: false, message: `Unsupported SMS provider: ${providerId || 'empty'}.` };
   }
 
-  const senderId = input.senderId !== undefined ? cleanText(input.senderId, 20) : '';
+  const senderId = rec.senderId !== undefined ? cleanText(rec.senderId, 20) : '';
   if (senderId === null || !SENDER_RE.test(senderId)) {
     return { ok: false, message: 'Sender ID must be 0–20 alphanumeric characters.' };
   }
 
-  const defaultLanguage = input.defaultLanguage !== undefined
-    ? String(input.defaultLanguage).trim().toLowerCase()
-    : base.defaultLanguage;
+  const defaultLanguage =
+    rec.defaultLanguage !== undefined
+      ? String(rec.defaultLanguage).trim().toLowerCase()
+      : base.defaultLanguage;
   if (defaultLanguage !== 'bn' && defaultLanguage !== 'en') {
     return { ok: false, message: 'Default language must be bn or en.' };
   }
 
-  const overdueDays = input.overdueDays !== undefined
-    ? Number(input.overdueDays)
-    : base.overdueDays;
+  const overdueDays =
+    rec.overdueDays !== undefined ? Number(rec.overdueDays) : base.overdueDays;
   if (!Number.isInteger(overdueDays) || overdueDays < 1 || overdueDays > 365) {
     return { ok: false, message: 'Overdue days must be a whole number between 1 and 365.' };
   }
 
-  const rawAuto = input.autoReminders && typeof input.autoReminders === 'object' && !Array.isArray(input.autoReminders)
-    ? input.autoReminders
-    : {};
-  const autoReminders = {
-    customerDue: typeof rawAuto.customerDue === 'boolean' ? rawAuto.customerDue : base.autoReminders.customerDue,
-    customerOverdue: typeof rawAuto.customerOverdue === 'boolean' ? rawAuto.customerOverdue : base.autoReminders.customerOverdue,
-    borrowerDue: typeof rawAuto.borrowerDue === 'boolean' ? rawAuto.borrowerDue : base.autoReminders.borrowerDue,
-    lenderDue: typeof rawAuto.lenderDue === 'boolean' ? rawAuto.lenderDue : base.autoReminders.lenderDue,
-    supplierPayment: typeof rawAuto.supplierPayment === 'boolean' ? rawAuto.supplierPayment : base.autoReminders.supplierPayment,
-    paymentReceived: typeof rawAuto.paymentReceived === 'boolean' ? rawAuto.paymentReceived : base.autoReminders.paymentReceived,
+  const rawAuto =
+    rec.autoReminders && typeof rec.autoReminders === 'object' && !Array.isArray(rec.autoReminders)
+      ? (rec.autoReminders as Record<string, unknown>)
+      : {};
+  const autoReminders: OwnerSmsAutoReminders = {
+    customerDue:
+      typeof rawAuto.customerDue === 'boolean' ? rawAuto.customerDue : base.autoReminders.customerDue,
+    customerOverdue:
+      typeof rawAuto.customerOverdue === 'boolean'
+        ? rawAuto.customerOverdue
+        : base.autoReminders.customerOverdue,
+    borrowerDue:
+      typeof rawAuto.borrowerDue === 'boolean' ? rawAuto.borrowerDue : base.autoReminders.borrowerDue,
+    lenderDue:
+      typeof rawAuto.lenderDue === 'boolean' ? rawAuto.lenderDue : base.autoReminders.lenderDue,
+    supplierPayment:
+      typeof rawAuto.supplierPayment === 'boolean'
+        ? rawAuto.supplierPayment
+        : base.autoReminders.supplierPayment,
+    paymentReceived:
+      typeof rawAuto.paymentReceived === 'boolean'
+        ? rawAuto.paymentReceived
+        : base.autoReminders.paymentReceived,
   };
 
   const templates = defaultOwnerSmsTemplates();
-  if (input.templates !== undefined) {
-    if (!input.templates || typeof input.templates !== 'object' || Array.isArray(input.templates)) {
+  if (rec.templates !== undefined) {
+    if (!rec.templates || typeof rec.templates !== 'object' || Array.isArray(rec.templates)) {
       return { ok: false, message: 'SMS templates must be an object keyed by alert type.' };
     }
+    const rawTemplates = rec.templates as Record<string, unknown>;
     for (const id of SMS_ALERT_TYPE_IDS) {
-      const pair = input.templates[id];
+      const pair = rawTemplates[id];
       if (pair !== undefined) {
         if (!pair || typeof pair !== 'object' || Array.isArray(pair)) {
           return { ok: false, message: `Invalid template pair for ${id}.` };
         }
-        const en = pair.en !== undefined ? cleanText(pair.en, 600) : templates[id].en;
-        const bn = pair.bn !== undefined ? cleanText(pair.bn, 600) : templates[id].bn;
+        const pairRec = pair as Record<string, unknown>;
+        const en = pairRec.en !== undefined ? cleanText(pairRec.en, 600) : templates[id].en;
+        const bn = pairRec.bn !== undefined ? cleanText(pairRec.bn, 600) : templates[id].bn;
         if (!en || !bn) {
-          return { ok: false, message: `Templates for ${id} must be non-empty strings (max 600 chars).` };
+          return {
+            ok: false,
+            message: `Templates for ${id} must be non-empty strings (max 600 chars).`,
+          };
         }
         templates[id] = { en, bn };
       }
@@ -252,7 +411,7 @@ export function normalizeOwnerSmsConfigV1(input) {
   return {
     ok: true,
     value: {
-      providerId,
+      providerId: providerId as SmsProviderId,
       senderId,
       defaultLanguage,
       overdueDays,
@@ -262,37 +421,38 @@ export function normalizeOwnerSmsConfigV1(input) {
   };
 }
 
-function formatActorId(ownerSubject, isStaff) {
+function formatActorId(ownerSubject: unknown, isStaff: boolean): string {
   const s = String(ownerSubject || (isStaff ? 'staff' : 'owner'));
   if (s.startsWith('staff:') || s.startsWith('google:')) return s;
   return (isStaff ? 'staff:' : 'google:') + s;
 }
 
-async function hasTable(db, name) {
+async function hasTable(db: D1DatabaseLike, name: string): Promise<boolean> {
   try {
-    const row = await db.prepare(
-      "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
-    ).bind(name).first();
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .bind(name)
+      .first<TableExistsRow>();
     return row?.ok === 1;
   } catch {
     return false;
   }
 }
 
-async function ensureSmsLogsTable(db) {
+async function ensureSmsLogsTable(db: BatchCapableShopD1Database): Promise<boolean> {
   if (await hasTable(db, 'owner_sms_logs')) return true;
   try {
-    const res = await db.batch([
+    const res = await db.batch<D1QueryResultLike>([
       db.prepare(ENSURE_SMS_LOGS_TABLE_SQL),
       db.prepare(ENSURE_SMS_LOGS_INDEX_SQL),
     ]);
-    return Array.isArray(res) && res.every(r => r?.success === true);
+    return Array.isArray(res) && res.every((r) => r?.success === true);
   } catch {
     return false;
   }
 }
 
-function mapLogRow(r) {
+function mapLogRow(r: SmsLogDbRow): OwnerSmsLogEntry {
   return {
     id: r.log_id,
     createdAt: new Date(Number(r.created_at_ms || 0)).toISOString(),
@@ -314,15 +474,18 @@ function mapLogRow(r) {
 }
 
 /** Validates SMS payload fields before any paid external SMS gateway call. */
-export function validateOwnerSmsRequestFields(payload) {
+export function validateOwnerSmsRequestFields(
+  payload: unknown,
+): ValidateOwnerSmsRequestFieldsResult {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { ok: false, message: 'Valid SMS payload is required.' };
   }
-  const partyId = cleanText(payload.partyId ?? '', 64);
-  const partyName = cleanText(payload.partyName ?? '', 180);
-  const rawPhone = cleanText(payload.phone ?? '', 24);
-  const message = cleanText(payload.message ?? '', 800);
-  const rawOpId = cleanText(payload.operationId ?? '', 64);
+  const rec = payload as Record<string, unknown>;
+  const partyId = cleanText(rec.partyId ?? '', 64);
+  const partyName = cleanText(rec.partyName ?? '', 180);
+  const rawPhone = cleanText(rec.phone ?? '', 24);
+  const message = cleanText(rec.message ?? '', 800);
+  const rawOpId = cleanText(rec.operationId ?? '', 64);
   const operationId = rawOpId && OP_RE.test(rawOpId) ? rawOpId : null;
   if (!partyName || !message || partyId === null || rawPhone === null) {
     return { ok: false, message: 'Party name and message text are required.' };
@@ -331,41 +494,59 @@ export function validateOwnerSmsRequestFields(payload) {
 }
 
 /** Looks up an existing SMS log by canonical `operationId` to prevent duplicate paid gateway sends on retry. */
-export async function findOwnerSmsLogByOperationId(db, operationId) {
+export async function findOwnerSmsLogByOperationId(
+  db: D1DatabaseLike | null | undefined,
+  operationId: unknown,
+): Promise<OwnerSmsLogEntry | null> {
   const cleanOp = cleanText(operationId ?? '', 64);
   if (!cleanOp || !OP_RE.test(cleanOp) || !db || typeof db.prepare !== 'function') return null;
-  if (!await hasTable(db, 'owner_sms_logs')) return null;
-  const existing = await db.prepare(`
+  if (!(await hasTable(db, 'owner_sms_logs'))) return null;
+  const existing = await db
+    .prepare(`
     SELECT log_id, party_id, party_name, party_role, phone, alert_type, language,
            message_text, segments, encoding, delivery_status, provider_id,
            provider_message_id, error_text, actor_id, created_at_ms
     FROM owner_sms_logs
     WHERE operation_id = ? LIMIT 1
-  `).bind(cleanOp).first().catch(() => null);
+  `)
+    .bind(cleanOp)
+    .first<SmsLogDbRow>()
+    .catch(() => null);
   return existing ? mapLogRow(existing) : null;
 }
 
 /** Verifies active SQL-time Owner or Staff write grant before external SMS dispatch. */
-export async function verifyOwnerSmsWriteAccess(scope, token, isStaff = Boolean(scope?.isStaff)) {
+export async function verifyOwnerSmsWriteAccess(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  token: unknown,
+  isStaff: boolean = Boolean(scope?.isStaff),
+): Promise<boolean> {
   const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff);
   if (!auth) return false;
   try {
-    const row = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    const row = await auth.db
+      .prepare(`SELECT ${auth.sql} AS allowed`)
+      .bind(...auth.bindings)
+      .first<AllowedGateRow>();
     return row?.allowed === 1;
   } catch {
     return false;
   }
 }
 
-export async function readOwnerSmsSettings(db) {
+export async function readOwnerSmsSettings(
+  db: D1DatabaseLike | null | undefined,
+): Promise<OwnerSmsConfigV1> {
   if (!db || typeof db.prepare !== 'function') return defaultOwnerSmsConfig();
   try {
-    const row = await db.prepare('SELECT value FROM settings WHERE key = ? LIMIT 1')
-      .bind(SMS_CONFIG_V1_KEY).first();
+    const row = await db
+      .prepare('SELECT value FROM settings WHERE key = ? LIMIT 1')
+      .bind(SMS_CONFIG_V1_KEY)
+      .first<SettingValueRow>();
     if (!row || typeof row.value !== 'string' || !row.value.trim()) {
       return defaultOwnerSmsConfig();
     }
-    const parsed = JSON.parse(row.value);
+    const parsed: unknown = JSON.parse(row.value);
     const checked = normalizeOwnerSmsConfigV1(parsed);
     return checked.ok ? checked.value : defaultOwnerSmsConfig();
   } catch {
@@ -373,34 +554,48 @@ export async function readOwnerSmsSettings(db) {
   }
 }
 
-export async function saveOwnerSmsSettings(scope, { token, config } = {}) {
+export async function saveOwnerSmsSettings(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, config }: { readonly token?: unknown; readonly config?: unknown } = {},
+): Promise<SaveOwnerSmsSettingsResult> {
   const checked = normalizeOwnerSmsConfigV1(config);
   if (!checked.ok) return { status: 'invalid', message: checked.message };
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
 
-  const results = await auth.db.batch([
-    auth.db.prepare(
-      `INSERT INTO settings(key, value)
+  const results = await auth.db.batch<D1QueryResultLike>([
+    auth.db
+      .prepare(
+        `INSERT INTO settings(key, value)
        SELECT ?, ? WHERE ${auth.sql}
        ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE ${auth.sql}`,
-    ).bind(SMS_CONFIG_V1_KEY, JSON.stringify(checked.value), ...auth.bindings, ...auth.bindings),
+      )
+      .bind(SMS_CONFIG_V1_KEY, JSON.stringify(checked.value), ...auth.bindings, ...auth.bindings),
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   ]);
-  if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
+  if (!Array.isArray(results) || results.some((r) => r?.success !== true)) {
     throw new Error('SMS settings write unavailable');
   }
-  if (results[1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if ((results[1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
+    return { status: 'denied' };
+  }
   return { status: 'saved', config: checked.value };
 }
 
-export async function readOwnerSmsLogs(db, { limit = 100, role = '', status = '' } = {}) {
+export async function readOwnerSmsLogs(
+  db: D1DatabaseLike | null | undefined,
+  {
+    limit = 100,
+    role = '',
+    status = '',
+  }: { readonly limit?: number; readonly role?: string; readonly status?: string } = {},
+): Promise<OwnerSmsLogEntry[]> {
   if (!db || typeof db.prepare !== 'function') return [];
-  if (!await hasTable(db, 'owner_sms_logs')) return [];
+  if (!(await hasTable(db, 'owner_sms_logs'))) return [];
 
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
-  const conds = ['is_cleared = 0'];
-  const binds = [];
+  const conds: string[] = ['is_cleared = 0'];
+  const binds: unknown[] = [];
   if (typeof role === 'string' && VALID_ROLES.has(role.trim())) {
     conds.push('party_role = ?');
     binds.push(role.trim());
@@ -411,7 +606,8 @@ export async function readOwnerSmsLogs(db, { limit = 100, role = '', status = ''
   }
   binds.push(cap);
 
-  const res = await db.prepare(`
+  const res = await db
+    .prepare(`
     SELECT log_id, party_id, party_name, party_role, phone, alert_type, language,
            message_text, segments, encoding, delivery_status, provider_id,
            provider_message_id, error_text, actor_id, created_at_ms
@@ -419,7 +615,9 @@ export async function readOwnerSmsLogs(db, { limit = 100, role = '', status = ''
     WHERE ${conds.join(' AND ')}
     ORDER BY created_at_ms DESC, sequence DESC
     LIMIT ?
-  `).bind(...binds).all();
+  `)
+    .bind(...binds)
+    .all<SmsLogDbRow>();
 
   if (res?.success !== true || !Array.isArray(res.results)) {
     throw new Error('SMS logs read unavailable');
@@ -428,49 +626,83 @@ export async function readOwnerSmsLogs(db, { limit = 100, role = '', status = ''
 }
 
 export async function recordOwnerSmsLog(
-  scope,
-  { token, ownerSubject = 'owner', isStaff = false, payload = {}, nowMs = Date.now() } = {},
-) {
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  {
+    token,
+    ownerSubject = 'owner',
+    isStaff = false,
+    payload = {},
+    nowMs = Date.now(),
+  }: RecordOwnerSmsLogOptions = {},
+): Promise<RecordOwnerSmsLogResult> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Valid SMS log payload is required.' };
   }
-  const partyId = cleanText(payload.partyId ?? '', 64);
-  const partyName = cleanText(payload.partyName ?? '', 180);
-  const rawRole = cleanText(payload.role ?? 'Customer', 32) || 'Customer';
+  const rec = payload as Record<string, unknown>;
+  const partyId = cleanText(rec.partyId ?? '', 64);
+  const partyName = cleanText(rec.partyName ?? '', 180);
+  const rawRole = cleanText(rec.role ?? 'Customer', 32) || 'Customer';
   const role = VALID_ROLES.has(rawRole) ? rawRole : 'Customer';
-  const rawPhone = cleanText(payload.phone ?? '', 24);
+  const rawPhone = cleanText(rec.phone ?? '', 24);
   const phone = normalizeOwnerSmsPhone(rawPhone) || rawPhone || '';
-  const alertType = VALID_ALERT_TYPES.has(payload.alertType) ? payload.alertType : 'customer_due';
-  const language = payload.language === 'en' ? 'en' : 'bn';
-  const message = cleanText(payload.message ?? '', 800);
-  const deliveryStatus = VALID_STATUSES.has(payload.status) ? payload.status : null;
-  const providerId = VALID_PROVIDERS.has(payload.providerId) ? payload.providerId : 'none';
-  const providerMessageId = cleanText(payload.providerMessageId ?? '', 128);
-  const errorText = cleanText(payload.error ?? '', 240);
-  const rawOpId = cleanText(payload.operationId ?? '', 64);
+  const alertType =
+    typeof rec.alertType === 'string' && VALID_ALERT_TYPES.has(rec.alertType)
+      ? rec.alertType
+      : 'customer_due';
+  const language: 'bn' | 'en' = rec.language === 'en' ? 'en' : 'bn';
+  const message = cleanText(rec.message ?? '', 800);
+  const deliveryStatus =
+    typeof rec.status === 'string' && VALID_STATUSES.has(rec.status) ? rec.status : null;
+  const providerId =
+    typeof rec.providerId === 'string' && VALID_PROVIDERS.has(rec.providerId)
+      ? rec.providerId
+      : 'none';
+  const providerMessageId = cleanText(rec.providerMessageId ?? '', 128);
+  const errorText = cleanText(rec.error ?? '', 240);
+  const rawOpId = cleanText(rec.operationId ?? '', 64);
   const operationId = rawOpId && OP_RE.test(rawOpId) ? rawOpId : null;
 
-  if (!partyName || !message || !deliveryStatus || partyId === null || rawPhone === null ||
-      providerMessageId === null || errorText === null) {
-    return { status: 'invalid', message: 'Party name, message text, and valid delivery status are required.' };
+  if (
+    !partyName ||
+    !message ||
+    !deliveryStatus ||
+    partyId === null ||
+    rawPhone === null ||
+    providerMessageId === null ||
+    errorText === null
+  ) {
+    return {
+      status: 'invalid',
+      message: 'Party name, message text, and valid delivery status are required.',
+    };
   }
 
-  const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff || Boolean(scope?.isStaff));
+  const auth = await resolveOwnerOrStaffAuthContext(
+    scope,
+    token,
+    isStaff || Boolean(scope?.isStaff),
+  );
   if (!auth) return { status: 'denied' };
 
   const tableReady = await ensureSmsLogsTable(auth.db);
   if (!tableReady) throw new Error('SMS logs storage unavailable');
 
   if (operationId) {
-    const existing = await auth.db.prepare(`
+    const existing = await auth.db
+      .prepare(`
       SELECT log_id, party_id, party_name, party_role, phone, alert_type, language,
              message_text, segments, encoding, delivery_status, provider_id,
              provider_message_id, error_text, actor_id, created_at_ms
       FROM owner_sms_logs
       WHERE operation_id = ? LIMIT 1
-    `).bind(operationId).first();
+    `)
+      .bind(operationId)
+      .first<SmsLogDbRow>();
     if (existing) {
-      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+      const gate = await auth.db
+        .prepare(`SELECT ${auth.sql} AS allowed`)
+        .bind(...auth.bindings)
+        .first<AllowedGateRow>();
       if (gate?.allowed !== 1) return { status: 'denied' };
       return { status: 'replayed', entry: mapLogRow(existing) };
     }
@@ -481,8 +713,9 @@ export async function recordOwnerSmsLog(
   const actorId = formatActorId(ownerSubject, auth.isStaff);
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
 
-  const stmts = [
-    auth.db.prepare(`
+  const stmts: D1PreparedStatementLike[] = [
+    auth.db
+      .prepare(`
       INSERT INTO owner_sms_logs(
         log_id, operation_id, party_id, party_name, party_role, phone, alert_type,
         language, message_text, segments, encoding, delivery_status, provider_id,
@@ -491,51 +724,84 @@ export async function recordOwnerSmsLog(
       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?
       WHERE ${auth.sql}
       RETURNING log_id
-    `).bind(
-      logId, operationId, partyId, partyName, role, phone, alertType,
-      language, message, Math.max(1, seg.segments), seg.encoding, deliveryStatus,
-      providerId, providerMessageId, errorText, actorId, nowMs,
-      ...auth.bindings,
-    ),
+    `)
+      .bind(
+        logId,
+        operationId,
+        partyId,
+        partyName,
+        role,
+        phone,
+        alertType,
+        language,
+        message,
+        Math.max(1, seg.segments),
+        seg.encoding,
+        deliveryStatus,
+        providerId,
+        providerMessageId,
+        errorText,
+        actorId,
+        nowMs,
+        ...auth.bindings,
+      ),
   ];
 
   if (hasAudit) {
     const audId = nextOwnerRecordId('AUD-SMS-', nowMs);
     stmts.push(
-      auth.db.prepare(`
+      auth.db
+        .prepare(`
         INSERT INTO owner_audit_events(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'sms_alerts', 'SMS_REMINDER', ?, ?, ?, ?, ?
         WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_sms_logs WHERE log_id = ?)
-      `).bind(
-        audId, logId, actorId,
-        `SMS (${deliveryStatus}) to ${partyName} [${role}] · ${Math.max(1, seg.segments)} ${seg.encoding}`,
-        JSON.stringify({ logId, partyId, role, alertType, deliveryStatus, providerId, segments: Math.max(1, seg.segments) }),
-        nowMs, ...auth.bindings, logId,
-      ),
+      `)
+        .bind(
+          audId,
+          logId,
+          actorId,
+          `SMS (${deliveryStatus}) to ${partyName} [${role}] · ${Math.max(1, seg.segments)} ${seg.encoding}`,
+          JSON.stringify({
+            logId,
+            partyId,
+            role,
+            alertType,
+            deliveryStatus,
+            providerId,
+            segments: Math.max(1, seg.segments),
+          }),
+          nowMs,
+          ...auth.bindings,
+          logId,
+        ),
     );
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  let results;
+  let results: readonly D1QueryResultLike[];
   try {
-    results = await auth.db.batch(stmts);
-  } catch (err) {
-    if (operationId && /UNIQUE constraint failed.*operation_id/i.test(String(err?.message || ''))) {
+    results = await auth.db.batch<D1QueryResultLike>(stmts);
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err ?? '');
+    if (operationId && /UNIQUE constraint failed.*operation_id/i.test(errMsg)) {
       const winner = await findOwnerSmsLogByOperationId(auth.db, operationId);
       if (winner) {
-        const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+        const gate = await auth.db
+          .prepare(`SELECT ${auth.sql} AS allowed`)
+          .bind(...auth.bindings)
+          .first<AllowedGateRow>();
         if (gate?.allowed !== 1) return { status: 'denied' };
         return { status: 'replayed', entry: winner };
       }
     }
     throw err;
   }
-  if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
+  if (!Array.isArray(results) || results.some((r) => r?.success !== true)) {
     throw new Error('SMS log write unavailable');
   }
-  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) {
+  if ((results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
     return { status: 'denied' };
   }
 
@@ -564,46 +830,57 @@ export async function recordOwnerSmsLog(
 
 /** Owner-only soft clear of active SMS outbox entries. */
 export async function clearOwnerSmsLogs(
-  scope,
-  { token, ownerSubject = 'owner', nowMs = Date.now() } = {},
-) {
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  {
+    token,
+    ownerSubject = 'owner',
+    nowMs = Date.now(),
+  }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly nowMs?: number } = {},
+): Promise<ClearOwnerSmsLogsResult> {
   // Strictly enforce Owner write grant (never Staff) for clearing SMS logs
   const auth = await resolveOwnerOrStaffAuthContext(scope, token, false);
   if (!auth) return { status: 'denied' };
 
-  if (!await hasTable(auth.db, 'owner_sms_logs')) {
-    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+  if (!(await hasTable(auth.db, 'owner_sms_logs'))) {
+    const gate = await auth.db
+      .prepare(`SELECT ${auth.sql} AS allowed`)
+      .bind(...auth.bindings)
+      .first<AllowedGateRow>();
     return gate?.allowed === 1 ? { status: 'cleared', cleared: 0 } : { status: 'denied' };
   }
 
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
   const actorId = formatActorId(ownerSubject, false);
-  const stmts = [
-    auth.db.prepare(`
+  const stmts: D1PreparedStatementLike[] = [
+    auth.db
+      .prepare(`
       UPDATE owner_sms_logs
       SET is_cleared = 1
       WHERE is_cleared = 0 AND ${auth.sql}
-    `).bind(...auth.bindings),
+    `)
+      .bind(...auth.bindings),
   ];
   if (hasAudit) {
     const audId = nextOwnerRecordId('AUD-SMC-', nowMs);
     stmts.push(
-      auth.db.prepare(`
+      auth.db
+        .prepare(`
         INSERT INTO owner_audit_events(
           event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
         SELECT ?, 'sms_alerts', 'CLEAR_SMS_OUTBOX', 'outbox', ?, 'Cleared SMS reminder outbox log', '{}', ?
         WHERE ${auth.sql}
-      `).bind(audId, actorId, nowMs, ...auth.bindings),
+      `)
+        .bind(audId, actorId, nowMs, ...auth.bindings),
     );
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
-  const results = await auth.db.batch(stmts);
-  if (!Array.isArray(results) || results.some(r => r?.success !== true)) {
+  const results = await auth.db.batch<BatchRunResultLike>(stmts);
+  if (!Array.isArray(results) || results.some((r) => r?.success !== true)) {
     throw new Error('SMS outbox clear unavailable');
   }
-  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) {
+  if ((results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
     return { status: 'denied' };
   }
   return { status: 'cleared', cleared: Number(results[0]?.meta?.changes || 0) };
