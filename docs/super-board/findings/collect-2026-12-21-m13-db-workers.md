@@ -1,7 +1,7 @@
 # Super-Board Collect Findings — M13 `src/db/` (99 Modules) & Root `src/*.js` Worker Entrypoints (10 Modules) (2026-12-21)
 
-**Lane:** `super-collect` (**GitHub MCP Server Audit — Docs Only**)
-**Base SHA:** `539e6f64dfe7f1ba6bff287ef61321d43c7700a6` (`main` — 57 strict erasable `.ts` modules, zero shims, unconditional CI `tsc --noEmit`)
+**Lane:** `super-collect` → **Closed (`37 / 37` Active `src/db/*.ts` Modules Merged; `main@55ca54ce`)**
+**Base SHA:** `539e6f64dfe7f1ba6bff287ef61321d43c7700a6` (`main`) → **Closure SHA:** `55ca54ce28de2c998912e7973c7fc77fcee9022a` (`main` — **146 / 146** active backend strict erasable `.ts` modules, zero shims, unconditional CI `tsc --noEmit`)
 **Scope:** Complete boundary, static-lock, AST-auditor, Wrangler `main`, and workflow-path classification of all **99 `src/db/*.js`** modules and all **10 root `src/*.js`** Worker entrypoints (with `src/rpc/`'s 6 files recorded as boundary context). Zero runtime, test, config, dependency, lockfile, or D1 schema mutations.
 
 ---
@@ -158,10 +158,10 @@ These **62** `src/db/*.js` modules implement frozen legacy GAS/M02/M10 archive m
 
 ---
 
-## 5. Recommended Execution Order Once `BILL-PC` Returns
+## 5. Final Closure Status (`main@55ca54ce` — 37 / 37 Active `src/db/*.ts` Merged)
 
-1. **Finish Tier 2 `src/auth/*` (`W10a` → `W10b` → `W10c`, 22 modules)** — already started (`feat/m13-w10a-superadmin-auth-ts` RED `736c56ab` on `BILL-PC`).
-2. **Ship `M13-DB0` (1 small tooling PR)** — extend `scripts/audit-m03-run2-acceptance.mjs` (plus tests) to strip and AST-audit `src/db/**/*.ts` via Node 22 `stripTypeScriptTypes` so zero D1 terminal sites lose await-chain enforcement.
-3. **Migrate Active V2 Owner DB (`DB1` → `DB5`, 25 modules)** — zero workflow edits needed; update the 4 `readFileSync` test files in-wave (`DB2`/`DB3`/`DB4`/`DB5`).
-4. **Optional `DB1b` (`5` infra DB modules) & `DB6` (`7` MVP core DB modules)** — pair `DB6` with a `workflow`-scoped local push if updating the 4 workflow `paths` filters.
-5. **Keep all 62 Frozen M02/M10 DB modules, all 6 `src/rpc/*.js` modules, and all 10 root `src/*.js` Worker entrypoints in HOLD.**
+1. **Tier 2 `src/auth/*` (`22 / 22` modules — Merged):** `M13-W10a` (`PR #1160`, `5885e161`), `M13-W10b` (`PR #1171`, `24cc1588`), and `M13-W10c` (`PR #1172`, `28b42242`).
+2. **`M13-DB0` Prerequisite (`PR #1161`, `a54cc25e` — Merged):** Extended `scripts/audit-m03-run2-acceptance.mjs` to strip and AST-audit `src/db/**/*.ts` and `src/rpc/**/*.ts` via Node 22 `stripTypeScriptTypes` (`105 modules, 593 awaited D1 calls`, `0` violations).
+3. **Active V2 Owner DB (`25 / 25` modules — Merged):** `M13-DB1` (`PR #1162`, `c9bd6194`), `M13-DB2` (`PR #1164`, `bf1acd05`), `M13-DB3` (`PR #1165`, `eae061e9`), `M13-DB4` (`PR #1166`, `427733f7`), and `M13-DB5` (`PR #1167`, `a621eff2`) — all `readFileSync` test paths updated in-wave.
+4. **MVP Core Owner DB (`7 / 7`) & Platform/Support Infra DB (`5 / 5`) — Merged:** `M13-DB6` (`PR #1168`, `81f365ea`) and `M13-DB1b` (`PR #1173`, `55ca54ce`) completed all **37 / 37** active `src/db/*.ts` modules with zero `.js` forwarding shims.
+5. **Boundaries Preserved in HOLD:** All 62 Frozen M02/M10 DB modules, all 6 `src/rpc/*.js` modules, and all 10 root `src/*.js` Worker entrypoints remain untouched in HOLD.

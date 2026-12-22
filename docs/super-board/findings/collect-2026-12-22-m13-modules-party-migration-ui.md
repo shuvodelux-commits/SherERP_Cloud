@@ -1,7 +1,7 @@
 # Super-Board Collect Findings — M13 Remaining `src/modules/` (160), `src/party/` (18), `src/migration/` (22), `src/ui/` (12) & `src/http/` (1) (2026-12-22)
 
-**Lane:** `super-collect` (**GitHub MCP Server Audit — Docs Only**)
-**Base SHA:** `b0dc2d62f5ab31a66ce3794353759d3e15c5d206` (`main` — 57 strict erasable `.ts` modules, zero shims, unconditional CI `tsc --noEmit`)
+**Lane:** `super-collect` → **Closed (`30 / 30` Active `src/modules/*.ts` & `146 / 146` M13 Target Merged; `main@55ca54ce`)**
+**Base SHA:** `b0dc2d62f5ab31a66ce3794353759d3e15c5d206` (`main`) → **Closure SHA:** `55ca54ce28de2c998912e7973c7fc77fcee9022a` (`main` — **146 / 146** active backend strict erasable `.ts` modules, zero shims, unconditional CI `tsc --noEmit`)
 **Scope:** Complete remaining-directory classification of all **213** non-`.ts` JS/MJS files across `src/modules/**` (`160`), `src/party/` (`18`), `src/migration/` (`22`), `src/ui/**` (`12` browser JS/MJS assets; `0` remaining server-side SSR `.js`), and `src/http/` (`1`). Completes the full repository-wide M13 `super-collect` map alongside `collect-2026-12-20-m13-ts.md` (`src/backup/`, `src/notifications/`, `src/provisioning/`, `src/auth/`) and `collect-2026-12-21-m13-db-workers.md` (`src/db/`, `src/rpc/`, root Workers). Zero runtime, test, config, dependency, lockfile, or D1 schema mutations.
 
 ---
@@ -143,10 +143,10 @@
 
 ---
 
-## 4. Complete M13 Endgame Roadmap (Across All 3 `super-collect` Boards)
+## 4. Complete M13 Endgame Closure (`main@55ca54ce` — 146 / 146 Merged)
 
-With all directories under `src/` audited (`collect-2026-12-20-m13-ts.md`, `collect-2026-12-21-m13-db-workers.md`, and this board), the exact remaining active backend TypeScript target is **89 modules** (`57` already shipped → **`146` active backend `.ts` modules**), while keeping all frozen M02/M10 legacy oracles, browser-delivered assets, `src/rpc/`, `src/http/`, and root Wrangler Worker entrypoints untouched:
+All **89** active backend modules audited across the three `super-collect` boards (`collect-2026-12-20-m13-ts.md`, `collect-2026-12-21-m13-db-workers.md`, and this board) have been migrated directly to strict erasable TypeScript with zero `.js` forwarding shims (`57` Waves 1–9 + `89` endgame waves = **`146 / 146` active backend `.ts` modules** on `main@55ca54ce`), while keeping all frozen M02/M10 legacy oracles, browser-delivered assets (`17`), `src/party/` (`18`), `src/migration/` (`22`), `src/rpc/` (`6`), `src/http/` (`1`), and root Wrangler Worker entrypoints (`10`) untouched:
 
-1. **Tier 2 `src/auth/*` (`22` modules):** `M13-W10a` (`7`, RED `736c56ab` ready on `BILL-PC`) → `M13-W10b` (`7`, plus `PORT-00` P0) → `M13-W10c` (`8`).
-2. **Active `src/modules/` Support & Projections (`30` modules):** `M13-MOD1` (`5` M03 support/cash-session modules) → `M13-MOD2a` (`10` Daybook) → `M13-MOD2b` (`15` Reports/Dashboard/Settings/POS).
-3. **`M13-DB0` Prerequisite + Active `src/db/` (`37` modules):** `M13-DB0` (`audit-m03-run2-acceptance.mjs` `.ts` strip support) → `DB1`–`DB5` (`25` Active V2 Owner DB) → optional `DB1b` (`5` infra DB) & `DB6` (`7` MVP core DB with `workflow`-scoped push).
+1. **Tier 2 `src/auth/*` (`22 / 22` — Merged):** `M13-W10a` (`7`, PR #1160, `5885e161`) → `M13-W10b` (`7` + `PORT-00` P0, PR #1171, `24cc1588`) → `M13-W10c` (`8`, PR #1172, `28b42242`).
+2. **Active `src/modules/` Support & Projections (`30 / 30` — Merged):** `M13-MOD1` (`5`, PR #1163, `17573045`) → `M13-MOD2a` (`10` Daybook, PR #1169, `ad9961a4`) → `M13-MOD2b` (`15` Reports/Dashboard/Settings/POS, PR #1170, `53acea31`).
+3. **`M13-DB0` Prerequisite + Active `src/db/` (`37 / 37` — Merged):** `M13-DB0` (`PR #1161`, `a54cc25e`) → `M13-DB1`–`M13-DB5` (`25` Active V2 Owner DB, PRs #1162 & #1164–#1167) → `M13-DB6` (`7` MVP core DB, PR #1168, `81f365ea`) → `M13-DB1b` (`5` infra DB, PR #1173, `55ca54ce`).
