@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { normalizePartyDirectory } from '../src/ui/hisabiq/party-workspace.mjs';
-import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.js';
+import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.ts';
 
 function fakeDb({ hasOpening = false, hasCustomers = true, suppliers = [], customers = [] }) {
   return {

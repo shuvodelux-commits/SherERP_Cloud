@@ -16,7 +16,7 @@ import {
   setOwnerExpenseCategoryStatus,
   readOwnerExpenseSettingsBootstrap,
 } from '../src/db/m03-owner-expense-finance.js';
-import { readOwnerCounterBootstrap } from '../src/db/m03-owner-party-counter.js';
+import { readOwnerCounterBootstrap } from '../src/db/m03-owner-party-counter.ts';
 
 const OVERLAY_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0010_owner_supplier_cash_pay.sql',

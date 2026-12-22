@@ -8,7 +8,7 @@ import { chromium } from 'playwright';
 import { buildOwnerFrontend } from '../scripts/build-owner-frontend.mjs';
 import { buildSourceAppShellData } from '../src/modules/source-app-shell-reader.js';
 import { openRealOwnerShopDb } from '../tests/fixtures/m03-owner-real-sqlite-harness.mjs';
-import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.js';
+import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.ts';
 import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.ts';
 import { deleteOwnerRecord } from '../src/db/m03-owner-delete-engine.js';
 

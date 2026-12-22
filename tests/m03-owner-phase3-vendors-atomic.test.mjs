@@ -15,7 +15,7 @@ import {
   addOwnerVendor,
   readOwnerVendorDetail,
   recordOwnerVendorEntry,
-} from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-staff-vendors.ts';
 import { registerOwnerStaffVendorsRoutes } from '../src/modules/m04-owner-staff-vendors-routes.ts';
 
 test('PR 3.4 RED/GREEN: readOwnerVendorsBootstrap loads active bankAccounts and products with stock', async () => {

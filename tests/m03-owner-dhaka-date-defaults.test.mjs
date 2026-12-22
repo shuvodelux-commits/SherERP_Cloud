@@ -11,11 +11,11 @@ import {
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
-} from '../src/db/m03-owner-party-counter.js';
+} from '../src/db/m03-owner-party-counter.ts';
 import {
   addOwnerVendor,
   recordOwnerVendorEntry,
-} from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-staff-vendors.ts';
 import { readOwnerCashReconciliationRows } from '../src/db/m03-owner-bank-cash.js';
 import {
   readOwnerSaleForUpdate,
@@ -79,7 +79,7 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
       'addOwnerFinanceTransaction must default to Dhaka date'
     );
 
-    // 2. m03-owner-party-counter.js: receiveOwnerCustomerPayment, refundOwnerCustomerAdvance
+    // 2. m03-owner-party-counter.ts: receiveOwnerCustomerPayment, refundOwnerCustomerAdvance
     const pay = await receiveOwnerCustomerPayment(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
       customerId: cusId, amount: '300', method: 'Cash',
@@ -102,7 +102,7 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
       'refundOwnerCustomerAdvance must default to Dhaka date'
     );
 
-    // 3. m03-owner-staff-vendors.js: recordOwnerVendorEntry
+    // 3. m03-owner-staff-vendors.ts: recordOwnerVendorEntry
     const vnd = await addOwnerVendor(h.scope, { token: h.token, payload: { name: 'Night Vendor' } });
     assert.equal(vnd.status, 'created');
     const ve = await recordOwnerVendorEntry(h.scope, {
@@ -140,8 +140,8 @@ test('T14 RED/GREEN: all 6 Owner adapters default and project dates in Asia/Dhak
 test('T14 static guard: the 6 Owner adapters never fall back to raw UTC new Date(...).toISOString().slice(0, 10)', () => {
   const files = [
     'src/db/m03-owner-expense-finance.js',
-    'src/db/m03-owner-party-counter.js',
-    'src/db/m03-owner-staff-vendors.js',
+    'src/db/m03-owner-party-counter.ts',
+    'src/db/m03-owner-staff-vendors.ts',
     'src/db/m03-owner-bank-cash.js',
     'src/db/m03-owner-returns-edits.js',
     'src/db/m03-owner-pos-drafts.ts',

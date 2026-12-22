@@ -46,7 +46,7 @@ test('Wave 11B countActiveProductFilters counts category, brand, and status filt
 });
 
 test('Wave 11B wires D1 createdAtMs readback, live-store mapping, and Products Filters + Sort UI', () => {
-  const catalogRead = readRepo('src/db/m03-owner-catalog-read.js');
+  const catalogRead = readRepo('src/db/m03-owner-catalog-read.ts');
   assert.match(catalogRead, /LEFT JOIN owner_product_create_receipts pcr/);
   assert.match(catalogRead, /COALESCE\(pcr\.created_at_ms,0\) AS createdAtMs/);
 

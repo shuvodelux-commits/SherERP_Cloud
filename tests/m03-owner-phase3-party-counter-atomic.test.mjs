@@ -10,7 +10,7 @@ import {
   readOwnerCashSession,
   closeOwnerCashSession,
 } from '../src/db/m03-owner-mvp-purchase.js';
-import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.js';
+import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.ts';
 import {
   readOwnerCustomerDetail,
   deleteOwnerCustomer,
@@ -18,7 +18,7 @@ import {
   refundOwnerCustomerAdvance,
   readOwnerCustomerPaymentContext,
   readOwnerCounterCustomers,
-} from '../src/db/m03-owner-party-counter.js';
+} from '../src/db/m03-owner-party-counter.ts';
 import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.ts';
 
 test('PR 3.3 RED/GREEN: Cash customer payment requires Open session, posts owner_cash_book (excluding discount), derives gross balance, and reconciles Close Day', async () => {
@@ -237,7 +237,7 @@ test('PR 3.3 RED/GREEN: Cash advance refund enforces drawer sufficiency, deleteO
 });
 
 test('T11 RED/GREEN: owner_customer_openings (0028) reconciles across detail, counter list, delete guard, payment discount guard, and advance refund guard', async () => {
-  const { setOwnerPartyOpening } = await import('../src/db/m03-owner-parties-write.js');
+  const { setOwnerPartyOpening } = await import('../src/db/m03-owner-parties-write.ts');
   const h = await openRealOwnerShopDb();
   try {
     const cs = h.seedOpenCashSession();

@@ -18,8 +18,8 @@ import {
 import {
   receiveOwnerCustomerPayment,
   readOwnerCustomerDetail,
-} from '../src/db/m03-owner-party-counter.js';
-import { addOwnerVendor, recordOwnerVendorEntry } from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-party-counter.ts';
+import { addOwnerVendor, recordOwnerVendorEntry } from '../src/db/m03-owner-staff-vendors.ts';
 import {
   completeOwnerPurchaseReturn,
   completeOwnerReturnBatch,

@@ -12,7 +12,7 @@ import {
   readOwnerPartiesDirectory,
   readOwnerPartyDetail,
   readOwnerPartyRoleLedger,
-} from '../src/db/m03-owner-parties-read.js';
+} from '../src/db/m03-owner-parties-read.ts';
 import {
   createOwnerParty,
   updateOwnerParty,
@@ -22,11 +22,11 @@ import {
   deleteOwnerPartyNote,
   setOwnerPartyOpening,
   deleteOwnerParty,
-} from '../src/db/m03-owner-parties-write.js';
+} from '../src/db/m03-owner-parties-write.ts';
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
-} from '../src/db/m03-owner-party-counter.js';
+} from '../src/db/m03-owner-party-counter.ts';
 import { postOwnerSupplierCashPayment } from '../src/db/m08-owner-supplier-cash-pay.js';
 import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
 import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.js';

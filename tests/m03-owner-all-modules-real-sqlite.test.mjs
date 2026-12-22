@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.js';
+import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.ts';
 import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.js';
 import {
   readOwnerSettingsBootstrap,
@@ -83,7 +83,7 @@ import {
   readOwnerCustomerLedgerStatement,
   readOwnerSupplierLedgerPage,
   readOwnerSupplierLedgerStatement,
-} from '../src/db/m03-owner-party-counter.js';
+} from '../src/db/m03-owner-party-counter.ts';
 import {
   readOwnerPurchaseForUpdate,
   updateOwnerPurchase,
@@ -121,7 +121,7 @@ import {
   setOwnerVendorStatus,
   readOwnerVendorDetail,
   recordOwnerVendorEntry,
-} from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-staff-vendors.ts';
 import {
   readOwnerRecordForEdit,
   updateOwnerEditableRecord,

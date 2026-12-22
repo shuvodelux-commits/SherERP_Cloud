@@ -21,12 +21,12 @@ import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
   readOwnerCustomerDetail,
-} from '../src/db/m03-owner-party-counter.js';
+} from '../src/db/m03-owner-party-counter.ts';
 import {
   addOwnerVendor,
   recordOwnerVendorEntry,
   readOwnerVendorDetail,
-} from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-staff-vendors.ts';
 import {
   completeOwnerPurchaseReturn,
   completeOwnerReturnBatch,

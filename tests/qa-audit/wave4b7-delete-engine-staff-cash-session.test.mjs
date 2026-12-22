@@ -18,13 +18,13 @@ import {
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
 } from '../../src/db/m03-owner-expense-finance.js';
-import { receiveOwnerCustomerPayment } from '../../src/db/m03-owner-party-counter.js';
+import { receiveOwnerCustomerPayment } from '../../src/db/m03-owner-party-counter.ts';
 import {
   addOwnerVendor,
   recordOwnerVendorEntry,
   addOwnerRole,
   createOwnerUser,
-} from '../../src/db/m03-owner-staff-vendors.js';
+} from '../../src/db/m03-owner-staff-vendors.ts';
 import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
 import {
   updateOwnerEditableRecord,

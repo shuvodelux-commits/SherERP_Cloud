@@ -14,7 +14,7 @@ import {
   createOwnerProductWithMetadata,
   updateOwnerProduct,
 } from '../src/db/m03-owner-products-master.js';
-import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.js';
+import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.ts';
 import {
   postOwnerFullSaleV2,
   readOwnerFullSalesV2,

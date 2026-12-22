@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { openRealOwnerShopDb, OWNER_WRITE_OVERLAY_MIGRATIONS } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.js';
+import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.ts';
 import {
   createOwnerProductWithMetadata,
   updateOwnerProduct,

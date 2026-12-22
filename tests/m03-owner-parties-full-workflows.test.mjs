@@ -9,7 +9,7 @@ import {
   readOwnerPartiesDirectory,
   readOwnerPartyDetail,
   readOwnerPartyRoleLedger,
-} from '../src/db/m03-owner-parties-read.js';
+} from '../src/db/m03-owner-parties-read.ts';
 import {
   createOwnerParty,
   updateOwnerParty,
@@ -18,7 +18,7 @@ import {
   deleteOwnerPartyNote,
   setOwnerPartyOpening,
   deleteOwnerParty,
-} from '../src/db/m03-owner-parties-write.js';
+} from '../src/db/m03-owner-parties-write.ts';
 import { addOwnerFinanceTransaction } from '../src/db/m03-owner-expense-finance.js';
 import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.ts';
 import {

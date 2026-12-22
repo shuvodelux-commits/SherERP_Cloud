@@ -19,11 +19,11 @@ import {
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
-} from '../../src/db/m03-owner-party-counter.js';
+} from '../../src/db/m03-owner-party-counter.ts';
 import {
   addOwnerVendor,
   recordOwnerVendorEntry,
-} from '../../src/db/m03-owner-staff-vendors.js';
+} from '../../src/db/m03-owner-staff-vendors.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

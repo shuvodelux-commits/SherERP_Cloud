@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {readOwnerCatalog} from '../src/db/m03-owner-catalog-read.js';
+import {readOwnerCatalog} from '../src/db/m03-owner-catalog-read.ts';
 import worker from '../src/m03-owner-redemption-worker.js';
 
 test('catalog route requires an Owner session before it reads the shop database',async()=>{

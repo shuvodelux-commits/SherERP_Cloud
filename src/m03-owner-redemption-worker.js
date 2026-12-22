@@ -5,13 +5,13 @@ import {bodyLimit} from 'hono/body-limit';
 import {getCookie,setCookie} from 'hono/cookie';
 import {acceptOwnerInvite,readOwnerInviteChallenge} from './auth/platform-owner-acceptance.js';
 import {buildSourceAppShellData} from './modules/source-app-shell-reader.js';
-import {readCleanOwnerCatalog,readOwnerCatalog} from './db/m03-owner-catalog-read.js';
+import {readCleanOwnerCatalog,readOwnerCatalog} from './db/m03-owner-catalog-read.ts';
 import {createOwnerProduct} from './db/m03-owner-product-create.js';
 import {createOwnerSupplier,readOwnerSupplierBootstrap,
   recordOwnerSupplierOpening} from './db/m03-owner-supplier-create.js';
 import {createOwnerCustomer,readOwnerCustomerBootstrap,readOwnerPosCustomers}
   from './db/m03-owner-customer.ts';
-import {readOwnerPartiesDirectory} from './db/m03-owner-parties-read.js';
+import {readOwnerPartiesDirectory} from './db/m03-owner-parties-read.ts';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,
   postOwnerCreditPurchase,readOwnerPurchaseBootstrap,readOwnerPurchaseHistory,
   readOwnerPurchaseDetail} from './db/m03-owner-mvp-purchase.js';

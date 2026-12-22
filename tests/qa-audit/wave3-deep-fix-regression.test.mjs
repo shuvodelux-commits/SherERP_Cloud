@@ -27,9 +27,9 @@ import {
 import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.js';
 import { registerOwnerProductSerials } from '../../src/db/m03-owner-warranty-serials.ts';
 import { saveOwnerQuotation, convertOwnerQuotationToSaleV2 } from '../../src/db/m06-owner-quotations.ts';
-import { readOwnerSupplierLedgerStatement } from '../../src/db/m03-owner-party-counter.js';
-import { readOwnerPartyRoleLedger } from '../../src/db/m03-owner-parties-read.js';
-import { createOwnerParty } from '../../src/db/m03-owner-parties-write.js';
+import { readOwnerSupplierLedgerStatement } from '../../src/db/m03-owner-party-counter.ts';
+import { readOwnerPartyRoleLedger } from '../../src/db/m03-owner-parties-read.ts';
+import { createOwnerParty } from '../../src/db/m03-owner-parties-write.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { evaluateStaffDeleteWindow } from '../../src/auth/m04-staff-rbac-policy.ts';
