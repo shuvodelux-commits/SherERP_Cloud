@@ -13,7 +13,7 @@ import {
   postOwnerFullPurchaseV2,
   postOwnerFullSaleV2,
   voidOwnerSaleV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   saveOwnerSalesDraft,
   findOwnerSalesByPhone,

@@ -9,12 +9,12 @@ import {
   postOwnerFullPurchaseV2,
   deleteOwnerPurchaseV2,
   postOwnerSupplierPaymentV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   readOwnerCustomerInvoicesForReturn,
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
-} from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-returns-edits.ts';
 import { readOwnerCustomerDetail } from '../../src/db/m03-owner-party-counter.ts';
 import { evaluateStaffRouteAccess } from '../../src/auth/m04-staff-rbac-policy.ts';
 

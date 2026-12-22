@@ -11,7 +11,7 @@ import {
   postOwnerFullSaleV2,
   voidOwnerSaleV2,
   readOwnerFullSalesV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   readOwnerSaleForUpdate,
   updateOwnerSale,
@@ -20,7 +20,7 @@ import {
   readOwnerReturnDetail,
   updateOwnerSalesReturn,
   deleteOwnerSalesReturn,
-} from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-returns-edits.ts';
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,

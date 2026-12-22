@@ -16,14 +16,14 @@ import {
   updateOwnerPurchaseV2,
   postOwnerSupplierPaymentV2,
   voidOwnerSaleV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   completeOwnerReturnBatch,
   completeOwnerPurchaseReturn,
   deleteOwnerPurchaseReturn,
   searchOwnerPurchasesForReturn,
   readOwnerPurchaseForReturn,
-} from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-returns-edits.ts';
 import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.ts';
 import { registerOwnerProductSerials } from '../../src/db/m03-owner-warranty-serials.ts';
 import { saveOwnerQuotation, convertOwnerQuotationToSaleV2 } from '../../src/db/m06-owner-quotations.ts';

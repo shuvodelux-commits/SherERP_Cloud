@@ -15,7 +15,7 @@ import {
   readOwnerFullSalesV2,
   readOwnerSupplierPaymentsV2,
   voidOwnerSaleV2,
-} from '../db/m03-owner-full-transactions-v2.js';
+} from '../db/m03-owner-full-transactions-v2.ts';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 

@@ -21,8 +21,8 @@ import {
   deleteOwnerPurchaseV2,
   voidOwnerSaleV2,
   deleteOwnerSupplierPaymentV2,
-} from './m03-owner-full-transactions-v2.js';
-import { deleteOwnerPurchaseReturn } from './m03-owner-returns-edits.js';
+} from './m03-owner-full-transactions-v2.ts';
+import { deleteOwnerPurchaseReturn } from './m03-owner-returns-edits.ts';
 
 export interface DeletableModuleOption {
   readonly key: string;

@@ -23,12 +23,12 @@ import {
   deleteOwnerPurchaseV2,
   postOwnerSupplierPaymentV2,
   voidOwnerSaleV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   completeOwnerReturnBatch,
   completeOwnerPurchaseReturn,
   deleteOwnerPurchaseReturn,
-} from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-returns-edits.ts';
 import {
   addOwnerExpenseCategory,
   addOwnerExpense,
@@ -47,7 +47,7 @@ import {
 import {
   readOwnerProductLots,
   readOwnerAllStockLots,
-} from '../../src/db/m03-owner-products-master.js';
+} from '../../src/db/m03-owner-products-master.ts';
 import {
   saveOwnerQuotation,
   convertOwnerQuotationToSaleV2,

@@ -13,7 +13,7 @@ import {
   updateOwnerProductUnit,
   readOwnerAllStockLots,
   readOwnerStockHistory,
-} from '../src/db/m03-owner-products-master.js';
+} from '../src/db/m03-owner-products-master.ts';
 import {
   normalizeUnitConfig,
   formatCompoundStock,

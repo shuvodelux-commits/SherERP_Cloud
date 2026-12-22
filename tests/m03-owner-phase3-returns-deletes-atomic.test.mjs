@@ -24,7 +24,7 @@ import {
   completeOwnerPurchaseReturn,
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
-} from '../src/db/m03-owner-returns-edits.js';
+} from '../src/db/m03-owner-returns-edits.ts';
 import { updateOwnerEditableRecord } from '../src/db/m03-owner-delete-engine.ts';
 
 const MIGRATION_0025 = 'staging-migrations/shop-owner-write/0025_owner_delete_log.sql';
@@ -605,7 +605,7 @@ test('T6 RED/GREEN: immutable MVP purchase/sale/return edits fail closed on fina
     updateOwnerPurchase,
     updateOwnerSale,
     updateOwnerSalesReturn,
-  } = await import('../src/db/m03-owner-returns-edits.js');
+  } = await import('../src/db/m03-owner-returns-edits.ts');
   const h = await openRealOwnerShopDb();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });

@@ -13,10 +13,92 @@
  * Every mutation enforces SQL-time `shop_identity` + `shop_owner_write_grant` authority
  * and exact integer paisa / micro-unit arithmetic.
  */
+import type {
+  D1DatabaseLike,
+  D1QueryResultLike,
+} from '../types/worker-env.js';
+import type {
+  BatchCapableShopD1Database,
+  OwnerOrStaffWriteScopeLike,
+} from './m03-owner-sql-auth.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.ts';
+
+interface FullTxRow {
+  readonly [key: string]: unknown;
+  readonly allowed?: number;
+  readonly ok?: number;
+  readonly value?: unknown;
+  readonly account_id?: string;
+  readonly customer_id?: string;
+  readonly supplier_id?: string;
+  readonly sequence?: number;
+  readonly invoice_id?: string;
+  readonly sale_date?: string;
+  readonly customer_name?: string;
+  readonly customer_phone?: string;
+  readonly customer_address?: string;
+  readonly subtotal_paisa?: number;
+  readonly discount_paisa?: number;
+  readonly total_paisa?: number;
+  readonly paid_paisa?: number;
+  readonly due_paisa?: number;
+  readonly cogs_paisa?: number;
+  readonly payment_method?: string;
+  readonly payments_json?: string;
+  readonly notes_text?: string;
+  readonly origin_mode?: string;
+  readonly status?: string;
+  readonly created_at_ms?: number;
+  readonly purchase_id?: string;
+  readonly supplier_name?: string;
+  readonly supplier_bill_ref?: string;
+  readonly purchase_date?: string;
+  readonly payment_id?: string;
+  readonly paid_date?: string;
+  readonly amount_paisa?: number;
+  readonly bank_account_id?: string;
+  readonly reference_text?: string;
+  readonly product_id?: string;
+  readonly product_name?: string;
+  readonly unit_name?: string;
+  readonly quantity_micro?: number;
+  readonly unit_price_paisa?: number;
+  readonly unit_cost_paisa?: number;
+  readonly unit_sell_paisa?: number;
+  readonly line_total_paisa?: number;
+  readonly serial_number?: string;
+  readonly sale_sequence?: number;
+  readonly purchase_sequence?: number;
+  readonly line_number?: number;
+  readonly received_micro?: number;
+  readonly qty_micro?: number;
+  readonly purchased_on?: string;
+}
+
+interface ParsedPaymentLeg {
+  readonly method: string;
+  readonly bankAccountId: string;
+  readonly accountLabel: string;
+  readonly amountPaisa: number;
+}
+
+interface ResolvedPaymentChannelBank {
+  amountPaisa: number;
+  method: string;
+}
+
+type ResolvePaymentChannelsResult =
+  | { readonly ok: true; readonly cashPaisa: number; readonly bankByAccount: Map<string, ResolvedPaymentChannelBank> }
+  | { readonly ok: false; readonly message: string };
+
+interface FullTxAuthContext {
+  readonly db: BatchCapableShopD1Database;
+  readonly sql: string;
+  readonly bindings: readonly [string | null | undefined, string | null | undefined, string | null | undefined, string];
+}
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
@@ -35,7 +117,7 @@ const STAFF_AUTH = `EXISTS(SELECT 1 FROM shop_identity i
     AND u.role_name=s.role_name
     AND (u.role_name='Administrator' OR r.status='Active'))`;
 
-function formatActorId(ownerSubject, isStaff) {
+function formatActorId(ownerSubject: unknown, isStaff: boolean): string {
   const s = String(ownerSubject || (isStaff ? 'staff' : 'owner'));
   if (s.startsWith('staff:') || s.startsWith('google:')) return s;
   return (isStaff ? 'staff:' : 'google:') + s;
@@ -47,7 +129,7 @@ const INV_RE = /^[A-Za-z0-9_-]{4,48}$/;
 const MAX_PAISA = 1_000_000_000_000;
 const MAX_MICRO = 1_000_000_000_000;
 
-function clean(value, maxLen) {
+function clean(value: unknown, maxLen: number): string | null {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') return null;
   const s = value.trim();
@@ -55,7 +137,7 @@ function clean(value, maxLen) {
   return s;
 }
 
-function toPaisa(value, { allowZero = true } = {}) {
+function toPaisa(value: unknown, { allowZero = true }: { readonly allowZero?: boolean } = {}): number | null {
   if (value === undefined || value === null || value === '') return allowZero ? 0 : null;
   const n = typeof value === 'number' ? value : Number(String(value).trim());
   if (!Number.isFinite(n) || n < 0) return null;
@@ -65,7 +147,7 @@ function toPaisa(value, { allowZero = true } = {}) {
   return paisa;
 }
 
-function toMicro(value) {
+function toMicro(value: unknown): number | null {
   const n = typeof value === 'number' ? value : Number(String(value ?? '').trim());
   if (!Number.isFinite(n) || n <= 0) return null;
   const micro = Math.round(n * 1_000_000);
@@ -73,28 +155,28 @@ function toMicro(value) {
   return micro;
 }
 
-function paisaToTk(paisa) {
+function paisaToTk(paisa: unknown): number {
   return Math.round(Number(paisa || 0)) / 100;
 }
 
-function formatPaisaText(paisa) {
+function formatPaisaText(paisa: unknown): string {
   const p = Math.max(0, Math.round(Number(paisa || 0)));
   return `${Math.floor(p / 100)}.${String(p % 100).padStart(2, '0')}`;
 }
 
-function isCashMethod(method) {
+function isCashMethod(method: unknown): boolean {
   const m = String(method || '').trim().toLowerCase();
   return !m || m === 'cash';
 }
 
-async function hasTable(db, name) {
+async function hasTable(db: D1DatabaseLike, name: string): Promise<boolean> {
   const row = await db.prepare(
     "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
   ).bind(name).first().catch(() => null);
   return row?.ok === 1;
 }
 
-async function isCashSessionRequired(db) {
+async function isCashSessionRequired(db: D1DatabaseLike): Promise<boolean> {
   const row = await db.prepare(
     "SELECT value FROM settings WHERE key = 'Require Cash Session' LIMIT 1",
   ).first().catch(() => null);
@@ -102,7 +184,7 @@ async function isCashSessionRequired(db) {
   return raw === 'true' || raw === '1' || raw === 'yes';
 }
 
-async function ensureV2StockLotsTable(db) {
+async function ensureV2StockLotsTable(db: D1DatabaseLike): Promise<boolean> {
   if (await hasTable(db, 'owner_v2_stock_lots')) return true;
   try {
     await db.prepare(`
@@ -127,19 +209,19 @@ async function ensureV2StockLotsTable(db) {
   }
 }
 
-async function authContext(scope, token, isStaff = false) {
+async function authContext(scope: OwnerOrStaffWriteScopeLike | null | undefined, token: unknown, isStaff = false): Promise<FullTxAuthContext | null> {
   if (!scope?.shopDb || typeof scope.shopDb.batch !== 'function') return null;
   const tokenHash = await hashOpaqueSessionToken(token);
   if (!tokenHash) return null;
   return {
-    db: scope.shopDb,
+    db: scope.shopDb as BatchCapableShopD1Database,
     sql: isStaff ? STAFF_AUTH : OWNER_AUTH,
     bindings: [scope.shopId, scope.databaseId, scope.databaseMarker, tokenHash],
   };
 }
 
-function parsePaymentLegs(rawPayments, fallbackMethod, fallbackBankId, paidPaisa) {
-  const legs = [];
+function parsePaymentLegs(rawPayments: unknown, fallbackMethod: unknown, fallbackBankId: unknown, paidPaisa: number): ParsedPaymentLeg[] | null {
+  const legs: ParsedPaymentLeg[] = [];
   if (Array.isArray(rawPayments) && rawPayments.length > 0) {
     if (rawPayments.length > 10) return null;
     for (const p of rawPayments) {
@@ -161,26 +243,31 @@ function parsePaymentLegs(rawPayments, fallbackMethod, fallbackBankId, paidPaisa
   return legs;
 }
 
-async function resolveBankAccountId(db, candidateId, accountLabel) {
+async function resolveBankAccountId(db: D1DatabaseLike, candidateId: string, accountLabel: string): Promise<string> {
   if (!(await hasTable(db, 'owner_bank_accounts'))) return '';
   if (candidateId) {
     const byId = await db.prepare(
       "SELECT account_id FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1",
     ).bind(candidateId).first();
-    if (byId?.account_id) return byId.account_id;
+    if (byId?.account_id) return String(byId.account_id);
   }
   if (accountLabel) {
     const byName = await db.prepare(
       "SELECT account_id FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1",
     ).bind(accountLabel).first();
-    if (byName?.account_id) return byName.account_id;
+    if (byName?.account_id) return String(byName.account_id);
   }
   return '';
 }
 
-async function resolvePaymentChannels(db, legs, capPaidPaisa, { fallbackMethod = 'Cash', strictBank = false } = {}) {
+async function resolvePaymentChannels(
+  db: D1DatabaseLike,
+  legs: readonly ParsedPaymentLeg[] | null | undefined,
+  capPaidPaisa: number,
+  { fallbackMethod = 'Cash', strictBank = false }: { readonly fallbackMethod?: string; readonly strictBank?: boolean } = {},
+): Promise<ResolvePaymentChannelsResult> {
   let cashPaisa = 0;
-  const bankByAccount = new Map();
+  const bankByAccount = new Map<string, ResolvedPaymentChannelBank>();
   let remaining = Math.max(0, Number(capPaidPaisa) || 0);
   const effectiveLegs = Array.isArray(legs) && legs.length > 0
     ? legs
@@ -209,28 +296,28 @@ async function resolvePaymentChannels(db, legs, capPaidPaisa, { fallbackMethod =
   return { ok: true, cashPaisa, bankByAccount };
 }
 
-async function resolveCustomerId(db, rawId) {
+async function resolveCustomerId(db: D1DatabaseLike, rawId: string): Promise<string> {
   if (!rawId || !(await hasTable(db, 'owner_customer_master'))) return '';
   const row = await db.prepare(
     'SELECT customer_id FROM owner_customer_master WHERE customer_id = ? OR party_id = ? LIMIT 1',
   ).bind(rawId, rawId).first();
-  return row?.customer_id || '';
+  return row?.customer_id ? String(row.customer_id) : '';
 }
 
-async function resolveSupplierId(db, rawId) {
+async function resolveSupplierId(db: D1DatabaseLike, rawId: string): Promise<string> {
   if (!rawId || !(await hasTable(db, 'owner_supplier_master'))) return '';
   const row = await db.prepare(
     'SELECT supplier_id FROM owner_supplier_master WHERE supplier_id = ? OR party_id = ? LIMIT 1',
   ).bind(rawId, rawId).first();
-  return row?.supplier_id || '';
+  return row?.supplier_id ? String(row.supplier_id) : '';
 }
 
-async function getOpenCashSessionSeq(db) {
+async function getOpenCashSessionSeq(db: D1DatabaseLike): Promise<number | null> {
   if (!(await hasTable(db, 'owner_mvp_cash_sessions'))) return null;
   const row = await db.prepare(
     "SELECT sequence FROM owner_mvp_cash_sessions WHERE status = 'Open' ORDER BY sequence DESC LIMIT 1",
   ).first();
-  return Number.isSafeInteger(row?.sequence) ? row.sequence : null;
+  return typeof row?.sequence === 'number' && Number.isSafeInteger(row.sequence) ? row.sequence : null;
 }
 
 /**
@@ -238,12 +325,13 @@ async function getOpenCashSessionSeq(db) {
  * Cash/Bank/MFS/Split payments, multi-lot FIFO deduction, Serial linking & Backdating.
  */
 export async function postOwnerFullSaleV2(
-  scope,
-  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, payload: rawPayload, nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly payload?: unknown; readonly nowMs?: number } = {},
 ) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     return { status: 'invalid', message: 'Valid sale JSON payload is required.' };
   }
+  const payload = rawPayload as Record<string, unknown>;
   const rawItems = Array.isArray(payload.items) ? payload.items : Array.isArray(payload.lines) ? payload.lines : [];
   if (rawItems.length < 1 || rawItems.length > 100) {
     return { status: 'invalid', message: 'Sale must contain 1–100 line items.' };
@@ -275,7 +363,20 @@ export async function postOwnerFullSaleV2(
     return { status: 'invalid', message: 'Invalid offlineInvoiceNumber format.' };
   }
 
-  const parsedLines = [];
+  const parsedLines: {
+    lineNumber: number;
+    productId: string;
+    productName: string;
+    unitName: string;
+    qtyMicro: number;
+    unitPricePaisa: number;
+    unitCostPaisa: number;
+    lineTotalPaisa: number;
+    serialNumber: string;
+    tileRequest: Record<string, unknown> | null;
+    fallbackRate: number | null;
+    tileSnapshot: object | null;
+  }[] = [];
   let hasAnyTileRequest = false;
   for (let i = 0; i < rawItems.length; i += 1) {
     const it = rawItems[i];
@@ -313,6 +414,7 @@ export async function postOwnerFullSaleV2(
         unitName: 'Pcs',
         qtyMicro: 0,
         unitPricePaisa: 0,
+        unitCostPaisa: 0,
         lineTotalPaisa: 0,
         serialNumber,
         tileRequest,
@@ -335,6 +437,7 @@ export async function postOwnerFullSaleV2(
         unitName,
         qtyMicro,
         unitPricePaisa,
+        unitCostPaisa: 0,
         lineTotalPaisa,
         serialNumber,
         tileRequest: null,
@@ -433,7 +536,7 @@ export async function postOwnerFullSaleV2(
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
 
   // Guard duplicate serial numbers within one sale and already-sold serials in registry
-  const seenSerials = new Set();
+  const seenSerials = new Set<string>();
   for (const line of parsedLines) {
     if (!line.serialNumber) continue;
     if (seenSerials.has(line.serialNumber)) {
@@ -467,7 +570,7 @@ export async function postOwnerFullSaleV2(
         stockDeductions.set(prod.product_id, (stockDeductions.get(prod.product_id) || 0) + line.qtyMicro);
         const fallbackUnitCost = toPaisa(prod.purchase_price_text ?? '0', { allowZero: true }) ?? 0;
 
-        const combinedLots = [];
+        const combinedLots: (FullTxRow & { readonly origin: 'v1' | 'v2' })[] = [];
         if (hasLots) {
           const lotsRes = await auth.db.prepare(`
             SELECT sequence, qty_micro, unit_cost_paisa, purchased_on
@@ -561,7 +664,7 @@ export async function postOwnerFullSaleV2(
   if (hasSerials) {
     for (const serNum of seenSerials) {
       insertConds.push("NOT EXISTS(SELECT 1 FROM owner_product_serials WHERE serial_number = ? AND status <> 'In Stock')");
-      insertBinds.push(serNum);
+      insertBinds.push(String(serNum));
     }
   }
   const saleExistsGuard = 'EXISTS(SELECT 1 FROM owner_v2_sales WHERE invoice_id = ?)';
@@ -732,9 +835,9 @@ export async function postOwnerFullSaleV2(
 
   let results;
   try {
-    results = await auth.db.batch(stmts);
+    results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
   } catch (err) {
-    if (/UNIQUE constraint failed.*operation_id/i.test(String(err?.message || ''))) {
+    if (/UNIQUE constraint failed.*operation_id/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
       const winner = await auth.db.prepare(
         'SELECT invoice_id, total_paisa, paid_paisa, due_paisa, cogs_paisa FROM owner_v2_sales WHERE operation_id = ? LIMIT 1',
       ).bind(operationId).first();
@@ -782,12 +885,13 @@ export async function postOwnerFullSaleV2(
  * payments, Stock replenishment, Supplier Due update & Backdating.
  */
 export async function postOwnerFullPurchaseV2(
-  scope,
-  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, payload: rawPayload, nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly payload?: unknown; readonly nowMs?: number } = {},
 ) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     return { status: 'invalid', message: 'Valid purchase JSON payload is required.' };
   }
+  const payload = rawPayload as Record<string, unknown>;
   const rawItems = Array.isArray(payload.items) ? payload.items : Array.isArray(payload.lines) ? payload.lines : [];
   if (rawItems.length < 1 || rawItems.length > 100) {
     return { status: 'invalid', message: 'Purchase must contain 1–100 line items.' };
@@ -1076,7 +1180,7 @@ export async function postOwnerFullPurchaseV2(
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
-    const results = await auth.db.batch(stmts);
+    const results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
     if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     if (results[0]?.results?.length !== 1) return { status: 'unavailable' };
     return {
@@ -1092,7 +1196,7 @@ export async function postOwnerFullPurchaseV2(
       lineCount: parsedLines.length,
     };
   } catch (err) {
-    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test(String(err?.message || ''))) {
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
       return { status: 'insufficient-cash', message: 'Insufficient cash in open drawer for this purchase payment.' };
     }
     throw err;
@@ -1104,13 +1208,14 @@ export async function postOwnerFullPurchaseV2(
  * lot consumption, supplier due, Cash/Bank channel switches & deltas, and audit log.
  */
 export async function updateOwnerPurchaseV2(
-  scope,
-  { token, ownerSubject, isStaff = false, purchaseId, payload, nowMs = Date.now() } = {},
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, purchaseId, payload: rawPayload, nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly purchaseId?: unknown; readonly payload?: unknown; readonly nowMs?: number } = {},
 ) {
   const cleanId = clean(purchaseId, 48);
-  if (!cleanId || !/^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(cleanId) || !payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (!cleanId || !/^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(cleanId) || !rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     return { status: 'invalid', message: 'Valid V2 purchaseId and update payload are required.' };
   }
+  const payload = rawPayload as Record<string, unknown>;
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
 
@@ -1138,7 +1243,7 @@ export async function updateOwnerPurchaseV2(
   `).bind(existing.sequence).all();
   const oldLines = oldLinesRes?.results || [];
 
-  const purchaseDate = clean(payload.date ?? payload.purchaseDate ?? existing.purchase_date, 10) || existing.purchase_date;
+  const purchaseDate = clean(payload.date ?? payload.purchaseDate ?? existing.purchase_date, 10) || String(existing.purchase_date || '');
   if (!DATE_RE.test(purchaseDate)) return { status: 'invalid', message: 'Valid YYYY-MM-DD purchase date is required.' };
   const supplierName = clean(payload.supplierName ?? payload.supplier ?? existing.supplier_name, 180) || existing.supplier_name;
   const rawSupplierId = clean(payload.supplierId ?? existing.supplier_id ?? '', 64);
@@ -1185,7 +1290,7 @@ export async function updateOwnerPurchaseV2(
   } else if (payload.total !== undefined) {
     const newTotal = toPaisa(payload.total, { allowZero: true });
     if (newTotal === null) return { status: 'invalid', message: 'Invalid purchase total.' };
-    subtotalPaisa = newTotal + (toPaisa(payload.discount ?? (existing.discount_paisa / 100), { allowZero: true }) ?? 0);
+    subtotalPaisa = newTotal + (toPaisa(payload.discount ?? (Number(existing.discount_paisa || 0) / 100), { allowZero: true }) ?? 0);
   }
 
   const discountPaisa = payload.discount !== undefined
@@ -1206,7 +1311,7 @@ export async function updateOwnerPurchaseV2(
   const duePaisa = totalPaisa - paidPaisa;
 
   let existingLegs = [];
-  try { existingLegs = JSON.parse(existing.payments_json || '[]'); } catch { existingLegs = []; }
+  try { existingLegs = JSON.parse(String(existing.payments_json || '[]')); } catch { existingLegs = []; }
   const paymentMethodChanged = payload.paymentMethod !== undefined || payload.bankAccountId !== undefined;
   let rawLegs;
   if (payload.payments !== undefined) {
@@ -1235,7 +1340,7 @@ export async function updateOwnerPurchaseV2(
 
   // Resolve exact old vs new Cash & per-Bank payment channels before mutating
   const oldChannels = await resolvePaymentChannels(auth.db, existingLegs, oldPaidPaisa, {
-    fallbackMethod: existing.payment_method || 'Cash',
+    fallbackMethod: String(existing.payment_method || 'Cash'),
     strictBank: false,
   });
   const newChannels = await resolvePaymentChannels(auth.db, rawLegs, paidPaisa, {
@@ -1247,6 +1352,7 @@ export async function updateOwnerPurchaseV2(
     return gate?.allowed === 1 ? { status: 'conflict', message: newChannels.message } : { status: 'denied' };
   }
 
+  if (!oldChannels.ok) return { status: 'conflict', message: oldChannels.message };
   const cashDeltaPaisa = newChannels.cashPaisa - oldChannels.cashPaisa;
   const openCashSeq = cashDeltaPaisa !== 0 ? await getOpenCashSessionSeq(auth.db) : null;
   if (cashDeltaPaisa > 0 && openCashSeq === null && (await isCashSessionRequired(auth.db))) {
@@ -1524,12 +1630,12 @@ export async function updateOwnerPurchaseV2(
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
-    const results = await auth.db.batch(stmts);
+    const results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
     if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Purchase was modified concurrently; please reload and retry.' };
     return { status: 'updated', purchaseId: cleanId, logId };
   } catch (err) {
-    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test(String(err?.message || ''))) {
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
       return { status: 'insufficient-cash', message: 'Insufficient cash in open drawer for this purchase payment edit.' };
     }
     throw err;
@@ -1538,8 +1644,8 @@ export async function updateOwnerPurchaseV2(
 
 /** Voids/deletes a posted V2 Purchase atomically, reversing stock, supplier due, bank/cash book, and recording audit. */
 export async function deleteOwnerPurchaseV2(
-  scope,
-  { token, ownerSubject, isStaff = false, purchaseId, reason = '', nowMs = Date.now() } = {},
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, purchaseId, reason = '', nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly purchaseId?: unknown; readonly reason?: unknown; readonly nowMs?: number } = {},
 ) {
   const cleanId = clean(purchaseId, 48);
   const cleanReason = clean(reason, 250);
@@ -1669,7 +1775,7 @@ export async function deleteOwnerPurchaseV2(
   }
 
   let legs = [];
-  try { legs = JSON.parse(existing.payments_json || '[]'); } catch { legs = []; }
+  try { legs = JSON.parse(String(existing.payments_json || '[]')); } catch { legs = []; }
   let cashPaidPaisa = 0;
   const bankRefunds = [];
   for (const leg of legs) {
@@ -1749,7 +1855,7 @@ export async function deleteOwnerPurchaseV2(
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
   if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (results[0]?.results?.length !== 1) {
     return { status: 'conflict', message: 'Purchase could not be deleted (already voided or has active purchase returns).' };
@@ -1761,12 +1867,13 @@ export async function deleteOwnerPurchaseV2(
  * Posts a multi-method Supplier Payment (Cash, Bank, bKash, Nagad, Split, Discount & Backdating).
  */
 export async function postOwnerSupplierPaymentV2(
-  scope,
-  { token, ownerSubject, isStaff = false, payload, nowMs = Date.now() } = {},
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, payload: rawPayload, nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly payload?: unknown; readonly nowMs?: number } = {},
 ) {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     return { status: 'invalid', message: 'Valid supplier payment payload is required.' };
   }
+  const payload = rawPayload as Record<string, unknown>;
   const operationId = clean(payload.operationId ?? '', 64) || crypto.randomUUID();
   const rawSupplierId = clean(payload.supplierId ?? payload.partyId ?? '', 64);
   const paidDate = clean(payload.date ?? payload.paidDate ?? '', 10) || dhakaTodayIso(nowMs);
@@ -1937,7 +2044,7 @@ export async function postOwnerSupplierPaymentV2(
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
-    const results = await auth.db.batch(stmts);
+    const results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
     if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     if (results[0]?.results?.length !== 1) return { status: 'unavailable' };
     return {
@@ -1950,7 +2057,7 @@ export async function postOwnerSupplierPaymentV2(
       paidDate,
     };
   } catch (err) {
-    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test(String(err?.message || ''))) {
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
       return { status: 'insufficient-cash', message: 'Insufficient cash in open drawer for this supplier payment.' };
     }
     throw err;
@@ -1958,7 +2065,10 @@ export async function postOwnerSupplierPaymentV2(
 }
 
 /** Voids a posted V2 Sale and safely reverses stock, FIFO stock lots, cash, bank, serials, customer due, delete log & audit trail. */
-export async function voidOwnerSaleV2(scope, { token, ownerSubject, isStaff = false, invoiceId, reason = '', nowMs = Date.now() } = {}) {
+export async function voidOwnerSaleV2(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, invoiceId, reason = '', nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly invoiceId?: unknown; readonly reason?: unknown; readonly nowMs?: number } = {},
+) {
   const cleanId = clean(invoiceId, 48);
   const cleanReason = clean(reason, 250);
   if (!cleanId || cleanReason === null) return { status: 'invalid', message: 'Valid invoiceId is required.' };
@@ -2071,7 +2181,7 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, isStaff = fa
   // Restore FIFO stock lots (reverse-FIFO / LIFO across consumed V2 + V1 lots) so Stock Report & Balance Sheet stay reconciled
   if ((hasV2Lots || hasV1Lots) && restoreByProd.size > 0) {
     for (const [prodId, restoreMicro] of restoreByProd.entries()) {
-      const candidates = [];
+      const candidates: (FullTxRow & { readonly origin: 'v1' | 'v2' })[] = [];
       if (hasV2Lots) {
         const v2Res = await auth.db.prepare(`
           SELECT sequence, received_micro, qty_micro, purchased_on
@@ -2126,7 +2236,7 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, isStaff = fa
 
   // Reverse Cash & Bank receipts from the voided sale
   let legs = [];
-  try { legs = JSON.parse(sale.payments_json || '[]'); } catch { legs = []; }
+  try { legs = JSON.parse(String(sale.payments_json || '[]')); } catch { legs = []; }
   let cashPaidPaisa = 0;
   const bankReversals = [];
   let remainingApplied = Number(sale.paid_paisa) || 0;
@@ -2220,14 +2330,14 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, isStaff = fa
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {
-    const results = await auth.db.batch(stmts);
+    const results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
     if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
     if (results[0]?.results?.length !== 1) {
       return { status: 'conflict', message: 'Invoice could not be voided (already voided or has active returns).' };
     }
     return { status: 'voided', invoiceId: cleanId, deleteId: delId };
   } catch (err) {
-    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test(String(err?.message || ''))) {
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
       return { status: 'insufficient-drawer', message: 'Insufficient cash in open drawer to void this cash sale.' };
     }
     throw err;
@@ -2236,8 +2346,8 @@ export async function voidOwnerSaleV2(scope, { token, ownerSubject, isStaff = fa
 
 /** Atomically voids/deletes a posted V2 Supplier Payment (SPV-*), restoring supplier due and reversing Cash/Bank. */
 export async function deleteOwnerSupplierPaymentV2(
-  scope,
-  { token, ownerSubject, isStaff = false, paymentId, reason = '', nowMs = Date.now() } = {},
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  { token, ownerSubject, isStaff = false, paymentId, reason = '', nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly paymentId?: unknown; readonly reason?: unknown; readonly nowMs?: number } = {},
 ) {
   const cleanId = clean(paymentId, 48);
   const cleanReason = clean(reason, 250);
@@ -2316,7 +2426,7 @@ export async function deleteOwnerSupplierPaymentV2(
   }
 
   let legs = [];
-  try { legs = JSON.parse(existing.payments_json || '[]'); } catch { legs = []; }
+  try { legs = JSON.parse(String(existing.payments_json || '[]')); } catch { legs = []; }
   let cashPaidPaisa = 0;
   const bankRefunds = [];
   let remainingApplied = Number(existing.amount_paisa || 0);
@@ -2398,14 +2508,14 @@ export async function deleteOwnerSupplierPaymentV2(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch(stmts);
+  const results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
   if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Supplier payment could not be deleted.' };
   return { status: 'deleted', deleteId: delId, recordId: cleanId, moduleKey: 'supplier-payment' };
 }
 
 /** Reads V2 Sales with nested line items for HisabIQ UI Sales History & Dashboard. */
-export async function readOwnerFullSalesV2(db, { limit = 200, includeVoided = false } = {}) {
+export async function readOwnerFullSalesV2(db: D1DatabaseLike, { limit = 200, includeVoided = false }: { readonly limit?: number; readonly includeVoided?: boolean } = {}) {
   if (!(await hasTable(db, 'owner_v2_sales'))) return [];
   const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 500 ? limit : 200;
   const salesRes = includeVoided
@@ -2464,7 +2574,7 @@ export async function readOwnerFullSalesV2(db, { limit = 200, includeVoided = fa
     linesBySale.set(l.sale_sequence, arr);
   }
 
-  return salesRows.map(r => {
+  return (salesRows as readonly FullTxRow[]).map((r) => {
     let payments = [];
     try { payments = JSON.parse(r.payments_json || '[]'); } catch { payments = []; }
     return {
@@ -2491,7 +2601,7 @@ export async function readOwnerFullSalesV2(db, { limit = 200, includeVoided = fa
 }
 
 /** Reads V2 Purchases with nested line items for HisabIQ UI Purchases History. */
-export async function readOwnerFullPurchasesV2(db, { limit = 200, includeVoided = false } = {}) {
+export async function readOwnerFullPurchasesV2(db: D1DatabaseLike, { limit = 200, includeVoided = false }: { readonly limit?: number; readonly includeVoided?: boolean } = {}) {
   if (!(await hasTable(db, 'owner_v2_purchases'))) return [];
   const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 500 ? limit : 200;
   const res = includeVoided
@@ -2533,7 +2643,7 @@ export async function readOwnerFullPurchasesV2(db, { limit = 200, includeVoided 
     linesByPur.set(l.purchase_sequence, arr);
   }
 
-  return rows.map(r => {
+  return (rows as readonly FullTxRow[]).map((r) => {
     let payments = [];
     try { payments = JSON.parse(r.payments_json || '[]'); } catch { payments = []; }
     return {
@@ -2557,7 +2667,7 @@ export async function readOwnerFullPurchasesV2(db, { limit = 200, includeVoided 
 }
 
 /** Reads V2 Multi-Method Supplier Payments. */
-export async function readOwnerSupplierPaymentsV2(db, { limit = 200 } = {}) {
+export async function readOwnerSupplierPaymentsV2(db: D1DatabaseLike, { limit = 200 }: { readonly limit?: number } = {}) {
   if (!(await hasTable(db, 'owner_v2_supplier_payments'))) return [];
   const safeLimit = Number.isSafeInteger(limit) && limit >= 1 && limit <= 500 ? limit : 200;
   const res = await db.prepare(`
@@ -2568,7 +2678,7 @@ export async function readOwnerSupplierPaymentsV2(db, { limit = 200 } = {}) {
     ORDER BY paid_date DESC, sequence DESC LIMIT ?
   `).bind(safeLimit).all();
 
-  return (res?.results || []).map(r => {
+  return ((res?.results || []) as readonly FullTxRow[]).map((r) => {
     let payments = [];
     try { payments = JSON.parse(r.payments_json || '[]'); } catch { payments = []; }
     return {

@@ -31,7 +31,7 @@ import {
   completeOwnerPurchaseReturn,
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
-} from '../src/db/m03-owner-returns-edits.js';
+} from '../src/db/m03-owner-returns-edits.ts';
 import {
   deleteOwnerRecord,
 } from '../src/db/m03-owner-delete-engine.ts';

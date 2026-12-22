@@ -11,8 +11,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
-import { postOwnerFullSaleV2, postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
-import { completeOwnerReturnBatch, completeOwnerPurchaseReturn } from '../../src/db/m03-owner-returns-edits.js';
+import { postOwnerFullSaleV2, postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.ts';
+import { completeOwnerReturnBatch, completeOwnerPurchaseReturn } from '../../src/db/m03-owner-returns-edits.ts';
 import { registerOwnerFullTransactionsV2Routes } from '../../src/modules/m06-owner-full-transactions-v2-routes.ts';
 import { registerOwnerReturnsEditsRoutes } from '../../src/modules/m07-owner-returns-edits-routes.ts';
 

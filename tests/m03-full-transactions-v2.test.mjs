@@ -13,7 +13,7 @@ import {
   readOwnerFullSalesV2,
   readOwnerSupplierPaymentsV2,
   voidOwnerSaleV2,
-} from '../src/db/m03-owner-full-transactions-v2.js';
+} from '../src/db/m03-owner-full-transactions-v2.ts';
 import { registerOwnerFullTransactionsV2Routes } from '../src/modules/m06-owner-full-transactions-v2-routes.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';
 import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
@@ -352,7 +352,7 @@ test('Full Transactions V2 HTTP routes stay 404 when off, enforce auth, have zer
 });
 
 test('Wave 2 Purchase V2 Edit & Delete CRUD: updates stock/due/lines atomically and deletes PUR-V2 via delete-engine reversing stock & supplier due', async () => {
-  const { updateOwnerPurchase } = await import('../src/db/m03-owner-returns-edits.js');
+  const { updateOwnerPurchase } = await import('../src/db/m03-owner-returns-edits.ts');
   const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.ts');
   const h = await openV2Shop();
   try {

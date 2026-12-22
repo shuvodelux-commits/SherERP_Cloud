@@ -11,19 +11,19 @@ import {
   postOwnerSupplierPaymentV2,
   postOwnerFullSaleV2,
   readOwnerFullPurchasesV2,
-} from '../../src/db/m03-owner-full-transactions-v2.js';
+} from '../../src/db/m03-owner-full-transactions-v2.ts';
 import {
   completeOwnerPurchaseReturn,
   readOwnerPurchaseReturnHistory,
   updateOwnerPurchase,
-} from '../../src/db/m03-owner-returns-edits.js';
+} from '../../src/db/m03-owner-returns-edits.ts';
 import {
   adjustOwnerProductStock,
   setOwnerProductStatus,
   readOwnerProductLots,
   readOwnerAllStockLots,
   correctOwnerStockLotCosts,
-} from '../../src/db/m03-owner-products-master.js';
+} from '../../src/db/m03-owner-products-master.ts';
 import { postOwnerSupplierCashPayment } from '../../src/db/m08-owner-supplier-cash-pay.js';
 
 const EXTRA_MIGRATIONS = [
