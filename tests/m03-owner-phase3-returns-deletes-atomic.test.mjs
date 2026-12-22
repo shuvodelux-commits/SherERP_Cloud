@@ -7,14 +7,14 @@ import {
   setOwnerBankAccountStatus,
   addOwnerBankManualEntry,
   readOwnerUnifiedCashBook,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 import { readOwnerCashSession, closeOwnerCashSession } from '../src/db/m03-owner-mvp-purchase.js';
 import {
   addOwnerExpense,
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
   readOwnerFinanceLedger,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 import {
   receiveOwnerCustomerPayment,
   readOwnerCustomerDetail,
@@ -25,7 +25,7 @@ import {
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
 } from '../src/db/m03-owner-returns-edits.js';
-import { updateOwnerEditableRecord } from '../src/db/m03-owner-delete-engine.js';
+import { updateOwnerEditableRecord } from '../src/db/m03-owner-delete-engine.ts';
 
 const MIGRATION_0025 = 'staging-migrations/shop-owner-write/0025_owner_delete_log.sql';
 
@@ -219,7 +219,7 @@ test('PR 3.5 RED/GREEN: updateOwnerEditableRecord performs real atomic Cash/Bank
 });
 
 test('PR 3.5 RED/GREEN: DeleteEngine atomic deletes, DayBook dispatch, admin audit reads, immutable MVP guards, and 21 frontend RPCs', async () => {
-  const de = await import('../src/db/m03-owner-delete-engine.js');
+  const de = await import('../src/db/m03-owner-delete-engine.ts');
   assert.equal(typeof de.deleteOwnerRecord, 'function', 'Expected deleteOwnerRecord export');
   assert.equal(typeof de.readOwnerDeletedRecords, 'function', 'Expected readOwnerDeletedRecords export');
   assert.equal(typeof de.readOwnerDeletableModules, 'function', 'Expected readOwnerDeletableModules export');
@@ -471,8 +471,8 @@ test('T1 RED/GREEN: Store Credit batch return requires active customer, validate
 });
 
 test('T2 RED/GREEN: DeleteEngine enforces single-batch atomic bank delete, blocks pre-auth status oracles, and fails closed on corrupt vendor items_json', async () => {
-  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.js');
-  const { reverseOwnerBankEntry } = await import('../src/db/m03-owner-bank-cash.js');
+  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.ts');
+  const { reverseOwnerBankEntry } = await import('../src/db/m03-owner-bank-cash.ts');
   const h = await openRealOwnerShopDb();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag' });
@@ -548,7 +548,7 @@ test('T2 RED/GREEN: DeleteEngine enforces single-batch atomic bank delete, block
 });
 
 test('T5 RED/GREEN: deleteOwnerRecord product clearStock=true clears stock atomically only when deletable and preserves stock on conflict', async () => {
-  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.js');
+  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.ts');
   const h = await openRealOwnerShopDb();
   try {
     h.seedOpenCashSession();

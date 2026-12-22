@@ -159,7 +159,7 @@ test('analytics snapshot queries canonical 0013 products columns', async () => {
       };
     },
   };
-  const { loadOwnerOperationalSnapshot } = await import('../src/db/m03-owner-analytics-snapshot.js');
+  const { loadOwnerOperationalSnapshot } = await import('../src/db/m03-owner-analytics-snapshot.ts');
   const snap = await loadOwnerOperationalSnapshot(db, { today: '2026-11-27' });
   const prodSql = seenSql.find(q => q.includes('FROM products'));
   assert.ok(prodSql, 'Expected products query');

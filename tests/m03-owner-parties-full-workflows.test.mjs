@@ -19,7 +19,7 @@ import {
   setOwnerPartyOpening,
   deleteOwnerParty,
 } from '../src/db/m03-owner-parties-write.ts';
-import { addOwnerFinanceTransaction } from '../src/db/m03-owner-expense-finance.js';
+import { addOwnerFinanceTransaction } from '../src/db/m03-owner-expense-finance.ts';
 import { dhakaTodayIso } from '../src/db/m03-owner-dhaka-date.ts';
 import {
   normalizePartyDirectory,

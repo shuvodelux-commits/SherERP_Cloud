@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
-import { addOwnerBankAccount, readOwnerBankLedger } from '../../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount, readOwnerBankLedger } from '../../src/db/m03-owner-bank-cash.ts';
 import { registerOwnerProductSerials } from '../../src/db/m03-owner-warranty-serials.ts';
 import { postOwnerCashSale } from '../../src/db/m03-owner-mvp-cash-sale.js';
 import { postOwnerCashReturn } from '../../src/db/m03-owner-mvp-cash-return.js';
@@ -28,7 +28,7 @@ import {
   readOwnerCustomerDetail,
   readOwnerCustomerLedgerStatement,
 } from '../../src/db/m03-owner-party-counter.ts';
-import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

@@ -1,94 +1,176 @@
 /**
- * M03 Owner operational Shop D1 snapshot loader for M09 Dashboard, DayBook, and Reports.
+ * M03 Owner operational Shop D1 snapshot loader for M09 Dashboard, DayBook, and Reports
+ * (M13-DB4 TypeScript).
  * Reads strictly from the verified Owner Shop D1 without financial writes or side effects.
  * Wires live Phase 3 tables (Unified Cash Book, Bank Accounts/Book/Transfers, Expenses,
  * Finance, Customers, Purchase/Sales Returns, and Vendors) while staying backwards-compatible
  * with pre-Phase-3 Shops where optional tables may not exist yet.
  */
+import type { D1DatabaseLike } from '../types/worker-env.js';
 import { projectDashboardStats } from '../modules/dashboard-contract.js';
 import { projectReportsBootstrap } from '../modules/reports-bootstrap-read.js';
-import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
+import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.ts';
 import { dhakaTodayIso, dhakaStampIso } from './m03-owner-dhaka-date.ts';
+
+export interface LoadOwnerOperationalSnapshotOptions {
+  readonly settingsOnly?: boolean;
+  readonly today?: string | null;
+}
+
+export interface OwnerOperationalFinanceSummary {
+  readonly ownerCapital: number;
+  readonly ownerAdvance: number;
+  readonly outstandingLoan: number;
+  readonly lenderCredit: number;
+  readonly borrowerReceivable: number;
+  readonly borrowerCredit: number;
+}
+
+export interface OwnerOperationalSnapshotSettingsResult {
+  readonly today: string;
+  readonly settings: Record<string, unknown>;
+  readonly reportsBootstrap: unknown;
+}
+
+export interface OwnerOperationalSnapshotResult extends OwnerOperationalSnapshotSettingsResult {
+  readonly dashboardStats: unknown;
+  readonly daybookSnapshot: {
+    readonly sales: Record<string, unknown>[];
+    readonly salesReturns: Record<string, unknown>[];
+    readonly purchases: Record<string, unknown>[];
+    readonly purchaseReturns: Record<string, unknown>[];
+    readonly customerLedgerRows: Record<string, unknown>[];
+    readonly supplierLedgerRows: Record<string, unknown>[];
+    readonly expenses: Record<string, unknown>[];
+    readonly financeTransactions: Record<string, unknown>[];
+    readonly bankTransfers: Record<string, unknown>[];
+    readonly bankEntries: Record<string, unknown>[];
+    readonly stockMovements: readonly never[];
+    readonly cashBookRows: Record<string, unknown>[];
+  };
+  readonly allSales: Record<string, unknown>[];
+  readonly salesReturnItems: Record<string, unknown>[];
+  readonly saleReturnItems: Record<string, unknown>[];
+  readonly saleItems: Record<string, unknown>[];
+  readonly saleBundleComponents: readonly never[];
+  readonly lotConsumptions: Record<string, unknown>[];
+  readonly vendorSourcing: readonly never[];
+  readonly expenses: Record<string, unknown>[];
+  readonly settlementsByInvoice: Record<string, { readonly paidLater: number; readonly dueAmount: number }>;
+  readonly activePurchases: Record<string, unknown>[];
+  readonly purchaseReturnItems: Record<string, unknown>[];
+  readonly settlementsByPurchase: Record<string, { readonly paidLater: number; readonly dueAmount: number }>;
+  readonly activeProducts: Record<string, unknown>[];
+  readonly stockLots: Record<string, unknown>[];
+  readonly bankAccounts: Record<string, unknown>[];
+  readonly bankRows: Record<string, unknown>[];
+  readonly cashRows: Record<string, unknown>[];
+  readonly activeCashRows: Record<string, unknown>[];
+  readonly financeSummary: OwnerOperationalFinanceSummary;
+  readonly settlementDiscount: {
+    readonly customerDiscountGiven: number;
+    readonly supplierDiscountReceived: number;
+    readonly netProfitImpact: number;
+  };
+  readonly vendors: Record<string, unknown>[];
+  readonly vendorLedger: Record<string, unknown>[];
+  readonly vendorSummary: {
+    readonly totalPayable: number;
+    readonly totalReceivable: number;
+  };
+}
+
+interface TableExistsRow {
+  readonly ok?: number;
+}
 
 const MICRO = 1_000_000;
 const PAISA = 100;
 
-function toMoney(paisa) {
-  return Number.isSafeInteger(paisa) ? Math.round(paisa) / PAISA : 0;
+function toMoney(paisa: unknown): number {
+  return typeof paisa === 'number' && Number.isSafeInteger(paisa)
+    ? Math.round(paisa) / PAISA
+    : 0;
 }
 
-function toQty(micro) {
-  return Number.isSafeInteger(micro) ? micro / MICRO : 0;
+function toQty(micro: unknown): number {
+  return typeof micro === 'number' && Number.isSafeInteger(micro) ? micro / MICRO : 0;
 }
 
-function isoDateFromMs(ms) {
-  return dhakaTodayIso(ms);
+function isoDateFromMs(ms: unknown): string {
+  return dhakaTodayIso(typeof ms === 'number' ? ms : Date.now());
 }
 
 /** Canonical 19-char YYYY-MM-DDTHH:MM:SS timestamp expected by M09 DayBook projectors. */
-function isoStampFromMs(ms) {
-  return dhakaStampIso(ms);
+function isoStampFromMs(ms: unknown): string {
+  return dhakaStampIso(typeof ms === 'number' ? ms : Date.now());
 }
 
-function padId(prefix, seq) {
+function padId(prefix: string, seq: unknown): string {
   return prefix + '-' + String(seq).padStart(6, '0');
 }
 
-function roundMoney(v) {
+function roundMoney(v: unknown): number {
   return Math.round(((Number(v) || 0) + Number.EPSILON) * 100) / 100;
 }
 
-async function hasTable(db, name) {
-  const row = await db.prepare(
-    `SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`
-  ).bind(name).first();
+async function hasTable(db: D1DatabaseLike, name: string): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`)
+    .bind(name)
+    .first<TableExistsRow>();
   return row?.ok === 1;
 }
 
-async function hasCashSessionColumn(db, column) {
+async function hasCashSessionColumn(db: D1DatabaseLike, column: string): Promise<boolean> {
   try {
-    const row = await db.prepare(
-      `SELECT 1 AS ok FROM pragma_table_info('owner_mvp_cash_sessions') WHERE name=? LIMIT 1`
-    ).bind(column).first();
+    const row = await db
+      .prepare(`SELECT 1 AS ok FROM pragma_table_info('owner_mvp_cash_sessions') WHERE name=? LIMIT 1`)
+      .bind(column)
+      .first<TableExistsRow>();
     return row?.ok === 1;
   } catch {
     return false;
   }
 }
 
-async function safeAll(db, sql) {
-  const res = await db.prepare(sql).all();
+async function safeAll(db: D1DatabaseLike, sql: string): Promise<Record<string, unknown>[]> {
+  const res = await db.prepare(sql).all<Record<string, unknown>>();
   if (res?.success !== true || !Array.isArray(res.results)) {
     throw new Error('Analytics snapshot query unavailable');
   }
   return res.results;
 }
 
-function parseJsonArray(raw) {
+function parseJsonArray(raw: unknown): Record<string, unknown>[] {
   if (typeof raw !== 'string' || !raw) return [];
   try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Record<string, unknown>[]) : [];
   } catch {
     return [];
   }
 }
 
-export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, today = null } = {}) {
-  const todayStr = typeof today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today)
-    ? today
-    : dhakaTodayIso();
+export async function loadOwnerOperationalSnapshot(
+  db: D1DatabaseLike | null | undefined,
+  { settingsOnly = false, today = null }: LoadOwnerOperationalSnapshotOptions = {},
+): Promise<OwnerOperationalSnapshotSettingsResult | OwnerOperationalSnapshotResult> {
+  if (!db || typeof db.prepare !== 'function') {
+    throw new TypeError('D1 database is required');
+  }
+  const todayStr =
+    typeof today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : dhakaTodayIso();
 
-  const settingsMap = Object.create(null);
+  const settingsMap = Object.create(null) as Record<string, unknown>;
   if (await hasTable(db, 'settings')) {
     const settingRows = await safeAll(db, `SELECT key, value FROM settings LIMIT 200`);
     for (const r of settingRows) {
       if (typeof r.key === 'string') settingsMap[r.key] = r.value ?? '';
     }
   }
-  const currencySymbol = typeof settingsMap['Currency Symbol'] === 'string'
-    ? settingsMap['Currency Symbol']
-    : '৳';
+  const currencySymbol =
+    typeof settingsMap['Currency Symbol'] === 'string' ? settingsMap['Currency Symbol'] : '৳';
   settingsMap['Currency Symbol'] = currencySymbol;
 
   if (settingsOnly) {
@@ -200,103 +282,153 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     v2StockLotRows,
   ] = await Promise.all([
     hasProducts
-      ? safeAll(db, hasStock
-        ? `SELECT p.product_id, p.product_name, p.category_name, p.base_unit_name,
+      ? safeAll(
+          db,
+          hasStock
+            ? `SELECT p.product_id, p.product_name, p.category_name, p.base_unit_name,
                   p.purchase_price_text, p.selling_price_text, p.minimum_stock_text, p.status,
                   COALESCE(s.quantity_micro, 0) AS qty_micro
            FROM products p
            LEFT JOIN owner_mvp_product_stock s ON s.product_id = p.product_id
            WHERE p.is_deleted = 0
            ORDER BY p.product_id LIMIT 2000`
-        : `SELECT p.product_id, p.product_name, p.category_name, p.base_unit_name,
+            : `SELECT p.product_id, p.product_name, p.category_name, p.base_unit_name,
                   p.purchase_price_text, p.selling_price_text, p.minimum_stock_text, p.status,
                   0 AS qty_micro
-           FROM products p WHERE p.is_deleted = 0 ORDER BY p.product_id LIMIT 2000`)
+           FROM products p WHERE p.is_deleted = 0 ORDER BY p.product_id LIMIT 2000`,
+        )
       : [],
     hasLots
-      ? safeAll(db, `SELECT sequence, purchase_sequence, product_id, received_micro, qty_micro, unit_cost_paisa, purchased_on
-                     FROM owner_mvp_stock_lots ORDER BY sequence LIMIT 5000`)
+      ? safeAll(
+          db,
+          `SELECT sequence, purchase_sequence, product_id, received_micro, qty_micro, unit_cost_paisa, purchased_on
+                     FROM owner_mvp_stock_lots ORDER BY sequence LIMIT 5000`,
+        )
       : [],
     hasSuppliers
-      ? safeAll(db, `SELECT s.supplier_id, p.display_name, s.status, s.current_due_paisa
+      ? safeAll(
+          db,
+          `SELECT s.supplier_id, p.display_name, s.status, s.current_due_paisa
                      FROM owner_supplier_master s
                      JOIN parties p ON p.party_id = s.party_id
-                     ORDER BY s.supplier_id LIMIT 1000`)
+                     ORDER BY s.supplier_id LIMIT 1000`,
+        )
       : [],
     hasPurchases
-      ? safeAll(db, `SELECT sequence, supplier_id, purchase_date, subtotal_paisa, created_at_ms
-                     FROM owner_mvp_purchase_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+      ? safeAll(
+          db,
+          `SELECT sequence, supplier_id, purchase_date, subtotal_paisa, created_at_ms
+                     FROM owner_mvp_purchase_receipts ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasSales
-      ? safeAll(db, `SELECT sequence, cash_sequence, lot_sequence, product_id, product_name,
+      ? safeAll(
+          db,
+          `SELECT sequence, cash_sequence, lot_sequence, product_id, product_name,
                             unit_name, quantity_micro, unit_price_paisa, subtotal_paisa,
                             customer_name, customer_phone, created_at_ms
-                     FROM owner_mvp_sale_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_mvp_sale_receipts ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasFifo
-      ? safeAll(db, `SELECT sale_sequence, lot_sequence, quantity_micro, unit_cost_paisa, unit_sell_paisa
-                     FROM owner_mvp_sale_fifo_draws ORDER BY sale_sequence DESC LIMIT 5000`).then(r => r.reverse())
+      ? safeAll(
+          db,
+          `SELECT sale_sequence, lot_sequence, quantity_micro, unit_cost_paisa, unit_sell_paisa
+                     FROM owner_mvp_sale_fifo_draws ORDER BY sale_sequence DESC LIMIT 5000`,
+        ).then((r) => r.reverse())
       : [],
     hasReturns
-      ? safeAll(db, `SELECT sequence, sale_sequence, cash_sequence, lot_sequence, product_id,
+      ? safeAll(
+          db,
+          `SELECT sequence, sale_sequence, cash_sequence, lot_sequence, product_id,
                             quantity_micro, unit_refund_paisa, total_paisa, return_date, created_at_ms
-                     FROM owner_mvp_sale_return_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_mvp_sale_return_receipts ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasCashSessions
-      ? safeAll(db, `SELECT sequence, status, opening_paisa,
+      ? safeAll(
+          db,
+          `SELECT sequence, status, opening_paisa,
            ${hasCashCarryCol ? 'carried_opening_paisa' : '0 AS carried_opening_paisa'},
            ${hasCashVarianceCol ? 'variance_paisa' : '0 AS variance_paisa'},
            started_at_ms, closed_at_ms
-           FROM owner_mvp_cash_sessions ORDER BY sequence DESC LIMIT 500`).then(r => r.reverse())
+           FROM owner_mvp_cash_sessions ORDER BY sequence DESC LIMIT 500`,
+        ).then((r) => r.reverse())
       : [],
     hasSupPay
-      ? safeAll(db, `SELECT sequence, supplier_id, cash_sequence, paid_paisa, note_text, paid_date, created_at_ms
-                     FROM owner_mvp_supplier_cash_payment_receipts ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+      ? safeAll(
+          db,
+          `SELECT sequence, supplier_id, cash_sequence, paid_paisa, note_text, paid_date, created_at_ms
+                     FROM owner_mvp_supplier_cash_payment_receipts ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasUnifiedCash
-      ? safeAll(db, `SELECT sequence, entry_id, cash_sequence, entry_date, source_module, source_id,
+      ? safeAll(
+          db,
+          `SELECT sequence, entry_id, cash_sequence, entry_date, source_module, source_id,
                             debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
-                     FROM owner_cash_book ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
+                     FROM owner_cash_book ORDER BY sequence DESC LIMIT 5000`,
+        ).then((r) => r.reverse())
       : [],
     hasBankAccounts
-      ? safeAll(db, `SELECT account_id, account_name, bank_name, account_type, opening_paisa,
+      ? safeAll(
+          db,
+          `SELECT account_id, account_name, bank_name, account_type, opening_paisa,
                             current_balance_paisa, status
-                     FROM owner_bank_accounts ORDER BY sequence ASC LIMIT 500`)
+                     FROM owner_bank_accounts ORDER BY sequence ASC LIMIT 500`,
+        )
       : [],
     hasBankBook
-      ? safeAll(db, `SELECT sequence, entry_id, bank_account_id, entry_date, entry_type,
+      ? safeAll(
+          db,
+          `SELECT sequence, entry_id, bank_account_id, entry_date, entry_type,
                             debit_paisa, credit_paisa, reference_text, description_text, notes_text,
                             reversal_of, is_reversed, actor_id, created_at_ms
-                     FROM owner_bank_book ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
+                     FROM owner_bank_book ORDER BY sequence DESC LIMIT 5000`,
+        ).then((r) => r.reverse())
       : [],
     hasBankTransfers
-      ? safeAll(db, `SELECT sequence, transfer_id, from_account_id, to_account_id, amount_paisa,
+      ? safeAll(
+          db,
+          `SELECT sequence, transfer_id, from_account_id, to_account_id, amount_paisa,
                             transfer_date, reference_text, notes_text, actor_id, created_at_ms
-                     FROM owner_bank_transfers ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_bank_transfers ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasExpenses
-      ? safeAll(db, `SELECT sequence, expense_id, expense_date, category_id, category_name,
+      ? safeAll(
+          db,
+          `SELECT sequence, expense_id, expense_date, category_id, category_name,
                             payee_id, payee_name, amount_paisa, payment_method, bank_account_id,
                             reference_text, notes_text, status, actor_id, created_at_ms
-                     FROM owner_expenses ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_expenses ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasFinancePersons
-      ? safeAll(db, `SELECT person_id, person_name, roles_json, status
-                     FROM owner_finance_persons ORDER BY sequence ASC LIMIT 500`)
+      ? safeAll(
+          db,
+          `SELECT person_id, person_name, roles_json, status
+                     FROM owner_finance_persons ORDER BY sequence ASC LIMIT 500`,
+        )
       : [],
     hasFinanceTx
-      ? safeAll(db, `SELECT sequence, finance_id, tx_date, person_id, role_type, tx_type,
+      ? safeAll(
+          db,
+          `SELECT sequence, finance_id, tx_date, person_id, role_type, tx_type,
                             amount_paisa, payment_method, bank_account_id, reference_text,
                             notes_text, status, actor_id, created_at_ms
-                     FROM owner_finance_transactions ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_finance_transactions ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasCustomers
-      ? safeAll(db, (() => {
-        const openExpr = hasCustomerOpenings
-          ? `COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id = c.customer_id), c.opening_paisa)`
-          : `c.opening_paisa`;
-        return hasCustomerLedger
-          ? `SELECT c.customer_id, p.display_name, c.status, (${openExpr}) AS opening_paisa,
+      ? safeAll(
+          db,
+          (() => {
+            const openExpr = hasCustomerOpenings
+              ? `COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id = c.customer_id), c.opening_paisa)`
+              : `c.opening_paisa`;
+            return hasCustomerLedger
+              ? `SELECT c.customer_id, p.display_name, c.status, (${openExpr}) AS opening_paisa,
                     (${openExpr}) + COALESCE((
                       SELECT SUM(l.debit_paisa - l.credit_paisa)
                       FROM owner_customer_ledger l
@@ -305,47 +437,68 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
              FROM owner_customer_master c
              JOIN parties p ON p.party_id = c.party_id
              ORDER BY c.customer_id LIMIT 1000`
-          : `SELECT c.customer_id, p.display_name, c.status, (${openExpr}) AS opening_paisa,
+              : `SELECT c.customer_id, p.display_name, c.status, (${openExpr}) AS opening_paisa,
                     (${openExpr}) + c.current_due_paisa AS derived_due_paisa
              FROM owner_customer_master c
              JOIN parties p ON p.party_id = c.party_id
              ORDER BY c.customer_id LIMIT 1000`;
-      })())
+          })(),
+        )
       : [],
     hasCustomerLedger
-      ? safeAll(db, `SELECT sequence, entry_id, customer_id, entry_date, entry_type,
+      ? safeAll(
+          db,
+          `SELECT sequence, entry_id, customer_id, entry_date, entry_type,
                             debit_paisa, credit_paisa, discount_paisa, payment_method,
                             bank_account_id, invoice_id, notes_text, status, actor_id, created_at_ms
-                     FROM owner_customer_ledger ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
+                     FROM owner_customer_ledger ORDER BY sequence DESC LIMIT 5000`,
+        ).then((r) => r.reverse())
       : [],
     hasPurchaseReturns
-      ? safeAll(db, `SELECT sequence, return_id, purchase_sequence, supplier_id, return_date,
+      ? safeAll(
+          db,
+          `SELECT sequence, return_id, purchase_sequence, supplier_id, return_date,
                             refund_method, total_paisa, items_json, reason_text, notes_text,
                             status, actor_id, created_at_ms
-                     FROM owner_purchase_returns ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_purchase_returns ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasReturnBatches
-      ? safeAll(db, `SELECT sequence, batch_id, invoice_id, return_date, refund_method,
+      ? safeAll(
+          db,
+          `SELECT sequence, batch_id, invoice_id, return_date, refund_method,
                             total_paisa, items_json, reason_text, status, actor_id, created_at_ms
-                     FROM owner_return_batches ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_return_batches ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasVendors
-      ? safeAll(db, `SELECT vendor_id, vendor_name, payable_paisa, receivable_paisa, status
-                     FROM owner_vendors ORDER BY sequence ASC LIMIT 1000`)
+      ? safeAll(
+          db,
+          `SELECT vendor_id, vendor_name, payable_paisa, receivable_paisa, status
+                     FROM owner_vendors ORDER BY sequence ASC LIMIT 1000`,
+        )
       : [],
     hasVendorLedger
-      ? safeAll(db, `SELECT sequence, entry_id, vendor_id, entry_date, entry_type, amount_paisa,
+      ? safeAll(
+          db,
+          `SELECT sequence, entry_id, vendor_id, entry_date, entry_type, amount_paisa,
                             payment_method, bank_account_id, items_json, notes_text, status,
                             actor_id, created_at_ms
-                     FROM owner_vendor_ledger ORDER BY sequence DESC LIMIT 5000`).then(r => r.reverse())
+                     FROM owner_vendor_ledger ORDER BY sequence DESC LIMIT 5000`,
+        ).then((r) => r.reverse())
       : [],
     hasFinanceTx
-      ? safeAll(db, `SELECT person_id, role_type, tx_type, COALESCE(SUM(amount_paisa), 0) AS total_paisa
+      ? safeAll(
+          db,
+          `SELECT person_id, role_type, tx_type, COALESCE(SUM(amount_paisa), 0) AS total_paisa
                      FROM owner_finance_transactions WHERE status='Active'
-                     GROUP BY person_id, role_type, tx_type`)
+                     GROUP BY person_id, role_type, tx_type`,
+        )
       : [],
-    (hasCashSessions || hasSales || hasReturns || hasSupPay || hasUnifiedCash)
-      ? safeAll(db, `SELECT
+    hasCashSessions || hasSales || hasReturns || hasSupPay || hasUnifiedCash
+      ? safeAll(
+          db,
+          `SELECT
           ${hasCashSessions ? `COALESCE((SELECT SUM(opening_paisa) FROM owner_mvp_cash_sessions WHERE opening_paisa > 0), 0)` : `0`}
           + ${hasCashCarryCol ? `COALESCE((SELECT carried_opening_paisa FROM owner_mvp_cash_sessions ORDER BY sequence ASC LIMIT 1), 0)` : `0`}
           + ${hasCashVarianceCol ? `COALESCE((SELECT SUM(variance_paisa) FROM owner_mvp_cash_sessions WHERE status='Closed' AND variance_paisa IS NOT NULL), 0)` : `0`}
@@ -354,100 +507,129 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
           - ${hasSupPay ? `COALESCE((SELECT SUM(paid_paisa) FROM owner_mvp_supplier_cash_payment_receipts), 0)` : `0`}
           + ${hasUnifiedCash ? `COALESCE((SELECT SUM(credit_paisa - debit_paisa) FROM owner_cash_book), 0)` : `0`}
           AS cash_net_paisa,
-          ${hasCashSessions ? `COALESCE((SELECT MIN(sequence) FROM owner_mvp_cash_sessions), 0)` : `0`} AS first_cash_seq`)
+          ${hasCashSessions ? `COALESCE((SELECT MIN(sequence) FROM owner_mvp_cash_sessions), 0)` : `0`} AS first_cash_seq`,
+        )
       : [],
     hasV2Purchases
-      ? safeAll(db, `SELECT sequence, purchase_id, purchase_date, supplier_id, supplier_name,
+      ? safeAll(
+          db,
+          `SELECT sequence, purchase_id, purchase_date, supplier_id, supplier_name,
                             subtotal_paisa, discount_paisa, total_paisa, paid_paisa, due_paisa,
                             payment_method, notes_text, status, actor_id, created_at_ms
-                     FROM owner_v2_purchases ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_v2_purchases ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasV2Sales
-      ? safeAll(db, `SELECT sequence, invoice_id, sale_date, customer_id, customer_name, customer_phone,
+      ? safeAll(
+          db,
+          `SELECT sequence, invoice_id, sale_date, customer_id, customer_name, customer_phone,
                             subtotal_paisa, discount_paisa, total_paisa, paid_paisa, due_paisa,
                             payment_method, status, actor_id, created_at_ms
-                     FROM owner_v2_sales ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     FROM owner_v2_sales ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasV2SaleLines
-      ? safeAll(db, `SELECT l.sale_sequence, l.line_number, s.invoice_id, l.product_id, l.product_name,
+      ? safeAll(
+          db,
+          `SELECT l.sale_sequence, l.line_number, s.invoice_id, l.product_id, l.product_name,
                             l.quantity_micro, l.unit_price_paisa, l.unit_cost_paisa, l.line_total_paisa, s.status
                      FROM owner_v2_sale_lines l
                      JOIN owner_v2_sales s ON s.sequence = l.sale_sequence
-                     ORDER BY l.sale_sequence DESC, l.line_number ASC LIMIT 5000`).then(r => r.reverse())
+                     ORDER BY l.sale_sequence DESC, l.line_number ASC LIMIT 5000`,
+        ).then((r) => r.reverse())
       : [],
     hasV2SupplierPayments
-      ? safeAll(db, `SELECT sequence, payment_id, supplier_id, supplier_name, paid_date,
+      ? safeAll(
+          db,
+          `SELECT sequence, payment_id, supplier_id, supplier_name, paid_date,
                             amount_paisa, discount_paisa, payment_method, bank_account_id,
                             reference_text, notes_text, status, actor_id, created_at_ms
                      FROM owner_v2_supplier_payments WHERE status = 'Posted'
-                     ORDER BY sequence DESC LIMIT 2000`).then(r => r.reverse())
+                     ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
       : [],
     hasV2StockLots
-      ? safeAll(db, `SELECT sequence, purchase_sequence, purchase_id, product_id,
+      ? safeAll(
+          db,
+          `SELECT sequence, purchase_sequence, purchase_id, product_id,
                             received_micro, qty_micro, unit_cost_paisa, purchased_on
                      FROM owner_v2_stock_lots WHERE status = 'Active'
-                     ORDER BY sequence ASC LIMIT 5000`)
+                     ORDER BY sequence ASC LIMIT 5000`,
+        )
       : [],
   ]);
 
-  const supplierNameById = new Map(supplierRows.map(s => [s.supplier_id, s.display_name || s.supplier_id]));
-  const customerNameById = new Map(customerRows.map(c => [c.customer_id, c.display_name || c.customer_id]));
-  const bankNameById = new Map(bankAccountRows.map(b => [b.account_id, b.account_name || b.account_id]));
-  const personNameById = new Map(financePersonRows.map(p => [p.person_id, p.person_name || p.person_id]));
-  const lotProductBySeq = new Map(lotRows.map(l => [l.sequence, l.product_id]));
-  const saleCustomerById = new Map(saleRows.map(s => [padId('INV', s.sequence), s.customer_name || 'Walk-in']));
+  const supplierNameById = new Map<string, string>(
+    supplierRows.map((s) => [String(s.supplier_id), String(s.display_name || s.supplier_id)]),
+  );
+  const customerNameById = new Map<string, string>(
+    customerRows.map((c) => [String(c.customer_id), String(c.display_name || c.customer_id)]),
+  );
+  const bankNameById = new Map<string, string>(
+    bankAccountRows.map((b) => [String(b.account_id), String(b.account_name || b.account_id)]),
+  );
+  const personNameById = new Map<string, string>(
+    financePersonRows.map((p) => [String(p.person_id), String(p.person_name || p.person_id)]),
+  );
+  const lotProductBySeq = new Map<unknown, string>(
+    lotRows.map((l) => [l.sequence, String(l.product_id || '')]),
+  );
+  const saleCustomerById = new Map<string, string>(
+    saleRows.map((s) => [padId('INV', s.sequence), String(s.customer_name || 'Walk-in')]),
+  );
 
   // --- Products & Stock Lots ---
-  const activeProducts = productRows.map(r => ({
+  const activeProducts: Record<string, unknown>[] = productRows.map((r) => ({
     'Product ID': r.product_id,
     'Product Name': r.product_name || '',
-    'Category': r.category_name || '',
-    'Unit': r.base_unit_name || '',
+    Category: r.category_name || '',
+    Unit: r.base_unit_name || '',
     'Purchase Price': Number(r.purchase_price_text) || 0,
     'Selling Price': Number(r.selling_price_text) || 0,
     'Current Stock': toQty(r.qty_micro),
     'Minimum Stock': Number(r.minimum_stock_text) || 0,
-    'Status': r.status || 'Active',
+    Status: r.status || 'Active',
   }));
 
-  const stockLots = [
-    ...lotRows.map(r => ({
+  const stockLots: Record<string, unknown>[] = [
+    ...lotRows.map((r) => ({
       'Lot ID': padId('LOT', r.sequence),
       'Product ID': r.product_id,
       'Purchase ID': padId('PUR', r.purchase_sequence),
       'Remaining Quantity': toQty(r.qty_micro),
       'Purchase Price': toMoney(r.unit_cost_paisa),
-      'Date': r.purchased_on || todayStr,
+      Date: r.purchased_on || todayStr,
       'Is Deleted': false,
     })),
-    ...v2StockLotRows.map(r => ({
+    ...v2StockLotRows.map((r) => ({
       'Lot ID': padId('LOTV2', r.sequence),
       'Product ID': r.product_id,
       'Purchase ID': r.purchase_id,
       'Remaining Quantity': toQty(r.qty_micro),
       'Purchase Price': toMoney(r.unit_cost_paisa),
-      'Date': r.purchased_on || todayStr,
+      Date: r.purchased_on || todayStr,
       'Is Deleted': false,
     })),
   ];
 
   // --- Purchases & Settlements ---
-  const activePurchases = purchaseRows.map(r => {
+  const activePurchases: Record<string, unknown>[] = purchaseRows.map((r) => {
     const total = toMoney(r.subtotal_paisa);
+    const supId = String(r.supplier_id || '');
     return {
       'Purchase ID': padId('PUR', r.sequence),
-      'Date': r.purchase_date || isoDateFromMs(r.created_at_ms),
+      Date: r.purchase_date || isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Supplier ID': r.supplier_id,
-      'Supplier Name': supplierNameById.get(r.supplier_id) || r.supplier_id,
-      'Subtotal': total,
-      'Discount': 0,
+      'Supplier ID': supId,
+      'Supplier Name': supplierNameById.get(supId) || supId,
+      Subtotal: total,
+      Discount: 0,
       'Grand Total': total,
       'Paid Amount': 0,
       'Due Amount': total,
       'Payment Method': 'Cash',
       'Payment Status': 'Unpaid',
-      'Notes': '',
+      Notes: '',
       'Created By': '',
       'Pricing Basis': 'Standard',
       'Is Deleted': false,
@@ -455,49 +637,55 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   });
 
   // Allocate Supplier Credit returns + Supplier Cash/V2 Payments FIFO across purchases for projectPurchaseReport.
-  const supReturnCreditByPurSeq = new Map();
-  const supReturnCreditByPurId = new Map();
+  const supReturnCreditByPurSeq = new Map<unknown, number>();
+  const supReturnCreditByPurId = new Map<string, number>();
   for (const pr of purchaseReturnDbRows) {
     if (pr.status !== 'Active' || pr.refund_method !== 'Supplier Credit') continue;
     const prItems = parseJsonArray(pr.items_json);
-    const v2PurId = typeof prItems[0]?.purchaseId === 'string' && prItems[0].purchaseId.startsWith('PUR-V2-')
-      ? prItems[0].purchaseId
-      : '';
+    const v2PurId =
+      typeof prItems[0]?.purchaseId === 'string' && prItems[0].purchaseId.startsWith('PUR-V2-')
+        ? prItems[0].purchaseId
+        : '';
     if (v2PurId) {
       supReturnCreditByPurId.set(
         v2PurId,
-        (supReturnCreditByPurId.get(v2PurId) || 0) + Number(pr.total_paisa || 0)
+        (supReturnCreditByPurId.get(v2PurId) || 0) + Number(pr.total_paisa || 0),
       );
     } else {
       supReturnCreditByPurSeq.set(
         pr.purchase_sequence,
-        (supReturnCreditByPurSeq.get(pr.purchase_sequence) || 0) + Number(pr.total_paisa || 0)
+        (supReturnCreditByPurSeq.get(pr.purchase_sequence) || 0) + Number(pr.total_paisa || 0),
       );
     }
   }
-  const supCashPaidRemainingBySup = new Map();
+  const supCashPaidRemainingBySup = new Map<string, number>();
   for (const sp of supplierPayRows) {
+    const supId = String(sp.supplier_id || '');
     supCashPaidRemainingBySup.set(
-      sp.supplier_id,
-      (supCashPaidRemainingBySup.get(sp.supplier_id) || 0) + Number(sp.paid_paisa || 0)
+      supId,
+      (supCashPaidRemainingBySup.get(supId) || 0) + Number(sp.paid_paisa || 0),
     );
   }
   for (const sp of v2SupplierPayRows) {
     if (!sp.supplier_id) continue;
+    const supId = String(sp.supplier_id);
     supCashPaidRemainingBySup.set(
-      sp.supplier_id,
-      (supCashPaidRemainingBySup.get(sp.supplier_id) || 0) + Number(sp.amount_paisa || 0) + Number(sp.discount_paisa || 0)
+      supId,
+      (supCashPaidRemainingBySup.get(supId) || 0) +
+        Number(sp.amount_paisa || 0) +
+        Number(sp.discount_paisa || 0),
     );
   }
-  const settlementsByPurchase = {};
+  const settlementsByPurchase: Record<string, { readonly paidLater: number; readonly dueAmount: number }> = {};
   for (const r of purchaseRows) {
     const purId = padId('PUR', r.sequence);
+    const supId = String(r.supplier_id || '');
     const grossPaisa = Number(r.subtotal_paisa || 0);
     const creditRetPaisa = Math.min(grossPaisa, supReturnCreditByPurSeq.get(r.sequence) || 0);
     const netAfterReturn = grossPaisa - creditRetPaisa;
-    const availCash = supCashPaidRemainingBySup.get(r.supplier_id) || 0;
+    const availCash = supCashPaidRemainingBySup.get(supId) || 0;
     const paidLaterPaisa = Math.min(netAfterReturn, availCash);
-    supCashPaidRemainingBySup.set(r.supplier_id, availCash - paidLaterPaisa);
+    supCashPaidRemainingBySup.set(supId, availCash - paidLaterPaisa);
     settlementsByPurchase[purId] = {
       paidLater: toMoney(paidLaterPaisa),
       dueAmount: toMoney(netAfterReturn - paidLaterPaisa),
@@ -513,33 +701,35 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     const duePaisa = Number(r.due_paisa || 0);
     const due = toMoney(duePaisa);
     const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
+    const purId = String(r.purchase_id);
+    const supId = String(r.supplier_id || '');
     activePurchases.push({
-      'Purchase ID': r.purchase_id,
-      'Date': r.purchase_date || isoDateFromMs(r.created_at_ms),
+      'Purchase ID': purId,
+      Date: r.purchase_date || isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Supplier ID': r.supplier_id || '',
-      'Supplier Name': r.supplier_name || supplierNameById.get(r.supplier_id) || 'Supplier',
-      'Subtotal': subtotal,
-      'Discount': discount,
+      'Supplier ID': supId,
+      'Supplier Name': r.supplier_name || supplierNameById.get(supId) || 'Supplier',
+      Subtotal: subtotal,
+      Discount: discount,
       'Grand Total': total,
       'Paid Amount': paid,
       'Due Amount': due,
       'Payment Method': method,
-      'Payment Status': due <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid'),
-      'Notes': r.notes_text || '',
+      'Payment Status': due <= 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Unpaid',
+      Notes: r.notes_text || '',
       'Created By': r.actor_id || '',
       'Pricing Basis': 'Standard',
       'Is Deleted': isDel,
     });
     if (isDel) {
-      settlementsByPurchase[r.purchase_id] = { paidLater: 0, dueAmount: 0 };
+      settlementsByPurchase[purId] = { paidLater: 0, dueAmount: 0 };
     } else {
-      const creditRetPaisa = Math.min(duePaisa, supReturnCreditByPurId.get(r.purchase_id) || 0);
+      const creditRetPaisa = Math.min(duePaisa, supReturnCreditByPurId.get(purId) || 0);
       const netAfterReturn = duePaisa - creditRetPaisa;
-      const availPay = r.supplier_id ? (supCashPaidRemainingBySup.get(r.supplier_id) || 0) : 0;
+      const availPay = supId ? supCashPaidRemainingBySup.get(supId) || 0 : 0;
       const paidLaterPaisa = Math.min(netAfterReturn, availPay);
-      if (r.supplier_id) supCashPaidRemainingBySup.set(r.supplier_id, availPay - paidLaterPaisa);
-      settlementsByPurchase[r.purchase_id] = {
+      if (supId) supCashPaidRemainingBySup.set(supId, availPay - paidLaterPaisa);
+      settlementsByPurchase[purId] = {
         paidLater: toMoney(paidLaterPaisa),
         dueAmount: toMoney(netAfterReturn - paidLaterPaisa),
       };
@@ -547,18 +737,18 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   }
 
   // --- Sales, Items & FIFO COGS ---
-  const allSales = saleRows.map(r => {
+  const allSales: Record<string, unknown>[] = saleRows.map((r) => {
     const total = toMoney(r.subtotal_paisa);
     return {
       'Invoice ID': padId('INV', r.sequence),
-      'Date': isoDateFromMs(r.created_at_ms),
+      Date: isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Time': '',
+      Time: '',
       'Customer ID': '',
       'Customer Name': r.customer_name || 'Walk-in',
       'Customer Phone': r.customer_phone || '',
-      'Subtotal': total,
-      'Discount': 0,
+      Subtotal: total,
+      Discount: 0,
       'Grand Total': total,
       'Paid Amount': total,
       'Due Amount': 0,
@@ -571,17 +761,17 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     };
   });
 
-  const saleItems = saleRows.map(r => ({
+  const saleItems: Record<string, unknown>[] = saleRows.map((r) => ({
     'Invoice ID': padId('INV', r.sequence),
     'Product ID': r.product_id,
     'Product Name': r.product_name || '',
-    'Quantity': toQty(r.quantity_micro),
+    Quantity: toQty(r.quantity_micro),
     'Unit Price': toMoney(r.unit_price_paisa),
     'Line Total': toMoney(r.subtotal_paisa),
     'Is Deleted': false,
   }));
 
-  const settlementsByInvoice = {};
+  const settlementsByInvoice: Record<string, { readonly paidLater: number; readonly dueAmount: number }> = {};
   for (const r of v2SaleRows) {
     const isDel = r.status === 'Voided' || r.status === 'Deleted';
     const subtotal = toMoney(r.subtotal_paisa);
@@ -590,28 +780,29 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     const paid = toMoney(r.paid_paisa);
     const due = toMoney(r.due_paisa);
     const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
-    saleCustomerById.set(r.invoice_id, r.customer_name || 'Walk-in');
+    const invId = String(r.invoice_id);
+    saleCustomerById.set(invId, String(r.customer_name || 'Walk-in'));
     allSales.push({
-      'Invoice ID': r.invoice_id,
-      'Date': r.sale_date || isoDateFromMs(r.created_at_ms),
+      'Invoice ID': invId,
+      Date: r.sale_date || isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Time': '',
+      Time: '',
       'Customer ID': r.customer_id || '',
       'Customer Name': r.customer_name || 'Walk-in',
       'Customer Phone': r.customer_phone || '',
-      'Subtotal': subtotal,
-      'Discount': discount,
+      Subtotal: subtotal,
+      Discount: discount,
       'Grand Total': total,
       'Paid Amount': paid,
       'Due Amount': due,
       'Payment Type': due > 0 ? (paid > 0 ? 'Partial' : 'Credit') : method,
       'Payment Method': method,
-      'Payment Status': due <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Due'),
+      'Payment Status': due <= 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Due',
       'Created By': r.actor_id || '',
       'Pricing Basis': 'Standard',
       'Is Deleted': isDel,
     });
-    settlementsByInvoice[r.invoice_id] = {
+    settlementsByInvoice[invId] = {
       paidLater: 0,
       dueAmount: isDel ? 0 : due,
     };
@@ -623,15 +814,15 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       'Invoice ID': l.invoice_id,
       'Product ID': l.product_id || '',
       'Product Name': l.product_name || '',
-      'Quantity': toQty(l.quantity_micro),
+      Quantity: toQty(l.quantity_micro),
       'Unit Price': toMoney(l.unit_price_paisa),
       'Line Total': toMoney(l.line_total_paisa),
       'Is Deleted': isDel,
     });
   }
 
-  const lotConsumptions = [
-    ...fifoRows.map(r => {
+  const lotConsumptions: Record<string, unknown>[] = [
+    ...fifoRows.map((r) => {
       const qty = toQty(r.quantity_micro);
       const unitCost = toMoney(r.unit_cost_paisa);
       const productId = lotProductBySeq.get(r.lot_sequence) || '';
@@ -639,22 +830,22 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
         'Invoice ID': padId('INV', r.sale_sequence),
         'Lot ID': padId('LOT', r.lot_sequence),
         'Product ID': productId,
-        'Quantity': qty,
+        Quantity: qty,
         'Unit Cost': unitCost,
         'Total Cost': roundMoney(qty * unitCost),
         'Is Deleted': false,
       };
     }),
     ...v2SaleLineRows
-      .filter(l => l.status !== 'Voided' && l.status !== 'Deleted')
-      .map(l => {
+      .filter((l) => l.status !== 'Voided' && l.status !== 'Deleted')
+      .map((l) => {
         const qty = toQty(l.quantity_micro);
         const unitCost = toMoney(l.unit_cost_paisa);
         return {
           'Invoice ID': l.invoice_id,
-          'Lot ID': 'LOTV2-' + l.sale_sequence + '-' + (l.line_number || 1),
+          'Lot ID': 'LOTV2-' + String(l.sale_sequence) + '-' + String(l.line_number || 1),
           'Product ID': l.product_id || '',
-          'Quantity': qty,
+          Quantity: qty,
           'Unit Cost': unitCost,
           'Total Cost': roundMoney(qty * unitCost),
           'Is Deleted': false,
@@ -663,8 +854,8 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   ];
 
   // --- Sales Returns (MVP single + Phase 3.5 batches) ---
-  const salesReturnItems = [];
-  const daybookSalesReturns = [];
+  const salesReturnItems: Record<string, unknown>[] = [];
+  const daybookSalesReturns: Record<string, unknown>[] = [];
 
   for (const r of returnRows) {
     const total = toMoney(r.total_paisa);
@@ -675,23 +866,23 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       'Return ID': retId,
       'Invoice ID': invId,
       'Product ID': r.product_id,
-      'Date': date,
+      Date: date,
       'Return Quantity': toQty(r.quantity_micro),
       'Line Total': total,
-      'Amount': total,
+      Amount: total,
       'Pricing Basis': 'Standard',
-      'Status': 'Active',
+      Status: 'Active',
       'Is Deleted': false,
     });
     daybookSalesReturns.push({
       'Return ID': retId,
       'Invoice ID': invId,
-      'Date': date,
+      Date: date,
       'Created At': isoStampFromMs(r.created_at_ms),
       'Total Return Amount': total,
       'Refund Method': 'Cash',
       'Customer Name': saleCustomerById.get(invId) || 'Walk-in',
-      'Reason': '',
+      Reason: '',
       'Processed By': '',
       'Is Deleted': false,
     });
@@ -701,37 +892,43 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     const isDel = rb.status === 'Deleted';
     const total = toMoney(rb.total_paisa);
     const items = parseJsonArray(rb.items_json);
-    const firstItemInvId = items.find(it => typeof it?.invoiceId === 'string' && it.invoiceId)?.invoiceId || '';
-    const resolvedCustomerName = saleCustomerById.get(rb.invoice_id)
-      || (firstItemInvId ? saleCustomerById.get(firstItemInvId) : null)
-      || 'Walk-in';
+    const firstItemInvId = String(
+      items.find((it) => typeof it?.invoiceId === 'string' && it.invoiceId)?.invoiceId || '',
+    );
+    const rbInvId = String(rb.invoice_id || '');
+    const resolvedCustomerName =
+      saleCustomerById.get(rbInvId) ||
+      (firstItemInvId ? saleCustomerById.get(firstItemInvId) : null) ||
+      'Walk-in';
     daybookSalesReturns.push({
       'Return ID': rb.batch_id,
-      'Invoice ID': rb.invoice_id,
-      'Date': rb.return_date,
+      'Invoice ID': rbInvId,
+      Date: rb.return_date,
       'Created At': isoStampFromMs(rb.created_at_ms),
       'Total Return Amount': total,
       'Refund Method': rb.refund_method || 'Cash',
       'Customer Name': resolvedCustomerName,
-      'Reason': rb.reason_text || '',
+      Reason: rb.reason_text || '',
       'Processed By': rb.actor_id || '',
       'Is Deleted': isDel,
     });
     if (!isDel) {
       for (const it of items) {
         const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0) || 0;
-        const lineTotal = Number(it?.lineTotal ?? (qty * Number(it?.unitRefund ?? it?.unitPrice ?? 0))) || 0;
-        const itemInvoiceId = (typeof it?.invoiceId === 'string' && it.invoiceId) ? it.invoiceId : rb.invoice_id;
+        const lineTotal =
+          Number(it?.lineTotal ?? qty * Number(it?.unitRefund ?? it?.unitPrice ?? 0)) || 0;
+        const itemInvoiceId =
+          typeof it?.invoiceId === 'string' && it.invoiceId ? it.invoiceId : rbInvId;
         salesReturnItems.push({
           'Return ID': rb.batch_id,
           'Invoice ID': itemInvoiceId,
           'Product ID': String(it?.productId || ''),
-          'Date': rb.return_date,
+          Date: rb.return_date,
           'Return Quantity': qty,
           'Line Total': roundMoney(lineTotal),
-          'Amount': roundMoney(lineTotal),
+          Amount: roundMoney(lineTotal),
           'Pricing Basis': 'Standard',
-          'Status': 'Active',
+          Status: 'Active',
           'Is Deleted': false,
         });
       }
@@ -739,39 +936,40 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   }
 
   // --- Purchase Returns ---
-  const purchaseReturnItems = [];
-  const daybookPurchaseReturns = [];
-  const purchaseReturnCreditLedgerRows = [];
+  const purchaseReturnItems: Record<string, unknown>[] = [];
+  const daybookPurchaseReturns: Record<string, unknown>[] = [];
+  const purchaseReturnCreditLedgerRows: Record<string, unknown>[] = [];
 
   for (const pr of purchaseReturnDbRows) {
     const isDel = pr.status === 'Deleted';
     const purId = padId('PUR', pr.purchase_sequence);
     const total = toMoney(pr.total_paisa);
-    const supName = supplierNameById.get(pr.supplier_id) || pr.supplier_id;
+    const supId = String(pr.supplier_id || '');
+    const supName = supplierNameById.get(supId) || supId;
     daybookPurchaseReturns.push({
       'Return ID': pr.return_id,
       'Purchase ID': purId,
       'Supplier Name': supName,
-      'Date': pr.return_date,
+      Date: pr.return_date,
       'Created At': isoStampFromMs(pr.created_at_ms),
       'Total Return Amount': total,
-      'Reason': pr.reason_text || '',
+      Reason: pr.reason_text || '',
       'Processed By': pr.actor_id || '',
       'Is Deleted': isDel,
     });
     if (pr.refund_method === 'Supplier Credit') {
       purchaseReturnCreditLedgerRows.push({
-        'Ledger ID': 'PRC-' + pr.return_id,
-        'Date': pr.return_date,
+        'Ledger ID': 'PRC-' + String(pr.return_id),
+        Date: pr.return_date,
         'Created At': isoStampFromMs(pr.created_at_ms),
-        'Supplier ID': pr.supplier_id,
+        'Supplier ID': supId,
         'Supplier Name': supName,
-        'Type': 'Purchase Return Credit',
-        'Reference': pr.return_id,
-        'Debit': 0,
-        'Credit': total,
+        Type: 'Purchase Return Credit',
+        Reference: pr.return_id,
+        Debit: 0,
+        Credit: total,
         'Payment Method': '',
-        'Notes': pr.reason_text || '',
+        Notes: pr.reason_text || '',
         'Created By': pr.actor_id || '',
         'Is Deleted': isDel,
       });
@@ -780,12 +978,13 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
       const items = parseJsonArray(pr.items_json);
       for (const it of items) {
         const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0) || 0;
-        const lineTotal = Number(it?.lineTotal ?? (qty * Number(it?.unitCost ?? it?.unitPrice ?? 0))) || 0;
+        const lineTotal =
+          Number(it?.lineTotal ?? qty * Number(it?.unitCost ?? it?.unitPrice ?? 0)) || 0;
         purchaseReturnItems.push({
           'Return ID': pr.return_id,
           'Purchase ID': purId,
           'Product ID': String(it?.productId || ''),
-          'Date': pr.return_date,
+          Date: pr.return_date,
           'Line Total': roundMoney(lineTotal),
           'Pricing Basis': 'Standard',
         });
@@ -794,185 +993,223 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   }
 
   // --- Cash Book (MVP 3 books + Phase 3.1 owner_cash_book) ---
-  const cashRows = [];
+  const cashRows: Record<string, unknown>[] = [];
   let cashNetPaisa = 0;
 
-  const firstCashSeq = Number(cashSumRows?.[0]?.first_cash_seq || (cashSessionRows[0]?.sequence ?? 0));
+  const firstCashSeq = Number(
+    cashSumRows?.[0]?.first_cash_seq || (cashSessionRows[0]?.sequence ?? 0),
+  );
   for (const s of cashSessionRows) {
-    const firstCarry = s.sequence === firstCashSeq ? Number(s.carried_opening_paisa || 0) : 0;
+    const seqNum = Number(s.sequence || 0);
+    const firstCarry = seqNum === firstCashSeq ? Number(s.carried_opening_paisa || 0) : 0;
     const sessionOpeningPaisa = Number(s.opening_paisa || 0) + firstCarry;
     if (sessionOpeningPaisa > 0) {
       cashNetPaisa += sessionOpeningPaisa;
       cashRows.push({
-        'Entry ID': 'CSH-OPEN-' + s.sequence,
-        'Date': isoDateFromMs(s.started_at_ms),
+        'Entry ID': 'CSH-OPEN-' + String(s.sequence),
+        Date: isoDateFromMs(s.started_at_ms),
         'Created At': isoStampFromMs(s.started_at_ms),
-        'Type': 'Opening Cash',
-        'Reference': 'CS-' + String(s.sequence).padStart(6, '0'),
-        'Debit': 0,
-        'Credit': toMoney(sessionOpeningPaisa),
+        Type: 'Opening Cash',
+        Reference: 'CS-' + String(s.sequence).padStart(6, '0'),
+        Debit: 0,
+        Credit: toMoney(sessionOpeningPaisa),
         'Is Deleted': false,
       });
     }
-    if (s.status === 'Closed' && Number.isSafeInteger(s.variance_paisa) && s.variance_paisa !== 0) {
-      const closedMs = Number.isSafeInteger(s.closed_at_ms) && s.closed_at_ms > 0 ? s.closed_at_ms : s.started_at_ms;
-      cashNetPaisa += s.variance_paisa;
+    const variancePaisa = s.variance_paisa;
+    if (
+      s.status === 'Closed' &&
+      typeof variancePaisa === 'number' &&
+      Number.isSafeInteger(variancePaisa) &&
+      variancePaisa !== 0
+    ) {
+      const closedMs =
+        typeof s.closed_at_ms === 'number' &&
+        Number.isSafeInteger(s.closed_at_ms) &&
+        s.closed_at_ms > 0
+          ? s.closed_at_ms
+          : s.started_at_ms;
+      cashNetPaisa += variancePaisa;
       cashRows.push({
-        'Entry ID': 'CSH-VAR-' + s.sequence,
-        'Date': isoDateFromMs(closedMs),
+        'Entry ID': 'CSH-VAR-' + String(s.sequence),
+        Date: isoDateFromMs(closedMs),
         'Created At': isoStampFromMs(closedMs),
-        'Type': 'Cash Close Variance',
-        'Reference': 'CS-' + String(s.sequence).padStart(6, '0'),
-        'Debit': s.variance_paisa < 0 ? toMoney(-s.variance_paisa) : 0,
-        'Credit': s.variance_paisa > 0 ? toMoney(s.variance_paisa) : 0,
+        Type: 'Cash Close Variance',
+        Reference: 'CS-' + String(s.sequence).padStart(6, '0'),
+        Debit: variancePaisa < 0 ? toMoney(-variancePaisa) : 0,
+        Credit: variancePaisa > 0 ? toMoney(variancePaisa) : 0,
         'Is Deleted': false,
       });
     }
   }
   for (const r of saleRows) {
-    cashNetPaisa += r.subtotal_paisa;
+    cashNetPaisa += Number(r.subtotal_paisa || 0);
     cashRows.push({
-      'Entry ID': 'CSH-SALE-' + r.sequence,
-      'Date': isoDateFromMs(r.created_at_ms),
+      'Entry ID': 'CSH-SALE-' + String(r.sequence),
+      Date: isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Type': 'Sale',
-      'Reference': padId('INV', r.sequence),
-      'Debit': 0,
-      'Credit': toMoney(r.subtotal_paisa),
+      Type: 'Sale',
+      Reference: padId('INV', r.sequence),
+      Debit: 0,
+      Credit: toMoney(r.subtotal_paisa),
       'Is Deleted': false,
     });
   }
   for (const r of returnRows) {
-    cashNetPaisa -= r.total_paisa;
+    cashNetPaisa -= Number(r.total_paisa || 0);
     cashRows.push({
-      'Entry ID': 'CSH-RET-' + r.sequence,
-      'Date': r.return_date || isoDateFromMs(r.created_at_ms),
+      'Entry ID': 'CSH-RET-' + String(r.sequence),
+      Date: r.return_date || isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Type': 'Sales Return',
-      'Reference': padId('RET', r.sequence),
-      'Debit': toMoney(r.total_paisa),
-      'Credit': 0,
+      Type: 'Sales Return',
+      Reference: padId('RET', r.sequence),
+      Debit: toMoney(r.total_paisa),
+      Credit: 0,
       'Is Deleted': false,
     });
   }
   for (const r of supplierPayRows) {
-    cashNetPaisa -= r.paid_paisa;
+    cashNetPaisa -= Number(r.paid_paisa || 0);
     cashRows.push({
-      'Entry ID': 'CSH-SPY-' + r.sequence,
-      'Date': r.paid_date || isoDateFromMs(r.created_at_ms),
+      'Entry ID': 'CSH-SPY-' + String(r.sequence),
+      Date: r.paid_date || isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Type': 'Supplier Payment',
-      'Reference': padId('SPY', r.sequence),
-      'Debit': toMoney(r.paid_paisa),
-      'Credit': 0,
+      Type: 'Supplier Payment',
+      Reference: padId('SPY', r.sequence),
+      Debit: toMoney(r.paid_paisa),
+      Credit: 0,
       'Is Deleted': false,
     });
   }
   for (const u of unifiedCashRows) {
-    cashNetPaisa += (Number(u.credit_paisa || 0) - Number(u.debit_paisa || 0));
+    cashNetPaisa += Number(u.credit_paisa || 0) - Number(u.debit_paisa || 0);
     cashRows.push({
       'Entry ID': u.entry_id,
-      'Date': u.entry_date,
+      Date: u.entry_date,
       'Created At': isoStampFromMs(u.created_at_ms),
-      'Type': u.source_module,
-      'Reference': u.source_id,
-      'Debit': toMoney(u.debit_paisa),
-      'Credit': toMoney(u.credit_paisa),
+      Type: u.source_module,
+      Reference: u.source_id,
+      Debit: toMoney(u.debit_paisa),
+      Credit: toMoney(u.credit_paisa),
       'Is Deleted': false,
     });
   }
   const sqlCashNetPaisa = cashSumRows?.[0]?.cash_net_paisa;
-  const cashBalance = toMoney(Number.isSafeInteger(sqlCashNetPaisa) ? sqlCashNetPaisa : cashNetPaisa);
+  const cashBalance = toMoney(
+    typeof sqlCashNetPaisa === 'number' && Number.isSafeInteger(sqlCashNetPaisa)
+      ? sqlCashNetPaisa
+      : cashNetPaisa,
+  );
 
   // --- Bank Accounts, Bank Book & Bank Transfers ---
-  const bankAccounts = bankAccountRows.map(r => ({
+  const bankAccounts: Record<string, unknown>[] = bankAccountRows.map((r) => ({
     'Bank Account ID': r.account_id,
     'Account Name': r.account_name,
     'Bank Name': r.bank_name || '',
-    'Account Type': r.account_type === 'MFS' ? 'Mobile Banking' : (r.account_type || 'Bank'),
+    'Account Type': r.account_type === 'MFS' ? 'Mobile Banking' : r.account_type || 'Bank',
     'Opening Balance': toMoney(r.opening_paisa),
     'Current Balance': toMoney(r.current_balance_paisa),
-    'Status': r.status || 'Active',
+    Status: r.status || 'Active',
   }));
 
-  const bankTransfers = bankTransferRows.map(r => ({
-    'Transfer ID': r.transfer_id,
-    'Date': r.transfer_date,
-    'Created At': isoStampFromMs(r.created_at_ms),
-    'From Account Name': bankNameById.get(r.from_account_id) || r.from_account_id,
-    'To Account Name': bankNameById.get(r.to_account_id) || r.to_account_id,
-    'Amount': toMoney(r.amount_paisa),
-    'Notes': r.notes_text || '',
-    'Created By': r.actor_id || '',
-  }));
+  const bankTransfers: Record<string, unknown>[] = bankTransferRows.map((r) => {
+    const fromId = String(r.from_account_id || '');
+    const toId = String(r.to_account_id || '');
+    return {
+      'Transfer ID': r.transfer_id,
+      Date: r.transfer_date,
+      'Created At': isoStampFromMs(r.created_at_ms),
+      'From Account Name': bankNameById.get(fromId) || fromId,
+      'To Account Name': bankNameById.get(toId) || toId,
+      Amount: toMoney(r.amount_paisa),
+      Notes: r.notes_text || '',
+      'Created By': r.actor_id || '',
+    };
+  });
 
-  const bankRows = bankBookRows.map(r => {
-    let ref = r.reference_text || '';
-    if (r.entry_type === 'Transfer Out' && typeof r.entry_id === 'string' && r.entry_id.startsWith('BKE-OUT-')) {
+  const bankRows: Record<string, unknown>[] = bankBookRows.map((r) => {
+    let ref = String(r.reference_text || '');
+    if (
+      r.entry_type === 'Transfer Out' &&
+      typeof r.entry_id === 'string' &&
+      r.entry_id.startsWith('BKE-OUT-')
+    ) {
       ref = 'BTR-' + r.entry_id.slice(8);
-    } else if (r.entry_type === 'Transfer In' && typeof r.entry_id === 'string' && r.entry_id.startsWith('BKE-IN-')) {
+    } else if (
+      r.entry_type === 'Transfer In' &&
+      typeof r.entry_id === 'string' &&
+      r.entry_id.startsWith('BKE-IN-')
+    ) {
       ref = 'BTR-' + r.entry_id.slice(7);
     }
+    const accId = String(r.bank_account_id || '');
     return {
       'Entry ID': r.entry_id,
-      'Bank Account ID': r.bank_account_id,
-      'Bank Account Name': bankNameById.get(r.bank_account_id) || r.bank_account_id,
-      'Date': r.entry_date,
+      'Bank Account ID': accId,
+      'Bank Account Name': bankNameById.get(accId) || accId,
+      Date: r.entry_date,
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Type': r.entry_type,
-      'Reference': ref,
-      'Description': r.description_text || '',
-      'Notes': r.notes_text || '',
-      'Debit': toMoney(r.debit_paisa),
-      'Credit': toMoney(r.credit_paisa),
+      Type: r.entry_type,
+      Reference: ref,
+      Description: r.description_text || '',
+      Notes: r.notes_text || '',
+      Debit: toMoney(r.debit_paisa),
+      Credit: toMoney(r.credit_paisa),
       'Reversal Of': r.reversal_of || '',
-      'Status': r.is_reversed === 1 ? 'Reversed' : 'Active',
+      Status: r.is_reversed === 1 ? 'Reversed' : 'Active',
       'Created By': r.actor_id || '',
     };
   });
 
   // --- Expenses ---
-  const expenses = expenseRows.map(r => ({
+  const expenses: Record<string, unknown>[] = expenseRows.map((r) => ({
     'Expense ID': r.expense_id,
-    'Date': r.expense_date,
+    Date: r.expense_date,
     'Created At': isoStampFromMs(r.created_at_ms),
     'Category Name': r.category_name || 'Expense',
     'Ledger Name': r.payee_name || '',
-    'Description': r.notes_text || r.category_name || '',
+    Description: r.notes_text || r.category_name || '',
     'Payment Method': r.payment_method || 'Cash',
-    'Amount': toMoney(r.amount_paisa),
-    'Status': r.status || 'Active',
+    Amount: toMoney(r.amount_paisa),
+    Status: r.status || 'Active',
     'Created By': r.actor_id || '',
     'Is Deleted': r.status === 'Cancelled',
   }));
-  const activeExpenses = expenses.filter(e => !e['Is Deleted']);
+  const activeExpenses = expenses.filter((e) => !e['Is Deleted']);
 
   // --- Finance (strictly gross non-netting per person & per role — exact SQL GROUP BY totals) ---
-  const byFinPerson = new Map();
+  const financeSpecs = FINANCE_TRANSACTION_SPECS as Readonly<
+    Record<string, { readonly balanceEffect: number }>
+  >;
+  const byFinPerson = new Map<string, { Owner: number; Lender: number; Borrower: number }>();
   for (const agg of financeAggRows) {
-    const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, agg.tx_type)
-      ? FINANCE_TRANSACTION_SPECS[agg.tx_type]
-      : null;
+    const txType = String(agg.tx_type || '');
+    const spec = Object.hasOwn(financeSpecs, txType) ? financeSpecs[txType] : null;
     const effect = spec ? spec.balanceEffect : 1;
     const signed = effect * Number(agg.total_paisa || 0);
-    let pb = byFinPerson.get(agg.person_id);
+    const pid = String(agg.person_id || '');
+    let pb = byFinPerson.get(pid);
     if (!pb) {
       pb = { Owner: 0, Lender: 0, Borrower: 0 };
-      byFinPerson.set(agg.person_id, pb);
+      byFinPerson.set(pid, pb);
     }
-    if (Object.hasOwn(pb, agg.role_type)) pb[agg.role_type] += signed;
+    const roleType = String(agg.role_type || '');
+    if (roleType === 'Owner' || roleType === 'Lender' || roleType === 'Borrower') {
+      pb[roleType] += signed;
+    }
   }
-  const daybookFinanceTransactions = financeTxRows.map(r => {
+  const daybookFinanceTransactions: Record<string, unknown>[] = financeTxRows.map((r) => {
     const isDel = r.status === 'Cancelled';
+    const pid = String(r.person_id || '');
     return {
       'Finance ID': r.finance_id,
-      'Date': r.tx_date,
+      Date: r.tx_date,
       'Created At': isoStampFromMs(r.created_at_ms),
       'Transaction Type': r.tx_type,
-      'Person': personNameById.get(r.person_id) || r.person_id,
+      Person: personNameById.get(pid) || pid,
       'Payment Method': r.payment_method || 'Cash',
-      'Amount': toMoney(r.amount_paisa),
-      'Notes': r.notes_text || '',
+      Amount: toMoney(r.amount_paisa),
+      Notes: r.notes_text || '',
       'Reference No': r.reference_text || '',
       'Created By': r.actor_id || '',
       'Is Deleted': isDel,
@@ -993,7 +1230,7 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     if (pb.Borrower >= 0) borrowerReceivablePaisa += pb.Borrower;
     else borrowerCreditPaisa += -pb.Borrower;
   }
-  const financeSummary = {
+  const financeSummary: OwnerOperationalFinanceSummary = {
     ownerCapital: toMoney(ownerCapitalPaisa),
     ownerAdvance: toMoney(ownerAdvancePaisa),
     outstandingLoan: toMoney(outstandingLoanPaisa),
@@ -1003,101 +1240,105 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
   };
 
   // --- Customers & Customer Ledger ---
-  const customersForDashboard = customerRows
-    .filter(c => c.status !== 'Inactive')
-    .map(c => ({
+  const customersForDashboard: Record<string, unknown>[] = customerRows
+    .filter((c) => c.status !== 'Inactive')
+    .map((c) => ({
       'Customer ID': c.customer_id,
       'Customer Name': c.display_name || '',
       'Current Due': toMoney(c.derived_due_paisa),
-      'Status': c.status || 'Active',
+      Status: c.status || 'Active',
     }));
 
   let customerDiscountGivenPaisa = 0;
-  const customerLedgerRows = customerLedgerDbRows.map(r => {
+  const customerLedgerRows: Record<string, unknown>[] = customerLedgerDbRows.map((r) => {
     const isDel = r.status === 'Cancelled';
     const creditPaisa = Number(r.credit_paisa || 0);
     const debitPaisa = Number(r.debit_paisa || 0);
     const discountPaisa = Number(r.discount_paisa || 0);
     if (!isDel && r.entry_type === 'Payment') customerDiscountGivenPaisa += discountPaisa;
-    const payMoneyPaisa = r.entry_type === 'Payment'
-      ? Math.max(0, creditPaisa - discountPaisa)
-      : debitPaisa;
+    const payMoneyPaisa =
+      r.entry_type === 'Payment' ? Math.max(0, creditPaisa - discountPaisa) : debitPaisa;
+    const cusId = String(r.customer_id || '');
     return {
       'Ledger ID': r.entry_id,
-      'Date': r.entry_date,
+      Date: r.entry_date,
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Customer ID': r.customer_id,
-      'Customer Name': customerNameById.get(r.customer_id) || r.customer_id,
-      'Type': r.entry_type,
+      'Customer ID': cusId,
+      'Customer Name': customerNameById.get(cusId) || cusId,
+      Type: r.entry_type,
       'Payment Method': r.payment_method || 'Cash',
-      'Debit': toMoney(debitPaisa),
-      'Credit': toMoney(creditPaisa),
+      Debit: toMoney(debitPaisa),
+      Credit: toMoney(creditPaisa),
       'Payment Amount': toMoney(payMoneyPaisa),
       'Discount Amount': toMoney(discountPaisa),
-      'Notes': r.notes_text || '',
+      Notes: r.notes_text || '',
       'Created By': r.actor_id || '',
       'Is Deleted': isDel,
     };
   });
-  const activeCustomerLedger = customerLedgerRows.filter(r => !r['Is Deleted']);
+  const activeCustomerLedger = customerLedgerRows.filter((r) => !r['Is Deleted']);
 
   // --- Supplier Ledger Rows ---
   let supplierDiscountReceivedPaisa = 0;
-  const v2SupplierPayLedgerRows = v2SupplierPayRows.map(r => {
+  const v2SupplierPayLedgerRows: Record<string, unknown>[] = v2SupplierPayRows.map((r) => {
     const disc = Number(r.discount_paisa || 0);
     supplierDiscountReceivedPaisa += disc;
     const paid = Number(r.amount_paisa || 0);
+    const supId = String(r.supplier_id || '');
     return {
       'Ledger ID': r.payment_id,
-      'Date': r.paid_date || isoDateFromMs(r.created_at_ms),
+      Date: r.paid_date || isoDateFromMs(r.created_at_ms),
       'Created At': isoStampFromMs(r.created_at_ms),
-      'Supplier ID': r.supplier_id,
-      'Supplier Name': r.supplier_name || supplierNameById.get(r.supplier_id) || r.supplier_id,
-      'Type': 'Payment',
-      'Reference': r.payment_id,
+      'Supplier ID': supId,
+      'Supplier Name': r.supplier_name || supplierNameById.get(supId) || supId,
+      Type: 'Payment',
+      Reference: r.payment_id,
       'Payment Method': r.payment_method || 'Cash',
-      'Debit': 0,
-      'Credit': toMoney(paid + disc),
+      Debit: 0,
+      Credit: toMoney(paid + disc),
       'Payment Amount': toMoney(paid),
       'Discount Amount': toMoney(disc),
-      'Notes': r.notes_text || '',
+      Notes: r.notes_text || '',
       'Created By': r.actor_id || '',
       'Is Deleted': false,
     };
   });
-  const supplierLedgerRows = [
-    ...supplierPayRows.map(r => ({
-      'Ledger ID': padId('SPY', r.sequence),
-      'Date': r.paid_date || isoDateFromMs(r.created_at_ms),
-      'Created At': isoStampFromMs(r.created_at_ms),
-      'Supplier ID': r.supplier_id,
-      'Supplier Name': supplierNameById.get(r.supplier_id) || r.supplier_id,
-      'Type': 'Payment',
-      'Reference': padId('SPY', r.sequence),
-      'Payment Method': 'Cash',
-      'Debit': 0,
-      'Credit': toMoney(r.paid_paisa),
-      'Payment Amount': toMoney(r.paid_paisa),
-      'Discount Amount': 0,
-      'Notes': r.note_text || '',
-      'Created By': '',
-      'Is Deleted': false,
-    })),
+  const supplierLedgerRows: Record<string, unknown>[] = [
+    ...supplierPayRows.map((r) => {
+      const supId = String(r.supplier_id || '');
+      return {
+        'Ledger ID': padId('SPY', r.sequence),
+        Date: r.paid_date || isoDateFromMs(r.created_at_ms),
+        'Created At': isoStampFromMs(r.created_at_ms),
+        'Supplier ID': supId,
+        'Supplier Name': supplierNameById.get(supId) || supId,
+        Type: 'Payment',
+        Reference: padId('SPY', r.sequence),
+        'Payment Method': 'Cash',
+        Debit: 0,
+        Credit: toMoney(r.paid_paisa),
+        'Payment Amount': toMoney(r.paid_paisa),
+        'Discount Amount': 0,
+        Notes: r.note_text || '',
+        'Created By': '',
+        'Is Deleted': false,
+      };
+    }),
     ...v2SupplierPayLedgerRows,
     ...purchaseReturnCreditLedgerRows,
   ];
 
-  const suppliersForDashboard = supplierRows.map(r => ({
+  const suppliersForDashboard: Record<string, unknown>[] = supplierRows.map((r) => ({
     'Supplier ID': r.supplier_id,
     'Supplier Name': r.display_name || '',
     'Current Due': toMoney(r.current_due_paisa),
-    'Status': r.status || 'Active',
+    Status: r.status || 'Active',
   }));
 
   // --- Vendors (gross independent Payable vs Receivable, never netted) ---
   let vendorTotalPayablePaisa = 0;
   let vendorTotalReceivablePaisa = 0;
-  const vendors = vendorDbRows.map(v => {
+  const vendors: Record<string, unknown>[] = vendorDbRows.map((v) => {
     if (v.status !== 'Inactive') {
       vendorTotalPayablePaisa += Number(v.payable_paisa || 0);
       vendorTotalReceivablePaisa += Number(v.receivable_paisa || 0);
@@ -1105,12 +1346,12 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     return {
       'Vendor ID': v.vendor_id,
       'Vendor Name': v.vendor_name,
-      'Payable': toMoney(v.payable_paisa),
-      'Receivable': toMoney(v.receivable_paisa),
-      'Status': v.status || 'Active',
+      Payable: toMoney(v.payable_paisa),
+      Receivable: toMoney(v.receivable_paisa),
+      Status: v.status || 'Active',
     };
   });
-  const vendorLedger = vendorLedgerDbRows.map(r => ({
+  const vendorLedger: Record<string, unknown>[] = vendorLedgerDbRows.map((r) => ({
     entryId: r.entry_id,
     vendorId: r.vendor_id,
     date: r.entry_date,
@@ -1133,21 +1374,24 @@ export async function loadOwnerOperationalSnapshot(db, { settingsOnly = false, t
     netProfitImpact: roundMoney(supplierDiscountReceived - customerDiscountGiven),
   };
 
-  const dashboardStats = projectDashboardStats({
-    currencySymbol,
-    cashBalance,
-    financeSummary,
-    sales: allSales,
-    salesReturnItems,
-    customerLedger: activeCustomerLedger,
-    customerLedgerRows: activeCustomerLedger,
-    expenses: activeExpenses,
-    purchases: activePurchases,
-    customers: customersForDashboard,
-    suppliers: suppliersForDashboard,
-    products: activeProducts,
-    stockLots,
-  }, todayStr);
+  const dashboardStats = projectDashboardStats(
+    {
+      currencySymbol,
+      cashBalance,
+      financeSummary,
+      sales: allSales,
+      salesReturnItems,
+      customerLedger: activeCustomerLedger,
+      customerLedgerRows: activeCustomerLedger,
+      expenses: activeExpenses,
+      purchases: activePurchases,
+      customers: customersForDashboard,
+      suppliers: suppliersForDashboard,
+      products: activeProducts,
+      stockLots,
+    },
+    todayStr,
+  );
 
   return {
     today: todayStr,

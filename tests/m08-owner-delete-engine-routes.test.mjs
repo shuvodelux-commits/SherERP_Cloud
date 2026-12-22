@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerOwnerDeleteEngineRoutes } from '../src/modules/m08-owner-delete-engine-routes.ts';
-import { EDITABLE_KINDS } from '../src/db/m03-owner-delete-engine.js';
+import { EDITABLE_KINDS } from '../src/db/m03-owner-delete-engine.ts';
 
 function createDeDb({ allowed = true } = {}) {
   return {

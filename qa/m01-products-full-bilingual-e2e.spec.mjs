@@ -10,7 +10,7 @@ import { buildSourceAppShellData } from '../src/modules/source-app-shell-reader.
 import { openRealOwnerShopDb } from '../tests/fixtures/m03-owner-real-sqlite-harness.mjs';
 import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.ts';
 import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.ts';
-import { deleteOwnerRecord } from '../src/db/m03-owner-delete-engine.js';
+import { deleteOwnerRecord } from '../src/db/m03-owner-delete-engine.ts';
 
 function createMiniRouter(h) {
   const routes = [];

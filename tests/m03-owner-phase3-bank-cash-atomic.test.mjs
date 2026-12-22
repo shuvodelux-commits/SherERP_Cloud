@@ -8,7 +8,7 @@ import {
   transferOwnerBankAccounts,
   addOwnerBankManualEntry,
   reverseOwnerBankEntry,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 import {
   readOwnerCashSession,
   closeOwnerCashSession,
@@ -119,7 +119,7 @@ test('PR 3.1 RED/GREEN: migration 0024 unified owner_cash_book enforces Open ses
   try {
     // Re-applying 0024 must be idempotent.
     h.sqlite.exec(readFileSync(MIGRATION_0024, 'utf8'));
-    const mod = await import('../src/db/m03-owner-bank-cash.js');
+    const mod = await import('../src/db/m03-owner-bank-cash.ts');
     assert.equal(typeof mod.postOwnerCashBookEntry, 'function', 'Expected postOwnerCashBookEntry export');
     assert.equal(typeof mod.readOwnerUnifiedCashBook, 'function', 'Expected readOwnerUnifiedCashBook export');
 
@@ -190,7 +190,7 @@ test('PR 3.1 RED/GREEN: readOwnerCashSession and closeOwnerCashSession reconcile
   assert.equal(existsSync(MIGRATION_0024), true, 'Expected 0024_owner_unified_cash_book.sql to exist');
   const h = await openRealOwnerShopDb();
   try {
-    const mod = await import('../src/db/m03-owner-bank-cash.js');
+    const mod = await import('../src/db/m03-owner-bank-cash.ts');
     h.seedProduct();
     h.seedSupplier();
     const cs = h.seedOpenCashSession();
@@ -306,7 +306,7 @@ test('PR 3.1 deterministic TOCTOU race: two stale preflights on reverseOwnerBank
 });
 
 test('T12 RED/GREEN: readOwnerBankLedger returns newest >1000 rows with exact SQL pre-window running balances and date-range pushdown', async () => {
-  const { readOwnerBankLedger } = await import('../src/db/m03-owner-bank-cash.js');
+  const { readOwnerBankLedger } = await import('../src/db/m03-owner-bank-cash.ts');
   const h = await openRealOwnerShopDb();
   try {
     const b1 = await addOwnerBankAccount(h.scope, {

@@ -9,7 +9,7 @@ import {
   addOwnerBankManualEntry,
   reverseOwnerBankEntry,
   readOwnerBankLedger,
-} from '../../src/db/m03-owner-bank-cash.js';
+} from '../../src/db/m03-owner-bank-cash.ts';
 import {
   addOwnerExpenseCategory,
   addOwnerExpensePayee,
@@ -18,14 +18,14 @@ import {
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
   readOwnerFinanceLedger,
-} from '../../src/db/m03-owner-expense-finance.js';
-import { deleteOwnerRecord } from '../../src/db/m03-owner-delete-engine.js';
+} from '../../src/db/m03-owner-expense-finance.ts';
+import { deleteOwnerRecord } from '../../src/db/m03-owner-delete-engine.ts';
 import {
   createOwnerCheque,
   transitionOwnerChequeStatus,
   readOwnerCheques,
 } from '../../src/db/m08-owner-cheques.ts';
-import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

@@ -21,7 +21,7 @@ import {
   readOwnerCashReconciliationRows,
   readOwnerCashReconciliationCandidates,
   saveOwnerCashReconciliationExplanation,
-} from '../db/m03-owner-bank-cash.js';
+} from '../db/m03-owner-bank-cash.ts';
 
 interface BankCashResult {
   readonly status?: string;

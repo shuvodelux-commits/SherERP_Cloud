@@ -5,8 +5,8 @@ import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mj
 import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.js';
 import { createOwnerCustomer } from '../src/db/m03-owner-customer.ts';
 import { receiveOwnerCustomerPayment } from '../src/db/m03-owner-party-counter.ts';
-import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.js';
-import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
+import { addOwnerFinanceTransaction, addOwnerExpense } from '../src/db/m03-owner-expense-finance.ts';
+import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';
 import { recordOwnerVendorEntry } from '../src/db/m03-owner-staff-vendors.ts';
 import { readOwnerPartiesDirectory, readOwnerPartyDetail, readOwnerPartyRoleLedger } from '../src/db/m03-owner-parties-read.ts';
 import { createOwnerParty, updateOwnerParty, searchOwnerPartyMatches } from '../src/db/m03-owner-parties-write.ts';
@@ -327,7 +327,7 @@ test('Slice 1 RED/GREEN: Unified Parties HTTP routes enforce 404/401/403 guards,
 
 test('T4 RED/GREEN: concurrent createOwnerParty is collision-free, updateOwnerParty closes pre-auth oracles, Supplier advance & Vendor running ledgers are exact, >500 ledgers return newest rows, and Analytics/Parties aggregate Finance in SQL', async () => {
   const { addOwnerVendor } = await import('../src/db/m03-owner-staff-vendors.ts');
-  const { loadOwnerOperationalSnapshot } = await import('../src/db/m03-owner-analytics-snapshot.js');
+  const { loadOwnerOperationalSnapshot } = await import('../src/db/m03-owner-analytics-snapshot.ts');
   const h = await openRealOwnerShopDb();
   const realNow = Date.now;
   try {

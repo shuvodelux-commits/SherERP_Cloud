@@ -4,7 +4,7 @@
  * (Customer, Supplier, Vendor, Lender, Borrower, Payee, Owner) without cross-role netting.
  */
 import type { D1DatabaseLike } from '../types/worker-env.js';
-import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
+import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.ts';
 
 export const PARTY_ROLES = Object.freeze([
   'Customer',

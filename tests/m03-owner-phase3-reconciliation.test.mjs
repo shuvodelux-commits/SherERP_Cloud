@@ -6,7 +6,7 @@ import {
   transferOwnerBankAccounts,
   addOwnerBankManualEntry,
   reverseOwnerBankEntry,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 import {
   readOwnerCashSession,
   closeOwnerCashSession,
@@ -16,7 +16,7 @@ import {
   updateOwnerExpense,
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
@@ -34,8 +34,8 @@ import {
 } from '../src/db/m03-owner-returns-edits.js';
 import {
   deleteOwnerRecord,
-} from '../src/db/m03-owner-delete-engine.js';
-import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.js';
+} from '../src/db/m03-owner-delete-engine.ts';
+import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.ts';
 import { projectDayBookCompleteSnapshot } from '../src/modules/daybook-complete-snapshot.js';
 import { projectSalesReport } from '../src/modules/sales-report-read.js';
 import { projectPurchaseReport } from '../src/modules/purchase-report-read.js';

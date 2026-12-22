@@ -17,7 +17,7 @@ import {
   addOwnerExpense,
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
-} from '../../src/db/m03-owner-expense-finance.js';
+} from '../../src/db/m03-owner-expense-finance.ts';
 import { receiveOwnerCustomerPayment } from '../../src/db/m03-owner-party-counter.ts';
 import {
   addOwnerVendor,
@@ -29,7 +29,7 @@ import { postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transaction
 import {
   updateOwnerEditableRecord,
   deleteOwnerRecord,
-} from '../../src/db/m03-owner-delete-engine.js';
+} from '../../src/db/m03-owner-delete-engine.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

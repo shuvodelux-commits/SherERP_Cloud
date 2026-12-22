@@ -5,7 +5,7 @@ import {
   addOwnerBankAccount,
   setOwnerBankAccountStatus,
   readOwnerUnifiedCashBook,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 import {
   readOwnerCashSession,
   closeOwnerCashSession,

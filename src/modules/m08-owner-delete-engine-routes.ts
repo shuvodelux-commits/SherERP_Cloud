@@ -15,7 +15,7 @@ import {
   deleteOwnerRecord,
   readOwnerDeletedRecords,
   readOwnerDeletableModules,
-} from '../db/m03-owner-delete-engine.js';
+} from '../db/m03-owner-delete-engine.ts';
 
 interface DeleteEngineWriteResult {
   readonly status?: string;

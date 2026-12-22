@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb, createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';
 import { registerOwnerProductSerials } from '../src/db/m03-owner-warranty-serials.ts';
 import {
   postOwnerFullPurchaseV2,
@@ -353,7 +353,7 @@ test('Full Transactions V2 HTTP routes stay 404 when off, enforce auth, have zer
 
 test('Wave 2 Purchase V2 Edit & Delete CRUD: updates stock/due/lines atomically and deletes PUR-V2 via delete-engine reversing stock & supplier due', async () => {
   const { updateOwnerPurchase } = await import('../src/db/m03-owner-returns-edits.js');
-  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.js');
+  const { deleteOwnerRecord } = await import('../src/db/m03-owner-delete-engine.ts');
   const h = await openV2Shop();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Switch', unit: 'Pcs' });

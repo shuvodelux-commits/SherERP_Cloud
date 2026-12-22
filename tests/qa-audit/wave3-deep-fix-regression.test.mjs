@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import { openOwnerCashSession } from '../../src/db/m03-owner-mvp-purchase.js';
-import { addOwnerBankAccount, setOwnerBankAccountStatus } from '../../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount, setOwnerBankAccountStatus } from '../../src/db/m03-owner-bank-cash.ts';
 import {
   postOwnerFullSaleV2,
   postOwnerFullPurchaseV2,
@@ -24,13 +24,13 @@ import {
   searchOwnerPurchasesForReturn,
   readOwnerPurchaseForReturn,
 } from '../../src/db/m03-owner-returns-edits.js';
-import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.js';
+import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.ts';
 import { registerOwnerProductSerials } from '../../src/db/m03-owner-warranty-serials.ts';
 import { saveOwnerQuotation, convertOwnerQuotationToSaleV2 } from '../../src/db/m06-owner-quotations.ts';
 import { readOwnerSupplierLedgerStatement } from '../../src/db/m03-owner-party-counter.ts';
 import { readOwnerPartyRoleLedger } from '../../src/db/m03-owner-parties-read.ts';
 import { createOwnerParty } from '../../src/db/m03-owner-parties-write.ts';
-import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { evaluateStaffDeleteWindow } from '../../src/auth/m04-staff-rbac-policy.ts';
 import { projectProfitReport } from '../../src/modules/profit-report-read.js';

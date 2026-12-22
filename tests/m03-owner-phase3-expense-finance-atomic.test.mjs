@@ -5,7 +5,7 @@ import {
   addOwnerBankAccount,
   setOwnerBankAccountStatus,
   readOwnerUnifiedCashBook,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 import {
   readOwnerCashSession,
   closeOwnerCashSession,
@@ -18,7 +18,7 @@ import {
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
   readOwnerFinanceLedger,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 
 test('PR 3.2 RED/GREEN: Expense and Finance bootstraps load real active bank accounts', async () => {
   const h = await openRealOwnerShopDb();

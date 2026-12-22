@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb, createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { addOwnerBankAccount, readOwnerBankAccountsBootstrap, readOwnerBankLedger } from '../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount, readOwnerBankAccountsBootstrap, readOwnerBankLedger } from '../src/db/m03-owner-bank-cash.ts';
 import { readOwnerFullSalesV2 } from '../src/db/m03-owner-full-transactions-v2.js';
 import {
   convertOwnerQuotationToSaleV2,

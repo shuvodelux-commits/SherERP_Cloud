@@ -149,7 +149,7 @@ test('M13-DB4 RED/GREEN: all 4 migrated DB4 .ts modules preserve exact fail-clos
   await assert.rejects(() => analyticsSnapshotTs.loadOwnerOperationalSnapshot(null), TypeError);
 
   // 3. m03-owner-expense-finance.ts
-  assert.equal(expenseFinanceTs.FINANCE_TRANSACTION_SPECS['Loan Taken'].balanceEffect, 1);
+  assert.equal(expenseFinanceTs.FINANCE_TRANSACTION_SPECS['Loan Received'].balanceEffect, 1);
   assert.equal((await expenseFinanceTs.addOwnerExpenseCategory(null, { payload: null })).status, 'invalid');
   assert.equal((await expenseFinanceTs.addOwnerExpensePayee(null, { payload: null })).status, 'invalid');
   assert.equal((await expenseFinanceTs.addOwnerExpense(null, { payload: null })).status, 'invalid');
@@ -159,9 +159,9 @@ test('M13-DB4 RED/GREEN: all 4 migrated DB4 .ts modules preserve exact fail-clos
   assert.equal((await expenseFinanceTs.addOwnerFinanceTransaction(null, { payload: null })).status, 'invalid');
 
   // 4. m03-owner-delete-engine.ts
-  assert.ok(deleteEngineTs.EDITABLE_KINDS.has('bank'));
+  assert.ok(deleteEngineTs.EDITABLE_KINDS.has('customer-payment'));
   assert.ok(deleteEngineTs.DELETE_MODULE_KEYS.has('sales'));
-  assert.ok(Array.isArray(deleteEngineTs.readOwnerDeletableModules()));
+  assert.ok(Array.isArray(deleteEngineTs.readOwnerDeletableModules().modules));
   await assert.rejects(() => deleteEngineTs.readOwnerRecordForEdit(null, 'bad', 'ID-1'), TypeError);
   assert.equal((await deleteEngineTs.updateOwnerEditableRecord(null, { kind: 'bad', recordId: 'ID-1', payload: {} })).status, 'invalid');
   assert.equal((await deleteEngineTs.deleteOwnerRecord(null, { moduleKey: 'bad', recordId: 'ID-1' })).status, 'invalid');

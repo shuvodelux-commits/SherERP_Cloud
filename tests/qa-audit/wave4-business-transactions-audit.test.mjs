@@ -15,7 +15,7 @@ import {
   readOwnerCashSession,
   closeOwnerCashSession,
 } from '../../src/db/m03-owner-mvp-purchase.js';
-import { addOwnerBankAccount, transferOwnerBankAccounts } from '../../src/db/m03-owner-bank-cash.js';
+import { addOwnerBankAccount, transferOwnerBankAccounts } from '../../src/db/m03-owner-bank-cash.ts';
 import {
   postOwnerFullSaleV2,
   postOwnerFullPurchaseV2,
@@ -34,7 +34,7 @@ import {
   addOwnerExpense,
   addOwnerFinancePerson,
   addOwnerFinanceTransaction,
-} from '../../src/db/m03-owner-expense-finance.js';
+} from '../../src/db/m03-owner-expense-finance.ts';
 import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
@@ -57,7 +57,7 @@ import {
   transitionOwnerChequeStatus,
 } from '../../src/db/m08-owner-cheques.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
-import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { projectSalesReport } from '../../src/modules/sales-report-read.js';
 import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';
 import { projectProfitReport } from '../../src/modules/profit-report-read.js';

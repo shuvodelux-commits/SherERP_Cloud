@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { readOwnerPartiesDirectory } from '../src/db/m03-owner-parties-read.ts';
-import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.js';
+import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.ts';
 import {
   readOwnerSettingsBootstrap,
   readOwnerInvoiceDesignBootstrap,
@@ -44,7 +44,7 @@ import {
   readOwnerCashReconciliationRows,
   readOwnerCashReconciliationCandidates,
   saveOwnerCashReconciliationExplanation,
-} from '../src/db/m03-owner-bank-cash.js';
+} from '../src/db/m03-owner-bank-cash.ts';
 import {
   readOwnerExpenseSettingsBootstrap,
   readOwnerExpensePayees,
@@ -65,7 +65,7 @@ import {
   setOwnerFinancePersonStatus,
   addOwnerFinanceTransaction,
   readOwnerFinanceLedger,
-} from '../src/db/m03-owner-expense-finance.js';
+} from '../src/db/m03-owner-expense-finance.ts';
 import {
   readOwnerCustomerDetail,
   updateOwnerCustomer,
@@ -125,7 +125,7 @@ import {
 import {
   readOwnerRecordForEdit,
   updateOwnerEditableRecord,
-} from '../src/db/m03-owner-delete-engine.js';
+} from '../src/db/m03-owner-delete-engine.ts';
 import { registerOwnerStaffVendorsRoutes } from '../src/modules/m04-owner-staff-vendors-routes.ts';
 import { registerOwnerPartyCounterRoutes } from '../src/modules/m08-owner-party-counter-routes.ts';
 
