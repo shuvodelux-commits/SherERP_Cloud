@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {legacyToD1Record} from './catalog-mapping.js';
 
 // Explicitly reviewed, non-sensitive master tables only. Never interpolate

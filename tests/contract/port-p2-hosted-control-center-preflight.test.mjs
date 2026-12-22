@@ -6,7 +6,7 @@ import {
   verifyHostedControlCenterReadOnly,
   verifyOwnerReadyMigrationFiles
 } from '../../scripts/port-p2-hosted-control-center-preflight.mjs';
-import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../../src/db/m03-owner-ready-shop-migrations.js';
+import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../../src/db/m03-owner-ready-shop-migrations.ts';
 
 const secret='SYNTHETIC_BEARER_DO_NOT_PRINT_012345';
 // The reviewed, SHA-pinned SQL profile is the authority. An append-only

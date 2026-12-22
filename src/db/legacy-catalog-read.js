@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 source-shaped read subset of legacy Database.gs. NOT a general Sheet emulator.
 // Only the three reviewed, non-sensitive masters from original CONFIG.HEADERS.

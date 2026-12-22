@@ -6,9 +6,9 @@
 import {execFileSync} from 'node:child_process';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../src/db/m03-owner-ready-shop-migrations.js';
+import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../src/db/m03-owner-ready-shop-migrations.ts';
 import {matchesApprovedSupplierCashSchemaOverlay}
-  from '../src/db/m03-approved-supplier-overlay.js';
+  from '../src/db/m03-approved-supplier-overlay.ts';
 
 const requiredFlags=[
   'OWNER_CATALOG_ENABLED','OWNER_CLEAN_PRODUCTS_ENABLED',

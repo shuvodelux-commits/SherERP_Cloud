@@ -4,7 +4,7 @@
  * The single guarded INSERT is atomic in SQLite; the prior source proof and
  * subsequent floor audit are NOT one transaction with it and authorize nothing.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {SOURCE_ID_PREFIXES} from './m03-source-id-families.js';
 import {createM03PrivateIdEvidenceReconciler}
  from './m03-private-id-evidence-reconcile.js';

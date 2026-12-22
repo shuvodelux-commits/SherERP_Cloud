@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // The SQLite json_extract() call deliberately fails only when changes()!=1.
 // A zero-row CAS update is otherwise successful SQL and D1.batch would commit

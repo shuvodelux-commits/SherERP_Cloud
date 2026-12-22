@@ -4,7 +4,7 @@
  * Caller supplies trusted bearer+clock; one SQL statement checks permission
  * and inspects sqlite_schema, so revocation cannot race a second read.
  */
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 import {tokenFingerprint} from '../auth/d1-legacy-rpc.js';
 

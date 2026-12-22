@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 internal source-history read only. M02's opening balance edit archive
 // contains descriptive TEXT, NOT live opening balances or current Cash/Bank.

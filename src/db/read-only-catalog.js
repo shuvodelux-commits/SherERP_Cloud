@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // Fixed, reviewed master-data groups; never interpolate a user-supplied SQL identifier.
 const QUERIES = Object.freeze({

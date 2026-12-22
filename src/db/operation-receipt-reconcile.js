@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 
 // This is a READ-ONLY future contract. Its operation_receipts table exists

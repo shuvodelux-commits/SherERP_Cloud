@@ -15,16 +15,16 @@ import type {
 import { hashOpaqueSessionToken } from './session-token.ts';
 import { prepareCurrentOwnerPlacement } from './platform-owner-sessions.ts';
 import { pilotShopIdentityMatches } from './platform-shop-binding.ts';
-import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../db/m03-owner-ready-shop-migrations.js';
+import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../db/m03-owner-ready-shop-migrations.ts';
 import {
   readPortP2ShopCheckpoint,
   matchesPortP2MigrationPrefix,
-} from '../db/port-p2-shop-schema.js';
+} from '../db/port-p2-shop-schema.ts';
 import {
   verifyReleaseRoster,
   type WorkerReleaseRoster,
 } from '../provisioning/verified-binding-roster.ts';
-import { matchesApprovedSupplierCashSchemaOverlay } from '../db/m03-approved-supplier-overlay.js';
+import { matchesApprovedSupplierCashSchemaOverlay } from '../db/m03-approved-supplier-overlay.ts';
 
 export type ResolveAuthorizedOwnerShopResult =
   | { readonly status: 'unavailable' | 'denied' }

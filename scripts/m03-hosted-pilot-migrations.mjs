@@ -7,7 +7,7 @@ import {createHash} from 'node:crypto';
 import {mkdir,readFile,writeFile} from 'node:fs/promises';
 import {resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../src/db/m03-owner-ready-shop-migrations.js';
+import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../src/db/m03-owner-ready-shop-migrations.ts';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const controlAuth=[

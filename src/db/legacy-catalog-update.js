@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 nonfinancial master-only update. No caller-supplied SQL identifiers.
 // A stale row index, wrong source ID or changed name/status preimage refuses

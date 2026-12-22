@@ -4,10 +4,10 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { pilotShopIdentityMatches } from '../../src/auth/platform-shop-binding.ts';
-import { OWNER_READY_SHOP_MIGRATION_PLAN, isOwnerReadyShopMigrationPlan } from '../../src/db/m03-owner-ready-shop-migrations.js';
+import { OWNER_READY_SHOP_MIGRATION_PLAN, isOwnerReadyShopMigrationPlan } from '../../src/db/m03-owner-ready-shop-migrations.ts';
 import {
   PORT_P2_SHOP_SCHEMA, matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint
-} from '../../src/db/port-p2-shop-schema.js';
+} from '../../src/db/port-p2-shop-schema.ts';
 
 export const shopMigrationPlan = Object.freeze([
   ['staging-migrations/shop-identity/0001_shop_identity.sql', 'd053ae0d59ca85e2b1e0395799ef75e651161b0241792f931a3faabf4a462d2d'],

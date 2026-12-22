@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 private historical source read. M02's SALES_DRAFT_AUDIT archive is
 // descriptive TEXT, not live drafts, a Draft No allocator or a posting writer.

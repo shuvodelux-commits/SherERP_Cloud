@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {CANONICAL_PRODUCT_HEADERS} from './product-source-contract.js';
 
 /**

@@ -8,14 +8,17 @@ import {
   pilotShopIdentityMatches,
   type PilotShopConfiguration,
 } from './platform-shop-binding.ts';
-import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../db/m03-owner-ready-shop-migrations.js';
+import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../db/m03-owner-ready-shop-migrations.ts';
 import {
   readPortP2ShopCheckpoint,
   matchesPortP2MigrationPrefix,
-} from '../db/port-p2-shop-schema.js';
-import { matchesApprovedSupplierCashSchemaOverlay } from '../db/m03-approved-supplier-overlay.js';
+} from '../db/port-p2-shop-schema.ts';
+import { matchesApprovedSupplierCashSchemaOverlay } from '../db/m03-approved-supplier-overlay.ts';
 
 interface CheckpointReceiptLike {
+  readonly position?: unknown;
+  readonly name?: unknown;
+  readonly checksum?: unknown;
   readonly schema?: unknown;
 }
 

@@ -10,7 +10,7 @@
  * Until source-shaped staff RBAC is approved, built-in Administrator only.
  * Never register this adapter directly as a public RPC.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 

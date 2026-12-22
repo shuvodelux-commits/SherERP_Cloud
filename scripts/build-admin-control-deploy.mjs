@@ -24,7 +24,7 @@ import { lstat, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promis
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateCloudflarePreviewConfig } from './check-cloudflare-preview.mjs';
-import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../src/db/m03-owner-ready-shop-migrations.js';
+import { OWNER_READY_SHOP_MIGRATION_PLAN } from '../src/db/m03-owner-ready-shop-migrations.ts';
 import { splitSqlStatements } from '../src/provisioning/shop-pool-bootstrap.ts';
 import {
   buildPortableAdminConfig,

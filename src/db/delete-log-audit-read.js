@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 internal-only source-format view of immutable M02 DELETE_LOG history.
 // Never attach this adapter to public RPC or a preview Worker: records can

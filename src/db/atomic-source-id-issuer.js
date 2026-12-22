@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {originalSourceIdPrefix} from './m03-source-id-families.js';
 
 /**

@@ -1,4 +1,4 @@
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {createLegacyCatalogReadAdapter} from '../db/legacy-catalog-read.js';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 

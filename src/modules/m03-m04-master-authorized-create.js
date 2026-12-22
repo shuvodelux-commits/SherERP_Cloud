@@ -3,7 +3,7 @@
  * Requires nondeployable M04 auth schema and M03 synthetic master triggers.
  * Never register with the production Worker or public RPC registry.
  */
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {createLegacyCatalogReadAdapter} from '../db/legacy-catalog-read.js';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 import {tokenFingerprint} from '../auth/d1-legacy-rpc.js';

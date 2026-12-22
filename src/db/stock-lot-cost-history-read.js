@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 PRIVATE frozen source archive. Historical signed prices/COGS are TEXT,
 // NOT live stock valuations, invoice corrections or accounting transactions.

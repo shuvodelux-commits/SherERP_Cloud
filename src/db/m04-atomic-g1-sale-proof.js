@@ -14,7 +14,7 @@
  * never reserving it in an earlier JS read. A stale JavaScript preflight cannot
  * authorize any write. A post-commit unknown outcome always needs review.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 

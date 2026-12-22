@@ -4,7 +4,7 @@
  * Do not register this in public RPC until real M04 schema and role policy
  * have passed migration, cutover and authorization review.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';
 
 const TOKEN=/^[0-9a-f]{64}$/;

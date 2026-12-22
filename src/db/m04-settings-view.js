@@ -5,7 +5,7 @@
  * without tenant_id. Only a single business on an isolated D1 may use this
  * contract. This is not safe for shared-tenant databases or public previews.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 
 const TOKEN=/^[0-9a-f]{64}$/;

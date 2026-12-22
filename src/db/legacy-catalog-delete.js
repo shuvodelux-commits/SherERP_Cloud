@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // Deliberately narrow M03 port of Database.gs#deleteRow_ for non-sensitive
 // ProductSettings masters. Production RPC stays disabled until M04 auth.

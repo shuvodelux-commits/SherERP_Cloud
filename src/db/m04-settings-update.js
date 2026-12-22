@@ -6,7 +6,7 @@
  * business in its own isolated D1. No shared-tenant, production or preview
  * binding can use this until schema, RBAC and cutover approval.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 
 const TOKEN=/^[0-9a-f]{64}$/;
