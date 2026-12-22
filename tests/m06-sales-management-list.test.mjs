@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createNativeSalesListOracle} from './fixtures/m06-sales-list-oracle.mjs';
-import {projectSalesManagementList} from '../src/modules/sales-management-list-read.js';
+import {projectSalesManagementList} from '../src/modules/sales-management-list-read.ts';
 
 const source=createNativeSalesListOracle();
 const fixture=()=>({

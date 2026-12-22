@@ -33,8 +33,8 @@ import { createOwnerParty } from '../../src/db/m03-owner-parties-write.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { evaluateStaffDeleteWindow } from '../../src/auth/m04-staff-rbac-policy.ts';
-import { projectProfitReport } from '../../src/modules/profit-report-read.js';
-import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';
+import { projectProfitReport } from '../../src/modules/profit-report-read.ts';
+import { projectPurchaseReport } from '../../src/modules/purchase-report-read.ts';
 import { registerOwnerFullTransactionsV2Routes } from '../../src/modules/m06-owner-full-transactions-v2-routes.ts';
 
 const EXTRA_MIGRATIONS = [
@@ -397,8 +397,8 @@ test('RED-W3-10: V2 Purchases cannot be searched or returned via Purchase Return
 test('RED-W3-11: V2 Purchases report 0 Inventory Asset Value and lotMismatch=1 in Stock Report & Balance Sheet', async () => {
   const h = await openFullShop();
   try {
-    const { projectStockReport } = await import('../../src/modules/stock-report-read.js');
-    const { projectBalanceSheetReport } = await import('../../src/modules/balance-sheet-report-read.js');
+    const { projectStockReport } = await import('../../src/modules/stock-report-read.ts');
+    const { projectBalanceSheetReport } = await import('../../src/modules/balance-sheet-report-read.ts');
     h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag', purchasePrice: '400', sellingPrice: '500' });
     const supId = h.seedSupplier();
     h.seedOpenCashSession();

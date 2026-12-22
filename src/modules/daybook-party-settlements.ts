@@ -6,7 +6,7 @@
  * Requires complete, already authorized, shop-local-normalized source ledgers.
  * No D1 queries, postings, Cash Session, public RPC or Party role offset.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 import type { DayBookRow } from './daybook-window-totals.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;

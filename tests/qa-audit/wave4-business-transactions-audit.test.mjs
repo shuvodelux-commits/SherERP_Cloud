@@ -58,12 +58,12 @@ import {
 } from '../../src/db/m08-owner-cheques.ts';
 import { updateOwnerSettings } from '../../src/db/m03-owner-settings.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.ts';
-import { projectSalesReport } from '../../src/modules/sales-report-read.js';
-import { projectPurchaseReport } from '../../src/modules/purchase-report-read.js';
-import { projectProfitReport } from '../../src/modules/profit-report-read.js';
-import { projectStockReport } from '../../src/modules/stock-report-read.js';
-import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.js';
-import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.js';
+import { projectSalesReport } from '../../src/modules/sales-report-read.ts';
+import { projectPurchaseReport } from '../../src/modules/purchase-report-read.ts';
+import { projectProfitReport } from '../../src/modules/profit-report-read.ts';
+import { projectStockReport } from '../../src/modules/stock-report-read.ts';
+import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.ts';
+import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

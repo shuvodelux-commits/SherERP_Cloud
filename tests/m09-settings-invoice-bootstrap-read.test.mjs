@@ -37,7 +37,7 @@ function oracle(kind,settings,bankAccounts=[],logoDataUri=''){
   const method=kind==='settings'?'getSettingsBootstrap':'getInvoiceDesignBootstrap';
   return clone(runInNewContext(source+'\n'+method+'(token)',ctx));
 }
-const impl=await import('../src/modules/settings-invoice-bootstrap-read.js').catch(e=>{
+const impl=await import('../src/modules/settings-invoice-bootstrap-read.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -216,7 +216,7 @@ test('original Settings and Invoice Design UI serverCall contracts remain untouc
 });
 
 test('module never adds RPC, D1 queries, logo writes, or mutates original source files',()=>{
-  const file=readFileSync(new URL('../src/modules/settings-invoice-bootstrap-read.js',import.meta.url),'utf8');
+  const file=readFileSync(new URL('../src/modules/settings-invoice-bootstrap-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(file,/\b(?:fetch|prepare|batch|exec|createFile|setSetting_|DriveApp)\s*\(/);
   assert.doesNotMatch(file,/function\s+getSettingsBootstrap\s*\(/);
   assert.doesNotMatch(file,/function\s+getInvoiceDesignBootstrap\s*\(/);

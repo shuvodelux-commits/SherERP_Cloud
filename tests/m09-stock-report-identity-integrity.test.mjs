@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {projectStockReport} from '../src/modules/stock-report-read.js';
+import {projectStockReport} from '../src/modules/stock-report-read.ts';
 
 const product=(id)=>({
   'Product ID':id,'Product Name':'Cable','Status':'Active','Category':'Electrical',

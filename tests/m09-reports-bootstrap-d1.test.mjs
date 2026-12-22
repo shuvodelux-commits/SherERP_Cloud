@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {projectReportsBootstrap} from '../src/modules/reports-bootstrap-read.js';
+import {projectReportsBootstrap} from '../src/modules/reports-bootstrap-read.ts';
 import {createReportsBootstrapD1Reader} from '../src/modules/reports-bootstrap-d1-read.js';
 
 function fixture(){

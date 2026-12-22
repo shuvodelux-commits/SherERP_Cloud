@@ -5,8 +5,8 @@
  */
 import {requireD1Binding} from '../db/d1-binding.js';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
-import {reportDefaultRange} from './report-date-range.js';
-import {projectReportsBootstrap} from './reports-bootstrap-read.js';
+import {reportDefaultRange} from './report-date-range.ts';
+import {projectReportsBootstrap} from './reports-bootstrap-read.ts';
 
 const TOKEN=/^[0-9a-f]{64}$/;
 const KEYS=new Set(['Shop Name','Currency Symbol']);

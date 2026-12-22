@@ -11,8 +11,8 @@ import {
 import {
   projectSettingsBootstrap,
   projectInvoiceDesignBootstrap,
-} from '../modules/settings-invoice-bootstrap-read.js';
-import { planSettingsUpdate } from '../modules/settings-update-preflight.js';
+} from '../modules/settings-invoice-bootstrap-read.ts';
+import { planSettingsUpdate } from '../modules/settings-update-preflight.ts';
 import {
   BUSINESS_PROFILE_V1_KEY,
   normalizeHisabiqBusinessProfileV1,

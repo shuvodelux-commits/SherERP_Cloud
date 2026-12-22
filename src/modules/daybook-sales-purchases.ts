@@ -5,7 +5,7 @@
  * Source data must be complete, pre-authorized, pre-normalized to the shop
  * timezone, and deduplicated. This is NOT a D1 reader, public RPC or writer.
  */
-import { reportDefaultRange } from './report-date-range.js';
+import { reportDefaultRange } from './report-date-range.ts';
 import type { DayBookRow } from './daybook-window-totals.ts';
 
 type TrustedScalar = string | number | boolean | null | undefined;

@@ -7,8 +7,8 @@
  * with pre-Phase-3 Shops where optional tables may not exist yet.
  */
 import type { D1DatabaseLike } from '../types/worker-env.js';
-import { projectDashboardStats } from '../modules/dashboard-contract.js';
-import { projectReportsBootstrap } from '../modules/reports-bootstrap-read.js';
+import { projectDashboardStats } from '../modules/dashboard-contract.ts';
+import { projectReportsBootstrap } from '../modules/reports-bootstrap-read.ts';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.ts';
 import { dhakaTodayIso, dhakaStampIso } from './m03-owner-dhaka-date.ts';
 

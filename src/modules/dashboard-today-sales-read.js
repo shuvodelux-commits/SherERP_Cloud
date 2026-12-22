@@ -3,7 +3,7 @@
  * Expects active, shop-date-filtered Sales and active Sales Return child rows.
  * NO public RPC, D1 storage, authentication, stock or financial posting.
  */
-import {reportDefaultRange} from './report-date-range.js';
+import {reportDefaultRange} from './report-date-range.ts';
 
 const SNAPSHOT_FIELDS=new Set(['today','todaySales','activeReturnItems']);
 const FORBIDDEN_IDS=new Set(['__proto__','prototype','constructor']);

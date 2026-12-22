@@ -42,7 +42,7 @@ function oracle(settings,today='2026-11-15'){
     sourceCode+'\ngetReportsBootstrap(token)',ctx
   ));
 }
-const impl=await import('../src/modules/reports-bootstrap-read.js').catch(e=>{
+const impl=await import('../src/modules/reports-bootstrap-read.ts').catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
 });
@@ -171,7 +171,7 @@ test('UI source bootstrap contract retains exactly one getReportsBootstrap call 
 });
 
 test('read projection never enables the public RPC, touches D1, or mutates original GAS/HTML',()=>{
-  const source=readFileSync(new URL('../src/modules/reports-bootstrap-read.js',import.meta.url),'utf8');
+  const source=readFileSync(new URL('../src/modules/reports-bootstrap-read.ts',import.meta.url),'utf8');
   assert.doesNotMatch(source,/\b(?:fetch|prepare|batch|exec)\s*\(/);
   assert.doesNotMatch(source,/function\s+getReportsBootstrap\s*\(/);
   assert.match(rpc,/Object\.freeze\(Object\.create\(null\)\)/);

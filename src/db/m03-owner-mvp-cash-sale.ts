@@ -17,8 +17,8 @@ import type {
 import { pilotShopIdentityMatches } from '../auth/platform-shop-binding.js';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js';
-import { normalizeMvpPosV2SaleIntent } from '../modules/mvp-pos-v2-sale-intent.js';
-import { projectSalesManagementList } from '../modules/sales-management-list-read.js';
+import { normalizeMvpPosV2SaleIntent } from '../modules/mvp-pos-v2-sale-intent.ts';
+import { projectSalesManagementList } from '../modules/sales-management-list-read.ts';
 import { readOwnerCashSession } from './m03-owner-mvp-purchase.ts';
 
 interface ValidSaleLine {

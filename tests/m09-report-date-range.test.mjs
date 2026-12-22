@@ -24,7 +24,7 @@ const sourceIncludes=(date,range)=>{
   const fn=runInNewContext('('+sourceInRange+')');
   return fn(date,range);
 };
-const modulePath='../src/modules/report-date-range.js';
+const modulePath='../src/modules/report-date-range.ts';
 const impl=await import(modulePath).catch(e=>{
   if(e.code==='ERR_MODULE_NOT_FOUND')return null;
   throw e;
