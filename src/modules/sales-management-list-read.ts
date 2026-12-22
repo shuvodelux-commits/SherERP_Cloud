@@ -23,9 +23,9 @@ export interface SalesManagementListItem {
   readonly customerName: unknown;
   readonly customerPhone: unknown;
   readonly grandTotal: number;
-  readonly paidAmount: unknown;
-  readonly dueAmount: unknown;
-  readonly customerCreditUsed: unknown;
+  readonly paidAmount: number;
+  readonly dueAmount: number;
+  readonly customerCreditUsed: number;
   readonly returnedAmount: number | null;
   netSale: number | null;
   readonly paymentStatus: unknown;
@@ -235,9 +235,13 @@ export function projectSalesManagementList(
         customerName: field(sale, 'Customer Name'),
         customerPhone: field(sale, 'Customer Phone'),
         grandTotal: number(field(sale, 'Grand Total')),
-        paidAmount: settlement ? field(settlement, 'paidAmount') : field(sale, 'Paid Amount'),
-        dueAmount: settlement ? field(settlement, 'dueAmount') : field(sale, 'Due Amount'),
-        customerCreditUsed: settlement ? field(settlement, 'customerCreditUsed') : 0,
+        paidAmount: settlement
+          ? (field(settlement, 'paidAmount') as number)
+          : number(field(sale, 'Paid Amount')),
+        dueAmount: settlement
+          ? (field(settlement, 'dueAmount') as number)
+          : number(field(sale, 'Due Amount')),
+        customerCreditUsed: settlement ? (field(settlement, 'customerCreditUsed') as number) : 0,
         returnedAmount: returned.amount,
         netSale: duplicate ? null : number(field(sale, 'Grand Total')) - (returned.amount ?? 0),
         paymentStatus: settlement
