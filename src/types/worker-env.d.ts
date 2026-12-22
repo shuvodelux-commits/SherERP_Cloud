@@ -111,6 +111,33 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly PLATFORM_OWNER_CLIENT_ID?: string;
   readonly PLATFORM_SIGNUP_APPROVALS_ENABLED?: string;
   readonly PLATFORM_OWNER_RECOVERY_ENABLED?: string;
+  readonly PLATFORM_HOSTED_PILOT_ENABLED?: string;
+  readonly PLATFORM_HOSTED_SUPPORT_ENABLED?: string;
+  readonly PLATFORM_HOSTED_SUPPORT_POOL_ENABLED?: string;
+  readonly PLATFORM_HOSTED_SUPPORT_READY?: string;
+  readonly PLATFORM_SHOP_RESERVATION_ENABLED?: string;
+  readonly PLATFORM_SHOP_DIRECTORY_ENABLED?: string;
+  readonly PLATFORM_LOCAL_PROVISIONING_ENABLED?: string;
+  readonly PLATFORM_LOCAL_OWNER_READY_ENABLED?: string;
+  readonly PLATFORM_PRIVATE_PROVISIONER_ENABLED?: string;
+  readonly PLATFORM_HOSTED_D1_CREATE_APPROVED?: string;
+  readonly PLATFORM_PROVISIONER_INTERNAL_KEY?: string;
+  readonly PLATFORM_PRIVATE_PROVISIONER?: {
+    fetch(request: Request): Promise<Response>;
+  };
+  readonly PLATFORM_LOCAL_SHOP_INVENTORY?: readonly unknown[];
+  readonly PLATFORM_LOCAL_SHOP_MIGRATIONS?: readonly unknown[];
+  readonly PLATFORM_LOCAL_SHOP_PROVIDER?: Record<string, unknown>;
+  readonly PLATFORM_LOCAL_SHOP_SCHEMA_OVERLAY_VERIFIER?: (
+    scope: Record<string, unknown>,
+    checkpoint: { readonly receipts: readonly unknown[]; readonly schema: unknown },
+  ) => Promise<boolean>;
+  readonly OWNER_MULTI_SHOP_ROUTING_ENABLED?: string;
+  readonly OWNER_ACTIVE_RELEASE_ROSTER?: unknown;
+  readonly OWNER_RUNTIME_ACCOUNT_ID?: string;
+  readonly OWNER_RUNTIME_CODE_SHA?: string;
+  readonly OWNER_RUNTIME_VERSION_ID?: string;
+  readonly OWNER_RUNTIME_CONTROL_DB_ID?: string;
   readonly TURNSTILE_SECRET?: string;
   readonly TURNSTILE_SITE_KEY?: string;
   readonly TURNSTILE_HOSTNAMES?: string;

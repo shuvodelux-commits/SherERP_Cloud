@@ -6,7 +6,7 @@ import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {generateHostedPilotMigrations,composeHostedShopMigrations,
   HOSTED_CONTROL_MIGRATIONS} from '../../scripts/m03-hosted-pilot-migrations.mjs';
-import {verifiedPreboundPilot} from '../../src/auth/m03-hosted-prebound-pilot.js';
+import {verifiedPreboundPilot} from '../../src/auth/m03-hosted-prebound-pilot.ts';
 import {readPortP2ShopCheckpoint} from '../../src/db/port-p2-shop-schema.js';
 import {matchesApprovedSupplierCashSchemaOverlay,
   matchesApprovedFirstDayOpeningSchemaOverlay,matchesApprovedSupplierOpeningSchemaOverlay,

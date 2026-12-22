@@ -6,7 +6,7 @@ import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {applyLocalShopMigrations,ownerReadyShopMigrationPlan}
   from '../fixtures/port-p2-local-shop-migrations.mjs';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
-import {resolveAuthorizedOwnerShop} from '../../src/auth/m03-owner-tenant-router.js';
+import {resolveAuthorizedOwnerShop} from '../../src/auth/m03-owner-tenant-router.ts';
 
 const account='0123456789abcdef0123456789abcdef';
 const sha='a'.repeat(40);

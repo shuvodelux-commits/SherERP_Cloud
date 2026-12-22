@@ -27,7 +27,7 @@ import {postOwnerSupplierCashPayment} from './db/m08-owner-supplier-cash-pay.ts'
 
 import {beginOwnerGoogleLogin,loginOwnerWithGoogle,signOutOwnerBrowser,validateOwnerSession,prepareCurrentOwnerPlacement} from './auth/platform-owner-sessions.ts';
 import {hashOpaqueSessionToken} from './auth/session-token.ts';
-import {readOwnerSupportAudit} from './auth/m03-support-owner-audit.js';
+import {readOwnerSupportAudit} from './auth/m03-support-owner-audit.ts';
 import {registerOwnerInvoiceProfileRoutes} from './modules/m09-owner-invoice-profile-routes.ts';
 import {registerOwnerAnalyticsRoutes} from './modules/m09-owner-analytics-routes.ts';
 import {registerOwnerSettingsRoutes} from './modules/m09-owner-settings-routes.ts';
