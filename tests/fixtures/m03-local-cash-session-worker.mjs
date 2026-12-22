@@ -4,7 +4,7 @@
  * fixture, never passed to any user-facing ERP operation.
  */
 import {loginWithD1} from '../../src/auth/d1-auth-core.js';
-import {createM03LocalCashSession} from '../../src/modules/m03-local-cash-session-lifecycle.js';
+import {createM03LocalCashSession} from '../../src/modules/m03-local-cash-session-lifecycle.ts';
 
 let deterministicTestClock=1_800_200_000_000;
 const json=(status,value)=>Response.json(value,{status,headers:{'Cache-Control':'no-store'}});

@@ -1,7 +1,7 @@
 import {before,after,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createTestHarness} from 'wrangler';
-import {createM03LocalCashSession} from '../../src/modules/m03-local-cash-session-lifecycle.js';
+import {createM03LocalCashSession} from '../../src/modules/m03-local-cash-session-lifecycle.ts';
 import {createLocalD1Interleaver} from '../fixtures/m03-local-cash-interleaving-driver.mjs';
 import {createOfflinePasswordCredential} from '../../src/auth/d1-auth-core.js';
 

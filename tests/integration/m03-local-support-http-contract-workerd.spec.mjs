@@ -4,8 +4,8 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
-import {LOCAL_SUPPORT_READ_DDL} from '../../src/modules/m03-local-support-read-grants.js';
-import {handleLocalSupportHttpRequest} from '../../src/modules/m03-local-support-http-contract.js';
+import {LOCAL_SUPPORT_READ_DDL} from '../../src/modules/m03-local-support-read-grants.ts';
+import {handleLocalSupportHttpRequest} from '../../src/modules/m03-local-support-http-contract.ts';
 
 const ORIGIN='https://platform.example.test';
 const COOKIE='__Host-shererp-platform-session';

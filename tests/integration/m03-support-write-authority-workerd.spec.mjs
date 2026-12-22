@@ -5,7 +5,7 @@ import {test} from 'node:test';
 import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {requestSupportEditGrant,authorizeSupportWriteIntent}
-  from '../../src/modules/m03-support-write-authority.js';
+  from '../../src/modules/m03-support-write-authority.ts';
 
 const session='1'.repeat(64);
 const factor=Buffer.from('0123456789abcdef0123456789abcdef01234567','hex');

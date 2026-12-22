@@ -22,7 +22,7 @@ import {listLocalProvisioning,readLocalProvisioning,resumeLocalProvisioning,star
 import {hostedShopServiceEnabled,hostedShopOperation,readHostedShopSetup,listHostedShopSetups}
   from './auth/m03-hosted-shop-service-bridge.js';
 import {approvePlatformOwnerGmail} from './auth/platform-owner-gmail-approvals.js';
-import {handleLocalSupportHttpRequest} from './modules/m03-local-support-http-contract.js';
+import {handleLocalSupportHttpRequest} from './modules/m03-local-support-http-contract.ts';
 import {hostedSupportRequest} from './auth/m03-hosted-support.js';
 import {activeAdminSupportVisit,readSupportErpData,SUPPORT_ERP_PREFIX}
   from './auth/m03-hosted-support-erp.js';

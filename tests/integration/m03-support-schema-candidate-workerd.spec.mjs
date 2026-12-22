@@ -7,7 +7,7 @@ import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {
   LOCAL_SUPPORT_READ_DDL,issueLocalSupportReadGrant,
   authorizeLocalSupportRead,revokeLocalSupportReadGrant,
-} from '../../src/modules/m03-local-support-read-grants.js';
+} from '../../src/modules/m03-local-support-read-grants.ts';
 
 const candidate='staging-migrations/platform-support/0001_support_grants_and_events.sql';
 const TOKEN='1'.repeat(64),reason='Authorized owner-visible read-only shop support';
