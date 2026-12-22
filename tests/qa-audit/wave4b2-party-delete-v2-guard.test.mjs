@@ -16,7 +16,7 @@ import {
   postOwnerFullSaleV2,
   postOwnerSupplierPaymentV2,
 } from '../../src/db/m03-owner-full-transactions-v2.js';
-import { createOwnerCheque, transitionOwnerChequeStatus } from '../../src/db/m08-owner-cheques.js';
+import { createOwnerCheque, transitionOwnerChequeStatus } from '../../src/db/m08-owner-cheques.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

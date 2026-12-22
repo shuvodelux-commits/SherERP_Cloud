@@ -10,13 +10,13 @@ import {
   readOwnerQuotations,
   saveOwnerQuotation,
   transitionOwnerQuotationStatus,
-} from '../src/db/m06-owner-quotations.js';
+} from '../src/db/m06-owner-quotations.ts';
 import {
   createOwnerCheque,
   readOwnerCheques,
   transitionOwnerChequeStatus,
   updateOwnerCheque,
-} from '../src/db/m08-owner-cheques.js';
+} from '../src/db/m08-owner-cheques.ts';
 import { registerOwnerQuotationsChequesRoutes } from '../src/modules/m06-owner-quotations-cheques-routes.ts';
 import { evaluateStaffRouteAccess } from '../src/auth/m04-staff-rbac-policy.ts';
 import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs';

@@ -14,7 +14,7 @@ import {
   readOwnerRecycleBin,
   recordOwnerAuditEvent,
   restoreOwnerRecycleBinItem,
-} from '../db/m03-owner-audit-recycle-alerts.js';
+} from '../db/m03-owner-audit-recycle-alerts.ts';
 
 interface AuditWriteResult {
   readonly status?: string;

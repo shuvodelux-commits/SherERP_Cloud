@@ -13,7 +13,7 @@ import {
   registerOwnerProductSerials,
   updateOwnerSerialStatus,
   updateOwnerWarrantyCaseStatus,
-} from '../db/m03-owner-warranty-serials.js';
+} from '../db/m03-owner-warranty-serials.ts';
 
 interface WarrantyWriteResult {
   readonly status?: string;

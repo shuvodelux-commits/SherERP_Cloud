@@ -22,28 +22,16 @@ import {
   saveOwnerSmsSettings,
   validateOwnerSmsRequestFields,
   verifyOwnerSmsWriteAccess,
-} from '../db/m09-owner-sms.js';
+} from '../db/m09-owner-sms.ts';
 import {
   getSmsGatewayStatus,
   sendBangladeshSmsMessage,
 } from '../notifications/sms-provider.ts';
 
-interface SmsSettingsLike {
-  readonly providerId?: string;
-  readonly senderId?: string;
-  readonly [key: string]: unknown;
-}
-
 interface SmsSettingsSaveResult {
   readonly status?: string;
   readonly message?: string;
   readonly config?: unknown;
-}
-
-interface SmsFieldCheckResult {
-  readonly ok: boolean;
-  readonly message?: string;
-  readonly operationId?: string;
 }
 
 interface SmsLogEntryLike {
@@ -193,7 +181,7 @@ export function registerOwnerSmsRoutes(
       return c.json({ success: false, message: 'Invalid SMS send mode.' }, 400);
     }
 
-    const fieldCheck = validateOwnerSmsRequestFields(body) as SmsFieldCheckResult;
+    const fieldCheck = validateOwnerSmsRequestFields(body);
     if (!fieldCheck.ok) {
       return c.json({ success: false, message: fieldCheck.message }, 400);
     }
@@ -212,7 +200,7 @@ export function registerOwnerSmsRoutes(
       } else if (mode === 'copy') {
         deliveryStatus = 'copied';
       } else if (mode === 'queue') {
-        const cfg = (await readOwnerSmsSettings(ctx.scope.shopDb)) as SmsSettingsLike;
+        const cfg = await readOwnerSmsSettings(ctx.scope.shopDb);
         deliveryStatus = 'queued_provider_pending';
         providerId = cfg.providerId || 'none';
       } else if (mode === 'gateway') {
@@ -251,7 +239,7 @@ export function registerOwnerSmsRoutes(
         const rateBlocked = await enforceSmsGatewayLimit(c, ctx.scope?.shopId);
         if (rateBlocked) return rateBlocked;
 
-        const cfg = (await readOwnerSmsSettings(ctx.scope.shopDb)) as SmsSettingsLike;
+        const cfg = await readOwnerSmsSettings(ctx.scope.shopDb);
         if (!gateway.configured) {
           deliveryStatus = 'queued_provider_pending';
           providerId = cfg.providerId || 'none';

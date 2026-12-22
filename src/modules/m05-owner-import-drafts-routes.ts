@@ -17,7 +17,7 @@ import {
   readOwnerPurchaseDrafts,
   saveOwnerPurchaseDraft,
   setOwnerPurchaseDraftStatus,
-} from '../db/m03-owner-import-purchase-drafts.js';
+} from '../db/m03-owner-import-purchase-drafts.ts';
 
 interface ImportDraftsWriteResult {
   readonly status?: string;

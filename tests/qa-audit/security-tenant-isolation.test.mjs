@@ -6,7 +6,7 @@ import publicWorker from '../../src/index.js';
 import { rpcRegistry } from '../../src/rpc/registry.js';
 import { postOwnerFullSaleV2, postOwnerFullPurchaseV2 } from '../../src/db/m03-owner-full-transactions-v2.js';
 import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.js';
-import { createOwnerCheque } from '../../src/db/m08-owner-cheques.js';
+import { createOwnerCheque } from '../../src/db/m08-owner-cheques.ts';
 import { deleteOwnerRecord } from '../../src/db/m03-owner-delete-engine.js';
 import { createOwnerUser, deleteOwnerUser, addOwnerRole } from '../../src/db/m03-owner-staff-vendors.js';
 

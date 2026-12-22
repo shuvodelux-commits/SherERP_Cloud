@@ -21,29 +21,29 @@ import {
   createOwnerCheque,
   updateOwnerCheque,
   transitionOwnerChequeStatus,
-} from '../../src/db/m08-owner-cheques.js';
+} from '../../src/db/m08-owner-cheques.ts';
 import {
   saveOwnerQuotation,
   readOwnerQuotations,
   transitionOwnerQuotationStatus,
   convertOwnerQuotationToSaleV2,
-} from '../../src/db/m06-owner-quotations.js';
+} from '../../src/db/m06-owner-quotations.ts';
 import {
   registerOwnerProductSerials,
   createOwnerWarrantyCase,
   updateOwnerWarrantyCaseStatus,
   readOwnerWarrantyBootstrap,
-} from '../../src/db/m03-owner-warranty-serials.js';
+} from '../../src/db/m03-owner-warranty-serials.ts';
 import {
   saveOwnerPurchaseDraft,
   setOwnerPurchaseDraftStatus,
   commitOwnerBulkImport,
-} from '../../src/db/m03-owner-import-purchase-drafts.js';
+} from '../../src/db/m03-owner-import-purchase-drafts.ts';
 import {
   restoreOwnerRecycleBinItem,
   readOwnerAuditLedger,
   readOwnerOperationalAlerts,
-} from '../../src/db/m03-owner-audit-recycle-alerts.js';
+} from '../../src/db/m03-owner-audit-recycle-alerts.ts';
 import { registerOwnerImportDraftsRoutes } from '../../src/modules/m05-owner-import-drafts-routes.ts';
 import { registerOwnerQuotationsChequesRoutes } from '../../src/modules/m06-owner-quotations-cheques-routes.ts';
 

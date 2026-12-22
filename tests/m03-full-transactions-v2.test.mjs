@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import { openRealOwnerShopDb, createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
-import { registerOwnerProductSerials } from '../src/db/m03-owner-warranty-serials.js';
+import { registerOwnerProductSerials } from '../src/db/m03-owner-warranty-serials.ts';
 import {
   postOwnerFullPurchaseV2,
   postOwnerFullSaleV2,
