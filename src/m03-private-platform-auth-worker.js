@@ -3,7 +3,7 @@ import {issueAdminRecoveryCodes,beginAdminMfaRecovery,finishAdminMfaRecovery}
   from './auth/platform-admin-recovery.ts';
 import {beginBrowserSetup,browserSetupConfigured,finishBrowserSetup,
   readBrowserAdminFactorRecord,verifyBrowserSetupGoogle} from './auth/browser-first-admin-setup.ts';
-import {disablePlatformShopOwner} from './auth/platform-owner-write-session.js';
+import {disablePlatformShopOwner} from './auth/platform-owner-write-session.ts';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {getCookie,setCookie} from 'hono/cookie';
@@ -15,13 +15,13 @@ import {
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './auth/session-token.ts';
 import {PLATFORM_ADMIN_TRUSTED_SESSION_SECONDS} from './auth/platform-admin-trusted-session.ts';
 import {reservePlatformShop} from './auth/platform-shop-reservations.ts';
-import {pilotShopConfiguration,verifyPlatformShopBinding} from './auth/platform-shop-binding.js';
-import {issuePlatformOwnerInvitation} from './auth/platform-owner-invitations.js';
+import {pilotShopConfiguration,verifyPlatformShopBinding} from './auth/platform-shop-binding.ts';
+import {issuePlatformOwnerInvitation} from './auth/platform-owner-invitations.ts';
 
 import {listLocalProvisioning,readLocalProvisioning,resumeLocalProvisioning,startLocalProvisioning} from './auth/port-p4-local-provisioning.js';
 import {hostedShopServiceEnabled,hostedShopOperation,readHostedShopSetup,listHostedShopSetups}
   from './auth/m03-hosted-shop-service-bridge.js';
-import {approvePlatformOwnerGmail} from './auth/platform-owner-gmail-approvals.js';
+import {approvePlatformOwnerGmail} from './auth/platform-owner-gmail-approvals.ts';
 import {handleLocalSupportHttpRequest} from './modules/m03-local-support-http-contract.ts';
 import {hostedSupportRequest} from './auth/m03-hosted-support.js';
 import {activeAdminSupportVisit,readSupportErpData,SUPPORT_ERP_PREFIX}

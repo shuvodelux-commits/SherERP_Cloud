@@ -16,7 +16,7 @@ import {
   readPortP2ShopCheckpoint,
   matchesPortP2MigrationPrefix,
 } from '../db/port-p2-shop-schema.js';
-import { pilotShopIdentityMatches } from '../auth/platform-shop-binding.js';
+import { pilotShopIdentityMatches } from '../auth/platform-shop-binding.ts';
 
 export interface ShopSchemaScopeLike {
   readonly shopId?: unknown;

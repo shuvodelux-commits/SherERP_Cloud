@@ -3,8 +3,8 @@ import {copyFile,mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename,join,resolve} from 'node:path';
 import {createTestHarness} from 'wrangler';
-import {issueOwnerSession} from '../../src/auth/platform-owner-sessions.js';
-import {publishCurrentOwnerWriteSession} from '../../src/auth/platform-owner-write-session.js';
+import {issueOwnerSession} from '../../src/auth/platform-owner-sessions.ts';
+import {publishCurrentOwnerWriteSession} from '../../src/auth/platform-owner-write-session.ts';
 
 const tuple=(n)=>({shopId:`00000000-0000-4000-8000-00000000010${n}`,databaseId:`00000000-0000-4000-8000-00000000020${n}`,marker:`00000000-0000-4000-8000-00000000030${n}`});
 async function migrationQueue(dir,files){

@@ -1,6 +1,6 @@
 import { hashOpaqueSessionToken } from './session-token.ts';
-import { prepareCurrentOwnerPlacement } from './platform-owner-sessions.js';
-import { pilotShopIdentityMatches } from './platform-shop-binding.js';
+import { prepareCurrentOwnerPlacement } from './platform-owner-sessions.ts';
+import { pilotShopIdentityMatches } from './platform-shop-binding.ts';
 import { matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint } from '../db/port-p2-shop-schema.js';
 
 const sameShop = (left, right) => left?.shopId === right.shopId &&

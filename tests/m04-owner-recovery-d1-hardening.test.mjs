@@ -11,7 +11,7 @@ import {
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
 } from '../src/auth/platform-owner-recovery.ts';
-import { validateOwnerSession } from '../src/auth/platform-owner-sessions.js';
+import { validateOwnerSession } from '../src/auth/platform-owner-sessions.ts';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 
 const OWNER_ORIGIN = 'https://owner.example.test';

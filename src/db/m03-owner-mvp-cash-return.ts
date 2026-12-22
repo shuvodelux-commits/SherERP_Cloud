@@ -11,7 +11,7 @@ import type {
   BatchCapableShopD1Database,
   OwnerOrStaffWriteScopeLike,
 } from './m03-owner-sql-auth.ts';
-import { pilotShopIdentityMatches } from '../auth/platform-shop-binding.js';
+import { pilotShopIdentityMatches } from '../auth/platform-shop-binding.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js';
 

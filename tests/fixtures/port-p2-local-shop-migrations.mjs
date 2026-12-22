@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { unstable_splitSqlQuery } from 'wrangler';
-import { pilotShopIdentityMatches } from '../../src/auth/platform-shop-binding.js';
+import { pilotShopIdentityMatches } from '../../src/auth/platform-shop-binding.ts';
 import { OWNER_READY_SHOP_MIGRATION_PLAN, isOwnerReadyShopMigrationPlan } from '../../src/db/m03-owner-ready-shop-migrations.js';
 import {
   PORT_P2_SHOP_SCHEMA, matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint

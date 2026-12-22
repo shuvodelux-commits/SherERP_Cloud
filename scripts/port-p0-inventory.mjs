@@ -113,7 +113,7 @@ async function main(){
     'wrangler.staging.jsonc',
     'wrangler.m03-platform-auth-access-staging.jsonc',
     'src/m03-access-platform-auth-worker.js',
-    'src/auth/platform-shop-binding.js',
+    'src/auth/platform-shop-binding.ts',
     'src/m03-owner-redemption-worker.js',
     'docs/runbooks/M03_PLATFORM_AUTH_STAGING.md'
   ];

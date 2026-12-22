@@ -26,9 +26,9 @@
 import ownerRedemptionWorker from './m03-owner-redemption-worker.js';
 import { verifyGoogleLoginIdToken } from './auth/google-id-token.ts';
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from './auth/session-token.ts';
-import { pilotShopConfiguration, pilotShopIdentityMatches } from './auth/platform-shop-binding.js';
-import { issueOwnerSession } from './auth/platform-owner-sessions.js';
-import { finishOwnerLogin } from './auth/platform-owner-write-session.js';
+import { pilotShopConfiguration, pilotShopIdentityMatches } from './auth/platform-shop-binding.ts';
+import { issueOwnerSession } from './auth/platform-owner-sessions.ts';
+import { finishOwnerLogin } from './auth/platform-owner-write-session.ts';
 import { OWNER_SESSION_MAX_AGE_SECONDS } from './auth/platform-owner-session-deadline.ts';
 import { runScheduledDailyR2Backups } from './backup/r2-scheduled-backup.ts';
 

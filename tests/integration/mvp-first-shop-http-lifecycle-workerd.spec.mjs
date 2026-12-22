@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import ownerWorker from '../../src/m03-owner-redemption-worker.js';
-import {issueOwnerSession,revokeOwnerSession} from '../../src/auth/platform-owner-sessions.js';
+import {issueOwnerSession,revokeOwnerSession} from '../../src/auth/platform-owner-sessions.ts';
 
 /**
  * Synthetic, disposable Workerd/D1 HTTP acceptance through the existing

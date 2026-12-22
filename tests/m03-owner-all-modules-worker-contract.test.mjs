@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import ownerWorker from '../src/m03-owner-redemption-worker.js';
-import { issueOwnerSession } from '../src/auth/platform-owner-sessions.js';
+import { issueOwnerSession } from '../src/auth/platform-owner-sessions.ts';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { createOwnerProductWithMetadata } from '../src/db/m03-owner-products-master.ts';
 import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';

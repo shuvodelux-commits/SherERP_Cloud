@@ -8,7 +8,7 @@ import {hashOpaqueSessionToken} from '../auth/session-token.ts';
 import {validatePlatformSuperAdminSession,CURRENT_PLATFORM_ADMIN_FROM}
   from '../auth/platform-superadmin-session.ts';
 import {pilotShopConfiguration,pilotShopIdentityMatches}
-  from '../auth/platform-shop-binding.js';
+  from '../auth/platform-shop-binding.ts';
 import {authorizeSupportWriteIntent}
   from '../modules/m03-support-write-authority.ts';
 import {hashCanonicalOperationIntent} from './operation-intent-fingerprint.js';

@@ -21,7 +21,7 @@ import type {
   OwnerRouteInstallerDeps,
   VerifiedOwnerScope,
 } from '../types/worker-env.js';
-import { pilotShopConfiguration } from '../auth/platform-shop-binding.js';
+import { pilotShopConfiguration } from '../auth/platform-shop-binding.ts';
 import {
   activateOwnerStaffAccount,
   issueOwnerStaffInvite,

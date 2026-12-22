@@ -7,7 +7,7 @@ import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../tests/fixtures/m03-clean-shop-harness.mjs';
-import {pilotShopConfiguration} from '../src/auth/platform-shop-binding.js';
+import {pilotShopConfiguration} from '../src/auth/platform-shop-binding.ts';
 import {createOwnerProduct} from '../src/db/m03-owner-product-create.ts';
 import {createOwnerSupplier} from '../src/db/m03-owner-supplier-create.ts';
 import {openOwnerCashSession,postOwnerCreditPurchase,readOwnerCashSession}

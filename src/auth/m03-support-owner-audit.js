@@ -8,7 +8,7 @@
  */
 import {hashOpaqueSessionToken} from './session-token.ts';
 import {OWNER_SESSION_FRESH_SQL} from './platform-owner-session-deadline.ts';
-import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.js';
+import {pilotShopConfiguration,pilotShopIdentityMatches} from './platform-shop-binding.ts';
 
 const OWNER_AUDIT_SQL=`WITH current_owner AS (
   SELECT o.shop_id AS shopId
