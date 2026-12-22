@@ -6,9 +6,9 @@
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { hashOwnerStaffPassword } from '../auth/m04-owner-staff-browser-auth.ts';
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
-import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 
 const ID_RE = /^[A-Z]{2,5}-[A-Za-z0-9_-]{3,28}$/;
 const BANK_ID = /^BNK-[A-Za-z0-9_-]{4,28}$/;

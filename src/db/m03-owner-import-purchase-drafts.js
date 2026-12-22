@@ -3,11 +3,11 @@
  * Reuses `createOwnerProduct`, `createOwnerCustomer`, and `createOwnerSupplier` so
  * all bulk imports obey every canonical ID, SQL trigger, and `shop_owner_write_grant` guard.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
 import { createOwnerProduct } from './m03-owner-product-create.js';
-import { createOwnerCustomer } from './m03-owner-customer.js';
+import { createOwnerCustomer } from './m03-owner-customer.ts';
 import { createOwnerSupplier } from './m03-owner-supplier-create.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 
 const OP_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 const PRICE_RE = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/;

@@ -3,9 +3,9 @@
  * Exact integer paisa accounting, SQL-time shop_identity + shop_owner_write_grant checks,
  * and strict non-netting gross balances across Lender, Borrower, and Owner roles.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
-import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONEY_RE = /^(?:0|[1-9]\d{0,11})(?:\.\d{1,2})?$/;

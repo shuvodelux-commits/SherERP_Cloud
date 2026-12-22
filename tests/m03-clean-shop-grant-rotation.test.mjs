@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
-import {publishOwnerWriteGrant,withdrawOwnerWriteGrant} from '../src/db/shop-owner-write-grant.js';
+import {publishOwnerWriteGrant,withdrawOwnerWriteGrant} from '../src/db/shop-owner-write-grant.ts';
 
 test('shop grants only advance and a disabled generation cannot be revived',async()=>{
   const sqlite=new DatabaseSync(':memory:');

@@ -3,9 +3,9 @@
  * Preserves strictly gross non-netting Customer and Supplier balances, exact
  * integer paisa arithmetic, and SQL-time shop_identity + shop_owner_write_grant checks.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
-import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 
 const CUS_ID = /^CUS-[0-9]{6,}$/;
 const SUP_ID = /^SUP-[0-9]{6,}$/;

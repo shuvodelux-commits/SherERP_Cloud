@@ -8,8 +8,8 @@
  * - Idempotent creation via `operationId`.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
-import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const OWNER_AUTH = `EXISTS(SELECT 1 FROM shop_identity i

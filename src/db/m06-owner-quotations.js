@@ -7,8 +7,8 @@
  * explicitly converted into a V2 Sale via `convertOwnerQuotationToSaleV2`.
  */
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
-import { dhakaTodayIso } from './m03-owner-dhaka-date.js';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
+import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 import { postOwnerFullSaleV2 } from './m03-owner-full-transactions-v2.js';
 import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.ts';
 

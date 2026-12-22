@@ -8,7 +8,7 @@
 import { projectDashboardStats } from '../modules/dashboard-contract.js';
 import { projectReportsBootstrap } from '../modules/reports-bootstrap-read.js';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
-import { dhakaTodayIso, dhakaStampIso } from './m03-owner-dhaka-date.js';
+import { dhakaTodayIso, dhakaStampIso } from './m03-owner-dhaka-date.ts';
 
 const MICRO = 1_000_000;
 const PAISA = 100;

@@ -123,7 +123,7 @@ test('withdrawal fences a reserved generation before its first Shop publication'
   try{
     const env=ownerA.env;
     const {pilotShopConfiguration}=await import('../../src/auth/platform-shop-binding.js');
-    const {publishOwnerWriteGrant}=await import('../../src/db/shop-owner-write-grant.js');
+    const {publishOwnerWriteGrant}=await import('../../src/db/shop-owner-write-grant.ts');
     await revokeOwnerSession(env,ownerA.token);
     // Obtain a read-only session, then simulate a temporarily unavailable Shop
     // during its upgrade. The durable Control claim must survive the failure.

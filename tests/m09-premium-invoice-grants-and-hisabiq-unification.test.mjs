@@ -18,7 +18,7 @@ import {
 import { registerOwnerSettingsRoutes } from '../src/modules/m09-owner-settings-routes.ts';
 import { registerOwnerInvoiceProfileRoutes } from '../src/modules/m09-owner-invoice-profile-routes.ts';
 import { defaultInvoiceProfile } from '../src/modules/m09-owner-invoice-profile.ts';
-import { INVOICE_DESIGN_V2_KEY } from '../src/db/m03-owner-settings.js';
+import { INVOICE_DESIGN_V2_KEY } from '../src/db/m03-owner-settings.ts';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 
 const BASE_V2_CONTENT = {

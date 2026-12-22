@@ -58,7 +58,7 @@ test('Business-type presets: covers Fabric & Cloth Shop, Pharmacy & Medicine, Ti
 
 test('Pool shop bootstrap auto-seeds Shop Name and HisabIQ Business Profile v1 for newly approved shop', async () => {
   const { bootstrapPoolShopDatabase } = await import('../src/provisioning/shop-pool-bootstrap.ts');
-  const { BUSINESS_PROFILE_V1_KEY } = await import('../src/db/m03-owner-settings.js');
+  const { BUSINESS_PROFILE_V1_KEY } = await import('../src/db/m03-owner-settings.ts');
   const sql = await loadShopBootstrapSql();
 
   const sqlite = new DatabaseSync(':memory:');

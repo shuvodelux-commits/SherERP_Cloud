@@ -4,8 +4,8 @@
  * Stock/Balance reversals, immutable MVP receipt guards, Require Cash Session parity,
  * and append-only audit logs.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { FINANCE_TRANSACTION_SPECS } from './m03-owner-expense-finance.js';
 import { reverseOwnerBankEntry } from './m03-owner-bank-cash.js';
 import { deleteOwnerPurchaseV2, voidOwnerSaleV2, deleteOwnerSupplierPaymentV2 } from './m03-owner-full-transactions-v2.js';

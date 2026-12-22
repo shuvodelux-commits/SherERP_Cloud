@@ -10,7 +10,7 @@ import {createOwnerProduct} from './db/m03-owner-product-create.js';
 import {createOwnerSupplier,readOwnerSupplierBootstrap,
   recordOwnerSupplierOpening} from './db/m03-owner-supplier-create.js';
 import {createOwnerCustomer,readOwnerCustomerBootstrap,readOwnerPosCustomers}
-  from './db/m03-owner-customer.js';
+  from './db/m03-owner-customer.ts';
 import {readOwnerPartiesDirectory} from './db/m03-owner-parties-read.js';
 import {openOwnerCashSession,closeOwnerCashSession,readOwnerCashSession,readOwnerCashOpeningSuggestion,
   postOwnerCreditPurchase,readOwnerPurchaseBootstrap,readOwnerPurchaseHistory,

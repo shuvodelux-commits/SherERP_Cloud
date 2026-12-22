@@ -4,7 +4,7 @@
  * Used by:
  * - Public signup category validation (`src/auth/platform-signup-requests.ts`)
  * - New Shop D1 pool bootstrap seeding (`src/provisioning/shop-pool-bootstrap.ts`)
- * - Owner Settings persistence (`src/db/m03-owner-settings.js`, `POST /api/owner/settings/business-profile`)
+ * - Owner Settings persistence (`src/db/m03-owner-settings.ts`, `POST /api/owner/settings/business-profile`)
  */
 
 export const BUSINESS_PROFILE_V1_KEY = 'HisabIQ Business Profile v1' as const;

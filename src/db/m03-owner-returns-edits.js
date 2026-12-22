@@ -2,8 +2,8 @@
  * M03/M07 Owner Purchase Returns, Sales/Purchase Edits & Full Sales Returns D1 adapter.
  * Enforces SQL-time shop_identity + shop_owner_write_grant authority and exact paisa math.
  */
-import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.js';
-import { nextOwnerRecordId } from './m03-owner-record-id.js';
+import { resolveOwnerOrStaffAuthContext } from './m03-owner-sql-auth.ts';
+import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { updateOwnerPurchaseV2 } from './m03-owner-full-transactions-v2.js';
 
 const PUR_ID = /^PUR-([0-9]{6,})$/;
