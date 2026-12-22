@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // Tail-only physical delete of two reviewed, non-sensitive master groups.
 // Removing a middle row would require atomic reindexing of every subsequent

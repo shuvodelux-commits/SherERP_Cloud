@@ -6,7 +6,7 @@ import {unstable_splitSqlQuery} from 'wrangler';
 import {startCleanShopHarness} from '../fixtures/m03-clean-shop-harness.mjs';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 import {requestSupportEditGrant} from '../../src/modules/m03-support-write-authority.ts';
-import {createSupportProduct} from '../../src/db/m03-support-product-create.js';
+import {createSupportProduct} from '../../src/db/m03-support-product-create.ts';
 const S='1'.repeat(64), K='b'.repeat(64);
 const T=Buffer.from('0123456789abcdef0123456789abcdef01234567','hex');
 const step=()=>Math.floor(Date.now()/30000);

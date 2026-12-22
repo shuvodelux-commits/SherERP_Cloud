@@ -3,7 +3,7 @@
  * Not an importer, not a counter seeder, and never public RPC.
  * A positive result is only a synthetic D1/evidence consistency check.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {createM03PrivateIdEvidenceReconciler}
  from './m03-private-id-evidence-reconcile.js';
 import {SOURCE_ID_PREFIXES} from './m03-source-id-families.js';

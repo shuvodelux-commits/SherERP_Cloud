@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 nonfinancial Settings migration slice, not a public settings.edit RPC.
 // Exact key allowlist: these are the two reviewed keys already exposed by

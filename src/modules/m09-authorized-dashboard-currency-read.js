@@ -7,7 +7,7 @@
  * M04 dashboard.view and one Settings value are checked/read in ONE D1
  * SELECT. This is single-business test-schema only, never a public RPC.
  */
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 
 const TOKEN=/^[0-9a-f]{64}$/;

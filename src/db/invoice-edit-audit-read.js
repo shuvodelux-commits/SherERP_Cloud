@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 INTERNAL historical source read, never a public RPC or posting writer.
 // The archived M02 INVOICE_EDIT_LOG amount fields are descriptive TEXT;

@@ -17,7 +17,7 @@ import {buildPortableProfiles,GOOGLE_TOTP_ADMIN_MODE,validatePortableInstance} f
 import {verifyBootstrapReadOnly} from './port-p2-bootstrap-preflight.mjs';
 import {
   OWNER_READY_SHOP_MIGRATION_PLAN,isOwnerReadyShopMigrationPlan
-} from '../src/db/m03-owner-ready-shop-migrations.js';
+} from '../src/db/m03-owner-ready-shop-migrations.ts';
 
 const CF_ORIGIN='https://api.cloudflare.com/client/v4';
 const TOKEN=/^[A-Za-z0-9._~-]{10,512}$/;

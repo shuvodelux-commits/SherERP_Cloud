@@ -7,11 +7,11 @@ import {createTestHarness,unstable_splitSqlQuery} from 'wrangler';
 import {generateHostedPilotMigrations,composeHostedShopMigrations,
   HOSTED_CONTROL_MIGRATIONS} from '../../scripts/m03-hosted-pilot-migrations.mjs';
 import {verifiedPreboundPilot} from '../../src/auth/m03-hosted-prebound-pilot.ts';
-import {readPortP2ShopCheckpoint} from '../../src/db/port-p2-shop-schema.js';
+import {readPortP2ShopCheckpoint} from '../../src/db/port-p2-shop-schema.ts';
 import {matchesApprovedSupplierCashSchemaOverlay,
   matchesApprovedFirstDayOpeningSchemaOverlay,matchesApprovedSupplierOpeningSchemaOverlay,
   matchesApprovedSupportProductSchemaOverlay}
-  from '../../src/db/m03-approved-supplier-overlay.js';
+  from '../../src/db/m03-approved-supplier-overlay.ts';
 import {beginFirstOwnerGmailLogin} from '../../src/auth/platform-owner-gmail-login.ts';
 import {hashOpaqueSessionToken} from '../../src/auth/session-token.ts';
 

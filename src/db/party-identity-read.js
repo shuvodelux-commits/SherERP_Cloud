@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 const SOURCE_GROUPS = new Set(['CUSTOMERS','SUPPLIERS','VENDORS','FINANCE_PERSONS','EXPENSE_PAYEES']);
 const EXACT_LEGACY_LINK = `SELECT party_id FROM party_legacy_links

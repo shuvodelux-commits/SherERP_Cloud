@@ -4,7 +4,7 @@
  * are disposable *synthetic_m03_* D1 fixtures, not production migrations.
  * Never import from src/index.js or register public RPC before M02/M04 gates.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 import {projectProductsBootstrap}
  from '../modules/m05-product-bootstrap-valuation.js';

@@ -4,7 +4,7 @@
  * Preserves all 49 frozen Config.gs source groups and all 659 original headers.
  * Values may contain credentials. Never log or return via Worker/RPC.
  */
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 import {FROZEN_SOURCE_COLUMNS,FROZEN_SOURCE_COMMIT} from './m03-frozen-source-headers.js';
 
 const GROUP_NAMES=Object.freeze(Object.keys(FROZEN_SOURCE_COLUMNS));

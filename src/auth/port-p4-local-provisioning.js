@@ -2,8 +2,8 @@ import { normalizeGoogleGmail } from './google-id-token.ts';
 import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from './session-token.ts';
 import { pilotShopIdentityMatches } from './platform-shop-binding.ts';
-import { matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint } from '../db/port-p2-shop-schema.js';
-import {isOwnerReadyShopMigrationPlan} from '../db/m03-owner-ready-shop-migrations.js';
+import { matchesPortP2MigrationPrefix, readPortP2ShopCheckpoint } from '../db/port-p2-shop-schema.ts';
+import {isOwnerReadyShopMigrationPlan} from '../db/m03-owner-ready-shop-migrations.ts';
 import { reconcileCreateAttempt, validatedReceipt } from './port-p2-create-attempt.js';
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;

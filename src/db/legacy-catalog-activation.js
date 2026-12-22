@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // Internal, fixed-identifiers-only M03 slice of legacy updateRowFields_.
 // The source ProductSettings.gs uses Status='Active' on reactivation; inactive

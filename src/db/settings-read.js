@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // M03 source-shaped read-only Settings adapter, NOT a public RPC.
 // Original Database.gs getSettingsMap_ reads rows as-is: no implicit defaults.

@@ -11,11 +11,11 @@ import type { D1DatabaseLike } from '../types/worker-env.js';
 import {
   OWNER_READY_SHOP_MIGRATION_PLAN,
   isOwnerReadyShopMigrationPlan,
-} from '../db/m03-owner-ready-shop-migrations.js';
+} from '../db/m03-owner-ready-shop-migrations.ts';
 import {
   readPortP2ShopCheckpoint,
   matchesPortP2MigrationPrefix,
-} from '../db/port-p2-shop-schema.js';
+} from '../db/port-p2-shop-schema.ts';
 import { pilotShopIdentityMatches } from '../auth/platform-shop-binding.ts';
 
 export interface ShopSchemaScopeLike {

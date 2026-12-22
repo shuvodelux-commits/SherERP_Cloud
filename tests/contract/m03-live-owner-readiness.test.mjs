@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../../src/db/m03-owner-ready-shop-migrations.js';
+import {OWNER_READY_SHOP_MIGRATION_PLAN} from '../../src/db/m03-owner-ready-shop-migrations.ts';
 import {assessLiveOwnerPilot,parseLiveOwnerArgs,extractShopEvidence} from '../../scripts/m03-live-owner-readiness.mjs';
 
 const dbId='00000000-0000-4000-8000-000000000201';

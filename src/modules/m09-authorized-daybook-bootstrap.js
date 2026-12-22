@@ -5,7 +5,7 @@
  * This single-business M04 schema is a nondeployable local proof; there is
  * no tenant boundary. Never bind this reader to public previews.
  */
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 import {projectDayBookBootstrap} from './daybook-bootstrap-read.ts';
 

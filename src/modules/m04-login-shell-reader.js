@@ -1,4 +1,4 @@
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 import {tokenFingerprint} from '../auth/d1-legacy-rpc.js';
 import {buildSourceAppShellData} from './source-app-shell-reader.js';

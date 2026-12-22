@@ -3,7 +3,7 @@
  * Trust server-derived token/time only; this test-schema SQL assumes one
  * separately isolated business D1 and has no tenant boundary yet.
  */
-import {requireD1Binding} from '../db/d1-binding.js';
+import {requireD1Binding} from '../db/d1-binding.ts';
 import {AUTH_POLICY} from '../auth/d1-auth-core.js';
 import {reportDefaultRange} from './report-date-range.ts';
 import {projectReportsBootstrap} from './reports-bootstrap-read.ts';

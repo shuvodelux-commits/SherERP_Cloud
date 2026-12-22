@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 // Private M03 source-shaped read of existing M02 archived LOGS.
 // The original source has no Log ID. SQLite row_id is internal, never

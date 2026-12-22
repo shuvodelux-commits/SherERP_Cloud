@@ -1,4 +1,4 @@
-import {requireD1Binding} from './d1-binding.js';
+import {requireD1Binding} from './d1-binding.ts';
 
 /**
  * M03 Run1 static, REVIEW-ONLY repository metadata requirements.
