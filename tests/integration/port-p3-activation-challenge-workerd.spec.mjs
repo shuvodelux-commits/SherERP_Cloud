@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness} from 'wrangler';
 import {issueFirstPlatformSetupTicket} from '../../src/auth/port-p3-first-admin-ticket.js';
-import {bootstrapPlatformSuperAdmin,readPlatformSetupNonce} from '../../src/auth/platform-superadmin-bootstrap.js';
+import {bootstrapPlatformSuperAdmin,readPlatformSetupNonce} from '../../src/auth/platform-superadmin-bootstrap.ts';
 import {
   activateFirstPlatformFactorFromChallenge,
   createTrustedFirstMfaOperator,

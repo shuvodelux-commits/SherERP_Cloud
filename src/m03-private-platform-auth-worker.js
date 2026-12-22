@@ -1,20 +1,20 @@
 import qr from 'qrcode/lib/browser.js';
 import {issueAdminRecoveryCodes,beginAdminMfaRecovery,finishAdminMfaRecovery}
-  from './auth/platform-admin-recovery.js';
+  from './auth/platform-admin-recovery.ts';
 import {beginBrowserSetup,browserSetupConfigured,finishBrowserSetup,
-  readBrowserAdminFactorRecord,verifyBrowserSetupGoogle} from './auth/browser-first-admin-setup.js';
+  readBrowserAdminFactorRecord,verifyBrowserSetupGoogle} from './auth/browser-first-admin-setup.ts';
 import {disablePlatformShopOwner} from './auth/platform-owner-write-session.js';
 import {Hono} from 'hono';
 import {bodyLimit} from 'hono/body-limit';
 import {getCookie,setCookie} from 'hono/cookie';
-import {bootstrapPlatformSuperAdmin,readPlatformSetupNonce} from './auth/platform-superadmin-bootstrap.js';
+import {bootstrapPlatformSuperAdmin,readPlatformSetupNonce} from './auth/platform-superadmin-bootstrap.ts';
 import {
   issuePlatformSuperAdminSession,revokePlatformSuperAdminSession,signOutPlatformBrowser,
   validatePlatformSuperAdminSession,
-} from './auth/platform-superadmin-session.js';
+} from './auth/platform-superadmin-session.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './auth/session-token.ts';
-import {PLATFORM_ADMIN_TRUSTED_SESSION_SECONDS} from './auth/platform-admin-trusted-session.js';
-import {reservePlatformShop} from './auth/platform-shop-reservations.js';
+import {PLATFORM_ADMIN_TRUSTED_SESSION_SECONDS} from './auth/platform-admin-trusted-session.ts';
+import {reservePlatformShop} from './auth/platform-shop-reservations.ts';
 import {pilotShopConfiguration,verifyPlatformShopBinding} from './auth/platform-shop-binding.js';
 import {issuePlatformOwnerInvitation} from './auth/platform-owner-invitations.js';
 

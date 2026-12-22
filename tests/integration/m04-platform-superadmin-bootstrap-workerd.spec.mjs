@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {after,before,test} from 'node:test';
 import {setTimeout} from 'node:timers/promises';
 import {createTestHarness} from 'wrangler';
-import {bootstrapPlatformSuperAdmin} from '../../src/auth/platform-superadmin-bootstrap.js';
+import {bootstrapPlatformSuperAdmin} from '../../src/auth/platform-superadmin-bootstrap.ts';
 
 const clientId='101-fixture.apps.googleusercontent.com';
 const issuer='https://accounts.google.com';

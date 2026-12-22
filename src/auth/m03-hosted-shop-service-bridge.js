@@ -3,7 +3,7 @@
  * Cloudflare service-bound Shop Provisioner. Never expose the binding or its
  * internal shared key to the browser. Default disabled; pilot remains intact.
  */
-import {validatePlatformSuperAdminSession} from './platform-superadmin-session.js';
+import {validatePlatformSuperAdminSession} from './platform-superadmin-session.ts';
 import {readLocalProvisioning,listLocalProvisioning} from './port-p4-local-provisioning.js';
 import {readHostedShopCreate} from '../provisioning/hosted-shop-create.ts';
 

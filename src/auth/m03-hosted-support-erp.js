@@ -5,7 +5,7 @@
  * active 5-minute support grant.
  */
 import { hashOpaqueSessionToken } from './session-token.ts';
-import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import {
   hostedSupportEnabled,
   resolveVerifiedSupportShopScope,

@@ -3,11 +3,11 @@ import {createHmac,generateKeyPairSync,randomBytes,sign} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness} from 'wrangler';
-import {commitFirstAdminEnrollment} from '../../src/auth/browser-first-admin-enrollment.js';
+import {commitFirstAdminEnrollment} from '../../src/auth/browser-first-admin-enrollment.ts';
 
 import {beginBrowserSetup,verifyBrowserSetupGoogle,finishBrowserSetup,readBrowserAdminFactor}
-  from '../../src/auth/browser-first-admin-setup.js';
-import {validatePlatformSuperAdminSession} from '../../src/auth/platform-superadmin-session.js';
+  from '../../src/auth/browser-first-admin-setup.ts';
+import {validatePlatformSuperAdminSession} from '../../src/auth/platform-superadmin-session.ts';
 
 test('browser setup requires the deployment code, verified Gmail and MFA',async t=>{
   const harness=createTestHarness({workers:[{configPath:'./wrangler.m03-exactly-one-test.jsonc'}]});

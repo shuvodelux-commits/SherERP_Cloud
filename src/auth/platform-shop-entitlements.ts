@@ -12,7 +12,7 @@
  *   `tableReady: false` on older databases before migration 0015 is applied.
  */
 import type { D1DatabaseLike, D1QueryResultLike } from '../types/worker-env.js';
-import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from './session-token.ts';
 
 export const PREMIUM_INVOICE_FEATURE = 'invoices.premium' as const;

@@ -15,7 +15,7 @@ import type {
   OwnerWorkerEnv,
   PlatformAdminRouteInstallerDeps,
 } from '../types/worker-env.js';
-import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.js';
+import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import {
   approveBusinessSignup,

@@ -13,7 +13,7 @@ import {createCloudflareD1Provider} from './provisioning/cloudflare-d1-provider.
 import {reserveHostedShop,advanceHostedShopCreate,readHostedShopCreate}
   from './provisioning/hosted-shop-create.ts';
 import {validatePlatformSuperAdminSession}
-  from './auth/platform-superadmin-session.js';
+  from './auth/platform-superadmin-session.ts';
 
 const ORIGIN='https://provisioner.internal';
 const ACCOUNT=/^[a-f0-9]{32}$/;

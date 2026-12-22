@@ -4,8 +4,8 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {createTestHarness} from 'wrangler';
 import {issueFirstPlatformSetupTicket} from '../../src/auth/port-p3-first-admin-ticket.js';
-import {bootstrapPlatformSuperAdmin,readPlatformSetupNonce} from '../../src/auth/platform-superadmin-bootstrap.js';
-import {issuePlatformSuperAdminSession,validatePlatformSuperAdminSession} from '../../src/auth/platform-superadmin-session.js';
+import {bootstrapPlatformSuperAdmin,readPlatformSetupNonce} from '../../src/auth/platform-superadmin-bootstrap.ts';
+import {issuePlatformSuperAdminSession,validatePlatformSuperAdminSession} from '../../src/auth/platform-superadmin-session.ts';
 import {activateFirstPlatformFactor} from '../../src/auth/port-p3-first-factor-activation.js';
 
 const clientId='101-fixture.apps.googleusercontent.com';
