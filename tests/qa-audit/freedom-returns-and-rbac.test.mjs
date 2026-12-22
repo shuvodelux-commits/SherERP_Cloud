@@ -15,7 +15,7 @@ import {
   completeOwnerReturnBatch,
   deleteOwnerSalesReturn,
 } from '../../src/db/m03-owner-returns-edits.js';
-import { readOwnerCustomerDetail } from '../../src/db/m03-owner-party-counter.js';
+import { readOwnerCustomerDetail } from '../../src/db/m03-owner-party-counter.ts';
 import { evaluateStaffRouteAccess } from '../../src/auth/m04-staff-rbac-policy.ts';
 
 const EXTRA_MIGRATIONS = [

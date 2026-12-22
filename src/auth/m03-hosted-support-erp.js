@@ -11,7 +11,7 @@ import {
   resolveVerifiedSupportShopScope,
 } from './m03-hosted-support-scope.js';
 import { buildSourceAppShellData } from '../modules/source-app-shell-reader.js';
-import { readCleanOwnerCatalog, readOwnerCatalog } from '../db/m03-owner-catalog-read.js';
+import { readCleanOwnerCatalog, readOwnerCatalog } from '../db/m03-owner-catalog-read.ts';
 import { readOwnerSupplierBootstrap } from '../db/m03-owner-supplier-create.js';
 import {
   readOwnerPurchaseBootstrap,

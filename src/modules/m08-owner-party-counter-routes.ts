@@ -24,7 +24,7 @@ import {
   readOwnerCustomerLedgerStatement,
   readOwnerSupplierLedgerPage,
   readOwnerSupplierLedgerStatement,
-} from '../db/m03-owner-party-counter.js';
+} from '../db/m03-owner-party-counter.ts';
 
 interface PartyCounterWriteResult {
   readonly status?: string;

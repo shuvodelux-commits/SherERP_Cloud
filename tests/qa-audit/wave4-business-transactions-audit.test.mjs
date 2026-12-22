@@ -39,11 +39,11 @@ import {
   receiveOwnerCustomerPayment,
   refundOwnerCustomerAdvance,
   readOwnerCustomerDetail,
-} from '../../src/db/m03-owner-party-counter.js';
+} from '../../src/db/m03-owner-party-counter.ts';
 import {
   createOwnerParty,
   deleteOwnerParty,
-} from '../../src/db/m03-owner-parties-write.js';
+} from '../../src/db/m03-owner-parties-write.ts';
 import {
   readOwnerProductLots,
   readOwnerAllStockLots,

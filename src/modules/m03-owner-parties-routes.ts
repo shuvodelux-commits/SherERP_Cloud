@@ -12,7 +12,7 @@ import type {
 import {
   readOwnerPartyDetail,
   readOwnerPartyRoleLedger,
-} from '../db/m03-owner-parties-read.js';
+} from '../db/m03-owner-parties-read.ts';
 import {
   createOwnerParty,
   updateOwnerParty,
@@ -22,7 +22,7 @@ import {
   deleteOwnerPartyNote,
   setOwnerPartyOpening,
   deleteOwnerParty,
-} from '../db/m03-owner-parties-write.js';
+} from '../db/m03-owner-parties-write.ts';
 
 interface PartyWriteResult {
   readonly status?: string;

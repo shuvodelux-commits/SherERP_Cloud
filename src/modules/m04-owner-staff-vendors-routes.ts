@@ -25,7 +25,7 @@ import {
   setOwnerVendorStatus,
   readOwnerVendorDetail,
   recordOwnerVendorEntry,
-} from '../db/m03-owner-staff-vendors.js';
+} from '../db/m03-owner-staff-vendors.ts';
 import { registerOwnerStaffAuthRoutes } from './m04-owner-staff-auth-routes.ts';
 
 interface StaffVendorsWriteResult {

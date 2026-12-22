@@ -5,12 +5,12 @@ import {
   addOwnerRole,
   readOwnerRolesBootstrap,
   readOwnerUsersBootstrap,
-} from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-staff-vendors.ts';
 import {
   readOwnerCounterBootstrap,
   readOwnerCounterCustomers,
   readOwnerCounterSuppliers,
-} from '../src/db/m03-owner-party-counter.js';
+} from '../src/db/m03-owner-party-counter.ts';
 import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.js';
 import {
   addOwnerExpenseCategory,

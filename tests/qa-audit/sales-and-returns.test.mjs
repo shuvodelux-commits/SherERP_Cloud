@@ -27,7 +27,7 @@ import {
   deleteOwnerCustomer,
   readOwnerCustomerDetail,
   readOwnerCustomerLedgerStatement,
-} from '../../src/db/m03-owner-party-counter.js';
+} from '../../src/db/m03-owner-party-counter.ts';
 import { loadOwnerOperationalSnapshot } from '../../src/db/m03-owner-analytics-snapshot.js';
 
 const EXTRA_MIGRATIONS = [

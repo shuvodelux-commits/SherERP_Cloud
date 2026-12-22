@@ -7,7 +7,7 @@ import { loadShopBootstrapSql } from '../scripts/build-admin-control-deploy.mjs'
 import { bootstrapPoolShopDatabase } from '../src/provisioning/shop-pool-bootstrap.ts';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.ts';
-import { addOwnerRole } from '../src/db/m03-owner-staff-vendors.js';
+import { addOwnerRole } from '../src/db/m03-owner-staff-vendors.ts';
 import { createOwnerProduct } from '../src/db/m03-owner-product-create.js';
 import { createOwnerSupplier } from '../src/db/m03-owner-supplier-create.js';
 import { issueOwnerStaffInvite } from '../src/auth/m04-owner-staff-browser-auth.ts';

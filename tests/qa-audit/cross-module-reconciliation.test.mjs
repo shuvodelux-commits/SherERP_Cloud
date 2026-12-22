@@ -8,16 +8,16 @@ import {
   addOwnerVendor,
   readOwnerVendorDetail,
   recordOwnerVendorEntry,
-} from '../../src/db/m03-owner-staff-vendors.js';
+} from '../../src/db/m03-owner-staff-vendors.ts';
 import { deleteOwnerRecord, readOwnerDeletedRecords } from '../../src/db/m03-owner-delete-engine.js';
 import {
   createOwnerParty,
   setOwnerPartyOpening,
-} from '../../src/db/m03-owner-parties-write.js';
+} from '../../src/db/m03-owner-parties-write.ts';
 import {
   readOwnerPartyDetail,
   readOwnerPartyRoleLedger,
-} from '../../src/db/m03-owner-parties-read.js';
+} from '../../src/db/m03-owner-parties-read.ts';
 import {
   createOwnerWarrantyCase,
   updateOwnerWarrantyCaseStatus,

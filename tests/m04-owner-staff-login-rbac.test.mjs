@@ -9,7 +9,7 @@ import {
   setOwnerRoleStatus,
   setOwnerUserStatus,
   updateOwnerUser,
-} from '../src/db/m03-owner-staff-vendors.js';
+} from '../src/db/m03-owner-staff-vendors.ts';
 import {
   activateOwnerStaffAccount,
   hasStaffModulePermission,

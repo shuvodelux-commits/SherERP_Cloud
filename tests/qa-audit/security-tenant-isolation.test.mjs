@@ -8,7 +8,7 @@ import { postOwnerFullSaleV2, postOwnerFullPurchaseV2 } from '../../src/db/m03-o
 import { addOwnerBankAccount } from '../../src/db/m03-owner-bank-cash.js';
 import { createOwnerCheque } from '../../src/db/m08-owner-cheques.ts';
 import { deleteOwnerRecord } from '../../src/db/m03-owner-delete-engine.js';
-import { createOwnerUser, deleteOwnerUser, addOwnerRole } from '../../src/db/m03-owner-staff-vendors.js';
+import { createOwnerUser, deleteOwnerUser, addOwnerRole } from '../../src/db/m03-owner-staff-vendors.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',

@@ -7,7 +7,7 @@ import ownerWorker from '../src/m03-owner-redemption-worker.js';
 import controlCenterWorker from '../src/m03-platform-control-center-worker.js';
 import { createRealD1Adapter, openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from '../src/auth/session-token.ts';
-import { createOwnerUser, resetOwnerUserPassword } from '../src/db/m03-owner-staff-vendors.js';
+import { createOwnerUser, resetOwnerUserPassword } from '../src/db/m03-owner-staff-vendors.ts';
 import { verifyOwnerStaffPassword } from '../src/auth/m04-owner-staff-browser-auth.ts';
 import {
   evaluateStaffRouteAccess,

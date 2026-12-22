@@ -21,8 +21,8 @@ import type {
   HonoRouteContextLike,
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
-import { readCleanOwnerCatalog } from '../db/m03-owner-catalog-read.js';
-import { readOwnerPartiesDirectory } from '../db/m03-owner-parties-read.js';
+import { readCleanOwnerCatalog } from '../db/m03-owner-catalog-read.ts';
+import { readOwnerPartiesDirectory } from '../db/m03-owner-parties-read.ts';
 import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
 
 export const DELTA_SYNC_FORMAT = 'hisabiq-delta-sync-v1' as const;
@@ -567,9 +567,7 @@ export async function readOwnerDeltaSyncBatch(
           try {
             const hasStockTable = withMvpStock && (await hasTable(shopDb, 'owner_mvp_product_stock'));
             const catalog = await readCleanOwnerCatalog(shopDb, { withMvpStock: hasStockTable });
-            const items = Array.isArray(catalog?.data)
-              ? (catalog.data as Record<string, unknown>[])
-              : [];
+            const items = Array.isArray(catalog?.data) ? catalog.data : [];
             return {
               ok: true,
               data: items.map((p) => ({
@@ -603,17 +601,13 @@ export async function readOwnerDeltaSyncBatch(
           }
           try {
             const dir = await readOwnerPartiesDirectory(shopDb, { includeCustomers });
-            const list = Array.isArray(dir?.parties)
-              ? (dir.parties as Record<string, unknown>[])
-              : [];
+            const list = Array.isArray(dir?.parties) ? dir.parties : [];
             return {
               ok: true,
               data: list.map((p) => {
                 let receivablePaisa = 0;
                 let payablePaisa = 0;
-                const balances = Array.isArray(p.roleBalances)
-                  ? (p.roleBalances as Record<string, unknown>[])
-                  : [];
+                const balances = Array.isArray(p.roleBalances) ? p.roleBalances : [];
                 for (const rb of balances) {
                   receivablePaisa += Number(rb?.receivablePaisa || 0);
                   payablePaisa += Number(rb?.payablePaisa || 0);

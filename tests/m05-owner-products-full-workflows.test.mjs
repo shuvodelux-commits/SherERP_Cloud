@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openRealOwnerShopDb } from './fixtures/m03-owner-real-sqlite-harness.mjs';
-import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.js';
+import { readCleanOwnerCatalog } from '../src/db/m03-owner-catalog-read.ts';
 import {
   createOwnerProductWithMetadata,
   updateOwnerProduct,
@@ -1094,7 +1094,7 @@ test('Workflow 8: Duplicate product flow, Inactive/Active preservation & multi-u
 
 test('T3 RED/GREEN: replay recovers opening stock without clobbering metadata, adjustOwnerProductStock is single-batch atomic, updateOwnerProduct CAS guards concurrent stock changes, and Stock History includes returns & vendor movements', async () => {
   const { createOwnerProduct } = await import('../src/db/m03-owner-product-create.js');
-  const { addOwnerVendor, recordOwnerVendorEntry } = await import('../src/db/m03-owner-staff-vendors.js');
+  const { addOwnerVendor, recordOwnerVendorEntry } = await import('../src/db/m03-owner-staff-vendors.ts');
   const h = await openRealOwnerShopDb();
   const TODAY = new Date(Date.now() + 21_600_000).toISOString().slice(0, 10);
   try {
@@ -1260,7 +1260,7 @@ test('T3 RED/GREEN: replay recovers opening stock without clobbering metadata, a
 });
 
 test('T12 RED/GREEN: readOwnerStockHistory filters productId in SQL before LIMIT 300 on returns and vendor ledger', async () => {
-  const { addOwnerVendor } = await import('../src/db/m03-owner-staff-vendors.js');
+  const { addOwnerVendor } = await import('../src/db/m03-owner-staff-vendors.ts');
   const h = await openRealOwnerShopDb();
   try {
     h.seedProduct({ productId: 'PRD-000001', name: 'Target SKU', unit: 'Bag' });
