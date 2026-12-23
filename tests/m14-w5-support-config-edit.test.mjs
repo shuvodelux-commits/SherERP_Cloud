@@ -19,6 +19,7 @@ import {
   createSaasSupportRequest,
   startSaasSupportSession,
   endSaasSupportSession,
+  listSaasSupportSessions,
 } from '../src/db/m14-saas-support.ts';
 import {
   TABLE_PREFERENCES_V1_KEY,
@@ -1141,7 +1142,36 @@ test('M14-W5 Rebuild-1 Blocking #1: Cross-surface TOTP anti-replay across config
     assert.equal(crossSurfaceOverride.status, 'totp-denied', 'Replaying config/update TOTP step on override start must fail');
     assert.equal(crossSurfaceOverride.code, 'TOTP_CODE_REPLAYED');
 
-    // (b) Concurrent cross-surface race on next step S+1 allows AT MOST ONE winner
+    // CRITICAL rebuild-2 invariant: denied replay MUST leave ZERO phantom override sessions or events in Control D1!
+    const phantomSessionsAfterA = fx.controlSqlite
+      .prepare("SELECT session_id FROM saas_support_sessions WHERE access_mode = 'SUPER_ADMIN_TOTP_OVERRIDE'")
+      .all();
+    assert.equal(
+      phantomSessionsAfterA.length,
+      0,
+      `Denied override replay must commit 0 SUPER_ADMIN_TOTP_OVERRIDE rows, found ${phantomSessionsAfterA.length}`,
+    );
+    const phantomEventsAfterA = fx.controlSqlite
+      .prepare('SELECT event_id FROM saas_support_session_events WHERE owner_visible = 0')
+      .all();
+    assert.equal(
+      phantomEventsAfterA.length,
+      0,
+      `Denied override replay must commit 0 hidden support session events, found ${phantomEventsAfterA.length}`,
+    );
+    const listedAfterA = await listSaasSupportSessions(fx.controlDb, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      activeOnly: true,
+      nowMs: step1Ms + 1_000,
+    });
+    assert.equal(listedAfterA.status, 'ok');
+    assert.equal(
+      listedAfterA.sessions.filter((s) => s.accessMode === 'SUPER_ADMIN_TOTP_OVERRIDE').length,
+      0,
+      'listSaasSupportSessions must NOT return any phantom SUPER_ADMIN_TOTP_OVERRIDE session',
+    );
+
+    // (b) Concurrent cross-surface race on next step S+1 allows AT MOST ONE winner AND zero phantom rows for the loser
     const step2Ms = baseMs + 30_000;
     const code2 = await generateTotpCode(TEST_TOTP_SECRET, step2Ms);
     const [raceUpd, raceOverride] = await Promise.all([
@@ -1170,13 +1200,80 @@ test('M14-W5 Rebuild-1 Blocking #1: Cross-surface TOTP anti-replay across config
     assert.equal(losers[0].status, 'totp-denied');
     assert.equal(losers[0].code, 'TOTP_CODE_REPLAYED');
 
-    // (c) Replaying the login session's platform_admin_sessions.otp_step MUST fail on BOTH config/update and override start!
-    const step3Ms = baseMs + 60_000;
+    const expectedOverridesAfterB = raceOverride.status === 'started' ? 1 : 0;
+    const overrideRowsAfterB = fx.controlSqlite
+      .prepare("SELECT session_id FROM saas_support_sessions WHERE access_mode = 'SUPER_ADMIN_TOTP_OVERRIDE'")
+      .all();
+    assert.equal(
+      overrideRowsAfterB.length,
+      expectedOverridesAfterB,
+      `Concurrent race loser must not commit a phantom override session (expected ${expectedOverridesAfterB}, got ${overrideRowsAfterB.length})`,
+    );
+    const hiddenEventsAfterB = fx.controlSqlite
+      .prepare('SELECT event_id FROM saas_support_session_events WHERE owner_visible = 0')
+      .all();
+    assert.equal(
+      hiddenEventsAfterB.length,
+      expectedOverridesAfterB,
+      `Concurrent race loser must not commit a phantom hidden session event (expected ${expectedOverridesAfterB}, got ${hiddenEventsAfterB.length})`,
+    );
+    if (raceUpd.status !== 'updated') {
+      assert.equal(
+        fx.pool01Sqlite.prepare('SELECT value FROM settings WHERE key = ?').get('Language'),
+        undefined,
+        'Concurrent race losing config/update must not write Shop D1',
+      );
+    }
+
+    // (c) Reverse direction: override start succeeds at step S+2 -> replaying SAME step S+2 on config/update MUST fail with ZERO Shop D1 write and ZERO SUPPORT_CONFIG_EDIT audit row
+    const stepReverseMs = baseMs + 60_000;
+    const codeReverse = await generateTotpCode(TEST_TOTP_SECRET, stepReverseMs);
+    const revOverride = await startSaasSupportSession(fx.controlDb, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      overrideMode: true,
+      totpCode: codeReverse,
+      reason: 'Reverse-direction override start at step S+2',
+      env: fx.baseEnv,
+      nowMs: stepReverseMs,
+    });
+    assert.equal(revOverride.status, 'started');
+
+    const configEditsBeforeRev = fx.controlSqlite
+      .prepare("SELECT COUNT(*) AS n FROM saas_audit_log WHERE action = 'SUPPORT_CONFIG_EDIT'")
+      .get().n;
+    const revConfigReplay = await updateSupportSafeConfig(fx.baseEnv, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      sessionId: revOverride.session.sessionId,
+      configKey: 'Shop Phone',
+      value: '01700000000',
+      reason: 'Attempting reverse replay of override step S+2 on config/update',
+      totpCode: codeReverse,
+      nowMs: stepReverseMs + 1_000,
+    });
+    assert.equal(revConfigReplay.status, 'totp-denied');
+    assert.equal(revConfigReplay.code, 'TOTP_CODE_REPLAYED');
+    assert.equal(
+      fx.pool01Sqlite.prepare('SELECT value FROM settings WHERE key = ?').get('Shop Phone'),
+      undefined,
+      'Denied reverse replay must NOT mutate Shop D1 settings',
+    );
+    assert.equal(
+      fx.controlSqlite.prepare("SELECT COUNT(*) AS n FROM saas_audit_log WHERE action = 'SUPPORT_CONFIG_EDIT'").get().n,
+      configEditsBeforeRev,
+      'Denied reverse replay must NOT commit a SUPPORT_CONFIG_EDIT audit row',
+    );
+
+    // (d) Replaying the login session's platform_admin_sessions.otp_step MUST fail on BOTH config/update and override start with ZERO phantom rows!
+    const step3Ms = baseMs + 90_000;
     const step3 = Math.floor(step3Ms / 30_000);
     const code3 = await generateTotpCode(TEST_TOTP_SECRET, step3Ms);
     fx.controlSqlite
       .prepare('UPDATE platform_admin_sessions SET otp_step = ? WHERE singleton = 1')
       .run(step3);
+
+    const overrideCountBeforeD = fx.controlSqlite
+      .prepare("SELECT COUNT(*) AS n FROM saas_support_sessions WHERE access_mode = 'SUPER_ADMIN_TOTP_OVERRIDE'")
+      .get().n;
 
     const loginReplayUpd = await updateSupportSafeConfig(fx.baseEnv, fx.adminToken, {
       shopId: fx.shopA.shopId,
@@ -1200,6 +1297,13 @@ test('M14-W5 Rebuild-1 Blocking #1: Cross-surface TOTP anti-replay across config
     });
     assert.equal(loginReplayOverride.status, 'totp-denied', 'Replaying login otp_step on override start must fail');
     assert.equal(loginReplayOverride.code, 'TOTP_CODE_REPLAYED');
+    assert.equal(
+      fx.controlSqlite
+        .prepare("SELECT COUNT(*) AS n FROM saas_support_sessions WHERE access_mode = 'SUPER_ADMIN_TOTP_OVERRIDE'")
+        .get().n,
+      overrideCountBeforeD,
+      'Denied login otp_step replay on override start must commit 0 phantom sessions',
+    );
   } finally {
     fx.close();
   }

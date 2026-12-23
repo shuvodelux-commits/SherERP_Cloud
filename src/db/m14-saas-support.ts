@@ -442,17 +442,38 @@ export async function startSaasSupportSession(
             )
             SELECT ?, ?, NULL, 'SUPER_ADMIN_TOTP_OVERRIDE', 0, f.subject, ?, ?, ?, ?, ?, ?, 0, NULL
             ${CURRENT_PLATFORM_ADMIN_FROM}
-              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+              AND EXISTS(
+                SELECT 1 FROM saas_audit_log
+                WHERE id = ? AND action = 'SUPPORT_OVERRIDE_START' AND target_id = ?
+              )
             RETURNING session_id
           `)
-          .bind(sessionId, shopId, h, cleanReason, matchedStep, ts, expiresAtMs, maxExpiresAtMs, h, overrideAuditId),
+          .bind(
+            sessionId,
+            shopId,
+            h,
+            cleanReason,
+            matchedStep,
+            ts,
+            expiresAtMs,
+            maxExpiresAtMs,
+            h,
+            overrideAuditId,
+            sessionId,
+          ),
         db
           .prepare(`
             INSERT INTO saas_support_session_events(
               event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
             )
             SELECT ?, ?, ?, 'START', 0, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+              AND EXISTS(
+                SELECT 1 FROM saas_audit_log
+                WHERE id = ? AND action = 'SUPPORT_OVERRIDE_START' AND target_id = ?
+              )
+              AND EXISTS(
+                SELECT 1 FROM saas_support_sessions WHERE session_id = ?
+              )
           `)
           .bind(
             eventId,
@@ -462,6 +483,8 @@ export async function startSaasSupportSession(
             ts,
             h,
             overrideAuditId,
+            sessionId,
+            sessionId,
           ),
       ]);
     } catch (err: unknown) {
