@@ -564,9 +564,10 @@ test('M14-W3 Playwright Chromium: hardened CSP zero-error render, live flows/mod
     'Expected TOTP emergency override API call',
   );
 
-  // 7. Verify secondary W6 Coming Soon page renders cleanly with zero fake seed data
-  await page.click('a[href="#/saas/tickets"]');
-  await page.waitForSelector('text=Coming in M14-W6');
+  // 7. Verify remaining W7 Coming Soon page renders cleanly with zero fake seed data
+  // (W6 secondary ops routes like /saas/tickets are now live Control D1 modules.)
+  await page.click('a[href="#/saas/team"]');
+  await page.waitForSelector('text=Coming in M14-W7');
 
   // 8. Responsive sweep across 1024 / 768 / 390 / 320px (Light + Dark) with strict zero-overflow check
   await page.click('a[href="#/saas/tenants"]');

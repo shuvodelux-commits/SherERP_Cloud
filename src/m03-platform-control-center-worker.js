@@ -20,6 +20,10 @@ import {
   PLATFORM_SUPPORT_CONFIG_ROUTES,
   registerPlatformSupportConfigRoutes,
 } from './modules/m14-platform-support-config-routes.ts';
+import {
+  PLATFORM_OPS_ROUTES,
+  registerPlatformOpsRoutes,
+} from './modules/m14-platform-ops-routes.ts';
 import { hostedSupportEnabled } from './auth/m03-hosted-support-scope.ts';
 
 const CONTROL_ROUTES = new Set([
@@ -38,6 +42,7 @@ const CONTROL_ROUTES = new Set([
   '/api/platform/shops/feature-grants/set',
   ...PLATFORM_SAAS_ROUTES,
   ...PLATFORM_SUPPORT_CONFIG_ROUTES,
+  ...PLATFORM_OPS_ROUTES,
 ]);
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -127,6 +132,7 @@ const limitBody = bodyLimit({
 registerPlatformSignupAdminRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformSaasRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformSupportConfigRoutes(controlApp, { limitIngress, limitBody });
+registerPlatformOpsRoutes(controlApp, { limitIngress, limitBody });
 
 export default {
   async fetch(request, env, ctx) {
