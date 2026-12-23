@@ -245,6 +245,8 @@ function signedIn(c){
   const invitationShop=!gmailMode&&c.env.PLATFORM_OWNER_INVITATION_ENABLED==='true'?pilotShopConfiguration(c.env):null;
   return c.json({
     role:'PlatformSuperAdmin',
+    ...(c.env.PLATFORM_SAAS_CONTROL_ENABLED==='true'
+      ?{saasControlEnabled:true}:{}),
     ...(localProvisioningEnabled(c.env)
       ?{localProvisioningEnabled:true}:{}),
     ...(hostedShopServiceEnabled(c.env)

@@ -1,6 +1,9 @@
-const panels=[...document.querySelectorAll('main > section')];
+const panels=[...(document.querySelectorAll('section[data-auth-panel]').length
+  ?document.querySelectorAll('section[data-auth-panel]')
+  :document.querySelectorAll('main > section'))];
 const byId=id=>document.getElementById(id);
 const status=byId('status');
+const openControlCenter=byId('open-control-center');
 const mount=byId('google-button');
 const ticket=byId('setup-ticket');
 const code=byId('auth-code');
@@ -429,7 +432,14 @@ async function restoreLocalSetup(draft,view){
   }
 }
 
-function showSignedIn(session){
+function showSignedIn(session,options){
+  const controlEnabled=session.saasControlEnabled===true;
+  if(openControlCenter)openControlCenter.hidden=!controlEnabled;
+  if(controlEnabled&&window.location.hash!=='#security'&&options?.stayOnPage!==true){
+    status.textContent='Opening HisabIQ Control Center…';
+    window.location.replace('/control');
+    return;
+  }
   const view=show('signed-in');
   // Reuse the original Create/Resume form for either local rehearsal or the
   // strictly service-bound hosted provisioner. No second UI is necessary.
@@ -820,7 +830,7 @@ byId('recovery-confirm-form').addEventListener('submit',async event=>{
     if(result.recoveryCompleted!==true)throw new Error('Recovery incomplete');
     const session=await api('/auth/session','GET');
     if(session.role!=='PlatformSuperAdmin')throw new Error('Session unavailable');
-    showSignedIn(session);
+    showSignedIn(session,{stayOnPage:true});
     showRecoveryCodes(result.codes);
     status.textContent='Authenticator replaced. Save the new recovery codes securely before leaving this page.';
   }catch{
