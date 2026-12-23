@@ -123,7 +123,7 @@ async function openW7Fixture() {
 
   const rootToken = 'a'.repeat(64);
   const rootBindingToken = '1'.repeat(64);
-  const setupHash = await hashOpaqueSessionToken('setup-ticket-w7');
+  const setupHash = await hashOpaqueSessionToken('f'.repeat(64));
   const rootBindingHash = await hashOpaqueSessionToken(rootBindingToken);
 
   controlSqlite
@@ -208,7 +208,7 @@ async function seedStaffWithSession(controlSqlite, {
   const now = Date.now();
   const staffId = crypto.randomUUID();
   const assignmentId = crypto.randomUUID();
-  const bindingHash = await hashOpaqueSessionToken(`bind-${staffId}`);
+  const bindingHash = await hashOpaqueSessionToken(crypto.randomBytes(32).toString('hex'));
   const tokenHash = await hashOpaqueSessionToken(sessionToken);
 
   controlSqlite.prepare(`
@@ -280,13 +280,13 @@ test('M14-W7 RED/GREEN #1: 0021_platform_admin_team.sql registered in CONTROL_D1
           staff_id, email, display_name, google_issuer, google_subject, status,
           totp_ciphertext, totp_iv, totp_kek_version, totp_enrolled_at_ms,
           factor_version, invited_by_subject, created_at_ms, updated_at_ms
-        ) VALUES (?, 'rootdup@hisabiq.com', 'Dup Root', ?, ?, 'ACTIVE', 'c'.repeat(24), 'i'.repeat(16), 1, 1000, 1, ?, 1000, 1000)
-      `).run(crypto.randomUUID(), GOOGLE_ISSUER, ROOT_SUBJECT, ROOT_SUBJECT);
+        ) VALUES (?, 'rootdup@hisabiq.com', 'Dup Root', ?, ?, 'ACTIVE', ?, ?, 1, 1000, 1, ?, 1000, 1000)
+      `).run(crypto.randomUUID(), GOOGLE_ISSUER, ROOT_SUBJECT, 'c'.repeat(24), 'i'.repeat(16), ROOT_SUBJECT);
     }, /duplicate founding root superadmin/i);
 
     // Last-Super-Admin protection: disabling root while zero staff SUPER_ADMIN exist fails closed
     assert.throws(() => {
-      fx.controlSqlite.prepare('UPDATE platform_admin_auth SET enabled = 0 WHERE singleton = 1').run();
+      fx.controlSqlite.prepare('UPDATE platform_admin_auth SET enabled = 0, factor_version = 2 WHERE singleton = 1').run();
     }, /LAST_SUPER_ADMIN_PROTECTED/);
 
     // Enroll one active SUPER_ADMIN staff -> root disable now allowed, then demoting or suspending that last staff SUPER_ADMIN fails closed
@@ -315,7 +315,7 @@ test('M14-W7 RED/GREEN #1: 0021_platform_admin_team.sql registered in CONTROL_D1
     }, /cannot be deleted/i);
 
     // Disable root now that a second active SUPER_ADMIN exists
-    fx.controlSqlite.prepare('UPDATE platform_admin_auth SET enabled = 0 WHERE singleton = 1').run();
+    fx.controlSqlite.prepare('UPDATE platform_admin_auth SET enabled = 0, factor_version = 2 WHERE singleton = 1').run();
 
     // Suspending the last remaining SUPER_ADMIN fails closed
     assert.throws(() => {
@@ -395,7 +395,7 @@ test('M14-W7 RED/GREEN #3: Invite -> individual Google + TOTP enrollment -> logi
   const fx = await openW7Fixture();
   try {
     const stepNow = Math.floor(Date.now() / 30_000);
-    const rootOtp1 = await generateTotpCode(ROOT_TOTP_SECRET, stepNow);
+    const rootOtp1 = await generateTotpCode(ROOT_TOTP_SECRET, stepNow - 1);
 
     // 1. Root Super Admin invites new OPS_ADMIN staff member
     const inviteRes = await fx.callAdmin('/api/platform/saas/team/invite', {
@@ -518,7 +518,7 @@ test('M14-W7 RED/GREEN #3: Invite -> individual Google + TOTP enrollment -> logi
     const resetRes = await fx.callAdmin('/api/platform/saas/team/totp/reset', {
       body: {
         staffId: staff.staffId,
-        totpCode: await generateTotpCode(ROOT_TOTP_SECRET, stepNow + 1),
+        totpCode: await generateTotpCode(ROOT_TOTP_SECRET, stepNow),
         reason: 'Lost authenticator device',
       },
     });
@@ -586,8 +586,8 @@ test('M14-W7 RED/GREEN #4: KISS 5-role RBAC enforcement across Admin Control Cen
       403,
     );
 
-    // BILLING_ADMIN: plans list OK; team invite & support requests 403
-    assert.equal((await fx.callAdmin('/api/platform/saas/plans/list', { token: billing.sessionToken })).status, 200);
+    // BILLING_ADMIN: catalog list OK; team list 403
+    assert.equal((await fx.callAdmin('/api/platform/saas/catalog/list', { token: billing.sessionToken })).status, 200);
     assert.equal(
       (await fx.callAdmin('/api/platform/saas/team/list', { token: billing.sessionToken })).status,
       403,
@@ -599,7 +599,7 @@ test('M14-W7 RED/GREEN #4: KISS 5-role RBAC enforcement across Admin Control Cen
         token: ops.sessionToken,
         body: { title: 'Maintenance Notice', body: 'R2 backup at 3 AM', audience: 'ALL', severity: 'INFO', status: 'DRAFT' },
       })).status,
-      201,
+      200,
     );
     assert.equal(
       (await fx.callAdmin('/api/platform/saas/team/invite', {

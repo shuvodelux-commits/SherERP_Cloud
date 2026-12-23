@@ -78,9 +78,9 @@ function roleTone(role: PlatformStaffRoleCode): StatusTone {
 }
 
 const btnPrimary =
-  'inline-flex min-h-9 items-center justify-center rounded-lg bg-ink px-3.5 py-2 text-xs font-semibold text-surface transition-opacity hover:opacity-90 disabled:opacity-50';
+  'inline-flex min-h-9 items-center justify-center rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-700 disabled:opacity-50';
 const btnSecondary =
-  'inline-flex min-h-9 items-center justify-center rounded-lg border border-ink-200 bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-ink-50 disabled:opacity-50';
+  'inline-flex min-h-9 items-center justify-center rounded-lg border border-ink-200 bg-card px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-ink-50 disabled:opacity-50';
 const btnDanger =
   'inline-flex min-h-9 items-center justify-center rounded-lg bg-danger px-3.5 py-2 text-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50';
 
@@ -126,7 +126,7 @@ export function TeamRolesPage() {
       limit: 100,
     });
     if (!res.ok || !res.data) {
-      setErrorMsg(res.message || 'Unable to load platform team directory.');
+      setErrorMsg(res.error || 'Unable to load platform team directory.');
       setStaff([]);
     } else {
       setStaff(res.data.staff || []);
@@ -158,7 +158,7 @@ export function TeamRolesPage() {
     });
     setInviteSubmitting(false);
     if (!res.ok || !res.data) {
-      setErrorMsg(res.message || 'Failed to invite operator.');
+      setErrorMsg(res.error || 'Failed to invite operator.');
       return;
     }
     setShowInvite(false);
@@ -202,7 +202,7 @@ export function TeamRolesPage() {
       });
       setActionSubmitting(false);
       if (!res.ok) {
-        setErrorMsg(res.message || 'Failed to update role.');
+        setErrorMsg(res.error || 'Failed to update role.');
         return;
       }
       setNoticeMsg(`Updated ${activeAction.member.displayName} to ${targetRole}.`);
@@ -215,7 +215,7 @@ export function TeamRolesPage() {
       });
       setActionSubmitting(false);
       if (!res.ok) {
-        setErrorMsg(res.message || 'Failed to update operator status.');
+        setErrorMsg(res.error || 'Failed to update operator status.');
         return;
       }
       setNoticeMsg(`Set ${activeAction.member.displayName} status to ${targetStatus}.`);
@@ -227,7 +227,7 @@ export function TeamRolesPage() {
       });
       setActionSubmitting(false);
       if (!res.ok || !res.data) {
-        setErrorMsg(res.message || 'Failed to reset staff TOTP.');
+        setErrorMsg(res.error || 'Failed to reset staff TOTP.');
         return;
       }
       setCopiedToken(false);
@@ -247,7 +247,7 @@ export function TeamRolesPage() {
       });
       setActionSubmitting(false);
       if (!res.ok || !res.data) {
-        setErrorMsg(res.message || 'Failed to revoke sessions.');
+        setErrorMsg(res.error || 'Failed to revoke sessions.');
         return;
       }
       setNoticeMsg(
@@ -330,7 +330,7 @@ export function TeamRolesPage() {
       )}
 
       {oneTimeToken && (
-        <Card className="border-brand/40 bg-ink-50 p-4">
+        <Card className="border-teal-600/40 bg-teal-50/40 dark:bg-teal-950/30 p-4">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 space-y-1">
               <div className="text-xs font-semibold text-ink">{oneTimeToken.title}</div>
@@ -338,7 +338,7 @@ export function TeamRolesPage() {
                 Share this single-use token securely with <span className="font-medium text-ink">{oneTimeToken.email}</span>.
                 It is displayed once and expires at {formatAdminDateTime(oneTimeToken.expiresAtMs)}.
               </p>
-              <div className="mt-1.5 overflow-x-auto rounded border border-ink-200 bg-surface px-2.5 py-1.5 font-mono text-xs text-ink">
+              <div className="mt-1.5 overflow-x-auto rounded border border-ink-200 bg-card px-2.5 py-1.5 font-mono text-xs text-ink">
                 {oneTimeToken.inviteToken}
               </div>
             </div>
@@ -494,7 +494,7 @@ export function TeamRolesPage() {
           {PLATFORM_ROLE_DEFINITIONS.map((role) => (
             <div
               key={role.code}
-              className="rounded-lg border border-ink-200 bg-surface p-3 space-y-2"
+              className="rounded-lg border border-ink-200 bg-card p-3 space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <div>

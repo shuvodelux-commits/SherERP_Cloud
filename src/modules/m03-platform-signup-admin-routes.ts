@@ -19,6 +19,7 @@ import type {
   PlatformAdminRouteInstallerDeps,
 } from '../types/worker-env.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.ts';
+import { resolvePlatformAdminPrincipal } from '../auth/platform-staff-auth.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import {
   approveBusinessSignup,
@@ -119,6 +120,11 @@ export function registerPlatformSignupAdminRoutes(
     token: string | undefined,
   ): Promise<boolean> {
     if (typeof env?.CONTROL_DB?.prepare !== 'function' || !token) return false;
+    const staffAuthEnabled = (env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown })?.PLATFORM_STAFF_AUTH_ENABLED === 'true';
+    if (staffAuthEnabled) {
+      const principal = await resolvePlatformAdminPrincipal(env.CONTROL_DB, token, true);
+      return Boolean(principal);
+    }
     const hash = await hashOpaqueSessionToken(token);
     if (!hash) return false;
     const row = await env.CONTROL_DB.prepare(`SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();

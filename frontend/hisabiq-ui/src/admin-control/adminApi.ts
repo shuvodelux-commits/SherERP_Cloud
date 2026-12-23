@@ -20,9 +20,13 @@ export interface ApiReply<T> {
 }
 
 export interface PlatformAdminSession {
+  readonly authenticated?: boolean;
   readonly role?: string;
   readonly subject?: string;
+  readonly displayName?: string;
   readonly email?: string;
+  readonly isRootSuperAdmin?: boolean;
+  readonly permissions?: readonly string[];
   readonly supportDiagnosticsEnabled?: boolean;
 }
 

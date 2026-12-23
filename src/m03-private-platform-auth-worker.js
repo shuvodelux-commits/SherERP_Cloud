@@ -12,6 +12,10 @@ import {
   issuePlatformSuperAdminSession,revokePlatformSuperAdminSession,signOutPlatformBrowser,
   validatePlatformSuperAdminSession,
 } from './auth/platform-superadmin-session.ts';
+import {
+  resolvePlatformAdminPrincipal,
+  revokePlatformStaffSessionByToken,
+} from './auth/platform-staff-auth.ts';
 import {createOpaqueSessionToken,hashOpaqueSessionToken} from './auth/session-token.ts';
 import {PLATFORM_ADMIN_TRUSTED_SESSION_SECONDS} from './auth/platform-admin-trusted-session.ts';
 import {reservePlatformShop} from './auth/platform-shop-reservations.ts';
@@ -331,14 +335,45 @@ app.post('/api/platform/auth/recovery/finish',limitIngress,limitBody,async c=>{
 });
 
 app.get('/api/platform/auth/session',limitIngress,async c=>{
-  const session=await validatePlatformSuperAdminSession(c.env.CONTROL_DB,getCookie(c,SESSION_COOKIE));
+  const token=getCookie(c,SESSION_COOKIE);
+  if(c.env.PLATFORM_STAFF_AUTH_ENABLED==='true'){
+    const principal=await resolvePlatformAdminPrincipal(c.env.CONTROL_DB,token,true);
+    if(!principal)return denied(c);
+    if(!principal.isRootSuperAdmin){
+      const canSupport=principal.role==='SUPER_ADMIN'||principal.role==='OPS_ADMIN'||principal.role==='SUPPORT_AGENT';
+      return c.json({
+        authenticated:true,
+        role:principal.role,
+        permissions:principal.permissions,
+        displayName:principal.displayName,
+        email:principal.email,
+        subject:principal.subject,
+        isRootSuperAdmin:false,
+        ...(canSupport&&(localSupportEnvironment(c.env)||c.env.PLATFORM_HOSTED_SUPPORT_READY==='true')
+          ?{supportDiagnosticsEnabled:true}:{}),
+      });
+    }
+    const base=signedIn(c);
+    const body=await base.json();
+    return c.json({
+      ...body,
+      authenticated:true,
+      isRootSuperAdmin:true,
+      permissions:principal.permissions,
+      displayName:principal.displayName,
+      subject:principal.subject,
+    });
+  }
+  const session=await validatePlatformSuperAdminSession(c.env.CONTROL_DB,token);
   return session?signedIn(c):denied(c);
 });
 
 app.post('/api/platform/auth/logout',limitIngress,async c=>{
+  const token=getCookie(c,SESSION_COOKIE);
   await signOutPlatformBrowser(c.env.CONTROL_DB,{
-    sessionToken:getCookie(c,SESSION_COOKIE),browserToken:getCookie(c,CHALLENGE_COOKIE),
+    sessionToken:token,browserToken:getCookie(c,CHALLENGE_COOKIE),
   });
+  await revokePlatformStaffSessionByToken(c.env.CONTROL_DB,token);
   setCookie(c,SESSION_COOKIE,'',{...COOKIE,maxAge:0});
   setCookie(c,CHALLENGE_COOKIE,'',{...COOKIE,maxAge:0});
   return c.json({signedOut:true});

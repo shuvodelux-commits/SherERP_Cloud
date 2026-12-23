@@ -2,7 +2,7 @@
  * M14-W7: Admin Control Center Team & Roles HTTP Client (`/api/platform/saas/team/*`).
  * Zero URL query parameters; same-origin HttpOnly platform session cookie; no-store cache.
  */
-import type { AdminFetchOptions, AdminReply } from './adminApi';
+import type { AdminFetchOptions, ApiReply } from './adminApi';
 
 export type PlatformStaffRoleCode =
   | 'SUPER_ADMIN'
@@ -119,13 +119,14 @@ async function teamPost<T>(
   path: string,
   body: Record<string, unknown> = {},
   { fetchImpl = globalThis.fetch }: AdminFetchOptions = {},
-): Promise<AdminReply<T>> {
+): Promise<ApiReply<T>> {
   if (path.includes('?')) {
     return {
       ok: false,
       status: 400,
+      data: null,
       code: 'QUERY_STRING_FORBIDDEN',
-      message: 'Query strings are forbidden on Control Center endpoints.',
+      error: 'Query strings are forbidden on Control Center endpoints.',
     };
   }
   try {
@@ -147,8 +148,9 @@ async function teamPost<T>(
       return {
         ok: false,
         status: res.status,
+        data: null,
         code: typeof parsed?.code === 'string' ? parsed.code : undefined,
-        message:
+        error:
           typeof parsed?.message === 'string'
             ? parsed.message
             : typeof parsed?.error === 'string'
@@ -161,7 +163,8 @@ async function teamPost<T>(
     return {
       ok: false,
       status: 0,
-      message: err instanceof Error ? err.message : 'Network error',
+      data: null,
+      error: err instanceof Error ? err.message : 'Network error',
     };
   }
 }
@@ -174,7 +177,7 @@ export function fetchPlatformTeam(
     readonly limit?: number;
   } = {},
   options?: AdminFetchOptions,
-): Promise<AdminReply<PlatformTeamListResponse>> {
+): Promise<ApiReply<PlatformTeamListResponse>> {
   const payload: Record<string, unknown> = {};
   if (filters.status && filters.status !== 'ALL') payload.status = filters.status;
   if (filters.roleCode && filters.roleCode !== 'ALL') payload.roleCode = filters.roleCode;
@@ -191,7 +194,7 @@ export function invitePlatformStaff(
     readonly totpCode: string;
   },
   options?: AdminFetchOptions,
-): Promise<AdminReply<InvitePlatformStaffResponse>> {
+): Promise<ApiReply<InvitePlatformStaffResponse>> {
   return teamPost<InvitePlatformStaffResponse>(
     '/api/platform/saas/team/invite',
     {
@@ -212,7 +215,7 @@ export function updatePlatformStaffRole(
     readonly reason: string;
   },
   options?: AdminFetchOptions,
-): Promise<AdminReply<UpdatePlatformStaffResponse>> {
+): Promise<ApiReply<UpdatePlatformStaffResponse>> {
   return teamPost<UpdatePlatformStaffResponse>(
     '/api/platform/saas/team/role/update',
     {
@@ -233,7 +236,7 @@ export function updatePlatformStaffStatus(
     readonly reason: string;
   },
   options?: AdminFetchOptions,
-): Promise<AdminReply<UpdatePlatformStaffResponse>> {
+): Promise<ApiReply<UpdatePlatformStaffResponse>> {
   return teamPost<UpdatePlatformStaffResponse>(
     '/api/platform/saas/team/status/update',
     {
@@ -253,7 +256,7 @@ export function resetPlatformStaffTotp(
     readonly reason: string;
   },
   options?: AdminFetchOptions,
-): Promise<AdminReply<ResetStaffTotpResponse>> {
+): Promise<ApiReply<ResetStaffTotpResponse>> {
   return teamPost<ResetStaffTotpResponse>(
     '/api/platform/saas/team/totp/reset',
     {
@@ -271,7 +274,7 @@ export function revokePlatformStaffSessions(
     readonly reason?: string;
   },
   options?: AdminFetchOptions,
-): Promise<AdminReply<RevokeStaffSessionsResponse>> {
+): Promise<ApiReply<RevokeStaffSessionsResponse>> {
   return teamPost<RevokeStaffSessionsResponse>(
     '/api/platform/saas/team/sessions/revoke',
     {

@@ -19,6 +19,7 @@ import type {
   PlatformAdminRouteInstallerDeps,
 } from '../types/worker-env.js';
 import { PLATFORM_SESSION_COOKIE } from './m03-platform-signup-admin-routes.ts';
+import { requireRolePermission } from './m14-platform-team-routes.ts';
 import { requirePlatformSaasAdmin } from '../db/m14-saas-commerce.ts';
 import {
   SUPPORT_FINANCIAL_OR_DELETE_ERROR_MESSAGE,
@@ -144,6 +145,13 @@ export function registerPlatformSupportConfigRoutes(
 
   app.post('/api/platform/saas/support/config/read', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    if ((c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)?.PLATFORM_STAFF_AUTH_ENABLED === 'true') {
+      const check = await requireRolePermission(c.env?.CONTROL_DB, readToken(c), true, 'support.config_edit');
+      if (!check.ok) {
+        c.header('Cache-Control', 'no-store');
+        return c.json({ error: check.message, code: check.code }, check.status);
+      }
+    }
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = await readSupportSafeConfig(c.env, readToken(c), {
@@ -156,6 +164,13 @@ export function registerPlatformSupportConfigRoutes(
 
   app.post('/api/platform/saas/support/config/update', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    if ((c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)?.PLATFORM_STAFF_AUTH_ENABLED === 'true') {
+      const check = await requireRolePermission(c.env?.CONTROL_DB, readToken(c), true, 'support.config_edit');
+      if (!check.ok) {
+        c.header('Cache-Control', 'no-store');
+        return c.json({ error: check.message, code: check.code }, check.status);
+      }
+    }
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = await updateSupportSafeConfig(c.env, readToken(c), {

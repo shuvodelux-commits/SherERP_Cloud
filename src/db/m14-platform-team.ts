@@ -561,7 +561,10 @@ export async function invitePlatformStaff(
     invitedBy: principal.subject,
   });
 
-  let batchRes: D1QueryResultLike[];
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
+  let batchRes: readonly D1QueryResultLike[];
   try {
     batchRes = await db.batch<D1QueryResultLike>([
       buildStepUpAuditStatement(db, {
@@ -897,6 +900,9 @@ export async function completeStaffEnrollment(
     email: invite.email,
   });
 
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
   try {
     const batchRes = await db.batch<D1QueryResultLike>([
       db
@@ -1071,7 +1077,10 @@ export async function issuePlatformStaffSession(
   }
   const expiresAtMs = nowMs + STAFF_SESSION_MS;
 
-  let batchRes: D1QueryResultLike[];
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
+  let batchRes: readonly D1QueryResultLike[];
   try {
     batchRes = await db.batch<D1QueryResultLike>([
       db
@@ -1200,6 +1209,9 @@ export async function updatePlatformStaffRole(
     totpOtpStep: totpCheck.matchedStep,
   });
 
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
   try {
     const batchRes = await db.batch<D1QueryResultLike>([
       buildStepUpAuditStatement(db, {
@@ -1314,6 +1326,9 @@ export async function updatePlatformStaffStatus(
     totpOtpStep: totpCheck.matchedStep,
   });
 
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
   try {
     const batchRes = await db.batch<D1QueryResultLike>([
       buildStepUpAuditStatement(db, {
@@ -1424,7 +1439,10 @@ export async function resetPlatformStaffTotp(
     totpOtpStep: totpCheck.matchedStep,
   });
 
-  let batchRes: D1QueryResultLike[];
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
+  let batchRes: readonly D1QueryResultLike[];
   try {
     batchRes = await db.batch<D1QueryResultLike>([
       buildStepUpAuditStatement(db, {
@@ -1533,6 +1551,9 @@ export async function revokePlatformStaffSessions(
     revokedBy: principal.subject,
   });
 
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
   const batchRes = await db.batch<D1QueryResultLike>([
     db
       .prepare(`

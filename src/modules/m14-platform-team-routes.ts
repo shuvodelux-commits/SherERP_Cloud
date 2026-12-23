@@ -67,7 +67,10 @@ function jsonResponse(
     'Content-Security-Policy': API_CSP,
     ...extraHeaders,
   };
-  return c.json(payload, status, headers);
+  for (const [k, v] of Object.entries(headers)) {
+    c.header(k, v);
+  }
+  return c.json(payload, status);
 }
 
 function readExactCookie(cookieHeader: string | undefined, cookieName: string): string | null {

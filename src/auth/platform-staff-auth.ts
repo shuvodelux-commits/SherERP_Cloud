@@ -177,6 +177,48 @@ const EMAIL_RE = /^[a-z0-9][a-z0-9.+_-]{0,63}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9]
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const TEXT_ENCODER = new TextEncoder();
 
+/**
+ * Live SQL session fence for enrolled platform staff (parallel to `CURRENT_PLATFORM_ADMIN_FROM`).
+ * Exposes `f.subject` so Control D1 audit and write statements share identical column bindings.
+ */
+export const CURRENT_PLATFORM_STAFF_FROM = `FROM platform_staff_sessions s
+  JOIN (
+    SELECT staff_id, COALESCE(google_subject, staff_id) AS subject, status, factor_version
+    FROM platform_staff
+  ) f
+    ON f.staff_id = s.staff_id
+   AND f.status = 'ACTIVE'
+   AND f.factor_version = s.factor_version
+  JOIN platform_staff_assignments a
+    ON a.staff_id = f.staff_id
+   AND a.status = 'ACTIVE'
+  WHERE s.token_hash = ?
+    AND s.issued_at_ms <= ${NOW_SQL}
+    AND s.expires_at_ms > ${NOW_SQL}
+    AND s.revoked_at_ms IS NULL`;
+
+export async function revokePlatformStaffSessionByToken(
+  db: D1DatabaseLike | null | undefined,
+  sessionToken: unknown,
+): Promise<boolean> {
+  if (!db || typeof db.prepare !== 'function') return false;
+  const tokenHash = await hashOpaqueSessionToken(sessionToken);
+  if (!tokenHash) return false;
+  try {
+    const res = await db
+      .prepare(`
+        UPDATE platform_staff_sessions
+        SET revoked_at_ms = ${NOW_SQL}
+        WHERE token_hash = ? AND revoked_at_ms IS NULL
+      `)
+      .bind(tokenHash)
+      .run();
+    return res.success === true && Number(res.meta?.changes || 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 export function isValidRoleCode(value: unknown): value is PlatformStaffRoleCode {
   return typeof value === 'string' && ROLE_SET.has(value);
 }
@@ -209,7 +251,7 @@ export function generateStaffTotpSecretHex(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
+function hexToBytes(hex: string): Uint8Array {
   const out = new Uint8Array(new ArrayBuffer(hex.length / 2));
   for (let i = 0; i < hex.length; i += 2) {
     out[i / 2] = Number.parseInt(hex.slice(i, i + 2), 16);
@@ -229,7 +271,7 @@ function bytesToBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
-function base64UrlToBytes(encoded: string): Uint8Array<ArrayBuffer> | null {
+function base64UrlToBytes(encoded: string): Uint8Array | null {
   if (typeof encoded !== 'string' || !/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
   try {
     const padded = encoded.replaceAll('-', '+').replaceAll('_', '/') +
@@ -303,7 +345,7 @@ export function parseStaffKekConfig(env: TeamTotpEnvView | null | undefined): Pa
   };
 }
 
-function buildTotpAad(staffId: string, factorVersion: number, kekVersion: number): Uint8Array<ArrayBuffer> {
+function buildTotpAad(staffId: string, factorVersion: number, kekVersion: number): Uint8Array {
   const encoded = TEXT_ENCODER.encode(`${staffId}:${factorVersion}:${kekVersion}`);
   const out = new Uint8Array(new ArrayBuffer(encoded.byteLength));
   out.set(encoded);

@@ -299,6 +299,52 @@ export function AdminShell() {
     counts.expiringSubscriptions +
     counts.pendingSupportRequests;
 
+  const routePermission: Record<string, string> = {
+    '/saas/tenants': 'shops.read',
+    '/saas/subscriptions': 'saas.read',
+    '/saas/invoices': 'saas.read',
+    '/saas/payments': 'saas.read',
+    '/saas/refunds': 'saas.read',
+    '/saas/plans': 'saas.read',
+    '/saas/addons': 'saas.read',
+    '/saas/offers': 'saas.read',
+    '/saas/tickets': 'tickets.read',
+    '/saas/support': 'saas.read',
+    '/saas/services': 'services.read',
+    '/saas/sms': 'saas.read',
+    '/saas/data-requests': 'ops.read',
+    '/saas/knowledge': 'kb.read',
+    '/saas/team': 'team.manage',
+    '/saas/announcements': 'ops.read',
+    '/saas/reports': 'reports.read',
+    '/saas/audit': 'audit.read',
+    '/saas/settings': 'saas.read',
+  };
+
+  const visibleNav = (() => {
+    const perms = session?.permissions;
+    if (!perms || perms.includes('*') || session?.isRootSuperAdmin) {
+      return saasNav;
+    }
+    const permSet = new Set(perms);
+    return saasNav
+      .map((g) => ({
+        ...g,
+        items: g.items.filter((item) => {
+          const req = routePermission[item.to];
+          return !req || permSet.has(req);
+        }),
+      }))
+      .filter((g) => g.items.length > 0);
+  })();
+
+  const roleBadgeLabel =
+    session?.isRootSuperAdmin
+      ? 'Root Super Admin · TOTP'
+      : session?.role
+        ? `${session.role} · TOTP`
+        : 'TOTP Verified';
+
   const countsByRoute: Record<string, number> = {
     '/saas/payments': counts.pendingPayments,
     '/saas/refunds': counts.pendingRefunds,
@@ -353,7 +399,7 @@ export function AdminShell() {
             </button>
           )}
           <NavigationTree
-            groups={saasNav}
+            groups={visibleNav}
             countsByRoute={countsByRoute}
             myQueue={myQueue}
             collapsed={collapsed}
@@ -423,9 +469,9 @@ export function AdminShell() {
                 <ShieldCheck aria-hidden="true" className="size-4 shrink-0 text-teal-600" />
                 <div className="min-w-0 leading-tight">
                   <p className="max-w-[160px] truncate text-xs font-medium text-ink">
-                    {session?.email || session?.subject || 'Super Admin'}
+                    {session?.displayName || session?.email || session?.subject || 'Super Admin'}
                   </p>
-                  <p className="text-[10px] text-ink-500">TOTP Verified</p>
+                  <p className="text-[10px] text-ink-500">{roleBadgeLabel}</p>
                 </div>
               </div>
               <a
@@ -436,7 +482,7 @@ export function AdminShell() {
                 Auth Home
               </a>
             </div>
-            <MobileModuleStrip groups={saasNav} countsByRoute={countsByRoute} myQueue={myQueue} />
+            <MobileModuleStrip groups={visibleNav} countsByRoute={countsByRoute} myQueue={myQueue} />
           </header>
 
           <main id="saas-main" tabIndex={-1} className="min-w-0 flex-1 px-3 py-4 sm:px-4 sm:py-5 lg:px-6">
@@ -478,7 +524,7 @@ export function AdminShell() {
                   </button>
                 </div>
                 <NavigationTree
-                  groups={saasNav}
+                  groups={visibleNav}
                   countsByRoute={countsByRoute}
                   myQueue={myQueue}
                   title="Control Center drawer"
