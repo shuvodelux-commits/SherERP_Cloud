@@ -17,6 +17,7 @@ import { projectCashBankReport } from './cash-bank-report-read.ts';
 import { projectProfitReport } from './profit-report-read.ts';
 import { projectBalanceSheetReport } from './balance-sheet-report-read.ts';
 import { loadOwnerOperationalSnapshot } from '../db/m03-owner-analytics-snapshot.ts';
+import { resolveEffectiveShopFeatureAccess } from '../db/m14-tenant-portal.ts';
 
 interface OperationalSnapshotLike {
   readonly dashboardStats?: unknown;
@@ -29,6 +30,7 @@ interface OperationalSnapshotLike {
 
 type PostReportSpec = readonly [
   path: string,
+  featureKey: string,
   project: (snap: OperationalSnapshotLike, filters: Record<string, unknown>, today: string | undefined) => unknown,
   errMsg: string,
 ];
@@ -55,6 +57,34 @@ export function registerOwnerAnalyticsRoutes(
     c.json({ success: false, message: 'Owner session required.' }, 401);
   const unavailable = (c: HonoRouteContextLike, msg: string): Response =>
     c.json({ success: false, message: msg }, 503);
+
+  async function enforceReportFeatureGate(
+    c: HonoRouteContextLike,
+    shopId: string | undefined,
+    featureKey: string,
+  ): Promise<Response | null> {
+    if (c.env?.OWNER_PORTAL_ENABLED !== 'true' || !shopId || typeof c.env?.CONTROL_DB?.prepare !== 'function') {
+      return null;
+    }
+    const access = await resolveEffectiveShopFeatureAccess(
+      c.env.CONTROL_DB,
+      shopId,
+      featureKey,
+      Date.now(),
+    );
+    if (!access.allowed) {
+      return c.json(
+        {
+          success: false,
+          code: 'FEATURE_LOCKED',
+          featureKey,
+          message: `Upgrade your plan or request access to unlock ${featureKey}.`,
+        },
+        403,
+      );
+    }
+    return null;
+  }
 
   async function readJsonFilters(c: HonoRouteContextLike): Promise<Record<string, unknown> | null> {
     if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -86,6 +116,8 @@ export function registerOwnerAnalyticsRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return denied(c);
+    const locked = await enforceReportFeatureGate(c, ctx.scope.shopId, 'reports.daybook');
+    if (locked) return locked;
     try {
       const snap = (await loadOwnerOperationalSnapshot(ctx.scope.shopDb, {
         settingsOnly: true,
@@ -100,6 +132,8 @@ export function registerOwnerAnalyticsRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return denied(c);
+    const locked = await enforceReportFeatureGate(c, ctx.scope.shopId, 'reports.daybook');
+    if (locked) return locked;
     const filters = await readJsonFilters(c);
     if (!filters) return c.json({ success: false, message: 'Invalid Day Book filters.' }, 400);
     try {
@@ -128,6 +162,8 @@ export function registerOwnerAnalyticsRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return denied(c);
+    const locked = await enforceReportFeatureGate(c, ctx.scope.shopId, 'reports.stock');
+    if (locked) return locked;
     try {
       const snap = (await loadOwnerOperationalSnapshot(ctx.scope.shopDb)) as OperationalSnapshotLike;
       return c.json({ success: true, data: projectStockReport(snap) });
@@ -137,18 +173,20 @@ export function registerOwnerAnalyticsRoutes(
   });
 
   const postReports: readonly PostReportSpec[] = [
-    ['/api/owner/reports/sales', (snap, f, today) => projectSalesReport(snap, f, today), 'Sales report unavailable.'],
-    ['/api/owner/reports/purchase', (snap, f, today) => projectPurchaseReport(snap, f, today), 'Purchase report unavailable.'],
-    ['/api/owner/reports/cash-bank', (snap, f, today) => projectCashBankReport(snap, f, today), 'Cash & Bank report unavailable.'],
-    ['/api/owner/reports/profit', (snap, f, today) => projectProfitReport(snap, f, today), 'Profit report unavailable.'],
-    ['/api/owner/reports/balance-sheet', (snap, f, today) => projectBalanceSheetReport(snap, f.asOf || today), 'Balance sheet unavailable.'],
+    ['/api/owner/reports/sales', 'reports.sales', (snap, f, today) => projectSalesReport(snap, f, today), 'Sales report unavailable.'],
+    ['/api/owner/reports/purchase', 'reports.purchase', (snap, f, today) => projectPurchaseReport(snap, f, today), 'Purchase report unavailable.'],
+    ['/api/owner/reports/cash-bank', 'reports.cash_bank', (snap, f, today) => projectCashBankReport(snap, f, today), 'Cash & Bank report unavailable.'],
+    ['/api/owner/reports/profit', 'reports.profit', (snap, f, today) => projectProfitReport(snap, f, today), 'Profit report unavailable.'],
+    ['/api/owner/reports/balance-sheet', 'reports.balance_sheet', (snap, f, today) => projectBalanceSheetReport(snap, f.asOf || today), 'Balance sheet unavailable.'],
   ];
 
-  for (const [path, project, errMsg] of postReports) {
+  for (const [path, featureKey, project, errMsg] of postReports) {
     app.post(path, protectLogin, limitBody, async (c) => {
       if (!enabled(c)) return c.notFound();
       const ctx = await currentOwnerContext(c);
       if (!ctx || !ctx.scope?.shopDb) return denied(c);
+      const locked = await enforceReportFeatureGate(c, ctx.scope.shopId, featureKey);
+      if (locked) return locked;
       const filters = await readJsonFilters(c);
       if (!filters) return c.json({ success: false, message: 'Invalid report filters.' }, 400);
       try {

@@ -47,6 +47,8 @@ import {registerOwnerDeltaSyncRoutes} from './modules/m12-owner-delta-sync-route
 import {runScheduledDailyR2Backups} from './backup/r2-scheduled-backup.ts';
 import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.ts';
 import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from './auth/m04-staff-rbac-policy.ts';
+import {createOwnerSubscriptionGuardMiddleware} from './modules/m14-subscription-guard.ts';
+import {registerOwnerPortalRoutes} from './modules/m14-owner-portal-routes.ts';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -199,6 +201,10 @@ app.use('/api/owner/*',async(c,next)=>{
   c.set('verifiedStaffToken',staffToken);
   return next();
 });
+
+// M14-W2: Server-enforced 402 SUBSCRIPTION_EXPIRED / SHOP_PLAN_FROZEN write guard
+// & 403 SHOP_PLAN_FROZEN Staff block (inert unless OWNER_PORTAL_ENABLED === 'true' and 0019 exists).
+app.use('/api/owner/*',createOwnerSubscriptionGuardMiddleware());
 
 /**
  * Explicitly disabled by default. No hosted profile enables this route,
@@ -558,6 +564,11 @@ registerOwnerDeltaSyncRoutes(app,{
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
+registerOwnerPortalRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
 function purchaseError(c,status){
   if(status==='denied')return c.json({success:false,message:'Purchase Owner access denied.'},403);
   if(status==='session-required')return c.json({success:false,
@@ -907,6 +918,7 @@ app.get('/api/owner/auth/session',protectLogin,async c=>{
     ...(c.env.OWNER_DELETE_ENGINE_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{deleteEngineEnabled:true}:{}),
     ...(c.env.OWNER_R2_BACKUP_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{r2BackupEnabled:true}:{}),
     ...(c.env.OWNER_DELTA_SYNC_ENABLED==='true'&&c.env.OWNER_WRITE_GRANTS_ENABLED==='true'?{deltaSyncEnabled:true}:{}),
+    ...(c.env.OWNER_PORTAL_ENABLED==='true'?{ownerPortalEnabled:true}:{}),
   }):denied(c);
 });
 
