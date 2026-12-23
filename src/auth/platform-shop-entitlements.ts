@@ -16,8 +16,14 @@ import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from './session-token.ts';
 
 export const PREMIUM_INVOICE_FEATURE = 'invoices.premium' as const;
+export const FEATURE_KEY_RE = /^[a-z][a-z0-9_]{1,24}\.[a-z][a-z0-9_]{1,36}$/;
 
 export type FeatureGrantType = 'GRANT' | 'TRIAL' | 'PLAN';
+export type FeatureUsagePeriod = 'NONE' | 'LIFETIME' | 'MONTHLY' | 'DAILY';
+
+export function isValidFeatureKey(value: unknown): value is string {
+  return typeof value === 'string' && FEATURE_KEY_RE.test(value);
+}
 
 export interface SetShopFeatureGrantOptions {
   readonly shopId?: unknown;
@@ -25,6 +31,9 @@ export interface SetShopFeatureGrantOptions {
   readonly enabled?: unknown;
   readonly grantType?: unknown;
   readonly days?: unknown;
+  readonly usageLimit?: unknown;
+  readonly usagePeriod?: unknown;
+  readonly resetUsage?: unknown;
   readonly reason?: unknown;
   readonly nowMs?: number;
 }
@@ -43,6 +52,8 @@ export type SetShopFeatureGrantResult =
       readonly enabled: boolean;
       readonly grantType: FeatureGrantType;
       readonly expiresAtMs: number | null;
+      readonly usageLimit?: number | null;
+      readonly usagePeriod?: FeatureUsagePeriod;
       readonly reason: string;
       readonly grantedBy: string;
       readonly updatedAtMs: number;
@@ -62,6 +73,10 @@ export interface ShopFeatureGrantItem {
   readonly active: boolean;
   readonly grantType: string;
   readonly expiresAtMs: number | null;
+  readonly usageLimit?: number | null;
+  readonly usageUsed?: number;
+  readonly usagePeriod?: FeatureUsagePeriod;
+  readonly usagePeriodKey?: string;
   readonly reason: string;
   readonly grantedBy: string;
   readonly updatedAtMs: number;
@@ -74,6 +89,8 @@ export interface ShopFeatureGrantEventItem {
   readonly action: string;
   readonly grantType: string;
   readonly expiresAtMs: number | null;
+  readonly usageLimit?: number | null;
+  readonly usagePeriod?: FeatureUsagePeriod;
   readonly actorSubject: string;
   readonly reason: string;
   readonly createdAtMs: number;
@@ -104,6 +121,10 @@ interface ShopReservationRow {
   readonly display_name?: string;
 }
 
+interface CountRow {
+  readonly n?: number | string;
+}
+
 interface GrantJoinRow {
   readonly shop_id?: string;
   readonly display_name?: string | null;
@@ -111,6 +132,10 @@ interface GrantJoinRow {
   readonly enabled?: number | string;
   readonly grant_type?: string;
   readonly expires_at_ms?: number | string | null;
+  readonly usage_limit?: number | string | null;
+  readonly usage_used?: number | string | null;
+  readonly usage_period?: string | null;
+  readonly usage_period_key?: string | null;
   readonly reason?: string | null;
   readonly granted_by?: string | null;
   readonly updated_at_ms?: number | string | null;
@@ -123,6 +148,8 @@ interface GrantEventRow {
   readonly action?: string;
   readonly grant_type?: string;
   readonly expires_at_ms?: number | string | null;
+  readonly usage_limit?: number | string | null;
+  readonly usage_period?: string | null;
   readonly actor_subject?: string;
   readonly reason?: string | null;
   readonly created_at_ms?: number | string | null;
@@ -134,12 +161,13 @@ interface SingleGrantRow {
   readonly expires_at_ms?: number | string | null;
 }
 
-const ALLOWED_FEATURES: ReadonlySet<string> = new Set([PREMIUM_INVOICE_FEATURE]);
 const ALLOWED_GRANT_TYPES: ReadonlySet<string> = new Set(['GRANT', 'TRIAL', 'PLAN']);
+const ALLOWED_USAGE_PERIODS: ReadonlySet<string> = new Set(['NONE', 'LIFETIME', 'MONTHLY', 'DAILY']);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REASON_RE = /^[^\u0000-\u001f\u007f]{0,250}$/u;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_DAYS = 3650;
+const MAX_USAGE_LIMIT = 1_000_000;
 const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
 
 async function requireSuperAdmin(
@@ -165,9 +193,22 @@ async function hasGrantTable(controlDb: D1DatabaseLike | null | undefined): Prom
   }
 }
 
+async function hasQuotaGrantTables(controlDb: D1DatabaseLike | null | undefined): Promise<boolean> {
+  if (typeof controlDb?.prepare !== 'function') return false;
+  try {
+    const row = await controlDb.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('saas_shop_feature_quotas', 'saas_shop_feature_quota_events')",
+    ).first<CountRow>();
+    return Number(row?.n ?? 0) === 2;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Super Admin only: Grant or revoke a feature permission (e.g. `invoices.premium`)
- * for a specific Shop in Control D1 with immutable audit logging.
+ * Super Admin only: Grant or revoke a feature permission (e.g. `invoices.premium`,
+ * `reports.profit`, `pos.receipt_print` with optional usage quota) for a specific
+ * Shop in Control D1 with immutable audit logging.
  */
 export async function setPlatformShopFeatureGrant(
   controlDb: D1DatabaseLike | null | undefined,
@@ -178,6 +219,9 @@ export async function setPlatformShopFeatureGrant(
     enabled,
     grantType = 'GRANT',
     days = null,
+    usageLimit = null,
+    usagePeriod = undefined,
+    resetUsage = false,
     reason = '',
     nowMs = Date.now(),
   }: SetShopFeatureGrantOptions = {},
@@ -188,7 +232,7 @@ export async function setPlatformShopFeatureGrant(
   if (typeof shopId !== 'string' || !UUID_RE.test(shopId)) {
     return { status: 'invalid', message: 'Valid shopId (UUID v4) is required.' };
   }
-  if (typeof featureKey !== 'string' || !ALLOWED_FEATURES.has(featureKey)) {
+  if (!isValidFeatureKey(featureKey)) {
     return { status: 'invalid', message: 'Unsupported featureKey.' };
   }
   if (typeof enabled !== 'boolean') {
@@ -208,6 +252,30 @@ export async function setPlatformShopFeatureGrant(
     return { status: 'invalid', message: 'Invalid timestamp.' };
   }
 
+  let parsedUsageLimit: number | null = null;
+  if (usageLimit !== null && usageLimit !== undefined && usageLimit !== '') {
+    const n = Number(usageLimit);
+    if (!Number.isSafeInteger(n) || n < 0 || n > MAX_USAGE_LIMIT) {
+      return { status: 'invalid', message: `usageLimit must be an integer between 0 and ${MAX_USAGE_LIMIT}.` };
+    }
+    parsedUsageLimit = n;
+  }
+
+  let normalizedUsagePeriod: FeatureUsagePeriod = parsedUsageLimit !== null ? 'LIFETIME' : 'NONE';
+  if (usagePeriod !== undefined && usagePeriod !== null && usagePeriod !== '') {
+    if (typeof usagePeriod !== 'string') {
+      return { status: 'invalid', message: 'usagePeriod must be NONE, LIFETIME, MONTHLY, or DAILY.' };
+    }
+    const upper = usagePeriod.trim().toUpperCase();
+    if (!ALLOWED_USAGE_PERIODS.has(upper)) {
+      return { status: 'invalid', message: 'usagePeriod must be NONE, LIFETIME, MONTHLY, or DAILY.' };
+    }
+    normalizedUsagePeriod = upper as FeatureUsagePeriod;
+  }
+  if (parsedUsageLimit !== null && normalizedUsagePeriod === 'NONE') {
+    return { status: 'invalid', message: 'usagePeriod cannot be NONE when usageLimit is set.' };
+  }
+
   let expiresAtMs: number | null = null;
   if (enabled && days !== null && days !== undefined && days !== '' && days !== 0) {
     const parsedDays = Number(days);
@@ -225,10 +293,27 @@ export async function setPlatformShopFeatureGrant(
   ).bind(shopId).first<ShopReservationRow>();
   if (!shop) return { status: 'not-found', message: 'Shop not found.' };
 
-  const cleanReason = reason.trim() || (enabled ? 'Premium invoice unlocked by Super Admin' : 'Premium invoice revoked by Super Admin');
+  const quotaReady = await hasQuotaGrantTables(controlDb);
+  if (!quotaReady) {
+    if (featureKey !== PREMIUM_INVOICE_FEATURE) {
+      return { status: 'invalid', message: 'Granular feature keys require Control D1 migration 0019.' };
+    }
+    if (parsedUsageLimit !== null || normalizedUsagePeriod !== 'NONE') {
+      return { status: 'invalid', message: 'Usage quota grants require Control D1 migration 0019.' };
+    }
+  }
+
+  const cleanReason =
+    reason.trim() ||
+    (enabled
+      ? `${featureKey} unlocked by Super Admin`
+      : `${featureKey} revoked by Super Admin`);
   const eventId = crypto.randomUUID();
   const action = enabled ? 'GRANT' : 'REVOKE';
   const h = admin.sessionHash;
+  const effectiveUsageLimit = enabled ? parsedUsageLimit : null;
+  const effectiveUsagePeriod: FeatureUsagePeriod = enabled ? normalizedUsagePeriod : 'NONE';
+  const shouldResetUsage = resetUsage === true || !enabled;
 
   const stmts = [
     controlDb.prepare(`
@@ -274,6 +359,49 @@ export async function setPlatformShopFeatureGrant(
     ),
   ];
 
+  if (quotaReady) {
+    stmts.push(
+      controlDb.prepare(`
+        INSERT INTO saas_shop_feature_quotas(
+          shop_id, feature_key, usage_limit, usage_used, usage_period, usage_period_key, updated_at_ms
+        )
+        SELECT ?, ?, ?, 0, ?, '', ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        ON CONFLICT(shop_id, feature_key) DO UPDATE SET
+          usage_limit = excluded.usage_limit,
+          usage_used = CASE WHEN ? = 1 THEN 0 ELSE saas_shop_feature_quotas.usage_used END,
+          usage_period = excluded.usage_period,
+          usage_period_key = CASE WHEN ? = 1 THEN '' ELSE saas_shop_feature_quotas.usage_period_key END,
+          updated_at_ms = excluded.updated_at_ms
+        WHERE ${ADMIN_EXISTS_SQL}
+      `).bind(
+        shopId,
+        featureKey,
+        effectiveUsageLimit,
+        effectiveUsagePeriod,
+        nowMs,
+        h,
+        shouldResetUsage ? 1 : 0,
+        shouldResetUsage ? 1 : 0,
+        h,
+      ),
+      controlDb.prepare(`
+        INSERT INTO saas_shop_feature_quota_events(
+          event_id, shop_id, feature_key, action, usage_limit, usage_period, actor_subject, created_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+      `).bind(
+        eventId,
+        shopId,
+        featureKey,
+        action,
+        effectiveUsageLimit,
+        effectiveUsagePeriod,
+        nowMs,
+        h,
+      ),
+    );
+  }
+
   const results = await controlDb.batch<D1QueryResultLike>(stmts);
   if (!Array.isArray(results) || results.some((r) => r?.success !== true)) {
     return { status: 'unavailable' };
@@ -291,6 +419,7 @@ export async function setPlatformShopFeatureGrant(
     enabled,
     grantType: normalizedGrantType,
     expiresAtMs: enabled ? expiresAtMs : null,
+    ...(quotaReady ? { usageLimit: effectiveUsageLimit, usagePeriod: effectiveUsagePeriod } : {}),
     reason: cleanReason,
     grantedBy: admin.subject,
     updatedAtMs: nowMs,
@@ -309,42 +438,91 @@ export async function listPlatformShopFeatureGrants(
 
   const safeLimit = Number.isSafeInteger(limit) ? Math.min(Math.max(limit, 1), 200) : 50;
   const filterShop = typeof shopId === 'string' && UUID_RE.test(shopId) ? shopId : null;
+  const quotaReady = await hasQuotaGrantTables(controlDb);
 
-  const grantsRes = filterShop
-    ? await controlDb.prepare(`
-        SELECT g.shop_id, r.display_name, g.feature_key, g.enabled, g.grant_type,
-               g.expires_at_ms, g.reason, g.granted_by, g.updated_at_ms
-        FROM platform_shop_feature_grants g
-        LEFT JOIN platform_shop_reservations r ON r.shop_id = g.shop_id
-        WHERE g.shop_id = ?
-        ORDER BY g.updated_at_ms DESC
-        LIMIT ?
-      `).bind(filterShop, safeLimit).all<GrantJoinRow>()
-    : await controlDb.prepare(`
-        SELECT g.shop_id, r.display_name, g.feature_key, g.enabled, g.grant_type,
-               g.expires_at_ms, g.reason, g.granted_by, g.updated_at_ms
-        FROM platform_shop_feature_grants g
-        LEFT JOIN platform_shop_reservations r ON r.shop_id = g.shop_id
-        ORDER BY g.updated_at_ms DESC
-        LIMIT ?
-      `).bind(safeLimit).all<GrantJoinRow>();
+  const grantsRes = quotaReady
+    ? filterShop
+      ? await controlDb.prepare(`
+          SELECT g.shop_id, r.display_name, g.feature_key, g.enabled, g.grant_type, g.expires_at_ms,
+                 q.usage_limit, COALESCE(q.usage_used, 0) AS usage_used,
+                 COALESCE(q.usage_period, 'NONE') AS usage_period,
+                 COALESCE(q.usage_period_key, '') AS usage_period_key,
+                 g.reason, g.granted_by, g.updated_at_ms
+          FROM platform_shop_feature_grants g
+          LEFT JOIN platform_shop_reservations r ON r.shop_id = g.shop_id
+          LEFT JOIN saas_shop_feature_quotas q ON q.shop_id = g.shop_id AND q.feature_key = g.feature_key
+          WHERE g.shop_id = ?
+          ORDER BY g.updated_at_ms DESC
+          LIMIT ?
+        `).bind(filterShop, safeLimit).all<GrantJoinRow>()
+      : await controlDb.prepare(`
+          SELECT g.shop_id, r.display_name, g.feature_key, g.enabled, g.grant_type, g.expires_at_ms,
+                 q.usage_limit, COALESCE(q.usage_used, 0) AS usage_used,
+                 COALESCE(q.usage_period, 'NONE') AS usage_period,
+                 COALESCE(q.usage_period_key, '') AS usage_period_key,
+                 g.reason, g.granted_by, g.updated_at_ms
+          FROM platform_shop_feature_grants g
+          LEFT JOIN platform_shop_reservations r ON r.shop_id = g.shop_id
+          LEFT JOIN saas_shop_feature_quotas q ON q.shop_id = g.shop_id AND q.feature_key = g.feature_key
+          ORDER BY g.updated_at_ms DESC
+          LIMIT ?
+        `).bind(safeLimit).all<GrantJoinRow>()
+    : filterShop
+      ? await controlDb.prepare(`
+          SELECT g.shop_id, r.display_name, g.feature_key, g.enabled, g.grant_type, g.expires_at_ms,
+                 g.reason, g.granted_by, g.updated_at_ms
+          FROM platform_shop_feature_grants g
+          LEFT JOIN platform_shop_reservations r ON r.shop_id = g.shop_id
+          WHERE g.shop_id = ?
+          ORDER BY g.updated_at_ms DESC
+          LIMIT ?
+        `).bind(filterShop, safeLimit).all<GrantJoinRow>()
+      : await controlDb.prepare(`
+          SELECT g.shop_id, r.display_name, g.feature_key, g.enabled, g.grant_type, g.expires_at_ms,
+                 g.reason, g.granted_by, g.updated_at_ms
+          FROM platform_shop_feature_grants g
+          LEFT JOIN platform_shop_reservations r ON r.shop_id = g.shop_id
+          ORDER BY g.updated_at_ms DESC
+          LIMIT ?
+        `).bind(safeLimit).all<GrantJoinRow>();
 
-  const eventsRes = filterShop
-    ? await controlDb.prepare(`
-        SELECT event_id, shop_id, feature_key, action, grant_type, expires_at_ms,
-               actor_subject, reason, created_at_ms
-        FROM platform_shop_feature_grant_events
-        WHERE shop_id = ?
-        ORDER BY created_at_ms DESC
-        LIMIT ?
-      `).bind(filterShop, safeLimit).all<GrantEventRow>()
-    : await controlDb.prepare(`
-        SELECT event_id, shop_id, feature_key, action, grant_type, expires_at_ms,
-               actor_subject, reason, created_at_ms
-        FROM platform_shop_feature_grant_events
-        ORDER BY created_at_ms DESC
-        LIMIT ?
-      `).bind(safeLimit).all<GrantEventRow>();
+  const eventsRes = quotaReady
+    ? filterShop
+      ? await controlDb.prepare(`
+          SELECT e.event_id, e.shop_id, e.feature_key, e.action, e.grant_type, e.expires_at_ms,
+                 qe.usage_limit, COALESCE(qe.usage_period, 'NONE') AS usage_period,
+                 e.actor_subject, e.reason, e.created_at_ms
+          FROM platform_shop_feature_grant_events e
+          LEFT JOIN saas_shop_feature_quota_events qe ON qe.event_id = e.event_id
+          WHERE e.shop_id = ?
+          ORDER BY e.created_at_ms DESC
+          LIMIT ?
+        `).bind(filterShop, safeLimit).all<GrantEventRow>()
+      : await controlDb.prepare(`
+          SELECT e.event_id, e.shop_id, e.feature_key, e.action, e.grant_type, e.expires_at_ms,
+                 qe.usage_limit, COALESCE(qe.usage_period, 'NONE') AS usage_period,
+                 e.actor_subject, e.reason, e.created_at_ms
+          FROM platform_shop_feature_grant_events e
+          LEFT JOIN saas_shop_feature_quota_events qe ON qe.event_id = e.event_id
+          ORDER BY e.created_at_ms DESC
+          LIMIT ?
+        `).bind(safeLimit).all<GrantEventRow>()
+    : filterShop
+      ? await controlDb.prepare(`
+          SELECT event_id, shop_id, feature_key, action, grant_type, expires_at_ms,
+                 actor_subject, reason, created_at_ms
+          FROM platform_shop_feature_grant_events
+          WHERE shop_id = ?
+          ORDER BY created_at_ms DESC
+          LIMIT ?
+        `).bind(filterShop, safeLimit).all<GrantEventRow>()
+      : await controlDb.prepare(`
+          SELECT event_id, shop_id, feature_key, action, grant_type, expires_at_ms,
+                 actor_subject, reason, created_at_ms
+          FROM platform_shop_feature_grant_events
+          ORDER BY created_at_ms DESC
+          LIMIT ?
+        `).bind(safeLimit).all<GrantEventRow>();
 
   const grants: ShopFeatureGrantItem[] = (grantsRes?.results || []).map((row) => {
     const exp = row.expires_at_ms !== null && row.expires_at_ms !== undefined ? Number(row.expires_at_ms) : null;
@@ -357,6 +535,14 @@ export async function listPlatformShopFeatureGrants(
       active: isActive,
       grantType: String(row.grant_type ?? ''),
       expiresAtMs: exp,
+      ...(quotaReady
+        ? {
+            usageLimit: row.usage_limit !== null && row.usage_limit !== undefined ? Number(row.usage_limit) : null,
+            usageUsed: Number(row.usage_used ?? 0),
+            usagePeriod: (String(row.usage_period || 'NONE') as FeatureUsagePeriod),
+            usagePeriodKey: String(row.usage_period_key ?? ''),
+          }
+        : {}),
       reason: row.reason || '',
       grantedBy: row.granted_by || '',
       updatedAtMs: Number(row.updated_at_ms || 0),
@@ -370,6 +556,12 @@ export async function listPlatformShopFeatureGrants(
     action: String(ev.action ?? ''),
     grantType: String(ev.grant_type ?? ''),
     expiresAtMs: ev.expires_at_ms !== null && ev.expires_at_ms !== undefined ? Number(ev.expires_at_ms) : null,
+    ...(quotaReady
+      ? {
+          usageLimit: ev.usage_limit !== null && ev.usage_limit !== undefined ? Number(ev.usage_limit) : null,
+          usagePeriod: (String(ev.usage_period || 'NONE') as FeatureUsagePeriod),
+        }
+      : {}),
     actorSubject: String(ev.actor_subject ?? ''),
     reason: ev.reason || '',
     createdAtMs: Number(ev.created_at_ms || 0),

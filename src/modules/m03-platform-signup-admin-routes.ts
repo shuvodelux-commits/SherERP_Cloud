@@ -250,6 +250,7 @@ export function registerPlatformSignupAdminRoutes(
       shopId: body.shopId,
       newGmail: body.newGmail,
       reason: typeof body.reason === 'string' ? body.reason : 'Owner account recovery',
+      applyToAllOwnerShops: body.applyToAllOwnerShops === true,
     })) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);
     if (res.status === 'invalid') return c.json({ error: res.message }, 400);
@@ -273,9 +274,11 @@ export function registerPlatformSignupAdminRoutes(
     return c.json({ events: res.events }, 200);
   });
 
-  // --- Phase 6: Super Admin Shop Feature Grants (Premium Invoice Unlock) ---
+  // --- Phase 6 / M14-W1: Super Admin Shop Feature & Quota Grants ---
   app.post('/api/platform/shops/feature-grants/list', limitIngress, limitBody, async (c) => {
-    if (!approvalsEnabled(c) && !recoveryEnabled(c)) return c.notFound();
+    if (!approvalsEnabled(c) && !recoveryEnabled(c) && c.env?.PLATFORM_SAAS_CONTROL_ENABLED !== 'true') {
+      return c.notFound();
+    }
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = (await listPlatformShopFeatureGrants(c.env?.CONTROL_DB, readSessionToken(c), {
@@ -289,7 +292,9 @@ export function registerPlatformSignupAdminRoutes(
   });
 
   app.post('/api/platform/shops/feature-grants/set', limitIngress, limitBody, async (c) => {
-    if (!approvalsEnabled(c) && !recoveryEnabled(c)) return c.notFound();
+    if (!approvalsEnabled(c) && !recoveryEnabled(c) && c.env?.PLATFORM_SAAS_CONTROL_ENABLED !== 'true') {
+      return c.notFound();
+    }
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string' || typeof body.enabled !== 'boolean') {
       return c.json({ error: 'Valid shopId and boolean enabled are required' }, 400);
@@ -302,6 +307,9 @@ export function registerPlatformSignupAdminRoutes(
       enabled: body.enabled,
       grantType: typeof body.grantType === 'string' ? body.grantType : 'GRANT',
       days: body.days ?? null,
+      usageLimit: body.usageLimit ?? null,
+      usagePeriod: body.usagePeriod,
+      resetUsage: body.resetUsage === true,
       reason: typeof body.reason === 'string' ? body.reason : '',
     })) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);
