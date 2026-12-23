@@ -30,6 +30,7 @@ import {
   type SaasSupportSessionItem,
 } from '../adminApi';
 import {
+  AssistedSafeConfigModal,
   FeatureQuotaEditorModal,
   RecoverOwnerGmailModal,
   SecurityFreezeModal,
@@ -67,6 +68,7 @@ export function ShopDetailPage() {
   const [consentModal, setConsentModal] = useState(false);
   const [freezeModal, setFreezeModal] = useState(false);
   const [recoverModal, setRecoverModal] = useState(false);
+  const [safeConfigModal, setSafeConfigModal] = useState(false);
 
   const load = useCallback(async () => {
     if (!shopId) return;
@@ -303,6 +305,14 @@ export function ShopDetailPage() {
             </Button>
             <Button disabled={busy || capRemainingMin <= 0} onClick={() => void onExtendSession(15)}>
               +15m
+            </Button>
+            <Button
+              disabled={busy}
+              onClick={() => setSafeConfigModal(true)}
+              title="Non-financial config only · Zero financial edits · Zero delete"
+            >
+              <SlidersHorizontal className="size-3.5" />
+              Assisted Safe Config Edit
             </Button>
             <Button kind="primary" disabled={busy || session?.supportDiagnosticsEnabled === false} onClick={() => void onLaunchSupportErp()}>
               <ExternalLink className="size-3.5" />
@@ -616,6 +626,36 @@ export function ShopDetailPage() {
               </div>
             </div>
           </Panel>
+
+          <Panel
+            title="Assisted Safe Config Edit (Non-Financial)"
+            subtitle="TOTP-protected display profile, invoice layout, dashboard cards & table column view only."
+            actions={
+              <Button
+                kind="primary"
+                disabled={!activeSession || busy}
+                onClick={() => setSafeConfigModal(true)}
+              >
+                <SlidersHorizontal className="size-4" />
+                Open Safe Config Editor
+              </Button>
+            }
+          >
+            <div className="space-y-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="warning">Non-financial config only · Zero financial edits · Zero delete</Badge>
+                {activeSession ? (
+                  <Badge tone="teal">Active Session Ready</Badge>
+                ) : (
+                  <Badge tone="neutral">Start Support Session Required</Badge>
+                )}
+              </div>
+              <p className="text-ink-600">
+                Requires an active support session and a fresh live 6-digit Super Admin TOTP code per save.
+                Financial settings, transactions, ledger, stock, and delete actions are strictly forbidden (<code className="font-mono">HTTP 403</code>) even for Super Admin.
+              </p>
+            </div>
+          </Panel>
         </div>
       )}
 
@@ -637,8 +677,8 @@ export function ShopDetailPage() {
               </Button>
             </div>
             <p className="mt-3 text-xs text-ink-500">
-              Security Freeze sets <code>platform_shop_owner_access.enabled = 0</code> and fences active Shop D1 write grants,
-              strictly separate from billing <code>EXPIRED</code> / <code>PLAN_FROZEN</code> states.
+              Security Freeze sets <code className="font-mono">platform_shop_owner_access.enabled = 0</code> and fences active Shop D1 write grants,
+              strictly separate from billing <code className="font-mono">EXPIRED</code> / <code className="font-mono">PLAN_FROZEN</code> states.
             </p>
           </Panel>
 
@@ -748,6 +788,18 @@ export function ShopDetailPage() {
           siblingCount={siblingShops.length}
           onClose={() => setRecoverModal(false)}
           onDone={load}
+        />
+      )}
+      {safeConfigModal && activeSession && (
+        <AssistedSafeConfigModal
+          shopId={shop.shopId}
+          sessionId={activeSession.sessionId}
+          businessName={shop.businessName}
+          accessMode={activeSession.accessMode}
+          onClose={() => setSafeConfigModal(false)}
+          onSaved={async () => {
+            await Promise.all([load(), refreshShell()]);
+          }}
         />
       )}
     </div>

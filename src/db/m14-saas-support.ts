@@ -133,6 +133,18 @@ function mapSessionRow(row: SupportSessionRow, nowMs: number): Record<string, un
   };
 }
 
+export async function deriveAdminTotpStepAuditUuid(
+  actorSubject: string,
+  totpStep: number,
+): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`m14-admin-totp-step-v1:${actorSubject}:${totpStep}`),
+  );
+  const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 async function resolveAdminTotpSecret(
   db: D1DatabaseLike,
   env: Partial<OwnerWorkerEnv> | Record<string, unknown> | null | undefined,
@@ -371,10 +383,11 @@ export async function startSaasSupportSession(
       return { status: 'totp-denied', message: 'Invalid Super Admin TOTP verification code.' };
     }
 
+    const overrideAuditId = await deriveAdminTotpStepAuditUuid(admin.subject, matchedStep);
     let results: readonly D1QueryResultLike[];
     try {
       results = await db.batch<D1QueryResultLike>([
-        // Statement 0: atomic sentinel enforcing monotonic TOTP step anti-replay in [currentStep-1, currentStep]
+        // Statement 0: atomic sentinel enforcing monotonic cross-surface TOTP step anti-replay in [currentStep-1, currentStep]
         db
           .prepare(`
             INSERT INTO saas_audit_log(
@@ -383,22 +396,41 @@ export async function startSaasSupportSession(
             SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_OVERRIDE_START', 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
               AND ? BETWEEN ? AND ?
               AND NOT EXISTS(
-                SELECT 1 FROM saas_support_sessions
-                WHERE actor_subject = f.subject AND totp_otp_step >= ?
+                SELECT 1 FROM platform_admin_sessions p_sess
+                WHERE p_sess.singleton = 1 AND p_sess.otp_step >= ?
+              )
+              AND NOT EXISTS(
+                SELECT 1 FROM saas_support_sessions ss
+                WHERE ss.actor_subject = f.subject AND ss.totp_otp_step >= ?
+              )
+              AND NOT EXISTS(
+                SELECT 1 FROM saas_audit_log al
+                WHERE al.actor_type = 'ADMIN'
+                  AND al.actor_id = f.subject
+                  AND al.action = 'SUPPORT_CONFIG_EDIT'
+                  AND CAST(json_extract(al.details_json, '$.totpOtpStep') AS INTEGER) >= ?
               )
             RETURNING id
           `)
           .bind(
-            auditId,
+            overrideAuditId,
             ownerAccountId,
             shopId,
             sessionId,
-            JSON.stringify({ reason: cleanReason, expiresAtMs, maxExpiresAtMs, totpVerified: true }),
+            JSON.stringify({
+              reason: cleanReason,
+              expiresAtMs,
+              maxExpiresAtMs,
+              totpVerified: true,
+              totpOtpStep: matchedStep,
+            }),
             ts,
             h,
             matchedStep,
             currentStep - 1,
             currentStep,
+            matchedStep,
+            matchedStep,
             matchedStep,
           ),
         db
@@ -410,17 +442,38 @@ export async function startSaasSupportSession(
             )
             SELECT ?, ?, NULL, 'SUPER_ADMIN_TOTP_OVERRIDE', 0, f.subject, ?, ?, ?, ?, ?, ?, 0, NULL
             ${CURRENT_PLATFORM_ADMIN_FROM}
-              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+              AND EXISTS(
+                SELECT 1 FROM saas_audit_log
+                WHERE id = ? AND action = 'SUPPORT_OVERRIDE_START' AND target_id = ?
+              )
             RETURNING session_id
           `)
-          .bind(sessionId, shopId, h, cleanReason, matchedStep, ts, expiresAtMs, maxExpiresAtMs, h, auditId),
+          .bind(
+            sessionId,
+            shopId,
+            h,
+            cleanReason,
+            matchedStep,
+            ts,
+            expiresAtMs,
+            maxExpiresAtMs,
+            h,
+            overrideAuditId,
+            sessionId,
+          ),
         db
           .prepare(`
             INSERT INTO saas_support_session_events(
               event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
             )
             SELECT ?, ?, ?, 'START', 0, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+              AND EXISTS(
+                SELECT 1 FROM saas_audit_log
+                WHERE id = ? AND action = 'SUPPORT_OVERRIDE_START' AND target_id = ?
+              )
+              AND EXISTS(
+                SELECT 1 FROM saas_support_sessions WHERE session_id = ?
+              )
           `)
           .bind(
             eventId,
@@ -429,7 +482,9 @@ export async function startSaasSupportSession(
             JSON.stringify({ accessMode: 'SUPER_ADMIN_TOTP_OVERRIDE', expiresAtMs }),
             ts,
             h,
-            auditId,
+            overrideAuditId,
+            sessionId,
+            sessionId,
           ),
       ]);
     } catch (err: unknown) {
@@ -470,7 +525,7 @@ export async function startSaasSupportSession(
         endedAtMs: null,
         active: true,
       },
-      auditId,
+      auditId: overrideAuditId,
     };
   }
 

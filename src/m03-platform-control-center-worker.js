@@ -17,6 +17,10 @@ import {
   registerPlatformSaasRoutes,
 } from './modules/m14-platform-saas-routes.ts';
 import {
+  PLATFORM_SUPPORT_CONFIG_ROUTES,
+  registerPlatformSupportConfigRoutes,
+} from './modules/m14-platform-support-config-routes.ts';
+import {
   PLATFORM_OPS_ROUTES,
   registerPlatformOpsRoutes,
 } from './modules/m14-platform-ops-routes.ts';
@@ -37,6 +41,7 @@ const CONTROL_ROUTES = new Set([
   '/api/platform/shops/feature-grants/list',
   '/api/platform/shops/feature-grants/set',
   ...PLATFORM_SAAS_ROUTES,
+  ...PLATFORM_SUPPORT_CONFIG_ROUTES,
   ...PLATFORM_OPS_ROUTES,
 ]);
 
@@ -94,7 +99,8 @@ controlApp.use('*', async (c, next) => {
     return c.json({ error: 'Origin forbidden' }, 403);
   }
   const reqOrigin = c.req.header('Origin');
-  if ((c.req.method === 'POST' || reqOrigin !== undefined) && reqOrigin !== adminOrigin) {
+  const isStateMutating = c.req.method !== 'GET' && c.req.method !== 'HEAD';
+  if ((isStateMutating || reqOrigin !== undefined) && reqOrigin !== adminOrigin) {
     c.header('Cache-Control', 'no-store');
     return c.json({ error: 'Origin forbidden' }, 403);
   }
@@ -125,6 +131,7 @@ const limitBody = bodyLimit({
 
 registerPlatformSignupAdminRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformSaasRoutes(controlApp, { limitIngress, limitBody });
+registerPlatformSupportConfigRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformOpsRoutes(controlApp, { limitIngress, limitBody });
 
 export default {
@@ -135,7 +142,19 @@ export default {
     } catch {
       return new Response('Bad Request', { status: 400 });
     }
-    if (CONTROL_ROUTES.has(pathname) || pathname.startsWith('/control/assets/')) {
+    const isSupportConfigPath =
+      pathname === '/api/platform/saas/support/config' ||
+      pathname.startsWith('/api/platform/saas/support/config/');
+    const isSupportErpMutation =
+      pathname.startsWith('/api/platform/support/erp/') &&
+      request.method !== 'GET' &&
+      request.method !== 'HEAD';
+    if (
+      CONTROL_ROUTES.has(pathname) ||
+      pathname.startsWith('/control/assets/') ||
+      isSupportConfigPath ||
+      isSupportErpMutation
+    ) {
       return controlApp.fetch(request, env, ctx);
     }
     const delegatedEnv = hostedSupportEnabled(env)
