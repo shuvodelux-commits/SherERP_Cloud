@@ -10,7 +10,6 @@ import {
   listBusinessSignups,
 } from '../src/auth/platform-signup-requests.ts';
 import { renderPublicSignupHtml } from '../src/ui/public-signup-page.ts';
-import { renderPlatformControlMvpHtml } from '../src/ui/platform-control-mvp-page.ts';
 import { CONTROL_D1_MIGRATIONS } from '../scripts/portable-account-config.mjs';
 import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 
@@ -182,10 +181,13 @@ test('Task 2 Demo-to-Trial Funnel: /signup forwards trialDays & source, owner-au
   assert.match(ownerAuthHtml, /id="try-live-demo"[^>]*href="https:\/\/demo\.myhisabiq\.com"/);
   assert.match(ownerAuthCss, /\.demo-link\s*\{/);
 
-  // 3. Control Center MVP HTML & magic-saas LiveApprovalQueueCard render trial & demo badges
-  const controlHtml = renderPlatformControlMvpHtml();
-  assert.match(controlHtml, /-Day Free Trial/);
-  assert.match(controlHtml, /From Demo/);
+  // 3. Admin Control Center SPA InboxPage & magic-saas LiveApprovalQueueCard render trial & demo badges
+  const adminInboxTsx = readFileSync(
+    new URL('../frontend/hisabiq-ui/src/admin-control/pages/InboxPage.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(adminInboxTsx, /-Day Free Trial/);
+  assert.match(adminInboxTsx, /From Demo/);
 
   const queueCardTsx = readFileSync(
     new URL('../frontend/hisabiq-ui/src/magic-saas/pages/saas/home/LiveApprovalQueueCard.tsx', import.meta.url),

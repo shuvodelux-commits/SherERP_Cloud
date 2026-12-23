@@ -70,7 +70,7 @@ test('buildAdminControlDeployment preserves Dashboard vars via keep_vars and att
   assert.equal(cfg.keep_vars, true);
   assert.equal(cfg.vars, undefined, 'vars must be omitted so keep_vars preserves Dashboard values without conflict');
   assert.equal(cfg.routes, undefined);
-  assert.equal(cfg.assets.directory, '../frontend/platform-auth');
+  assert.equal(cfg.assets.directory, '../dist-admin');
   assert.equal(cfg.assets.run_worker_first, true);
   assert.deepEqual(
     cfg.d1_databases.map(d => d.binding),
@@ -194,7 +194,7 @@ test('writeAdminControlDeployment writes private 0600 gitignored config + bundle
     const written = JSON.parse(await readFile(outPath, 'utf8'));
     assert.equal(written.keep_vars, true);
     assert.equal(resolve(dirname(outPath), written.main), entryPath);
-    assert.equal(resolve(dirname(outPath), written.assets.directory), join(dir, 'frontend/platform-auth'));
+    assert.equal(resolve(dirname(outPath), written.assets.directory), join(dir, 'dist-admin'));
 
     const entrySrc = await readFile(entryPath, 'utf8');
     assert.match(entrySrc, /\.\.\/src\/m03-platform-control-center-worker\.js/);

@@ -173,6 +173,11 @@ test('Control Center HTTP routes & Owner 6-design invoice routes enforce Premium
       CONTROL_DB: control.controlDb,
       PLATFORM_SIGNUP_APPROVALS_ENABLED: 'true',
       PLATFORM_OWNER_RECOVERY_ENABLED: 'true',
+      ASSETS: {
+        fetch: async (req) => new URL(req.url).pathname === '/control/index.html'
+          ? new Response('<!doctype html><html><head><title>HisabIQ Control Center</title><script type="module" src="/control/assets/admin.js"></script></head><body><div id="root"></div></body></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+          : new Response('Not Found', { status: 404 }),
+      },
     };
 
     const htmlRes = await adminApp.request('https://admin.example.test/control', {
@@ -180,8 +185,8 @@ test('Control Center HTTP routes & Owner 6-design invoice routes enforce Premium
     }, adminEnv);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
-    assert.match(html, /Premium Invoice Unlock \(Permission Grant\)/);
-    assert.match(html, /Modern, Elegant, Bold/);
+    assert.match(html, /HisabIQ Control Center/);
+    assert.match(html, /\/control\/assets\/admin\.js/);
 
     const ownerApp = new Hono();
     const ownerEnv = {

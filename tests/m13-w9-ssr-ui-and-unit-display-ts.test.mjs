@@ -7,7 +7,6 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { auditMigratedM03GasRuntime } from '../scripts/audit-m03-forbidden-gas-runtime.mjs';
 import * as demoGatePageTs from '../src/ui/demo-access-gate-page.ts';
-import * as controlMvpPageTs from '../src/ui/platform-control-mvp-page.ts';
 import * as publicSignupPageTs from '../src/ui/public-signup-page.ts';
 import * as unitDisplayTs from '../src/modules/m05-product-unit-display.ts';
 
@@ -31,12 +30,11 @@ async function collectBackendTsFiles(dir, out = []) {
   return out;
 }
 
-test('M13-W9 RED/GREEN: tsconfig.json includes all 4 Wave 9 SSR UI & unit-display modules', () => {
+test('M13-W9 RED/GREEN: tsconfig.json includes active Wave 9 SSR UI & unit-display modules', () => {
   const tsconfig = JSON.parse(readRepoFile('tsconfig.json'));
   assert.ok(Array.isArray(tsconfig.include));
   for (const pattern of [
     'src/ui/demo-access-gate-page.ts',
-    'src/ui/platform-control-mvp-page.ts',
     'src/ui/public-signup-page.ts',
     'src/modules/m05-product-unit-display.ts',
   ]) {
@@ -47,10 +45,9 @@ test('M13-W9 RED/GREEN: tsconfig.json includes all 4 Wave 9 SSR UI & unit-displa
   }
 });
 
-test('M13-W9 RED/GREEN: all 4 Wave 9 modules are migrated directly to strict erasable .ts with zero legacy .js files', () => {
+test('M13-W9 RED/GREEN: active Wave 9 modules are migrated directly to strict erasable .ts with zero legacy .js files', () => {
   const modules = [
     ['src/ui/demo-access-gate-page', demoGatePageTs, ['renderDemoAccessGateHtml']],
-    ['src/ui/platform-control-mvp-page', controlMvpPageTs, ['renderPlatformControlMvpHtml']],
     ['src/ui/public-signup-page', publicSignupPageTs, ['parseSignupPrefillParams', 'renderPublicSignupHtml']],
     ['src/modules/m05-product-unit-display', unitDisplayTs, ['DEFAULT_UNIT_OPTIONS', 'cleanSafeText', 'formatCompoundStock', 'normalizeUnitConfig', 'resolveCompoundQuantityToBase', 'resolveUnitDisplayMeta', 'validateUnitShortName']],
   ];
@@ -62,15 +59,12 @@ test('M13-W9 RED/GREEN: all 4 Wave 9 modules are migrated directly to strict era
   }
 });
 
-test('M13-W9 RED/GREEN: all 4 migrated modules preserve exact runtime contracts under Node 22 strip-types', () => {
+test('M13-W9 RED/GREEN: active migrated modules preserve exact runtime contracts under Node 22 strip-types', () => {
   const demoHtmlDefault = demoGatePageTs.renderDemoAccessGateHtml({ turnstileSiteKey: 'site-key-1' });
   assert.match(demoHtmlDefault, /data-demo-access-gate="true"/);
   assert.match(demoHtmlDefault, /value="hardware" checked/);
   const demoHtmlTiles = demoGatePageTs.renderDemoAccessGateHtml({ preselectedCategory: 'tiles' });
   assert.match(demoHtmlTiles, /value="tiles" checked/);
-
-  const controlHtml = controlMvpPageTs.renderPlatformControlMvpHtml({ provisioningMode: 'pool', emailProvider: 'resend' });
-  assert.match(controlHtml, /<html/i);
 
   const prefill = publicSignupPageTs.parseSignupPrefillParams('?category=tiles&trial=14&source=demo');
   assert.equal(prefill.category, 'Tiles & Ceramics');

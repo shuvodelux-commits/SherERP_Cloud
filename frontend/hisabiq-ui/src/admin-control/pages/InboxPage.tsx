@@ -1,0 +1,269 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { adminToast as toast } from '../AdminToast';
+import { Badge, Button, Card, LoadingList, Modal, PageTitle, SummaryStrip, Textarea } from '../AdminUi';
+import {
+  approvePlatformSignup,
+  fetchPlatformSignups,
+  fetchSaasInbox,
+  formatAdminDateTime,
+  formatBdtMinor,
+  rejectPlatformSignup,
+  verifySaasPayment,
+  type AdminSignupItem,
+  type SaasInboxResponse,
+  type SaasPaymentItem,
+} from '../adminApi';
+import { useAdminShell } from '../AdminShell';
+
+export function InboxPage() {
+  const { refreshShell } = useAdminShell();
+  const [loading, setLoading] = useState(true);
+  const [inbox, setInbox] = useState<SaasInboxResponse | null>(null);
+  const [signups, setSignups] = useState<AdminSignupItem[]>([]);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<{ kind: 'signup' | 'payment'; id: string; label: string } | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [inboxRes, signupRes] = await Promise.all([
+        fetchSaasInbox(),
+        fetchPlatformSignups({ statusFilter: 'PENDING', limit: 50 }),
+      ]);
+      if (inboxRes.ok && inboxRes.data) setInbox(inboxRes.data);
+      if (signupRes.ok && signupRes.data) setSignups(signupRes.data.signups || []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const onApproveSignup = async (item: AdminSignupItem) => {
+    setBusyId(item.signupId);
+    try {
+      const res = await approvePlatformSignup(item.signupId);
+      if (!res.ok) {
+        toast.error(res.error || 'Could not approve signup');
+        return;
+      }
+      toast.success(`Approved ${item.businessName} and provisioned shop slot.`);
+      await Promise.all([load(), refreshShell()]);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const onApprovePayment = async (p: SaasPaymentItem) => {
+    setBusyId(p.id);
+    try {
+      const res = await verifySaasPayment({ paymentId: p.id, decision: 'APPROVE' });
+      if (!res.ok) {
+        toast.error(res.error || 'Could not verify payment');
+        return;
+      }
+      toast.success(`Verified ${p.paymentNumber} (${p.trxId}) and activated benefits.`);
+      await Promise.all([load(), refreshShell()]);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmReject = async () => {
+    if (!rejectTarget) return;
+    setBusyId(rejectTarget.id);
+    try {
+      const res =
+        rejectTarget.kind === 'signup'
+          ? await rejectPlatformSignup(rejectTarget.id, rejectReason.trim() || 'Declined during review')
+          : await verifySaasPayment({
+              paymentId: rejectTarget.id,
+              decision: 'REJECT',
+              rejectionReason: rejectReason.trim() || 'Could not match TrxID to statement',
+            });
+      if (!res.ok) {
+        toast.error(res.error || 'Rejection failed');
+        return;
+      }
+      toast.success(`Rejected ${rejectTarget.label}`);
+      setRejectTarget(null);
+      setRejectReason('');
+      await Promise.all([load(), refreshShell()]);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const counts = inbox?.counts;
+  const payments = inbox?.pendingPayments ?? [];
+
+  return (
+    <div className="space-y-4">
+      <PageTitle
+        title="My work"
+        bn="আজকের কাজ"
+        description="Live queue from Control D1: pending business signups, manual payment verifications, refunds, and support consent requests."
+        actions={
+          <Button onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+        }
+      />
+
+      <SummaryStrip
+        items={[
+          { label: 'Pending signups', value: counts?.pendingSignups ?? signups.length, tone: (counts?.pendingSignups ?? 0) > 0 ? 'warning' : undefined },
+          { label: 'Payments to verify', value: counts?.pendingPayments ?? payments.length, tone: (counts?.pendingPayments ?? 0) > 0 ? 'warning' : undefined },
+          { label: 'Refunds requested', value: counts?.pendingRefunds ?? 0 },
+          { label: 'Support requests / active', value: `${counts?.pendingSupportRequests ?? 0} / ${counts?.activeSupportSessions ?? 0}` },
+        ]}
+      />
+
+      <Card>
+        <div className="flex items-center justify-between border-b border-ink-100 px-4 py-3">
+          <div>
+            <h2 className="text-[14px] font-semibold text-ink">Pending Business Signups</h2>
+            <p className="text-xs text-ink-500">Approving reserves a Shop UUID, initializes a pool D1 slot, and starts a trial subscription.</p>
+          </div>
+          <Badge tone={signups.length ? 'warning' : 'success'}>{signups.length} pending</Badge>
+        </div>
+        {loading ? (
+          <LoadingList rows={3} />
+        ) : signups.length === 0 ? (
+          <div className="flex flex-col items-center gap-1.5 px-4 py-8 text-center">
+            <CheckCircle2 className="size-7 text-teal-600" aria-hidden="true" />
+            <p className="text-sm font-medium text-ink">All signup applications reviewed.</p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-ink-100">
+            {signups.map((item) => (
+              <li key={item.signupId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink">{item.businessName}</span>
+                    <Badge tone="neutral">{item.businessCategory}</Badge>
+                    {typeof item.trialDays === 'number' && item.trialDays > 0 && (
+                      <Badge tone="info">{item.trialDays}-Day Free Trial</Badge>
+                    )}
+                    {item.source === 'interactive-demo' && <Badge tone="teal">From Demo</Badge>}
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink-500">
+                    {item.gmail} · {item.mobile} · {formatAdminDateTime(item.createdAtMs)}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    kind="primary"
+                    disabled={busyId === item.signupId}
+                    onClick={() => void onApproveSignup(item)}
+                  >
+                    Approve &amp; Provision
+                  </Button>
+                  <Button
+                    kind="danger"
+                    disabled={busyId === item.signupId}
+                    onClick={() => {
+                      setRejectTarget({ kind: 'signup', id: item.signupId, label: item.businessName });
+                      setRejectReason('');
+                    }}
+                  >
+                    <XCircle className="size-4" />
+                    Reject
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      <Card>
+        <div className="flex items-center justify-between border-b border-ink-100 px-4 py-3">
+          <div>
+            <h2 className="text-[14px] font-semibold text-ink">Pending Payment Proofs</h2>
+            <p className="text-xs text-ink-500">Atomic CAS verification: approving activates plan renewal, SMS credits, or feature grants once.</p>
+          </div>
+          <Link to="/saas/payments" className="text-xs font-medium text-teal-700 hover:underline">
+            Open full queue
+          </Link>
+        </div>
+        {loading ? (
+          <LoadingList rows={3} />
+        ) : payments.length === 0 ? (
+          <div className="flex flex-col items-center gap-1.5 px-4 py-8 text-center">
+            <CheckCircle2 className="size-7 text-teal-600" aria-hidden="true" />
+            <p className="text-sm font-medium text-ink">No payment proofs waiting for verification.</p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-ink-100">
+            {payments.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-ink">{p.paymentNumber}</span>
+                    <Badge tone="warning">{p.method}</Badge>
+                    <span className="font-mono text-xs text-ink-700">{p.trxId}</span>
+                    <span className="font-semibold text-ink">{formatBdtMinor(p.amountMinor)}</span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-ink-500">
+                    Sender: {p.senderNumber || '—'} · Submitted {formatAdminDateTime(p.createdAtMs)}
+                    {p.shopId && (
+                      <>
+                        {' · '}
+                        <Link to={`/saas/tenants/${p.shopId}`} className="text-teal-700 hover:underline">
+                          View shop
+                        </Link>
+                      </>
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button kind="primary" disabled={busyId === p.id} onClick={() => void onApprovePayment(p)}>
+                    Verify &amp; Approve
+                  </Button>
+                  <Button
+                    kind="danger"
+                    disabled={busyId === p.id}
+                    onClick={() => {
+                      setRejectTarget({ kind: 'payment', id: p.id, label: p.paymentNumber });
+                      setRejectReason('');
+                    }}
+                  >
+                    Reject
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+
+      {rejectTarget && (
+        <Modal
+          title={`Reject ${rejectTarget.label}`}
+          onClose={() => setRejectTarget(null)}
+          footer={
+            <>
+              <Button onClick={() => setRejectTarget(null)}>Cancel</Button>
+              <Button kind="danger" disabled={busyId !== null} onClick={() => void confirmReject()}>
+                Confirm Reject
+              </Button>
+            </>
+          }
+        >
+          <Textarea
+            value={rejectReason}
+            onChange={setRejectReason}
+            placeholder="Reason for rejection (allows owner to resubmit corrected payment TrxID)…"
+          />
+        </Modal>
+      )}
+    </div>
+  );
+}

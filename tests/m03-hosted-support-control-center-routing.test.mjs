@@ -200,10 +200,15 @@ test('Issue #765 PR 2: Control Center Worker routes pooled Read-Only Support Mod
   });
   assert.equal(offStartRes.status, 404);
 
-  // 2. Flag-ON: session advertises supportDiagnosticsEnabled=true and /control gates Open ERP on server capability
+  // 2. Flag-ON: session advertises supportDiagnosticsEnabled=true and /control serves hardened SPA shell
   const onEnv = {
     ...fx.baseAdminEnv,
     PLATFORM_HOSTED_SUPPORT_ENABLED: 'true',
+    ASSETS: {
+      fetch: async (req) => new URL(req.url).pathname === '/control/index.html'
+        ? new Response('<!doctype html><html><head><title>HisabIQ Control Center</title><script type="module" src="/control/assets/admin.js"></script></head><body><div id="root"></div></body></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+        : new Response('Not Found', { status: 404 }),
+    },
   };
 
   const onSessionRes = await adminReq(onEnv, 'GET', '/api/platform/auth/session');
@@ -214,11 +219,9 @@ test('Issue #765 PR 2: Control Center Worker routes pooled Read-Only Support Mod
   const controlRes = await adminReq(onEnv, 'GET', '/control');
   assert.equal(controlRes.status, 200);
   const html = await controlRes.text();
-  assert.match(html, /supportDiagnosticsEnabled/);
-  assert.match(html, /Open ERP \(Read-Only\)/);
-  assert.match(html, /\/support\/start/);
-  assert.match(html, /\/support\/end/);
-  assert.match(html, /\/support\/erp/);
+  assert.match(html, /HisabIQ Control Center/);
+  assert.match(html, /\/control\/assets\/admin\.js/);
+  assert.doesNotMatch(controlRes.headers.get('content-security-policy') || '', /unsafe-inline/);
 
   // 3. Full HTTP support visit lifecycle through platformControlCenterWorker on SHOP_POOL_01
   const opId = crypto.randomUUID();

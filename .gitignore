@@ -1,6 +1,7 @@
 # Generated and local files
 dist/
 dist-google-staging/
+dist-admin/
 dist-owner/
 dist-support/
 node_modules/
