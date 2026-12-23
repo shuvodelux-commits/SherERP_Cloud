@@ -253,6 +253,11 @@ export function buildAdminControlDeployment(env) {
     workers_dev: true,
     preview_urls: false,
     keep_vars: true,
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocation_logs: true },
+      traces: { enabled: true },
+    },
     assets: {
       directory: '../dist-admin',
       binding: 'ASSETS',

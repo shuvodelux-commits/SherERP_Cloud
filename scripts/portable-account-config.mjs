@@ -513,6 +513,11 @@ export function buildPortableAdminConfig(input, { configInWranglerDir = true } =
     workers_dev: !cfg.customDomains?.admin,
     preview_urls: false,
     keep_vars: true,
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocation_logs: true },
+      traces: { enabled: true },
+    },
     ...(cfg.customDomains?.admin
       ? { routes: [{ pattern: cfg.customDomains.admin, custom_domain: true }] }
       : {}),
@@ -597,6 +602,11 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
     workers_dev: !cfg.customDomains?.owner,
     preview_urls: false,
     keep_vars: true,
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocation_logs: true },
+      traces: { enabled: true },
+    },
     ...(cfg.customDomains?.owner
       ? { routes: [{ pattern: cfg.customDomains.owner, custom_domain: true }] }
       : {}),

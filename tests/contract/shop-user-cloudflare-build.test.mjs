@@ -571,3 +571,37 @@ test('M12 Phase 4 (P4-T1) RED/GREEN: preserves optional OWNER_DELTA_SYNC_ENABLED
   );
  }
 });
+
+test('M14 Cloudflare cutover RED/GREEN: preserves opt-in OWNER_PORTAL_ENABLED, OWNER_SUPPORT_AUDIT_ENABLED and enables Workers Logs + Traces',()=>{
+ for(const base of [buildEnv(),devBuildEnv()]){
+  const plain=buildShopUserDeployment(base);
+  assert.equal(plain.vars.OWNER_PORTAL_ENABLED,undefined);
+  assert.equal(plain.vars.OWNER_SUPPORT_AUDIT_ENABLED,'false');
+  assert.deepEqual(plain.observability,{
+   enabled:true,
+   logs:{enabled:true,invocation_logs:true},
+   traces:{enabled:true}
+  });
+
+  const enabledCfg=buildShopUserDeployment({
+   ...base,
+   OWNER_PORTAL_ENABLED:'true',
+   OWNER_SUPPORT_AUDIT_ENABLED:'true'
+  });
+  assert.equal(enabledCfg.vars.OWNER_PORTAL_ENABLED,'true');
+  assert.equal(enabledCfg.vars.OWNER_SUPPORT_AUDIT_ENABLED,'true');
+  assert.deepEqual(enabledCfg.observability,{
+   enabled:true,
+   logs:{enabled:true,invocation_logs:true},
+   traces:{enabled:true}
+  });
+ }
+ for(const flag of ['OWNER_PORTAL_ENABLED','OWNER_SUPPORT_AUDIT_ENABLED']){
+  for(const badVal of ['yes','1','TRUE','SECRET_PORTAL_CANARY']){
+   assert.throws(
+    ()=>buildShopUserDeployment({...buildEnv(),[flag]:badVal}),
+    error=>error.code==='RELEASE_OWNER_MVP_FLAGS_INVALID'&&!error.message.includes('SECRET_PORTAL_CANARY')
+   );
+  }
+ }
+});

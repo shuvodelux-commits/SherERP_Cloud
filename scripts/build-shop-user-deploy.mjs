@@ -40,8 +40,15 @@ const OWNER_MVP_FLAG_NAMES=Object.freeze([
   'OWNER_STAFF_RBAC_ENABLED',
   'OWNER_HISABIQ_UI_DEFAULT_ENABLED',
   'OWNER_R2_BACKUP_ENABLED',
-  'OWNER_DELTA_SYNC_ENABLED'
+  'OWNER_DELTA_SYNC_ENABLED',
+  'OWNER_PORTAL_ENABLED',
+  'OWNER_SUPPORT_AUDIT_ENABLED'
 ]);
+const WORKER_OBSERVABILITY=Object.freeze({
+  enabled:true,
+  logs:Object.freeze({enabled:true,invocation_logs:true}),
+  traces:Object.freeze({enabled:true})
+});
 // Fixed codes identify a failed protected build gate without printing any
 // account, Shop, Google client, release evidence or user-supplied value.
 const SAFE_CODES=new Set([
@@ -274,6 +281,7 @@ export function buildShopUserDeployment(env){
   const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0||customOrigins.length>0||r2BackupBucket||r2BackupCron||r2RetentionDays)
     ?{
       ...baseConfig,
+      observability:WORKER_OBSERVABILITY,
       ...(poolBindings.length>0?{main:'src/m03-owner-multi-shop-worker.js'}:{}),
       d1_databases:[...baseConfig.d1_databases,...poolBindings],
       ...(r2BackupBucket?{r2_buckets:[{binding:'HISABIQ_SYNC_R2',bucket_name:r2BackupBucket}]}:{}),
@@ -293,7 +301,7 @@ export function buildShopUserDeployment(env){
         ...(r2RetentionDays?{OWNER_R2_BACKUP_RETENTION_DAYS:r2RetentionDays}:{})
       }
     }
-    :baseConfig;
+    :{...baseConfig,observability:WORKER_OBSERVABILITY};
 
   // Workers Builds is still the ONLY deploy owner for the one-Shop pilot.
   // An approved core release (first activation OR current-core refresh) is
