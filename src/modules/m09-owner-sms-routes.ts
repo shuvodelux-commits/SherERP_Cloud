@@ -14,6 +14,7 @@ import type {
 } from '../types/worker-env.js';
 import {
   clearOwnerSmsLogs,
+  countOwnerSmsSegments,
   findOwnerSmsLogByOperationId,
   normalizeOwnerSmsPhone,
   readOwnerSmsLogs,
@@ -23,6 +24,10 @@ import {
   validateOwnerSmsRequestFields,
   verifyOwnerSmsWriteAccess,
 } from '../db/m09-owner-sms.ts';
+import {
+  debitOwnerSmsCredits,
+  refundOwnerSmsCredits,
+} from '../db/m14-tenant-portal.ts';
 import {
   getSmsGatewayStatus,
   sendBangladeshSmsMessage,
@@ -59,7 +64,7 @@ export function registerOwnerSmsRoutes(
     protectLogin,
     limitBody,
     currentOwnerContext,
-    fetchImpl = globalThis.fetch,
+    fetchImpl,
   }: OwnerRouteInstallerDeps = {},
 ): void {
   if (
@@ -193,6 +198,9 @@ export function registerOwnerSmsRoutes(
     let errorText = '';
     let dispatched = false;
     let gatewayFailed = false;
+    let smsCreditsUsed: number | undefined;
+    let smsCreditsBalance: number | undefined;
+    let creditsRefunded = false;
 
     try {
       if (mode === 'phone') {
@@ -244,16 +252,72 @@ export function registerOwnerSmsRoutes(
           deliveryStatus = 'queued_provider_pending';
           providerId = cfg.providerId || 'none';
         } else {
-          const sendRes = await sendBangladeshSmsMessage(
-            c.env,
-            {
-              mobile: normalizedPhone,
-              message: body.message,
-              senderId: cfg.senderId || '',
-              referenceId: typeof body.operationId === 'string' ? body.operationId : '',
-            },
-            { fetchImpl },
-          );
+          // M14-W2: Synchronous SMS credit debit by segment count (auto-refunded if gateway fails/throws)
+          const segments = countOwnerSmsSegments(body.message).segments;
+          const debitKey = fieldCheck.operationId || crypto.randomUUID();
+          let debitedOwnerAccountId: string | null = null;
+
+          if (c.env?.OWNER_PORTAL_ENABLED === 'true' && typeof c.env?.CONTROL_DB?.prepare === 'function') {
+            const debitRes = await debitOwnerSmsCredits(c.env.CONTROL_DB, {
+              shopId: ctx.scope.shopId,
+              segments,
+              referenceId: fieldCheck.operationId || '',
+              operationId: debitKey,
+              actorId: ctx.ownerSubject || ctx.scope.shopId,
+              nowMs: Date.now(),
+            });
+            if (debitRes.status === 'insufficient') {
+              return c.json(
+                {
+                  success: false,
+                  code: 'INSUFFICIENT_SMS_CREDITS',
+                  required: debitRes.required,
+                  balance: debitRes.balance,
+                  message: 'Insufficient SMS credits. Top up your SMS pack in Subscription & Billing.',
+                },
+                402,
+              );
+            }
+            if (debitRes.status === 'debited' && typeof debitRes.ownerAccountId === 'string') {
+              debitedOwnerAccountId = debitRes.ownerAccountId;
+              smsCreditsUsed = segments;
+              smsCreditsBalance = Number(debitRes.balanceAfter ?? 0);
+            }
+          }
+
+          let sendRes: {
+            readonly sent?: boolean;
+            readonly provider?: string;
+            readonly providerMessageId?: string;
+            readonly error?: string;
+          };
+          try {
+            sendRes = await sendBangladeshSmsMessage(
+              c.env,
+              {
+                mobile: normalizedPhone,
+                message: body.message,
+                senderId: cfg.senderId || '',
+                referenceId: typeof body.operationId === 'string' ? body.operationId : '',
+              },
+              { fetchImpl: fetchImpl ?? globalThis.fetch },
+            );
+          } catch (gatewayErr) {
+            if (debitedOwnerAccountId && c.env?.CONTROL_DB) {
+              await refundOwnerSmsCredits(c.env.CONTROL_DB, {
+                ownerAccountId: debitedOwnerAccountId,
+                shopId: ctx.scope.shopId,
+                segments,
+                referenceId: fieldCheck.operationId || '',
+                operationId: debitKey,
+                actorId: ctx.ownerSubject || ctx.scope.shopId,
+                reason: 'Auto-refund: SMS gateway threw error',
+                nowMs: Date.now(),
+              }).catch(() => {});
+            }
+            throw gatewayErr;
+          }
+
           providerId =
             sendRes.provider && sendRes.provider !== 'disabled'
               ? sendRes.provider
@@ -266,6 +330,22 @@ export function registerOwnerSmsRoutes(
             deliveryStatus = 'failed';
             errorText = sendRes.error || 'SMS_SEND_FAILED';
             gatewayFailed = true;
+            if (debitedOwnerAccountId && c.env?.CONTROL_DB) {
+              const refundRes = await refundOwnerSmsCredits(c.env.CONTROL_DB, {
+                ownerAccountId: debitedOwnerAccountId,
+                shopId: ctx.scope.shopId,
+                segments,
+                referenceId: fieldCheck.operationId || '',
+                operationId: debitKey,
+                actorId: ctx.ownerSubject || ctx.scope.shopId,
+                reason: `Auto-refund: SMS gateway failed (${errorText})`,
+                nowMs: Date.now(),
+              }).catch((): Record<string, unknown> => ({ status: 'skipped' }));
+              if (refundRes.status === 'refunded' || refundRes.status === 'replayed') {
+                creditsRefunded = true;
+                smsCreditsBalance = Number(refundRes.balanceAfter ?? smsCreditsBalance ?? 0);
+              }
+            }
           }
         }
       }
@@ -296,7 +376,12 @@ export function registerOwnerSmsRoutes(
         return c.json({
           success: false,
           message: 'SMS gateway rejected or failed delivery; logged in outbox.',
-          data: { entry: logged.entry, dispatched: false, gateway },
+          data: {
+            entry: logged.entry,
+            dispatched: false,
+            gateway,
+            ...(creditsRefunded ? { creditsRefunded: true, smsCreditsBalance } : {}),
+          },
         }, 502);
       }
 
@@ -308,6 +393,7 @@ export function registerOwnerSmsRoutes(
           queued: deliveryStatus === 'queued_provider_pending',
           replayed: logged.status === 'replayed',
           gateway,
+          ...(smsCreditsUsed !== undefined ? { smsCreditsUsed, smsCreditsBalance } : {}),
         },
       }, logged.status === 'created' ? 201 : 200);
     } catch {

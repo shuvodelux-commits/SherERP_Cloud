@@ -76,6 +76,7 @@ const MODULE_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freez
 
 const OWNER_ONLY_PREFIXES = Object.freeze([
   '/api/owner/auth/',
+  '/api/owner/portal/',
   '/api/owner/backup/',
   '/api/owner/trusted-device',
   '/api/owner/quick-login',
@@ -115,6 +116,13 @@ export function resolveStaffRouteRequirement(
     if (path === prefix || path.startsWith(prefix)) {
       return { ownerOnly: true, module: null, action: null };
     }
+  }
+
+  // Feature/Receipt-Print Usage Quota Consume (Owner or authorized Staff POS cashier)
+  if (path === '/api/owner/usage/consume') {
+    return m === 'POST'
+      ? { ownerOnly: false, module: 'pos', action: 'view' }
+      : { ownerOnly: true, module: null, action: null };
   }
 
   // Dashboard & Operational Alerts
@@ -188,6 +196,9 @@ export function resolveStaffRouteRequirement(
   // Returns
   if (path.startsWith('/api/owner/returns') || path.startsWith('/api/owner/purchase-returns')) {
     const mod = path.startsWith('/api/owner/purchase-returns') ? 'purchases' : 'returns';
+    if (path === '/api/owner/returns/search-customers' || path === '/api/owner/purchase-returns/search') {
+      return { ownerOnly: false, module: mod, action: 'view' };
+    }
     if (path.endsWith('/delete')) return { ownerOnly: false, module: mod, action: 'delete' };
     if (path.endsWith('/edit') || path.endsWith('/update')) return { ownerOnly: false, module: mod, action: 'edit' };
     return { ownerOnly: false, module: mod, action: isRead ? 'view' : 'add' };
@@ -206,6 +217,9 @@ export function resolveStaffRouteRequirement(
 
   // Products, Catalog & Bulk Import
   if (path === '/api/owner/catalog' || path.startsWith('/api/owner/products')) {
+    if (path === '/api/owner/products/lots/query' || path === '/api/owner/products/history/query') {
+      return { ownerOnly: false, module: 'products', action: 'view' };
+    }
     if (path.endsWith('/delete')) return { ownerOnly: false, module: 'products', action: 'delete' };
     if (path.endsWith('/update') || path.endsWith('/adjust-stock') || path.endsWith('/status')) {
       return { ownerOnly: false, module: 'products', action: 'edit' };
@@ -253,21 +267,33 @@ export function resolveStaffRouteRequirement(
     return { ownerOnly: false, module: 'parties', action: 'view' };
   }
 
-  // Cash Session, Bank, Expenses & Finance
+  // Cash Session, Cash Reconciliation, Bank, Expenses & Finance
   if (path === '/api/owner/cash-session' || path.startsWith('/api/owner/cash-session/')) {
     return { ownerOnly: false, module: 'cash', action: isRead ? 'view' : 'add' };
   }
+  if (path === '/api/owner/cash-reconciliation/rows' || path === '/api/owner/cash-reconciliation/candidates') {
+    return { ownerOnly: false, module: 'cash', action: 'view' };
+  }
   if (path.startsWith('/api/owner/bank/')) {
+    if (path === '/api/owner/bank/ledger') {
+      return { ownerOnly: false, module: 'bank', action: 'view' };
+    }
     if (path.endsWith('/update') || path.endsWith('/status')) {
       return { ownerOnly: false, module: 'bank', action: 'edit' };
     }
     return { ownerOnly: false, module: 'bank', action: isRead ? 'view' : 'add' };
   }
   if (path === '/api/owner/expenses' || path.startsWith('/api/owner/expenses/')) {
+    if (path === '/api/owner/expenses/ledger') {
+      return { ownerOnly: false, module: 'expenses', action: 'view' };
+    }
     if (path.endsWith('/update')) return { ownerOnly: false, module: 'expenses', action: 'edit' };
     return { ownerOnly: false, module: 'expenses', action: isRead ? 'view' : 'add' };
   }
   if (path.startsWith('/api/owner/finance/')) {
+    if (path === '/api/owner/finance/ledger') {
+      return { ownerOnly: false, module: 'finance', action: 'view' };
+    }
     if (path.endsWith('/update')) return { ownerOnly: false, module: 'finance', action: 'edit' };
     return { ownerOnly: false, module: 'finance', action: isRead ? 'view' : 'add' };
   }

@@ -125,6 +125,8 @@
     "src/db/m03-owner-ready-shop-migrations.ts",
     "src/db/m03-support-product-create.ts",
     "src/db/port-p2-shop-schema.ts",
+    "src/db/m14-tenant-portal.ts",
+    "src/db/m14-owner-multishop.ts",
     "src/db/m14-saas-validation.ts",
     "src/db/m14-saas-commerce.ts",
     "src/db/m14-saas-support.ts",
@@ -162,7 +164,9 @@
     "src/modules/m09-owner-sms-routes.ts",
     "src/modules/m09-owner-invoice-profile-routes.ts",
     "src/modules/m09-owner-invoice-profile.ts",
-    "src/modules/m14-platform-saas-routes.ts"
+    "src/modules/m14-platform-saas-routes.ts",
+    "src/modules/m14-owner-portal-routes.ts",
+    "src/modules/m14-subscription-guard.ts"
   ],
   "exclude": [
     "node_modules",

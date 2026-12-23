@@ -37,6 +37,11 @@ import { registerOwnerImportDraftsRoutes } from './m05-owner-import-drafts-route
 import { registerOwnerAuditRecycleAlertsRoutes } from './m09-owner-audit-recycle-alerts-routes.ts';
 import { registerOwnerFullTransactionsV2Routes } from './m06-owner-full-transactions-v2-routes.ts';
 import { registerOwnerQuotationsChequesRoutes } from './m06-owner-quotations-cheques-routes.ts';
+import {
+  countShopStaffSeats,
+  readShopMaxUsersLimit,
+  resolveShopBillingContext,
+} from '../db/m14-tenant-portal.ts';
 
 export const STAFF_SESSION_COOKIE = '__Host-shererp-staff-session' as const;
 export const STAFF_SHOP_COOKIE = '__Host-shererp-staff-shop' as const;
@@ -146,6 +151,27 @@ export function registerOwnerStaffAuthRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      // M14-W2: Enforce subscription plan max_users cap (Owner counts as 1 seat)
+      if (c.env?.OWNER_PORTAL_ENABLED === 'true' && typeof c.env?.CONTROL_DB?.prepare === 'function') {
+        const limit = await readShopMaxUsersLimit(c.env.CONTROL_DB, ctx.scope.shopId);
+        if (limit.enforced && typeof limit.maxUsers === 'number') {
+          const activeStaffSeats = await countShopStaffSeats(ctx.scope.shopDb, Date.now());
+          const currentUsers = 1 + activeStaffSeats;
+          if (currentUsers >= limit.maxUsers) {
+            return c.json(
+              {
+                success: false,
+                code: 'PLAN_USER_LIMIT_REACHED',
+                maxUsers: limit.maxUsers,
+                currentUsers,
+                message: `Your ${limit.planCode || 'current'} plan allows up to ${limit.maxUsers} user(s) including the owner.`,
+              },
+              402,
+            );
+          }
+        }
+      }
+
       const res = (await issueOwnerStaffInvite(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -243,6 +269,23 @@ export function registerOwnerStaffAuthRoutes(
       if (res.authenticated !== true) {
         return c.json({ success: false, message: 'Staff sign-in denied.' }, 401);
       }
+      // M14-W2: Block Staff sign-in on PLAN_FROZEN shops (revoke freshly minted token immediately)
+      if (c.env?.OWNER_PORTAL_ENABLED === 'true' && typeof c.env?.CONTROL_DB?.prepare === 'function') {
+        const billing = await resolveShopBillingContext(c.env.CONTROL_DB, scope.shopId, Date.now());
+        if (billing.tableReady && billing.found && billing.isPlanFrozen) {
+          if (typeof res.token === 'string' && res.token) {
+            await revokeOwnerStaffSession(scope, { selectedShopId: scope.shopId, token: res.token }).catch(() => {});
+          }
+          return c.json(
+            {
+              success: false,
+              code: 'SHOP_PLAN_FROZEN',
+              message: 'This shop is currently frozen under the owner subscription plan.',
+            },
+            403,
+          );
+        }
+      }
       setCookie(
         c as Parameters<typeof setCookie>[0],
         STAFF_SESSION_COOKIE,
@@ -301,6 +344,21 @@ export function registerOwnerStaffAuthRoutes(
           maxAge: 0,
         });
         return c.json({ authenticated: false, message: 'Staff session required.' }, 401);
+      }
+      // M14-W2: Block Staff sessions on PLAN_FROZEN shops
+      if (c.env?.OWNER_PORTAL_ENABLED === 'true' && typeof c.env?.CONTROL_DB?.prepare === 'function') {
+        const billing = await resolveShopBillingContext(c.env.CONTROL_DB, scope.shopId, Date.now());
+        if (billing.tableReady && billing.found && billing.isPlanFrozen) {
+          return c.json(
+            {
+              authenticated: false,
+              success: false,
+              code: 'SHOP_PLAN_FROZEN',
+              message: 'This shop is currently frozen under the owner subscription plan.',
+            },
+            403,
+          );
+        }
       }
       return c.json({
         authenticated: true,

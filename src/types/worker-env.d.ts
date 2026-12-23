@@ -151,6 +151,7 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_R2_BACKUP_ENABLED?: string;
   readonly OWNER_R2_BACKUP_RETENTION_DAYS?: string;
   readonly OWNER_DELTA_SYNC_ENABLED?: string;
+  readonly OWNER_PORTAL_ENABLED?: string;
   readonly OWNER_WRITE_GRANTS_ENABLED?: string;
   readonly OWNER_GMAIL_SIGNUP_ENABLED?: string;
   readonly OWNER_LOGIN_ENABLED?: string;

@@ -27,10 +27,14 @@ import ownerRedemptionWorker from './m03-owner-redemption-worker.js';
 import { verifyGoogleLoginIdToken } from './auth/google-id-token.ts';
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from './auth/session-token.ts';
 import { pilotShopConfiguration, pilotShopIdentityMatches } from './auth/platform-shop-binding.ts';
-import { issueOwnerSession } from './auth/platform-owner-sessions.ts';
+import { issueOwnerSession, revokeOwnerSession, validateOwnerSession } from './auth/platform-owner-sessions.ts';
 import { finishOwnerLogin } from './auth/platform-owner-write-session.ts';
 import { OWNER_SESSION_MAX_AGE_SECONDS } from './auth/platform-owner-session-deadline.ts';
 import { runScheduledDailyR2Backups } from './backup/r2-scheduled-backup.ts';
+import {
+  listEligibleShopsForGoogleIdentity,
+  listOwnerAuthenticatedShops,
+} from './db/m14-owner-multishop.ts';
 
 const LOGIN_COOKIE = '__Host-shererp-owner-login';
 const SESSION_COOKIE = '__Host-shererp-owner-session';
@@ -523,11 +527,25 @@ async function handleMultiShopLogin(request, env, ctx) {
   } catch {
     return jsonReply({ error: 'Invalid request' }, 400);
   }
-  const credential = parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
-    Object.keys(parsed).length === 1 && typeof parsed.credential === 'string' && parsed.credential.trim()
+  const parsedKeys = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? Object.keys(parsed)
+    : null;
+  const validLoginKeys = Boolean(
+    parsedKeys &&
+    parsedKeys.length >= 1 &&
+    parsedKeys.length <= 2 &&
+    parsedKeys.every(k => k === 'credential' || k === 'selectedShopId'),
+  );
+  const credential = validLoginKeys && typeof parsed.credential === 'string' && parsed.credential.trim()
     ? parsed.credential.trim()
     : null;
-  if (!credential) {
+  const hasSelectedShop = validLoginKeys && Object.hasOwn(parsed, 'selectedShopId');
+  const selectedShopId = hasSelectedShop
+    ? (typeof parsed.selectedShopId === 'string' && UUID_RE.test(parsed.selectedShopId.trim())
+        ? parsed.selectedShopId.trim()
+        : false)
+    : null;
+  if (!credential || selectedShopId === false) {
     return jsonReply({ error: 'Invalid request' }, 400);
   }
 
@@ -556,140 +574,285 @@ async function handleMultiShopLogin(request, env, ctx) {
   const hasRecoveryOverrides = await hasControlTable(db, 'platform_owner_recovery_overrides');
   let pendingFirstEnrollEventId = null;
 
-  // 0. Recovered Owner subject rotation & post-recovery re-enrollment
-  if (hasRecoveryOverrides) {
-    const recoveredActive = await db.prepare(`
-      SELECT r.shop_id, b.database_id, b.database_marker, p.binding_key
+  // 0. Pending post-recovery Gmail re-enrollment (atomic subject rotation)
+  if (hasRecoveryOverrides && identity.email) {
+    const pendingRecovery = await db.prepare(`
+      SELECT r.shop_id, r.recovery_event_id, r.security_epoch, a.enabled AS access_enabled,
+             b.database_id, b.database_marker, p.binding_key
       FROM platform_owner_recovery_overrides r
-      JOIN platform_shop_owner_access a ON a.shop_id = r.shop_id AND a.enabled = 1
+      LEFT JOIN platform_shop_owner_access a ON a.shop_id = r.shop_id
       JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
       LEFT JOIN platform_shop_provisioning p ON p.shop_id = r.shop_id
-      WHERE r.status = 'ACTIVE' AND r.issuer = ? AND r.subject = ?
+      WHERE r.status = 'PENDING_REENROLL' AND r.approved_email = ?
       LIMIT 1
-    `).bind(identity.issuer, identity.subject).first();
+    `).bind(identity.email).first();
 
-    if (recoveredActive) {
-      const shopDb = resolveBoundShopDb(env, recoveredActive);
-      if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
-      const scopedEnv = withScopedShop(env, recoveredActive, shopDb);
-      const token = await issueOwnerSession(scopedEnv, identity).catch(() => null);
-      if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
-      return jsonReply({ role: 'Owner' }, 200, {
-        'Set-Cookie': [
-          buildCookie(LOGIN_COOKIE, '', 0),
-          buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
-        ],
-      });
-    }
-
-    if (identity.email) {
-      const pendingRecovery = await db.prepare(`
-        SELECT r.shop_id, r.recovery_event_id, r.security_epoch, a.enabled AS access_enabled,
-               b.database_id, b.database_marker, p.binding_key
-        FROM platform_owner_recovery_overrides r
-        LEFT JOIN platform_shop_owner_access a ON a.shop_id = r.shop_id
-        JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
-        LEFT JOIN platform_shop_provisioning p ON p.shop_id = r.shop_id
-        WHERE r.status = 'PENDING_REENROLL' AND r.approved_email = ?
-        LIMIT 1
-      `).bind(identity.email).first();
-
-      if (pendingRecovery) {
-        if (pendingRecovery.access_enabled === 0) {
+    if (pendingRecovery) {
+      if (pendingRecovery.access_enabled === 0) {
+        return jsonReply({ error: 'Owner setup denied' }, 401);
+      }
+      if (pendingRecovery.access_enabled === 1) {
+        const shopDb = resolveBoundShopDb(env, pendingRecovery);
+        if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
+        const scopedEnv = withScopedShop(env, pendingRecovery, shopDb);
+        const scope = pilotShopConfiguration(scopedEnv);
+        if (!scope || !await pilotShopIdentityMatches(scope)) {
           return jsonReply({ error: 'Owner setup denied' }, 401);
         }
-        if (pendingRecovery.access_enabled === 1) {
-          const shopDb = resolveBoundShopDb(env, pendingRecovery);
-          if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
-          const scopedEnv = withScopedShop(env, pendingRecovery, shopDb);
-          const scope = pilotShopConfiguration(scopedEnv);
-          if (!scope || !await pilotShopIdentityMatches(scope)) {
-            return jsonReply({ error: 'Owner setup denied' }, 401);
-          }
-          const token = await completeRecoveredOwnerReenrollment(
-            scopedEnv,
-            pendingRecovery,
-            identity,
-            nowMs,
-          ).catch(() => null);
-          if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
-          return jsonReply({ role: 'Owner' }, 200, {
+        const token = await completeRecoveredOwnerReenrollment(
+          scopedEnv,
+          pendingRecovery,
+          identity,
+          nowMs,
+        ).catch(() => null);
+        if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
+        const postRecoveryShops = await listEligibleShopsForGoogleIdentity(db, identity, {
+          allowFirstTimeGmail: env.OWNER_GMAIL_SIGNUP_ENABLED === 'true',
+        }).catch(() => []);
+        const summaryShops = postRecoveryShops
+          .filter(s => resolveBoundShopDb(env, s) !== null)
+          .map(s => ({ shopId: s.shopId, displayName: s.displayName, billingState: s.billingState }));
+        return jsonReply(
+          {
+            role: 'Owner',
+            shopId: pendingRecovery.shop_id,
+            shops: summaryShops.length > 0
+              ? summaryShops
+              : [{ shopId: pendingRecovery.shop_id, displayName: '', billingState: 'ACTIVE' }],
+          },
+          200,
+          {
             'Set-Cookie': [
               buildCookie(LOGIN_COOKIE, '', 0),
               buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
             ],
-          });
-        }
-        // Shop was recovered before its initial first-owner enrollment; complete below.
-        pendingFirstEnrollEventId = pendingRecovery.recovery_event_id;
+          },
+        );
       }
+      // Shop was recovered before its initial first-owner enrollment; complete below.
+      pendingFirstEnrollEventId = pendingRecovery.recovery_event_id;
     }
   }
 
-  // 1. Returning enrolled Owner lookup across all bound shops (superseded subjects excluded)
-  const existingOwner = await db.prepare(`
-    SELECT o.shop_id, b.database_id, b.database_marker, p.binding_key
-    FROM platform_first_shop_owners o
-    JOIN platform_shop_owner_access a ON a.shop_id = o.shop_id AND a.enabled = 1
-    JOIN platform_shop_bindings b ON b.shop_id = o.shop_id
-    LEFT JOIN platform_shop_provisioning p ON p.shop_id = o.shop_id
-    WHERE o.issuer = ? AND o.subject = ?
-      ${hasRecoveryOverrides ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = o.shop_id)' : ''}
-    LIMIT 1
-  `).bind(identity.issuer, identity.subject).first();
+  // 1. Collect ALL eligible shops for this verified Google identity (recovered ACTIVE, enrolled, first-time Gmail)
+  const rawEligible = await listEligibleShopsForGoogleIdentity(db, identity, {
+    allowFirstTimeGmail: env.OWNER_GMAIL_SIGNUP_ENABLED === 'true',
+  });
+  const eligible = rawEligible.filter(row => resolveBoundShopDb(env, row) !== null);
+  if (eligible.length === 0) {
+    return jsonReply({ error: 'Owner setup denied' }, 401);
+  }
 
-  if (existingOwner) {
-    const shopDb = resolveBoundShopDb(env, existingOwner);
-    if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
-    const scopedEnv = withScopedShop(env, existingOwner, shopDb);
-    const token = await issueOwnerSession(scopedEnv, identity).catch(() => null);
-    if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
-    return jsonReply({ role: 'Owner' }, 200, {
+  let target = eligible[0];
+  if (selectedShopId) {
+    const matched = eligible.find(s => s.shopId === selectedShopId);
+    if (!matched) {
+      return jsonReply(
+        { success: false, code: 'SHOP_ACCESS_DENIED', error: 'Selected shop is not accessible for this account' },
+        403,
+      );
+    }
+    target = matched;
+  }
+
+  const shopDb = resolveBoundShopDb(env, target);
+  if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
+  const scopedEnv = withScopedShop(env, target, shopDb);
+
+  let token = null;
+  if (target.source === 'first-time-gmail') {
+    const scope = pilotShopConfiguration(scopedEnv);
+    if (!scope || !await pilotShopIdentityMatches(scope)) {
+      return jsonReply({ error: 'Owner setup denied' }, 401);
+    }
+    token = await enrollAndMintFirstGmailOwner(
+      scopedEnv,
+      target,
+      identity,
+      nowMs,
+      { recoveryEventId: pendingFirstEnrollEventId },
+    ).catch(() => null);
+  } else {
+    token = await issueOwnerSession(scopedEnv, identity).catch(() => null);
+  }
+
+  if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
+
+  return jsonReply(
+    {
+      role: 'Owner',
+      shopId: target.shopId,
+      shops: eligible.map(s => ({
+        shopId: s.shopId,
+        displayName: s.displayName,
+        billingState: s.billingState,
+      })),
+    },
+    200,
+    {
       'Set-Cookie': [
         buildCookie(LOGIN_COOKIE, '', 0),
         buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
       ],
-    });
+    },
+  );
+}
+
+async function resolveAuthenticatedOwnerForSwitcher(request, env) {
+  const sessionToken = readCookieValue(request, SESSION_COOKIE);
+  if (!sessionToken) {
+    if (readCookieValue(request, STAFF_SESSION_COOKIE)) {
+      return {
+        ok: false,
+        response: jsonReply(
+          { success: false, code: 'OWNER_SESSION_REQUIRED', message: 'Owner session required for this action.' },
+          403,
+        ),
+      };
+    }
+    return { ok: false, response: jsonReply({ error: 'Owner setup denied' }, 401) };
   }
+  const currentScopedEnv = await resolveSessionScopedEnv(env, sessionToken);
+  if (!currentScopedEnv) {
+    return { ok: false, response: jsonReply({ error: 'Owner setup denied' }, 401) };
+  }
+  const session = await validateOwnerSession(currentScopedEnv, sessionToken, {
+    includeOwnerSubject: true,
+  }).catch(() => null);
+  if (!session?.shopId || !session.ownerSubject) {
+    return { ok: false, response: jsonReply({ error: 'Owner setup denied' }, 401) };
+  }
+  return { ok: true, sessionToken, currentScopedEnv, session };
+}
 
-  // 2. First-time approved Gmail Owner lookup across all bound shops
-  if (env.OWNER_GMAIL_SIGNUP_ENABLED === 'true' && identity.email) {
-    const approvedRow = await db.prepare(`
-      SELECT a.shop_id, a.approved_by_subject, b.database_id, b.database_marker, p.binding_key
-      FROM platform_owner_gmail_approvals a
-      JOIN platform_shop_bindings b ON b.shop_id = a.shop_id
-      LEFT JOIN platform_shop_provisioning p ON p.shop_id = a.shop_id
-      WHERE a.email = ?
-        AND NOT EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = a.shop_id)
-      LIMIT 1
-    `).bind(identity.email).first();
+async function handleOwnerAuthShops(request, env) {
+  const blocked = await enforceLoginBoundary(request, env, '/api/owner/auth/shops');
+  if (blocked) return blocked;
 
-    if (approvedRow) {
-      const shopDb = resolveBoundShopDb(env, approvedRow);
-      if (!shopDb) return jsonReply({ error: 'Owner setup denied' }, 401);
-      const scopedEnv = withScopedShop(env, approvedRow, shopDb);
-      const scope = pilotShopConfiguration(scopedEnv);
-      if (!scope || !await pilotShopIdentityMatches(scope)) {
-        return jsonReply({ error: 'Owner setup denied' }, 401);
-      }
-      const token = await enrollAndMintFirstGmailOwner(
-        scopedEnv,
-        approvedRow,
-        identity,
-        nowMs,
-        { recoveryEventId: pendingFirstEnrollEventId },
-      ).catch(() => null);
-      if (!token) return jsonReply({ error: 'Owner setup denied' }, 401);
-      return jsonReply({ role: 'Owner' }, 200, {
-        'Set-Cookie': [
-          buildCookie(LOGIN_COOKIE, '', 0),
-          buildCookie(SESSION_COOKIE, token, OWNER_SESSION_MAX_AGE_SECONDS),
-        ],
-      });
+  const auth = await resolveAuthenticatedOwnerForSwitcher(request, env);
+  if (!auth.ok) return auth.response;
+
+  const ct = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (ct === 'application/json') {
+    const parsed = await readBoundedJson(request, MAX_LOGIN_BODY_BYTES);
+    if (parsed.status === 'too-large') return jsonReply({ error: 'Request too large' }, 413);
+    if (
+      parsed.status !== 'ok' ||
+      !parsed.body ||
+      typeof parsed.body !== 'object' ||
+      Array.isArray(parsed.body) ||
+      Object.keys(parsed.body).length > 0
+    ) {
+      return jsonReply({ error: 'Invalid request' }, 400);
     }
   }
 
-  return jsonReply({ error: 'Owner setup denied' }, 401);
+  const shops = await listOwnerAuthenticatedShops(env.CONTROL_DB, {
+    currentShopId: auth.session.shopId,
+    ownerSubject: auth.session.ownerSubject,
+  });
+  const boundShops = shops
+    .filter(s => resolveBoundShopDb(env, s) !== null)
+    .map(s => ({
+      shopId: s.shopId,
+      displayName: s.displayName,
+      billingState: s.billingState,
+      accessEnabled: s.accessEnabled,
+      isCurrent: s.isCurrent,
+    }));
+
+  return jsonReply(
+    {
+      success: true,
+      currentShopId: auth.session.shopId,
+      shops: boundShops,
+    },
+    200,
+  );
+}
+
+async function handleOwnerSwitchShop(request, env) {
+  const blocked = await enforceLoginBoundary(request, env, '/api/owner/auth/switch-shop');
+  if (blocked) return blocked;
+
+  const auth = await resolveAuthenticatedOwnerForSwitcher(request, env);
+  if (!auth.ok) return auth.response;
+
+  const ct = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (ct !== 'application/json') {
+    return jsonReply({ success: false, message: 'Invalid JSON request.' }, 400);
+  }
+  const parsed = await readBoundedJson(request, MAX_LOGIN_BODY_BYTES);
+  if (parsed.status === 'too-large') return jsonReply({ error: 'Request too large' }, 413);
+  const body = parsed.status === 'ok' && parsed.body && typeof parsed.body === 'object' && !Array.isArray(parsed.body)
+    ? parsed.body
+    : null;
+  const bodyKeys = body ? Object.keys(body) : null;
+  const targetShopId =
+    bodyKeys &&
+    bodyKeys.length === 1 &&
+    bodyKeys[0] === 'shopId' &&
+    typeof body.shopId === 'string' &&
+    UUID_RE.test(body.shopId.trim())
+      ? body.shopId.trim()
+      : null;
+  if (!targetShopId) {
+    return jsonReply({ success: false, message: 'Valid shopId is required.' }, 400);
+  }
+
+  const ownedShops = await listOwnerAuthenticatedShops(env.CONTROL_DB, {
+    currentShopId: auth.session.shopId,
+    ownerSubject: auth.session.ownerSubject,
+  });
+  const target = ownedShops.find(s => s.shopId === targetShopId);
+  if (!target) {
+    return jsonReply(
+      { success: false, code: 'SHOP_ACCESS_DENIED', message: 'Shop does not belong to this owner.' },
+      403,
+    );
+  }
+  if (!target.accessEnabled) {
+    return jsonReply(
+      { success: false, code: 'SHOP_SECURITY_FROZEN', message: 'This shop is security-frozen and cannot be accessed.' },
+      403,
+    );
+  }
+
+  const targetShopDb = resolveBoundShopDb(env, target);
+  if (!targetShopDb) {
+    return jsonReply({ success: false, message: 'Target shop storage unavailable.' }, 503);
+  }
+  const targetScopedEnv = withScopedShop(env, target, targetShopDb);
+  const targetScope = pilotShopConfiguration(targetScopedEnv);
+  if (!targetScope || !await pilotShopIdentityMatches(targetScope)) {
+    return jsonReply({ success: false, message: 'Target shop identity verification failed.' }, 503);
+  }
+
+  const newToken = await issueOwnerSession(targetScopedEnv, {
+    issuer: 'https://accounts.google.com',
+    subject: auth.session.ownerSubject,
+  }).catch(() => null);
+  if (!newToken) {
+    return jsonReply({ success: false, message: 'Could not establish target shop session.' }, 503);
+  }
+
+  if (target.shopId !== auth.session.shopId) {
+    await revokeOwnerSession(auth.currentScopedEnv, auth.sessionToken).catch(() => {});
+  }
+
+  return jsonReply(
+    {
+      success: true,
+      role: 'Owner',
+      shopId: target.shopId,
+      displayName: target.displayName,
+      billingState: target.billingState,
+    },
+    200,
+    {
+      'Set-Cookie': buildCookie(SESSION_COOKIE, newToken, OWNER_SESSION_MAX_AGE_SECONDS),
+    },
+  );
 }
 
 export default {
@@ -706,6 +869,12 @@ export default {
     }
     if (request.method === 'POST' && pathname === '/api/owner/auth/login') {
       return handleMultiShopLogin(request, env, ctx);
+    }
+    if (request.method === 'POST' && pathname === '/api/owner/auth/shops') {
+      return handleOwnerAuthShops(request, env);
+    }
+    if (request.method === 'POST' && pathname === '/api/owner/auth/switch-shop') {
+      return handleOwnerSwitchShop(request, env);
     }
 
     // Logout: also purge any pending multi-shop challenge in platform_otp_challenges
