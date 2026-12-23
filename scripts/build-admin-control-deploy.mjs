@@ -254,7 +254,7 @@ export function buildAdminControlDeployment(env) {
     preview_urls: false,
     keep_vars: true,
     assets: {
-      directory: '../frontend/platform-auth',
+      directory: '../dist-admin',
       binding: 'ASSETS',
       run_worker_first: true,
       html_handling: 'none',

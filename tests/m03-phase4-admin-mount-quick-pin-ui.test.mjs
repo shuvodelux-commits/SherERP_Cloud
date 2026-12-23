@@ -84,6 +84,11 @@ test('Phase 4: Composed Admin Control Center Worker enforces HTTPS origin, no-qu
       OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
       D1_PROVISION_MODE: 'pool',
       EMAIL_PROVIDER: 'disabled',
+      ASSETS: {
+        fetch: async (req) => new URL(req.url).pathname === '/control/index.html'
+          ? new Response('<!doctype html><html><head><title>HisabIQ Control Center</title><script type="module" src="/control/assets/admin.js"></script></head><body><div id="root"></div></body></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+          : new Response('Not Found', { status: 404 }),
+      },
     };
 
     // 1. Wrong origin & query parameters rejected fail-closed
@@ -99,7 +104,7 @@ test('Phase 4: Composed Admin Control Center Worker enforces HTTPS origin, no-qu
     );
     assert.equal(badQuery.status, 400);
 
-    // 2. Authenticated GET /control serves both Approvals Queue & Shop Security/Recovery controls
+    // 2. Authenticated GET /control serves hardened SPA shell (zero unsafe-inline CSP)
     const cookie = `${PLATFORM_SESSION_COOKIE}=${adminToken}`;
     const controlPage = await platformControlCenterWorker.fetch(
       new Request(ADMIN_ORIGIN + '/control', { headers: { Cookie: cookie } }),
@@ -107,12 +112,9 @@ test('Phase 4: Composed Admin Control Center Worker enforces HTTPS origin, no-qu
     );
     assert.equal(controlPage.status, 200);
     const html = await controlPage.text();
-    assert.match(html, /Shop Security &amp; Recovery/);
-    assert.match(html, /id="freeze-shop-btn"/);
-    assert.match(html, /id="unfreeze-shop-btn"/);
-    assert.match(html, /id="recover-owner-btn"/);
-    assert.match(html, /\/shops\/freeze/);
-    assert.match(html, /\/shops\/recover-owner/);
+    assert.match(html, /HisabIQ Control Center/);
+    assert.match(html, /\/control\/assets\/admin\.js/);
+    assert.doesNotMatch(controlPage.headers.get('content-security-policy') || '', /unsafe-inline/);
     assert.doesNotMatch(html, /workers\.dev/);
 
     // 3. POST /api/platform/shops/freeze & /recovery-events work end-to-end on composed Worker

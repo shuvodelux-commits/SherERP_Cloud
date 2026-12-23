@@ -1,0 +1,845 @@
+/**
+ * M14-W3: Live Admin Control Center HTTP Client (`/api/platform/*` + `/api/platform/saas/*`).
+ *
+ * Security & transport invariants:
+ * - Same-origin Super Admin Google + TOTP HttpOnly cookie (`credentials: 'same-origin'`, `cache: 'no-store'`).
+ * - ZERO URL query strings — every filtered read and mutation uses `POST` JSON bodies.
+ * - Control D1 metadata ONLY for shop detail (`POST /api/platform/saas/shops/detail`).
+ */
+
+export interface AdminFetchOptions {
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface ApiReply<T> {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly data: T | null;
+  readonly error?: string;
+  readonly code?: string;
+}
+
+export interface PlatformAdminSession {
+  readonly role?: string;
+  readonly subject?: string;
+  readonly email?: string;
+  readonly supportDiagnosticsEnabled?: boolean;
+}
+
+export interface AdminSignupItem {
+  readonly signupId: string;
+  readonly gmail: string;
+  readonly mobile: string;
+  readonly businessName: string;
+  readonly businessCategory: string;
+  readonly status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  readonly shopId: string | null;
+  readonly rejectionReason: string;
+  readonly createdAtMs: number;
+  readonly reviewedAtMs: number | null;
+  readonly trialDays?: number | null;
+  readonly source?: string;
+}
+
+export interface SaasInboxCounts {
+  readonly pendingSignups: number;
+  readonly pendingPayments: number;
+  readonly pendingRefunds: number;
+  readonly expiringSubscriptions: number;
+  readonly pendingSupportRequests: number;
+  readonly activeSupportSessions: number;
+}
+
+export interface SaasPaymentItem {
+  readonly id: string;
+  readonly paymentNumber: string;
+  readonly operationId: string | null;
+  readonly invoiceId: string;
+  readonly ownerAccountId: string;
+  readonly shopId: string | null;
+  readonly method: 'BKASH' | 'NAGAD' | 'ROCKET' | 'BANK' | 'MANUAL';
+  readonly senderNumber: string;
+  readonly trxId: string;
+  readonly amountMinor: number;
+  readonly referenceNote: string;
+  readonly status: 'VERIFICATION_PENDING' | 'APPROVED' | 'REJECTED';
+  readonly verifiedBySubject: string | null;
+  readonly verifiedAtMs: number | null;
+  readonly rejectionReason: string;
+  readonly createdAtMs: number;
+}
+
+export interface SaasInboxResponse {
+  readonly status: string;
+  readonly counts: SaasInboxCounts;
+  readonly pendingPayments: SaasPaymentItem[];
+}
+
+export interface SaasShopListItem {
+  readonly shopId: string;
+  readonly businessName: string;
+  readonly createdAtMs: number;
+  readonly ownerAccountId: string | null;
+  readonly ownerEmail: string;
+  readonly billingState: 'ACTIVE' | 'PLAN_FROZEN';
+  readonly legacyFullAccess: boolean;
+  readonly frozenReason: string;
+  readonly planCode: string;
+  readonly subscriptionStatus: string;
+  readonly startsAtMs: number | null;
+  readonly endsAtMs: number | null;
+  readonly graceEndsAtMs: number | null;
+  readonly expiryNote: string;
+  readonly maxShops: number;
+  readonly maxUsers: number;
+  readonly securityFrozen: boolean;
+  readonly provisioningStage: string | null;
+  readonly bindingKey: string | null;
+  readonly bound: boolean;
+}
+
+export interface SaasFeatureGrantItem {
+  readonly shopId?: string;
+  readonly featureKey: string;
+  readonly enabled: boolean;
+  readonly active: boolean;
+  readonly grantType: string;
+  readonly expiresAtMs: number | null;
+  readonly usageLimit?: number | null;
+  readonly usageUsed?: number;
+  readonly usagePeriod?: 'NONE' | 'LIFETIME' | 'MONTHLY' | 'DAILY';
+  readonly usagePeriodKey?: string;
+  readonly reason: string;
+  readonly grantedBy: string;
+  readonly updatedAtMs: number;
+}
+
+export interface SaasInvoiceItem {
+  readonly id: string;
+  readonly invoiceNumber: string;
+  readonly operationId: string | null;
+  readonly ownerAccountId: string;
+  readonly shopId: string | null;
+  readonly kind: string;
+  readonly planCode: string | null;
+  readonly addonCode: string | null;
+  readonly offerCode: string | null;
+  readonly months: number;
+  readonly description: string;
+  readonly amountMinor: number;
+  readonly currency: string;
+  readonly status: 'UNPAID' | 'VERIFICATION_PENDING' | 'PAID' | 'VOID' | 'REFUNDED';
+  readonly dueDateMs: number | null;
+  readonly paidAtMs: number | null;
+  readonly meta: Record<string, unknown>;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface SaasShopDetailResponse {
+  readonly status: string;
+  readonly shop: {
+    readonly shopId: string;
+    readonly businessName: string;
+    readonly createdAtMs: number;
+    readonly billingState: 'ACTIVE' | 'PLAN_FROZEN';
+    readonly legacyFullAccess: boolean;
+    readonly frozenReason: string;
+    readonly securityFrozen: boolean;
+    readonly provisioningStage: string | null;
+    readonly bindingKey: string | null;
+    readonly bound: boolean;
+  };
+  readonly ownerAccount: {
+    readonly ownerAccountId: string;
+    readonly primaryEmail: string;
+    readonly googleSubject: string | null;
+    readonly displayName: string;
+    readonly createdAtMs: number;
+  } | null;
+  readonly siblingShops: readonly {
+    readonly shopId: string;
+    readonly businessName: string;
+    readonly billingState: string;
+  }[];
+  readonly subscription: {
+    readonly ownerAccountId: string | null;
+    readonly planCode: string;
+    readonly planName: string;
+    readonly maxShops: number;
+    readonly maxUsers: number;
+    readonly features: string[];
+    readonly status: string;
+    readonly startsAtMs: number | null;
+    readonly endsAtMs: number | null;
+    readonly graceEndsAtMs: number | null;
+    readonly expiryNote: string;
+  };
+  readonly featureGrants: SaasFeatureGrantItem[];
+  readonly smsBalance: number;
+  readonly recentInvoices: SaasInvoiceItem[];
+  readonly recentPayments: SaasPaymentItem[];
+}
+
+export interface SaasPlanItem {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly priceMinor: number;
+  readonly maxShops: number;
+  readonly maxUsers: number;
+  readonly features: string[];
+  readonly status: 'ACTIVE' | 'ARCHIVED';
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface SaasAddonItem {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly kind: 'FEATURE' | 'SMS_PACK' | 'USERS' | 'SHOPS';
+  readonly priceMinor: number;
+  readonly payload: Record<string, unknown>;
+  readonly status: 'ACTIVE' | 'ARCHIVED';
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface SaasOfferItem {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly discountType: 'PERCENT' | 'FIXED_MINOR';
+  readonly discountValue: number;
+  readonly validFromMs: number | null;
+  readonly validToMs: number | null;
+  readonly maxRedemptions: number | null;
+  readonly redemptionsCount: number;
+  readonly status: 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ENDED';
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface SaasRefundItem {
+  readonly id: string;
+  readonly refundNumber: string;
+  readonly operationId: string | null;
+  readonly paymentId: string;
+  readonly invoiceId: string;
+  readonly ownerAccountId: string;
+  readonly shopId: string | null;
+  readonly amountMinor: number;
+  readonly method: string;
+  readonly reason: string;
+  readonly status: 'REQUESTED' | 'COMPLETED' | 'REJECTED';
+  readonly processedBySubject: string | null;
+  readonly processedAtMs: number | null;
+  readonly createdAtMs: number;
+}
+
+export interface SaasSmsEntry {
+  readonly id: string;
+  readonly operationId: string | null;
+  readonly ownerAccountId: string;
+  readonly shopId: string | null;
+  readonly deltaCredits: number;
+  readonly balanceAfter: number;
+  readonly kind: string;
+  readonly referenceId: string;
+  readonly note: string;
+  readonly actorId: string;
+  readonly createdAtMs: number;
+}
+
+export interface SaasSupportRequestItem {
+  readonly requestId: string;
+  readonly shopId: string;
+  readonly businessName: string;
+  readonly ownerAccountId: string | null;
+  readonly requestedBySubject: string;
+  readonly reason: string;
+  readonly status: string;
+  readonly effectiveStatus: string;
+  readonly requestedAtMs: number;
+  readonly requestExpiresAtMs: number;
+  readonly decidedAtMs: number | null;
+  readonly approvedUntilMs: number | null;
+  readonly revokedAtMs: number | null;
+}
+
+export interface SaasSupportSessionItem {
+  readonly sessionId: string;
+  readonly shopId: string;
+  readonly businessName: string;
+  readonly requestId: string | null;
+  readonly accessMode: 'OWNER_APPROVED' | 'SUPER_ADMIN_TOTP_OVERRIDE';
+  readonly ownerVisible: boolean;
+  readonly actorSubject: string;
+  readonly reason: string;
+  readonly startedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly maxExpiresAtMs: number;
+  readonly extensionsCount: number;
+  readonly endedAtMs: number | null;
+  readonly active: boolean;
+}
+
+export interface SaasReportsSummary {
+  readonly shopsTotal: number;
+  readonly shopsPlanFrozen: number;
+  readonly shopsSecurityFrozen: number;
+  readonly subscriptionsByStatus: Record<string, number>;
+  readonly mrrMinor: number;
+  readonly revenueApprovedMinor: number;
+  readonly refundsCompletedMinor: number;
+  readonly netRevenueMinor: number;
+  readonly pendingPaymentsCount: number;
+  readonly pendingPaymentsMinor: number;
+  readonly smsCreditsIssued: number;
+  readonly smsCreditsUsed: number;
+  readonly smsCreditsOutstanding: number;
+}
+
+export interface SaasAuditEventItem {
+  readonly id: string;
+  readonly actorType: string;
+  readonly actorId: string;
+  readonly ownerAccountId: string | null;
+  readonly shopId: string | null;
+  readonly action: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly details: Record<string, unknown>;
+  readonly createdAtMs: number;
+}
+
+export interface OwnerRecoveryEventItem {
+  readonly eventId: string;
+  readonly shopId: string;
+  readonly action: string;
+  readonly actorSubject: string;
+  readonly previousGmail: string;
+  readonly newGmail: string;
+  readonly newSecurityEpoch: number;
+  readonly reason: string;
+  readonly createdAtMs: number;
+}
+
+async function requestJson<T>(
+  path: string,
+  method: 'GET' | 'POST',
+  body?: Record<string, unknown>,
+  { fetchImpl = globalThis.fetch }: AdminFetchOptions = {},
+): Promise<ApiReply<T>> {
+  if (path.includes('?')) {
+    throw new Error(`Query strings are prohibited on Admin endpoints: ${path}`);
+  }
+  const init: RequestInit = {
+    method,
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers: {
+      Accept: 'application/json',
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+  };
+  const response = await fetchImpl(path, init);
+  const parsed = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  const errMsg = typeof parsed?.error === 'string'
+    ? parsed.error
+    : typeof parsed?.message === 'string'
+      ? parsed.message
+      : undefined;
+  const code = typeof parsed?.code === 'string' ? parsed.code : undefined;
+  return {
+    ok: response.ok,
+    status: response.status,
+    data: response.ok ? (parsed as T | null) : null,
+    error: response.ok ? undefined : errMsg || `Request failed (HTTP ${response.status})`,
+    code,
+  };
+}
+
+export function fetchAdminSession(opts?: AdminFetchOptions) {
+  return requestJson<PlatformAdminSession>('/api/platform/auth/session', 'GET', undefined, opts);
+}
+
+export function logoutAdminSession(opts?: AdminFetchOptions) {
+  return requestJson<{ signedOut?: boolean }>('/api/platform/auth/logout', 'POST', {}, opts);
+}
+
+export function fetchPlatformSignups(
+  filter: { statusFilter?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ signups: AdminSignupItem[] }>(
+    '/api/platform/signups/list',
+    'POST',
+    { statusFilter: filter.statusFilter ?? 'ALL', limit: filter.limit ?? 100 },
+    opts,
+  );
+}
+
+export function approvePlatformSignup(signupId: string, opts?: AdminFetchOptions) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/signups/approve',
+    'POST',
+    { signupId, operationId: crypto.randomUUID() },
+    opts,
+  );
+}
+
+export function rejectPlatformSignup(signupId: string, reason: string, opts?: AdminFetchOptions) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/signups/reject',
+    'POST',
+    { signupId, reason },
+    opts,
+  );
+}
+
+export function bootstrapShopPoolDb(shopId: string, opts?: AdminFetchOptions) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/shops/bootstrap-pool-db',
+    'POST',
+    { shopId },
+    opts,
+  );
+}
+
+export function freezeShop(shopId: string, reason: string, opts?: AdminFetchOptions) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/shops/freeze',
+    'POST',
+    { shopId, reason },
+    opts,
+  );
+}
+
+export function unfreezeShop(shopId: string, reason: string, opts?: AdminFetchOptions) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/shops/unfreeze',
+    'POST',
+    { shopId, reason },
+    opts,
+  );
+}
+
+export function recoverOwnerGmail(
+  payload: {
+    shopId: string;
+    newGmail: string;
+    reason: string;
+    applyToAllOwnerShops?: boolean;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/shops/recover-owner',
+    'POST',
+    {
+      shopId: payload.shopId,
+      newGmail: payload.newGmail,
+      reason: payload.reason,
+      applyToAllOwnerShops: payload.applyToAllOwnerShops === true,
+    },
+    opts,
+  );
+}
+
+export function fetchRecoveryEvents(shopId?: string, opts?: AdminFetchOptions) {
+  return requestJson<{ events: OwnerRecoveryEventItem[] }>(
+    '/api/platform/shops/recovery-events',
+    'POST',
+    shopId ? { shopId, limit: 50 } : { limit: 50 },
+    opts,
+  );
+}
+
+export function fetchShopFeatureGrants(shopId?: string, opts?: AdminFetchOptions) {
+  return requestJson<{ grants: SaasFeatureGrantItem[]; events: Record<string, unknown>[] }>(
+    '/api/platform/shops/feature-grants/list',
+    'POST',
+    shopId ? { shopId, limit: 100 } : { limit: 100 },
+    opts,
+  );
+}
+
+export function setShopFeatureGrant(
+  payload: {
+    shopId: string;
+    featureKey: string;
+    enabled: boolean;
+    grantType?: 'GRANT' | 'TRIAL' | 'PLAN';
+    days?: number | null;
+    usageLimit?: number | null;
+    usagePeriod?: 'NONE' | 'LIFETIME' | 'MONTHLY' | 'DAILY';
+    resetUsage?: boolean;
+    reason?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/shops/feature-grants/set',
+    'POST',
+    payload as unknown as Record<string, unknown>,
+    opts,
+  );
+}
+
+export function startHostedSupportVisit(
+  shopId: string,
+  reason: string,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ supportToken?: string; eventId?: string; operationId?: string }>(
+    '/api/platform/support/start',
+    'POST',
+    { shopId, operationId: crypto.randomUUID(), reason },
+    opts,
+  );
+}
+
+export function fetchSaasInbox(opts?: AdminFetchOptions) {
+  return requestJson<SaasInboxResponse>('/api/platform/saas/inbox', 'POST', {}, opts);
+}
+
+export function fetchSaasShops(
+  filter: { search?: string; statusFilter?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; shops: SaasShopListItem[] }>(
+    '/api/platform/saas/shops/list',
+    'POST',
+    filter,
+    opts,
+  );
+}
+
+export function fetchSaasShopDetail(shopId: string, opts?: AdminFetchOptions) {
+  return requestJson<SaasShopDetailResponse>(
+    '/api/platform/saas/shops/detail',
+    'POST',
+    { shopId },
+    opts,
+  );
+}
+
+export function updateSaasSubscription(
+  payload: {
+    ownerAccountId?: string;
+    shopId?: string;
+    planCode?: string;
+    status?: string;
+    addDays?: number;
+    endsAtMs?: number | null;
+    graceEndsAtMs?: number | null;
+    expiryNote?: string;
+    billingState?: 'ACTIVE' | 'PLAN_FROZEN';
+    frozenReason?: string;
+    reason?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/saas/subscriptions/update',
+    'POST',
+    payload as Record<string, unknown>,
+    opts,
+  );
+}
+
+export function fetchSaasCatalog(includeArchived = true, opts?: AdminFetchOptions) {
+  return requestJson<{
+    status: string;
+    plans: SaasPlanItem[];
+    addons: SaasAddonItem[];
+    offers: SaasOfferItem[];
+  }>('/api/platform/saas/catalog/list', 'POST', { includeArchived }, opts);
+}
+
+export function upsertSaasCatalogItem(
+  payload: Record<string, unknown>,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/saas/catalog/upsert',
+    'POST',
+    payload,
+    opts,
+  );
+}
+
+export function fetchSaasInvoices(
+  filter: { ownerAccountId?: string; shopId?: string; status?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; invoices: SaasInvoiceItem[] }>(
+    '/api/platform/saas/invoices/list',
+    'POST',
+    filter,
+    opts,
+  );
+}
+
+export function createSaasInvoice(
+  payload: Record<string, unknown>,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; invoice: SaasInvoiceItem }>(
+    '/api/platform/saas/invoices/create',
+    'POST',
+    { operationId: crypto.randomUUID(), ...payload },
+    opts,
+  );
+}
+
+export function fetchSaasPayments(
+  filter: { ownerAccountId?: string; shopId?: string; invoiceId?: string; status?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; payments: SaasPaymentItem[] }>(
+    '/api/platform/saas/payments/list',
+    'POST',
+    filter,
+    opts,
+  );
+}
+
+export function verifySaasPayment(
+  payload: { paymentId: string; decision: 'APPROVE' | 'REJECT'; rejectionReason?: string },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/saas/payments/verify',
+    'POST',
+    payload,
+    opts,
+  );
+}
+
+export function fetchSaasRefunds(
+  filter: { ownerAccountId?: string; shopId?: string; paymentId?: string; status?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; refunds: SaasRefundItem[] }>(
+    '/api/platform/saas/refunds/list',
+    'POST',
+    filter,
+    opts,
+  );
+}
+
+export function createSaasRefund(
+  payload: { paymentId: string; amountMinor: number; method: string; reason: string },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; refund: SaasRefundItem }>(
+    '/api/platform/saas/refunds/create',
+    'POST',
+    { operationId: crypto.randomUUID(), ...payload },
+    opts,
+  );
+}
+
+export function processSaasRefund(
+  payload: { refundId: string; decision: 'COMPLETE' | 'REJECT'; note?: string },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/saas/refunds/process',
+    'POST',
+    payload,
+    opts,
+  );
+}
+
+export function fetchSaasSmsLedger(
+  filter: { ownerAccountId?: string; shopId?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{
+    status: string;
+    ownerAccountId: string | null;
+    balance: number;
+    entries: SaasSmsEntry[];
+  }>('/api/platform/saas/sms/ledger', 'POST', filter, opts);
+}
+
+export function adjustSaasSmsCredits(
+  payload: {
+    ownerAccountId?: string;
+    shopId?: string;
+    deltaCredits: number;
+    kind?: 'GRANT' | 'ADJUSTMENT' | 'PURCHASE' | 'REFUND';
+    note?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; entryId: string; balanceAfter: number }>(
+    '/api/platform/saas/sms/adjust',
+    'POST',
+    { operationId: crypto.randomUUID(), kind: 'ADJUSTMENT', ...payload },
+    opts,
+  );
+}
+
+export function fetchSaasReportsSummary(opts?: AdminFetchOptions) {
+  return requestJson<{ status: string; summary: SaasReportsSummary }>(
+    '/api/platform/saas/reports/summary',
+    'GET',
+    undefined,
+    opts,
+  );
+}
+
+export function fetchSaasAuditLog(
+  filter: { ownerAccountId?: string; shopId?: string; action?: string; actorType?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; events: SaasAuditEventItem[] }>(
+    '/api/platform/saas/audit/list',
+    'POST',
+    filter,
+    opts,
+  );
+}
+
+export function fetchSaasSettings(opts?: AdminFetchOptions) {
+  return requestJson<{ status: string; settings: Record<string, unknown>; meta: Record<string, unknown> }>(
+    '/api/platform/saas/settings',
+    'GET',
+    undefined,
+    opts,
+  );
+}
+
+export function updateSaasSettings(
+  settings: Record<string, unknown>,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/saas/settings/update',
+    'POST',
+    { settings },
+    opts,
+  );
+}
+
+export function fetchSaasSupportRequests(
+  filter: { shopId?: string; status?: string; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; requests: SaasSupportRequestItem[] }>(
+    '/api/platform/saas/support/requests/list',
+    'POST',
+    filter,
+    opts,
+  );
+}
+
+export function createSaasSupportRequest(
+  shopId: string,
+  reason: string,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; request: SaasSupportRequestItem }>(
+    '/api/platform/saas/support/requests/create',
+    'POST',
+    { shopId, reason },
+    opts,
+  );
+}
+
+export function startSupportSessionApproved(
+  payload: { shopId: string; requestId: string; reason?: string },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; session: SaasSupportSessionItem }>(
+    '/api/platform/saas/support/sessions/start',
+    'POST',
+    { shopId: payload.shopId, requestId: payload.requestId, overrideMode: false, reason: payload.reason },
+    opts,
+  );
+}
+
+export function startSupportSessionOverride(
+  payload: { shopId: string; totpCode: string; reason: string },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; session: SaasSupportSessionItem }>(
+    '/api/platform/saas/support/sessions/start',
+    'POST',
+    {
+      shopId: payload.shopId,
+      overrideMode: true,
+      totpCode: payload.totpCode,
+      reason: payload.reason,
+    },
+    opts,
+  );
+}
+
+export function extendSupportSession(
+  sessionId: string,
+  addMinutes: 10 | 15,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{ status: string; session: SaasSupportSessionItem }>(
+    '/api/platform/saas/support/sessions/extend',
+    'POST',
+    { sessionId, addMinutes },
+    opts,
+  );
+}
+
+export function endSupportSession(
+  sessionId: string,
+  reason = 'Ended by Super Admin',
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<Record<string, unknown>>(
+    '/api/platform/saas/support/sessions/end',
+    'POST',
+    { sessionId, reason },
+    opts,
+  );
+}
+
+export function fetchSaasSupportSessions(
+  filter: { shopId?: string; activeOnly?: boolean; limit?: number } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{
+    status: string;
+    sessions: SaasSupportSessionItem[];
+    events: Record<string, unknown>[];
+  }>('/api/platform/saas/support/sessions/list', 'POST', filter, opts);
+}
+
+export function formatBdtMinor(minor: number | null | undefined): string {
+  const value = Number(minor ?? 0) / 100;
+  return `৳${value.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+export function formatAdminDate(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  return new Date(ms).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+export function formatAdminDateTime(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return '—';
+  return new Date(ms).toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}

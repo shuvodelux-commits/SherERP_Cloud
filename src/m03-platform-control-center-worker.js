@@ -1,14 +1,12 @@
 /**
- * M03 Phase 4 & 5: Composed Private Platform Control Center Worker Entrypoint.
+ * M03 Phase 4, 5 & M14-W3: Composed Private Platform Control Center Worker Entrypoint.
  *
  * Wraps the existing `src/m03-private-platform-auth-worker.js` (Google + TOTP
- * Super Admin auth, Business Directory, Read-Only Support Mode) and mounts the
- * flag-gated Phase 2, 3 & 5 Control Center MVP routes (`/control`,
- * `/api/platform/signups/*`, `/api/platform/shops/bootstrap-pool-db`,
- * `/api/platform/shops/freeze|unfreeze|recover-owner|recovery-events`,
- * `/api/platform/shops/feature-grants/list|set`)
- * under identical HTTPS Origin, no-query-string, body-limit, and ingress rate-limit
- * boundaries—without modifying a single line of the legacy platform auth worker.
+ * Super Admin auth, Business Directory, Read-Only Support Mode) and mounts:
+ * - Hardened Admin Control Center SPA (`/control`, `/control/assets/:file`) served
+ *   from `dist-admin/` with `script-src 'self'; style-src 'self'` (zero `unsafe-inline`).
+ * - Flag-gated Phase 2, 3, 5, 6 & M14-W1 Admin APIs (`/api/platform/signups/*`,
+ *   `/api/platform/shops/*`, `/api/platform/saas/*`).
  */
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -22,6 +20,7 @@ import { hostedSupportEnabled } from './auth/m03-hosted-support-scope.ts';
 
 const CONTROL_ROUTES = new Set([
   '/control',
+  '/control/',
   '/api/platform/signups',
   '/api/platform/signups/list',
   '/api/platform/signups/approve',
@@ -37,13 +36,15 @@ const CONTROL_ROUTES = new Set([
 ]);
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
-const CONTROL_PAGE_CSP = [
+export const CONTROL_PAGE_CSP = [
   "default-src 'none'",
   "base-uri 'none'",
   "frame-ancestors 'none'",
   "form-action 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
   "connect-src 'self'",
 ].join('; ');
 
@@ -65,8 +66,11 @@ const controlApp = new Hono();
 controlApp.onError((_err, c) => c.json({ error: 'Platform Control Center unavailable' }, 503));
 
 controlApp.use('*', async (c, next) => {
-  const isControlPage = c.req.path === '/control';
-  c.header('Cache-Control', 'no-store');
+  const isControlPage = c.req.path === '/control' || c.req.path === '/control/';
+  const isControlAsset = c.req.path.startsWith('/control/assets/');
+  if (!isControlAsset) {
+    c.header('Cache-Control', 'no-store');
+  }
   c.header('Referrer-Policy', 'no-referrer');
   c.header('Strict-Transport-Security', HSTS_HEADER);
   c.header('X-Content-Type-Options', 'nosniff');
@@ -76,17 +80,21 @@ controlApp.use('*', async (c, next) => {
   const env = c.env ?? {};
   const adminOrigin = env.PLATFORM_AUTH_ORIGIN;
   if (!isHttpsOrigin(adminOrigin)) {
+    c.header('Cache-Control', 'no-store');
     return c.json({ error: 'Platform origin unconfigured' }, 503);
   }
   const url = new URL(c.req.url);
   if (url.origin !== adminOrigin) {
+    c.header('Cache-Control', 'no-store');
     return c.json({ error: 'Origin forbidden' }, 403);
   }
   const reqOrigin = c.req.header('Origin');
   if ((c.req.method === 'POST' || reqOrigin !== undefined) && reqOrigin !== adminOrigin) {
+    c.header('Cache-Control', 'no-store');
     return c.json({ error: 'Origin forbidden' }, 403);
   }
   if (url.search) {
+    c.header('Cache-Control', 'no-store');
     return c.json({ error: 'Query parameters are unsupported' }, 400);
   }
   await next();
@@ -121,7 +129,7 @@ export default {
     } catch {
       return new Response('Bad Request', { status: 400 });
     }
-    if (CONTROL_ROUTES.has(pathname)) {
+    if (CONTROL_ROUTES.has(pathname) || pathname.startsWith('/control/assets/')) {
       return controlApp.fetch(request, env, ctx);
     }
     const delegatedEnv = hostedSupportEnabled(env)

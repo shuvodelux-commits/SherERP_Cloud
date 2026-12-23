@@ -129,7 +129,6 @@
     "src/db/m14-saas-commerce.ts",
     "src/db/m14-saas-support.ts",
     "src/ui/demo-access-gate-page.ts",
-    "src/ui/platform-control-mvp-page.ts",
     "src/ui/public-signup-page.ts",
     "src/modules/business-type-presets.ts",
     "src/modules/m03-local-cash-session-lifecycle.ts",

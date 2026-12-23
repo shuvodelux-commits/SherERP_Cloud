@@ -1,12 +1,15 @@
 /**
- * M03 Phase 2, 3 & 5 (M13-W5 TypeScript): Protected Super Admin Business Signup Approvals,
- * Pool DB Bootstrap, Owner Account Recovery & Shop Freeze HTTP routes.
+ * M03 Phase 2, 3, 5 & M14-W3: Protected Super Admin Control Center SPA (`/control`,
+ * `/control/assets/:file`), Business Signup Approvals, Pool DB Bootstrap,
+ * Owner Account Recovery, Shop Freeze & Feature/Quota Grant HTTP routes.
  *
- * - Signup approval & pool bootstrap routes require `PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true'` (`404` when off).
- * - Owner recovery/freeze routes require `PLATFORM_OWNER_RECOVERY_ENABLED === 'true'` (`404` when off).
- * - Every route enforces `limitIngress` and requires an active Super Admin TOTP cookie
- *   (`__Host-shererp-platform-session`) verified against `CONTROL_DB`.
- * - Zero URL query string parsing (filtered reads use POST JSON).
+ * - `/control` & `/control/assets/:file` require `PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true'`
+ *   or `PLATFORM_SAAS_CONTROL_ENABLED === 'true'` (`404` when both are off).
+ * - `/control/assets/:file` requires an active Super Admin TOTP cookie (`401` signed-out),
+ *   validates strict filename allowlist, bypasses the 20/min `PLATFORM_INGRESS` rate limit,
+ *   and serves `Cache-Control: private, max-age=31536000, immutable`.
+ * - Every route enforces live Super Admin TOTP cookie (`__Host-shererp-platform-session`)
+ *   verified against `CONTROL_DB` and zero URL query strings.
  */
 import { getCookie } from 'hono/cookie';
 import type {
@@ -29,9 +32,6 @@ import {
   recoverOwnerAccountGmail,
   unfreezeOwnerShop,
 } from '../auth/platform-owner-recovery.ts';
-import { resolveEmailProviderMode } from '../notifications/email-provider.ts';
-import { resolveProvisioningMode } from '../provisioning/shop-provisioning-router.ts';
-import { renderPlatformControlMvpHtml } from '../ui/platform-control-mvp-page.ts';
 import {
   listPlatformShopFeatureGrants,
   PREMIUM_INVOICE_FEATURE,
@@ -39,6 +39,30 @@ import {
 } from '../auth/platform-shop-entitlements.ts';
 
 export const PLATFORM_SESSION_COOKIE = '__Host-shererp-platform-session' as const;
+
+const CONTROL_ASSET_RE = /^[A-Za-z0-9._-]{1,120}\.(?:js|css|svg|png|woff2|webp|ico|json)$/;
+const CONTROL_MIME_BY_EXT: Readonly<Record<string, string>> = Object.freeze({
+  js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  woff2: 'font/woff2',
+  webp: 'image/webp',
+  ico: 'image/x-icon',
+  json: 'application/json; charset=utf-8',
+});
+
+interface AssetsBindingLike {
+  fetch(request: Request): Promise<Response>;
+}
+
+function resolveAssetsBinding(env: OwnerWorkerEnv | undefined): AssetsBindingLike | null {
+  const candidate = (env as { readonly ASSETS?: unknown } | undefined)?.ASSETS;
+  if (candidate && typeof (candidate as { fetch?: unknown }).fetch === 'function') {
+    return candidate as AssetsBindingLike;
+  }
+  return null;
+}
 
 interface PlatformAdminOpResult {
   readonly status?: string;
@@ -65,10 +89,16 @@ export function registerPlatformSignupAdminRoutes(
     c.env?.PLATFORM_SIGNUP_APPROVALS_ENABLED === 'true';
   const recoveryEnabled = (c: HonoRouteContextLike): boolean =>
     c.env?.PLATFORM_OWNER_RECOVERY_ENABLED === 'true';
-  const denied = (c: HonoRouteContextLike): Response =>
-    c.json({ error: 'Platform Super Admin session required' }, 401);
-  const unavailable = (c: HonoRouteContextLike): Response =>
-    c.json({ error: 'Platform admin operation unavailable' }, 503);
+  const controlUiEnabled = (c: HonoRouteContextLike): boolean =>
+    approvalsEnabled(c) || c.env?.PLATFORM_SAAS_CONTROL_ENABLED === 'true';
+  const denied = (c: HonoRouteContextLike): Response => {
+    c.header('Cache-Control', 'no-store');
+    return c.json({ error: 'Platform Super Admin session required' }, 401);
+  };
+  const unavailable = (c: HonoRouteContextLike): Response => {
+    c.header('Cache-Control', 'no-store');
+    return c.json({ error: 'Platform admin operation unavailable' }, 503);
+  };
 
   async function readJson(c: HonoRouteContextLike): Promise<Record<string, unknown> | null> {
     if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -98,9 +128,9 @@ export function registerPlatformSignupAdminRoutes(
   const readSessionToken = (c: HonoRouteContextLike): string | undefined =>
     getCookie(c as Parameters<typeof getCookie>[0], sessionCookie);
 
-  // Protected Control Center MVP Approval Queue UI
-  app.get('/control', limitIngress, async (c) => {
-    if (!approvalsEnabled(c)) return c.notFound();
+  // Protected Admin Control Center SPA shell served from dist-admin ASSETS (/control/index.html)
+  const serveControlShell = async (c: HonoRouteContextLike): Promise<Response> => {
+    if (!controlUiEnabled(c)) return c.notFound();
     const token = readSessionToken(c);
     if (!(await hasValidAdminSession(c.env, token))) {
       c.header('Cache-Control', 'no-store');
@@ -108,18 +138,57 @@ export function registerPlatformSignupAdminRoutes(
         ? c.redirect('/', 302)
         : new Response(null, { status: 302, headers: { Location: '/' } });
     }
+    const assets = resolveAssetsBinding(c.env);
+    if (!assets) return unavailable(c);
+    const reply = await assets.fetch(new Request(new URL('/control/index.html', c.req.url)));
+    if (reply.status !== 200) return unavailable(c);
     c.header('Cache-Control', 'no-store');
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'no-referrer');
-    return c.body(
-      renderPlatformControlMvpHtml({
-        provisioningMode: resolveProvisioningMode(c.env),
-        emailProvider: resolveEmailProviderMode(c.env),
-      }),
-      200,
-      { 'Content-Type': 'text/html; charset=utf-8' },
-    );
+    return c.body(await reply.text(), 200, { 'Content-Type': 'text/html; charset=utf-8' });
+  };
+
+  app.get('/control', limitIngress, serveControlShell);
+  app.get('/control/', limitIngress, serveControlShell);
+
+  // Authenticated hashed static assets for /control SPA (skips 20/min PLATFORM_INGRESS rate limit)
+  app.get('/control/assets/:file', async (c) => {
+    if (!controlUiEnabled(c)) {
+      c.header('Cache-Control', 'no-store');
+      return c.notFound();
+    }
+    const rawUrl = new URL(c.req.url);
+    const rawSuffix = rawUrl.pathname.slice('/control/assets/'.length);
+    const filename = typeof c.req.param === 'function' ? c.req.param('file') || '' : rawSuffix;
+    if (
+      !filename ||
+      filename !== rawSuffix ||
+      filename.includes('..') ||
+      filename.includes('/') ||
+      filename.includes('\\') ||
+      !CONTROL_ASSET_RE.test(filename)
+    ) {
+      c.header('Cache-Control', 'no-store');
+      return c.notFound();
+    }
+    const token = readSessionToken(c);
+    if (!(await hasValidAdminSession(c.env, token))) {
+      return denied(c);
+    }
+    const assets = resolveAssetsBinding(c.env);
+    if (!assets) return unavailable(c);
+    const reply = await assets.fetch(new Request(new URL(`/control/assets/${filename}`, c.req.url)));
+    if (reply.status !== 200) {
+      c.header('Cache-Control', 'no-store');
+      return c.notFound();
+    }
+    const ext = filename.slice(filename.lastIndexOf('.') + 1).toLowerCase();
+    c.header('Cache-Control', 'private, max-age=31536000, immutable');
+    c.header('X-Content-Type-Options', 'nosniff');
+    return c.body(await reply.arrayBuffer(), 200, {
+      'Content-Type': CONTROL_MIME_BY_EXT[ext] || 'application/octet-stream',
+    });
   });
 
   // Unfiltered GET list of recent signup applications

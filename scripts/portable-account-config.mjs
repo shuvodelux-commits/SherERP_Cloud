@@ -493,6 +493,7 @@ export function buildPortableAdminConfig(input, { configInWranglerDir = true } =
     PLATFORM_PILOT_MARKER: cfg.d1.pilot.marker,
     PLATFORM_SIGNUP_APPROVALS_ENABLED: 'true',
     PLATFORM_OWNER_RECOVERY_ENABLED: 'true',
+    PLATFORM_SAAS_CONTROL_ENABLED: 'true',
     ...(cfg.hostedSupportEnabled ? { PLATFORM_HOSTED_SUPPORT_ENABLED: 'true' } : {}),
     D1_PROVISION_MODE: cfg.provisioningMode,
     SHOP_POOL_INVENTORY: poolInventoryJson,
@@ -514,7 +515,7 @@ export function buildPortableAdminConfig(input, { configInWranglerDir = true } =
       ? { routes: [{ pattern: cfg.customDomains.admin, custom_domain: true }] }
       : {}),
     assets: {
-      directory: rel('frontend/platform-auth'),
+      directory: rel('dist-admin'),
       binding: 'ASSETS',
       run_worker_first: true,
       html_handling: 'none',

@@ -218,6 +218,11 @@ test('Phase 2: Protected Admin Control Center routes enforce TOTP cookie, serve 
       SHOP_POOL_INVENTORY: JSON.stringify([{ binding: 'SHOP_POOL_01', databaseId: poolDbId }]),
       EMAIL_PROVIDER: 'disabled',
       OWNER_AUTH_ORIGIN: OWNER_ORIGIN,
+      ASSETS: {
+        fetch: async (req) => new URL(req.url).pathname === '/control/index.html'
+          ? new Response('<!doctype html><html><head><title>HisabIQ Control Center</title><script type="module" src="/control/assets/admin.js"></script></head><body><div id="root"></div></body></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+          : new Response('Not Found', { status: 404 }),
+      },
     };
 
     // Unauthenticated /control redirects to /, API returns 401
@@ -229,7 +234,7 @@ test('Phase 2: Protected Admin Control Center routes enforce TOTP cookie, serve 
 
     const cookieHeader = `${PLATFORM_SESSION_COOKIE}=${adminToken}`;
 
-    // Authenticated /control renders Control Center MVP Approval Queue HTML
+    // Authenticated /control serves hardened Control Center SPA shell from ASSETS
     const authPage = await adminApp.request(ADMIN_ORIGIN + '/control', {
       method: 'GET',
       headers: { Cookie: cookieHeader },
@@ -237,7 +242,7 @@ test('Phase 2: Protected Admin Control Center routes enforce TOTP cookie, serve 
     assert.equal(authPage.status, 200);
     const controlHtml = await authPage.text();
     assert.match(controlHtml, /HisabIQ Control Center/);
-    assert.match(controlHtml, /\/api\/platform/);
+    assert.match(controlHtml, /\/control\/assets\/admin\.js/);
     assert.doesNotMatch(controlHtml, /workers\.dev/);
 
     // Authenticated POST /api/platform/signups/list returns both PENDING signups
