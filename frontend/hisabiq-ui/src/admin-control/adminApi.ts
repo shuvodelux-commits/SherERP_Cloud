@@ -819,6 +819,240 @@ export function fetchSaasSupportSessions(
   }>('/api/platform/saas/support/sessions/list', 'POST', filter, opts);
 }
 
+export interface SupportSafeConfigReadResponse {
+  readonly status: string;
+  readonly shopId: string;
+  readonly sessionId: string;
+  readonly accessMode: 'OWNER_APPROVED' | 'SUPER_ADMIN_TOTP_OVERRIDE';
+  readonly ownerVisible: boolean;
+  readonly premiumInvoiceUnlocked: boolean;
+  readonly allowedKeys: string[];
+  readonly allowedTableIds: string[];
+  readonly configs: Record<string, unknown>;
+}
+
+export interface SupportSafeConfigUpdateResponse {
+  readonly status: string;
+  readonly shopId: string;
+  readonly sessionId: string;
+  readonly configKey: string;
+  readonly value: unknown;
+  readonly auditId: string;
+  readonly accessMode: 'OWNER_APPROVED' | 'SUPER_ADMIN_TOTP_OVERRIDE';
+  readonly ownerVisible: boolean;
+}
+
+export function readSupportSafeConfig(
+  shopId: string,
+  sessionId: string,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<SupportSafeConfigReadResponse>(
+    '/api/platform/saas/support/config/read',
+    'POST',
+    { shopId, sessionId },
+    opts,
+  );
+}
+
+export function updateSupportSafeConfig(
+  payload: {
+    shopId: string;
+    sessionId: string;
+    configKey: string;
+    value: unknown;
+    reason: string;
+    totpCode: string;
+    operationId?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<SupportSafeConfigUpdateResponse>(
+    '/api/platform/saas/support/config/update',
+    'POST',
+    {
+      shopId: payload.shopId,
+      sessionId: payload.sessionId,
+      configKey: payload.configKey,
+      value: payload.value,
+      reason: payload.reason,
+      totpCode: payload.totpCode,
+      operationId: payload.operationId ?? crypto.randomUUID(),
+    },
+    opts,
+  );
+}
+
+export const SAFE_TABLE_PRESET_COLUMNS: Record<string, readonly string[]> = {
+  sales: ['invoice', 'customer', 'items', 'total', 'profit', 'paid', 'due', 'payment', 'status'],
+  products: ['index', 'product', 'category', 'stock', 'stockValue', 'unit', 'purchase', 'selling', 'status'],
+  purchases: ['billNo', 'supplier', 'items', 'total', 'paid', 'due', 'status'],
+  parties: ['name', 'phone', 'roles', 'receivable', 'payable', 'status'],
+};
+
+export const SAFE_DASHBOARD_WIDGET_LABELS: readonly { readonly id: string; readonly label: string }[] = [
+  { id: 'today-sales', label: 'Today Sales' },
+  { id: 'receivable', label: 'Customer Receivable' },
+  { id: 'payable', label: 'Supplier Payable' },
+  { id: 'cash', label: 'Cash Position' },
+  { id: 'gross-profit', label: 'Gross Profit' },
+  { id: 'low-stock', label: 'Low Stock Alerts' },
+  { id: 'sales-trend', label: 'Sales Trend Chart' },
+  { id: 'cashflow', label: 'Cashflow Chart' },
+  { id: 'recent-sales', label: 'Recent Sales' },
+  { id: 'dues', label: 'Due Summary' },
+];
+
+export interface EditorTablePrefEntry {
+  readonly visibleColumns?: Record<string, boolean>;
+  readonly columnOrder?: readonly string[];
+  readonly density?: 'compact' | 'comfortable' | 'spacious';
+  readonly compactMode?: boolean;
+}
+
+export interface EditorBusinessProfileState {
+  readonly businessCategory: string;
+  readonly defaultUnit: string;
+  readonly allocation: 'FIFO' | 'FEFO';
+  readonly serial: 'Off' | 'Optional' | 'Required';
+  readonly warranty: boolean;
+  readonly warrantyMonths: number;
+  readonly expiry: boolean;
+  readonly expiryDays: number;
+  readonly tileByDefault: boolean;
+}
+
+/** Losslessly hydrate Table Preferences v1 preserving ALL existing tables (including non-presets) and columnOrder. */
+export function hydrateTablePreferencesForEditor(
+  rawTablePrefs: unknown,
+): Record<string, EditorTablePrefEntry> {
+  const tablesObj =
+    rawTablePrefs &&
+    typeof rawTablePrefs === 'object' &&
+    !Array.isArray(rawTablePrefs) &&
+    (rawTablePrefs as { tables?: unknown }).tables &&
+    typeof (rawTablePrefs as { tables?: unknown }).tables === 'object' &&
+    !Array.isArray((rawTablePrefs as { tables?: unknown }).tables)
+      ? ((rawTablePrefs as { tables: Record<string, unknown> }).tables)
+      : {};
+
+  const nextMap: Record<string, EditorTablePrefEntry> = {};
+
+  // 1. Seed preset tables merged with any existing saved config (preserving columnOrder & custom columns)
+  for (const tid of Object.keys(SAFE_TABLE_PRESET_COLUMNS)) {
+    const raw = tablesObj[tid];
+    const existing = raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : null;
+    const rawVis = existing?.visibleColumns && typeof existing.visibleColumns === 'object' && !Array.isArray(existing.visibleColumns)
+      ? (existing.visibleColumns as Record<string, boolean>)
+      : {};
+    const rawOrder = Array.isArray(existing?.columnOrder)
+      ? (existing.columnOrder as unknown[]).filter((c): c is string => typeof c === 'string')
+      : undefined;
+    nextMap[tid] = {
+      visibleColumns: {
+        ...Object.fromEntries(SAFE_TABLE_PRESET_COLUMNS[tid].map((c) => [c, true])),
+        ...rawVis,
+      },
+      ...(rawOrder ? { columnOrder: [...rawOrder] } : {}),
+      density:
+        existing?.density === 'compact' || existing?.density === 'comfortable' || existing?.density === 'spacious'
+          ? existing.density
+          : 'comfortable',
+      compactMode: Boolean(existing?.compactMode),
+    };
+  }
+
+  // 2. Preserve EVERY non-preset table entry verbatim (e.g. customers, suppliers, vendors, returns, expenses, daybook, quotations, cheques, reports)
+  for (const [tid, raw] of Object.entries(tablesObj)) {
+    if (Object.prototype.hasOwnProperty.call(nextMap, tid)) continue;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const existing = raw as Record<string, unknown>;
+    const entry: {
+      visibleColumns?: Record<string, boolean>;
+      columnOrder?: string[];
+      density?: 'compact' | 'comfortable' | 'spacious';
+      compactMode?: boolean;
+    } = {};
+    if (existing.visibleColumns && typeof existing.visibleColumns === 'object' && !Array.isArray(existing.visibleColumns)) {
+      entry.visibleColumns = { ...(existing.visibleColumns as Record<string, boolean>) };
+    }
+    if (Array.isArray(existing.columnOrder)) {
+      entry.columnOrder = (existing.columnOrder as unknown[]).filter((c): c is string => typeof c === 'string');
+    }
+    if (existing.density === 'compact' || existing.density === 'comfortable' || existing.density === 'spacious') {
+      entry.density = existing.density;
+    }
+    if (typeof existing.compactMode === 'boolean') {
+      entry.compactMode = existing.compactMode;
+    }
+    nextMap[tid] = entry;
+  }
+
+  return nextMap;
+}
+
+/** Losslessly hydrate Dashboard Layout v1 preserving custom loaded widget ordering. */
+export function hydrateDashboardLayoutForEditor(
+  rawDash: unknown,
+): { id: string; visible: boolean }[] {
+  const validIds = new Set(SAFE_DASHBOARD_WIDGET_LABELS.map((w) => w.id));
+  const seen = new Set<string>();
+  const result: { id: string; visible: boolean }[] = [];
+
+  if (Array.isArray(rawDash)) {
+    for (const item of rawDash) {
+      if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+        const id = (item as { id: string }).id.trim();
+        if (validIds.has(id) && !seen.has(id)) {
+          seen.add(id);
+          result.push({ id, visible: Boolean((item as { visible?: unknown }).visible) });
+        }
+      }
+    }
+  }
+
+  for (const meta of SAFE_DASHBOARD_WIDGET_LABELS) {
+    if (!seen.has(meta.id)) {
+      seen.add(meta.id);
+      result.push({ id: meta.id, visible: true });
+    }
+  }
+  return result;
+}
+
+/** Losslessly hydrate Business Profile v1 preserving warranty, warrantyMonths, expiry, expiryDays. */
+export function hydrateBusinessProfileForEditor(rawProf: unknown): EditorBusinessProfileState {
+  const rec = rawProf && typeof rawProf === 'object' && !Array.isArray(rawProf)
+    ? (rawProf as Record<string, unknown>)
+    : {};
+  const prod = rec.products && typeof rec.products === 'object' && !Array.isArray(rec.products)
+    ? (rec.products as Record<string, unknown>)
+    : {};
+  const warrantyMonths = Number(prod.warrantyMonths);
+  const expiryDays = Number(prod.expiryDays);
+  return {
+    businessCategory: typeof rec.businessCategory === 'string' && rec.businessCategory.trim()
+      ? rec.businessCategory.trim()
+      : 'Other',
+    defaultUnit: typeof prod.defaultUnit === 'string' && prod.defaultUnit.trim()
+      ? prod.defaultUnit.trim()
+      : 'Pcs',
+    allocation: prod.allocation === 'FEFO' ? 'FEFO' : 'FIFO',
+    serial: prod.serial === 'Optional' || prod.serial === 'Required' ? prod.serial : 'Off',
+    warranty: Boolean(prod.warranty),
+    warrantyMonths: Number.isInteger(warrantyMonths) && warrantyMonths >= 1 && warrantyMonths <= 1200
+      ? warrantyMonths
+      : 12,
+    expiry: Boolean(prod.expiry),
+    expiryDays: Number.isInteger(expiryDays) && expiryDays >= 0 && expiryDays <= 3650
+      ? expiryDays
+      : 30,
+    tileByDefault: Boolean(prod.tileByDefault),
+  };
+}
+
 export function formatBdtMinor(minor: number | null | undefined): string {
   const value = Number(minor ?? 0) / 100;
   return `৳${value.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
