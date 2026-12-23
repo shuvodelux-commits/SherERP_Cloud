@@ -406,7 +406,14 @@ export async function startSaasSupportSession(
                 SELECT 1 FROM saas_audit_log al
                 WHERE al.actor_type = 'ADMIN'
                   AND al.actor_id = f.subject
-                  AND al.action = 'SUPPORT_CONFIG_EDIT'
+                  AND al.action IN (
+                    'SUPPORT_CONFIG_EDIT',
+                    'TEAM_STAFF_INVITE',
+                    'TEAM_ROLE_UPDATE',
+                    'TEAM_STATUS_UPDATE',
+                    'TEAM_TOTP_RESET',
+                    'TEAM_STAFF_ENROLL'
+                  )
                   AND CAST(json_extract(al.details_json, '$.totpOtpStep') AS INTEGER) >= ?
               )
             RETURNING id

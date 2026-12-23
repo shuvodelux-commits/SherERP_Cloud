@@ -52,6 +52,7 @@ export interface TeamTotpEnvView {
   readonly PLATFORM_CLIENT_ID?: unknown;
   readonly PLATFORM_TOTP_SECRET?: unknown;
   readonly PLATFORM_FACTOR_VERSION?: unknown;
+  readonly PLATFORM_FACTOR_ENCRYPTION_KEY?: unknown;
   readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown;
   readonly PLATFORM_STAFF_TOTP_KEK?: unknown;
   readonly PLATFORM_STAFF_TOTP_KEK_VERSION?: unknown;
@@ -119,20 +120,27 @@ export const PLATFORM_ROLE_PERMISSIONS: Readonly<Record<PlatformStaffRoleCode, r
       'kb.manage',
       'announcements.manage',
       'data_requests.manage',
+      'sms.read',
       'sms_senders.manage',
+      'support.read',
       'support.request',
       'support.erp.read',
+      'catalog.read',
       'reports.read',
       'audit.read',
+      'settings.read',
     ]),
     BILLING_ADMIN: Object.freeze([
       'saas.read',
       'shops.read',
       'subscriptions.manage',
+      'billing.read',
+      'catalog.read',
+      'catalog.manage',
       'invoices.manage',
       'payments.verify',
       'refunds.manage',
-      'catalog.manage',
+      'sms.read',
       'sms.ledger',
       'reports.read',
       'audit.read',
@@ -147,18 +155,24 @@ export const PLATFORM_ROLE_PERMISSIONS: Readonly<Record<PlatformStaffRoleCode, r
       'services.manage',
       'kb.read',
       'kb.manage',
+      'support.read',
       'support.request',
       'support.erp.read',
     ]),
     READ_ONLY_AUDITOR: Object.freeze([
       'saas.read',
       'shops.read',
+      'billing.read',
+      'catalog.read',
+      'sms.read',
+      'support.read',
       'ops.read',
       'tickets.read',
       'services.read',
       'kb.read',
       'reports.read',
       'audit.read',
+      'settings.read',
     ]),
   });
 
@@ -409,21 +423,20 @@ export async function decryptStaffTotpSecret({
   readonly factorVersion: number;
   readonly kekVersion: number;
   readonly kekHex: string;
-  readonly currentKekVersion?: number;
+  readonly currentKekVersion: number;
   readonly prevKekHex?: string | null;
 }): Promise<string | null> {
   if (typeof staffId !== 'string' || staffId.length !== 36) return null;
   if (!Number.isSafeInteger(factorVersion) || factorVersion < 1) return null;
   if (!Number.isSafeInteger(kekVersion) || kekVersion < 1) return null;
+  if (!Number.isSafeInteger(currentKekVersion) || currentKekVersion < 1) return null;
   if (!HEX_64_RE.test(kekHex)) return null;
 
   const cipherBytes = base64UrlToBytes(ciphertext);
   const ivBytes = base64UrlToBytes(iv);
   if (!cipherBytes || !ivBytes || ivBytes.byteLength !== 12) return null;
 
-  const activeVersion = typeof currentKekVersion === 'number' && currentKekVersion >= 1
-    ? currentKekVersion
-    : kekVersion;
+  const activeVersion = currentKekVersion;
   let candidateKek: string | null = null;
   if (kekVersion === activeVersion) {
     candidateKek = kekHex.toLowerCase();
@@ -524,6 +537,12 @@ export async function verifyStaffGoogleIdToken({
     return null;
   }
   if (typeof claims.iat !== 'number' || !Number.isFinite(claims.iat) || claims.iat > nowSec + 60) {
+    return null;
+  }
+  if (
+    claims.nbf !== undefined &&
+    (typeof claims.nbf !== 'number' || !Number.isFinite(claims.nbf) || claims.nbf > nowSec + 60)
+  ) {
     return null;
   }
 

@@ -54,8 +54,15 @@ export function registerPlatformSupportConfigRoutes(
 
   const enabled = (c: HonoRouteContextLike): boolean =>
     c.env?.PLATFORM_SAAS_CONTROL_ENABLED === 'true';
+  const staffAuthEnabled = (c: HonoRouteContextLike): boolean =>
+    (c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)
+      ?.PLATFORM_STAFF_AUTH_ENABLED === 'true';
   const readToken = (c: HonoRouteContextLike): string | undefined =>
     getCookie(c as Parameters<typeof getCookie>[0], sessionCookie);
+  const readTokenArg = (c: HonoRouteContextLike): unknown => {
+    const token = readToken(c);
+    return staffAuthEnabled(c) ? { token, allowStaff: true } : token;
+  };
 
   async function readJson(c: HonoRouteContextLike): Promise<Record<string, unknown> | null> {
     if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -130,7 +137,7 @@ export function registerPlatformSupportConfigRoutes(
   ): Promise<Response> {
     c.header('Cache-Control', 'no-store');
     if (requireFlag && !enabled(c)) return c.notFound();
-    const admin = await requirePlatformSaasAdmin(c.env?.CONTROL_DB, readToken(c));
+    const admin = await requirePlatformSaasAdmin(c.env?.CONTROL_DB, readTokenArg(c));
     if (!admin) {
       return c.json({ error: 'Platform Super Admin session required' }, 401);
     }
@@ -145,7 +152,7 @@ export function registerPlatformSupportConfigRoutes(
 
   app.post('/api/platform/saas/support/config/read', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
-    if ((c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)?.PLATFORM_STAFF_AUTH_ENABLED === 'true') {
+    if (staffAuthEnabled(c)) {
       const check = await requireRolePermission(c.env?.CONTROL_DB, readToken(c), true, 'support.config_edit');
       if (!check.ok) {
         c.header('Cache-Control', 'no-store');
@@ -154,7 +161,7 @@ export function registerPlatformSupportConfigRoutes(
     }
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await readSupportSafeConfig(c.env, readToken(c), {
+    const res = await readSupportSafeConfig(c.env, readTokenArg(c), {
       shopId: body.shopId,
       sessionId: body.sessionId,
       nowMs: Date.now(),
@@ -164,7 +171,7 @@ export function registerPlatformSupportConfigRoutes(
 
   app.post('/api/platform/saas/support/config/update', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
-    if ((c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)?.PLATFORM_STAFF_AUTH_ENABLED === 'true') {
+    if (staffAuthEnabled(c)) {
       const check = await requireRolePermission(c.env?.CONTROL_DB, readToken(c), true, 'support.config_edit');
       if (!check.ok) {
         c.header('Cache-Control', 'no-store');
@@ -173,7 +180,7 @@ export function registerPlatformSupportConfigRoutes(
     }
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await updateSupportSafeConfig(c.env, readToken(c), {
+    const res = await updateSupportSafeConfig(c.env, readTokenArg(c), {
       shopId: body.shopId,
       sessionId: body.sessionId,
       configKey: body.configKey,

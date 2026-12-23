@@ -87,10 +87,10 @@ function createGoogleJwtStub(t) {
     }
     throw new Error(`Unexpected outbound fetch in test: ${url}`);
   });
-  return function signIdToken({ sub, email, nonce, aud = ADMIN_CLIENT_ID, iss = GOOGLE_ISSUER }) {
+  return function signIdToken({ sub, email, nonce, aud = ADMIN_CLIENT_ID, iss = GOOGLE_ISSUER, nbf = undefined }) {
     const nowSec = Math.floor(Date.now() / 1000);
     const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: jwk.kid })).toString('base64url');
-    const payload = Buffer.from(JSON.stringify({
+    const payloadObj = {
       iss,
       aud,
       sub,
@@ -99,7 +99,9 @@ function createGoogleJwtStub(t) {
       nonce,
       iat: nowSec - 10,
       exp: nowSec + 300,
-    })).toString('base64url');
+    };
+    if (nbf !== undefined) payloadObj.nbf = nbf;
+    const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
     const signingInput = `${header}.${payload}`;
     const sig = crypto.sign('RSA-SHA256', Buffer.from(signingInput), privateKey).toString('base64url');
     return `${signingInput}.${sig}`;
@@ -643,6 +645,393 @@ test('M14-W7 RED/GREEN #5: Security & transport boundaries — flag-off 404/401,
     const appSrc = readFileSync(join(ROOT, 'frontend/hisabiq-ui/src/admin-control/AdminControlApp.tsx'), 'utf8');
     assert.match(appSrc, /TeamRolesPage/, 'AdminControlApp.tsx must mount TeamRolesPage');
     assert.doesNotMatch(appSrc, /wave="M14-W7"/, 'AdminControlApp.tsx must replace the M14-W7 ComingSoonPage stub');
+  } finally {
+    fx.controlSqlite.close();
+  }
+});
+
+
+test('M14-W7 Rebuild-1 RED/GREEN #6: Symmetric cross-surface TOTP anti-replay (TEAM_* -> Override/Config, ENROLL -> Login), challenge nonce consumption & step-up throttling', async (t) => {
+  const signIdToken = createGoogleJwtStub(t);
+  const fx = await openW7Fixture();
+  try {
+    const now = Date.now();
+    const stepNow = Math.floor(now / 30_000);
+    const shopId = crypto.randomUUID();
+
+    // Seed a shop reservation so startSaasSupportSession reaches TOTP anti-replay check
+    fx.controlSqlite.prepare(`
+      INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, created_by_subject, created_at_ms)
+      VALUES (?, ?, 'Replay Target Shop', ?, ?)
+    `).run(shopId, crypto.randomUUID(), ROOT_SUBJECT, now - 50_000);
+
+    // 1. Root uses stepNow on TEAM_STAFF_INVITE -> succeeds (201)
+    const rootOtpNow = await generateTotpCode(ROOT_TOTP_SECRET, stepNow);
+    const rootOtpPrev = await generateTotpCode(ROOT_TOTP_SECRET, stepNow - 1);
+    const inviteRes = await fx.callAdmin('/api/platform/saas/team/invite', {
+      body: {
+        email: 'replay.check@hisabiq.com',
+        displayName: 'Replay Check',
+        roleCode: 'OPS_ADMIN',
+        totpCode: rootOtpNow,
+      },
+    });
+    assert.equal(inviteRes.status, 201);
+    const { inviteToken } = inviteRes.json;
+
+    // 2. Replaying stepNow OR older stepNow-1 (still in [step-1, step]) on support override MUST fail closed (403) with 0 sessions minted
+    for (const replayOtp of [rootOtpNow, rootOtpPrev]) {
+      const ovRes = await fx.callAdmin('/api/platform/saas/support/sessions/start', {
+        body: {
+          shopId,
+          overrideMode: true,
+          totpCode: replayOtp,
+          reason: 'Attempting cross-surface TOTP replay after TEAM_STAFF_INVITE',
+        },
+      });
+      assert.equal(ovRes.status, 403, `Expected 403 replay rejection on override start, got ${ovRes.status}: ${JSON.stringify(ovRes.json)}`);
+    }
+    const mintedOverrides = fx.controlSqlite
+      .prepare('SELECT COUNT(*) AS cnt FROM saas_support_sessions WHERE shop_id = ?')
+      .get(shopId);
+    assert.equal(Number(mintedOverrides.cnt), 0, 'Zero override sessions may be minted on replayed TEAM_* TOTP step');
+
+    // 3. Staff enrolls using stepNow - 1 -> immediate login with exact same enrollment TOTP code MUST fail closed
+    const enrollBind = '5'.repeat(64);
+    const enrollBindHash = await hashOpaqueSessionToken(enrollBind);
+    const enrollNonce = 'h'.repeat(43);
+    fx.controlSqlite
+      .prepare('INSERT INTO platform_login_challenges VALUES (?,?,?)')
+      .run(enrollBindHash, enrollNonce, Date.now() + 120_000);
+
+    const startRes = await fx.callAdmin('/api/platform/auth/staff/enroll/start', {
+      token: null,
+      extraCookie: `${CHALLENGE_COOKIE}=${enrollBind}`,
+      body: {
+        inviteToken,
+        credential: signIdToken({ sub: 'sub-replay-staff', email: 'replay.check@hisabiq.com', nonce: enrollNonce }),
+      },
+    });
+    assert.equal(startRes.status, 200);
+    const staffSecretHex = base32ToHex(new URL(startRes.json.otpauthUri).searchParams.get('secret'));
+    const enrollOtp = await generateTotpCode(staffSecretHex, stepNow - 1);
+
+    // Wrong challenge cookie on enroll/complete MUST fail closed (binding_hash match)
+    const wrongBind = '6'.repeat(64);
+    const wrongBindHash = await hashOpaqueSessionToken(wrongBind);
+    fx.controlSqlite
+      .prepare('INSERT INTO platform_login_challenges VALUES (?,?,?)')
+      .run(wrongBindHash, 'i'.repeat(43), Date.now() + 120_000);
+    const wrongBindComplete = await fx.callAdmin('/api/platform/auth/staff/enroll/complete', {
+      token: null,
+      extraCookie: `${CHALLENGE_COOKIE}=${wrongBind}`,
+      body: { inviteToken, totpCode: enrollOtp },
+    });
+    assert.equal(wrongBindComplete.status, 403, 'enroll/complete must bind to the exact challenge cookie from enroll/start');
+
+    const okComplete = await fx.callAdmin('/api/platform/auth/staff/enroll/complete', {
+      token: null,
+      extraCookie: `${CHALLENGE_COOKIE}=${enrollBind}`,
+      body: { inviteToken, totpCode: enrollOtp },
+    });
+    assert.equal(okComplete.status, 200);
+
+    // Pending encrypted TOTP fields MUST be cleared after consumption
+    const invAfter = fx.controlSqlite
+      .prepare('SELECT pending_totp_ciphertext, pending_totp_iv, pending_totp_kek_version FROM platform_staff_invitations WHERE staff_id = ?')
+      .get(inviteRes.json.staff.staffId);
+    assert.equal(invAfter.pending_totp_ciphertext, null, 'pending_totp_ciphertext must be cleared after enrollment');
+    assert.equal(invAfter.pending_totp_iv, null, 'pending_totp_iv must be cleared after enrollment');
+    assert.equal(invAfter.pending_totp_kek_version, null, 'pending_totp_kek_version must be cleared after enrollment');
+
+    // Attempt to replay the exact enrollOtp on /api/platform/auth/staff/login -> MUST fail closed (403)
+    const loginBind1 = '7'.repeat(64);
+    const loginBind1Hash = await hashOpaqueSessionToken(loginBind1);
+    const loginNonce1 = 'j'.repeat(43);
+    fx.controlSqlite
+      .prepare('INSERT INTO platform_login_challenges VALUES (?,?,?)')
+      .run(loginBind1Hash, loginNonce1, Date.now() + 120_000);
+    const replayEnrollLogin = await fx.callAdmin('/api/platform/auth/staff/login', {
+      token: null,
+      extraCookie: `${CHALLENGE_COOKIE}=${loginBind1}`,
+      body: {
+        credential: signIdToken({ sub: 'sub-replay-staff', email: 'replay.check@hisabiq.com', nonce: loginNonce1 }),
+        totpCode: enrollOtp,
+      },
+    });
+    assert.equal(replayEnrollLogin.status, 403, `Expected 403 when replaying enrollment TOTP on login, got ${replayEnrollLogin.status}`);
+
+    // 4. Fresh stepNow login succeeds AND consumes challenge nonce in platform_login_cancellations + clears challenge cookie
+    const loginOtpNow = await generateTotpCode(staffSecretHex, stepNow);
+    const goodLogin = await fx.callAdmin('/api/platform/auth/staff/login', {
+      token: null,
+      extraCookie: `${CHALLENGE_COOKIE}=${loginBind1}`,
+      body: {
+        credential: signIdToken({ sub: 'sub-replay-staff', email: 'replay.check@hisabiq.com', nonce: loginNonce1 }),
+        totpCode: loginOtpNow,
+      },
+    });
+    assert.equal(goodLogin.status, 200);
+    const setCookies = typeof goodLogin.headers.getSetCookie === 'function'
+      ? goodLogin.headers.getSetCookie()
+      : [goodLogin.headers.get('set-cookie') || ''];
+    assert.ok(
+      setCookies.some((sc) => sc.includes(`${CHALLENGE_COOKIE}=`) && /Max-Age=0/i.test(sc)),
+      `Expected ${CHALLENGE_COOKIE} cleared with Max-Age=0, got: ${JSON.stringify(setCookies)}`,
+    );
+    const cancelled = fx.controlSqlite
+      .prepare('SELECT 1 AS hit FROM platform_login_cancellations WHERE binding_hash = ?')
+      .get(loginBind1Hash);
+    assert.ok(cancelled?.hit, 'Successful staff login must cancel binding_hash in platform_login_cancellations');
+
+    // Reusing the same consumed challenge cookie fails with 401 CHALLENGE_EXPIRED
+    const reuseChallenge = await fx.callAdmin('/api/platform/auth/staff/login', {
+      token: null,
+      extraCookie: `${CHALLENGE_COOKIE}=${loginBind1}`,
+      body: {
+        credential: signIdToken({ sub: 'sub-replay-staff', email: 'replay.check@hisabiq.com', nonce: loginNonce1 }),
+        totpCode: loginOtpNow,
+      },
+    });
+    assert.equal(reuseChallenge.status, 401);
+
+    // 5. Step-up D1 throttling: 6 rapid bad TOTP attempts on /team/invite trigger 429
+    let got429 = false;
+    for (let i = 0; i < 6; i++) {
+      const r = await fx.callAdmin('/api/platform/saas/team/invite', {
+        body: {
+          email: `throttle${i}@hisabiq.com`,
+          displayName: `Throttle ${i}`,
+          roleCode: 'READ_ONLY_AUDITOR',
+          totpCode: '000000',
+        },
+      });
+      if (r.status === 429) {
+        got429 = true;
+        break;
+      }
+    }
+    assert.equal(got429, true, 'Expected 429 rate-limit on rapid failed /team/* TOTP attempts');
+  } finally {
+    fx.controlSqlite.close();
+  }
+});
+
+test('M14-W7 Rebuild-1 RED/GREEN #7: Last-Super-Admin TOTP reset lockout guard, trigger hardening & saas_support_sessions revocation on suspend/reset/revoke', async () => {
+  const fx = await openW7Fixture();
+  try {
+    const now = Date.now();
+    const stepNow = Math.floor(now / 30_000);
+    const staffAuth = await import('../src/auth/platform-staff-auth.ts');
+
+    // Create a real encrypted TOTP secret for a staff SUPER_ADMIN
+    const superSecretHex = 'fedcba9876543210fedcba9876543210fedcba98';
+    const superStaffId = crypto.randomUUID();
+    const encSuper = await staffAuth.encryptStaffTotpSecret({
+      secretHex: superSecretHex,
+      staffId: superStaffId,
+      factorVersion: 1,
+      kekHex: STAFF_KEK_V2,
+      kekVersion: 2,
+    });
+    const superSessionToken = crypto.randomBytes(32).toString('hex');
+    const superAssignId = crypto.randomUUID();
+
+    fx.controlSqlite.prepare(`
+      INSERT INTO platform_staff(
+        staff_id, email, display_name, google_issuer, google_subject, status,
+        totp_ciphertext, totp_iv, totp_kek_version, totp_enrolled_at_ms,
+        factor_version, invited_by_subject, last_active_at_ms, created_at_ms, updated_at_ms
+      ) VALUES (?, 'sole.super@hisabiq.com', 'Sole Super', ?, 'sub-sole-super', 'ACTIVE', ?, ?, 2, ?, 1, ?, ?, ?, ?)
+    `).run(superStaffId, GOOGLE_ISSUER, encSuper.ciphertext, encSuper.iv, now - 10_000, ROOT_SUBJECT, now - 1000, now - 20_000, now - 1000);
+    fx.controlSqlite.prepare(`
+      INSERT INTO platform_staff_assignments(
+        assignment_id, staff_id, role_code, scope_type, status, assigned_by_subject, created_at_ms, revoked_at_ms, updated_at_ms
+      ) VALUES (?, ?, 'SUPER_ADMIN', 'ALL', 'ACTIVE', ?, ?, NULL, ?)
+    `).run(superAssignId, superStaffId, ROOT_SUBJECT, now - 20_000, now - 20_000);
+    fx.controlSqlite.prepare(`
+      INSERT INTO platform_staff_sessions(
+        token_hash, staff_id, binding_hash, factor_version, otp_step, issued_at_ms, expires_at_ms, revoked_at_ms
+      ) VALUES (?, ?, ?, 1, 10, ?, ?, NULL)
+    `).run(
+      await hashOpaqueSessionToken(superSessionToken),
+      superStaffId,
+      await hashOpaqueSessionToken(crypto.randomBytes(32).toString('hex')),
+      now - 500,
+      now + 3_600_000,
+    );
+
+    const ops = await seedStaffWithSession(fx.controlSqlite, {
+      email: 'ops.revoke@hisabiq.com',
+      displayName: 'Ops Revoke',
+      roleCode: 'OPS_ADMIN',
+      googleSubject: 'sub-ops-revoke',
+    });
+
+    // Seed an active saas_support_sessions row owned by ops
+    const shopId = crypto.randomUUID();
+    const requestId = crypto.randomUUID();
+    const supportSessionId = crypto.randomUUID();
+    fx.controlSqlite.prepare(`
+      INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, created_by_subject, created_at_ms)
+      VALUES (?, ?, 'Support Revoke Shop', ?, ?)
+    `).run(shopId, crypto.randomUUID(), ROOT_SUBJECT, now - 50_000);
+    fx.controlSqlite.prepare(`
+      INSERT INTO saas_support_access_requests(
+        request_id, shop_id, owner_account_id, requested_by_subject, reason,
+        status, requested_at_ms, request_expires_at_ms, decided_at_ms, approved_until_ms, revoked_at_ms
+      ) VALUES (?, ?, NULL, 'sub-ops-revoke', 'Need read-only diagnostics', 'APPROVED', ?, ?, ?, ?, NULL)
+    `).run(requestId, shopId, now - 20_000, now + 1_800_000, now - 10_000, now + 1_800_000);
+    fx.controlSqlite.prepare(`
+      INSERT INTO saas_support_sessions(
+        session_id, shop_id, request_id, access_mode, owner_visible,
+        actor_subject, admin_session_hash, reason, totp_otp_step,
+        started_at_ms, expires_at_ms, max_expires_at_ms, extensions_count, ended_at_ms
+      ) VALUES (?, ?, ?, 'OWNER_APPROVED', 1, 'sub-ops-revoke', ?, 'Active diagnostic session', NULL, ?, ?, ?, 0, NULL)
+    `).run(supportSessionId, shopId, requestId, await hashOpaqueSessionToken(ops.sessionToken), now - 5000, now + 600_000, now - 5000 + 3_600_000);
+
+    // 1. Revoking ops's sessions ends their active saas_support_sessions row too
+    const revRes = await fx.callAdmin('/api/platform/saas/team/sessions/revoke', {
+      body: { staffId: ops.staffId, reason: 'Offboarding active support session' },
+    });
+    assert.equal(revRes.status, 200);
+    const supportAfterRevoke = fx.controlSqlite
+      .prepare('SELECT ended_at_ms FROM saas_support_sessions WHERE session_id = ?')
+      .get(supportSessionId);
+    assert.ok(supportAfterRevoke?.ended_at_ms != null, 'Revoking staff sessions must end active saas_support_sessions');
+
+    // 2. Un-revoking a revoked platform_staff_sessions row is blocked by SQLite trigger
+    assert.throws(() => {
+      fx.controlSqlite
+        .prepare('UPDATE platform_staff_sessions SET revoked_at_ms = NULL WHERE staff_id = ?')
+        .run(ops.staffId);
+    }, /cannot be un-revoked/i);
+
+    // 3. Disable root so sole.super is now the LAST active SUPER_ADMIN
+    fx.controlSqlite.prepare('UPDATE platform_admin_auth SET enabled = 0, factor_version = 2 WHERE singleton = 1').run();
+
+    // Reassigning sole SUPER_ADMIN assignment to another staff_id is blocked by trigger
+    assert.throws(() => {
+      fx.controlSqlite
+        .prepare('UPDATE platform_staff_assignments SET staff_id = ? WHERE assignment_id = ?')
+        .run(ops.staffId, superAssignId);
+    }, /LAST_SUPER_ADMIN_PROTECTED/);
+
+    // Resetting TOTP on the sole remaining active SUPER_ADMIN MUST fail closed with 409 LAST_SUPER_ADMIN_PROTECTED
+    const superOtp = await generateTotpCode(superSecretHex, stepNow);
+    const selfReset = await fx.callAdmin('/api/platform/saas/team/totp/reset', {
+      token: superSessionToken,
+      body: {
+        staffId: superStaffId,
+        totpCode: superOtp,
+        reason: 'Must not lock out sole remaining super admin',
+      },
+    });
+    assert.equal(selfReset.status, 409, `Expected 409 LAST_SUPER_ADMIN_PROTECTED, got ${selfReset.status}: ${JSON.stringify(selfReset.json)}`);
+    assert.equal(selfReset.json?.code, 'LAST_SUPER_ADMIN_PROTECTED');
+    const soleAfter = fx.controlSqlite
+      .prepare('SELECT factor_version, status FROM platform_staff WHERE staff_id = ?')
+      .get(superStaffId);
+    assert.equal(soleAfter.factor_version, 1, 'factor_version must remain unchanged on blocked last-Super-Admin reset');
+  } finally {
+    fx.controlSqlite.close();
+  }
+});
+
+test('M14-W7 Rebuild-1 RED/GREEN #8: Strict domain-scoped RBAC (no saas.read cross-role leakage), support config 403 wall, signup/freeze RBAC & Google JWT nbf guard', async (t) => {
+  const signIdToken = createGoogleJwtStub(t);
+  const fx = await openW7Fixture();
+  try {
+    const ops = await seedStaffWithSession(fx.controlSqlite, {
+      email: 'ops.strict@hisabiq.com',
+      displayName: 'Ops Strict',
+      roleCode: 'OPS_ADMIN',
+      googleSubject: 'sub-strict-ops',
+    });
+    const billing = await seedStaffWithSession(fx.controlSqlite, {
+      email: 'billing.strict@hisabiq.com',
+      displayName: 'Billing Strict',
+      roleCode: 'BILLING_ADMIN',
+      googleSubject: 'sub-strict-billing',
+    });
+    const support = await seedStaffWithSession(fx.controlSqlite, {
+      email: 'support.strict@hisabiq.com',
+      displayName: 'Support Strict',
+      roleCode: 'SUPPORT_AGENT',
+      googleSubject: 'sub-strict-support',
+    });
+
+    // 1. SUPPORT_AGENT MUST be denied (403) on billing/catalog/SMS ledger reads
+    for (const path of [
+      '/api/platform/saas/catalog/list',
+      '/api/platform/saas/invoices/list',
+      '/api/platform/saas/payments/list',
+      '/api/platform/saas/refunds/list',
+      '/api/platform/saas/sms/ledger',
+    ]) {
+      const r = await fx.callAdmin(path, { token: support.sessionToken });
+      assert.equal(r.status, 403, `SUPPORT_AGENT must get 403 on ${path}, got ${r.status}`);
+      assert.equal(r.json?.code, 'INSUFFICIENT_ROLE_PERMISSION');
+    }
+
+    // 2. BILLING_ADMIN MUST be denied (403) on support reads/writes
+    for (const path of [
+      '/api/platform/saas/support/requests/list',
+      '/api/platform/saas/support/sessions/list',
+      '/api/platform/saas/support/requests/create',
+    ]) {
+      const r = await fx.callAdmin(path, { token: billing.sessionToken });
+      assert.equal(r.status, 403, `BILLING_ADMIN must get 403 on ${path}, got ${r.status}`);
+      assert.equal(r.json?.code, 'INSUFFICIENT_ROLE_PERMISSION');
+    }
+
+    // 3. Non-super staff hitting W5 financial/delete walls MUST get 403 SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN (not 401)
+    const delConfig = await fx.callAdmin('/api/platform/saas/support/config/delete', {
+      token: ops.sessionToken,
+      body: { shopId: crypto.randomUUID() },
+    });
+    assert.equal(delConfig.status, 403);
+    assert.equal(delConfig.json?.code, 'SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN');
+
+    const erpPost = await fx.callAdmin('/api/platform/support/erp/shell', {
+      token: support.sessionToken,
+      body: {},
+    });
+    assert.equal(erpPost.status, 403);
+    assert.equal(erpPost.json?.code, 'SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN');
+
+    // 4. Non-super staff hitting security freeze MUST get 403 INSUFFICIENT_ROLE_PERMISSION (not 401)
+    const recEnv = { ...fx.baseEnv, PLATFORM_OWNER_RECOVERY_ENABLED: 'true', PLATFORM_SIGNUP_APPROVALS_ENABLED: 'true' };
+    const freezeByOps = await fx.callAdmin('/api/platform/shops/freeze', {
+      token: ops.sessionToken,
+      env: recEnv,
+      body: { shopId: crypto.randomUUID(), reason: 'Blocked for OPS_ADMIN' },
+    });
+    assert.equal(freezeByOps.status, 403);
+    assert.equal(freezeByOps.json?.code, 'INSUFFICIENT_ROLE_PERMISSION');
+
+    const approveByBilling = await fx.callAdmin('/api/platform/signups/approve', {
+      token: billing.sessionToken,
+      env: recEnv,
+      body: { signupId: crypto.randomUUID() },
+    });
+    assert.equal(approveByBilling.status, 403);
+    assert.equal(approveByBilling.json?.code, 'INSUFFICIENT_ROLE_PERMISSION');
+
+    // 5. verifyStaffGoogleIdToken rejects future nbf claim
+    const staffAuth = await import('../src/auth/platform-staff-auth.ts');
+    const futureNbfToken = signIdToken({
+      sub: 'sub-nbf',
+      email: 'nbf@hisabiq.com',
+      nonce: 'k'.repeat(43),
+      nbf: Math.floor(Date.now() / 1000) + 300,
+    });
+    const verified = await staffAuth.verifyStaffGoogleIdToken({
+      token: futureNbfToken,
+      clientId: ADMIN_CLIENT_ID,
+      expectedNonce: 'k'.repeat(43),
+    });
+    assert.equal(verified, null, 'verifyStaffGoogleIdToken must reject JWT with future nbf');
   } finally {
     fx.controlSqlite.close();
   }

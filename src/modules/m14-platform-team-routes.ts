@@ -8,6 +8,7 @@
  * - `limitIngress`, `limitBody`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`.
  * - Every `/api/platform/saas/team/*` endpoint requires live `SUPER_ADMIN` principal.
  */
+import { setCookie } from 'hono/cookie';
 import type {
   D1DatabaseLike,
   HonoRouteAppLike,
@@ -297,18 +298,25 @@ export function registerPlatformTeamRoutes(
       return jsonResponse(c, mapDomainStatusToHttp(result.status), result as unknown as Record<string, unknown>);
     }
     const maxAgeSec = Math.floor(STAFF_SESSION_MS / 1000);
-    return jsonResponse(
-      c,
-      200,
-      {
-        status: 'ok',
-        expiresAtMs: result.expiresAtMs,
-        staff: result.staff,
-      },
-      {
-        'Set-Cookie': `${sessionCookie}=${result.token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAgeSec}`,
-      },
-    );
+    setCookie(c as Parameters<typeof setCookie>[0], sessionCookie, result.token, {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Strict',
+      maxAge: maxAgeSec,
+    });
+    setCookie(c as Parameters<typeof setCookie>[0], PLATFORM_CHALLENGE_COOKIE, '', {
+      path: '/',
+      httpOnly: true,
+      secure: true,
+      sameSite: 'Strict',
+      maxAge: 0,
+    });
+    return jsonResponse(c, 200, {
+      status: 'ok',
+      expiresAtMs: result.expiresAtMs,
+      staff: result.staff,
+    });
   });
 
   // --- Team & Roles Management (SUPER_ADMIN only) ---

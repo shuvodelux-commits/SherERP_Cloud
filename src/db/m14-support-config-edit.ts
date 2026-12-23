@@ -644,12 +644,13 @@ async function claimSupportTotpAttempt(
   db: D1DatabaseLike,
   adminSessionHash: string,
   nowMs: number,
+  adminFromSql: string = CURRENT_PLATFORM_ADMIN_FROM,
 ): Promise<boolean> {
   const attemptId = crypto.randomUUID();
   const row = await db
     .prepare(`
       INSERT INTO saas_support_totp_attempts(attempt_id, admin_session_hash, attempted_at_ms)
-      SELECT ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+      SELECT ?, ?, ? ${adminFromSql}
         AND (
           SELECT COUNT(*) FROM saas_support_totp_attempts
           WHERE admin_session_hash = ? AND attempted_at_ms > ? - 60000
@@ -674,6 +675,7 @@ async function commitSupportConfigAudit(
     currentStep,
     detailsJson,
     nowMs,
+    adminFromSql = CURRENT_PLATFORM_ADMIN_FROM,
   }: {
     readonly auditId: string;
     readonly ownerAccountId: string | null;
@@ -684,6 +686,7 @@ async function commitSupportConfigAudit(
     readonly currentStep: number;
     readonly detailsJson: string;
     readonly nowMs: number;
+    readonly adminFromSql?: string;
   },
 ): Promise<{ readonly ok: true; readonly auditId: string } | { readonly ok: false; readonly replayed: boolean }> {
   const isOwnerApproved = session.access_mode === 'OWNER_APPROVED';
@@ -729,7 +732,7 @@ async function commitSupportConfigAudit(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
         SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_CONFIG_EDIT', 'SUPPORT_CONFIG', ?, ?, ?
-        ${CURRENT_PLATFORM_ADMIN_FROM}
+        ${adminFromSql}
           AND ? BETWEEN ? AND ?
           AND NOT EXISTS(
             SELECT 1 FROM platform_admin_sessions p_sess
@@ -743,7 +746,14 @@ async function commitSupportConfigAudit(
             SELECT 1 FROM saas_audit_log al
             WHERE al.actor_type = 'ADMIN'
               AND al.actor_id = f.subject
-              AND al.action = 'SUPPORT_CONFIG_EDIT'
+              AND al.action IN (
+                'SUPPORT_CONFIG_EDIT',
+                'TEAM_STAFF_INVITE',
+                'TEAM_ROLE_UPDATE',
+                'TEAM_STATUS_UPDATE',
+                'TEAM_TOTP_RESET',
+                'TEAM_STAFF_ENROLL'
+              )
               AND CAST(json_extract(al.details_json, '$.totpOtpStep') AS INTEGER) >= ?
           )
           AND EXISTS(
@@ -783,6 +793,7 @@ async function appendSupportConfigFailureAudit(
     ownerVisible,
     failureReason,
     nowMs,
+    adminFromSql = CURRENT_PLATFORM_ADMIN_FROM,
   }: {
     readonly ownerAccountId: string | null;
     readonly shopId: string;
@@ -794,6 +805,7 @@ async function appendSupportConfigFailureAudit(
     readonly ownerVisible: boolean;
     readonly failureReason: string;
     readonly nowMs: number;
+    readonly adminFromSql?: string;
   },
 ): Promise<string | null> {
   const failureAuditId = crypto.randomUUID();
@@ -812,7 +824,7 @@ async function appendSupportConfigFailureAudit(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
         SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_CONFIG_EDIT_FAILED', 'SUPPORT_CONFIG', ?, ?, ?
-        ${CURRENT_PLATFORM_ADMIN_FROM}
+        ${adminFromSql}
         RETURNING id
       `)
       .bind(failureAuditId, ownerAccountId, shopId, sessionId, detailsJson, nowMs, adminSessionHash)
@@ -1095,7 +1107,7 @@ export async function updateSupportSafeConfig(
   }
 
   // TOTP throttling (max 5 attempts / 60s -> 429)
-  const claimed = await claimSupportTotpAttempt(controlDb, admin.sessionHash, ts);
+  const claimed = await claimSupportTotpAttempt(controlDb, admin.sessionHash, ts, admin.fromSql);
   if (!claimed) {
     const stillAdmin = await requirePlatformSaasAdmin(controlDb, sessionToken);
     if (!stillAdmin) return { status: 'denied' };
@@ -1166,6 +1178,7 @@ export async function updateSupportSafeConfig(
     currentStep,
     detailsJson: auditDetailsJson,
     nowMs: ts,
+    adminFromSql: admin.fromSql,
   });
 
   if (!auditCommit.ok) {
@@ -1213,6 +1226,7 @@ export async function updateSupportSafeConfig(
       ownerVisible,
       failureReason: 'SHOP_D1_WRITE_ERROR',
       nowMs: ts,
+      adminFromSql: admin.fromSql,
     });
     return {
       status: 'unavailable',
@@ -1234,6 +1248,7 @@ export async function updateSupportSafeConfig(
       ownerVisible,
       failureReason: 'SHOP_IDENTITY_MISMATCH',
       nowMs: ts,
+      adminFromSql: admin.fromSql,
     });
     return {
       status: 'forbidden',

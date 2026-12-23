@@ -17,6 +17,7 @@
  */
 import type { D1DatabaseLike, D1QueryResultLike } from '../types/worker-env.js';
 import { matchingStep } from '../auth/platform-superadmin-session.ts';
+import { readBrowserAdminFactorRecord } from '../auth/browser-first-admin-setup.ts';
 import { deriveAdminTotpStepAuditUuid } from './m14-saas-support.ts';
 import { cleanText, isUniqueConstraintError, isUuid } from './m14-saas-validation.ts';
 import {
@@ -43,7 +44,7 @@ const ATTEMPT_WINDOW_MS = 60_000;
 const MAX_ATTEMPTS = 5;
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const TEAM_TOTP_ACTIONS_SQL =
-  "'SUPPORT_CONFIG_EDIT', 'TEAM_STAFF_INVITE', 'TEAM_ROLE_UPDATE', 'TEAM_STATUS_UPDATE', 'TEAM_TOTP_RESET'";
+  "'SUPPORT_CONFIG_EDIT', 'TEAM_STAFF_INVITE', 'TEAM_ROLE_UPDATE', 'TEAM_STATUS_UPDATE', 'TEAM_TOTP_RESET', 'TEAM_STAFF_ENROLL'";
 
 const VALID_STATUS_SET: ReadonlySet<string> = new Set(['INVITED', 'ACTIVE', 'SUSPENDED', 'REVOKED']);
 const VALID_MUTATION_STATUS_SET: ReadonlySet<string> = new Set(['ACTIVE', 'SUSPENDED', 'REVOKED']);
@@ -86,6 +87,7 @@ interface RawInviteJoinRow {
   readonly invite_hash: string;
   readonly staff_id: string;
   readonly purpose: 'INITIAL_ENROLL' | 'TOTP_RESET';
+  readonly pending_binding_hash: string | null;
   readonly pending_google_issuer: string | null;
   readonly pending_google_subject: string | null;
   readonly pending_totp_ciphertext: string | null;
@@ -158,7 +160,7 @@ async function recordAndCheckLoginAttempt(
   }: {
     readonly bindingHash: string;
     readonly staffId: string | null;
-    readonly surface: 'ENROLL' | 'LOGIN';
+    readonly surface: 'ENROLL' | 'LOGIN' | 'STEP_UP';
     readonly nowMs: number;
   },
 ): Promise<boolean> {
@@ -200,12 +202,29 @@ async function verifyCallerSuperAdminTotp(
   principal: PlatformAdminPrincipal,
   totpCode: unknown,
   nowMs: number,
-): Promise<{ readonly ok: true; readonly matchedStep: number } | { readonly ok: false; readonly code: string; readonly message: string }> {
+): Promise<
+  | { readonly ok: true; readonly matchedStep: number }
+  | { readonly ok: false; readonly rateLimited?: boolean; readonly code: string; readonly message: string }
+> {
   if (!principal.isRootSuperAdmin && principal.role !== 'SUPER_ADMIN') {
     return {
       ok: false,
       code: 'INSUFFICIENT_ROLE_PERMISSION',
       message: 'Only Super Admin may perform team security mutations.',
+    };
+  }
+  const allowed = await recordAndCheckLoginAttempt(db, {
+    bindingHash: principal.sessionHash,
+    staffId: principal.isRootSuperAdmin ? null : principal.principalId,
+    surface: 'STEP_UP',
+    nowMs,
+  });
+  if (!allowed) {
+    return {
+      ok: false,
+      rateLimited: true,
+      code: 'TOTP_RATE_LIMITED',
+      message: 'Too many TOTP verification attempts. Try again in 60 seconds.',
     };
   }
   if (typeof totpCode !== 'string' || !/^[0-9]{6}$/.test(totpCode.trim())) {
@@ -220,15 +239,31 @@ async function verifyCallerSuperAdminTotp(
 
   let secretHex: string | null = null;
   if (principal.isRootSuperAdmin) {
-    const rawRootSecret = typeof env.PLATFORM_TOTP_SECRET === 'string' ? env.PLATFORM_TOTP_SECRET.trim() : '';
-    if (!/^[0-9a-f]{40}$/i.test(rawRootSecret)) {
-      return {
-        ok: false,
-        code: 'TOTP_NOT_CONFIGURED',
-        message: 'Root Super Admin TOTP secret is not configured.',
-      };
+    try {
+      const browserFactor = await readBrowserAdminFactorRecord({
+        CONTROL_DB: db,
+        PLATFORM_FACTOR_ENCRYPTION_KEY:
+          typeof env.PLATFORM_FACTOR_ENCRYPTION_KEY === 'string'
+            ? env.PLATFORM_FACTOR_ENCRYPTION_KEY
+            : undefined,
+      });
+      if (browserFactor?.secret && /^[0-9a-f]{40}$/i.test(browserFactor.secret)) {
+        secretHex = browserFactor.secret.toLowerCase();
+      }
+    } catch {
+      // Fall back to PLATFORM_TOTP_SECRET when browser factor table is not enrolled.
     }
-    secretHex = rawRootSecret.toLowerCase();
+    if (!secretHex) {
+      const rawRootSecret = typeof env.PLATFORM_TOTP_SECRET === 'string' ? env.PLATFORM_TOTP_SECRET.trim() : '';
+      if (!/^[0-9a-f]{40}$/i.test(rawRootSecret)) {
+        return {
+          ok: false,
+          code: 'TOTP_NOT_CONFIGURED',
+          message: 'Root Super Admin TOTP secret is not configured.',
+        };
+      }
+      secretHex = rawRootSecret.toLowerCase();
+    }
   } else {
     const kek = parseStaffKekConfig(env);
     if (!kek) {
@@ -352,6 +387,10 @@ function buildStepUpAuditStatement(
         SELECT 1 FROM platform_staff_sessions ps WHERE ps.staff_id = ? AND ps.otp_step >= ?
       )
         AND NOT EXISTS(
+          SELECT 1 FROM saas_support_sessions ss
+          WHERE ss.actor_subject = ? AND ss.totp_otp_step IS NOT NULL AND ss.totp_otp_step >= ?
+        )
+        AND NOT EXISTS(
           SELECT 1 FROM saas_audit_log a
           WHERE a.actor_type = 'ADMIN'
             AND a.actor_id = ?
@@ -368,6 +407,8 @@ function buildStepUpAuditStatement(
       detailsJson,
       nowMs,
       principal.principalId,
+      matchedStep,
+      principal.subject,
       matchedStep,
       principal.subject,
       matchedStep,
@@ -539,7 +580,7 @@ export async function invitePlatformStaff(
   const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
   if (!totpCheck.ok) {
     return {
-      status: 'totp-denied' as const,
+      status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied',
       code: totpCheck.code,
       message: totpCheck.message,
     };
@@ -711,7 +752,7 @@ export async function startStaffEnrollment(
     .prepare(`
       SELECT
         i.invite_hash, i.staff_id, i.purpose,
-        i.pending_google_issuer, i.pending_google_subject,
+        i.pending_binding_hash, i.pending_google_issuer, i.pending_google_subject,
         i.pending_totp_ciphertext, i.pending_totp_iv, i.pending_totp_kek_version,
         s.email, s.display_name, s.google_issuer, s.google_subject, s.status, s.factor_version
       FROM platform_staff_invitations i
@@ -769,7 +810,8 @@ export async function startStaffEnrollment(
   await db
     .prepare(`
       UPDATE platform_staff_invitations
-      SET pending_google_issuer = ?,
+      SET pending_binding_hash = ?,
+          pending_google_issuer = ?,
           pending_google_subject = ?,
           pending_totp_ciphertext = ?,
           pending_totp_iv = ?,
@@ -779,6 +821,7 @@ export async function startStaffEnrollment(
         AND revoked_at_ms IS NULL
     `)
     .bind(
+      bindingHash,
       identity.issuer,
       identity.subject,
       encrypted.ciphertext,
@@ -850,7 +893,7 @@ export async function completeStaffEnrollment(
     .prepare(`
       SELECT
         i.invite_hash, i.staff_id, i.purpose,
-        i.pending_google_issuer, i.pending_google_subject,
+        i.pending_binding_hash, i.pending_google_issuer, i.pending_google_subject,
         i.pending_totp_ciphertext, i.pending_totp_iv, i.pending_totp_kek_version,
         s.email, s.display_name, s.google_issuer, s.google_subject, s.status, s.factor_version
       FROM platform_staff_invitations i
@@ -872,6 +915,9 @@ export async function completeStaffEnrollment(
     !invite.pending_totp_kek_version
   ) {
     return { status: 'forbidden' as const, code: 'ENROLLMENT_NOT_STARTED', message: 'Enrollment has not been started or invite expired.' };
+  }
+  if (invite.pending_binding_hash !== bindingHash) {
+    return { status: 'forbidden' as const, code: 'CHALLENGE_BINDING_MISMATCH', message: 'Enrollment completion must use the same browser challenge session.' };
   }
 
   const secretHex = await decryptStaffTotpSecret({
@@ -898,6 +944,7 @@ export async function completeStaffEnrollment(
     purpose: invite.purpose,
     factorVersion: invite.factor_version,
     email: invite.email,
+    totpOtpStep: matched,
   });
 
   if (typeof db.batch !== 'function') {
@@ -908,7 +955,13 @@ export async function completeStaffEnrollment(
       db
         .prepare(`
           UPDATE platform_staff_invitations
-          SET consumed_at_ms = ?
+          SET consumed_at_ms = ?,
+              pending_binding_hash = NULL,
+              pending_google_issuer = NULL,
+              pending_google_subject = NULL,
+              pending_totp_ciphertext = NULL,
+              pending_totp_iv = NULL,
+              pending_totp_kek_version = NULL
           WHERE invite_hash = ?
             AND consumed_at_ms IS NULL
             AND revoked_at_ms IS NULL
@@ -1093,6 +1146,10 @@ export async function issuePlatformStaffSession(
             SELECT 1 FROM platform_staff_sessions ps WHERE ps.staff_id = ? AND ps.otp_step >= ?
           )
             AND NOT EXISTS(
+              SELECT 1 FROM saas_support_sessions ss
+              WHERE ss.actor_subject = ? AND ss.totp_otp_step IS NOT NULL AND ss.totp_otp_step >= ?
+            )
+            AND NOT EXISTS(
               SELECT 1 FROM saas_audit_log a
               WHERE a.actor_type = 'ADMIN'
                 AND a.actor_id = ?
@@ -1113,6 +1170,8 @@ export async function issuePlatformStaffSession(
           matchedStep,
           staffRow.google_subject || staffRow.staff_id,
           matchedStep,
+          staffRow.google_subject || staffRow.staff_id,
+          matchedStep,
         ),
       db
         .prepare(`
@@ -1122,6 +1181,14 @@ export async function issuePlatformStaffSession(
             AND EXISTS(SELECT 1 FROM platform_staff_sessions WHERE token_hash = ?)
         `)
         .bind(nowMs, nowMs, staffRow.staff_id, tokenHash),
+      db
+        .prepare(`
+          INSERT INTO platform_login_cancellations(binding_hash, cancelled_at_ms)
+          SELECT ?, ?
+          WHERE EXISTS(SELECT 1 FROM platform_staff_sessions WHERE token_hash = ?)
+          ON CONFLICT(binding_hash) DO NOTHING
+        `)
+        .bind(bindingHash, nowMs, tokenHash),
     ]);
   } catch (err) {
     if (isOtpStepUniqueError(err)) {
@@ -1189,7 +1256,7 @@ export async function updatePlatformStaffRole(
   const nowMs = Date.now();
   const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
   if (!totpCheck.ok) {
-    return { status: 'totp-denied' as const, code: totpCheck.code, message: totpCheck.message };
+    return { status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied', code: totpCheck.code, message: totpCheck.message };
   }
 
   const existing = await fetchStaffMemberById(db, staffId);
@@ -1310,7 +1377,7 @@ export async function updatePlatformStaffStatus(
   const nowMs = Date.now();
   const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
   if (!totpCheck.ok) {
-    return { status: 'totp-denied' as const, code: totpCheck.code, message: totpCheck.message };
+    return { status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied', code: totpCheck.code, message: totpCheck.message };
   }
 
   const existing = await fetchStaffMemberById(db, staffId);
@@ -1362,6 +1429,21 @@ export async function updatePlatformStaffStatus(
             )
         `)
         .bind(nowMs, staffId, nextStatus, auditId, staffId),
+      db
+        .prepare(`
+          UPDATE saas_support_sessions
+          SET ended_at_ms = ?
+          WHERE ended_at_ms IS NULL
+            AND ? <> 'ACTIVE'
+            AND (
+              admin_session_hash IN (SELECT token_hash FROM platform_staff_sessions WHERE staff_id = ?)
+              OR actor_subject IN (SELECT COALESCE(google_subject, staff_id) FROM platform_staff WHERE staff_id = ?)
+            )
+            AND EXISTS(
+              SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_STATUS_UPDATE' AND target_id = ?
+            )
+        `)
+        .bind(nowMs, nextStatus, staffId, staffId, auditId, staffId),
     ]);
 
     const insertedAudit = Array.isArray(batchRes[0]?.results) && batchRes[0].results.length > 0;
@@ -1417,7 +1499,7 @@ export async function resetPlatformStaffTotp(
   const nowMs = Date.now();
   const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
   if (!totpCheck.ok) {
-    return { status: 'totp-denied' as const, code: totpCheck.code, message: totpCheck.message };
+    return { status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied', code: totpCheck.code, message: totpCheck.message };
   }
 
   const existing = await fetchStaffMemberById(db, staffId);
@@ -1478,6 +1560,20 @@ export async function resetPlatformStaffTotp(
         .bind(nowMs, staffId, auditId, staffId),
       db
         .prepare(`
+          UPDATE saas_support_sessions
+          SET ended_at_ms = ?
+          WHERE ended_at_ms IS NULL
+            AND (
+              admin_session_hash IN (SELECT token_hash FROM platform_staff_sessions WHERE staff_id = ?)
+              OR actor_subject IN (SELECT COALESCE(google_subject, staff_id) FROM platform_staff WHERE staff_id = ?)
+            )
+            AND EXISTS(
+              SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_TOTP_RESET' AND target_id = ?
+            )
+        `)
+        .bind(nowMs, staffId, staffId, auditId, staffId),
+      db
+        .prepare(`
           UPDATE platform_staff_invitations
           SET revoked_at_ms = ?
           WHERE staff_id = ?
@@ -1504,6 +1600,13 @@ export async function resetPlatformStaffTotp(
         .bind(inviteHash, staffId, principal.subject, nowMs, expiresAtMs, auditId, staffId),
     ]);
   } catch (err) {
+    if (isLastSuperAdminError(err)) {
+      return {
+        status: 'conflict' as const,
+        code: 'LAST_SUPER_ADMIN_PROTECTED',
+        message: 'Cannot reset TOTP for the last active Super Admin.',
+      };
+    }
     if (isUniqueConstraintError(err)) {
       return { status: 'totp-denied' as const, code: 'TOTP_CODE_REPLAYED', message: 'This TOTP code step was already used.' };
     }
@@ -1562,6 +1665,17 @@ export async function revokePlatformStaffSessions(
         WHERE staff_id = ? AND revoked_at_ms IS NULL
       `)
       .bind(nowMs, staffId),
+    db
+      .prepare(`
+        UPDATE saas_support_sessions
+        SET ended_at_ms = ?
+        WHERE ended_at_ms IS NULL
+          AND (
+            admin_session_hash IN (SELECT token_hash FROM platform_staff_sessions WHERE staff_id = ?)
+            OR actor_subject IN (SELECT COALESCE(google_subject, staff_id) FROM platform_staff WHERE staff_id = ?)
+          )
+      `)
+      .bind(nowMs, staffId, staffId),
     db
       .prepare(`
         INSERT INTO saas_audit_log(

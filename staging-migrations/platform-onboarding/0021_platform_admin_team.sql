@@ -117,7 +117,7 @@ END;
 -- Last-Super-Admin Protection Triggers (across root singleton + enrolled active staff)
 CREATE TRIGGER IF NOT EXISTS trg_platform_staff_protect_last_superadmin
 BEFORE UPDATE ON platform_staff
-WHEN OLD.status = 'ACTIVE' AND NEW.status <> 'ACTIVE'
+WHEN OLD.status = 'ACTIVE' AND (NEW.status <> 'ACTIVE' OR NEW.factor_version > OLD.factor_version)
   AND EXISTS(
     SELECT 1 FROM platform_staff_assignments a
     WHERE a.staff_id = OLD.staff_id AND a.role_code = 'SUPER_ADMIN' AND a.status = 'ACTIVE'
@@ -142,7 +142,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_platform_staff_assignments_protect_last_superadmin
 BEFORE UPDATE ON platform_staff_assignments
 WHEN OLD.role_code = 'SUPER_ADMIN' AND OLD.status = 'ACTIVE'
-  AND (NEW.status <> 'ACTIVE' OR NEW.role_code <> 'SUPER_ADMIN')
+  AND (NEW.status <> 'ACTIVE' OR NEW.role_code <> 'SUPER_ADMIN' OR NEW.staff_id <> OLD.staff_id)
   AND EXISTS(
     SELECT 1 FROM platform_staff s
     WHERE s.staff_id = OLD.staff_id AND s.status = 'ACTIVE' AND s.totp_enrolled_at_ms IS NOT NULL
@@ -188,6 +188,8 @@ CREATE TABLE IF NOT EXISTS platform_staff_invitations (
   staff_id TEXT NOT NULL REFERENCES platform_staff(staff_id) ON DELETE RESTRICT,
   purpose TEXT NOT NULL DEFAULT 'INITIAL_ENROLL'
     CHECK(purpose IN ('INITIAL_ENROLL', 'TOTP_RESET')),
+  pending_binding_hash TEXT
+    CHECK(pending_binding_hash IS NULL OR (length(pending_binding_hash) = 64 AND pending_binding_hash NOT GLOB '*[^0-9a-f]*')),
   pending_google_issuer TEXT CHECK(pending_google_issuer IS NULL OR length(trim(pending_google_issuer)) BETWEEN 1 AND 255),
   pending_google_subject TEXT CHECK(pending_google_subject IS NULL OR length(trim(pending_google_subject)) BETWEEN 1 AND 255),
   pending_totp_ciphertext TEXT CHECK(pending_totp_ciphertext IS NULL OR length(pending_totp_ciphertext) BETWEEN 16 AND 512),
@@ -237,6 +239,13 @@ BEGIN
   SELECT RAISE(ABORT, 'platform_staff_sessions rows cannot be deleted; set revoked_at_ms instead');
 END;
 -- next statement
+CREATE TRIGGER IF NOT EXISTS trg_platform_staff_sessions_no_unrevoke
+BEFORE UPDATE ON platform_staff_sessions
+WHEN OLD.revoked_at_ms IS NOT NULL AND NEW.revoked_at_ms IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'platform_staff_sessions rows cannot be un-revoked');
+END;
+-- next statement
 
 -- 5. Bounded Staff Login & Enrollment Attempt Throttling (final sentinel table for CONTROL_D1_MIGRATIONS)
 CREATE TABLE IF NOT EXISTS platform_staff_login_attempts (
@@ -244,7 +253,7 @@ CREATE TABLE IF NOT EXISTS platform_staff_login_attempts (
   staff_id TEXT REFERENCES platform_staff(staff_id) ON DELETE RESTRICT,
   binding_hash TEXT NOT NULL
     CHECK(length(binding_hash) = 64 AND binding_hash NOT GLOB '*[^0-9a-f]*'),
-  surface TEXT NOT NULL CHECK(surface IN ('ENROLL', 'LOGIN')),
+  surface TEXT NOT NULL CHECK(surface IN ('ENROLL', 'LOGIN', 'STEP_UP')),
   attempted_at_ms INTEGER NOT NULL CHECK(attempted_at_ms > 0)
 ) STRICT;
 -- next statement
