@@ -27,6 +27,7 @@ import {
   type OwnerSupportRequestItem,
 } from '../integration/tenant-portal-client.ts';
 import { useTenantPortal } from './TenantPortalProvider';
+import { TenantOpsSection } from './TenantOpsSection';
 
 const REQ_BADGE: Record<string, string> = {
   PENDING: 'bg-warning-bg text-warning',
@@ -342,6 +343,8 @@ export function TenantSupportPage({ embedded = false }: { embedded?: boolean }) 
           </ul>
         )}
       </section>
+
+      <TenantOpsSection />
     </div>
   );
 }

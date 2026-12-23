@@ -130,6 +130,7 @@
     "src/db/m14-saas-validation.ts",
     "src/db/m14-saas-commerce.ts",
     "src/db/m14-saas-support.ts",
+    "src/db/m14-saas-ops.ts",
     "src/ui/demo-access-gate-page.ts",
     "src/ui/public-signup-page.ts",
     "src/modules/business-type-presets.ts",
@@ -164,7 +165,9 @@
     "src/modules/m09-owner-invoice-profile-routes.ts",
     "src/modules/m09-owner-invoice-profile.ts",
     "src/modules/m14-platform-saas-routes.ts",
+    "src/modules/m14-platform-ops-routes.ts",
     "src/modules/m14-owner-portal-routes.ts",
+    "src/modules/m14-owner-ops-routes.ts",
     "src/modules/m14-subscription-guard.ts"
   ],
   "exclude": [

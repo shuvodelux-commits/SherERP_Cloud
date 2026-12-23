@@ -49,6 +49,7 @@ import {validateOwnerStaffSession} from './auth/m04-owner-staff-browser-auth.ts'
 import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from './auth/m04-staff-rbac-policy.ts';
 import {createOwnerSubscriptionGuardMiddleware} from './modules/m14-subscription-guard.ts';
 import {registerOwnerPortalRoutes} from './modules/m14-owner-portal-routes.ts';
+import {registerOwnerOpsRoutes} from './modules/m14-owner-ops-routes.ts';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -565,6 +566,11 @@ registerOwnerDeltaSyncRoutes(app,{
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
 registerOwnerPortalRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
+registerOwnerOpsRoutes(app,{
   protectLogin,
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),

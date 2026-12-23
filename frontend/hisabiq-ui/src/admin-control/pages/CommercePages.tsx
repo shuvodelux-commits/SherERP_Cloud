@@ -29,6 +29,7 @@ import {
   type SaasSmsEntry,
 } from '../adminApi';
 import { useAdminShell } from '../AdminShell';
+import { SmsSenderApprovalsPanel } from './SecondaryOpsPages';
 
 export function SubscriptionsPage() {
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -809,6 +810,7 @@ export function SmsLedgerPage() {
   const [selectedShop, setSelectedShop] = useState('');
   const [balance, setBalance] = useState(0);
   const [entries, setEntries] = useState<SaasSmsEntry[]>([]);
+  const [pendingSenders, setPendingSenders] = useState(0);
   const [delta, setDelta] = useState('500');
   const [note, setNote] = useState('');
   const [loading, setLoading] = useState(true);
@@ -865,7 +867,7 @@ export function SmsLedgerPage() {
         items={[
           { label: 'Selected Shop Balance', value: balance.toLocaleString('en-IN') },
           { label: 'Ledger Entries', value: entries.length },
-          { label: 'Sender ID Approvals', value: 'Coming in M14-W6' },
+          { label: 'Pending Sender IDs', value: pendingSenders },
         ]}
       />
       <Card className="p-4">
@@ -925,6 +927,7 @@ export function SmsLedgerPage() {
           </table>
         </div>
       </Card>
+      <SmsSenderApprovalsPanel onCountChange={setPendingSenders} />
     </div>
   );
 }

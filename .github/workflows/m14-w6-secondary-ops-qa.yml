@@ -1,0 +1,73 @@
+name: M14-W6 Secondary Ops Modules & Playwright QA
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'staging-migrations/platform-onboarding/0020_control_saas_ops.sql'
+      - 'src/db/m14-saas-ops.ts'
+      - 'src/modules/m14-platform-ops-routes.ts'
+      - 'src/modules/m14-owner-ops-routes.ts'
+      - 'frontend/hisabiq-ui/src/admin-control/opsApi.ts'
+      - 'frontend/hisabiq-ui/src/admin-control/pages/SecondaryOpsPages.tsx'
+      - 'frontend/hisabiq-ui/src/admin-control/AdminControlApp.tsx'
+      - 'frontend/hisabiq-ui/src/admin-control/pages/CommercePages.tsx'
+      - 'frontend/hisabiq-ui/src/tenant-portal/TenantOpsSection.tsx'
+      - 'tests/m14-w6-secondary-ops.test.mjs'
+      - 'qa/m14-w6-secondary-ops-browser.spec.mjs'
+      - '.github/workflows/m14-w6-secondary-ops-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  m14-w6-secondary-ops-qa:
+    name: M14-W6 Secondary Ops D1 tests, Admin SPA build & Playwright 320–1440px Light+Dark QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install HisabIQ React UI dependencies
+        run: npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build Admin Control Center SPA (dist-admin)
+        run: npm run build:admin-frontend
+
+      - name: Run M14-W6 Secondary Ops SQLite + Worker tests
+        env:
+          TZ: UTC
+        run: node --test tests/m14-w6-secondary-ops.test.mjs
+
+      - name: Run Playwright Chromium 320–1440px Light+Dark QA under strict CSP
+        env:
+          TZ: UTC
+          M14_W6_SCREENSHOT_DIR: test-results/m14-w6-secondary-ops
+        run: node --test qa/m14-w6-secondary-ops-browser.spec.mjs
+
+      - name: Upload Playwright M14-W6 screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m14-w6-secondary-ops-screenshots
+          path: test-results/m14-w6-secondary-ops/
+          if-no-files-found: error
