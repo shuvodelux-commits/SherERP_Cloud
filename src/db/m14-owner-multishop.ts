@@ -238,6 +238,8 @@ export async function listEligibleShopsForGoogleIdentity(
         ${billingJoin}
         WHERE ga.email = ?
           AND NOT EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = ga.shop_id)
+          ${hasRecovery ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = ga.shop_id)' : ''}
+          AND NOT EXISTS(SELECT 1 FROM platform_shop_owner_access a WHERE a.shop_id = ga.shop_id AND a.enabled = 0)
         ORDER BY res.created_at_ms ASC
       `)
       .bind(identity.email)
@@ -505,6 +507,9 @@ export async function createOwnerSelfServiceShop(
   if (!chosenSlot || !chosenShopDb || !hasBootstrapSql(env) || !emailValidForProvisioning) {
     const signupId = crypto.randomUUID();
     const auditId = crypto.randomUUID();
+    const queueEmail = emailValidForProvisioning
+      ? ownerEmail
+      : `owner-${ownerAccountId.slice(0, 8)}@gmail.com`;
     const hasFunnel = await hasTable(db, 'platform_signup_funnel_metadata');
     const queueStmts: D1PreparedStatementLike[] = [
       db
@@ -514,8 +519,13 @@ export async function createOwnerSelfServiceShop(
           )
           SELECT ?, ?, ?, ?, ?, 'PENDING', ?
           WHERE (
-            SELECT COUNT(*) FROM saas_shop_billing_state
-            WHERE owner_account_id = ? AND billing_state = 'ACTIVE'
+            (
+              SELECT COUNT(*) FROM saas_shop_billing_state
+              WHERE owner_account_id = ? AND billing_state = 'ACTIVE'
+            ) + (
+              SELECT COUNT(*) FROM platform_signup_requests
+              WHERE gmail = ? AND status = 'PENDING'
+            )
           ) < (
             SELECT p.max_shops FROM saas_subscriptions s JOIN saas_plans p ON p.code = s.plan_code
             WHERE s.owner_account_id = ?
@@ -524,12 +534,13 @@ export async function createOwnerSelfServiceShop(
         `)
         .bind(
           signupId,
-          emailValidForProvisioning ? ownerEmail : `owner-${ownerAccountId.slice(0, 8)}@gmail.com`,
+          queueEmail,
           mobileKey,
           cleanName,
           cleanCategory,
           ts,
           ownerAccountId,
+          queueEmail,
           ownerAccountId,
         ),
     ];
@@ -846,14 +857,29 @@ export async function downgradeFreezeOwnerShops(
     .bind(ownerAccountId)
     .all<OwnerShopStateRow>();
   const ownedShops = allShopsRes?.results || [];
-  const ownedIds = new Set(ownedShops.map((s) => s.shop_id));
+  const ownedById = new Map<string, OwnerShopStateRow>(ownedShops.map((s) => [s.shop_id, s]));
 
   for (const keepId of keepSet) {
-    if (!ownedIds.has(keepId)) {
+    const shopRow = ownedById.get(keepId);
+    if (!shopRow) {
       return {
         status: 'forbidden',
         code: 'SHOP_OWNER_MISMATCH',
         message: 'All keepActiveShopIds must belong to this owner account.',
+      };
+    }
+    if (shopRow.access_enabled === 0) {
+      return {
+        status: 'forbidden',
+        code: 'SHOP_SECURITY_FROZEN',
+        message: 'Security-frozen shops cannot be kept active via downgrade selection.',
+      };
+    }
+    if (shopRow.billing_state !== 'ACTIVE') {
+      return {
+        status: 'conflict',
+        code: 'CANNOT_UNFREEZE_VIA_DOWNGRADE',
+        message: 'Cannot unfreeze a PLAN_FROZEN shop via downgrade selection. Use the monthly shop swap (1/month) or upgrade your plan.',
       };
     }
   }
@@ -863,28 +889,31 @@ export async function downgradeFreezeOwnerShops(
   const freezeReasonText = cleanReason || `Plan limit freeze (${effectivePlanCode})`;
   const auditId = crypto.randomUUID();
   const cleanActor = cleanText(actorId, 1, 128) ?? ownerAccountId;
+  const keepPlaceholders = activeShopIds.map(() => '?').join(', ');
+  const keepAllActiveGuardSql = `(
+    SELECT COUNT(*)
+    FROM saas_shop_billing_state bs
+    LEFT JOIN platform_shop_owner_access a ON a.shop_id = bs.shop_id
+    WHERE bs.owner_account_id = ?
+      AND bs.shop_id IN (${keepPlaceholders})
+      AND bs.billing_state = 'ACTIVE'
+      AND (a.enabled IS NULL OR a.enabled = 1)
+  ) = ?`;
+  const keepAllActiveGuardParams: readonly unknown[] = [ownerAccountId, ...activeShopIds, activeShopIds.length];
 
+  // Defense-in-depth: NEVER UPDATE any shop to 'ACTIVE' inside downgradeFreezeOwnerShops.
+  // Only freeze currently-ACTIVE excess shops, guarded atomically on every kept shop still being ACTIVE & not security-frozen.
   const stmts: D1PreparedStatementLike[] = [];
-  for (const id of activeShopIds) {
-    stmts.push(
-      db
-        .prepare(`
-          UPDATE saas_shop_billing_state
-          SET billing_state = 'ACTIVE', frozen_reason = '', updated_at_ms = ?
-          WHERE owner_account_id = ? AND shop_id = ?
-        `)
-        .bind(ts, ownerAccountId, id),
-    );
-  }
   for (const id of frozenShopIds) {
     stmts.push(
       db
         .prepare(`
           UPDATE saas_shop_billing_state
           SET billing_state = 'PLAN_FROZEN', frozen_reason = ?, updated_at_ms = ?
-          WHERE owner_account_id = ? AND shop_id = ?
+          WHERE owner_account_id = ? AND shop_id = ? AND billing_state = 'ACTIVE'
+            AND ${keepAllActiveGuardSql}
         `)
-        .bind(freezeReasonText, ts, ownerAccountId, id),
+        .bind(freezeReasonText, ts, ownerAccountId, id, ...keepAllActiveGuardParams),
     );
   }
   if (normTargetPlan && effectivePlanCode !== billing.planCode) {
@@ -894,8 +923,9 @@ export async function downgradeFreezeOwnerShops(
           UPDATE saas_subscriptions
           SET plan_code = ?, updated_at_ms = ?
           WHERE owner_account_id = ?
+            AND ${keepAllActiveGuardSql}
         `)
-        .bind(effectivePlanCode, ts, ownerAccountId),
+        .bind(effectivePlanCode, ts, ownerAccountId, ...keepAllActiveGuardParams),
     );
   }
   stmts.push(
@@ -904,7 +934,9 @@ export async function downgradeFreezeOwnerShops(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        VALUES (?, 'OWNER', ?, ?, ?, 'OWNER_SHOPS_DOWNGRADE_FREEZE', 'SUBSCRIPTION', ?, ?, ?)
+        SELECT ?, 'OWNER', ?, ?, ?, 'OWNER_SHOPS_DOWNGRADE_FREEZE', 'SUBSCRIPTION', ?, ?, ?
+        WHERE ${keepAllActiveGuardSql}
+        RETURNING id
       `)
       .bind(
         auditId,
@@ -914,10 +946,18 @@ export async function downgradeFreezeOwnerShops(
         ownerAccountId,
         JSON.stringify({ planCode: effectivePlanCode, activeShopIds, frozenShopIds, reason: freezeReasonText }),
         ts,
+        ...keepAllActiveGuardParams,
       ),
   );
 
-  await db.batch<D1QueryResultLike>(stmts);
+  const batchResults = await db.batch<D1QueryResultLike>(stmts);
+  if (batchResults[batchResults.length - 1]?.results?.length !== 1) {
+    return {
+      status: 'conflict',
+      code: 'CANNOT_UNFREEZE_VIA_DOWNGRADE',
+      message: 'Shop billing or security state changed concurrently; refresh and retry.',
+    };
+  }
 
   return {
     status: 'ok',
