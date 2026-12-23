@@ -1409,3 +1409,101 @@ test('M14-W2 Adversarial security edges: no unauth 402 oracle, cash-reconciliati
   });
   assert.equal(staffSwitch.status, 403);
 });
+
+test('M14-W2-Fix (#1187) RED/GREEN: downgrade-freeze cannot unfreeze PLAN_FROZEN or keep security-frozen shops, pool-full queue respects max_shops, and 0017 recovered shops are excluded from old subject switcher', async t => {
+  const fx = await createMultiShopSaaSFixture({
+    ownerPlan: 'COUNTER', // max_shops = 1
+    ownerSubStatus: 'ACTIVE',
+    includeSecondShop: true,
+    includePoolSlot02: false,
+  });
+  t.after(() => fx.close());
+
+  // Set Shop A ACTIVE, Shop B PLAN_FROZEN
+  fx.controlSqlite
+    .prepare("UPDATE saas_shop_billing_state SET billing_state = 'PLAN_FROZEN', frozen_reason = 'Downgrade lock' WHERE shop_id = ?")
+    .run(fx.shopB.shopId);
+
+  // 1. Loophole regression: Owner tries to unfreeze Shop B via downgrade-freeze -> MUST reject 409 CANNOT_UNFREEZE_VIA_DOWNGRADE!
+  const bypassRes = await fx.callOwnerApi('/api/owner/portal/shops/downgrade-freeze', {
+    body: { keepActiveShopIds: [fx.shopB.shopId], targetPlanCode: 'COUNTER' },
+  });
+  assert.equal(bypassRes.status, 409, 'downgrade-freeze must reject unfreezing a PLAN_FROZEN shop with 409');
+  const bypassBody = await bypassRes.json();
+  assert.equal(bypassBody.code, 'CANNOT_UNFREEZE_VIA_DOWNGRADE');
+
+  // Verify billing states were NOT mutated
+  const stateA = fx.controlSqlite.prepare('SELECT billing_state FROM saas_shop_billing_state WHERE shop_id = ?').get(fx.shopA.shopId);
+  const stateB = fx.controlSqlite.prepare('SELECT billing_state FROM saas_shop_billing_state WHERE shop_id = ?').get(fx.shopB.shopId);
+  assert.equal(stateA.billing_state, 'ACTIVE');
+  assert.equal(stateB.billing_state, 'PLAN_FROZEN');
+
+  // 2. Security-frozen shop in keepActiveShopIds -> MUST reject 403 SHOP_SECURITY_FROZEN!
+  fx.controlSqlite.prepare("UPDATE saas_shop_billing_state SET billing_state = 'ACTIVE' WHERE shop_id = ?").run(fx.shopB.shopId);
+  fx.controlSqlite.prepare('UPDATE platform_shop_owner_access SET enabled = 0 WHERE shop_id = ?').run(fx.shopB.shopId);
+  const secFreezeDown = await fx.callOwnerApi('/api/owner/portal/shops/downgrade-freeze', {
+    body: { keepActiveShopIds: [fx.shopB.shopId], targetPlanCode: 'COUNTER' },
+  });
+  assert.equal(secFreezeDown.status, 403, 'downgrade-freeze must reject keeping a security-frozen shop active');
+  assert.equal((await secFreezeDown.json()).code, 'SHOP_SECURITY_FROZEN');
+  fx.controlSqlite.prepare('UPDATE platform_shop_owner_access SET enabled = 1 WHERE shop_id = ?').run(fx.shopB.shopId);
+
+  // 3. Pool-full queue (Case B) strictly enforces active + pending <= max_shops (no unlimited queue spam!)
+  fx.controlSqlite.prepare("UPDATE saas_subscriptions SET plan_code = 'PRO' WHERE owner_account_id = ?").run(fx.owner1AccountId);
+  fx.controlSqlite.prepare("UPDATE saas_shop_billing_state SET billing_state = 'PLAN_FROZEN' WHERE shop_id = ?").run(fx.shopB.shopId);
+  // PRO has max_shops = 2; 1 ACTIVE shop (Shop A) -> only 1 queued signup allowed, 2nd must return 402!
+  const q1 = await fx.callOwnerApi('/api/owner/portal/shops/create', {
+    body: { businessName: 'Queued Branch 1', businessCategory: 'Tiles & Ceramics' },
+  });
+  assert.equal(q1.status, 202);
+  const q2 = await fx.callOwnerApi('/api/owner/portal/shops/create', {
+    body: { businessName: 'Queued Branch 2 Overcap', businessCategory: 'Tiles & Ceramics' },
+  });
+  assert.equal(q2.status, 402, 'Pool-full self-service queue must count existing PENDING requests against max_shops');
+  assert.equal((await q2.json()).code, 'PLAN_SHOP_LIMIT_REACHED');
+
+  // 4. 0017 recovered subject exclusion: when Shop B is recovered to a new Gmail/subject,
+  //    old owner subject MUST NOT see Shop B in /api/owner/auth/shops or switch into it (403 SHOP_ACCESS_DENIED)
+  const recEventId = '99999999-9999-4999-8999-999999999999';
+  fx.controlSqlite.prepare(`
+    INSERT INTO platform_owner_recovery_events(
+      event_id, shop_id, action, actor_subject, previous_gmail, new_gmail, new_security_epoch, reason, created_at_ms
+    )
+    VALUES (?, ?, 'RECOVER_OWNER_GMAIL', 'super-admin-w2', ?, 'recovered-new@gmail.com', 2, 'Account recovery', ?)
+  `).run(recEventId, fx.shopB.shopId, fx.owner1Email, fx.now);
+  fx.controlSqlite.prepare(`
+    INSERT INTO platform_owner_recovery_overrides(
+      shop_id, recovery_event_id, approved_email, issuer, subject, security_epoch, status, updated_at_ms
+    )
+    VALUES (?, ?, 'recovered-new@gmail.com', 'https://accounts.google.com', 'google-sub-recovered-new', 2, 'ACTIVE', ?)
+  `).run(fx.shopB.shopId, recEventId, fx.now);
+
+  const shopsAfterRec = await fx.callOwnerApi('/api/owner/auth/shops', { body: {} });
+  assert.equal(shopsAfterRec.status, 200);
+  const shopsAfterRecBody = await shopsAfterRec.json();
+  assert.equal(
+    shopsAfterRecBody.shops.some(s => s.shopId === fx.shopB.shopId),
+    false,
+    'Old superseded owner subject must NOT see recovered Shop B in /api/owner/auth/shops',
+  );
+
+  const switchRecovered = await fx.callOwnerApi('/api/owner/auth/switch-shop', {
+    body: { shopId: fx.shopB.shopId },
+  });
+  assert.equal(switchRecovered.status, 403);
+  assert.equal((await switchRecovered.json()).code, 'SHOP_ACCESS_DENIED');
+
+  // 5. Concurrent shops/create race when 1 queue slot remains -> strictly at most 1 succeeds (202), other hits 402
+  fx.controlSqlite.prepare("UPDATE saas_plans SET max_shops = 3 WHERE code = 'PRO'").run();
+  // Currently 1 ACTIVE shop (Shop A) + 1 PENDING request (q1) = 2 of 3 used -> only 1 slot left!
+  const [race1, race2] = await Promise.all([
+    fx.callOwnerApi('/api/owner/portal/shops/create', {
+      body: { businessName: 'Concurrent Branch A', businessCategory: 'Tiles & Ceramics' },
+    }),
+    fx.callOwnerApi('/api/owner/portal/shops/create', {
+      body: { businessName: 'Concurrent Branch B', businessCategory: 'Tiles & Ceramics' },
+    }),
+  ]);
+  const raceStatuses = [race1.status, race2.status].sort((a, b) => a - b);
+  assert.deepEqual(raceStatuses, [202, 402], 'Concurrent shops/create must never exceed max_shops');
+});
