@@ -80,6 +80,4 @@ export const settingsSections: SettingsSection[] = [
 
 export const LIVE_HIDDEN_SETTINGS_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   'notifications',
-  'support',
-  'subscription',
 ]);

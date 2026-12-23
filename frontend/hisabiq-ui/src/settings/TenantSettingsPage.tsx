@@ -1,6 +1,6 @@
 import { SettingsTabs } from "./SettingsTabs";
 import { isSherErpLiveModeActive } from '../integration/shererp-live-store';
-import { TenantSupport, TenantSubscription } from '../saas/TenantPortal';
+import { TenantSupport, TenantSubscription } from '../tenant-portal';
 import { SettingsNav } from './magic/SettingsNav';
 import { SettingsHome } from './magic/SettingsHome';
 import { GeneralSettingsSection as MagicGeneralSettingsSection } from './magic/GeneralSettingsSection';
@@ -1522,7 +1522,7 @@ export function SettingsPageContent({
 
 /** Magic Patterns Settings shell; existing form data/permissions remain in SettingsPageContent. */
 export function TenantSettingsPage() {
-  const { section, id: supportTicketId } = useParams();
+  const { section } = useParams();
   const navigate = useNavigate();
   const { state, actorId } = useTenantSettings();
   const [magicDirty, setMagicDirty] = useState(false);
@@ -1637,7 +1637,7 @@ export function TenantSettingsPage() {
             <MagicOfflinePage canManage={canManage(state, actorId, 'team')} />
           ) : activeId === 'support' ? (
             <div data-settings-embedded-support className="min-w-0">
-              <TenantSupport embedded detail={Boolean(supportTicketId)} />
+              <TenantSupport embedded />
             </div>
           ) : activeId === 'subscription' ? (
             <div data-settings-embedded-subscription className="min-w-0">
