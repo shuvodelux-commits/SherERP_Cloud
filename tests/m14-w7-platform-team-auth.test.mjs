@@ -392,7 +392,15 @@ test('M14-W7 RED/GREEN #2: AES-256-GCM per-staff TOTP encryption with row-bound 
   assert.equal(wrongFactor, null);
 });
 
+function pinTestClockMidWindow(t) {
+  const realNow = Date.now();
+  const pinnedNowMs = Math.floor(realNow / 30_000) * 30_000 - 15_000;
+  t.mock.method(Date, 'now', () => pinnedNowMs);
+  return pinnedNowMs;
+}
+
 test('M14-W7 RED/GREEN #3: Invite -> individual Google + TOTP enrollment -> login, TOTP anti-replay & TOTP reset session revocation', async (t) => {
+  pinTestClockMidWindow(t);
   const signIdToken = createGoogleJwtStub(t);
   const fx = await openW7Fixture();
   try {
@@ -652,6 +660,7 @@ test('M14-W7 RED/GREEN #5: Security & transport boundaries — flag-off 404/401,
 
 
 test('M14-W7 Rebuild-1 RED/GREEN #6: Symmetric cross-surface TOTP anti-replay (TEAM_* -> Override/Config, ENROLL -> Login), challenge nonce consumption & step-up throttling', async (t) => {
+  pinTestClockMidWindow(t);
   const signIdToken = createGoogleJwtStub(t);
   const fx = await openW7Fixture();
   try {
@@ -817,7 +826,8 @@ test('M14-W7 Rebuild-1 RED/GREEN #6: Symmetric cross-surface TOTP anti-replay (T
   }
 });
 
-test('M14-W7 Rebuild-1 RED/GREEN #7: Last-Super-Admin TOTP reset lockout guard, trigger hardening & saas_support_sessions revocation on suspend/reset/revoke', async () => {
+test('M14-W7 Rebuild-1 RED/GREEN #7: Last-Super-Admin TOTP reset lockout guard, trigger hardening & saas_support_sessions revocation on suspend/reset/revoke', async (t) => {
+  pinTestClockMidWindow(t);
   const fx = await openW7Fixture();
   try {
     const now = Date.now();
