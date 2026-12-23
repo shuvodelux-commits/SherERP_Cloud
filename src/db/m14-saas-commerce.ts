@@ -44,6 +44,7 @@ import {
   applyOfferDiscount,
   cleanText,
   generateDocumentNumber,
+  isCheckConstraintError,
   isOperationIdUniqueError,
   isPlainObject,
   isUniqueConstraintError,
@@ -440,6 +441,31 @@ export async function listSaasShops(
   const cleanSearch = typeof search === 'string' ? search.trim().toLowerCase().slice(0, 100) : '';
   const filter = typeof statusFilter === 'string' ? statusFilter.trim().toUpperCase() : 'ALL';
 
+  const clauses: string[] = [];
+  const binds: unknown[] = [];
+  if (cleanSearch) {
+    const escapedSearch = cleanSearch
+      .replaceAll('\\', '\\\\')
+      .replaceAll('%', '\\%')
+      .replaceAll('_', '\\_');
+    const likePattern = `%${escapedSearch}%`;
+    clauses.push(
+      "(LOWER(r.display_name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(oa.primary_email, '')) LIKE ? ESCAPE '\\' OR LOWER(r.shop_id) LIKE ? ESCAPE '\\')",
+    );
+    binds.push(likePattern, likePattern, likePattern);
+  }
+  if (filter && filter !== 'ALL') {
+    if (filter === 'PLAN_FROZEN') {
+      clauses.push("COALESCE(bs.billing_state, 'ACTIVE') = 'PLAN_FROZEN'");
+    } else if (filter === 'SECURITY_FROZEN') {
+      clauses.push('oa_acc.enabled = 0');
+    } else if (SUBSCRIPTION_STATUSES.has(filter)) {
+      clauses.push("COALESCE(sub.status, 'TRIAL') = ?");
+      binds.push(filter);
+    }
+  }
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+
   const res = await db
     .prepare(`
       SELECT
@@ -471,13 +497,14 @@ export async function listSaasShops(
       LEFT JOIN platform_shop_owner_access oa_acc ON oa_acc.shop_id = r.shop_id
       LEFT JOIN platform_shop_provisioning prov ON prov.shop_id = r.shop_id
       LEFT JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
+      ${whereSql}
       ORDER BY r.created_at_ms DESC
       LIMIT ?
     `)
-    .bind(200)
+    .bind(...binds, safeLimit)
     .all<ShopListRow>();
 
-  let shops = (res?.results || []).map((row) => ({
+  const shops = (res?.results || []).map((row) => ({
     shopId: row.shop_id,
     businessName: row.display_name,
     createdAtMs: Number(row.created_at_ms),
@@ -500,25 +527,7 @@ export async function listSaasShops(
     bound: Boolean(row.bound_database_id),
   }));
 
-  if (cleanSearch) {
-    shops = shops.filter(
-      (s) =>
-        s.businessName.toLowerCase().includes(cleanSearch) ||
-        s.ownerEmail.toLowerCase().includes(cleanSearch) ||
-        s.shopId.toLowerCase().includes(cleanSearch),
-    );
-  }
-  if (filter && filter !== 'ALL') {
-    if (filter === 'PLAN_FROZEN') {
-      shops = shops.filter((s) => s.billingState === 'PLAN_FROZEN');
-    } else if (filter === 'SECURITY_FROZEN') {
-      shops = shops.filter((s) => s.securityFrozen);
-    } else if (SUBSCRIPTION_STATUSES.has(filter)) {
-      shops = shops.filter((s) => s.subscriptionStatus === filter);
-    }
-  }
-
-  return { status: 'ok', shops: shops.slice(0, safeLimit) };
+  return { status: 'ok', shops };
 }
 
 /** 3. Shop Drawer detail — strictly Control D1 metadata only (never queries Shop D1). */
@@ -1135,37 +1144,60 @@ export async function upsertSaasCatalogItem(
     ) {
       return { status: 'invalid', message: 'Invalid offer specification.' };
     }
+    if (maxRedemptions !== null) {
+      const existingOffer = await db
+        .prepare('SELECT redemptions_count FROM saas_offers WHERE code = ? LIMIT 1')
+        .bind(code)
+        .first<{ readonly redemptions_count?: number }>();
+      if (existingOffer && Number(existingOffer.redemptions_count ?? 0) > maxRedemptions) {
+        return {
+          status: 'invalid',
+          message: 'maxRedemptions cannot be lower than existing redemptions_count.',
+        };
+      }
+    }
     const id = `offer-${code.toLowerCase()}`;
-    const results = await db.batch<D1QueryResultLike>([
-      db
-        .prepare(`
-          INSERT INTO saas_offers(
-            id, code, name, discount_type, discount_value, valid_from_ms, valid_to_ms,
-            max_redemptions, redemptions_count, status, created_at_ms, updated_at_ms
-          )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          ON CONFLICT(code) DO UPDATE SET
-            name = excluded.name,
-            discount_type = excluded.discount_type,
-            discount_value = excluded.discount_value,
-            valid_from_ms = excluded.valid_from_ms,
-            valid_to_ms = excluded.valid_to_ms,
-            max_redemptions = excluded.max_redemptions,
-            status = excluded.status,
-            updated_at_ms = excluded.updated_at_ms
-          WHERE ${ADMIN_EXISTS_SQL}
-        `)
-        .bind(id, code, name, discountType, discountValue, validFromMs, validToMs, maxRedemptions, itemStatus, ts, ts, h, h),
-      db
-        .prepare(`
-          INSERT INTO saas_audit_log(
-            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-          )
-          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_OFFER_UPSERT', 'OFFER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          RETURNING id
-        `)
-        .bind(auditId, code, JSON.stringify({ code, name, discountType, discountValue, status: itemStatus }), ts, h),
-    ]);
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await db.batch<D1QueryResultLike>([
+        db
+          .prepare(`
+            INSERT INTO saas_offers(
+              id, code, name, discount_type, discount_value, valid_from_ms, valid_to_ms,
+              max_redemptions, redemptions_count, status, created_at_ms, updated_at_ms
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            ON CONFLICT(code) DO UPDATE SET
+              name = excluded.name,
+              discount_type = excluded.discount_type,
+              discount_value = excluded.discount_value,
+              valid_from_ms = excluded.valid_from_ms,
+              valid_to_ms = excluded.valid_to_ms,
+              max_redemptions = excluded.max_redemptions,
+              status = excluded.status,
+              updated_at_ms = excluded.updated_at_ms
+            WHERE ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(id, code, name, discountType, discountValue, validFromMs, validToMs, maxRedemptions, itemStatus, ts, ts, h, h),
+        db
+          .prepare(`
+            INSERT INTO saas_audit_log(
+              id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+            )
+            SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_OFFER_UPSERT', 'OFFER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            RETURNING id
+          `)
+          .bind(auditId, code, JSON.stringify({ code, name, discountType, discountValue, status: itemStatus }), ts, h),
+      ]);
+    } catch (err: unknown) {
+      if (isCheckConstraintError(err)) {
+        return {
+          status: 'invalid',
+          message: 'maxRedemptions cannot be lower than existing redemptions_count.',
+        };
+      }
+      throw err;
+    }
     if (results[1]?.results?.length !== 1) return { status: 'denied' };
     return {
       status: 'ok',
@@ -2368,37 +2400,93 @@ export async function processSaasRefund(
   const auditId = crypto.randomUUID();
   const h = admin.sessionHash;
 
-  const stmts: D1PreparedStatementLike[] = [
-    db
-      .prepare(`
-        INSERT INTO saas_audit_log(
-          id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-        )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, ?, 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
-          AND EXISTS(SELECT 1 FROM saas_refunds WHERE id = ? AND status = 'REQUESTED')
-        RETURNING id
-      `)
-      .bind(
-        auditId,
-        refund.owner_account_id,
-        refund.shop_id,
-        nextStatus === 'COMPLETED' ? 'REFUND_COMPLETED' : 'REFUND_REJECTED',
-        refund.id,
-        JSON.stringify({ paymentId: refund.payment_id, amountMinor: Number(refund.amount_minor), note: cleanNote }),
-        ts,
-        h,
-        refund.id,
-      ),
-    db
-      .prepare(`
-        UPDATE saas_refunds
-        SET status = ?, processed_by_subject = ?, processed_at_ms = ?
-        WHERE id = ? AND status = 'REQUESTED'
-          AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
-        RETURNING id
-      `)
-      .bind(nextStatus, admin.subject, ts, refund.id, auditId),
-  ];
+  const stmts: D1PreparedStatementLike[] =
+    nextStatus === 'COMPLETED'
+      ? [
+          db
+            .prepare(`
+              INSERT INTO saas_audit_log(
+                id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+              )
+              SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_COMPLETED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+                AND EXISTS(
+                  SELECT 1
+                  FROM saas_refunds r0
+                  JOIN saas_payments p0 ON p0.id = r0.payment_id
+                  WHERE r0.id = ?
+                    AND r0.status = 'REQUESTED'
+                    AND p0.status = 'APPROVED'
+                    AND COALESCE((
+                      SELECT SUM(rc.amount_minor)
+                      FROM saas_refunds rc
+                      WHERE rc.payment_id = r0.payment_id
+                        AND rc.status = 'COMPLETED'
+                    ), 0) + r0.amount_minor <= p0.amount_minor
+                )
+              RETURNING id
+            `)
+            .bind(
+              auditId,
+              refund.owner_account_id,
+              refund.shop_id,
+              refund.id,
+              JSON.stringify({ paymentId: refund.payment_id, amountMinor: Number(refund.amount_minor), note: cleanNote }),
+              ts,
+              h,
+              refund.id,
+            ),
+          db
+            .prepare(`
+              UPDATE saas_refunds
+              SET status = 'COMPLETED', processed_by_subject = ?, processed_at_ms = ?
+              WHERE id = ? AND status = 'REQUESTED'
+                AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+                AND EXISTS(
+                  SELECT 1
+                  FROM saas_payments p0
+                  WHERE p0.id = saas_refunds.payment_id
+                    AND p0.status = 'APPROVED'
+                    AND COALESCE((
+                      SELECT SUM(rc.amount_minor)
+                      FROM saas_refunds rc
+                      WHERE rc.payment_id = saas_refunds.payment_id
+                        AND rc.status = 'COMPLETED'
+                    ), 0) + saas_refunds.amount_minor <= p0.amount_minor
+                )
+              RETURNING id
+            `)
+            .bind(admin.subject, ts, refund.id, auditId),
+        ]
+      : [
+          db
+            .prepare(`
+              INSERT INTO saas_audit_log(
+                id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+              )
+              SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REJECTED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+                AND EXISTS(SELECT 1 FROM saas_refunds WHERE id = ? AND status = 'REQUESTED')
+              RETURNING id
+            `)
+            .bind(
+              auditId,
+              refund.owner_account_id,
+              refund.shop_id,
+              refund.id,
+              JSON.stringify({ paymentId: refund.payment_id, amountMinor: Number(refund.amount_minor), note: cleanNote }),
+              ts,
+              h,
+              refund.id,
+            ),
+          db
+            .prepare(`
+              UPDATE saas_refunds
+              SET status = 'REJECTED', processed_by_subject = ?, processed_at_ms = ?
+              WHERE id = ? AND status = 'REQUESTED'
+                AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+              RETURNING id
+            `)
+            .bind(admin.subject, ts, refund.id, auditId),
+        ];
 
   if (nextStatus === 'COMPLETED') {
     stmts.push(
@@ -2419,6 +2507,19 @@ export async function processSaasRefund(
 
   const results = await db.batch<D1QueryResultLike>(stmts);
   if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
+    if (nextStatus === 'COMPLETED') {
+      const latest = await db
+        .prepare('SELECT status FROM saas_refunds WHERE id = ? LIMIT 1')
+        .bind(refund.id)
+        .first<{ readonly status?: string }>();
+      if (latest?.status === 'REQUESTED') {
+        return {
+          status: 'conflict',
+          code: 'REFUND_CAP_EXCEEDED',
+          message: 'Cumulative completed refunds would exceed the approved payment amount.',
+        };
+      }
+    }
     return { status: 'conflict', code: 'ALREADY_PROCESSED', message: 'Refund was already processed.' };
   }
 
@@ -2436,11 +2537,26 @@ export async function listSaasSmsLedger(
   if (!admin) return { status: 'denied' };
 
   const safeLimit = parseSafeLimit(limit, 50, 200);
+  const hasOwnerInput =
+    ownerAccountId !== null &&
+    ownerAccountId !== undefined &&
+    (typeof ownerAccountId !== 'string' || ownerAccountId.trim() !== '');
+  const hasShopInput =
+    shopId !== null &&
+    shopId !== undefined &&
+    (typeof shopId !== 'string' || shopId.trim() !== '');
+
   let resolvedOwner: string | null = null;
-  if (isUuid(ownerAccountId) || isUuid(shopId)) {
+  if (hasOwnerInput || hasShopInput) {
+    if ((hasOwnerInput && !isUuid(ownerAccountId)) || (hasShopInput && !isUuid(shopId))) {
+      return { status: 'ok', ownerAccountId: null, balance: 0, entries: [] };
+    }
     const resolved = await resolveOwnerAccountId(db, ownerAccountId, shopId);
     if (resolved.mismatch) {
       return { status: 'invalid', code: 'SHOP_OWNER_MISMATCH', message: 'shopId does not belong to ownerAccountId.' };
+    }
+    if (!resolved.ownerAccountId) {
+      return { status: 'ok', ownerAccountId: null, balance: 0, entries: [] };
     }
     resolvedOwner = resolved.ownerAccountId;
   }

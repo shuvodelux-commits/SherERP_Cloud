@@ -677,14 +677,23 @@ SELECT
 FROM (
   SELECT
     lower(COALESCE(
-      (SELECT a.email FROM platform_owner_gmail_approvals a WHERE a.shop_id = r.shop_id LIMIT 1),
-      (SELECT p.owner_email FROM platform_shop_provisioning p WHERE p.shop_id = r.shop_id LIMIT 1),
-      (SELECT i.identity_key FROM platform_owner_identities i
-        WHERE i.shop_id = r.shop_id AND i.identity_type = 'google_gmail' AND i.status = 'Active'
-        ORDER BY i.security_epoch DESC LIMIT 1),
-      'legacy-' || r.shop_id || '@gmail.com'
+      (SELECT ro.approved_email FROM platform_owner_recovery_overrides ro WHERE ro.shop_id = r.shop_id LIMIT 1),
+      (SELECT ga.email FROM platform_owner_gmail_approvals ga WHERE ga.shop_id = r.shop_id LIMIT 1),
+      (SELECT oi.identity_key FROM platform_owner_identities oi
+        WHERE oi.shop_id = r.shop_id AND oi.identity_type = 'google_gmail' AND oi.status = 'Active'
+        ORDER BY oi.created_at_ms DESC LIMIT 1),
+      (SELECT pr.owner_email FROM platform_shop_provisioning pr WHERE pr.shop_id = r.shop_id LIMIT 1),
+      'legacy-' || lower(r.shop_id) || '@gmail.com'
     )) AS primary_email,
-    (SELECT fo.subject FROM platform_first_shop_owners fo WHERE fo.shop_id = r.shop_id LIMIT 1) AS google_subject,
+    CASE
+      WHEN EXISTS(SELECT 1 FROM platform_owner_recovery_overrides ro WHERE ro.shop_id = r.shop_id) THEN
+        (SELECT CASE WHEN ro.status = 'ACTIVE' THEN ro.subject ELSE NULL END
+          FROM platform_owner_recovery_overrides ro
+          WHERE ro.shop_id = r.shop_id
+          LIMIT 1)
+      ELSE
+        (SELECT fo.subject FROM platform_first_shop_owners fo WHERE fo.shop_id = r.shop_id LIMIT 1)
+    END AS google_subject,
     r.display_name AS display_name,
     r.created_at_ms AS created_at_ms
   FROM platform_shop_reservations r
@@ -718,10 +727,11 @@ SELECT
 FROM platform_shop_reservations r
 JOIN saas_owner_accounts oa
   ON oa.primary_email = lower(COALESCE(
-    (SELECT a.email FROM platform_owner_gmail_approvals a WHERE a.shop_id = r.shop_id LIMIT 1),
-    (SELECT p.owner_email FROM platform_shop_provisioning p WHERE p.shop_id = r.shop_id LIMIT 1),
-    (SELECT i.identity_key FROM platform_owner_identities i
-      WHERE i.shop_id = r.shop_id AND i.identity_type = 'google_gmail' AND i.status = 'Active'
-      ORDER BY i.security_epoch DESC LIMIT 1),
-    'legacy-' || r.shop_id || '@gmail.com'
+    (SELECT ro.approved_email FROM platform_owner_recovery_overrides ro WHERE ro.shop_id = r.shop_id LIMIT 1),
+    (SELECT ga.email FROM platform_owner_gmail_approvals ga WHERE ga.shop_id = r.shop_id LIMIT 1),
+    (SELECT oi.identity_key FROM platform_owner_identities oi
+      WHERE oi.shop_id = r.shop_id AND oi.identity_type = 'google_gmail' AND oi.status = 'Active'
+      ORDER BY oi.created_at_ms DESC LIMIT 1),
+    (SELECT pr.owner_email FROM platform_shop_provisioning pr WHERE pr.shop_id = r.shop_id LIMIT 1),
+    'legacy-' || lower(r.shop_id) || '@gmail.com'
   ));

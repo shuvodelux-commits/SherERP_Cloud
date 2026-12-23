@@ -519,10 +519,13 @@ export async function recoverOwnerAccountGmail(
   const hasSaasOwnerTables =
     (await hasControlTable(controlDb, 'saas_owner_accounts')) &&
     (await hasControlTable(controlDb, 'saas_shop_billing_state'));
+  const hasSaasSubscriptionsTable =
+    hasSaasOwnerTables && (await hasControlTable(controlDb, 'saas_subscriptions'));
 
   let ownerAccountId: string | null = null;
+  let saasSyncMode: 'none' | 'update-in-place' | 'detach-shop' = 'none';
   const targetSnapshots: RecoverySnapshot[] = [primarySnap];
-  if (applyToAllOwnerShops === true && hasSaasOwnerTables) {
+  if (hasSaasOwnerTables) {
     const billingRow = await controlDb
       .prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ? LIMIT 1')
       .bind(shopId)
@@ -530,24 +533,33 @@ export async function recoverOwnerAccountGmail(
       .catch(() => null);
     if (billingRow?.owner_account_id) {
       ownerAccountId = billingRow.owner_account_id;
-      const conflictOwner = await controlDb
-        .prepare('SELECT owner_account_id FROM saas_owner_accounts WHERE primary_email = ? AND owner_account_id <> ? LIMIT 1')
-        .bind(cleanGmail, ownerAccountId)
-        .first<{ readonly owner_account_id?: string }>()
-        .catch(() => null);
-      if (conflictOwner?.owner_account_id) {
-        return { status: 'invalid', message: 'Replacement Gmail already belongs to another owner account.' };
-      }
       const siblingRes = await controlDb
         .prepare('SELECT shop_id FROM saas_shop_billing_state WHERE owner_account_id = ? AND shop_id <> ?')
         .bind(ownerAccountId, shopId)
         .all<{ readonly shop_id?: string }>()
         .catch(() => ({ results: [] }));
-      for (const sibling of siblingRes?.results || []) {
-        if (typeof sibling.shop_id === 'string' && UUID_RE.test(sibling.shop_id)) {
-          const sibSnap = await readShopRecoverySnapshot(controlDb, sibling.shop_id);
-          if (sibSnap) targetSnapshots.push(sibSnap);
+      const siblingShopIds = (siblingRes?.results || [])
+        .map((s) => s.shop_id)
+        .filter((id): id is string => typeof id === 'string' && UUID_RE.test(id));
+
+      if (applyToAllOwnerShops === true || siblingShopIds.length === 0) {
+        const conflictOwner = await controlDb
+          .prepare('SELECT owner_account_id FROM saas_owner_accounts WHERE primary_email = ? AND owner_account_id <> ? LIMIT 1')
+          .bind(cleanGmail, ownerAccountId)
+          .first<{ readonly owner_account_id?: string }>()
+          .catch(() => null);
+        if (conflictOwner?.owner_account_id) {
+          return { status: 'invalid', message: 'Replacement Gmail already belongs to another owner account.' };
         }
+        saasSyncMode = 'update-in-place';
+        if (applyToAllOwnerShops === true) {
+          for (const siblingId of siblingShopIds) {
+            const sibSnap = await readShopRecoverySnapshot(controlDb, siblingId);
+            if (sibSnap) targetSnapshots.push(sibSnap);
+          }
+        }
+      } else {
+        saasSyncMode = 'detach-shop';
       }
     }
   }
@@ -696,7 +708,7 @@ export async function recoverOwnerAccountGmail(
     }
   }
 
-  if (applyToAllOwnerShops === true && ownerAccountId) {
+  if (saasSyncMode === 'update-in-place' && ownerAccountId) {
     stmts.push(
       controlDb
         .prepare(`
@@ -705,6 +717,72 @@ export async function recoverOwnerAccountGmail(
           WHERE owner_account_id = ? AND ${ADMIN_EXISTS_SQL}
         `)
         .bind(cleanGmail, nowMs, ownerAccountId, h),
+    );
+  } else if (saasSyncMode === 'detach-shop' && ownerAccountId) {
+    const detachedOwnerAccountId = crypto.randomUUID();
+    const cleanDisplayName = primarySnap.displayName.slice(0, 120);
+    stmts.push(
+      controlDb
+        .prepare(`
+          INSERT OR IGNORE INTO saas_owner_accounts(
+            owner_account_id, primary_email, google_subject, display_name, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, NULL, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        `)
+        .bind(detachedOwnerAccountId, cleanGmail, cleanDisplayName, nowMs, nowMs, h),
+    );
+    if (hasSaasSubscriptionsTable) {
+      stmts.push(
+        controlDb
+          .prepare(`
+            INSERT OR IGNORE INTO saas_subscriptions(
+              owner_account_id, plan_code, status, starts_at_ms, ends_at_ms, grace_ends_at_ms, expiry_note, updated_at_ms
+            )
+            SELECT
+              oa.owner_account_id,
+              old_sub.plan_code,
+              old_sub.status,
+              old_sub.starts_at_ms,
+              old_sub.ends_at_ms,
+              old_sub.grace_ends_at_ms,
+              old_sub.expiry_note,
+              ?
+            FROM saas_owner_accounts oa
+            JOIN saas_subscriptions old_sub ON old_sub.owner_account_id = ?
+            WHERE oa.primary_email = ?
+              AND ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(nowMs, ownerAccountId, cleanGmail, h),
+        controlDb
+          .prepare(`
+            INSERT OR IGNORE INTO saas_subscriptions(
+              owner_account_id, plan_code, status, starts_at_ms, ends_at_ms, grace_ends_at_ms, expiry_note, updated_at_ms
+            )
+            SELECT oa.owner_account_id, 'FREE', 'ACTIVE', ?, NULL, NULL, '', ?
+            FROM saas_owner_accounts oa
+            WHERE oa.primary_email = ?
+              AND EXISTS(SELECT 1 FROM saas_plans WHERE code = 'FREE')
+              AND ${ADMIN_EXISTS_SQL}
+          `)
+          .bind(nowMs, nowMs, cleanGmail, h),
+      );
+    }
+    stmts.push(
+      controlDb
+        .prepare(`
+          UPDATE saas_shop_billing_state
+          SET owner_account_id = (
+                SELECT oa.owner_account_id
+                FROM saas_owner_accounts oa
+                WHERE oa.primary_email = ?
+                LIMIT 1
+              ),
+              updated_at_ms = ?
+          WHERE shop_id = ?
+            AND EXISTS(SELECT 1 FROM saas_owner_accounts WHERE primary_email = ?)
+            AND ${ADMIN_EXISTS_SQL}
+        `)
+        .bind(cleanGmail, nowMs, shopId, cleanGmail, h),
     );
   }
 

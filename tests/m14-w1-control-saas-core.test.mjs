@@ -27,8 +27,11 @@ import {
   submitSaasPaymentProof,
   verifySaasPayment,
   createSaasRefund,
+  processSaasRefund,
   adjustSaasSmsCredits,
   listSaasSmsLedger,
+  listSaasShops,
+  upsertSaasCatalogItem,
 } from '../src/db/m14-saas-commerce.ts';
 import {
   createSaasSupportRequest,
@@ -237,9 +240,9 @@ test('M14-W1: Master spec doc & 0019 migration registration, rebuild preservatio
 
   assert.ok(
     CONTROL_D1_MIGRATIONS.some(
-      m => m.path === MIGRATION_0019_PATH && m.table === 'saas_plans',
+      m => m.path === MIGRATION_0019_PATH && m.table === 'saas_shop_feature_quota_events',
     ),
-    'CONTROL_D1_MIGRATIONS must register 0019_control_saas_core.sql with sentinel saas_plans',
+    'CONTROL_D1_MIGRATIONS must register 0019_control_saas_core.sql with final-chunk sentinel saas_shop_feature_quota_events',
   );
 
   // Run via splitSqlStatements (same path as setup-cloudflare-account.mjs)
@@ -1904,6 +1907,535 @@ test('M14-W1 Rebuild-1 Finding #8: Concurrent operation_id UNIQUE race returns i
     assert.equal(smsRace.status, 'ok');
     assert.equal(smsRace.idempotentReplay, true);
     assert.equal(smsRace.entry.id, sms1.entryId);
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1 Rebuild-2 Blocking #1: 0019 backfill honors 0017 recovery overrides (ACTIVE & PENDING_REENROLL) and email resolution priority', async () => {
+  const h = await openControlDb({ apply0019: false, seedLegacyShops: false });
+  try {
+    const now = h.now;
+    // Shop 1: 0017 ACTIVE recovered shop (must use ro.approved_email + ro.subject, NEVER old compromised sub or old provisioning email)
+    const shopActive = crypto.randomUUID();
+    const dbActive = crypto.randomUUID();
+    const markerActive = crypto.randomUUID();
+    const inviteActive = '1'.repeat(63) + 'a';
+    const recEventActive = crypto.randomUUID();
+
+    h.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopActive, crypto.randomUUID(), 'Recovered Active Shop', 'super-admin-m14', now - 50_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopActive, dbActive, markerActive, 'super-admin-m14', now - 49_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence) VALUES (?,?,?,?,?,?,?)')
+      .run(shopActive, 'old.prov.active@gmail.com', markerActive, 'allocated', dbActive, 'SHOP_POOL_01', 'ev-1');
+    h.sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+      .run(shopActive, 'stale.approval.active@gmail.com', 'super-admin-m14', now - 48_000);
+    h.sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+      .run(inviteActive, shopActive, 'https://accounts.google.com', 'sub-compromised-active', 'super-admin-m14', now - 47_000, now + 60_000);
+    h.sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+      .run(shopActive, inviteActive, 'https://accounts.google.com', 'sub-compromised-active', now - 46_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_identities(identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms)
+      VALUES (?, ?, 'google_gmail', 'stale.identity.active@gmail.com', '01711111111', 'Active', 2, ?)
+    `).run(crypto.randomUUID(), shopActive, now - 45_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_recovery_events(event_id, shop_id, action, actor_subject, previous_gmail, new_gmail, new_security_epoch, reason, created_at_ms)
+      VALUES (?, ?, 'RECOVER_OWNER_GMAIL', 'super-admin-m14', 'old.prov.active@gmail.com', 'recovered.active@gmail.com', 2, 'Active recovery', ?)
+    `).run(recEventActive, shopActive, now - 44_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_recovery_overrides(shop_id, recovery_event_id, approved_email, issuer, subject, security_epoch, status, updated_at_ms)
+      VALUES (?, ?, 'recovered.active@gmail.com', 'https://accounts.google.com', 'sub-rotated-active-new', 2, 'ACTIVE', ?)
+    `).run(shopActive, recEventActive, now - 43_000);
+
+    // Shop 2: 0017 PENDING_REENROLL recovered shop (must use ro.approved_email + google_subject IS NULL, NEVER old compromised sub!)
+    const shopPending = crypto.randomUUID();
+    const dbPending = crypto.randomUUID();
+    const markerPending = crypto.randomUUID();
+    const invitePending = '2'.repeat(63) + 'b';
+    const recEventPending = crypto.randomUUID();
+
+    h.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopPending, crypto.randomUUID(), 'Recovered Pending Shop', 'super-admin-m14', now - 40_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopPending, dbPending, markerPending, 'super-admin-m14', now - 39_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence) VALUES (?,?,?,?,?,?,?)')
+      .run(shopPending, 'old.prov.pending@gmail.com', markerPending, 'allocated', dbPending, 'SHOP_POOL_02', 'ev-2');
+    h.sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+      .run(shopPending, 'old.approval.pending@gmail.com', 'super-admin-m14', now - 38_000);
+    h.sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+      .run(invitePending, shopPending, 'https://accounts.google.com', 'sub-compromised-pending', 'super-admin-m14', now - 37_000, now + 60_000);
+    h.sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+      .run(shopPending, invitePending, 'https://accounts.google.com', 'sub-compromised-pending', now - 36_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_recovery_events(event_id, shop_id, action, actor_subject, previous_gmail, new_gmail, new_security_epoch, reason, created_at_ms)
+      VALUES (?, ?, 'RECOVER_OWNER_GMAIL', 'super-admin-m14', 'old.prov.pending@gmail.com', 'recovered.pending@gmail.com', 2, 'Pending reenroll recovery', ?)
+    `).run(recEventPending, shopPending, now - 35_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_recovery_overrides(shop_id, recovery_event_id, approved_email, issuer, subject, security_epoch, status, updated_at_ms)
+      VALUES (?, ?, 'recovered.pending@gmail.com', NULL, NULL, 2, 'PENDING_REENROLL', ?)
+    `).run(shopPending, recEventPending, now - 34_000);
+
+    // Shop 3: Unrecovered shop with Active identity AND older provisioning email (Active identity MUST beat provisioning email; keeps first_shop_owners.subject)
+    const shopIdentity = crypto.randomUUID();
+    const dbIdentity = crypto.randomUUID();
+    const markerIdentity = crypto.randomUUID();
+    const inviteIdentity = '3'.repeat(63) + 'c';
+
+    h.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopIdentity, crypto.randomUUID(), 'Active Identity Shop', 'super-admin-m14', now - 30_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopIdentity, dbIdentity, markerIdentity, 'super-admin-m14', now - 29_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_provisioning(shop_id, owner_email, database_marker, stage, database_id, binding_key, allocation_evidence) VALUES (?,?,?,?,?,?,?)')
+      .run(shopIdentity, 'old.prov.only@gmail.com', markerIdentity, 'allocated', dbIdentity, 'SHOP_POOL_03', 'ev-3');
+    h.sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+      .run(inviteIdentity, shopIdentity, 'https://accounts.google.com', 'sub-normal-unrecovered', 'super-admin-m14', now - 28_000, now + 60_000);
+    h.sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+      .run(shopIdentity, inviteIdentity, 'https://accounts.google.com', 'sub-normal-unrecovered', now - 27_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_identities(identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms)
+      VALUES (?, ?, 'google_gmail', 'active.identity.older@gmail.com', '01722222222', 'Active', 1, ?)
+    `).run(crypto.randomUUID(), shopIdentity, now - 26_000);
+    h.sqlite.prepare(`
+      INSERT INTO platform_owner_identities(identity_id, shop_id, identity_type, identity_key, mobile_key, status, security_epoch, created_at_ms)
+      VALUES (?, ?, 'google_gmail', 'active.identity.newer@gmail.com', '01722222222', 'Active', 1, ?)
+    `).run(crypto.randomUUID(), shopIdentity, now - 25_000);
+
+    // Apply 0019 via splitSqlStatements
+    const sql0019 = readFileSync(MIGRATION_0019_PATH, 'utf8');
+    for (const stmt of splitSqlStatements(sql0019)) {
+      h.sqlite.exec(stmt.endsWith(';') ? stmt : `${stmt};`);
+    }
+    assert.equal(h.sqlite.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(h.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+
+    const rowActive = h.sqlite.prepare(`
+      SELECT oa.primary_email, oa.google_subject, bs.billing_state, bs.legacy_full_access
+      FROM saas_shop_billing_state bs
+      JOIN saas_owner_accounts oa ON oa.owner_account_id = bs.owner_account_id
+      WHERE bs.shop_id = ?
+    `).get(shopActive);
+    assert.equal(rowActive.primary_email, 'recovered.active@gmail.com');
+    assert.equal(rowActive.google_subject, 'sub-rotated-active-new');
+    assert.equal(rowActive.billing_state, 'ACTIVE');
+    assert.equal(rowActive.legacy_full_access, 1);
+
+    const rowPending = h.sqlite.prepare(`
+      SELECT oa.primary_email, oa.google_subject, bs.billing_state, bs.legacy_full_access
+      FROM saas_shop_billing_state bs
+      JOIN saas_owner_accounts oa ON oa.owner_account_id = bs.owner_account_id
+      WHERE bs.shop_id = ?
+    `).get(shopPending);
+    assert.equal(rowPending.primary_email, 'recovered.pending@gmail.com');
+    assert.equal(rowPending.google_subject, null, 'PENDING_REENROLL recovered shop MUST NOT inherit superseded platform_first_shop_owners.subject');
+    assert.equal(rowPending.billing_state, 'ACTIVE');
+    assert.equal(rowPending.legacy_full_access, 1);
+
+    const rowIdentity = h.sqlite.prepare(`
+      SELECT oa.primary_email, oa.google_subject
+      FROM saas_shop_billing_state bs
+      JOIN saas_owner_accounts oa ON oa.owner_account_id = bs.owner_account_id
+      WHERE bs.shop_id = ?
+    `).get(shopIdentity);
+    assert.equal(rowIdentity.primary_email, 'active.identity.newer@gmail.com', 'Active identity must take precedence over provisioning email');
+    assert.equal(rowIdentity.google_subject, 'sub-normal-unrecovered');
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1 Rebuild-2 Blocking #2: 0019 chunked migration sentinel saas_shop_feature_quota_events is created in the final 15-statement chunk after all earlier tables & rebuilds', () => {
+  const entry = CONTROL_D1_MIGRATIONS.find(m => m.path === MIGRATION_0019_PATH);
+  assert.ok(entry, '0019 migration must be registered in CONTROL_D1_MIGRATIONS');
+  assert.equal(entry.table, 'saas_shop_feature_quota_events');
+
+  const stmts = splitSqlStatements(readFileSync(MIGRATION_0019_PATH, 'utf8'));
+  const chunkSize = 15;
+  const totalChunks = Math.ceil(stmts.length / chunkSize);
+  const sentinelIdx = stmts.findIndex(s => /CREATE TABLE IF NOT EXISTS saas_shop_feature_quota_events\b/i.test(s));
+  assert.ok(sentinelIdx >= 0, '0019 must create saas_shop_feature_quota_events');
+  assert.equal(Math.floor(sentinelIdx / chunkSize) + 1, totalChunks, 'Sentinel table MUST be created in the final 15-statement chunk');
+
+  const grantsRenameIdx = stmts.findIndex(s => /ALTER TABLE platform_shop_feature_grants_v19 RENAME TO platform_shop_feature_grants\b/i.test(s));
+  const eventsRenameIdx = stmts.findIndex(s => /ALTER TABLE platform_shop_feature_grant_events_v19 RENAME TO platform_shop_feature_grant_events\b/i.test(s));
+  assert.ok(grantsRenameIdx >= 0 && eventsRenameIdx >= 0);
+  assert.ok(sentinelIdx > grantsRenameIdx && sentinelIdx > eventsRenameIdx, 'Sentinel table MUST come after both 0015 rebuild renames');
+});
+
+test('M14-W1 Rebuild-2 Blocking #3: listSaasSmsLedger never leaks cross-tenant entries for unknown shopId or ownerAccountId', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const ownerA = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA).owner_account_id;
+    const grant = await adjustSaasSmsCredits(h.controlDb, h.adminToken, {
+      ownerAccountId: ownerA,
+      shopId: h.shopA,
+      deltaCredits: 500,
+      kind: 'GRANT',
+      note: 'Tenant A SMS credits',
+      nowMs: h.now + 100,
+    });
+    assert.equal(grant.status, 'ok');
+
+    const unknownShopRes = await listSaasSmsLedger(h.controlDb, h.adminToken, {
+      shopId: crypto.randomUUID(),
+    });
+    assert.equal(unknownShopRes.status, 'ok');
+    assert.equal(unknownShopRes.ownerAccountId, null);
+    assert.equal(unknownShopRes.balance, 0);
+    assert.deepEqual(unknownShopRes.entries, []);
+
+    const unknownOwnerRes = await listSaasSmsLedger(h.controlDb, h.adminToken, {
+      ownerAccountId: crypto.randomUUID(),
+    });
+    assert.equal(unknownOwnerRes.status, 'ok');
+    assert.equal(unknownOwnerRes.ownerAccountId, null);
+    assert.equal(unknownOwnerRes.balance, 0);
+    assert.deepEqual(unknownOwnerRes.entries, []);
+
+    const badFilterRes = await listSaasSmsLedger(h.controlDb, h.adminToken, {
+      shopId: 'not-a-valid-uuid',
+    });
+    assert.equal(badFilterRes.status, 'ok');
+    assert.equal(badFilterRes.ownerAccountId, null);
+    assert.equal(badFilterRes.balance, 0);
+    assert.deepEqual(badFilterRes.entries, []);
+
+    // Unfiltered call still lists tenant A's entries for Super Admin global view
+    const allRes = await listSaasSmsLedger(h.controlDb, h.adminToken, {});
+    assert.equal(allRes.status, 'ok');
+    assert.equal(allRes.entries.length, 1);
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1 Rebuild-2 Blocking #4: recoverOwnerAccountGmail syncs saas_owner_accounts for single-shop default recovery and detaches only recovered shop on multi-shop recovery', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    // (a) Single-shop owner default recovery (applyToAllOwnerShops omitted/false) updates primary_email and clears google_subject = NULL
+    const singleOwnerId = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopFallback).owner_account_id;
+    h.sqlite.prepare("UPDATE saas_owner_accounts SET google_subject = 'sub-compromised-single' WHERE owner_account_id = ?")
+      .run(singleOwnerId);
+    h.sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(h.shopFallback, crypto.randomUUID(), crypto.randomUUID(), 'super-admin-m14', h.now - 9_000);
+    h.sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+      .run(h.shopFallback, `legacy-${h.shopFallback}@gmail.com`, 'super-admin-m14', h.now - 8_500);
+
+    const singleRec = await recoverOwnerAccountGmail(
+      { CONTROL_DB: h.controlDb },
+      h.adminToken,
+      {
+        shopId: h.shopFallback,
+        newGmail: 'recovered.single.owner@gmail.com',
+        reason: 'Single shop default recovery sync check',
+        nowMs: h.now + 1000,
+      },
+    );
+    assert.equal(singleRec.status, 'recovered');
+
+    const singleOaAfter = h.sqlite.prepare('SELECT owner_account_id, primary_email, google_subject FROM saas_owner_accounts WHERE owner_account_id = ?').get(singleOwnerId);
+    assert.equal(singleOaAfter.primary_email, 'recovered.single.owner@gmail.com');
+    assert.equal(singleOaAfter.google_subject, null, 'Single-shop default recovery MUST clear compromised google_subject');
+    assert.equal(
+      h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopFallback).owner_account_id,
+      singleOwnerId,
+    );
+
+    // (b) Multi-shop owner (shopA + shopB) recovery with applyToAllOwnerShops: false detaches ONLY shopA to newGmail's owner account without touching shopB
+    const multiOwnerId = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA).owner_account_id;
+    assert.equal(
+      h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopB).owner_account_id,
+      multiOwnerId,
+    );
+
+    const detachRec = await recoverOwnerAccountGmail(
+      { CONTROL_DB: h.controlDb },
+      h.adminToken,
+      {
+        shopId: h.shopA,
+        newGmail: 'detached.branch.a@gmail.com',
+        reason: 'Detach only branch A on multi-shop owner',
+        applyToAllOwnerShops: false,
+        nowMs: h.now + 2000,
+      },
+    );
+    assert.equal(detachRec.status, 'recovered');
+
+    const bsAAfter = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA);
+    const bsBAfter = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopB);
+    assert.notEqual(bsAAfter.owner_account_id, multiOwnerId, 'Recovered shopA MUST be detached from compromised multi-shop owner_account_id');
+    assert.equal(bsBAfter.owner_account_id, multiOwnerId, 'Sibling shopB MUST stay on original multi-shop owner_account_id');
+
+    const newOaA = h.sqlite.prepare('SELECT primary_email, google_subject FROM saas_owner_accounts WHERE owner_account_id = ?').get(bsAAfter.owner_account_id);
+    assert.equal(newOaA.primary_email, 'detached.branch.a@gmail.com');
+    assert.equal(newOaA.google_subject, null);
+
+    const newSubA = h.sqlite.prepare('SELECT plan_code, status FROM saas_subscriptions WHERE owner_account_id = ?').get(bsAAfter.owner_account_id);
+    assert.equal(newSubA.plan_code, 'PLUS');
+    assert.equal(newSubA.status, 'ACTIVE');
+
+    const oldOaAfter = h.sqlite.prepare('SELECT primary_email, google_subject FROM saas_owner_accounts WHERE owner_account_id = ?').get(multiOwnerId);
+    assert.equal(oldOaAfter.primary_email, 'legacy.owner@gmail.com');
+    assert.equal(oldOaAfter.google_subject, 'sub-legacy-1');
+    assert.equal(h.sqlite.prepare('SELECT email FROM platform_owner_gmail_approvals WHERE shop_id = ?').get(h.shopB).email, 'legacy.owner@gmail.com');
+    assert.equal(h.sqlite.prepare('SELECT email FROM platform_owner_gmail_approvals WHERE shop_id = ?').get(h.shopA).email, 'detached.branch.a@gmail.com');
+
+    // (c) Multi-shop detach onto an ALREADY EXISTING saas_owner_accounts row attaches cleanly without touching remaining sibling
+    const shopC = crypto.randomUUID();
+    h.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(shopC, crypto.randomUUID(), 'Kathmahal Hardware', 'super-admin-m14', h.now - 7_000);
+    h.sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(shopC, crypto.randomUUID(), crypto.randomUUID(), 'super-admin-m14', h.now - 6_500);
+    h.sqlite.prepare('INSERT INTO platform_owner_gmail_approvals VALUES (?,?,?,?)')
+      .run(shopC, 'legacy.owner@gmail.com', 'super-admin-m14', h.now - 6_000);
+    h.sqlite.prepare("INSERT INTO saas_shop_billing_state(shop_id, owner_account_id, billing_state, legacy_full_access, frozen_reason, updated_at_ms) VALUES (?, ?, 'ACTIVE', 1, '', ?)")
+      .run(shopC, multiOwnerId, h.now - 6_000);
+
+    const detachToExisting = await recoverOwnerAccountGmail(
+      { CONTROL_DB: h.controlDb },
+      h.adminToken,
+      {
+        shopId: shopC,
+        newGmail: 'detached.branch.a@gmail.com',
+        reason: 'Attach branch C to already-created replacement owner account',
+        applyToAllOwnerShops: false,
+        nowMs: h.now + 3000,
+      },
+    );
+    assert.equal(detachToExisting.status, 'recovered');
+    assert.equal(
+      h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(shopC).owner_account_id,
+      bsAAfter.owner_account_id,
+      'Detached shopC must attach to existing saas_owner_accounts row for detached.branch.a@gmail.com',
+    );
+    assert.equal(
+      h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopB).owner_account_id,
+      multiOwnerId,
+      'Sibling shopB must remain untouched on original owner_account_id',
+    );
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1 Rebuild-2 Hygiene #5: upsertSaasCatalogItem rejects maxRedemptions below existing redemptions_count with invalid / HTTP 400', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const env = adminWorkerEnv(h.controlDb);
+    const created = await upsertSaasCatalogItem(h.controlDb, h.adminToken, {
+      entity: 'offer',
+      code: 'CAPCHECK',
+      name: 'Cap Check Offer',
+      discountType: 'PERCENT',
+      discountValue: 15,
+      maxRedemptions: 5,
+      status: 'ACTIVE',
+      nowMs: h.now + 100,
+    });
+    assert.equal(created.status, 'ok');
+
+    h.sqlite.prepare("UPDATE saas_offers SET redemptions_count = 3 WHERE code = 'CAPCHECK'").run();
+
+    const lowered = await upsertSaasCatalogItem(h.controlDb, h.adminToken, {
+      entity: 'offer',
+      code: 'CAPCHECK',
+      name: 'Cap Check Offer Lowered',
+      discountType: 'PERCENT',
+      discountValue: 15,
+      maxRedemptions: 2,
+      status: 'ACTIVE',
+      nowMs: h.now + 200,
+    });
+    assert.equal(lowered.status, 'invalid');
+    assert.equal(lowered.message, 'maxRedemptions cannot be lower than existing redemptions_count.');
+
+    const loweredHttp = await callAdminApi(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      body: {
+        entity: 'offer',
+        code: 'CAPCHECK',
+        name: 'Cap Check Offer Lowered HTTP',
+        discountType: 'PERCENT',
+        discountValue: 15,
+        maxRedemptions: 2,
+        status: 'ACTIVE',
+      },
+    });
+    assert.equal(loweredHttp.status, 400);
+
+    // Setting maxRedemptions equal to redemptions_count (3) or unlimited (null) succeeds
+    const equalOk = await upsertSaasCatalogItem(h.controlDb, h.adminToken, {
+      entity: 'offer',
+      code: 'CAPCHECK',
+      name: 'Cap Check Equal',
+      discountType: 'PERCENT',
+      discountValue: 15,
+      maxRedemptions: 3,
+      status: 'ACTIVE',
+      nowMs: h.now + 300,
+    });
+    assert.equal(equalOk.status, 'ok');
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1 Rebuild-2 Hygiene #6: listSaasShops filters search & statusFilter in SQL WHERE before LIMIT (>200 shops)', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: false });
+  try {
+    const baseMs = h.now - 1_000_000;
+    const targetShopId = crypto.randomUUID();
+    const targetOwnerId = crypto.randomUUID();
+    const targetInviteHash = '9'.repeat(64);
+
+    // Insert target shop at the very oldest timestamp (beyond row #200 in created_at_ms DESC)
+    h.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
+      .run(targetShopId, crypto.randomUUID(), 'Needle_Deep_205 Mart', 'super-admin-m14', baseMs);
+    h.sqlite.prepare('INSERT INTO saas_owner_accounts(owner_account_id, primary_email, google_subject, display_name, created_at_ms, updated_at_ms) VALUES (?,?,NULL,?,?,?)')
+      .run(targetOwnerId, 'needle.deep205@gmail.com', 'Needle_Deep_205 Mart', baseMs, baseMs);
+    h.sqlite.prepare("INSERT INTO saas_subscriptions(owner_account_id, plan_code, status, starts_at_ms, ends_at_ms, grace_ends_at_ms, expiry_note, updated_at_ms) VALUES (?, 'PRO', 'PAST_DUE', ?, NULL, NULL, '', ?)")
+      .run(targetOwnerId, baseMs, baseMs);
+    h.sqlite.prepare("INSERT INTO saas_shop_billing_state(shop_id, owner_account_id, billing_state, legacy_full_access, frozen_reason, updated_at_ms) VALUES (?, ?, 'PLAN_FROZEN', 0, 'Downgrade', ?)")
+      .run(targetShopId, targetOwnerId, baseMs);
+    h.sqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+      .run(targetShopId, crypto.randomUUID(), crypto.randomUUID(), 'super-admin-m14', baseMs);
+    h.sqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
+      .run(targetInviteHash, targetShopId, 'https://accounts.google.com', 'sub-target-205', 'super-admin-m14', baseMs, baseMs + 60_000);
+    h.sqlite.prepare('INSERT INTO platform_first_shop_owners VALUES (?,?,?,?,?)')
+      .run(targetShopId, targetInviteHash, 'https://accounts.google.com', 'sub-target-205', baseMs);
+    h.sqlite.prepare('UPDATE platform_shop_owner_access SET enabled = 0 WHERE shop_id = ?')
+      .run(targetShopId);
+
+    // Insert 205 newer shops (including one with NeedleXDeepX205 to verify LIKE escapes '_') so targetShopId is at row #206
+    const insRes = h.sqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)');
+    const insOa = h.sqlite.prepare('INSERT INTO saas_owner_accounts(owner_account_id, primary_email, google_subject, display_name, created_at_ms, updated_at_ms) VALUES (?,?,NULL,?,?,?)');
+    const insSub = h.sqlite.prepare("INSERT INTO saas_subscriptions(owner_account_id, plan_code, status, starts_at_ms, ends_at_ms, grace_ends_at_ms, expiry_note, updated_at_ms) VALUES (?, 'FREE', 'ACTIVE', ?, NULL, NULL, '', ?)");
+    const insBs = h.sqlite.prepare("INSERT INTO saas_shop_billing_state(shop_id, owner_account_id, billing_state, legacy_full_access, frozen_reason, updated_at_ms) VALUES (?, ?, 'ACTIVE', 0, '', ?)");
+    for (let i = 1; i <= 205; i += 1) {
+      const sid = crypto.randomUUID();
+      const oid = crypto.randomUUID();
+      const ts = baseMs + i * 1000;
+      const name = i === 1 ? 'NeedleXDeepX205 Decoy' : `Bulk Shop ${i}`;
+      insRes.run(sid, crypto.randomUUID(), name, 'super-admin-m14', ts);
+      insOa.run(oid, `bulk.shop.${i}@gmail.com`, name, ts, ts);
+      insSub.run(oid, ts, ts);
+      insBs.run(sid, oid, ts);
+    }
+
+    const byName = await listSaasShops(h.controlDb, h.adminToken, { search: 'needle_deep_205' });
+    assert.equal(byName.status, 'ok');
+    assert.equal(byName.shops.length, 1);
+    assert.equal(byName.shops[0].shopId, targetShopId);
+
+    const byEmail = await listSaasShops(h.controlDb, h.adminToken, { search: 'needle.deep205@gmail.com' });
+    assert.equal(byEmail.status, 'ok');
+    assert.equal(byEmail.shops.length, 1);
+    assert.equal(byEmail.shops[0].shopId, targetShopId);
+
+    const byShopId = await listSaasShops(h.controlDb, h.adminToken, { search: targetShopId });
+    assert.equal(byShopId.status, 'ok');
+    assert.equal(byShopId.shops.length, 1);
+    assert.equal(byShopId.shops[0].shopId, targetShopId);
+
+    const byPlanFrozen = await listSaasShops(h.controlDb, h.adminToken, { statusFilter: 'PLAN_FROZEN' });
+    assert.equal(byPlanFrozen.status, 'ok');
+    assert.equal(byPlanFrozen.shops.length, 1);
+    assert.equal(byPlanFrozen.shops[0].shopId, targetShopId);
+
+    const bySecFrozen = await listSaasShops(h.controlDb, h.adminToken, { statusFilter: 'SECURITY_FROZEN' });
+    assert.equal(bySecFrozen.status, 'ok');
+    assert.equal(bySecFrozen.shops.length, 1);
+    assert.equal(bySecFrozen.shops[0].shopId, targetShopId);
+
+    const bySubStatus = await listSaasShops(h.controlDb, h.adminToken, { statusFilter: 'PAST_DUE' });
+    assert.equal(bySubStatus.status, 'ok');
+    assert.equal(bySubStatus.shops.length, 1);
+    assert.equal(bySubStatus.shops[0].shopId, targetShopId);
+  } finally {
+    h.close();
+  }
+});
+
+test('M14-W1 Rebuild-2 Hygiene #7: processSaasRefund re-asserts cumulative COMPLETED refund cap <= payment.amount_minor in SQL on COMPLETE', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const ownerA = h.sqlite.prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?').get(h.shopA).owner_account_id;
+    const inv = await createSaasInvoice(h.controlDb, h.adminToken, {
+      ownerAccountId: ownerA,
+      shopId: h.shopA,
+      kind: 'ADDON',
+      addonCode: 'RECEIPT_PRINT_100',
+      description: 'Refund completion cap proof',
+      nowMs: h.now + 100,
+    });
+    assert.equal(inv.status, 'ok');
+    assert.equal(inv.invoice.amountMinor, 10000);
+
+    const pay = await submitSaasPaymentProof(h.controlDb, {
+      invoiceId: inv.invoice.id,
+      ownerAccountId: ownerA,
+      shopId: h.shopA,
+      method: 'BKASH',
+      trxId: 'TRX-RFDCAP-001',
+      amountMinor: 10000,
+      nowMs: h.now + 200,
+    });
+    assert.equal(pay.status, 'created');
+    const ver = await verifySaasPayment(h.controlDb, h.adminToken, {
+      paymentId: pay.payment.id,
+      decision: 'APPROVE',
+      nowMs: h.now + 300,
+    });
+    assert.equal(ver.status, 'approved');
+
+    // First refund of 7000 completes cleanly
+    const r1 = await createSaasRefund(h.controlDb, h.adminToken, {
+      paymentId: pay.payment.id,
+      amountMinor: 7000,
+      method: 'BKASH',
+      reason: 'First partial refund 7000',
+      nowMs: h.now + 400,
+    });
+    assert.equal(r1.status, 'created');
+    const c1 = await processSaasRefund(h.controlDb, h.adminToken, {
+      refundId: r1.refund.id,
+      decision: 'COMPLETE',
+      nowMs: h.now + 500,
+    });
+    assert.equal(c1.status, 'ok');
+
+    // Simulate a direct-DB / out-of-band REQUESTED refund of 4000 (7000 + 4000 = 11000 > 10000!)
+    const overCapRefundId = crypto.randomUUID();
+    h.sqlite.prepare(`
+      INSERT INTO saas_refunds(
+        id, refund_number, operation_id, payment_id, invoice_id, owner_account_id, shop_id,
+        amount_minor, method, reason, status, created_at_ms
+      ) VALUES (?, 'RFD-OVERCAP-1', NULL, ?, ?, ?, ?, 4000, 'BKASH', 'Tampered over-cap request', 'REQUESTED', ?)
+    `).run(overCapRefundId, pay.payment.id, inv.invoice.id, ownerA, h.shopA, h.now + 600);
+
+    const cOver = await processSaasRefund(h.controlDb, h.adminToken, {
+      refundId: overCapRefundId,
+      decision: 'COMPLETE',
+      nowMs: h.now + 700,
+    });
+    assert.equal(cOver.status, 'conflict');
+    assert.equal(cOver.code, 'REFUND_CAP_EXCEEDED');
+
+    // Refund remains REQUESTED and ZERO REFUND_COMPLETED audit rows were written for it
+    assert.equal(h.sqlite.prepare('SELECT status FROM saas_refunds WHERE id = ?').get(overCapRefundId).status, 'REQUESTED');
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_audit_log WHERE target_id = ? AND action = 'REFUND_COMPLETED'").get(overCapRefundId).n,
+      0,
+    );
+
+    // Admin can still REJECT the over-cap request cleanly
+    const rejOver = await processSaasRefund(h.controlDb, h.adminToken, {
+      refundId: overCapRefundId,
+      decision: 'REJECT',
+      note: 'Rejecting over-cap refund',
+      nowMs: h.now + 800,
+    });
+    assert.equal(rejOver.status, 'ok');
+    assert.equal(rejOver.refundStatus, 'REJECTED');
   } finally {
     h.close();
   }

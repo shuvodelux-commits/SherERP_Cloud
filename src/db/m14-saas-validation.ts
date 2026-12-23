@@ -232,6 +232,11 @@ export function isOperationIdUniqueError(err: unknown): boolean {
   return /UNIQUE constraint failed:\s*[a-z0-9_]+\.operation_id\b/i.test(msg);
 }
 
+export function isCheckConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /CHECK constraint failed/i.test(msg);
+}
+
 export function validateFeatureList(raw: unknown): string[] | null {
   if (!Array.isArray(raw) || raw.length > 100) return null;
   const out: string[] = [];
