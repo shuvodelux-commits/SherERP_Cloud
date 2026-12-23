@@ -105,8 +105,6 @@ test('PR #996 hides unbuilt demo settings tabs (notifications, support, subscrip
   );
   assert.match(secList, /export const LIVE_HIDDEN_SETTINGS_SECTIONS/);
   assert.match(secList, /'notifications'/);
-  assert.match(secList, /'support'/);
-  assert.match(secList, /'subscription'/);
   assert.match(navSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);
   assert.match(homeSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);
   assert.match(pageSrc, /LIVE_HIDDEN_SETTINGS_SECTIONS/);

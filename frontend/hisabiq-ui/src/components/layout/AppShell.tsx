@@ -19,6 +19,7 @@ import { sababModuleEntry } from '../../motion/sababMotion';
 import { reconcileBodyScrollLock } from '../../utils/bodyScrollLock';
 import { useSummaryCardStyle } from '../../utils/useSummaryCardStyle';
 import { useThemePalette } from '../../utils/useThemePalette';
+import { SubscriptionLifecycleBanner, TenantPortalProvider } from '../../tenant-portal';
 
 function Workspace() {
   const { personal, warning } = useTenantSettings();
@@ -77,6 +78,7 @@ function Workspace() {
                   {warning}
                 </p>
               )}
+              <SubscriptionLifecycleBanner />
               <ModuleSettingsEntry>
                 <motion.div
                   key={moduleKey}
@@ -101,7 +103,9 @@ function Workspace() {
 export function AppShell() {
   return (
     <TenantSettingsProvider>
-      <Workspace />
+      <TenantPortalProvider>
+        <Workspace />
+      </TenantPortalProvider>
     </TenantSettingsProvider>
   );
 }

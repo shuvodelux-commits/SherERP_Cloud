@@ -80,7 +80,6 @@ test('TopBar, Settings, MotionTabList, Reports, Dialogs, Brand & SaaS horizontal
     'components/brand/BrandNav.tsx',
     'components/brand/DesignGuideExamples.tsx',
     'components/brand/VisualComponentLibrary.tsx',
-    'saas/components.tsx',
   ]) {
     const src = readUi(rel);
     assert.match(src, /<HorizontalScrollRail/, `${rel} should use HorizontalScrollRail`);

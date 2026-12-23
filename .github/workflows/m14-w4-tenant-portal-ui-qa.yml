@@ -1,0 +1,75 @@
+name: M14-W4 Owner Tenant Portal UI & Playwright QA
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'frontend/hisabiq-ui/src/App.tsx'
+      - 'frontend/hisabiq-ui/src/components/layout/AppShell.tsx'
+      - 'frontend/hisabiq-ui/src/components/layout/TopBar.tsx'
+      - 'frontend/hisabiq-ui/src/settings/TenantSettingsPage.tsx'
+      - 'frontend/hisabiq-ui/src/integration/tenant-portal-client.ts'
+      - 'frontend/hisabiq-ui/src/tenant-portal/**'
+      - 'tests/m14-w4-tenant-portal-ui.test.mjs'
+      - 'qa/m14-w4-tenant-portal-browser.spec.mjs'
+      - '.github/workflows/m14-w4-tenant-portal-ui-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  m14-w4-tenant-portal-qa:
+    name: Owner Tenant Portal UI build, zero-/saas/* guard & Playwright 320–1440px Light+Dark QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install HisabIQ React UI dependencies
+        run: npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build HisabIQ Merchant UI & verify zero /saas/* Admin code
+        run: |
+          npm run build:hisabiq-ui
+          if grep -rnE "MagicSaasEntry|ControlCenterShell|PlatformSettings|LiveApprovalQueueCard|SaasProvider" dist-owner/hisabiq/; then
+            echo "ERROR: Admin / mock SaaS code leaked into dist-owner/hisabiq"
+            exit 1
+          fi
+
+      - name: Run M14-W4 Tenant Portal unit & contract tests
+        env:
+          TZ: UTC
+        run: node --test tests/m14-w4-tenant-portal-ui.test.mjs
+
+      - name: Run Playwright Chromium Light+Dark 320–1440px Tenant Portal QA
+        env:
+          TZ: UTC
+          M14_W4_SCREENSHOT_DIR: test-results/m14-w4-tenant-portal
+        run: node --test qa/m14-w4-tenant-portal-browser.spec.mjs
+
+      - name: Upload Playwright Tenant Portal screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m14-w4-tenant-portal-screenshots
+          path: test-results/m14-w4-tenant-portal/
+          if-no-files-found: error

@@ -38,6 +38,7 @@ import { lockBodyScroll } from '../../utils/bodyScrollLock';
 import { useSession } from '../../integration/SessionProvider.tsx';
 import { configurePin, listMyTenants, type TenantMembershipSummary } from '../../integration/auth.ts';
 import { ApiError } from '../../integration/errors.ts';
+import { MultiShopMenuSection } from '../../tenant-portal';
 
 const normalizeDigits = (value: string) =>
   value.replace(/[০-৯]/g, digit => String('০১২৩৪৫৬৭৮৯'.indexOf(digit))).replace(/\D/g, '').slice(0, 6);
@@ -705,12 +706,21 @@ export function TopBar() {
                 <div className="my-1 h-px bg-ink-100" />
                 {[
               { icon: User, label: text('Profile','প্রোফাইল'), route: '/app/settings/personal' },
-              { icon: Settings, label: text('Business settings','ব্যবসার সেটিংস'), route: '/app/settings/business' }].
+              { icon: Settings, label: text('Business settings','ব্যবসার সেটিংস'), route: '/app/settings/business' },
+              ...(mode === 'shererp' && rawRoleName.trim().toLowerCase() === 'owner'
+                ? [{ icon: Wallet, label: text('Subscription & Billing','সাবস্ক্রিপশন ও বিলিং'), route: '/app/subscription' }]
+                : [])].
               map(({ icon: Icon, label, route }) =>
               <button key={route + label} onClick={() => { close(); navigate(route); }} className="flex h-9 w-full items-center gap-2 rounded-md px-2.5 py-1 text-ink-700 hover:bg-ink-50">
                     <Icon className="size-4 text-ink-400" /> <span className="font-bn">{label}</span>
                   </button>
               )}
+                {mode === 'shererp' && (
+                  <MultiShopMenuSection
+                    activeShopId={shererpAuth?.tenantId}
+                    onCloseMenu={close}
+                  />
+                )}
                 <div className="my-1 h-px bg-ink-100" />
                 {mode === 'shererp' ? (
                   <button type="button"
