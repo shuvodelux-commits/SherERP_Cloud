@@ -225,3 +225,12 @@ test('writeAdminControlDeployment writes private 0600 gitignored config + bundle
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('M14 Cloudflare cutover RED/GREEN: enables Workers Logs and Traces observability on Admin Control Center deploy config', () => {
+  const cfg = buildAdminControlDeployment(baseEnv());
+  assert.deepEqual(cfg.observability, {
+    enabled: true,
+    logs: { enabled: true, invocation_logs: true },
+    traces: { enabled: true },
+  });
+});
