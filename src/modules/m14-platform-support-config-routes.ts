@@ -114,7 +114,13 @@ export function registerPlatformSupportConfigRoutes(
     if (st === 'ok' || st === 'updated') {
       return c.json(res, 200);
     }
-    return c.json({ error: 'Support safe config operation unavailable' }, 503);
+    return c.json(
+      {
+        error: String(res.message || 'Support safe config operation unavailable'),
+        ...(typeof res.code === 'string' ? { code: res.code } : {}),
+      },
+      503,
+    );
   }
 
   async function denyFinancialOrDelete(

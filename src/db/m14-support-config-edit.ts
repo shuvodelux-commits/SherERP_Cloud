@@ -45,6 +45,7 @@ import {
   normalizeInvoiceProfile,
 } from '../modules/m09-owner-invoice-profile.ts';
 import { requirePlatformSaasAdmin } from './m14-saas-commerce.ts';
+import { deriveAdminTotpStepAuditUuid } from './m14-saas-support.ts';
 import {
   HEX_TOTP_SECRET_RE,
   OPERATION_ID_RE,
@@ -125,7 +126,11 @@ const FORBIDDEN_ACTION_RE =
   /\b(?:delete|remove|void|purge|reset|drop|truncate|destroy|clear|wipe|erase)\b/i;
 
 const FORBIDDEN_FINANCIAL_OR_DELETE_KEY_RE =
-  /\b(?:delete|remove|void|purge|reset|drop|truncate|cash|tax|discount|opening|balance|freedom|sales?|purchases?|returns?|bank|ledger|stock|part(?:y|ies)|payments?|expenses?|financ(?:e|ial)|users?|roles?|staff|permissions?|passwords?|pins?|secrets?|tokens?|grants?|subscriptions?|plans?|quotas?|sms|backups?|day\s*book|daybook|currency|credits?|debits?|dues?|receivables?|payables?|profits?|cogs|lots?|fifo|fefo|serials?|imei|cheques?|quotations?|low\s*stock)\b/i;
+  /\b(?:delete|remove|void|purge|reset|drop|truncate|cash|tax|vat|gst|discount|opening|balance|freedom|sales?|purchases?|returns?|bank|ledger|stock|inventory|invoices?|journal|accounts?|part(?:y|ies)|payments?|expenses?|financ(?:e|ial)|users?|roles?|staff|permissions?|passwords?|pins?|secrets?|tokens?|grants?|subscriptions?|plans?|quotas?|sms|backups?|day\s*book|daybook|currency|credits?|debits?|dues?|receivables?|payables?|profits?|cogs|lots?|fifo|fefo|serials?|imei|cheques?|quotations?|low\s*stock)\b/i;
+
+function normalizeSecurityProbe(raw: string): string {
+  return raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
 
 export interface TableViewPreferenceV1 {
   readonly visibleColumns?: Record<string, boolean>;
@@ -192,9 +197,10 @@ export function classifySupportConfigTarget({
 }): TargetClassification {
   for (const probe of [action, operation, domain, table]) {
     if (typeof probe === 'string' && probe.trim() !== '') {
+      const normalizedProbe = normalizeSecurityProbe(probe);
       if (
-        FORBIDDEN_ACTION_RE.test(probe) ||
-        FORBIDDEN_FINANCIAL_OR_DELETE_KEY_RE.test(probe)
+        FORBIDDEN_ACTION_RE.test(normalizedProbe) ||
+        FORBIDDEN_FINANCIAL_OR_DELETE_KEY_RE.test(normalizedProbe)
       ) {
         return {
           allowed: false,
@@ -218,9 +224,10 @@ export function classifySupportConfigTarget({
     return { allowed: true };
   }
 
+  const normalizedKey = normalizeSecurityProbe(key);
   if (
-    FORBIDDEN_ACTION_RE.test(key) ||
-    FORBIDDEN_FINANCIAL_OR_DELETE_KEY_RE.test(key)
+    FORBIDDEN_ACTION_RE.test(normalizedKey) ||
+    FORBIDDEN_FINANCIAL_OR_DELETE_KEY_RE.test(normalizedKey)
   ) {
     return {
       allowed: false,
@@ -491,11 +498,6 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function deriveTotpStepAuditUuid(actorSubject: string, totpStep: number): Promise<string> {
-  const hex = await sha256Hex(`m14-w5-support-config-totp-v1:${actorSubject}:${totpStep}`);
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-}
-
 async function resolveAdminTotpSecret(
   db: D1DatabaseLike,
   env: Partial<OwnerWorkerEnv> | Record<string, unknown> | null | undefined,
@@ -710,6 +712,7 @@ async function commitSupportConfigAudit(
     currentStep,
     matchedStep,
     matchedStep,
+    matchedStep,
     session.session_id,
     shopId,
     adminSessionHash,
@@ -729,15 +732,19 @@ async function commitSupportConfigAudit(
         ${CURRENT_PLATFORM_ADMIN_FROM}
           AND ? BETWEEN ? AND ?
           AND NOT EXISTS(
-            SELECT 1 FROM saas_support_sessions
-            WHERE actor_subject = f.subject AND totp_otp_step >= ?
+            SELECT 1 FROM platform_admin_sessions p_sess
+            WHERE p_sess.singleton = 1 AND p_sess.otp_step >= ?
           )
           AND NOT EXISTS(
-            SELECT 1 FROM saas_audit_log
-            WHERE actor_type = 'ADMIN'
-              AND actor_id = f.subject
-              AND action = 'SUPPORT_CONFIG_EDIT'
-              AND CAST(json_extract(details_json, '$.totpOtpStep') AS INTEGER) >= ?
+            SELECT 1 FROM saas_support_sessions ss
+            WHERE ss.actor_subject = f.subject AND ss.totp_otp_step >= ?
+          )
+          AND NOT EXISTS(
+            SELECT 1 FROM saas_audit_log al
+            WHERE al.actor_type = 'ADMIN'
+              AND al.actor_id = f.subject
+              AND al.action = 'SUPPORT_CONFIG_EDIT'
+              AND CAST(json_extract(al.details_json, '$.totpOtpStep') AS INTEGER) >= ?
           )
           AND EXISTS(
             SELECT 1 FROM saas_support_sessions s
@@ -759,6 +766,60 @@ async function commitSupportConfigAudit(
       return { ok: false, replayed: true };
     }
     throw err;
+  }
+}
+
+/** Control D1 helper: append best-effort compensating failure audit row when Shop D1 write fails. */
+async function appendSupportConfigFailureAudit(
+  db: D1DatabaseLike,
+  {
+    ownerAccountId,
+    shopId,
+    sessionId,
+    adminSessionHash,
+    originalAuditId,
+    configKey,
+    accessMode,
+    ownerVisible,
+    failureReason,
+    nowMs,
+  }: {
+    readonly ownerAccountId: string | null;
+    readonly shopId: string;
+    readonly sessionId: string;
+    readonly adminSessionHash: string;
+    readonly originalAuditId: string;
+    readonly configKey: string;
+    readonly accessMode: string;
+    readonly ownerVisible: boolean;
+    readonly failureReason: string;
+    readonly nowMs: number;
+  },
+): Promise<string | null> {
+  const failureAuditId = crypto.randomUUID();
+  const detailsJson = JSON.stringify({
+    originalAuditId,
+    configKey,
+    sessionId,
+    accessMode,
+    ownerVisible,
+    failureReason,
+  });
+  try {
+    const row = await db
+      .prepare(`
+        INSERT INTO saas_audit_log(
+          id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+        )
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_CONFIG_EDIT_FAILED', 'SUPPORT_CONFIG', ?, ?, ?
+        ${CURRENT_PLATFORM_ADMIN_FROM}
+        RETURNING id
+      `)
+      .bind(failureAuditId, ownerAccountId, shopId, sessionId, detailsJson, nowMs, adminSessionHash)
+      .first<{ readonly id?: string }>();
+    return row?.id ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -1024,7 +1085,7 @@ export async function updateSupportSafeConfig(
 
   if (validated.requiresPremiumInvoice) {
     const ent = await readShopEntitlementsFromControlDb(controlDb, shopId, { nowMs: ts });
-    if (ent.tableReady && !ent.premiumInvoiceUnlocked) {
+    if (!ent.tableReady || !ent.premiumInvoiceUnlocked) {
       return {
         status: 'forbidden',
         code: 'PREMIUM_INVOICE_ENTITLEMENT_REQUIRED',
@@ -1080,7 +1141,7 @@ export async function updateSupportSafeConfig(
   const beforeHash = await sha256Hex(beforeRaw ?? '');
   const afterSummary = summarizeAfterValue(cleanKey, validated.serialized);
   const ownerVisible = Number(sessionCheck.session.owner_visible) === 1;
-  const auditId = await deriveTotpStepAuditUuid(admin.subject, matchedStep);
+  const auditId = await deriveAdminTotpStepAuditUuid(admin.subject, matchedStep);
 
   const auditDetailsJson = JSON.stringify({
     configKey: cleanKey,
@@ -1128,17 +1189,52 @@ export async function updateSupportSafeConfig(
   }
 
   // Upsert ONLY the single validated allowlisted setting row anchored to physical shop_identity
-  const saved = await upsertAllowedShopSettingWithIdentityGuard(
-    scope.shopDb,
-    {
-      shopId: scope.shopId,
-      databaseId: scope.databaseId,
-      databaseMarker: scope.databaseMarker,
-    },
-    cleanKey,
-    validated.serialized,
-  );
+  let saved = false;
+  try {
+    saved = await upsertAllowedShopSettingWithIdentityGuard(
+      scope.shopDb,
+      {
+        shopId: scope.shopId,
+        databaseId: scope.databaseId,
+        databaseMarker: scope.databaseMarker,
+      },
+      cleanKey,
+      validated.serialized,
+    );
+  } catch {
+    await appendSupportConfigFailureAudit(controlDb, {
+      ownerAccountId: sessionCheck.ownerAccountId,
+      shopId,
+      sessionId,
+      adminSessionHash: admin.sessionHash,
+      originalAuditId: auditCommit.auditId,
+      configKey: cleanKey,
+      accessMode: sessionCheck.session.access_mode,
+      ownerVisible,
+      failureReason: 'SHOP_D1_WRITE_ERROR',
+      nowMs: ts,
+    });
+    return {
+      status: 'unavailable',
+      code: 'SHOP_CONFIG_WRITE_FAILED',
+      message: 'Shop configuration write failed; failure has been recorded in platform audit.',
+      originalAuditId: auditCommit.auditId,
+    };
+  }
+
   if (!saved) {
+    await appendSupportConfigFailureAudit(controlDb, {
+      ownerAccountId: sessionCheck.ownerAccountId,
+      shopId,
+      sessionId,
+      adminSessionHash: admin.sessionHash,
+      originalAuditId: auditCommit.auditId,
+      configKey: cleanKey,
+      accessMode: sessionCheck.session.access_mode,
+      ownerVisible,
+      failureReason: 'SHOP_IDENTITY_MISMATCH',
+      nowMs: ts,
+    });
     return {
       status: 'forbidden',
       code: 'SHOP_SCOPE_VERIFICATION_FAILED',

@@ -3,14 +3,20 @@ import { ShieldAlert, ShieldCheck } from 'lucide-react';
 import { adminToast as toast } from './AdminToast';
 import { Badge, Button, Field, Input, Modal, Notice, Select, Textarea } from './AdminUi';
 import {
+  SAFE_DASHBOARD_WIDGET_LABELS,
+  SAFE_TABLE_PRESET_COLUMNS,
   createSaasSupportRequest,
   freezeShop,
+  hydrateBusinessProfileForEditor,
+  hydrateDashboardLayoutForEditor,
+  hydrateTablePreferencesForEditor,
   readSupportSafeConfig,
   recoverOwnerGmail,
   setShopFeatureGrant,
   startSupportSessionOverride,
   unfreezeShop,
   updateSupportSafeConfig,
+  type EditorTablePrefEntry,
   type SaasFeatureGrantItem,
   type SupportSafeConfigReadResponse,
 } from './adminApi';
@@ -524,26 +530,6 @@ const SAFE_CONFIG_OPTIONS = [
   { value: 'Theme', label: 'Display · Theme' },
 ];
 
-const TABLE_PRESET_COLUMNS: Record<string, readonly string[]> = {
-  sales: ['invoice', 'customer', 'items', 'total', 'profit', 'paid', 'due', 'payment', 'status'],
-  products: ['index', 'product', 'category', 'stock', 'stockValue', 'unit', 'purchase', 'selling', 'status'],
-  purchases: ['billNo', 'supplier', 'items', 'total', 'paid', 'due', 'status'],
-  parties: ['name', 'phone', 'roles', 'receivable', 'payable', 'status'],
-};
-
-const DASHBOARD_WIDGET_LABELS: readonly { readonly id: string; readonly label: string }[] = [
-  { id: 'today-sales', label: 'Today Sales' },
-  { id: 'receivable', label: 'Customer Receivable' },
-  { id: 'payable', label: 'Supplier Payable' },
-  { id: 'cash', label: 'Cash Position' },
-  { id: 'gross-profit', label: 'Gross Profit' },
-  { id: 'low-stock', label: 'Low Stock Alerts' },
-  { id: 'sales-trend', label: 'Sales Trend Chart' },
-  { id: 'cashflow', label: 'Cashflow Chart' },
-  { id: 'recent-sales', label: 'Recent Sales' },
-  { id: 'dues', label: 'Due Summary' },
-];
-
 const BUSINESS_CATEGORIES = [
   'Hardware & Sanitary',
   'Electronics & Mobile',
@@ -573,12 +559,6 @@ const INVOICE_V2_FLAGS = [
   'payments', 'due', 'amountWords', 'signatures', 'serial', 'warranty', 'servedBy', 'terms',
 ] as const;
 
-interface TablePrefEntryState {
-  visibleColumns: Record<string, boolean>;
-  density: 'compact' | 'comfortable' | 'spacious';
-  compactMode: boolean;
-}
-
 export function AssistedSafeConfigModal({
   shopId,
   sessionId,
@@ -599,31 +579,26 @@ export function AssistedSafeConfigModal({
   const [configKey, setConfigKey] = useState('HisabIQ Table Preferences v1');
   const [scalarValue, setScalarValue] = useState('');
 
-  // Table preferences state
+  // Table preferences state (preserves ALL tables including non-presets + columnOrder)
   const [tableId, setTableId] = useState('sales');
-  const [tablePrefsMap, setTablePrefsMap] = useState<Record<string, TablePrefEntryState>>({
-    sales: {
-      visibleColumns: Object.fromEntries(TABLE_PRESET_COLUMNS.sales.map((c) => [c, true])),
-      density: 'comfortable',
-      compactMode: false,
-    },
-    products: {
-      visibleColumns: Object.fromEntries(TABLE_PRESET_COLUMNS.products.map((c) => [c, true])),
-      density: 'comfortable',
-      compactMode: false,
-    },
-  });
-
-  // Dashboard layout state
-  const [dashboardWidgets, setDashboardWidgets] = useState<{ id: string; visible: boolean }[]>(
-    DASHBOARD_WIDGET_LABELS.map((w) => ({ id: w.id, visible: true })),
+  const [tablePrefsMap, setTablePrefsMap] = useState<Record<string, EditorTablePrefEntry>>(() =>
+    hydrateTablePreferencesForEditor(null),
   );
 
-  // Business profile display state
+  // Dashboard layout state (preserves custom widget ordering)
+  const [dashboardWidgets, setDashboardWidgets] = useState<{ id: string; visible: boolean }[]>(() =>
+    hydrateDashboardLayoutForEditor(null),
+  );
+
+  // Business profile display state (preserves warranty/warrantyMonths/expiry/expiryDays)
   const [businessCategory, setBusinessCategory] = useState('Other');
   const [defaultUnit, setDefaultUnit] = useState('Pcs');
   const [allocation, setAllocation] = useState<'FIFO' | 'FEFO'>('FIFO');
   const [serialMode, setSerialMode] = useState<'Off' | 'Optional' | 'Required'>('Off');
+  const [warrantyEnabled, setWarrantyEnabled] = useState(false);
+  const [warrantyMonths, setWarrantyMonths] = useState('12');
+  const [expiryEnabled, setExpiryEnabled] = useState(false);
+  const [expiryDays, setExpiryDays] = useState('30');
   const [tileByDefault, setTileByDefault] = useState(false);
 
   // Invoice Studio v1 state
@@ -666,61 +641,23 @@ export function AssistedSafeConfigModal({
       setSnapshot(data);
       const cfgs = data.configs || {};
 
-      // Hydrate table preferences
-      const rawTablePrefs = cfgs['HisabIQ Table Preferences v1'] as
-        | { tables?: Record<string, Partial<TablePrefEntryState>> }
-        | null;
-      if (rawTablePrefs?.tables && typeof rawTablePrefs.tables === 'object') {
-        const nextMap: Record<string, TablePrefEntryState> = {};
-        for (const tid of Object.keys(TABLE_PRESET_COLUMNS)) {
-          const existing = rawTablePrefs.tables[tid];
-          nextMap[tid] = {
-            visibleColumns: {
-              ...Object.fromEntries(TABLE_PRESET_COLUMNS[tid].map((c) => [c, true])),
-              ...(existing?.visibleColumns || {}),
-            },
-            density: (existing?.density as 'compact' | 'comfortable' | 'spacious') || 'comfortable',
-            compactMode: Boolean(existing?.compactMode),
-          };
-        }
-        setTablePrefsMap(nextMap);
-      }
+      // Hydrate table preferences losslessly (all non-preset tables + columnOrder preserved)
+      setTablePrefsMap(hydrateTablePreferencesForEditor(cfgs['HisabIQ Table Preferences v1']));
 
-      // Hydrate dashboard layout
-      const rawDash = cfgs['HisabIQ Dashboard Layout v1'];
-      if (Array.isArray(rawDash) && rawDash.length > 0) {
-        const byId = new Map<string, boolean>();
-        for (const item of rawDash) {
-          if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
-            byId.set((item as { id: string }).id, Boolean((item as { visible?: unknown }).visible));
-          }
-        }
-        setDashboardWidgets(
-          DASHBOARD_WIDGET_LABELS.map((w) => ({ id: w.id, visible: byId.get(w.id) ?? true })),
-        );
-      }
+      // Hydrate dashboard layout losslessly (preserves custom widget ordering)
+      setDashboardWidgets(hydrateDashboardLayoutForEditor(cfgs['HisabIQ Dashboard Layout v1']));
 
-      // Hydrate business profile
-      const rawProf = cfgs['HisabIQ Business Profile v1'] as
-        | { businessCategory?: string; products?: Record<string, unknown> }
-        | null;
-      if (rawProf && typeof rawProf === 'object') {
-        if (typeof rawProf.businessCategory === 'string') setBusinessCategory(rawProf.businessCategory);
-        if (rawProf.products && typeof rawProf.products === 'object') {
-          if (typeof rawProf.products.defaultUnit === 'string') setDefaultUnit(rawProf.products.defaultUnit);
-          if (rawProf.products.allocation === 'FIFO' || rawProf.products.allocation === 'FEFO') {
-            setAllocation(rawProf.products.allocation);
-          }
-          if (
-            rawProf.products.serial === 'Off' ||
-            rawProf.products.serial === 'Optional' ||
-            rawProf.products.serial === 'Required'
-          ) {
-            setSerialMode(rawProf.products.serial);
-          }
-          setTileByDefault(Boolean(rawProf.products.tileByDefault));
-        }
-      }
+      // Hydrate business profile losslessly (preserves warranty & expiry settings)
+      const prof = hydrateBusinessProfileForEditor(cfgs['HisabIQ Business Profile v1']);
+      setBusinessCategory(prof.businessCategory);
+      setDefaultUnit(prof.defaultUnit);
+      setAllocation(prof.allocation);
+      setSerialMode(prof.serial);
+      setWarrantyEnabled(prof.warranty);
+      setWarrantyMonths(String(prof.warrantyMonths));
+      setExpiryEnabled(prof.expiry);
+      setExpiryDays(String(prof.expiryDays));
+      setTileByDefault(prof.tileByDefault);
 
       // Hydrate Invoice Studio v1
       const rawStudio = cfgs['HisabIQ Invoice Studio v1'] as Record<string, unknown> | null;
@@ -790,13 +727,20 @@ export function AssistedSafeConfigModal({
     }
   };
 
-  const currentTablePref: TablePrefEntryState = tablePrefsMap[tableId] || {
-    visibleColumns: Object.fromEntries((TABLE_PRESET_COLUMNS[tableId] || ['name', 'status']).map((c) => [c, true])),
+  const availableTableIds = Object.keys(tablePrefsMap);
+  const currentTablePref: EditorTablePrefEntry = tablePrefsMap[tableId] || {
+    visibleColumns: Object.fromEntries((SAFE_TABLE_PRESET_COLUMNS[tableId] || ['name', 'status']).map((c) => [c, true])),
     density: 'comfortable',
     compactMode: false,
   };
+  const currentTableColumns = Array.from(
+    new Set([
+      ...(SAFE_TABLE_PRESET_COLUMNS[tableId] || []),
+      ...Object.keys(currentTablePref.visibleColumns || {}),
+    ]),
+  );
 
-  const updateCurrentTablePref = (patch: Partial<TablePrefEntryState>) => {
+  const updateCurrentTablePref = (patch: Partial<EditorTablePrefEntry>) => {
     setTablePrefsMap((prev) => ({
       ...prev,
       [tableId]: {
@@ -814,12 +758,18 @@ export function AssistedSafeConfigModal({
       return dashboardWidgets;
     }
     if (configKey === 'HisabIQ Business Profile v1') {
+      const parsedWarrantyMonths = Number(warrantyMonths);
+      const parsedExpiryDays = Number(expiryDays);
       return {
         businessCategory,
         products: {
           defaultUnit,
           allocation,
           serial: serialMode,
+          warranty: warrantyEnabled,
+          warrantyMonths: Number.isInteger(parsedWarrantyMonths) ? parsedWarrantyMonths : 12,
+          expiry: expiryEnabled,
+          expiryDays: Number.isInteger(parsedExpiryDays) ? parsedExpiryDays : 30,
           tileByDefault,
         },
       };
@@ -935,12 +885,12 @@ export function AssistedSafeConfigModal({
                     <Select
                       value={tableId}
                       onChange={setTableId}
-                      options={Object.keys(TABLE_PRESET_COLUMNS)}
+                      options={availableTableIds}
                     />
                   </Field>
                   <Field label="Row Density">
                     <Select
-                      value={currentTablePref.density}
+                      value={currentTablePref.density || 'comfortable'}
                       onChange={(v) =>
                         updateCurrentTablePref({ density: v as 'compact' | 'comfortable' | 'spacious' })
                       }
@@ -951,35 +901,37 @@ export function AssistedSafeConfigModal({
                 <label className="flex items-center gap-2 text-xs text-ink-700">
                   <input
                     type="checkbox"
-                    checked={currentTablePref.compactMode}
+                    checked={Boolean(currentTablePref.compactMode)}
                     onChange={(e) => updateCurrentTablePref({ compactMode: e.target.checked })}
                     className="size-4 rounded border-input accent-teal-600"
                   />
                   Enable compact table view mode
                 </label>
-                <div>
-                  <p className="mb-1.5 text-xs font-medium text-ink-700">Visible Columns ({tableId})</p>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                    {(TABLE_PRESET_COLUMNS[tableId] || []).map((col) => (
-                      <label key={col} className="flex items-center gap-1.5 text-xs text-ink">
-                        <input
-                          type="checkbox"
-                          checked={currentTablePref.visibleColumns[col] !== false}
-                          onChange={(e) =>
-                            updateCurrentTablePref({
-                              visibleColumns: {
-                                ...currentTablePref.visibleColumns,
-                                [col]: e.target.checked,
-                              },
-                            })
-                          }
-                          className="size-3.5 rounded border-input accent-teal-600"
-                        />
-                        <span className="truncate font-mono text-[11px]">{col}</span>
-                      </label>
-                    ))}
+                {currentTableColumns.length > 0 && (
+                  <div>
+                    <p className="mb-1.5 text-xs font-medium text-ink-700">Visible Columns ({tableId})</p>
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                      {currentTableColumns.map((col) => (
+                        <label key={col} className="flex items-center gap-1.5 text-xs text-ink">
+                          <input
+                            type="checkbox"
+                            checked={currentTablePref.visibleColumns?.[col] !== false}
+                            onChange={(e) =>
+                              updateCurrentTablePref({
+                                visibleColumns: {
+                                  ...(currentTablePref.visibleColumns || {}),
+                                  [col]: e.target.checked,
+                                },
+                              })
+                            }
+                            className="size-3.5 rounded border-input accent-teal-600"
+                          />
+                          <span className="truncate font-mono text-[11px]">{col}</span>
+                        </label>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             )}
 
@@ -988,7 +940,7 @@ export function AssistedSafeConfigModal({
                 <p className="mb-2 text-xs font-medium text-ink-700">Dashboard Cards Visibility</p>
                 <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {dashboardWidgets.map((w, idx) => {
-                    const meta = DASHBOARD_WIDGET_LABELS.find((item) => item.id === w.id);
+                    const meta = SAFE_DASHBOARD_WIDGET_LABELS.find((item) => item.id === w.id);
                     return (
                       <label key={w.id} className="flex items-center gap-2 text-xs text-ink">
                         <input
@@ -1033,16 +985,42 @@ export function AssistedSafeConfigModal({
                       options={['Off', 'Optional', 'Required']}
                     />
                   </Field>
+                  <Field label="Warranty Months (1–1200)">
+                    <Input type="number" min={1} value={warrantyMonths} onChange={setWarrantyMonths} placeholder="12" />
+                  </Field>
+                  <Field label="Expiry Warning Days (0–3650)">
+                    <Input type="number" min={0} value={expiryDays} onChange={setExpiryDays} placeholder="30" />
+                  </Field>
                 </div>
-                <label className="flex items-center gap-2 text-xs text-ink-700">
-                  <input
-                    type="checkbox"
-                    checked={tileByDefault}
-                    onChange={(e) => setTileByDefault(e.target.checked)}
-                    className="size-4 rounded border-input accent-teal-600"
-                  />
-                  Tiles mode enabled by default for new products
-                </label>
+                <div className="flex flex-wrap gap-4">
+                  <label className="flex items-center gap-2 text-xs text-ink-700">
+                    <input
+                      type="checkbox"
+                      checked={warrantyEnabled}
+                      onChange={(e) => setWarrantyEnabled(e.target.checked)}
+                      className="size-4 rounded border-input accent-teal-600"
+                    />
+                    Warranty default
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-ink-700">
+                    <input
+                      type="checkbox"
+                      checked={expiryEnabled}
+                      onChange={(e) => setExpiryEnabled(e.target.checked)}
+                      className="size-4 rounded border-input accent-teal-600"
+                    />
+                    Expiry alert default
+                  </label>
+                  <label className="flex items-center gap-2 text-xs text-ink-700">
+                    <input
+                      type="checkbox"
+                      checked={tileByDefault}
+                      onChange={(e) => setTileByDefault(e.target.checked)}
+                      className="size-4 rounded border-input accent-teal-600"
+                    />
+                    Tiles default
+                  </label>
+                </div>
               </div>
             )}
 

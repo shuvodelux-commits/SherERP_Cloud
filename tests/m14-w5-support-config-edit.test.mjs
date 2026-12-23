@@ -1109,3 +1109,333 @@ test('M14-W5 RED/GREEN #7: Admin UI API client exports readSupportSafeConfig & u
   assert.equal(calls[1].body.configKey, 'Receipt Footer');
   assert.equal(calls[1].body.totpCode, '123456');
 });
+
+test('M14-W5 Rebuild-1 Blocking #1: Cross-surface TOTP anti-replay across config/update, override start, concurrent race, and login otp_step', async () => {
+  const fx = await openSupportConfigFixture();
+  try {
+    const baseMs = Math.floor(Date.now() / 30_000) * 30_000 + 5_000;
+    const { sessionId } = await fx.createOwnerApprovedSession(fx.shopA.shopId, baseMs - 60_000);
+
+    // (a) config/update with step S succeeds -> immediately calling startSaasSupportSession(overrideMode: true) with SAME step S MUST FAIL!
+    const step1Ms = baseMs;
+    const code1 = await generateTotpCode(TEST_TOTP_SECRET, step1Ms);
+    const upd1 = await updateSupportSafeConfig(fx.baseEnv, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      sessionId,
+      configKey: 'Theme',
+      value: 'dark',
+      reason: 'Cross-surface TOTP step S config edit',
+      totpCode: code1,
+      nowMs: step1Ms,
+    });
+    assert.equal(upd1.status, 'updated');
+
+    const crossSurfaceOverride = await startSaasSupportSession(fx.controlDb, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      overrideMode: true,
+      totpCode: code1,
+      reason: 'Attempting to replay config-edit TOTP step S on override start',
+      env: fx.baseEnv,
+      nowMs: step1Ms + 1_000,
+    });
+    assert.equal(crossSurfaceOverride.status, 'totp-denied', 'Replaying config/update TOTP step on override start must fail');
+    assert.equal(crossSurfaceOverride.code, 'TOTP_CODE_REPLAYED');
+
+    // (b) Concurrent cross-surface race on next step S+1 allows AT MOST ONE winner
+    const step2Ms = baseMs + 30_000;
+    const code2 = await generateTotpCode(TEST_TOTP_SECRET, step2Ms);
+    const [raceUpd, raceOverride] = await Promise.all([
+      updateSupportSafeConfig(fx.baseEnv, fx.adminToken, {
+        shopId: fx.shopA.shopId,
+        sessionId,
+        configKey: 'Language',
+        value: 'bn',
+        reason: 'Concurrent cross-surface race config edit',
+        totpCode: code2,
+        nowMs: step2Ms,
+      }),
+      startSaasSupportSession(fx.controlDb, fx.adminToken, {
+        shopId: fx.shopA.shopId,
+        overrideMode: true,
+        totpCode: code2,
+        reason: 'Concurrent cross-surface race override start',
+        env: fx.baseEnv,
+        nowMs: step2Ms,
+      }),
+    ]);
+    const winners = [raceUpd.status === 'updated', raceOverride.status === 'started'].filter(Boolean);
+    const losers = [raceUpd, raceOverride].filter((r) => r.status !== 'updated' && r.status !== 'started');
+    assert.equal(winners.length, 1, `Concurrent cross-surface race must have exactly 1 winner, got ${JSON.stringify({ raceUpd, raceOverride })}`);
+    assert.equal(losers.length, 1);
+    assert.equal(losers[0].status, 'totp-denied');
+    assert.equal(losers[0].code, 'TOTP_CODE_REPLAYED');
+
+    // (c) Replaying the login session's platform_admin_sessions.otp_step MUST fail on BOTH config/update and override start!
+    const step3Ms = baseMs + 60_000;
+    const step3 = Math.floor(step3Ms / 30_000);
+    const code3 = await generateTotpCode(TEST_TOTP_SECRET, step3Ms);
+    fx.controlSqlite
+      .prepare('UPDATE platform_admin_sessions SET otp_step = ? WHERE singleton = 1')
+      .run(step3);
+
+    const loginReplayUpd = await updateSupportSafeConfig(fx.baseEnv, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      sessionId,
+      configKey: 'Receipt Footer',
+      value: 'Should fail on login otp_step replay',
+      reason: 'Replaying admin login otp_step on config edit',
+      totpCode: code3,
+      nowMs: step3Ms,
+    });
+    assert.equal(loginReplayUpd.status, 'totp-denied', 'Replaying login otp_step on config/update must fail');
+    assert.equal(loginReplayUpd.code, 'TOTP_CODE_REPLAYED');
+
+    const loginReplayOverride = await startSaasSupportSession(fx.controlDb, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      overrideMode: true,
+      totpCode: code3,
+      reason: 'Replaying admin login otp_step on override start',
+      env: fx.baseEnv,
+      nowMs: step3Ms + 1_000,
+    });
+    assert.equal(loginReplayOverride.status, 'totp-denied', 'Replaying login otp_step on override start must fail');
+    assert.equal(loginReplayOverride.code, 'TOTP_CODE_REPLAYED');
+  } finally {
+    fx.close();
+  }
+});
+
+test('M14-W5 Rebuild-1 Blocking #2: invoices.premium entitlement fails CLOSED (403) on transient sqlite_master / D1 error', async () => {
+  const fx = await openSupportConfigFixture();
+  try {
+    const baseMs = Math.floor(Date.now() / 30_000) * 30_000 + 5_000;
+    const { sessionId } = await fx.createOwnerApprovedSession(fx.shopA.shopId, baseMs - 60_000);
+
+    // Wrap CONTROL_DB to fail on sqlite_master lookup (forces readShopEntitlementsFromControlDb -> { tableReady: false, premiumInvoiceUnlocked: false })
+    const flakyControlDb = {
+      prepare(sql) {
+        if (/sqlite_master/i.test(sql)) {
+          return {
+            bind() { return this; },
+            async first() { throw new Error('Simulated transient D1 sqlite_master timeout'); },
+            async all() { throw new Error('Simulated transient D1 sqlite_master timeout'); },
+            async run() { throw new Error('Simulated transient D1 sqlite_master timeout'); },
+          };
+        }
+        return fx.controlDb.prepare(sql);
+      },
+      batch: (stmts) => fx.controlDb.batch(stmts),
+    };
+    const flakyEnv = { ...fx.baseEnv, CONTROL_DB: flakyControlDb };
+
+    const code = await generateTotpCode(TEST_TOTP_SECRET, baseMs);
+    const resDesign = await updateSupportSafeConfig(flakyEnv, fx.adminToken, {
+      shopId: fx.shopA.shopId,
+      sessionId,
+      configKey: INVOICE_DESIGN_V2_KEY,
+      value: {
+        design: 'modern',
+        paper: 'pad',
+        lang: 'mixed',
+        accent: '#ff0000',
+        padOffset: 30,
+        footer: 'Should fail closed',
+        content: {
+          logo: true, businessInfo: true, customer: true, phone: true, address: true,
+          sku: true, discount: true, payments: true, due: true, amountWords: true,
+          signatures: true, serial: false, warranty: false, servedBy: true, terms: true,
+        },
+      },
+      reason: 'Testing fail-closed premium invoice check on D1 error',
+      totpCode: code,
+      nowMs: baseMs,
+    });
+    assert.equal(resDesign.status, 'forbidden', 'Premium Invoice Design v2 must fail CLOSED when tableReady=false');
+    assert.equal(resDesign.code, 'PREMIUM_INVOICE_ENTITLEMENT_REQUIRED');
+    assert.equal(
+      fx.pool01Sqlite.prepare('SELECT value FROM settings WHERE key = ?').get(INVOICE_DESIGN_V2_KEY),
+      undefined,
+      'Zero Shop D1 writes allowed when premium check fails closed',
+    );
+  } finally {
+    fx.close();
+  }
+});
+
+test('M14-W5 Rebuild-1 Blocking #3: Shop D1 write error returns clean 503 and writes compensating SUPPORT_CONFIG_EDIT_FAILED audit row', async () => {
+  const fx = await openSupportConfigFixture();
+  try {
+    const { sessionId } = await fx.createOwnerApprovedSession(fx.shopA.shopId, Date.now() - 10_000);
+    const liveTotp = await generateTotpCode(TEST_TOTP_SECRET, Date.now());
+
+    // Wrap SHOP_POOL_01 so physical shop_identity read succeeds, but INSERT INTO settings throws
+    const failingShopDb = {
+      prepare(sql) {
+        if (/INSERT\s+INTO\s+settings/i.test(sql)) {
+          return {
+            bind() { return this; },
+            async first() { throw new Error('Simulated Shop D1 write outage'); },
+            async all() { throw new Error('Simulated Shop D1 write outage'); },
+            async run() { throw new Error('Simulated Shop D1 write outage'); },
+          };
+        }
+        return fx.pool01Db.prepare(sql);
+      },
+      batch: (stmts) => fx.pool01Db.batch(stmts),
+    };
+    const failingEnv = { ...fx.baseEnv, SHOP_POOL_01: failingShopDb };
+
+    const res = await callAdminApi(failingEnv, fx.adminToken, '/api/platform/saas/support/config/update', {
+      body: {
+        shopId: fx.shopA.shopId,
+        sessionId,
+        configKey: 'Receipt Footer',
+        value: 'Should record compensating failure audit',
+        reason: 'Testing Shop D1 write outage compensation audit',
+        totpCode: liveTotp,
+      },
+    });
+    assert.equal(res.status, 503);
+    const json = await res.json();
+    assert.equal(json.code, 'SHOP_CONFIG_WRITE_FAILED');
+
+    const origAudit = fx.controlSqlite
+      .prepare("SELECT id FROM saas_audit_log WHERE shop_id = ? AND action = 'SUPPORT_CONFIG_EDIT' ORDER BY created_at_ms DESC LIMIT 1")
+      .get(fx.shopA.shopId);
+    assert.ok(origAudit?.id, 'Original SUPPORT_CONFIG_EDIT audit row exists');
+
+    const compAudit = fx.controlSqlite
+      .prepare("SELECT * FROM saas_audit_log WHERE shop_id = ? AND action = 'SUPPORT_CONFIG_EDIT_FAILED' ORDER BY created_at_ms DESC LIMIT 1")
+      .get(fx.shopA.shopId);
+    assert.ok(compAudit, 'Compensating SUPPORT_CONFIG_EDIT_FAILED audit row MUST be written on Shop D1 failure');
+    const details = JSON.parse(compAudit.details_json);
+    assert.equal(details.originalAuditId, origAudit.id);
+    assert.equal(details.configKey, 'Receipt Footer');
+    assert.equal(details.failureReason, 'SHOP_D1_WRITE_ERROR');
+  } finally {
+    fx.close();
+  }
+});
+
+test('M14-W5 Rebuild-1 Blocking #4: Admin UI safe-config hydration & merge helpers preserve non-preset tables, columnOrder, warranty/expiry, and custom dashboard order', async () => {
+  const apiClient = await import('../frontend/hisabiq-ui/src/admin-control/adminApi.ts');
+  assert.equal(typeof apiClient.hydrateTablePreferencesForEditor, 'function');
+  assert.equal(typeof apiClient.hydrateDashboardLayoutForEditor, 'function');
+  assert.equal(typeof apiClient.hydrateBusinessProfileForEditor, 'function');
+
+  // 1. Table preferences: preserve custom columnOrder AND non-preset tables (customers, daybook, reports)
+  const loadedTablePrefs = {
+    version: 1,
+    tables: {
+      sales: {
+        visibleColumns: { invoice: true, customer: true, profit: false },
+        columnOrder: ['invoice', 'due', 'paid', 'total', 'customer'],
+        density: 'compact',
+        compactMode: true,
+      },
+      customers: {
+        visibleColumns: { name: true, phone: true, due: false },
+        columnOrder: ['name', 'phone', 'due'],
+        density: 'spacious',
+        compactMode: false,
+      },
+      daybook: {
+        density: 'compact',
+        compactMode: true,
+      },
+    },
+  };
+  const hydratedTables = apiClient.hydrateTablePreferencesForEditor(loadedTablePrefs);
+  assert.deepEqual(hydratedTables.sales.columnOrder, ['invoice', 'due', 'paid', 'total', 'customer']);
+  assert.deepEqual(hydratedTables.customers.columnOrder, ['name', 'phone', 'due']);
+  assert.equal(hydratedTables.customers.density, 'spacious');
+  assert.equal(hydratedTables.customers.visibleColumns.due, false);
+  assert.equal(hydratedTables.daybook.compactMode, true);
+
+  // 2. Dashboard layout: preserve exact custom widget ordering ['dues', 'today-sales', 'cash'] at front
+  const loadedDash = [
+    { id: 'dues', visible: true },
+    { id: 'today-sales', visible: true },
+    { id: 'cash', visible: false },
+  ];
+  const hydratedDash = apiClient.hydrateDashboardLayoutForEditor(loadedDash);
+  assert.deepEqual(hydratedDash.slice(0, 3).map((w) => w.id), ['dues', 'today-sales', 'cash']);
+  assert.equal(hydratedDash[2].visible, false);
+
+  // 3. Business profile: preserve warranty, warrantyMonths, expiry, expiryDays
+  const loadedProf = {
+    version: 1,
+    businessCategory: 'Electronics & Mobile',
+    products: {
+      defaultUnit: 'Pcs',
+      allocation: 'FIFO',
+      serial: 'Required',
+      warranty: true,
+      warrantyMonths: 24,
+      expiry: true,
+      expiryDays: 45,
+      tileByDefault: false,
+    },
+  };
+  const hydratedProf = apiClient.hydrateBusinessProfileForEditor(loadedProf);
+  assert.equal(hydratedProf.warranty, true);
+  assert.equal(hydratedProf.warrantyMonths, 24);
+  assert.equal(hydratedProf.expiry, true);
+  assert.equal(hydratedProf.expiryDays, 45);
+});
+
+test('M14-W5 Rebuild-1 Hygiene #5: snake_case & kebab-case financial/delete keys and actions return 403 SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN', async () => {
+  const fx = await openSupportConfigFixture();
+  try {
+    const { sessionId } = await fx.createOwnerApprovedSession(fx.shopA.shopId, Date.now() - 5_000);
+    const liveTotp = await generateTotpCode(TEST_TOTP_SECRET, Date.now());
+
+    for (const snakeKey of [
+      'cash_session',
+      'tax_rate',
+      'delete_sale',
+      'opening_balance',
+      'vat_percent',
+      'gst_rate',
+      'inventory_adjust',
+      'invoice_journal',
+      'account_balance',
+      'staff-delete-window',
+    ]) {
+      const res = await callAdminApi(fx.baseEnv, fx.adminToken, '/api/platform/saas/support/config/update', {
+        body: {
+          shopId: fx.shopA.shopId,
+          sessionId,
+          configKey: snakeKey,
+          value: '0',
+          reason: `Testing snake_case financial/delete key ${snakeKey}`,
+          totpCode: liveTotp,
+        },
+      });
+      assert.equal(res.status, 403, `Expected 403 for ${snakeKey}`);
+      const json = await res.json();
+      assert.equal(
+        json.code,
+        'SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN',
+        `Expected SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN for "${snakeKey}", got ${json.code}`,
+      );
+    }
+
+    // Snake-case destructive action alongside allowlisted key MUST return 403 SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN
+    const snakeActionRes = await callAdminApi(fx.baseEnv, fx.adminToken, '/api/platform/saas/support/config/update', {
+      body: {
+        shopId: fx.shopA.shopId,
+        sessionId,
+        configKey: 'Theme',
+        value: 'dark',
+        action: 'delete_sale',
+        reason: 'Testing snake_case destructive action probe',
+        totpCode: liveTotp,
+      },
+    });
+    assert.equal(snakeActionRes.status, 403);
+    assert.equal((await snakeActionRes.json()).code, 'SUPPORT_FINANCIAL_OR_DELETE_FORBIDDEN');
+  } finally {
+    fx.close();
+  }
+});
