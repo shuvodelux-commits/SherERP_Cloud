@@ -3,216 +3,258 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SherERP Cloud · Platform sign-in</title>
+  <title>HisabIQ · Tenant Control Center sign-in</title>
   <link rel="stylesheet" href="/platform-auth.css">
   <script src="/platform-auth.js" defer></script>
 </head>
 <body>
-  <main class="login-card">
-    <header class="login-brand">SherERP Cloud</header>
-    <p id="status" role="status" aria-live="polite">Checking session…</p>
-
-    <section id="login" hidden>
-      <h1 tabindex="-1">Platform sign-in</h1>
-      <p>New device: sign in with your Google account and authenticator. This browser stays signed in for up to 15 days unless you sign out or revoke access.</p>
-      <button id="start-login" class="primary" type="button">Start sign-in</button>
-      <button id="start-recovery" class="secondary" type="button" hidden>Lost authenticator? Use a recovery code</button>
-      <button id="open-setup" class="secondary" type="button">Set up administrator</button>
-    </section>
-
-    <section id="setup" hidden>
-      <h1 tabindex="-1">Set up administrator</h1>
-      <form id="setup-form">
-        <label for="setup-ticket">Setup ticket</label>
-        <input id="setup-ticket" type="password" required minlength="64" maxlength="64" autocomplete="off" spellcheck="false">
-        <button class="primary" type="submit">Continue setup</button>
-      </form>
-      <button id="back-setup" class="secondary" type="button">Back to sign-in</button>
-    </section>
-
-    <section id="wizard" hidden>
-      <h1 tabindex="-1">Set up Super Admin</h1>
-      <form id="wizard-form">
-        <label for="wizard-email">Admin Gmail address</label>
-        <input id="wizard-email" type="email" required autocomplete="email">
-        <label for="wizard-code">One-time setup code</label>
-        <input id="wizard-code" type="password" required minlength="64" maxlength="64" autocomplete="off">
-        <button class="primary" type="submit">Connect with Google</button>
-      </form>
-    </section>
-
-    <section id="wizard-mfa" hidden>
-      <h1 tabindex="-1">Add your authenticator</h1>
-      <p>Scan this QR code in your authenticator or enter the setup key manually.</p>
-      <img id="wizard-qr" width="240" height="240" alt="Authenticator setup QR code">
-      <p><code id="wizard-key"></code></p>
-      <form id="wizard-mfa-form">
-        <label for="wizard-otp">Six-digit verification code</label>
-        <input id="wizard-otp" required inputmode="numeric" autocomplete="one-time-code"
-          pattern="[0-9]{6}" maxlength="6">
-        <button class="primary" type="submit">Activate Super Admin</button>
-      </form>
-      <button id="wizard-restart" class="secondary" type="button">Restart setup</button>
-    </section>
-
-    <section id="google" hidden>
-      <h1 tabindex="-1">Continue with Google</h1>
-      <div id="google-button"></div>
-      <button id="back-google" class="secondary" type="button">Cancel</button>
-    </section>
-
-    <section id="mfa" hidden>
-      <h1 tabindex="-1">Verify your sign-in</h1>
-      <form id="mfa-form">
-        <label for="auth-code">Authenticator code</label>
-        <input id="auth-code" type="text" inputmode="numeric" autocomplete="one-time-code"
-          pattern="[0-9]{6}" maxlength="6" required>
-        <button class="primary" type="submit">Verify and sign in</button>
-      </form>
-      <button id="open-recovery" class="secondary" type="button" hidden>Use a saved recovery code instead</button>
-      <button id="back-mfa" class="secondary" type="button">Cancel</button>
-    </section>
-
-    <section id="recovery-code" hidden>
-      <h1 tabindex="-1">Recover Super Admin access</h1>
-      <p>Use the approved Google account and one unused backup code saved before losing your authenticator. A code is consumed when replacement enrollment begins.</p>
-      <form id="recovery-code-form">
-        <label for="recovery-code-input">Saved recovery code</label>
-        <input id="recovery-code-input" type="text" required autocomplete="off"
-          spellcheck="false" maxlength="35" minlength="35"
-          placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx">
-        <button class="primary" type="submit">Set up replacement authenticator</button>
-      </form>
-      <button id="back-recovery-code" class="secondary" type="button">Cancel</button>
-    </section>
-
-    <section id="recovery-enroll" hidden>
-      <h1 tabindex="-1">Confirm your new authenticator</h1>
-      <p>Scan the replacement QR code. Finish verification before leaving this page.</p>
-      <img id="recovery-qr" width="240" height="240" alt="Replacement authenticator QR code">
-      <p><code id="recovery-key"></code></p>
-      <form id="recovery-confirm-form">
-        <label for="recovery-otp">Six-digit code from your new authenticator</label>
-        <input id="recovery-otp" required inputmode="numeric" autocomplete="one-time-code"
-          pattern="[0-9]{6}" maxlength="6">
-        <button class="primary" type="submit">Replace authenticator and sign in</button>
-      </form>
-      <p>After confirmation, save the newly generated backup codes. Older sessions and codes will be revoked.</p>
-    </section>
-
-    <section id="signed-in" hidden>
-      <h1 tabindex="-1">Signed in as Platform Super Admin</h1>
-      <section class="admin-overview" aria-labelledby="admin-overview-title">
-        <h2 id="admin-overview-title">Control Center overview</h2>
-        <div class="admin-overview-grid">
-          <div class="admin-overview-stat">
-            <span>Admin authentication</span>
-            <strong id="admin-auth-state">Active</strong>
-            <small>Trusted browser session · expires within 15 days</small>
-          </div>
-          <div class="admin-overview-stat">
-            <span>Business directory</span>
-            <strong id="admin-directory-count">—</strong>
-            <small id="admin-directory-status">Checking configuration…</small>
-          </div>
+  <div class="auth-shell">
+    <main class="login-card">
+      <header class="auth-brand">
+        <div aria-hidden="true" class="auth-ledger">
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span>
+          <i></i><i></i>
         </div>
-        <p id="admin-setup-status" class="admin-setup-status" role="status">Checking business setup…</p>
-      </section>
-      <details id="admin-recovery-settings" hidden>
-        <summary>Authenticator recovery and backup codes</summary>
-        <p>Create backup codes now, while you still have your authenticator. Save them offline, away from your phone. Generating new codes disables the previous set.</p>
-        <form id="admin-recovery-generate-form">
-          <label for="admin-recovery-otp">Current six-digit MFA code</label>
-          <input id="admin-recovery-otp" inputmode="numeric" autocomplete="one-time-code"
-            pattern="[0-9]{6}" maxlength="6" required>
-          <button class="secondary" type="submit">Generate 8 backup codes</button>
-        </form>
-        <section id="admin-recovery-codes" hidden>
-          <p>These codes are displayed only once. Store them securely; each code can be used only once.</p>
-          <label for="admin-recovery-codes-text">Your one-time recovery codes</label>
-          <textarea id="admin-recovery-codes-text" rows="9" readonly spellcheck="false"></textarea>
-          <button id="admin-recovery-copy" type="button" class="secondary">Copy backup codes</button>
-          <button id="admin-recovery-hide" type="button" class="secondary">I've saved these codes</button>
+        <div class="auth-brand-top">
+          <div class="login-brand">
+            <svg width="32" height="32" viewBox="0 0 40 40" role="img" aria-label="HisabIQ">
+              <rect width="40" height="40" rx="10" fill="#FFFFFF" />
+              <rect x="10.5" y="9.5" width="4.5" height="21" rx="1.4" fill="#0B1A2C" />
+              <rect x="25" y="17" width="4.5" height="13.5" rx="1.4" fill="#0B1A2C" />
+              <rect x="10.5" y="18.4" width="19" height="3.6" rx="1" fill="#0B1A2C" />
+              <rect x="15" y="25" width="10" height="1.6" rx="0.8" fill="#0B1A2C" opacity="0.55" />
+              <circle cx="27.25" cy="11.6" r="2.6" fill="#0D7C74" />
+            </svg>
+            <span>Hisab<span class="brand-iq">IQ</span></span>
+          </div>
+          <span class="auth-env-pill">Tenant Control Center</span>
+        </div>
+        <div class="auth-brand-copy">
+          <p lang="bn" class="auth-tagline">সহজ হিসাব,<br class="auth-desktop-break"> স্মার্ট কন্ট্রোল</p>
+          <p class="auth-brand-description">Manage shops, plans, manual payments, support consent and audit trails — in one calm workspace.</p>
+          <ul class="auth-trust-list" aria-label="Security safeguards">
+            <li>Google + TOTP MFA</li>
+            <li>15-day trusted browser</li>
+            <li>Audited support access</li>
+          </ul>
+        </div>
+      </header>
+
+      <div class="auth-form-panel">
+        <div class="auth-form-eyebrow">
+          <span class="auth-badge">Super Admin · Two-Factor</span>
+        </div>
+        <p id="status" role="status" aria-live="polite">Checking session…</p>
+
+        <section id="login" data-auth-panel hidden>
+          <h1 tabindex="-1">Platform sign-in</h1>
+          <p>New device: sign in with your Google account and authenticator. This browser stays signed in for up to 15 days unless you sign out or revoke access.</p>
+          <button id="start-login" class="primary" type="button">Start sign-in</button>
+          <button id="start-recovery" class="secondary" type="button" hidden>Lost authenticator? Use a recovery code</button>
+          <button id="open-setup" class="secondary" type="button">Set up administrator</button>
         </section>
-      </details>
-      <form id="business-form" hidden>
-        <label for="business-name">Business name</label>
-        <input id="business-name" type="text" required maxlength="120" autocomplete="off">
-        <label id="business-owner-email-label" for="business-owner-email" hidden>Owner Gmail</label>
-        <input id="business-owner-email" type="email" maxlength="74" autocomplete="email" hidden>
-        <button class="primary" type="submit">Create business</button>
-        <p id="business-receipt" role="status" aria-live="polite" hidden></p>
-        <button id="resume-business" class="secondary" type="button" hidden>Resume setup</button>
-      </form>
-      <details id="business-roster" hidden open>
-        <summary>Recent businesses (up to 50)</summary>
-        <div class="business-roster-counts" aria-label="Setup counts for recently listed businesses">
-          <p><strong id="business-recent-count">0</strong><span>Recent (up to 50)</span></p>
-          <p><strong id="business-ready-count">0</strong><span>Setup ready</span></p>
-          <p><strong id="business-pending-count">0</strong><span>Needs setup</span></p>
-        </div>
-        <div class="business-roster-tools">
-          <div>
-            <label for="business-search">Search recent businesses</label>
-            <input id="business-search" type="search" maxlength="120" autocomplete="off"
-              spellcheck="false" placeholder="Business or Owner Gmail">
-          </div>
-          <div>
-            <label for="business-status-filter">Setup status filter</label>
-            <select id="business-status-filter">
-              <option value="all">All setup states</option>
-              <option value="ready">Setup ready</option>
-              <option value="pending">Needs setup</option>
-            </select>
-          </div>
-        </div>
-        <p id="business-filter-summary" role="status" aria-live="polite"></p>
-        <p id="business-roster-status" role="status" aria-live="polite"></p>
-        <ul id="business-roster-list"></ul>
-        <p id="business-support-note" class="business-support-note">Support access is disabled. Setup ready does not mean financial ERP operations are enabled.</p>
-      </details>
-      <section id="support-mode" class="support-mode" aria-labelledby="support-title" hidden>
-        <h2 id="support-title" tabindex="-1">Visit Shop for Support</h2>
-        <p id="support-selected"></p>
-        <p>Audited, read-only shop setup diagnostics. Your Super Admin identity stays separate from the Owner account. Access expires after five minutes; no sales, balances or financial changes are permitted.</p>
-        <form id="support-form">
-          <label for="support-reason">Reason for read-only support</label>
-          <input id="support-reason" type="text" autocomplete="off" spellcheck="false"
-            required minlength="12" maxlength="180" placeholder="What are you investigating?">
-          <button id="support-start" class="primary" type="submit">Start read-only support</button>
-        </form>
-        <p id="support-status" role="status" aria-live="polite"></p>
-        <div id="support-diagnostics" hidden>
-          <p id="support-categories"></p>
-          <p id="support-units"></p>
-        </div>
-        <a id="support-open-erp" class="support-erp-open" href="/support/erp" target="_blank" rel="noopener noreferrer" hidden>Open actual Shop ERP · Read only</a>
-        <button id="support-end" class="secondary" type="button" hidden>End support</button>
-        <button id="support-close" class="secondary" type="button">Close panel</button>
-      </section>
-      <form id="owner-invitation-form" hidden>
-        <h2>Invite the first Owner</h2>
-        <p id="owner-invitation-shop"></p>
-        <label for="owner-google-subject">Verified Google account ID</label>
-        <input id="owner-google-subject" type="text" required maxlength="255" autocomplete="off" spellcheck="false">
-        <button class="primary" type="submit">Invite Owner</button>
-        <div id="owner-invitation-result" hidden>
-          <p>Share this code privately with the intended Owner. It expires in 10 minutes.</p>
-          <label for="owner-invitation-code">Owner invitation code</label>
-          <input id="owner-invitation-code" type="text" readonly autocomplete="off" spellcheck="false">
-        </div>
-      </form>
-      <form id="owner-gmail-form" hidden>
-        <h2>Approve the first Owner</h2>
-        <p id="owner-gmail-shop"></p>
-        <label for="owner-gmail-address">Owner Gmail address</label>
-        <input id="owner-gmail-address" type="email" required maxlength="74" autocomplete="off">
-        <button class="primary" type="submit">Approve Owner</button>
-      </form>
-      <button id="sign-out" class="primary" type="button">Sign out</button>
-    </section>
 
-    <noscript><p>Enable JavaScript to sign in.</p></noscript>
-  </main>
+        <section id="setup" data-auth-panel hidden>
+          <h1 tabindex="-1">Set up administrator</h1>
+          <form id="setup-form">
+            <label for="setup-ticket">Setup ticket</label>
+            <input id="setup-ticket" type="password" required minlength="64" maxlength="64" autocomplete="off" spellcheck="false">
+            <button class="primary" type="submit">Continue setup</button>
+          </form>
+          <button id="back-setup" class="secondary" type="button">Back to sign-in</button>
+        </section>
+
+        <section id="wizard" data-auth-panel hidden>
+          <h1 tabindex="-1">Set up Super Admin</h1>
+          <form id="wizard-form">
+            <label for="wizard-email">Admin Gmail address</label>
+            <input id="wizard-email" type="email" required autocomplete="email">
+            <label for="wizard-code">One-time setup code</label>
+            <input id="wizard-code" type="password" required minlength="64" maxlength="64" autocomplete="off">
+            <button class="primary" type="submit">Connect with Google</button>
+          </form>
+        </section>
+
+        <section id="wizard-mfa" data-auth-panel hidden>
+          <h1 tabindex="-1">Add your authenticator</h1>
+          <p>Scan this QR code in your authenticator or enter the setup key manually.</p>
+          <img id="wizard-qr" width="240" height="240" alt="Authenticator setup QR code">
+          <p><code id="wizard-key"></code></p>
+          <form id="wizard-mfa-form">
+            <label for="wizard-otp">Six-digit verification code</label>
+            <input id="wizard-otp" required inputmode="numeric" autocomplete="one-time-code"
+              pattern="[0-9]{6}" maxlength="6">
+            <button class="primary" type="submit">Activate Super Admin</button>
+          </form>
+          <button id="wizard-restart" class="secondary" type="button">Restart setup</button>
+        </section>
+
+        <section id="google" data-auth-panel hidden>
+          <h1 tabindex="-1">Continue with Google</h1>
+          <p class="auth-step-hint">Verify your authorized administrator Google account to proceed to two-factor verification.</p>
+          <div id="google-button"></div>
+          <button id="back-google" class="secondary" type="button">Cancel</button>
+        </section>
+
+        <section id="mfa" data-auth-panel hidden>
+          <h1 tabindex="-1">Verify your sign-in</h1>
+          <p class="auth-step-hint">Enter the 6-digit code from your authenticator app.</p>
+          <form id="mfa-form">
+            <label for="auth-code">Authenticator code</label>
+            <input id="auth-code" type="text" inputmode="numeric" autocomplete="one-time-code"
+              pattern="[0-9]{6}" maxlength="6" placeholder="000000" required>
+            <button class="primary" type="submit">Verify and sign in</button>
+          </form>
+          <button id="open-recovery" class="secondary" type="button" hidden>Use a saved recovery code instead</button>
+          <button id="back-mfa" class="secondary" type="button">Cancel</button>
+        </section>
+
+        <section id="recovery-code" data-auth-panel hidden>
+          <h1 tabindex="-1">Recover Super Admin access</h1>
+          <p>Use the approved Google account and one unused backup code saved before losing your authenticator. A code is consumed when replacement enrollment begins.</p>
+          <form id="recovery-code-form">
+            <label for="recovery-code-input">Saved recovery code</label>
+            <input id="recovery-code-input" type="text" required autocomplete="off"
+              spellcheck="false" maxlength="35" minlength="35"
+              placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx-xxxxxxxx">
+            <button class="primary" type="submit">Set up replacement authenticator</button>
+          </form>
+          <button id="back-recovery-code" class="secondary" type="button">Cancel</button>
+        </section>
+
+        <section id="recovery-enroll" data-auth-panel hidden>
+          <h1 tabindex="-1">Confirm your new authenticator</h1>
+          <p>Scan the replacement QR code. Finish verification before leaving this page.</p>
+          <img id="recovery-qr" width="240" height="240" alt="Replacement authenticator QR code">
+          <p><code id="recovery-key"></code></p>
+          <form id="recovery-confirm-form">
+            <label for="recovery-otp">Six-digit code from your new authenticator</label>
+            <input id="recovery-otp" required inputmode="numeric" autocomplete="one-time-code"
+              pattern="[0-9]{6}" maxlength="6" placeholder="000000">
+            <button class="primary" type="submit">Replace authenticator and sign in</button>
+          </form>
+          <p>After confirmation, save the newly generated backup codes. Older sessions and codes will be revoked.</p>
+        </section>
+
+        <section id="signed-in" data-auth-panel hidden>
+          <h1 tabindex="-1">Signed in as Platform Super Admin</h1>
+          <a id="open-control-center" class="primary control-center-cta" href="/control" hidden>Open HisabIQ Control Center</a>
+          <section class="admin-overview" aria-labelledby="admin-overview-title">
+            <h2 id="admin-overview-title">Control Center overview</h2>
+            <div class="admin-overview-grid">
+              <div class="admin-overview-stat">
+                <span>Admin authentication</span>
+                <strong id="admin-auth-state">Active</strong>
+                <small>Trusted browser session · expires within 15 days</small>
+              </div>
+              <div class="admin-overview-stat">
+                <span>Business directory</span>
+                <strong id="admin-directory-count">—</strong>
+                <small id="admin-directory-status">Checking configuration…</small>
+              </div>
+            </div>
+            <p id="admin-setup-status" class="admin-setup-status" role="status">Checking business setup…</p>
+          </section>
+          <details id="admin-recovery-settings" hidden>
+            <summary>Authenticator recovery and backup codes</summary>
+            <p>Create backup codes now, while you still have your authenticator. Save them offline, away from your phone. Generating new codes disables the previous set.</p>
+            <form id="admin-recovery-generate-form">
+              <label for="admin-recovery-otp">Current six-digit MFA code</label>
+              <input id="admin-recovery-otp" inputmode="numeric" autocomplete="one-time-code"
+                pattern="[0-9]{6}" maxlength="6" required>
+              <button class="secondary" type="submit">Generate 8 backup codes</button>
+            </form>
+            <section id="admin-recovery-codes" hidden>
+              <p>These codes are displayed only once. Store them securely; each code can be used only once.</p>
+              <label for="admin-recovery-codes-text">Your one-time recovery codes</label>
+              <textarea id="admin-recovery-codes-text" rows="9" readonly spellcheck="false"></textarea>
+              <button id="admin-recovery-copy" type="button" class="secondary">Copy backup codes</button>
+              <button id="admin-recovery-hide" type="button" class="secondary">I've saved these codes</button>
+            </section>
+          </details>
+          <form id="business-form" hidden>
+            <label for="business-name">Business name</label>
+            <input id="business-name" type="text" required maxlength="120" autocomplete="off">
+            <label id="business-owner-email-label" for="business-owner-email" hidden>Owner Gmail</label>
+            <input id="business-owner-email" type="email" maxlength="74" autocomplete="email" hidden>
+            <button class="primary" type="submit">Create business</button>
+            <p id="business-receipt" role="status" aria-live="polite" hidden></p>
+            <button id="resume-business" class="secondary" type="button" hidden>Resume setup</button>
+          </form>
+          <details id="business-roster" hidden open>
+            <summary>Recent businesses (up to 50)</summary>
+            <div class="business-roster-counts" aria-label="Setup counts for recently listed businesses">
+              <p><strong id="business-recent-count">0</strong><span>Recent (up to 50)</span></p>
+              <p><strong id="business-ready-count">0</strong><span>Setup ready</span></p>
+              <p><strong id="business-pending-count">0</strong><span>Needs setup</span></p>
+            </div>
+            <div class="business-roster-tools">
+              <div>
+                <label for="business-search">Search recent businesses</label>
+                <input id="business-search" type="search" maxlength="120" autocomplete="off"
+                  spellcheck="false" placeholder="Business or Owner Gmail">
+              </div>
+              <div>
+                <label for="business-status-filter">Setup status filter</label>
+                <select id="business-status-filter">
+                  <option value="all">All setup states</option>
+                  <option value="ready">Setup ready</option>
+                  <option value="pending">Needs setup</option>
+                </select>
+              </div>
+            </div>
+            <p id="business-filter-summary" role="status" aria-live="polite"></p>
+            <p id="business-roster-status" role="status" aria-live="polite"></p>
+            <ul id="business-roster-list"></ul>
+            <p id="business-support-note" class="business-support-note">Support access is disabled. Setup ready does not mean financial ERP operations are enabled.</p>
+          </details>
+          <section id="support-mode" class="support-mode" aria-labelledby="support-title" hidden>
+            <h2 id="support-title" tabindex="-1">Visit Shop for Support</h2>
+            <p id="support-selected"></p>
+            <p>Audited, read-only shop setup diagnostics. Your Super Admin identity stays separate from the Owner account. Access expires after five minutes; no sales, balances or financial changes are permitted.</p>
+            <form id="support-form">
+              <label for="support-reason">Reason for read-only support</label>
+              <input id="support-reason" type="text" autocomplete="off" spellcheck="false"
+                required minlength="12" maxlength="180" placeholder="What are you investigating?">
+              <button id="support-start" class="primary" type="submit">Start read-only support</button>
+            </form>
+            <p id="support-status" role="status" aria-live="polite"></p>
+            <div id="support-diagnostics" hidden>
+              <p id="support-categories"></p>
+              <p id="support-units"></p>
+            </div>
+            <a id="support-open-erp" class="support-erp-open" href="/support/erp" target="_blank" rel="noopener noreferrer" hidden>Open actual Shop ERP · Read only</a>
+            <button id="support-end" class="secondary" type="button" hidden>End support</button>
+            <button id="support-close" class="secondary" type="button">Close panel</button>
+          </section>
+          <form id="owner-invitation-form" hidden>
+            <h2>Invite the first Owner</h2>
+            <p id="owner-invitation-shop"></p>
+            <label for="owner-google-subject">Verified Google account ID</label>
+            <input id="owner-google-subject" type="text" required maxlength="255" autocomplete="off" spellcheck="false">
+            <button class="primary" type="submit">Invite Owner</button>
+            <div id="owner-invitation-result" hidden>
+              <p>Share this code privately with the intended Owner. It expires in 10 minutes.</p>
+              <label for="owner-invitation-code">Owner invitation code</label>
+              <input id="owner-invitation-code" type="text" readonly autocomplete="off" spellcheck="false">
+            </div>
+          </form>
+          <form id="owner-gmail-form" hidden>
+            <h2>Approve the first Owner</h2>
+            <p id="owner-gmail-shop"></p>
+            <label for="owner-gmail-address">Owner Gmail address</label>
+            <input id="owner-gmail-address" type="email" required maxlength="74" autocomplete="off">
+            <button class="primary" type="submit">Approve Owner</button>
+          </form>
+          <button id="sign-out" class="secondary" type="button">Sign out</button>
+        </section>
+
+        <noscript><p>Enable JavaScript to sign in.</p></noscript>
+      </div>
+    </main>
+  </div>
 </body>
 </html>
