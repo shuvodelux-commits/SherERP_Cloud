@@ -13,7 +13,7 @@ export function SubscriptionLifecycleBanner() {
   const { text } = useUiCopy();
   const { isPreview, isOwner, unavailable, data } = useTenantPortal();
 
-  if (isPreview || !isOwner || unavailable || !data) return null;
+  if (isPreview || !isOwner || unavailable || !data?.subscription || !data?.shop) return null;
 
   const { subscription, shop } = data;
   const status = subscription.effectiveStatus;

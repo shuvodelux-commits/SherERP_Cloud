@@ -29,6 +29,21 @@ const TenantPortalCtx = createContext<TenantPortalContextValue>({
   refreshPortal: async () => {},
 });
 
+function isValidPortalData(value: unknown): value is OwnerPortalSubscriptionData {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  const sub = candidate.subscription as Record<string, unknown> | undefined;
+  const shop = candidate.shop as Record<string, unknown> | undefined;
+  return Boolean(
+    sub &&
+      typeof sub === 'object' &&
+      typeof sub.effectiveStatus === 'string' &&
+      shop &&
+      typeof shop === 'object' &&
+      typeof shop.shopId === 'string',
+  );
+}
+
 export function TenantPortalProvider({ children }: { children: React.ReactNode }) {
   const { mode, snapshot } = useSession();
   const { state } = useTenantSettings();
@@ -64,11 +79,11 @@ export function TenantPortalProvider({ children }: { children: React.ReactNode }
     setError('');
     try {
       const res = await fetchOwnerPortalSubscription();
-      if (res.ok && res.data) {
+      if (res.ok && isValidPortalData(res.data)) {
         setData(res.data);
         setUnavailable(false);
         setStaffDenied(false);
-      } else if (res.status === 404) {
+      } else if (res.ok || res.status === 404) {
         setUnavailable(true);
         setData(null);
       } else if (res.status === 403) {

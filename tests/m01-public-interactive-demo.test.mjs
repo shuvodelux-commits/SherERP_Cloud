@@ -491,7 +491,7 @@ test('App.tsx, Sidebar, TopBar & DemoModeBanner enforce locked single-category U
   assert.match(appSrc, /import \{ DemoModeBanner \} from '\.\/components\/layout\/DemoModeBanner';/);
   assert.match(appSrc, /integrationMode === 'preview' && <DemoModeBanner \/>/);
   assert.match(appSrc, /readLockedDemoSessionFromMeta/);
-  assert.match(appSrc, /path="\/saas" element=\{isLockedDemo \? <Navigate/);
+  assert.doesNotMatch(appSrc, /path="\/saas"/, 'Admin /saas routes must not be mounted in merchant App.tsx');
   assert.match(appSrc, /path="\/design-system" element=\{<Navigate to="\/app\/dashboard" replace \/>\}/);
   assert.doesNotMatch(appSrc, /BrandGuide/, 'Brand Guide must not be mounted in demo or main ERP');
 
