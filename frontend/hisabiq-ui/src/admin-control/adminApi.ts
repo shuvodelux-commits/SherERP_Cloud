@@ -819,6 +819,70 @@ export function fetchSaasSupportSessions(
   }>('/api/platform/saas/support/sessions/list', 'POST', filter, opts);
 }
 
+export interface SupportSafeConfigReadResponse {
+  readonly status: string;
+  readonly shopId: string;
+  readonly sessionId: string;
+  readonly accessMode: 'OWNER_APPROVED' | 'SUPER_ADMIN_TOTP_OVERRIDE';
+  readonly ownerVisible: boolean;
+  readonly premiumInvoiceUnlocked: boolean;
+  readonly allowedKeys: string[];
+  readonly allowedTableIds: string[];
+  readonly configs: Record<string, unknown>;
+}
+
+export interface SupportSafeConfigUpdateResponse {
+  readonly status: string;
+  readonly shopId: string;
+  readonly sessionId: string;
+  readonly configKey: string;
+  readonly value: unknown;
+  readonly auditId: string;
+  readonly accessMode: 'OWNER_APPROVED' | 'SUPER_ADMIN_TOTP_OVERRIDE';
+  readonly ownerVisible: boolean;
+}
+
+export function readSupportSafeConfig(
+  shopId: string,
+  sessionId: string,
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<SupportSafeConfigReadResponse>(
+    '/api/platform/saas/support/config/read',
+    'POST',
+    { shopId, sessionId },
+    opts,
+  );
+}
+
+export function updateSupportSafeConfig(
+  payload: {
+    shopId: string;
+    sessionId: string;
+    configKey: string;
+    value: unknown;
+    reason: string;
+    totpCode: string;
+    operationId?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<SupportSafeConfigUpdateResponse>(
+    '/api/platform/saas/support/config/update',
+    'POST',
+    {
+      shopId: payload.shopId,
+      sessionId: payload.sessionId,
+      configKey: payload.configKey,
+      value: payload.value,
+      reason: payload.reason,
+      totpCode: payload.totpCode,
+      operationId: payload.operationId ?? crypto.randomUUID(),
+    },
+    opts,
+  );
+}
+
 export function formatBdtMinor(minor: number | null | undefined): string {
   const value = Number(minor ?? 0) / 100;
   return `৳${value.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
