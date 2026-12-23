@@ -1,11 +1,12 @@
 /**
- * M14-W1: Protected Super Admin Unified SaaS Control Center HTTP Routes
+ * M14-W1 / M14-W7: Protected Unified SaaS Control Center HTTP Routes
  * (`/api/platform/saas/*`).
  *
  * Security invariants:
  * - Flag-gated behind `PLATFORM_SAAS_CONTROL_ENABLED === 'true'` (`404` when off).
- * - Every route enforces `limitIngress`, `limitBody` (on POST), and live TOTP-verified
- *   Super Admin session cookie (`__Host-shererp-platform-session`) verified in `CONTROL_DB`.
+ * - Every route enforces `limitIngress`, `limitBody` (on POST), live session cookie
+ *   (`__Host-shererp-platform-session`) verified in `CONTROL_DB`, and KISS 5-role RBAC
+ *   when `PLATFORM_STAFF_AUTH_ENABLED === 'true'`.
  * - Zero URL query string parsing (unfiltered GET only for `/reports/summary` and `/settings`;
  *   all filtered reads and writes use `POST` JSON).
  * - Strict field allowlisting on every route: NEVER spread raw request JSON and NEVER
@@ -19,6 +20,7 @@ import type {
   PlatformAdminRouteInstallerDeps,
 } from '../types/worker-env.js';
 import { PLATFORM_SESSION_COOKIE } from './m03-platform-signup-admin-routes.ts';
+import { requireRolePermission } from './m14-platform-team-routes.ts';
 import {
   adjustSaasSmsCredits,
   createSaasInvoice,
@@ -91,8 +93,30 @@ export function registerPlatformSaasRoutes(
 
   const enabled = (c: HonoRouteContextLike): boolean =>
     c.env?.PLATFORM_SAAS_CONTROL_ENABLED === 'true';
+  const staffAuthEnabled = (c: HonoRouteContextLike): boolean =>
+    (c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)
+      ?.PLATFORM_STAFF_AUTH_ENABLED === 'true';
   const readToken = (c: HonoRouteContextLike): string | undefined =>
     getCookie(c as Parameters<typeof getCookie>[0], sessionCookie);
+
+  async function authorize(
+    c: HonoRouteContextLike,
+    permission: string,
+  ): Promise<{ readonly ok: true; readonly tokenArg: unknown } | { readonly ok: false; readonly res: Response }> {
+    const token = readToken(c);
+    if (!staffAuthEnabled(c)) {
+      return { ok: true, tokenArg: token };
+    }
+    const check = await requireRolePermission(c.env?.CONTROL_DB, token, true, permission);
+    if (!check.ok) {
+      c.header('Cache-Control', 'no-store');
+      return {
+        ok: false,
+        res: c.json({ error: check.message, code: check.code }, check.status),
+      };
+    }
+    return { ok: true, tokenArg: { token, allowStaff: true } };
+  }
 
   async function readJson(c: HonoRouteContextLike): Promise<Record<string, unknown> | null> {
     if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
@@ -159,17 +183,21 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/inbox', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'saas.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await getSaasInbox(c.env?.CONTROL_DB, readToken(c), { nowMs: Date.now() });
+    const res = await getSaasInbox(c.env?.CONTROL_DB, auth.tokenArg, { nowMs: Date.now() });
     return respond(c, res);
   });
 
   app.post('/api/platform/saas/shops/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'shops.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasShops(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasShops(c.env?.CONTROL_DB, auth.tokenArg, {
       search: body.search,
       statusFilter: body.statusFilter,
       limit: body.limit,
@@ -179,9 +207,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/shops/detail', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'shops.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await getSaasShopDetail(c.env?.CONTROL_DB, readToken(c), {
+    const res = await getSaasShopDetail(c.env?.CONTROL_DB, auth.tokenArg, {
       shopId: body.shopId,
       nowMs: Date.now(),
     });
@@ -190,9 +220,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/subscriptions/update', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'subscriptions.manage');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await updateSaasSubscription(c.env?.CONTROL_DB, readToken(c), {
+    const res = await updateSaasSubscription(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       planCode: body.planCode,
@@ -211,9 +243,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/catalog/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'catalog.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasCatalog(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasCatalog(c.env?.CONTROL_DB, auth.tokenArg, {
       includeArchived: body.includeArchived,
     });
     return respond(c, res);
@@ -221,9 +255,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/catalog/upsert', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'catalog.manage');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await upsertSaasCatalogItem(c.env?.CONTROL_DB, readToken(c), {
+    const res = await upsertSaasCatalogItem(c.env?.CONTROL_DB, auth.tokenArg, {
       entity: body.entity,
       code: body.code,
       name: body.name,
@@ -246,9 +282,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/invoices/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'billing.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasInvoices(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasInvoices(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       status: body.status,
@@ -259,9 +297,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/invoices/create', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'invoices.manage');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await createSaasInvoice(c.env?.CONTROL_DB, readToken(c), {
+    const res = await createSaasInvoice(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       kind: body.kind,
@@ -281,9 +321,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/payments/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'billing.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasPayments(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasPayments(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       invoiceId: body.invoiceId,
@@ -295,9 +337,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/payments/verify', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'payments.verify');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await verifySaasPayment(c.env?.CONTROL_DB, readToken(c), {
+    const res = await verifySaasPayment(c.env?.CONTROL_DB, auth.tokenArg, {
       paymentId: body.paymentId,
       decision: body.decision,
       rejectionReason: body.rejectionReason,
@@ -308,9 +352,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/refunds/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'billing.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasRefunds(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasRefunds(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       paymentId: body.paymentId,
@@ -322,9 +368,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/refunds/create', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'refunds.manage');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await createSaasRefund(c.env?.CONTROL_DB, readToken(c), {
+    const res = await createSaasRefund(c.env?.CONTROL_DB, auth.tokenArg, {
       paymentId: body.paymentId,
       amountMinor: body.amountMinor,
       method: body.method,
@@ -337,9 +385,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/refunds/process', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'refunds.manage');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await processSaasRefund(c.env?.CONTROL_DB, readToken(c), {
+    const res = await processSaasRefund(c.env?.CONTROL_DB, auth.tokenArg, {
       refundId: body.refundId,
       decision: body.decision,
       note: body.note,
@@ -350,9 +400,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/sms/ledger', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'sms.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasSmsLedger(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasSmsLedger(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       limit: body.limit,
@@ -362,9 +414,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/sms/adjust', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'sms.ledger');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await adjustSaasSmsCredits(c.env?.CONTROL_DB, readToken(c), {
+    const res = await adjustSaasSmsCredits(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       deltaCredits: body.deltaCredits,
@@ -379,15 +433,19 @@ export function registerPlatformSaasRoutes(
 
   app.get('/api/platform/saas/reports/summary', limitIngress, async (c) => {
     if (!enabled(c)) return c.notFound();
-    const res = await getSaasReportsSummary(c.env?.CONTROL_DB, readToken(c));
+    const auth = await authorize(c, 'reports.read');
+    if (!auth.ok) return auth.res;
+    const res = await getSaasReportsSummary(c.env?.CONTROL_DB, auth.tokenArg);
     return respond(c, res);
   });
 
   app.post('/api/platform/saas/audit/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'audit.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasAuditLog(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasAuditLog(c.env?.CONTROL_DB, auth.tokenArg, {
       ownerAccountId: body.ownerAccountId,
       shopId: body.shopId,
       action: body.action,
@@ -399,15 +457,19 @@ export function registerPlatformSaasRoutes(
 
   app.get('/api/platform/saas/settings', limitIngress, async (c) => {
     if (!enabled(c)) return c.notFound();
-    const res = await getSaasSettings(c.env?.CONTROL_DB, readToken(c));
+    const auth = await authorize(c, 'settings.read');
+    if (!auth.ok) return auth.res;
+    const res = await getSaasSettings(c.env?.CONTROL_DB, auth.tokenArg);
     return respond(c, res);
   });
 
   app.post('/api/platform/saas/settings/update', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'settings.manage');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await updateSaasSettings(c.env?.CONTROL_DB, readToken(c), {
+    const res = await updateSaasSettings(c.env?.CONTROL_DB, auth.tokenArg, {
       settings: body.settings,
       nowMs: Date.now(),
     });
@@ -416,9 +478,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/support/requests/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'support.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasSupportRequests(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasSupportRequests(c.env?.CONTROL_DB, auth.tokenArg, {
       shopId: body.shopId,
       status: body.status,
       limit: body.limit,
@@ -429,9 +493,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/support/requests/create', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'support.request');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await createSaasSupportRequest(c.env?.CONTROL_DB, readToken(c), {
+    const res = await createSaasSupportRequest(c.env?.CONTROL_DB, auth.tokenArg, {
       shopId: body.shopId,
       reason: body.reason,
       nowMs: Date.now(),
@@ -443,7 +509,10 @@ export function registerPlatformSaasRoutes(
     if (!enabled(c)) return c.notFound();
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await startSaasSupportSession(c.env?.CONTROL_DB, readToken(c), {
+    const perm = body.overrideMode === true ? 'support.override' : 'support.request';
+    const auth = await authorize(c, perm);
+    if (!auth.ok) return auth.res;
+    const res = await startSaasSupportSession(c.env?.CONTROL_DB, auth.tokenArg, {
       shopId: body.shopId,
       requestId: body.requestId,
       overrideMode: body.overrideMode,
@@ -457,9 +526,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/support/sessions/extend', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'support.request');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await extendSaasSupportSession(c.env?.CONTROL_DB, readToken(c), {
+    const res = await extendSaasSupportSession(c.env?.CONTROL_DB, auth.tokenArg, {
       sessionId: body.sessionId,
       addMinutes: body.addMinutes,
       nowMs: Date.now(),
@@ -469,9 +540,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/support/sessions/end', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'support.request');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await endSaasSupportSession(c.env?.CONTROL_DB, readToken(c), {
+    const res = await endSaasSupportSession(c.env?.CONTROL_DB, auth.tokenArg, {
       sessionId: body.sessionId,
       reason: body.reason,
       nowMs: Date.now(),
@@ -481,9 +554,11 @@ export function registerPlatformSaasRoutes(
 
   app.post('/api/platform/saas/support/sessions/list', limitIngress, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'support.read');
+    if (!auth.ok) return auth.res;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
-    const res = await listSaasSupportSessions(c.env?.CONTROL_DB, readToken(c), {
+    const res = await listSaasSupportSessions(c.env?.CONTROL_DB, auth.tokenArg, {
       shopId: body.shopId,
       activeOnly: body.activeOnly,
       limit: body.limit,

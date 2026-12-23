@@ -465,6 +465,13 @@ function startMockControlServer(state) {
             },
             meta: {},
           });
+        case '/api/platform/saas/team/list':
+          return json(200, {
+            status: 'ok',
+            staff: [],
+            rootSuperAdminEnabled: true,
+            activeSuperAdminCount: 1,
+          });
         default:
           return json(404, { error: `Unhandled mock route: ${url.pathname}` });
       }
@@ -564,10 +571,9 @@ test('M14-W3 Playwright Chromium: hardened CSP zero-error render, live flows/mod
     'Expected TOTP emergency override API call',
   );
 
-  // 7. Verify remaining W7 Coming Soon page renders cleanly with zero fake seed data
-  // (W6 secondary ops routes like /saas/tickets are now live Control D1 modules.)
+  // 7. Verify Team & Roles route (now live in M14-W7) renders cleanly without JS/CSP errors
   await page.click('a[href="#/saas/team"]');
-  await page.waitForSelector('text=Coming in M14-W7');
+  await page.waitForSelector('[data-team-roles-page]');
 
   // 8. Responsive sweep across 1024 / 768 / 390 / 320px (Light + Dark) with strict zero-overflow check
   await page.click('a[href="#/saas/tenants"]');

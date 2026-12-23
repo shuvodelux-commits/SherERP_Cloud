@@ -14,7 +14,6 @@ import {
 } from './pages/CommercePages';
 import {
   AuditLogPage,
-  ComingSoonPage,
   PlatformReportsPage,
   PlatformSettingsPage,
   SupportAccessQueuePage,
@@ -26,6 +25,7 @@ import {
   ServicesPage,
   TicketsPage,
 } from './pages/SecondaryOpsPages';
+import { TeamRolesPage } from './pages/TeamRolesPage';
 
 export function AdminControlApp() {
   return (
@@ -57,18 +57,9 @@ export function AdminControlApp() {
           <Route path="data-requests" element={<DataRequestsPage />} />
           <Route path="knowledge" element={<KnowledgeBasePage />} />
           <Route path="announcements" element={<AnnouncementsPage />} />
-          <Route
-            path="team"
-            element={
-              <ComingSoonPage
-                title="Team & roles"
-                bn="টিম ও রোল"
-                wave="M14-W7"
-                issue="#1182"
-                summary="Multi-staff Super Admin & operator RBAC with individual Google + TOTP sessions (migration 0021)."
-              />
-            }
-          />
+
+          {/* M14-W7 Live Multi-Staff Team & Roles (backed by Control D1 migration 0021) */}
+          <Route path="team" element={<TeamRolesPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/saas/home" replace />} />
       </Routes>

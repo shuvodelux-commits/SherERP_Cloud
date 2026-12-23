@@ -19,6 +19,10 @@ import type {
   D1QueryResultLike,
 } from '../types/worker-env.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.ts';
+import {
+  CURRENT_PLATFORM_STAFF_FROM,
+  resolvePlatformAdminPrincipal,
+} from '../auth/platform-staff-auth.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import {
   ADDON_KINDS,
@@ -61,6 +65,14 @@ import {
 export interface SaasAdminIdentity {
   readonly subject: string;
   readonly sessionHash: string;
+  readonly isStaff?: boolean;
+  readonly fromSql: string;
+  readonly existsSql: string;
+}
+
+export interface SaasAdminSessionInput {
+  readonly token: unknown;
+  readonly allowStaff?: boolean;
 }
 
 interface AdminSubjectRow {
@@ -216,19 +228,47 @@ interface ShopListRow {
 }
 
 const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
+const STAFF_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_STAFF_FROM})`;
 
 export async function requirePlatformSaasAdmin(
   db: D1DatabaseLike | null | undefined,
   sessionToken: unknown,
 ): Promise<SaasAdminIdentity | null> {
   if (typeof db?.prepare !== 'function') return null;
-  const hash = await hashOpaqueSessionToken(sessionToken);
+  let rawToken: unknown = sessionToken;
+  let allowStaff = false;
+  if (sessionToken && typeof sessionToken === 'object' && 'token' in sessionToken) {
+    const wrapped = sessionToken as SaasAdminSessionInput;
+    rawToken = wrapped.token;
+    allowStaff = wrapped.allowStaff === true;
+  }
+  if (allowStaff) {
+    const principal = await resolvePlatformAdminPrincipal(db, rawToken, true);
+    if (!principal) return null;
+    const isStaff = !principal.isRootSuperAdmin;
+    return {
+      subject: principal.subject,
+      sessionHash: principal.sessionHash,
+      isStaff,
+      fromSql: isStaff ? CURRENT_PLATFORM_STAFF_FROM : CURRENT_PLATFORM_ADMIN_FROM,
+      existsSql: isStaff ? STAFF_EXISTS_SQL : ADMIN_EXISTS_SQL,
+    };
+  }
+  const hash = await hashOpaqueSessionToken(rawToken);
   if (!hash) return null;
   const row = await db
     .prepare(`SELECT f.subject ${CURRENT_PLATFORM_ADMIN_FROM}`)
     .bind(hash)
     .first<AdminSubjectRow>();
-  return row?.subject ? { subject: row.subject, sessionHash: hash } : null;
+  return row?.subject
+    ? {
+        subject: row.subject,
+        sessionHash: hash,
+        isStaff: false,
+        fromSql: CURRENT_PLATFORM_ADMIN_FROM,
+        existsSql: ADMIN_EXISTS_SQL,
+      }
+    : null;
 }
 
 function mapInvoiceRow(row: InvoiceRow): Record<string, unknown> {
@@ -854,7 +894,7 @@ export async function updateSaasSubscription(
         INSERT INTO saas_subscriptions(
           owner_account_id, plan_code, status, starts_at_ms, ends_at_ms, grace_ends_at_ms, expiry_note, updated_at_ms
         )
-        SELECT ?, ?, ?, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, ?, ?, ?, ?, ?, ? ${admin.fromSql}
         ON CONFLICT(owner_account_id) DO UPDATE SET
           plan_code = excluded.plan_code,
           status = excluded.status,
@@ -862,7 +902,7 @@ export async function updateSaasSubscription(
           grace_ends_at_ms = excluded.grace_ends_at_ms,
           expiry_note = excluded.expiry_note,
           updated_at_ms = excluded.updated_at_ms
-        WHERE ${ADMIN_EXISTS_SQL}
+        WHERE ${admin.existsSql}
       `)
       .bind(resolvedOwnerId, nextPlanCode, nextStatus, startsAtMs, nextEndsAtMs, nextGraceEndsAtMs, cleanNote, ts, h, h),
   ];
@@ -873,7 +913,7 @@ export async function updateSaasSubscription(
         .prepare(`
           UPDATE saas_shop_billing_state
           SET billing_state = ?, frozen_reason = ?, updated_at_ms = ?
-          WHERE shop_id = ? AND owner_account_id = ? AND ${ADMIN_EXISTS_SQL}
+          WHERE shop_id = ? AND owner_account_id = ? AND ${admin.existsSql}
         `)
         .bind(nextBillingState, nextBillingState === 'PLAN_FROZEN' ? cleanFrozenReason : '', ts, shopId, resolvedOwnerId, h),
     );
@@ -886,7 +926,7 @@ export async function updateSaasSubscription(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUBSCRIPTION_UPDATED', 'SUBSCRIPTION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUBSCRIPTION_UPDATED', 'SUBSCRIPTION', ?, ?, ? ${admin.fromSql}
         RETURNING id
       `)
       .bind(
@@ -1033,7 +1073,7 @@ export async function upsertSaasCatalogItem(
           INSERT INTO saas_plans(
             id, code, name, price_minor, max_shops, max_users, features_json, status, created_at_ms, updated_at_ms
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? ${admin.fromSql}
           ON CONFLICT(code) DO UPDATE SET
             name = excluded.name,
             price_minor = excluded.price_minor,
@@ -1042,7 +1082,7 @@ export async function upsertSaasCatalogItem(
             features_json = excluded.features_json,
             status = excluded.status,
             updated_at_ms = excluded.updated_at_ms
-          WHERE ${ADMIN_EXISTS_SQL}
+          WHERE ${admin.existsSql}
         `)
         .bind(id, code, name, priceMinor, maxShops, maxUsers, JSON.stringify(features), itemStatus, ts, ts, h, h),
       db
@@ -1050,7 +1090,7 @@ export async function upsertSaasCatalogItem(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_PLAN_UPSERT', 'PLAN', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_PLAN_UPSERT', 'PLAN', ?, ?, ? ${admin.fromSql}
           RETURNING id
         `)
         .bind(auditId, code, JSON.stringify({ code, name, priceMinor, maxShops, maxUsers, status: itemStatus }), ts, h),
@@ -1087,7 +1127,7 @@ export async function upsertSaasCatalogItem(
           INSERT INTO saas_addons(
             id, code, name, kind, price_minor, payload_json, status, created_at_ms, updated_at_ms
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? ${admin.fromSql}
           ON CONFLICT(code) DO UPDATE SET
             name = excluded.name,
             kind = excluded.kind,
@@ -1095,7 +1135,7 @@ export async function upsertSaasCatalogItem(
             payload_json = excluded.payload_json,
             status = excluded.status,
             updated_at_ms = excluded.updated_at_ms
-          WHERE ${ADMIN_EXISTS_SQL}
+          WHERE ${admin.existsSql}
         `)
         .bind(id, code, name, kind, priceMinor, JSON.stringify(payload), itemStatus, ts, ts, h, h),
       db
@@ -1103,7 +1143,7 @@ export async function upsertSaasCatalogItem(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_ADDON_UPSERT', 'ADDON', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_ADDON_UPSERT', 'ADDON', ?, ?, ? ${admin.fromSql}
           RETURNING id
         `)
         .bind(auditId, code, JSON.stringify({ code, name, kind, priceMinor, status: itemStatus }), ts, h),
@@ -1166,7 +1206,7 @@ export async function upsertSaasCatalogItem(
               id, code, name, discount_type, discount_value, valid_from_ms, valid_to_ms,
               max_redemptions, redemptions_count, status, created_at_ms, updated_at_ms
             )
-            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ? ${admin.fromSql}
             ON CONFLICT(code) DO UPDATE SET
               name = excluded.name,
               discount_type = excluded.discount_type,
@@ -1176,7 +1216,7 @@ export async function upsertSaasCatalogItem(
               max_redemptions = excluded.max_redemptions,
               status = excluded.status,
               updated_at_ms = excluded.updated_at_ms
-            WHERE ${ADMIN_EXISTS_SQL}
+            WHERE ${admin.existsSql}
           `)
           .bind(id, code, name, discountType, discountValue, validFromMs, validToMs, maxRedemptions, itemStatus, ts, ts, h, h),
         db
@@ -1184,7 +1224,7 @@ export async function upsertSaasCatalogItem(
             INSERT INTO saas_audit_log(
               id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
             )
-            SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_OFFER_UPSERT', 'OFFER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_OFFER_UPSERT', 'OFFER', ?, ?, ? ${admin.fromSql}
             RETURNING id
           `)
           .bind(auditId, code, JSON.stringify({ code, name, discountType, discountValue, status: itemStatus }), ts, h),
@@ -1413,7 +1453,7 @@ export async function createSaasInvoice(
             plan_code, addon_code, offer_code, months, description, amount_minor,
             currency, status, due_date_ms, paid_at_ms, meta_json, created_at_ms, updated_at_ms
           )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'UNPAID', ?, NULL, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'UNPAID', ?, NULL, ?, ?, ? ${admin.fromSql}
             AND (? IS NULL OR EXISTS(SELECT 1 FROM saas_shop_billing_state WHERE shop_id = ? AND owner_account_id = ?))
           RETURNING id
         `)
@@ -1444,7 +1484,7 @@ export async function createSaasInvoice(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, ?, ?, 'INVOICE_CREATED', 'INVOICE', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'INVOICE_CREATED', 'INVOICE', ?, ?, ? ${admin.fromSql}
             AND EXISTS(SELECT 1 FROM saas_invoices WHERE id = ?)
           RETURNING id
         `)
@@ -1798,7 +1838,7 @@ export async function verifySaasPayment(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, ?, ?, 'PAYMENT_REJECTED', 'PAYMENT', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'PAYMENT_REJECTED', 'PAYMENT', ?, ?, ? ${admin.fromSql}
             AND EXISTS(SELECT 1 FROM saas_payments WHERE id = ? AND status = 'VERIFICATION_PENDING')
           RETURNING id
         `)
@@ -1907,7 +1947,7 @@ export async function verifySaasPayment(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'PAYMENT_APPROVED', 'PAYMENT', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'PAYMENT_APPROVED', 'PAYMENT', ?, ?, ? ${admin.fromSql}
           AND EXISTS(
             SELECT 1 FROM saas_payments p
             JOIN saas_invoices i ON i.id = p.invoice_id
@@ -2307,7 +2347,7 @@ export async function createSaasRefund(
           SELECT ?, ?, ?, p.id, p.invoice_id, p.owner_account_id, p.shop_id, ?, ?, ?, 'REQUESTED', ?
           FROM saas_payments p
           WHERE p.id = ? AND p.status = 'APPROVED'
-            AND ${ADMIN_EXISTS_SQL}
+            AND ${admin.existsSql}
             AND (
               COALESCE((
                 SELECT SUM(r.amount_minor) FROM saas_refunds r
@@ -2322,7 +2362,7 @@ export async function createSaasRefund(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REQUESTED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REQUESTED', 'REFUND', ?, ?, ? ${admin.fromSql}
             AND EXISTS(SELECT 1 FROM saas_refunds WHERE id = ?)
         `)
         .bind(
@@ -2408,7 +2448,7 @@ export async function processSaasRefund(
               INSERT INTO saas_audit_log(
                 id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
               )
-              SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_COMPLETED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+              SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_COMPLETED', 'REFUND', ?, ?, ? ${admin.fromSql}
                 AND EXISTS(
                   SELECT 1
                   FROM saas_refunds r0
@@ -2463,7 +2503,7 @@ export async function processSaasRefund(
               INSERT INTO saas_audit_log(
                 id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
               )
-              SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REJECTED', 'REFUND', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+              SELECT ?, 'ADMIN', f.subject, ?, ?, 'REFUND_REJECTED', 'REFUND', ?, ?, ? ${admin.fromSql}
                 AND EXISTS(SELECT 1 FROM saas_refunds WHERE id = ? AND status = 'REQUESTED')
               RETURNING id
             `)
@@ -2686,7 +2726,7 @@ export async function adjustSaasSmsCredits(
             ?, ?, ?, ?, ?,
             COALESCE((SELECT SUM(delta_credits) FROM saas_sms_ledger WHERE owner_account_id = ?), 0) + ?,
             ?, ?, ?, f.subject, ?
-          ${CURRENT_PLATFORM_ADMIN_FROM}
+          ${admin.fromSql}
             AND EXISTS(SELECT 1 FROM saas_owner_accounts WHERE owner_account_id = ?)
             AND (? IS NULL OR EXISTS(SELECT 1 FROM saas_shop_billing_state WHERE shop_id = ? AND owner_account_id = ?))
             AND (
@@ -2719,7 +2759,7 @@ export async function adjustSaasSmsCredits(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, ?, ?, 'SMS_CREDITS_ADJUSTED', 'SMS_LEDGER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, ?, ?, 'SMS_CREDITS_ADJUSTED', 'SMS_LEDGER', ?, ?, ? ${admin.fromSql}
             AND EXISTS(SELECT 1 FROM saas_sms_ledger WHERE id = ?)
         `)
         .bind(
@@ -2967,12 +3007,12 @@ export async function updateSaasSettings(
       db
         .prepare(`
           INSERT INTO saas_platform_settings(key, value_json, updated_by_subject, updated_at_ms)
-          SELECT ?, ?, f.subject, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, ?, f.subject, ? ${admin.fromSql}
           ON CONFLICT(key) DO UPDATE SET
             value_json = excluded.value_json,
             updated_by_subject = excluded.updated_by_subject,
             updated_at_ms = excluded.updated_at_ms
-          WHERE ${ADMIN_EXISTS_SQL}
+          WHERE ${admin.existsSql}
         `)
         .bind(key, check.json, ts, h, h),
     );
@@ -2986,7 +3026,7 @@ export async function updateSaasSettings(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'SETTINGS_UPDATED', 'SETTINGS', 'platform', ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'SETTINGS_UPDATED', 'SETTINGS', 'platform', ?, ? ${admin.fromSql}
         RETURNING id
       `)
       .bind(auditId, JSON.stringify({ keys }), ts, h),

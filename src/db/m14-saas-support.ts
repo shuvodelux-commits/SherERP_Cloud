@@ -19,7 +19,6 @@ import type {
   OwnerWorkerEnv,
 } from '../types/worker-env.js';
 import {
-  CURRENT_PLATFORM_ADMIN_FROM,
   matchingStep,
 } from '../auth/platform-superadmin-session.ts';
 import { readBrowserAdminFactorRecord } from '../auth/browser-first-admin-setup.ts';
@@ -256,7 +255,7 @@ export async function createSaasSupportRequest(
           request_id, shop_id, owner_account_id, requested_by_subject, reason,
           status, requested_at_ms, request_expires_at_ms
         )
-        SELECT ?, ?, ?, f.subject, ?, 'PENDING', ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, ?, f.subject, ?, 'PENDING', ?, ? ${admin.fromSql}
         RETURNING request_id
       `)
       .bind(requestId, shopId, ownerAccountId, cleanReason, ts, requestExpiresAtMs, h),
@@ -265,7 +264,7 @@ export async function createSaasSupportRequest(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_REQUEST_CREATED', 'SUPPORT_REQUEST', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_REQUEST_CREATED', 'SUPPORT_REQUEST', ?, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_support_access_requests WHERE request_id = ?)
       `)
       .bind(auditId, ownerAccountId, shopId, requestId, JSON.stringify({ reason: cleanReason, requestExpiresAtMs }), ts, h, requestId),
@@ -348,7 +347,7 @@ export async function startSaasSupportSession(
     const attemptRow = await db
       .prepare(`
         INSERT INTO saas_support_totp_attempts(attempt_id, admin_session_hash, attempted_at_ms)
-        SELECT ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, ? ${admin.fromSql}
           AND (
             SELECT COUNT(*) FROM saas_support_totp_attempts
             WHERE admin_session_hash = ? AND attempted_at_ms > ? - 60000
@@ -393,7 +392,7 @@ export async function startSaasSupportSession(
             INSERT INTO saas_audit_log(
               id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
             )
-            SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_OVERRIDE_START', 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_OVERRIDE_START', 'SUPPORT_SESSION', ?, ?, ? ${admin.fromSql}
               AND ? BETWEEN ? AND ?
               AND NOT EXISTS(
                 SELECT 1 FROM platform_admin_sessions p_sess
@@ -407,7 +406,14 @@ export async function startSaasSupportSession(
                 SELECT 1 FROM saas_audit_log al
                 WHERE al.actor_type = 'ADMIN'
                   AND al.actor_id = f.subject
-                  AND al.action = 'SUPPORT_CONFIG_EDIT'
+                  AND al.action IN (
+                    'SUPPORT_CONFIG_EDIT',
+                    'TEAM_STAFF_INVITE',
+                    'TEAM_ROLE_UPDATE',
+                    'TEAM_STATUS_UPDATE',
+                    'TEAM_TOTP_RESET',
+                    'TEAM_STAFF_ENROLL'
+                  )
                   AND CAST(json_extract(al.details_json, '$.totpOtpStep') AS INTEGER) >= ?
               )
             RETURNING id
@@ -441,7 +447,7 @@ export async function startSaasSupportSession(
               started_at_ms, expires_at_ms, max_expires_at_ms, extensions_count, ended_at_ms
             )
             SELECT ?, ?, NULL, 'SUPER_ADMIN_TOTP_OVERRIDE', 0, f.subject, ?, ?, ?, ?, ?, ?, 0, NULL
-            ${CURRENT_PLATFORM_ADMIN_FROM}
+            ${admin.fromSql}
               AND EXISTS(
                 SELECT 1 FROM saas_audit_log
                 WHERE id = ? AND action = 'SUPPORT_OVERRIDE_START' AND target_id = ?
@@ -466,7 +472,7 @@ export async function startSaasSupportSession(
             INSERT INTO saas_support_session_events(
               event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
             )
-            SELECT ?, ?, ?, 'START', 0, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+            SELECT ?, ?, ?, 'START', 0, f.subject, ?, ? ${admin.fromSql}
               AND EXISTS(
                 SELECT 1 FROM saas_audit_log
                 WHERE id = ? AND action = 'SUPPORT_OVERRIDE_START' AND target_id = ?
@@ -572,7 +578,7 @@ export async function startSaasSupportSession(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_SESSION_START', 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'SUPPORT_SESSION_START', 'SUPPORT_SESSION', ?, ?, ? ${admin.fromSql}
           AND NOT EXISTS(
             SELECT 1 FROM platform_shop_owner_access oa
             WHERE oa.shop_id = ? AND oa.enabled = 0
@@ -615,7 +621,7 @@ export async function startSaasSupportSession(
           started_at_ms, expires_at_ms, max_expires_at_ms, extensions_count, ended_at_ms
         )
         SELECT ?, ?, ?, 'OWNER_APPROVED', 1, f.subject, ?, ?, NULL, ?, ?, ?, 0, NULL
-        ${CURRENT_PLATFORM_ADMIN_FROM}
+        ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
         RETURNING session_id
       `)
@@ -625,7 +631,7 @@ export async function startSaasSupportSession(
         INSERT INTO saas_support_session_events(
           event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
         )
-        SELECT ?, ?, ?, 'START', 1, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, ?, 'START', 1, f.subject, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
       `)
       .bind(
@@ -791,7 +797,7 @@ export async function extendSaasSupportSession(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, ?, 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, ?, 'SUPPORT_SESSION', ?, ?, ? ${admin.fromSql}
           AND EXISTS(
             SELECT 1 FROM saas_support_sessions
             WHERE session_id = ? AND ended_at_ms IS NULL AND expires_at_ms > ?
@@ -819,7 +825,7 @@ export async function extendSaasSupportSession(
         INSERT INTO saas_support_session_events(
           event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
         )
-        SELECT ?, ?, ?, 'EXTEND', ?, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, ?, 'EXTEND', ?, f.subject, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
       `)
       .bind(
@@ -903,7 +909,7 @@ export async function endSaasSupportSession(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, ?, 'SUPPORT_SESSION', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, ?, 'SUPPORT_SESSION', ?, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_support_sessions WHERE session_id = ? AND ended_at_ms IS NULL)
         RETURNING id
       `)
@@ -932,7 +938,7 @@ export async function endSaasSupportSession(
         INSERT INTO saas_support_session_events(
           event_id, session_id, shop_id, event_type, owner_visible, actor_subject, details_json, created_at_ms
         )
-        SELECT ?, ?, ?, 'END', ?, f.subject, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, ?, 'END', ?, f.subject, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
       `)
       .bind(eventId, sessionId, session.shop_id, ownerVisible, JSON.stringify({ reason: cleanReason }), ts, h, auditId),

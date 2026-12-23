@@ -1,0 +1,78 @@
+name: M14-W7 Multi-Staff Admin Auth & Team Roles QA
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'docs/architecture/ADR-M14-W7-platform-admin-team.md'
+      - 'staging-migrations/platform-onboarding/0021_platform_admin_team.sql'
+      - 'src/auth/platform-staff-auth.ts'
+      - 'src/db/m14-platform-team.ts'
+      - 'src/modules/m14-platform-team-routes.ts'
+      - 'src/modules/m14-platform-saas-routes.ts'
+      - 'src/modules/m14-platform-ops-routes.ts'
+      - 'src/modules/m14-platform-support-config-routes.ts'
+      - 'src/m03-platform-control-center-worker.js'
+      - 'src/m03-private-platform-auth-worker.js'
+      - 'frontend/hisabiq-ui/src/admin-control/teamApi.ts'
+      - 'frontend/hisabiq-ui/src/admin-control/pages/TeamRolesPage.tsx'
+      - 'frontend/hisabiq-ui/src/admin-control/AdminControlApp.tsx'
+      - 'frontend/hisabiq-ui/src/admin-control/AdminShell.tsx'
+      - 'tests/m14-w7-platform-team-auth.test.mjs'
+      - 'qa/m14-w7-team-roles-browser.spec.mjs'
+      - '.github/workflows/m14-w7-team-roles-qa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  m14-w7-team-roles-qa:
+    name: M14-W7 Multi-Staff Auth D1 tests, Admin SPA build & Playwright 320–1440px Light+Dark QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install root dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Install HisabIQ React UI dependencies
+        run: npm --prefix frontend/hisabiq-ui ci --no-audit --no-fund
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build Admin Control Center SPA (dist-admin)
+        run: npm run build:admin-frontend
+
+      - name: Run M14-W7 Multi-Staff Auth & RBAC SQLite + Worker tests
+        env:
+          TZ: UTC
+        run: node --test tests/m14-w7-platform-team-auth.test.mjs
+
+      - name: Run Playwright Chromium 320–1440px Light+Dark QA under strict CSP
+        env:
+          TZ: UTC
+          M14_W7_SCREENSHOT_DIR: test-results/m14-w7-team-roles
+        run: node --test qa/m14-w7-team-roles-browser.spec.mjs
+
+      - name: Upload Playwright M14-W7 screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m14-w7-team-roles-screenshots
+          path: test-results/m14-w7-team-roles/
+          if-no-files-found: error

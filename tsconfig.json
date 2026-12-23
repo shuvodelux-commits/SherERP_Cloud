@@ -68,6 +68,7 @@
     "src/auth/platform-shop-entitlements.ts",
     "src/auth/platform-shop-reservations.ts",
     "src/auth/platform-signup-requests.ts",
+    "src/auth/platform-staff-auth.ts",
     "src/auth/platform-staff-simple-code.ts",
     "src/auth/platform-superadmin-bootstrap.ts",
     "src/auth/platform-superadmin-session.ts",
@@ -132,6 +133,7 @@
     "src/db/m14-saas-support.ts",
     "src/db/m14-support-config-edit.ts",
     "src/db/m14-saas-ops.ts",
+    "src/db/m14-platform-team.ts",
     "src/ui/demo-access-gate-page.ts",
     "src/ui/public-signup-page.ts",
     "src/modules/business-type-presets.ts",
@@ -168,6 +170,7 @@
     "src/modules/m14-platform-saas-routes.ts",
     "src/modules/m14-platform-support-config-routes.ts",
     "src/modules/m14-platform-ops-routes.ts",
+    "src/modules/m14-platform-team-routes.ts",
     "src/modules/m14-owner-portal-routes.ts",
     "src/modules/m14-owner-ops-routes.ts",
     "src/modules/m14-subscription-guard.ts"

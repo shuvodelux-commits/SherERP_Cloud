@@ -22,7 +22,6 @@ import type {
   D1PreparedStatementLike,
   D1QueryResultLike,
 } from '../types/worker-env.js';
-import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.ts';
 import { requirePlatformSaasAdmin } from './m14-saas-commerce.ts';
 import { resolveShopBillingContext } from './m14-tenant-portal.ts';
 import {
@@ -481,7 +480,7 @@ export async function replyAdminOpsTicket(
         INSERT INTO saas_support_ticket_messages(
           message_id, ticket_id, author_type, author_id, body, is_internal, created_at_ms
         )
-        SELECT ?, ?, 'ADMIN', f.subject, ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, ?, 'ADMIN', f.subject, ?, ?, ? ${admin.fromSql}
         RETURNING message_id
       `)
       .bind(messageId, ticketId, cleanBody, internalFlag, ts, h),
@@ -498,7 +497,7 @@ export async function replyAdminOpsTicket(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_TICKET_REPLY', 'SUPPORT_TICKET', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_TICKET_REPLY', 'SUPPORT_TICKET', ?, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_support_ticket_messages WHERE message_id = ?)
       `)
       .bind(
@@ -583,7 +582,7 @@ export async function updateAdminOpsTicketStatus(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_TICKET_STATUS', 'SUPPORT_TICKET', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_TICKET_STATUS', 'SUPPORT_TICKET', ?, ?, ? ${admin.fromSql}
         RETURNING id
       `)
       .bind(
@@ -931,7 +930,7 @@ export async function upsertAdminOpsAnnouncement(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'OPS_ANNOUNCEMENT_UPSERT', 'ANNOUNCEMENT', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'OPS_ANNOUNCEMENT_UPSERT', 'ANNOUNCEMENT', ?, ?, ? ${admin.fromSql}
         RETURNING id
       `)
       .bind(auditId, id, JSON.stringify({ title: cleanTitle, audience: normAud, severity: normSev, status: normStatus }), ts, h),
@@ -1062,7 +1061,7 @@ export async function updateAdminOpsService(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_SERVICE_UPDATE', 'SERVICE_REQUEST', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_SERVICE_UPDATE', 'SERVICE_REQUEST', ?, ?, ? ${admin.fromSql}
         RETURNING id
       `)
       .bind(auditId, existing.owner_account_id, existing.shop_id, serviceId, JSON.stringify({ status: normStatus, resolutionNote: cleanNote }), ts, h),
@@ -1233,7 +1232,7 @@ export async function updateAdminOpsDataRequest(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_DATA_REQUEST_UPDATE', 'DATA_REQUEST', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_DATA_REQUEST_UPDATE', 'DATA_REQUEST', ?, ?, ? ${admin.fromSql}
         RETURNING id
       `)
       .bind(auditId, existing.owner_account_id, existing.shop_id, requestId, JSON.stringify({ status: normStatus, resolutionNote: cleanNote }), ts, h),
@@ -1433,7 +1432,7 @@ export async function upsertAdminOpsKbArticle(
           INSERT INTO saas_audit_log(
             id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
           )
-          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'OPS_KB_UPSERT', 'KB_ARTICLE', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'OPS_KB_UPSERT', 'KB_ARTICLE', ?, ?, ? ${admin.fromSql}
           RETURNING id
         `)
         .bind(auditId, id, JSON.stringify({ slug: normSlug, category: normCat, status: normStatus }), ts, h),
@@ -1562,7 +1561,7 @@ export async function decideAdminOpsSmsSender(
         INSERT INTO saas_audit_log(
           id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
         )
-        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_SMS_SENDER_DECIDE', 'SMS_SENDER', ?, ?, ? ${CURRENT_PLATFORM_ADMIN_FROM}
+        SELECT ?, 'ADMIN', f.subject, ?, ?, 'OPS_SMS_SENDER_DECIDE', 'SMS_SENDER', ?, ?, ? ${admin.fromSql}
           AND EXISTS(SELECT 1 FROM saas_sms_sender_requests WHERE request_id = ? AND status = 'PENDING')
         RETURNING id
       `)

@@ -19,6 +19,8 @@ import type {
   PlatformAdminRouteInstallerDeps,
 } from '../types/worker-env.js';
 import { CURRENT_PLATFORM_ADMIN_FROM } from '../auth/platform-superadmin-session.ts';
+import { resolvePlatformAdminPrincipal } from '../auth/platform-staff-auth.ts';
+import { requireRolePermission } from './m14-platform-team-routes.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import {
   approveBusinessSignup,
@@ -119,6 +121,11 @@ export function registerPlatformSignupAdminRoutes(
     token: string | undefined,
   ): Promise<boolean> {
     if (typeof env?.CONTROL_DB?.prepare !== 'function' || !token) return false;
+    const staffAuthEnabled = (env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown })?.PLATFORM_STAFF_AUTH_ENABLED === 'true';
+    if (staffAuthEnabled) {
+      const principal = await resolvePlatformAdminPrincipal(env.CONTROL_DB, token, true);
+      return Boolean(principal);
+    }
     const hash = await hashOpaqueSessionToken(token);
     if (!hash) return false;
     const row = await env.CONTROL_DB.prepare(`SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM}`).bind(hash).first();
@@ -127,6 +134,20 @@ export function registerPlatformSignupAdminRoutes(
 
   const readSessionToken = (c: HonoRouteContextLike): string | undefined =>
     getCookie(c as Parameters<typeof getCookie>[0], sessionCookie);
+
+  const staffAuthEnabled = (c: HonoRouteContextLike): boolean =>
+    (c.env as { readonly PLATFORM_STAFF_AUTH_ENABLED?: unknown } | undefined)
+      ?.PLATFORM_STAFF_AUTH_ENABLED === 'true';
+
+  async function enforceStaffRbac(c: HonoRouteContextLike, permission: string): Promise<Response | null> {
+    if (!staffAuthEnabled(c)) return null;
+    const check = await requireRolePermission(c.env?.CONTROL_DB, readSessionToken(c), true, permission);
+    if (!check.ok) {
+      c.header('Cache-Control', 'no-store');
+      return c.json({ error: check.message, code: check.code }, check.status);
+    }
+    return null;
+  }
 
   // Protected Admin Control Center SPA shell served from dist-admin ASSETS (/control/index.html)
   const serveControlShell = async (c: HonoRouteContextLike): Promise<Response> => {
@@ -194,6 +215,8 @@ export function registerPlatformSignupAdminRoutes(
   // Unfiltered GET list of recent signup applications
   app.get('/api/platform/signups', limitIngress, async (c) => {
     if (!approvalsEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'signups.manage');
+    if (rbacDenied) return rbacDenied;
     const res = (await listBusinessSignups(c.env?.CONTROL_DB, readSessionToken(c))) as PlatformAdminOpResult;
     if (res.status === 'denied') return denied(c);
     if (res.status !== 'ok') return unavailable(c);
@@ -204,6 +227,8 @@ export function registerPlatformSignupAdminRoutes(
   // Filtered POST JSON list (zero URL query params)
   app.post('/api/platform/signups/list', limitIngress, limitBody, async (c) => {
     if (!approvalsEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'signups.manage');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const statusFilter = typeof body.statusFilter === 'string' ? body.statusFilter : 'ALL';
@@ -221,6 +246,8 @@ export function registerPlatformSignupAdminRoutes(
   // Approve a PENDING business signup -> reserve shop, claim & bootstrap pool slot, promote ready, email owner
   app.post('/api/platform/signups/approve', limitIngress, limitBody, async (c) => {
     if (!approvalsEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'signups.manage');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.signupId !== 'string') {
       return c.json({ error: 'Valid signupId is required' }, 400);
@@ -241,6 +268,8 @@ export function registerPlatformSignupAdminRoutes(
   // Idempotently initialize or sync an approved shop's pre-warmed D1 pool database
   app.post('/api/platform/shops/bootstrap-pool-db', limitIngress, limitBody, async (c) => {
     if (!approvalsEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'signups.manage');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string') {
       return c.json({ error: 'Valid shopId is required' }, 400);
@@ -260,6 +289,8 @@ export function registerPlatformSignupAdminRoutes(
   // Reject a PENDING business signup with optional reason
   app.post('/api/platform/signups/reject', limitIngress, limitBody, async (c) => {
     if (!approvalsEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'signups.manage');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.signupId !== 'string') {
       return c.json({ error: 'Valid signupId is required' }, 400);
@@ -279,6 +310,8 @@ export function registerPlatformSignupAdminRoutes(
   // --- Phase 3 & 7: Super Admin Shop Freeze, Unfreeze & Owner Account Recovery ---
   app.post('/api/platform/shops/freeze', limitIngress, limitBody, async (c) => {
     if (!recoveryEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'shops.security');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string') return c.json({ error: 'Valid shopId is required' }, 400);
     const res = (await freezeOwnerShop(c.env, readSessionToken(c), {
@@ -295,6 +328,8 @@ export function registerPlatformSignupAdminRoutes(
 
   app.post('/api/platform/shops/unfreeze', limitIngress, limitBody, async (c) => {
     if (!recoveryEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'shops.security');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string') return c.json({ error: 'Valid shopId is required' }, 400);
     const res = (await unfreezeOwnerShop(c.env?.CONTROL_DB, readSessionToken(c), {
@@ -311,6 +346,8 @@ export function registerPlatformSignupAdminRoutes(
 
   app.post('/api/platform/shops/recover-owner', limitIngress, limitBody, async (c) => {
     if (!recoveryEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'shops.security');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string' || typeof body.newGmail !== 'string') {
       return c.json({ error: 'Valid shopId and newGmail are required' }, 400);
@@ -331,6 +368,8 @@ export function registerPlatformSignupAdminRoutes(
 
   app.post('/api/platform/shops/recovery-events', limitIngress, limitBody, async (c) => {
     if (!recoveryEnabled(c)) return c.notFound();
+    const rbacDenied = await enforceStaffRbac(c, 'shops.security');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = (await listOwnerRecoveryEvents(c.env?.CONTROL_DB, readSessionToken(c), {
@@ -348,6 +387,8 @@ export function registerPlatformSignupAdminRoutes(
     if (!approvalsEnabled(c) && !recoveryEnabled(c) && c.env?.PLATFORM_SAAS_CONTROL_ENABLED !== 'true') {
       return c.notFound();
     }
+    const rbacDenied = await enforceStaffRbac(c, 'shops.read');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
     const res = (await listPlatformShopFeatureGrants(c.env?.CONTROL_DB, readSessionToken(c), {
@@ -364,6 +405,8 @@ export function registerPlatformSignupAdminRoutes(
     if (!approvalsEnabled(c) && !recoveryEnabled(c) && c.env?.PLATFORM_SAAS_CONTROL_ENABLED !== 'true') {
       return c.notFound();
     }
+    const rbacDenied = await enforceStaffRbac(c, 'subscriptions.manage');
+    if (rbacDenied) return rbacDenied;
     const body = await readJson(c);
     if (!body || typeof body.shopId !== 'string' || typeof body.enabled !== 'boolean') {
       return c.json({ error: 'Valid shopId and boolean enabled are required' }, 400);
