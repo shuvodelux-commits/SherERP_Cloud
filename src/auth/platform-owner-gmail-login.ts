@@ -28,6 +28,17 @@ const scope = ({
   databaseMarker,
 ];
 
+async function hasLifecycleTable(db: NonNullable<Partial<OwnerWorkerEnv>['CONTROL_DB']>): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_shop_lifecycle' LIMIT 1")
+      .first();
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
 export async function beginFirstOwnerGmailLogin(
   env: Partial<OwnerWorkerEnv> | null | undefined,
 ): Promise<FirstOwnerGmailChallenge | null> {
@@ -36,6 +47,10 @@ export async function beginFirstOwnerGmailLogin(
   if (!config || !db || typeof db.batch !== 'function' || !(await pilotShopIdentityMatches(config))) {
     return null;
   }
+  const hasLifecycle = await hasLifecycleTable(db);
+  const lifecycleGuard = hasLifecycle
+    ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id=a.shop_id AND lc.state IN ('SOFT_DELETED','PURGED'))"
+    : '';
   const browserToken = createOpaqueSessionToken();
   const digest = await hashOpaqueSessionToken(browserToken);
   const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
@@ -46,7 +61,7 @@ export async function beginFirstOwnerGmailLogin(
     db.prepare(`DELETE FROM platform_owner_gmail_challenges WHERE expires_at_ms<=${NOW}`),
     db
       .prepare(`INSERT INTO platform_owner_gmail_challenges (challenge_hash,shop_id,nonce,expires_at_ms)
-      SELECT ?,a.shop_id,?,${NOW}+120000 ${APPROVED_SHOP}`)
+      SELECT ?,a.shop_id,?,${NOW}+120000 ${APPROVED_SHOP} ${lifecycleGuard}`)
       .bind(digest, nonce, ...scope(config)),
   ]);
   return write?.success && write.meta?.changes === 1 ? { browserToken, nonce } : null;
@@ -76,6 +91,10 @@ export async function loginFirstOwnerWithGmail(
     requireGmail: true,
   });
   if (!identity || !(await pilotShopIdentityMatches(config))) return null;
+  const hasLifecycle = await hasLifecycleTable(db);
+  const lifecycleGuard = hasLifecycle
+    ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id=a.shop_id AND lc.state IN ('SOFT_DELETED','PURGED'))"
+    : '';
   const token = createOpaqueSessionToken();
   const tokenHash = await hashOpaqueSessionToken(token);
   // The existing immutable first-Owner record references an invitation audit
@@ -85,7 +104,7 @@ export async function loginFirstOwnerWithGmail(
     db
       .prepare(`INSERT INTO platform_owner_invitations
       (token_hash,shop_id,recipient_issuer,recipient_subject,issued_by_subject,issued_at_ms,expires_at_ms)
-      SELECT ?,a.shop_id,?,?,a.approved_by_subject,${NOW},${NOW}+120000 ${APPROVED_SHOP}
+      SELECT ?,a.shop_id,?,?,a.approved_by_subject,${NOW},${NOW}+120000 ${APPROVED_SHOP} ${lifecycleGuard}
       AND a.email=? AND EXISTS(SELECT 1 FROM platform_owner_gmail_challenges c
         WHERE c.shop_id=a.shop_id AND c.challenge_hash=? AND c.nonce=? AND c.expires_at_ms>${NOW})`)
       .bind(

@@ -327,6 +327,11 @@ async function resolveStaffShopsByMobile(
   const matches: ResolvedShopBinding[] = [];
   const seen = new Set<string>();
   if (env?.CONTROL_DB?.prepare) {
+    const hasLifecycle = Boolean(
+      await env.CONTROL_DB.prepare(
+        "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_shop_lifecycle' LIMIT 1",
+      ).first().catch(() => null),
+    );
     const listed = await env.CONTROL_DB.prepare(`
       SELECT b.shop_id, b.database_id, b.database_marker, r.display_name, p.binding_key
       FROM platform_shop_bindings b
@@ -334,6 +339,7 @@ async function resolveStaffShopsByMobile(
       LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
       LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
       WHERE (a.enabled IS NULL OR a.enabled = 1)
+        ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = b.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
       LIMIT 100
     `).all<ControlShopRow>().catch(() => null);
     for (const row of listed?.results ?? []) {
