@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Clock, ExternalLink, RefreshCw, ShieldAlert } from 'lucide-react';
 import { adminToast as toast } from '../AdminToast';
-import { Badge, Button, Card, EmptyRow, Field, Input, Notice, PageTitle, Panel, Select, SummaryStrip, td, th } from '../AdminUi';
+import { Badge, Button, Card, EmptyRow, Field, Input, Notice, PageTitle, Panel, Select, SummaryStrip, Textarea, td, th } from '../AdminUi';
 import {
   endSupportSession,
   extendSupportSession,
@@ -23,6 +23,12 @@ import {
   type SaasSupportRequestItem,
   type SaasSupportSessionItem,
 } from '../adminApi';
+import {
+  canManageSettings,
+  fetchCrmTemplates,
+  updateCrmTemplates,
+  type CrmOutreachTemplate,
+} from '../crmApi';
 import { SupportConsentRequestModal, TotpEmergencyOverrideModal } from '../AdminModals';
 import { useAdminShell } from '../AdminShell';
 
@@ -382,6 +388,8 @@ export function AuditLogPage() {
 }
 
 export function PlatformSettingsPage() {
+  const { session } = useAdminShell();
+  const canEditSettings = canManageSettings(session);
   const [trialDays, setTrialDays] = useState('14');
   const [graceDays, setGraceDays] = useState('7');
   const [bkashNumber, setBkashNumber] = useState('');
@@ -390,25 +398,54 @@ export function PlatformSettingsPage() {
   const [whatsapp, setWhatsapp] = useState('');
   const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
+  const [templates, setTemplates] = useState<CrmOutreachTemplate[]>([]);
+  const [savingTemplates, setSavingTemplates] = useState(false);
 
   const load = useCallback(async () => {
-    const res = await fetchSaasSettings();
-    if (!res.ok || !res.data) return;
-    const s = res.data.settings || {};
-    if (s.default_trial_days != null) setTrialDays(String(s.default_trial_days));
-    if (s.default_grace_days != null) setGraceDays(String(s.default_grace_days));
-    const channels = (s.payment_channels || {}) as Record<string, { number?: string }>;
-    setBkashNumber(channels.bkash?.number || '');
-    setNagadNumber(channels.nagad?.number || '');
-    setRocketNumber(channels.rocket?.number || '');
-    const contact = (s.support_contact || {}) as Record<string, string>;
-    setWhatsapp(contact.whatsapp || '');
-    setPhone(contact.phone || '');
+    const [res, tplRes] = await Promise.all([fetchSaasSettings(), fetchCrmTemplates()]);
+    if (res.ok && res.data) {
+      const s = res.data.settings || {};
+      if (s.default_trial_days != null) setTrialDays(String(s.default_trial_days));
+      if (s.default_grace_days != null) setGraceDays(String(s.default_grace_days));
+      const channels = (s.payment_channels || {}) as Record<string, { number?: string }>;
+      setBkashNumber(channels.bkash?.number || '');
+      setNagadNumber(channels.nagad?.number || '');
+      setRocketNumber(channels.rocket?.number || '');
+      const contact = (s.support_contact || {}) as Record<string, string>;
+      setWhatsapp(contact.whatsapp || '');
+      setPhone(contact.phone || '');
+    }
+    if (tplRes.ok && tplRes.data) {
+      setTemplates(tplRes.data.templates || []);
+    }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const updateTemplateField = (
+    idx: number,
+    field: keyof CrmOutreachTemplate,
+    value: string,
+  ) => {
+    setTemplates((prev) =>
+      prev.map((tpl, i) => (i === idx ? { ...tpl, [field]: value } : tpl)),
+    );
+  };
+
+  const onSaveTemplates = async () => {
+    if (templates.length === 0) return;
+    setSavingTemplates(true);
+    try {
+      const res = await updateCrmTemplates(templates);
+      if (!res.ok) return toast.error(res.error || 'Could not save CRM templates');
+      if (res.data?.templates) setTemplates(res.data.templates);
+      toast.success('CRM outreach templates saved to Control D1.');
+    } finally {
+      setSavingTemplates(false);
+    }
+  };
 
   const onSave = async () => {
     setBusy(true);
@@ -473,6 +510,75 @@ export function PlatformSettingsPage() {
           <Field label="Rocket Number"><Input value={rocketNumber} onChange={setRocketNumber} placeholder="019XXXXXXXX" /></Field>
         </div>
       </Panel>
+
+      <div data-crm-templates-editor="">
+        <Panel
+          title="CRM Outreach Templates (Bangla & English)"
+          subtitle="Used by 1-click WhatsApp & SMS outreach in CRM / Leads. Placeholders: {{ownerName}}, {{shopName}}."
+          actions={
+            canEditSettings ? (
+              <Button
+                kind="primary"
+                disabled={savingTemplates || templates.length === 0}
+                onClick={() => void onSaveTemplates()}
+              >
+                {savingTemplates ? 'Saving…' : 'Save Outreach Templates'}
+              </Button>
+            ) : (
+              <Badge tone="neutral">Read-only</Badge>
+            )
+          }
+        >
+          {templates.length === 0 ? (
+            <p className="text-xs text-ink-500">No CRM outreach templates loaded yet.</p>
+          ) : (
+            <div className="space-y-4">
+              {templates.map((tpl, idx) => (
+                <div key={tpl.id} className="space-y-2.5 rounded-lg border border-ink-100 bg-ink-50/30 p-3">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <Field label="Title (EN)">
+                      <Input
+                        value={tpl.title}
+                        onChange={(v) => updateTemplateField(idx, 'title', v)}
+                        disabled={!canEditSettings}
+                      />
+                    </Field>
+                    <Field label="Title (বাংলা)">
+                      <Input
+                        value={tpl.titleBn}
+                        onChange={(v) => updateTemplateField(idx, 'titleBn', v)}
+                        disabled={!canEditSettings}
+                      />
+                    </Field>
+                    <Field label="Channel">
+                      <Select
+                        value={tpl.channel}
+                        onChange={(v) => updateTemplateField(idx, 'channel', v)}
+                        disabled={!canEditSettings}
+                        options={['BOTH', 'WHATSAPP', 'SMS']}
+                      />
+                    </Field>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                    <Field label="Bangla Message (বাংলা)">
+                      <Textarea
+                        value={tpl.bodyBn}
+                        onChange={(v) => updateTemplateField(idx, 'bodyBn', v)}
+                      />
+                    </Field>
+                    <Field label="English Message">
+                      <Textarea
+                        value={tpl.bodyEn}
+                        onChange={(v) => updateTemplateField(idx, 'bodyEn', v)}
+                      />
+                    </Field>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
     </div>
   );
 }

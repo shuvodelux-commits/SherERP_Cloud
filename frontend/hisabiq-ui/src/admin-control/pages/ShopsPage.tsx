@@ -18,6 +18,7 @@ export function ShopsPage() {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [lifecycleFilter, setLifecycleFilter] = useState<'ACTIVE' | 'DELETED'>('ACTIVE');
   const [shops, setShops] = useState<SaasShopListItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -27,6 +28,7 @@ export function ShopsPage() {
       const res = await fetchSaasShops({
         search: search.trim() || undefined,
         statusFilter: statusFilter === 'ALL' ? undefined : statusFilter,
+        lifecycleFilter,
         limit: 100,
       });
       if (res.ok && res.data) {
@@ -35,7 +37,7 @@ export function ShopsPage() {
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter]);
+  }, [search, statusFilter, lifecycleFilter]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 150);
@@ -94,6 +96,30 @@ export function ShopsPage() {
           ]}
         />
         <div className="flex flex-wrap items-center gap-2 border-b border-ink-100 p-3">
+          <div className="inline-flex shrink-0 rounded-lg border border-ink-200 bg-ink-50 p-0.5">
+            <button
+              type="button"
+              onClick={() => setLifecycleFilter('ACTIVE')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                lifecycleFilter === 'ACTIVE'
+                  ? 'bg-card text-ink ring-1 ring-ink-200/80'
+                  : 'text-ink-500 hover:text-ink'
+              }`}
+            >
+              Active
+            </button>
+            <button
+              type="button"
+              onClick={() => setLifecycleFilter('DELETED')}
+              className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                lifecycleFilter === 'DELETED'
+                  ? 'bg-card text-danger ring-1 ring-danger/30'
+                  : 'text-ink-500 hover:text-ink'
+              }`}
+            >
+              Deleted &amp; Purged
+            </button>
+          </div>
           <SearchBox value={search} onChange={setSearch} placeholder="Search business name, owner Gmail, or shop ID" />
           <div className="w-full sm:w-[160px]">
             <Select
@@ -137,13 +163,18 @@ export function ShopsPage() {
                     className="cursor-pointer border-b border-ink-100 last:border-0 hover:bg-ink-50/60"
                   >
                     <td className={td}>
-                      <Link
-                        to={`/saas/tenants/${s.shopId}`}
-                        onClick={(e) => e.stopPropagation()}
-                        className="font-medium text-ink hover:text-teal-700 hover:underline"
-                      >
-                        {s.businessName}
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Link
+                          to={`/saas/tenants/${s.shopId}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="font-medium text-ink hover:text-teal-700 hover:underline"
+                        >
+                          {s.businessName}
+                        </Link>
+                        {s.lifecycleState === 'SOFT_DELETED' && <Badge tone="warning">SOFT_DELETED</Badge>}
+                        {s.lifecycleState === 'PURGED' && <Badge tone="danger">PURGED</Badge>}
+                        {s.isPilotShop && <Badge tone="info">Pilot</Badge>}
+                      </div>
                       <p className="font-mono text-[11px] text-ink-500">{s.shopId.slice(0, 8)}…</p>
                     </td>
                     <td className={td}>{s.ownerEmail || '—'}</td>
@@ -197,7 +228,12 @@ export function ShopsPage() {
               <li key={s.shopId}>
                 <Link to={`/saas/tenants/${s.shopId}`} className="flex items-center gap-3 px-4 py-3">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium text-ink">{s.businessName}</p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-[13px] font-medium text-ink">{s.businessName}</p>
+                      {s.lifecycleState === 'SOFT_DELETED' && <Badge tone="warning">SOFT_DELETED</Badge>}
+                      {s.lifecycleState === 'PURGED' && <Badge tone="danger">PURGED</Badge>}
+                      {s.isPilotShop && <Badge tone="info">Pilot</Badge>}
+                    </div>
                     <p className="truncate text-[11px] text-ink-500">
                       {s.ownerEmail} · {s.planCode} · {s.subscriptionStatus}
                     </p>

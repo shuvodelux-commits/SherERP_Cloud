@@ -9,6 +9,7 @@ export const saasNav: NavGroup[] = [
     bn: 'গ্রাহক',
     items: [
       { to: '/saas/tenants', label: 'Businesses', bn: 'ব্যবসা', perm: 'tenants.view', icon: 'Building2' },
+      { to: '/saas/crm', label: 'CRM / Leads', bn: 'লিড ও সিআরএম', perm: 'crm.view', icon: 'UserPlus' },
       { to: '/saas/subscriptions', label: 'Subscriptions', bn: 'সাবস্ক্রিপশন', perm: 'subscriptions.view', icon: 'RefreshCw' },
     ],
   },

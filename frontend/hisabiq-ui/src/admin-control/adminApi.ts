@@ -7,6 +7,14 @@
  * - Control D1 metadata ONLY for shop detail (`POST /api/platform/saas/shops/detail`).
  */
 
+import type {
+  CrmLeadItem,
+  ShopContactInfo,
+  ShopDeleteWarnings,
+  ShopLifecycleInfo,
+  ShopLifecycleState,
+} from './crmApi';
+
 export interface AdminFetchOptions {
   readonly fetchImpl?: typeof fetch;
 }
@@ -52,6 +60,9 @@ export interface SaasInboxCounts {
   readonly expiringSubscriptions: number;
   readonly pendingSupportRequests: number;
   readonly activeSupportSessions: number;
+  readonly newDemoLeads?: number;
+  readonly dueFollowups?: number;
+  readonly unreadNotifications?: number;
 }
 
 export interface SaasPaymentItem {
@@ -77,6 +88,8 @@ export interface SaasInboxResponse {
   readonly status: string;
   readonly counts: SaasInboxCounts;
   readonly pendingPayments: SaasPaymentItem[];
+  readonly recentDemoLeads?: CrmLeadItem[];
+  readonly dueFollowupLeads?: CrmLeadItem[];
 }
 
 export interface SaasShopListItem {
@@ -85,6 +98,7 @@ export interface SaasShopListItem {
   readonly createdAtMs: number;
   readonly ownerAccountId: string | null;
   readonly ownerEmail: string;
+  readonly mobileKey?: string | null;
   readonly billingState: 'ACTIVE' | 'PLAN_FROZEN';
   readonly legacyFullAccess: boolean;
   readonly frozenReason: string;
@@ -100,6 +114,10 @@ export interface SaasShopListItem {
   readonly provisioningStage: string | null;
   readonly bindingKey: string | null;
   readonly bound: boolean;
+  readonly lifecycleState?: ShopLifecycleState;
+  readonly deletedAtMs?: number | null;
+  readonly purgedAtMs?: number | null;
+  readonly isPilotShop?: boolean;
 }
 
 export interface SaasFeatureGrantItem {
@@ -183,6 +201,9 @@ export interface SaasShopDetailResponse {
   readonly smsBalance: number;
   readonly recentInvoices: SaasInvoiceItem[];
   readonly recentPayments: SaasPaymentItem[];
+  readonly lifecycle?: ShopLifecycleInfo;
+  readonly deleteWarnings?: ShopDeleteWarnings;
+  readonly contact?: ShopContactInfo;
 }
 
 export interface SaasPlanItem {
@@ -511,7 +532,12 @@ export function fetchSaasInbox(opts?: AdminFetchOptions) {
 }
 
 export function fetchSaasShops(
-  filter: { search?: string; statusFilter?: string; limit?: number } = {},
+  filter: {
+    search?: string;
+    statusFilter?: string;
+    lifecycleFilter?: 'ACTIVE' | 'DELETED' | 'ALL';
+    limit?: number;
+  } = {},
   opts?: AdminFetchOptions,
 ) {
   return requestJson<{ status: string; shops: SaasShopListItem[] }>(
