@@ -92,6 +92,18 @@ test('validatePortableAccountConfig builds full Admin & Owner Wrangler configs f
     ),
     'CONTROL_D1_MIGRATIONS must register idempotent 0018_platform_signup_funnel_metadata.sql',
   );
+  for (const [path, table] of [
+    ['staging-migrations/platform-onboarding/0017_owner_recovery_subject_rotation.sql', 'platform_owner_recovery_overrides'],
+    ['staging-migrations/platform-onboarding/0019_control_saas_core.sql', 'saas_shop_feature_quota_events'],
+    ['staging-migrations/platform-onboarding/0020_control_saas_ops.sql', 'saas_sms_sender_requests'],
+    ['staging-migrations/platform-onboarding/0021_platform_admin_team.sql', 'platform_staff_login_attempts'],
+    ['staging-migrations/platform-onboarding/0022_control_shop_delete_and_crm.sql', 'saas_admin_notification_reads'],
+  ]) {
+    assert.ok(
+      CONTROL_D1_MIGRATIONS.some(m => m.path === path && m.table === table),
+      `CONTROL_D1_MIGRATIONS must register ${path} (${table})`,
+    );
+  }
 
   // Explicit opt-in enables PLATFORM_HOSTED_SUPPORT_ENABLED while non-boolean fails closed
   const supportOnCfg = validatePortableAccountConfig({
@@ -422,7 +434,20 @@ test('runAccountSetup --plan, --apply (real SQLite D1 API mock), idempotent re-r
   assert.equal(firstApply.pilotBootstrap.bootstrapped, true);
   assert.equal(dbMeta.length, 5);
   assert.deepEqual(uploadedSecrets, [{ worker: 'admin', name: 'BREVO_API_KEY', text: 'xkeysib-secret-canary-999' }]);
-  assert.equal(execCalls.length, 4);
+  assert.deepEqual(execCalls.slice(0, 3), [
+    'npm run build:admin-frontend',
+    'npm run build:hisabiq-ui',
+    'npm run build:owner-frontend',
+  ]);
+  assert.equal(execCalls.length, 5);
+  assert.ok(
+    execCalls[3].includes('deploy --config') && execCalls[3].includes('admin-control-deploy.jsonc'),
+    `Expected Admin Worker deploy after build:admin-frontend, got: ${execCalls[3]}`,
+  );
+  assert.ok(
+    execCalls[4].includes('deploy --config') && execCalls[4].includes('wrangler.shop-user.jsonc'),
+    `Expected Owner Worker deploy after Owner frontend builds, got: ${execCalls[4]}`,
+  );
 
   // State file and generated configs have 0600 permissions and ZERO secrets
   assert.equal((await stat(firstApply.statePath)).mode & 0o077, 0);

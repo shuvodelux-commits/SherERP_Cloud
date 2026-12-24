@@ -13,10 +13,10 @@
  * Automated steps on `--apply`:
  *   1. Auto-discovers Cloudflare Account ID & `*.workers.dev` subdomain
  *   2. Creates missing D1 databases (`CONTROL_DB`, `PLATFORM_PILOT_DB`, `SHOP_POOL_01..0N`)
- *   3. Idempotently runs all 21 Control D1 migrations + PRAGMA integrity checks
- *   4. Idempotently bootstraps Pilot Shop D1 (`shop_identity` + all 31 ERP migrations)
+ *   3. Idempotently runs all Control D1 migrations (`CONTROL_D1_MIGRATIONS`) + PRAGMA integrity checks
+ *   4. Idempotently bootstraps Pilot Shop D1 (`shop_identity` + Shop ERP migrations)
  *   5. Saves secret-free state to gitignored `.wrangler/account-deploy-config.json` (0600)
- *   6. Builds Owner frontends (`build:hisabiq-ui` + `build:owner-frontend`)
+ *   6. Builds Admin & Owner frontends (`build:admin-frontend` + `build:hisabiq-ui` + `build:owner-frontend`)
  *   7. Writes Admin & Owner Wrangler configs + bundled Shop bootstrap SQL entry
  *   8. Deploys both `admin` and `shererp` Workers with all bindings & runtime vars
  *   9. Uploads provided secrets (`BREVO_API_KEY`, `RESEND_API_KEY`, `SMS_API_KEY`) via stdin
@@ -411,7 +411,7 @@ export async function runAccountSetup({
     });
   }
 
-  // 3. Apply all 21 Control D1 migrations idempotently
+  // 3. Apply all Control D1 migrations idempotently
   const controlMigrationSummary = await migrateControlDatabase(cf, accountId, controlDb.id, resolvedSource);
 
   // 4. Bootstrap Pilot Shop D1 idempotently (preserving existing shop_identity if present)
@@ -499,6 +499,7 @@ export async function runAccountSetup({
     CLOUDFLARE_ACCOUNT_ID: accountId,
   };
   if (!skipBuild) {
+    execImpl('npm', ['run', 'build:admin-frontend'], { cwd: resolvedRoot, env: deployEnv });
     execImpl('npm', ['run', 'build:hisabiq-ui'], { cwd: resolvedRoot, env: deployEnv });
     execImpl('npm', ['run', 'build:owner-frontend'], { cwd: resolvedRoot, env: deployEnv });
   }
