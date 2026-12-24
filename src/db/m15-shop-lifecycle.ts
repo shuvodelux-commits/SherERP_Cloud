@@ -193,63 +193,78 @@ async function revokeShopD1StaffSessionsIfPresent(db: D1DatabaseLike, nowMs: num
   }
 }
 
+async function verifyPoolShopIdentityMatchesOrEmpty(
+  db: D1DatabaseLike,
+  expected: {
+    readonly shopId: string;
+    readonly databaseId: string | null;
+    readonly databaseMarker: string | null;
+  },
+): Promise<boolean> {
+  if (typeof db?.prepare !== 'function') return false;
+  const hasIdentityTable = await db
+    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'shop_identity' LIMIT 1")
+    .first();
+  if (!hasIdentityTable) return true;
+  const row = await db
+    .prepare('SELECT shop_id, database_id, database_marker FROM shop_identity WHERE singleton = 1 LIMIT 1')
+    .first<{
+      readonly shop_id?: string;
+      readonly database_id?: string;
+      readonly database_marker?: string;
+    }>();
+  if (!row) return true;
+  if (row.shop_id !== expected.shopId) return false;
+  if (expected.databaseId && row.database_id !== expected.databaseId) return false;
+  if (expected.databaseMarker && row.database_marker !== expected.databaseMarker) return false;
+  return true;
+}
+
+/**
+ * Drops all user triggers, views, and tables from a recycled `SHOP_POOL_01..09` D1 database
+ * in a SINGLE atomic `db.batch()` transaction with `PRAGMA defer_foreign_keys = ON`.
+ * Keeps total D1 calls to 3 (far below Cloudflare Workers Free's 50-subrequest limit) and
+ * works on real Cloudflare D1 where `PRAGMA foreign_keys = OFF` is ignored.
+ */
 async function wipePoolShopDatabase(db: D1DatabaseLike): Promise<number> {
-  const triggersRes = await db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name NOT LIKE 'sqlite_%'")
-    .all<SqliteMasterObjectRow>();
-  const triggerNames = (triggersRes?.results || [])
-    .map((r) => r.name)
-    .filter((name) => SAFE_SQLITE_IDENT_RE.test(name));
+  if (typeof db?.prepare !== 'function' || typeof db?.batch !== 'function') return 0;
 
-  for (const name of triggerNames) {
-    await db.prepare(`DROP TRIGGER IF EXISTS "${name}"`).run();
+  const objectsRes = await db
+    .prepare(
+      "SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'view', 'table') AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV'",
+    )
+    .all<{ readonly type: string; readonly name: string }>();
+
+  const triggers: string[] = [];
+  const views: string[] = [];
+  const tables: string[] = [];
+  for (const row of objectsRes?.results || []) {
+    if (!SAFE_SQLITE_IDENT_RE.test(row.name)) continue;
+    if (row.type === 'trigger') triggers.push(row.name);
+    else if (row.type === 'view') views.push(row.name);
+    else if (row.type === 'table') tables.push(row.name);
   }
 
-  const viewsRes = await db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'view' AND name NOT LIKE 'sqlite_%'")
+  if (triggers.length === 0 && views.length === 0 && tables.length === 0) return 0;
+
+  const dropStmts: D1PreparedStatementLike[] = [
+    db.prepare('PRAGMA defer_foreign_keys = ON'),
+    ...triggers.map((name) => db.prepare(`DROP TRIGGER IF EXISTS "${name}"`)),
+    ...views.map((name) => db.prepare(`DROP VIEW IF EXISTS "${name}"`)),
+    ...tables.map((name) => db.prepare(`DROP TABLE IF EXISTS "${name}"`)),
+  ];
+  await db.batch<D1QueryResultLike>(dropStmts);
+
+  const leftover = await db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type IN ('table', 'trigger', 'view') AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV'",
+    )
     .all<SqliteMasterObjectRow>();
-  const viewNames = (viewsRes?.results || [])
-    .map((r) => r.name)
-    .filter((name) => SAFE_SQLITE_IDENT_RE.test(name));
-  for (const name of viewNames) {
-    await db.prepare(`DROP VIEW IF EXISTS "${name}"`).run();
+  const leftoverRows = leftover?.results || [];
+  if (leftoverRows.length > 0) {
+    throw new Error(`POOL_D1_WIPE_INCOMPLETE:${leftoverRows.map((r) => r.name).join(',')}`);
   }
-
-  const tablesRes = await db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> '_cf_KV'")
-    .all<SqliteMasterObjectRow>();
-  const tableNames = (tablesRes?.results || [])
-    .map((r) => r.name)
-    .filter((name) => SAFE_SQLITE_IDENT_RE.test(name));
-
-  if (tableNames.length === 0) return 0;
-
-  await db.prepare('PRAGMA foreign_keys = OFF').run();
-  let dropped = 0;
-  try {
-    const remaining = new Set<string>(tableNames);
-    // Up to 3 passes in case any environment ignores PRAGMA foreign_keys = OFF on FK order.
-    for (let pass = 0; pass < 3 && remaining.size > 0; pass += 1) {
-      let passDropped = 0;
-      for (const name of [...remaining]) {
-        try {
-          await db.prepare(`DROP TABLE IF EXISTS "${name}"`).run();
-          remaining.delete(name);
-          dropped += 1;
-          passDropped += 1;
-        } catch {
-          // Retry on next pass after child tables are dropped.
-        }
-      }
-      if (passDropped === 0) break;
-    }
-    if (remaining.size > 0) {
-      throw new Error(`POOL_D1_WIPE_INCOMPLETE:${[...remaining].join(',')}`);
-    }
-  } finally {
-    await db.prepare('PRAGMA foreign_keys = ON').run().catch(() => {});
-  }
-  return dropped;
+  return tables.length;
 }
 
 export async function hasLifecycleTable(db: D1DatabaseLike): Promise<boolean> {
@@ -976,11 +991,29 @@ export async function purgeAndReleaseSaasShop(
     };
   }
 
-  const auditId = await deriveAdminTotpStepAuditUuid(admin.subject, totpCheck.matchedStep);
-  const h = admin.sessionHash;
   const releasedBindingKey =
     effectiveBindingKey && POOL_BINDING_RE.test(effectiveBindingKey) ? effectiveBindingKey : null;
   const releasedDatabaseId = releasedBindingKey ? effectiveDatabaseId : null;
+  const poolDb = resolvePoolShopDbFromEnv(env, releasedBindingKey);
+
+  // Verify physical shop_identity on the target pool D1 BEFORE consuming TOTP or mutating Control D1
+  if (poolDb) {
+    const identityMatches = await verifyPoolShopIdentityMatchesOrEmpty(poolDb, {
+      shopId,
+      databaseId: effectiveDatabaseId,
+      databaseMarker: target.bound_database_marker,
+    });
+    if (!identityMatches) {
+      return {
+        status: 'conflict',
+        code: 'POOL_SHOP_IDENTITY_MISMATCH',
+        error: 'Physical shop_identity on the bound pool database does not match this shop; purge aborted.',
+      };
+    }
+  }
+
+  const auditId = await deriveAdminTotpStepAuditUuid(admin.subject, totpCheck.matchedStep);
+  const h = admin.sessionHash;
   const auditDetails = JSON.stringify({
     businessName: target.display_name,
     reason: cleanReason,
@@ -1067,28 +1100,7 @@ export async function purgeAndReleaseSaasShop(
           totpCheck.matchedStep,
         );
 
-  // Every subsequent statement in the batch verifies the exact auditId + action + target_id sentinel
-  // so denied TOTP replays produce ZERO phantom mutations.
-  const batchStmts: D1PreparedStatementLike[] = [
-    auditStmt,
-    db
-      .prepare(`
-        UPDATE saas_shop_lifecycle
-        SET state = 'PURGED',
-            purged_at_ms = ?,
-            purged_by_subject = ?,
-            purge_reason = ?,
-            released_binding_key = ?,
-            released_database_id = ?,
-            updated_at_ms = ?
-        WHERE shop_id = ?
-          AND state = 'SOFT_DELETED'
-          AND EXISTS(
-            SELECT 1 FROM saas_audit_log
-            WHERE id = ? AND action = 'SHOP_PURGE_AND_RELEASE' AND target_id = ?
-          )
-      `)
-      .bind(ts, admin.subject, cleanReason, releasedBindingKey, releasedDatabaseId, ts, shopId, auditId, shopId),
+  const releaseSlotStmts: D1PreparedStatementLike[] = [
     db
       .prepare(`
         UPDATE platform_shop_bindings
@@ -1115,9 +1127,36 @@ export async function purgeAndReleaseSaasShop(
       .bind(ts, cleanReason, shopId, auditId, shopId),
   ];
 
+  // Every subsequent statement in Batch 1 verifies the exact auditId + action + target_id sentinel
+  // so denied TOTP replays produce ZERO phantom mutations.
+  // When a pool D1 is bound, defer setting released_at_ms until AFTER wipePoolShopDatabase succeeds
+  // so a failed wipe can NEVER hand an unwiped database slot to a future tenant.
+  const batch1Stmts: D1PreparedStatementLike[] = [
+    auditStmt,
+    db
+      .prepare(`
+        UPDATE saas_shop_lifecycle
+        SET state = 'PURGED',
+            purged_at_ms = ?,
+            purged_by_subject = ?,
+            purge_reason = ?,
+            released_binding_key = ?,
+            released_database_id = ?,
+            updated_at_ms = ?
+        WHERE shop_id = ?
+          AND state = 'SOFT_DELETED'
+          AND EXISTS(
+            SELECT 1 FROM saas_audit_log
+            WHERE id = ? AND action = 'SHOP_PURGE_AND_RELEASE' AND target_id = ?
+          )
+      `)
+      .bind(ts, admin.subject, cleanReason, releasedBindingKey, releasedDatabaseId, ts, shopId, auditId, shopId),
+    ...(!poolDb && !releasedBindingKey ? releaseSlotStmts : []),
+  ];
+
   let batchRes: readonly D1QueryResultLike[];
   try {
-    batchRes = await db.batch<D1QueryResultLike>(batchStmts);
+    batchRes = await db.batch<D1QueryResultLike>(batch1Stmts);
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       return {
@@ -1138,11 +1177,11 @@ export async function purgeAndReleaseSaasShop(
     };
   }
 
-  // Wipe the recycled SHOP_POOL_01..09 D1 database ONLY after Control D1 purge commits cleanly
+  // Wipe the recycled SHOP_POOL_01..09 D1 database atomically BEFORE releasing its slot in Control D1
   let droppedTablesCount = 0;
-  const poolDb = resolvePoolShopDbFromEnv(env, releasedBindingKey);
   if (poolDb) {
     droppedTablesCount = await wipePoolShopDatabase(poolDb);
+    await db.batch<D1QueryResultLike>(releaseSlotStmts);
   }
 
   return {
@@ -1150,8 +1189,8 @@ export async function purgeAndReleaseSaasShop(
     shopId,
     lifecycleState: 'PURGED',
     purgedAtMs: ts,
-    releasedBindingKey,
-    releasedDatabaseId,
+    releasedBindingKey: poolDb ? releasedBindingKey : null,
+    releasedDatabaseId: poolDb ? releasedDatabaseId : null,
     droppedTablesCount,
   };
 }

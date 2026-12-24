@@ -217,12 +217,14 @@ async function resolveSessionScopedEnv(env, sessionToken) {
   if (!sessionToken || typeof env?.CONTROL_DB?.prepare !== 'function') return null;
   const tokenHash = await hashOpaqueSessionToken(sessionToken);
   if (!tokenHash) return null;
+  const hasLifecycle = await hasControlTable(env.CONTROL_DB, 'saas_shop_lifecycle');
   const row = await env.CONTROL_DB.prepare(`
     SELECT s.shop_id, b.database_id, b.database_marker, p.binding_key
     FROM platform_shop_owner_sessions s
     JOIN platform_shop_bindings b ON b.shop_id = s.shop_id
     LEFT JOIN platform_shop_provisioning p ON p.shop_id = s.shop_id
     WHERE s.token_hash = ?
+      ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = s.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
     LIMIT 1
   `).bind(tokenHash).first().catch(() => null);
   if (!row) return null;
@@ -235,12 +237,14 @@ async function resolveStaffShopScopedEnv(env, shopId) {
   if (typeof shopId !== 'string' || !UUID_RE.test(shopId) || typeof env?.CONTROL_DB?.prepare !== 'function') {
     return null;
   }
+  const hasLifecycle = await hasControlTable(env.CONTROL_DB, 'saas_shop_lifecycle');
   const row = await env.CONTROL_DB.prepare(`
     SELECT b.shop_id, b.database_id, b.database_marker, p.binding_key
     FROM platform_shop_bindings b
     LEFT JOIN platform_shop_provisioning p ON p.shop_id = b.shop_id
     LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
     WHERE b.shop_id = ? AND (a.enabled IS NULL OR a.enabled = 1)
+      ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = b.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
     LIMIT 1
   `).bind(shopId).first().catch(() => null);
   if (!row) return null;
@@ -332,6 +336,7 @@ async function enrollAndMintFirstGmailOwner(
   { recoveryEventId = null } = {},
 ) {
   const db = scopedEnv.CONTROL_DB;
+  const hasLifecycle = await hasControlTable(db, 'saas_shop_lifecycle');
   const token = createOpaqueSessionToken();
   const tokenHash = await hashOpaqueSessionToken(token);
   const auditId = createOpaqueSessionToken();
@@ -347,6 +352,7 @@ async function enrollAndMintFirstGmailOwner(
       WHERE a.shop_id = ? AND b.database_id = ? AND b.database_marker = ?
         AND a.email = ?
         AND NOT EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = a.shop_id)
+        ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = a.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
     `).bind(
       auditId,
       identity.issuer,
@@ -419,6 +425,7 @@ async function enrollAndMintFirstGmailOwner(
  */
 async function completeRecoveredOwnerReenrollment(scopedEnv, pendingRow, identity, nowMs) {
   const db = scopedEnv.CONTROL_DB;
+  const hasLifecycle = await hasControlTable(db, 'saas_shop_lifecycle');
   const token = createOpaqueSessionToken();
   const tokenHash = await hashOpaqueSessionToken(token);
 
@@ -430,6 +437,7 @@ async function completeRecoveredOwnerReenrollment(scopedEnv, pendingRow, identit
         SET issuer = ?, subject = ?, status = 'ACTIVE', updated_at_ms = ?
         WHERE shop_id = ? AND recovery_event_id = ? AND status = 'PENDING_REENROLL' AND approved_email = ?
           AND EXISTS(SELECT 1 FROM platform_shop_owner_access a WHERE a.shop_id = ? AND a.enabled = 1)
+          ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = platform_owner_recovery_overrides.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
           AND NOT EXISTS(
             SELECT 1 FROM platform_first_shop_owners o2
             WHERE o2.issuer = ? AND o2.subject = ? AND o2.shop_id <> ?
@@ -572,6 +580,7 @@ async function handleMultiShopLogin(request, env, ctx) {
   }
 
   const hasRecoveryOverrides = await hasControlTable(db, 'platform_owner_recovery_overrides');
+  const hasLifecycle = await hasControlTable(db, 'saas_shop_lifecycle');
   let pendingFirstEnrollEventId = null;
 
   // 0. Pending post-recovery Gmail re-enrollment (atomic subject rotation)
@@ -584,6 +593,7 @@ async function handleMultiShopLogin(request, env, ctx) {
       JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
       LEFT JOIN platform_shop_provisioning p ON p.shop_id = r.shop_id
       WHERE r.status = 'PENDING_REENROLL' AND r.approved_email = ?
+        ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = r.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
       LIMIT 1
     `).bind(identity.email).first();
 

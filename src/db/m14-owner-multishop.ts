@@ -152,8 +152,12 @@ export async function listEligibleShopsForGoogleIdentity(
   }
   const hasRecovery = await hasTable(db, 'platform_owner_recovery_overrides');
   const hasSaas = await hasSaasCoreTables(db);
+  const hasLifecycle = await hasTable(db, 'saas_shop_lifecycle');
   const billingSelect = hasSaas ? ", COALESCE(bs.billing_state, 'ACTIVE') AS billing_state" : ", 'ACTIVE' AS billing_state";
   const billingJoin = hasSaas ? 'LEFT JOIN saas_shop_billing_state bs ON bs.shop_id = b.shop_id' : '';
+  const lifecycleGuard = hasLifecycle
+    ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = b.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))"
+    : '';
 
   const byShop = new Map<string, EligibleOwnerShop>();
 
@@ -170,6 +174,7 @@ export async function listEligibleShopsForGoogleIdentity(
         LEFT JOIN platform_shop_reservations res ON res.shop_id = r.shop_id
         ${billingJoin}
         WHERE r.status = 'ACTIVE' AND r.issuer = ? AND r.subject = ?
+          ${lifecycleGuard}
         ORDER BY res.created_at_ms ASC
       `)
       .bind(identity.issuer, identity.subject)
@@ -203,6 +208,7 @@ export async function listEligibleShopsForGoogleIdentity(
       ${billingJoin}
       WHERE o.issuer = ? AND o.subject = ?
         ${hasRecovery ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = o.shop_id)' : ''}
+        ${lifecycleGuard}
       ORDER BY res.created_at_ms ASC
     `)
     .bind(identity.issuer, identity.subject)
@@ -240,6 +246,7 @@ export async function listEligibleShopsForGoogleIdentity(
           AND NOT EXISTS(SELECT 1 FROM platform_first_shop_owners o WHERE o.shop_id = ga.shop_id)
           ${hasRecovery ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = ga.shop_id)' : ''}
           AND NOT EXISTS(SELECT 1 FROM platform_shop_owner_access a WHERE a.shop_id = ga.shop_id AND a.enabled = 0)
+          ${lifecycleGuard}
         ORDER BY res.created_at_ms ASC
       `)
       .bind(identity.email)
@@ -291,8 +298,12 @@ export async function listOwnerAuthenticatedShops(
   }
   const hasRecovery = await hasTable(db, 'platform_owner_recovery_overrides');
   const hasSaas = await hasSaasCoreTables(db);
+  const hasLifecycle = await hasTable(db, 'saas_shop_lifecycle');
   const billingSelect = hasSaas ? ", COALESCE(bs.billing_state, 'ACTIVE') AS billing_state" : ", 'ACTIVE' AS billing_state";
   const billingJoin = hasSaas ? 'LEFT JOIN saas_shop_billing_state bs ON bs.shop_id = b.shop_id' : '';
+  const lifecycleGuard = hasLifecycle
+    ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = b.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))"
+    : '';
 
   const byShop = new Map<string, OwnerAuthenticatedShop & { readonly createdAtMs: number }>();
 
@@ -308,6 +319,7 @@ export async function listOwnerAuthenticatedShops(
         LEFT JOIN platform_shop_reservations res ON res.shop_id = r.shop_id
         ${billingJoin}
         WHERE r.status = 'ACTIVE' AND r.issuer = ? AND r.subject = ?
+          ${lifecycleGuard}
         ORDER BY res.created_at_ms ASC
       `)
       .bind(issuer, ownerSubject)
@@ -340,6 +352,7 @@ export async function listOwnerAuthenticatedShops(
       ${billingJoin}
       WHERE o.issuer = ? AND o.subject = ?
         ${hasRecovery ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = o.shop_id)' : ''}
+        ${lifecycleGuard}
       ORDER BY res.created_at_ms ASC
     `)
     .bind(issuer, ownerSubject)
@@ -466,8 +479,15 @@ export async function createOwnerSelfServiceShop(
     }
   }
 
+  const hasLifecycle = await hasTable(db, 'saas_shop_lifecycle');
   const activeCountRow = await db
-    .prepare("SELECT COUNT(*) AS n FROM saas_shop_billing_state WHERE owner_account_id = ? AND billing_state = 'ACTIVE'")
+    .prepare(`
+      SELECT COUNT(*) AS n
+      FROM saas_shop_billing_state bs
+      WHERE bs.owner_account_id = ?
+        AND bs.billing_state = 'ACTIVE'
+        ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = bs.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
+    `)
     .bind(ownerAccountId)
     .first<CountRow>();
   const activeShopCount = Number(activeCountRow?.n ?? 0);
@@ -520,8 +540,9 @@ export async function createOwnerSelfServiceShop(
           SELECT ?, ?, ?, ?, ?, 'PENDING', ?
           WHERE (
             (
-              SELECT COUNT(*) FROM saas_shop_billing_state
-              WHERE owner_account_id = ? AND billing_state = 'ACTIVE'
+              SELECT COUNT(*) FROM saas_shop_billing_state bs
+              WHERE bs.owner_account_id = ? AND bs.billing_state = 'ACTIVE'
+                ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = bs.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
             ) + (
               SELECT COUNT(*) FROM platform_signup_requests
               WHERE gmail = ? AND status = 'PENDING'
@@ -612,8 +633,9 @@ export async function createOwnerSelfServiceShop(
           )
           SELECT ?, ?, ?, ?, ?
           WHERE (
-            SELECT COUNT(*) FROM saas_shop_billing_state
-            WHERE owner_account_id = ? AND billing_state = 'ACTIVE'
+            SELECT COUNT(*) FROM saas_shop_billing_state bs
+            WHERE bs.owner_account_id = ? AND bs.billing_state = 'ACTIVE'
+              ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = bs.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
           ) < (
             SELECT p.max_shops FROM saas_subscriptions s JOIN saas_plans p ON p.code = s.plan_code
             WHERE s.owner_account_id = ?
@@ -847,12 +869,18 @@ export async function downgradeFreezeOwnerShops(
     };
   }
 
+  const hasLifecycle = await hasTable(db, 'saas_shop_lifecycle');
+  const lifecycleGuard = hasLifecycle
+    ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = bs.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))"
+    : '';
+
   const allShopsRes = await db
     .prepare(`
       SELECT bs.shop_id, bs.billing_state, a.enabled AS access_enabled
       FROM saas_shop_billing_state bs
       LEFT JOIN platform_shop_owner_access a ON a.shop_id = bs.shop_id
       WHERE bs.owner_account_id = ?
+        ${lifecycleGuard}
     `)
     .bind(ownerAccountId)
     .all<OwnerShopStateRow>();
@@ -898,6 +926,7 @@ export async function downgradeFreezeOwnerShops(
       AND bs.shop_id IN (${keepPlaceholders})
       AND bs.billing_state = 'ACTIVE'
       AND (a.enabled IS NULL OR a.enabled = 1)
+      ${lifecycleGuard}
   ) = ?`;
   const keepAllActiveGuardParams: readonly unknown[] = [ownerAccountId, ...activeShopIds, activeShopIds.length];
 
@@ -1001,6 +1030,10 @@ export async function swapOwnerFrozenShop(
     return { status: 'not-found', message: 'Owner subscription account not found.' };
   }
   const ownerAccountId = billing.ownerAccountId;
+  const hasLifecycle = await hasTable(db, 'saas_shop_lifecycle');
+  const lifecycleGuard = hasLifecycle
+    ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = bs.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))"
+    : '';
 
   const pairRes = await db
     .prepare(`
@@ -1008,6 +1041,7 @@ export async function swapOwnerFrozenShop(
       FROM saas_shop_billing_state bs
       LEFT JOIN platform_shop_owner_access a ON a.shop_id = bs.shop_id
       WHERE bs.owner_account_id = ? AND bs.shop_id IN (?, ?)
+        ${lifecycleGuard}
     `)
     .bind(ownerAccountId, freezeShopId, unfreezeShopId)
     .all<OwnerShopStateRow>();
@@ -1057,12 +1091,14 @@ export async function swapOwnerFrozenShop(
             LEFT JOIN platform_shop_owner_access a ON a.shop_id = bs.shop_id
             WHERE bs.shop_id = ? AND bs.owner_account_id = ? AND bs.billing_state = 'ACTIVE'
               AND (a.enabled IS NULL OR a.enabled = 1)
+              ${lifecycleGuard}
           )
           AND EXISTS(
             SELECT 1 FROM saas_shop_billing_state bs
             LEFT JOIN platform_shop_owner_access a ON a.shop_id = bs.shop_id
             WHERE bs.shop_id = ? AND bs.owner_account_id = ? AND bs.billing_state = 'PLAN_FROZEN'
               AND (a.enabled IS NULL OR a.enabled = 1)
+              ${lifecycleGuard}
           )
           RETURNING swap_id
         `)
