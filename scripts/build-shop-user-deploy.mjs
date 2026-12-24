@@ -23,6 +23,11 @@ import {buildFirstShopCoreCandidate,buildFirstShopDevelopmentCandidate}
 import {validateCloudflarePreviewConfig} from './check-cloudflare-preview.mjs';
 import {buildPortableOwnerConfig,DEFAULT_OWNER_OTP_RATE_LIMIT_NAMESPACE,parsePortableAccountConfigJson}
   from './portable-account-config.mjs';
+import {
+  isValidClarityProjectId,
+  isValidPosthogHost,
+  isValidPosthogPublicKey,
+} from '../src/runtime/ux-analytics-config.ts';
 
 const ROOT=fileURLToPath(new URL('../',import.meta.url));
 const ADMIN_ORIGIN='https://admin.hisab.workers.dev';
@@ -42,7 +47,8 @@ const OWNER_MVP_FLAG_NAMES=Object.freeze([
   'OWNER_R2_BACKUP_ENABLED',
   'OWNER_DELTA_SYNC_ENABLED',
   'OWNER_PORTAL_ENABLED',
-  'OWNER_SUPPORT_AUDIT_ENABLED'
+  'OWNER_SUPPORT_AUDIT_ENABLED',
+  'OWNER_UX_ANALYTICS_ENABLED'
 ]);
 const WORKER_OBSERVABILITY=Object.freeze({
   enabled:true,
@@ -57,6 +63,7 @@ const SAFE_CODES=new Set([
   'RELEASE_SHOP_MANIFEST_INVALID','RELEASE_GENERATED_CONFIG_INVALID',
   'RELEASE_PORTABLE_CONFIG_INVALID',
   'RELEASE_SHOP_POOL_INVALID','RELEASE_OWNER_MVP_FLAGS_INVALID',
+  'RELEASE_UX_ANALYTICS_INVALID',
   'RELEASE_R2_BACKUP_INVALID',
   'RELEASE_CUSTOM_ORIGINS_INVALID',
   'RELEASE_MODE_INVALID','RELEASE_COMMIT_PIN_INVALID',
@@ -120,6 +127,21 @@ function parseOwnerMvpFlags(env){
     const raw=env[name];
     if(raw===undefined||raw===null||raw==='')continue;
     if(raw!=='true'&&raw!=='false')invalid('RELEASE_OWNER_MVP_FLAGS_INVALID');
+    entries.push([name,raw]);
+  }
+  return entries;
+}
+
+function parseUxAnalyticsVars(env){
+  const entries=[];
+  for(const [name,validate] of [
+    ['UX_CLARITY_PROJECT_ID',isValidClarityProjectId],
+    ['UX_POSTHOG_PUBLIC_KEY',isValidPosthogPublicKey],
+    ['UX_POSTHOG_HOST',isValidPosthogHost],
+  ]){
+    const raw=env[name];
+    if(raw===undefined||raw===null||raw==='')continue;
+    if(!validate(raw))invalid('RELEASE_UX_ANALYTICS_INVALID');
     entries.push([name,raw]);
   }
   return entries;
@@ -274,11 +296,12 @@ export function buildShopUserDeployment(env){
     new Set([env.SHERERP_CONTROL_DB_ID,env.SHERERP_SHOP_DB_ID])
   );
   const ownerMvpFlags=parseOwnerMvpFlags(env);
+  const uxAnalyticsVars=parseUxAnalyticsVars(env);
   const customOrigins=parseCustomOrigins(env);
   const r2BackupBucket=parseR2BackupBucket(env.SHERERP_R2_BACKUP_BUCKET);
   const r2BackupCron=parseR2BackupCron(env.SHERERP_R2_BACKUP_CRON,Boolean(r2BackupBucket));
   const r2RetentionDays=parseR2RetentionDays(env.OWNER_R2_BACKUP_RETENTION_DAYS);
-  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0||customOrigins.length>0||r2BackupBucket||r2BackupCron||r2RetentionDays)
+  const finalize=baseConfig=>(poolBindings.length>0||ownerMvpFlags.length>0||uxAnalyticsVars.length>0||customOrigins.length>0||r2BackupBucket||r2BackupCron||r2RetentionDays)
     ?{
       ...baseConfig,
       observability:WORKER_OBSERVABILITY,
@@ -297,6 +320,7 @@ export function buildShopUserDeployment(env){
       vars:{
         ...baseConfig.vars,
         ...Object.fromEntries(ownerMvpFlags),
+        ...Object.fromEntries(uxAnalyticsVars),
         ...Object.fromEntries(customOrigins),
         ...(r2RetentionDays?{OWNER_R2_BACKUP_RETENTION_DAYS:r2RetentionDays}:{})
       }

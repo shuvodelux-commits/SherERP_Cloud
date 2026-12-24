@@ -8,6 +8,12 @@
  *
  * Pure module: zero network calls, zero filesystem I/O, zero secret storage.
  */
+import {
+  DEFAULT_POSTHOG_HOST,
+  isValidClarityProjectId,
+  isValidPosthogHost,
+  isValidPosthogPublicKey,
+} from '../src/runtime/ux-analytics-config.ts';
 
 export const PORTABLE_CONFIG_VERSION = 1;
 export const DEFAULT_ADMIN_RATE_LIMIT_NAMESPACE = '658957';
@@ -383,6 +389,41 @@ export function validatePortableAccountConfig(input) {
   }
   const deltaSyncEnabled = typeof input.deltaSyncEnabled === 'boolean' ? input.deltaSyncEnabled : undefined;
 
+  let uxAnalytics = null;
+  if (input.uxAnalytics !== undefined && input.uxAnalytics !== null) {
+    if (!isPlainObject(input.uxAnalytics)) fail('PORTABLE_CONFIG_UX_ANALYTICS_INVALID');
+    if (typeof input.uxAnalytics.enabled !== 'boolean') {
+      fail('PORTABLE_CONFIG_UX_ANALYTICS_INVALID');
+    }
+    let clarityProjectId = null;
+    if (input.uxAnalytics.clarityProjectId !== undefined && input.uxAnalytics.clarityProjectId !== null && input.uxAnalytics.clarityProjectId !== '') {
+      if (!isValidClarityProjectId(input.uxAnalytics.clarityProjectId)) {
+        fail('PORTABLE_CONFIG_UX_ANALYTICS_INVALID');
+      }
+      clarityProjectId = input.uxAnalytics.clarityProjectId;
+    }
+    let posthogKey = null;
+    if (input.uxAnalytics.posthogKey !== undefined && input.uxAnalytics.posthogKey !== null && input.uxAnalytics.posthogKey !== '') {
+      if (!isValidPosthogPublicKey(input.uxAnalytics.posthogKey)) {
+        fail('PORTABLE_CONFIG_UX_ANALYTICS_INVALID');
+      }
+      posthogKey = input.uxAnalytics.posthogKey;
+    }
+    let posthogHost = null;
+    if (input.uxAnalytics.posthogHost !== undefined && input.uxAnalytics.posthogHost !== null && input.uxAnalytics.posthogHost !== '') {
+      if (!isValidPosthogHost(input.uxAnalytics.posthogHost)) {
+        fail('PORTABLE_CONFIG_UX_ANALYTICS_INVALID');
+      }
+      posthogHost = input.uxAnalytics.posthogHost;
+    }
+    uxAnalytics = {
+      enabled: input.uxAnalytics.enabled,
+      ...(clarityProjectId ? { clarityProjectId } : {}),
+      ...(posthogKey ? { posthogKey } : {}),
+      ...(posthogHost ? { posthogHost } : (posthogKey ? { posthogHost: DEFAULT_POSTHOG_HOST } : {})),
+    };
+  }
+
   let r2Backup = null;
   if (input.r2Backup !== undefined && input.r2Backup !== null) {
     if (!isPlainObject(input.r2Backup)) fail('PORTABLE_CONFIG_R2_BACKUP_INVALID');
@@ -449,6 +490,7 @@ export function validatePortableAccountConfig(input) {
     smsProvider,
     ...(hostedSupportEnabled ? { hostedSupportEnabled: true } : {}),
     ...(deltaSyncEnabled !== undefined ? { deltaSyncEnabled } : {}),
+    ...(uxAnalytics ? { uxAnalytics } : {}),
     ...(r2Backup ? { r2Backup } : {}),
   };
 }
@@ -618,6 +660,14 @@ export function buildPortableOwnerConfig(input, { configInWranglerDir = false } 
     ...Object.fromEntries(PORTABLE_OWNER_DISABLED_FLAGS.map(k => [k, 'false'])),
     ...(typeof cfg.deltaSyncEnabled === 'boolean'
       ? { OWNER_DELTA_SYNC_ENABLED: cfg.deltaSyncEnabled ? 'true' : 'false' }
+      : {}),
+    ...(cfg.uxAnalytics
+      ? {
+          OWNER_UX_ANALYTICS_ENABLED: cfg.uxAnalytics.enabled ? 'true' : 'false',
+          ...(cfg.uxAnalytics.clarityProjectId ? { UX_CLARITY_PROJECT_ID: cfg.uxAnalytics.clarityProjectId } : {}),
+          ...(cfg.uxAnalytics.posthogKey ? { UX_POSTHOG_PUBLIC_KEY: cfg.uxAnalytics.posthogKey } : {}),
+          ...(cfg.uxAnalytics.posthogHost ? { UX_POSTHOG_HOST: cfg.uxAnalytics.posthogHost } : {}),
+        }
       : {}),
     ...(cfg.r2Backup ? { OWNER_R2_BACKUP_ENABLED: cfg.r2Backup.enabled ? 'true' : 'false' } : {}),
     ...(cfg.r2Backup?.retentionDays !== undefined

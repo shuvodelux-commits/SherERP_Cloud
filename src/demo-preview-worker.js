@@ -22,6 +22,11 @@ import {
   verifyTurnstileToken,
 } from './auth/turnstile-verify.ts';
 import { sendOtpEmail } from './notifications/otp-email-sender.ts';
+import {
+  applyUxAnalyticsCsp,
+  injectUxAnalyticsMeta,
+  resolveDemoUxAnalyticsConfig,
+} from './runtime/ux-analytics-config.ts';
 import { renderDemoAccessGateHtml } from './ui/demo-access-gate-page.ts';
 
 const CLIENT_IP_RE = /^[0-9a-fA-F:.]{3,45}$/;
@@ -406,14 +411,15 @@ export default {
     }
 
     if (contentType.includes('text/html') && response.status === 200) {
+      const uxConfig = resolveDemoUxAnalyticsConfig(env);
       headers.set('Cache-Control', 'no-store');
       headers.set('Vary', 'Cookie');
-      headers.set('Content-Security-Policy', DEMO_APP_HTML_CSP);
+      headers.set('Content-Security-Policy', applyUxAnalyticsCsp(DEMO_APP_HTML_CSP, uxConfig));
       if (request.method === 'HEAD') {
         return new Response(null, { status: response.status, headers });
       }
       const rawHtml = await response.text();
-      const lockedHtml = injectDemoSessionMeta(rawHtml, session);
+      const lockedHtml = injectUxAnalyticsMeta(injectDemoSessionMeta(rawHtml, session), uxConfig);
       headers.delete('Content-Length');
       return new Response(lockedHtml, { status: response.status, headers });
     }
