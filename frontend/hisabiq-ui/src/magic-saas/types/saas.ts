@@ -14,6 +14,7 @@ export type StaffRole =
 
 export type SaasPermission =
   | 'tenants.view' | 'tenants.edit'
+  | 'crm.view'
   | 'subscriptions.view' | 'subscriptions.edit'
   | 'invoices.view' | 'invoices.edit'
   | 'payments.view' | 'payments.verify' | 'payments.refund'

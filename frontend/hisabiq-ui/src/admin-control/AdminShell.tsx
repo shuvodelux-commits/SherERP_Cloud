@@ -5,11 +5,12 @@ import {
   BadgeCheck, BarChart3, BookOpen, Building2, DatabaseBackup, FileText,
   History, Inbox, KeyRound, Layers, LifeBuoy, LogOut, Megaphone, Menu,
   MessageSquareText, Moon, PackagePlus, PanelLeftClose, PanelLeftOpen,
-  RefreshCw, Settings, ShieldCheck, Sun, Tag, Undo2, UsersRound, Wrench, X,
+  RefreshCw, Settings, ShieldCheck, Sun, Tag, Undo2, UserPlus, UsersRound, Wrench, X,
 } from 'lucide-react';
 import { LogoMark } from '../magic-saas/components/brand/Logo';
 import { saasNav } from '../magic-saas/data/saasNav';
 import { useAdminTheme } from './AdminTheme';
+import { NotificationBell } from './components/NotificationBell';
 import {
   fetchAdminSession,
   fetchSaasInbox,
@@ -19,7 +20,7 @@ import {
 } from './adminApi';
 
 const icons: Record<string, React.ElementType> = {
-  Building2, RefreshCw, FileText, BadgeCheck, Undo2, Layers, PackagePlus, Tag,
+  Building2, UserPlus, RefreshCw, FileText, BadgeCheck, Undo2, Layers, PackagePlus, Tag,
   LifeBuoy, KeyRound, Wrench, MessageSquareText, DatabaseBackup, BookOpen,
   UsersRound, Megaphone, BarChart3, History, Settings,
 };
@@ -301,6 +302,7 @@ export function AdminShell() {
 
   const routePermission: Record<string, string> = {
     '/saas/tenants': 'shops.read',
+    '/saas/crm': 'crm.read',
     '/saas/subscriptions': 'saas.read',
     '/saas/invoices': 'billing.read',
     '/saas/payments': 'billing.read',
@@ -346,6 +348,7 @@ export function AdminShell() {
         : 'TOTP Verified';
 
   const countsByRoute: Record<string, number> = {
+    '/saas/crm': (counts.newDemoLeads ?? 0) + (counts.dueFollowups ?? 0),
     '/saas/payments': counts.pendingPayments,
     '/saas/refunds': counts.pendingRefunds,
     '/saas/subscriptions': counts.expiringSubscriptions,
@@ -445,12 +448,13 @@ export function AdminShell() {
               >
                 <LogoMark size={28} />
               </Link>
-              <div className="min-w-0 flex-1">
-                <span className="truncate text-[13px] font-semibold text-ink">HisabIQ Control Center</span>
-                <span className="ml-2 hidden rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800 dark:bg-teal-950/70 dark:text-teal-200 sm:inline-flex">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span className="block truncate text-[13px] font-semibold text-ink">HisabIQ Control Center</span>
+                <span className="hidden shrink-0 rounded-md bg-teal-50 px-1.5 py-0.5 text-[11px] font-medium text-teal-800 dark:bg-teal-950/70 dark:text-teal-200 sm:inline-flex">
                   Control D1 Live
                 </span>
               </div>
+              <NotificationBell initialUnreadCount={counts.unreadNotifications ?? 0} />
               <button
                 type="button"
                 onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}

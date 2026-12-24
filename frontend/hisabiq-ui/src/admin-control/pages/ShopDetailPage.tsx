@@ -37,6 +37,9 @@ import {
   SupportConsentRequestModal,
   TotpEmergencyOverrideModal,
 } from '../AdminModals';
+import { ShopContactCrmCard } from '../components/ShopContactCrmCard';
+import { ShopDeleteDangerCard } from '../components/ShopDeleteDangerCard';
+import { canManageCrm, isSuperAdminSession } from '../crmApi';
 import { useAdminShell } from '../AdminShell';
 
 type DetailTab = 'overview' | 'plan' | 'support' | 'security' | 'history';
@@ -335,6 +338,8 @@ export function ShopDetailPage() {
               </Badge>
               {shop.securityFrozen && <Badge tone="danger">Security Frozen</Badge>}
               {shop.billingState === 'PLAN_FROZEN' && <Badge tone="warning">Plan Frozen</Badge>}
+              {detail.lifecycle?.state === 'SOFT_DELETED' && <Badge tone="warning">SOFT_DELETED</Badge>}
+              {detail.lifecycle?.state === 'PURGED' && <Badge tone="danger">PURGED</Badge>}
             </h1>
             <p className="mt-0.5 text-xs text-ink-500">
               Shop ID: <span className="font-mono">{shop.shopId}</span> · Owner: {ownerAccount?.primaryEmail || '—'} · Pool: {shop.bindingKey || 'Unbound'}
@@ -398,32 +403,40 @@ export function ShopDetailPage() {
       </section>
 
       {tab === 'overview' && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <Panel
-            title="Control D1 Boundary Notice"
-            subtitle="Zero direct tenant Shop D1 queries from Control Center metadata views."
-          >
-            <Notice>
-              This workspace reads <strong>Control D1 metadata only</strong> (<code className="font-mono">POST /api/platform/saas/shops/detail</code>).
-              To inspect live shop inventory, sales, or cash sessions, start an audited Owner-Approved Support session
-              or Super Admin 6-digit TOTP Emergency Override and launch <code>/support/erp</code>.
-            </Notice>
-            {siblingShops.length > 0 && (
-              <div className="mt-3">
-                <p className="text-xs font-semibold text-ink">Sibling Shops under {ownerAccount?.primaryEmail}</p>
-                <ul className="mt-1.5 space-y-1 text-xs">
-                  {siblingShops.map((sib) => (
-                    <li key={sib.shopId} className="flex items-center justify-between rounded-md border border-ink-100 px-2.5 py-1.5">
-                      <Link to={`/saas/tenants/${sib.shopId}`} className="font-medium text-teal-700 hover:underline">
-                        {sib.businessName}
-                      </Link>
-                      <Badge tone={sib.billingState === 'PLAN_FROZEN' ? 'warning' : 'success'}>{sib.billingState}</Badge>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </Panel>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <ShopContactCrmCard
+              businessName={shop.businessName}
+              contact={detail.contact}
+              canEditCrm={canManageCrm(session)}
+              onLogged={load}
+            />
+            <Panel
+              title="Control D1 Boundary Notice"
+              subtitle="Zero direct tenant Shop D1 queries from Control Center metadata views."
+            >
+              <Notice>
+                This workspace reads <strong>Control D1 metadata only</strong> (<code className="font-mono">POST /api/platform/saas/shops/detail</code>).
+                To inspect live shop inventory, sales, or cash sessions, start an audited Owner-Approved Support session
+                or Super Admin 6-digit TOTP Emergency Override and launch <code>/support/erp</code>.
+              </Notice>
+              {siblingShops.length > 0 && (
+                <div className="mt-3">
+                  <p className="text-xs font-semibold text-ink">Sibling Shops under {ownerAccount?.primaryEmail}</p>
+                  <ul className="mt-1.5 space-y-1 text-xs">
+                    {siblingShops.map((sib) => (
+                      <li key={sib.shopId} className="flex items-center justify-between rounded-md border border-ink-100 px-2.5 py-1.5">
+                        <Link to={`/saas/tenants/${sib.shopId}`} className="font-medium text-teal-700 hover:underline">
+                          {sib.businessName}
+                        </Link>
+                        <Badge tone={sib.billingState === 'PLAN_FROZEN' ? 'warning' : 'success'}>{sib.billingState}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </Panel>
+          </div>
 
           <Panel title="Recent Invoices & Payments" subtitle="Latest Control D1 billing records for this owner account">
             <div className="space-y-2 text-xs">
@@ -452,6 +465,18 @@ export function ShopDetailPage() {
               )}
             </div>
           </Panel>
+
+          <ShopDeleteDangerCard
+            shopId={shop.shopId}
+            businessName={shop.businessName}
+            bindingKey={shop.bindingKey}
+            lifecycle={detail.lifecycle}
+            deleteWarnings={detail.deleteWarnings}
+            isSuperAdmin={isSuperAdminSession(session)}
+            onMutated={async () => {
+              await Promise.all([load(), refreshShell()]);
+            }}
+          />
         </div>
       )}
 

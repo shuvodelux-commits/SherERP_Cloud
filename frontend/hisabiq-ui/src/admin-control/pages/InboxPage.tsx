@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { CalendarClock, CheckCircle2, RefreshCw, Sparkles, XCircle } from 'lucide-react';
 import { adminToast as toast } from '../AdminToast';
 import { Badge, Button, Card, LoadingList, Modal, PageTitle, SummaryStrip, Textarea } from '../AdminUi';
 import {
   approvePlatformSignup,
   fetchPlatformSignups,
   fetchSaasInbox,
+  formatAdminDate,
   formatAdminDateTime,
   formatBdtMinor,
   rejectPlatformSignup,
@@ -15,9 +16,11 @@ import {
   type SaasInboxResponse,
   type SaasPaymentItem,
 } from '../adminApi';
+import { CRM_STAGE_META } from '../crmApi';
 import { useAdminShell } from '../AdminShell';
 
 export function InboxPage() {
+  const navigate = useNavigate();
   const { refreshShell } = useAdminShell();
   const [loading, setLoading] = useState(true);
   const [inbox, setInbox] = useState<SaasInboxResponse | null>(null);
@@ -101,6 +104,8 @@ export function InboxPage() {
 
   const counts = inbox?.counts;
   const payments = inbox?.pendingPayments ?? [];
+  const recentDemoLeads = inbox?.recentDemoLeads ?? [];
+  const dueFollowupLeads = inbox?.dueFollowupLeads ?? [];
 
   return (
     <div className="space-y-4">
@@ -243,6 +248,97 @@ export function InboxPage() {
           </ul>
         )}
       </Card>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Card>
+          <div className="flex items-center justify-between border-b border-ink-100 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Sparkles className="size-4 text-teal-600" aria-hidden="true" />
+              <div>
+                <h2 className="text-[14px] font-semibold text-ink">Recent Demo &amp; Trial Leads</h2>
+                <p className="text-xs text-ink-500">Auto-collected from interactive demo &amp; signup funnel</p>
+              </div>
+            </div>
+            <Link to="/saas/crm" className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-300">
+              Open CRM
+            </Link>
+          </div>
+          {loading ? (
+            <LoadingList rows={2} />
+          ) : recentDemoLeads.length === 0 ? (
+            <div className="px-4 py-6 text-center text-xs text-ink-500">
+              No recent demo registrations yet.
+            </div>
+          ) : (
+            <ul className="divide-y divide-ink-100">
+              {recentDemoLeads.slice(0, 5).map((lead) => (
+                <li key={lead.leadId} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-xs font-medium text-ink">{lead.shopName}</span>
+                      <Badge tone="teal">{CRM_STAGE_META[lead.stage]?.label ?? lead.stage}</Badge>
+                    </div>
+                    <p className="truncate text-[11px] text-ink-500">
+                      {lead.ownerName || 'Owner'} · {lead.mobileKey || lead.gmail || '—'}
+                    </p>
+                  </div>
+                  <Button
+                    onClick={() => navigate('/saas/crm', { state: { openLeadId: lead.leadId } })}
+                    className="h-8 px-2.5 text-xs"
+                  >
+                    Open
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card>
+          <div className="flex items-center justify-between border-b border-ink-100 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <CalendarClock className="size-4 text-warning" aria-hidden="true" />
+              <div>
+                <h2 className="text-[14px] font-semibold text-ink">Today &amp; Overdue Follow-Ups</h2>
+                <p className="text-xs text-ink-500">Scheduled merchant callbacks &amp; outreach reminders</p>
+              </div>
+            </div>
+            <Badge tone={(counts?.dueFollowups ?? dueFollowupLeads.length) > 0 ? 'warning' : 'success'}>
+              {counts?.dueFollowups ?? dueFollowupLeads.length} due
+            </Badge>
+          </div>
+          {loading ? (
+            <LoadingList rows={2} />
+          ) : dueFollowupLeads.length === 0 ? (
+            <div className="px-4 py-6 text-center text-xs text-ink-500">
+              No overdue or today follow-ups.
+            </div>
+          ) : (
+            <ul className="divide-y divide-ink-100">
+              {dueFollowupLeads.slice(0, 5).map((lead) => (
+                <li key={lead.leadId} className="flex items-center justify-between gap-2 px-4 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="truncate text-xs font-medium text-ink">{lead.shopName}</span>
+                      <Badge tone="warning">Due {formatAdminDate(lead.nextFollowupAtMs)}</Badge>
+                    </div>
+                    <p className="truncate text-[11px] text-ink-500">
+                      {lead.ownerName || 'Owner'} · {lead.mobileKey || lead.gmail || '—'}
+                    </p>
+                  </div>
+                  <Button
+                    kind="primary"
+                    onClick={() => navigate('/saas/crm', { state: { openLeadId: lead.leadId } })}
+                    className="h-8 px-2.5 text-xs"
+                  >
+                    Follow up
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
 
       {rejectTarget && (
         <Modal

@@ -26,6 +26,7 @@ import {
   TicketsPage,
 } from './pages/SecondaryOpsPages';
 import { TeamRolesPage } from './pages/TeamRolesPage';
+import { CrmLeadsPage } from './pages/CrmLeadsPage';
 
 export function AdminControlApp() {
   return (
@@ -38,6 +39,7 @@ export function AdminControlApp() {
           <Route path="home" element={<InboxPage />} />
           <Route path="tenants" element={<ShopsPage />} />
           <Route path="tenants/:tenantId" element={<ShopDetailPage />} />
+          <Route path="crm" element={<CrmLeadsPage />} />
           <Route path="subscriptions" element={<SubscriptionsPage />} />
           <Route path="invoices" element={<InvoicesPage />} />
           <Route path="payments" element={<PaymentsPage />} />
