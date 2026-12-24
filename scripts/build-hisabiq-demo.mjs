@@ -13,6 +13,11 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  isValidClarityProjectId,
+  isValidPosthogHost,
+  isValidPosthogPublicKey,
+} from '../src/runtime/ux-analytics-config.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,6 +45,10 @@ const ALLOWED_DEMO_VAR_KEYS = new Set([
   'EMAIL_FROM_NAME',
   'TURNSTILE_SITE_KEY',
   'DEMO_SIGNUP_URL',
+  'DEMO_UX_ANALYTICS_ENABLED',
+  'UX_CLARITY_PROJECT_ID',
+  'UX_POSTHOG_PUBLIC_KEY',
+  'UX_POSTHOG_HOST',
 ]);
 const FORBIDDEN_DEMO_WORKER_NAMES = new Set([
   'shererp',
@@ -109,6 +118,18 @@ export function validateDemoWorkerConfig(config) {
     for (const [k, v] of Object.entries(config.vars)) {
       if (!ALLOWED_DEMO_VAR_KEYS.has(k) || typeof v !== 'string') {
         throw new Error(`Unexpected demo var field: ${k}`);
+      }
+      if (k === 'DEMO_UX_ANALYTICS_ENABLED' && v !== 'true' && v !== 'false') {
+        throw new Error('Invalid DEMO_UX_ANALYTICS_ENABLED value');
+      }
+      if (k === 'UX_CLARITY_PROJECT_ID' && v !== '' && !isValidClarityProjectId(v)) {
+        throw new Error('Invalid UX_CLARITY_PROJECT_ID value');
+      }
+      if (k === 'UX_POSTHOG_PUBLIC_KEY' && v !== '' && !isValidPosthogPublicKey(v)) {
+        throw new Error('Invalid UX_POSTHOG_PUBLIC_KEY value');
+      }
+      if (k === 'UX_POSTHOG_HOST' && v !== '' && !isValidPosthogHost(v)) {
+        throw new Error('Invalid UX_POSTHOG_HOST value');
       }
     }
   }

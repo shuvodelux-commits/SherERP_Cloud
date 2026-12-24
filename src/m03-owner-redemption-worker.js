@@ -50,6 +50,11 @@ import {evaluateStaffRouteAccess,STAFF_SESSION_COOKIE,STAFF_SHOP_COOKIE} from '.
 import {createOwnerSubscriptionGuardMiddleware} from './modules/m14-subscription-guard.ts';
 import {registerOwnerPortalRoutes} from './modules/m14-owner-portal-routes.ts';
 import {registerOwnerOpsRoutes} from './modules/m14-owner-ops-routes.ts';
+import {
+  applyUxAnalyticsCsp,
+  injectUxAnalyticsMeta,
+  resolveOwnerUxAnalyticsConfig,
+} from './runtime/ux-analytics-config.ts';
 
 const app=new Hono();
 const INVITE_COOKIE='__Host-shererp-owner-invite';
@@ -1015,11 +1020,12 @@ const serveHisabiqShell=async c=>{
   if(typeof assets?.fetch!=='function')return unavailable(c);
   const reply=await assets.fetch(new Request(new URL('/hisabiq/index.html',c.req.url)));
   if(reply.status!==200)return unavailable(c);
+  const uxConfig=resolveOwnerUxAnalyticsConfig(c.env);
   c.header('Cache-Control','no-store');
-  c.header('Content-Security-Policy',hisabiqPageCsp);
+  c.header('Content-Security-Policy',applyUxAnalyticsCsp(hisabiqPageCsp,uxConfig));
   c.header('Referrer-Policy','no-referrer');
   c.header('X-Content-Type-Options','nosniff');
-  return c.body(await reply.text(),200,{'Content-Type':'text/html; charset=utf-8'});
+  return c.body(injectUxAnalyticsMeta(await reply.text(),uxConfig),200,{'Content-Type':'text/html; charset=utf-8'});
 };
 
 app.get('/hisabiq',protectLogin,serveHisabiqShell);

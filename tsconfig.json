@@ -177,7 +177,8 @@
     "src/modules/m15-platform-crm-routes.ts",
     "src/modules/m14-owner-portal-routes.ts",
     "src/modules/m14-owner-ops-routes.ts",
-    "src/modules/m14-subscription-guard.ts"
+    "src/modules/m14-subscription-guard.ts",
+    "src/runtime/ux-analytics-config.ts"
   ],
   "exclude": [
     "node_modules",

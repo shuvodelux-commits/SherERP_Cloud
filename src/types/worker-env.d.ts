@@ -181,6 +181,11 @@ export interface OwnerWorkerEnv extends NotificationWorkerEnv {
   readonly OWNER_AUDIT_ALERTS_ENABLED?: string;
   readonly OWNER_SETTINGS_ENABLED?: string;
   readonly OWNER_INVOICE_PROFILE_ENABLED?: string;
+  readonly OWNER_UX_ANALYTICS_ENABLED?: string;
+  readonly DEMO_UX_ANALYTICS_ENABLED?: string;
+  readonly UX_CLARITY_PROJECT_ID?: string;
+  readonly UX_POSTHOG_PUBLIC_KEY?: string;
+  readonly UX_POSTHOG_HOST?: string;
   readonly OWNER_INGRESS?: RateLimitBindingLike;
   readonly OWNER_SIGNUP_INGRESS?: RateLimitBindingLike;
   readonly OWNER_OTP_LIMITER?: RateLimitBindingLike;
