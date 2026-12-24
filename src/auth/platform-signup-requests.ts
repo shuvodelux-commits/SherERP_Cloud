@@ -246,6 +246,19 @@ async function hasFunnelMetadataTable(controlDb: D1DatabaseLike): Promise<boolea
   }
 }
 
+async function hasShopLifecycleTable(controlDb: D1DatabaseLike): Promise<boolean> {
+  try {
+    const row = await controlDb
+      .prepare(
+        `SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_shop_lifecycle' LIMIT 1`,
+      )
+      .first();
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
 /** Public signup submission (no session required; caller must rate-limit / Turnstile-gate / OTP-verify). */
 export async function submitBusinessSignup(
   controlDb: D1DatabaseLike | null | undefined,
@@ -273,6 +286,18 @@ export async function submitBusinessSignup(
   if (!CATEGORY_SET.has(businessCategory)) return { status: 'invalid', message: 'Select a valid business category.' };
 
   const canonicalLocal = gmail.slice(0, gmail.indexOf('@')).replaceAll('.', '');
+  const useLifecycleFilter = await hasShopLifecycleTable(controlDb);
+  const activeLifecycleGuard = useLifecycleFilter
+    ? `AND (
+        status = 'PENDING'
+        OR shop_id IS NULL
+        OR NOT EXISTS(
+          SELECT 1 FROM saas_shop_lifecycle lc
+          WHERE lc.shop_id = platform_signup_requests.shop_id
+            AND lc.state IN ('SOFT_DELETED', 'PURGED')
+        )
+      )`
+    : '';
 
   const existing = await controlDb
     .prepare(`
@@ -282,6 +307,7 @@ export async function submitBusinessSignup(
         OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?
         OR mobile_key = ?
       ) AND status IN ('PENDING', 'APPROVED')
+      ${activeLifecycleGuard}
       LIMIT 1
     `)
     .bind(gmail, canonicalLocal, mobileKey)
@@ -310,6 +336,7 @@ export async function submitBusinessSignup(
           OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?
           OR mobile_key = ?
         ) AND status IN ('PENDING', 'APPROVED')
+        ${activeLifecycleGuard}
       )
       RETURNING signup_id
     `)

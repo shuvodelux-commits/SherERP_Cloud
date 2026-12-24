@@ -25,6 +25,18 @@ import {
 } from '../auth/platform-staff-auth.ts';
 import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import {
+  computeShopDeleteWarnings,
+  hasLifecycleTable,
+  isPilotShopTarget,
+  type ShopLifecycleState,
+} from './m15-shop-lifecycle.ts';
+import {
+  autoConvertCrmLeadForPaidOwner,
+  hasCrmTables,
+  listAdminNotifications,
+  listCrmLeads,
+} from './m15-crm.ts';
+import {
   ADDON_KINDS,
   ALLOWED_SAAS_SETTING_KEYS,
   CATALOG_CODE_RE,
@@ -225,6 +237,17 @@ interface ShopListRow {
   readonly provisioning_stage: string | null;
   readonly binding_key: string | null;
   readonly bound_database_id: string | null;
+  readonly prov_database_id?: string | null;
+  readonly lifecycle_state?: string | null;
+  readonly deleted_at_ms?: number | null;
+  readonly deleted_by_subject?: string | null;
+  readonly delete_reason?: string | null;
+  readonly restored_at_ms?: number | null;
+  readonly purged_at_ms?: number | null;
+  readonly purged_by_subject?: string | null;
+  readonly purge_reason?: string | null;
+  readonly released_binding_key?: string | null;
+  readonly mobile_key?: string | null;
 }
 
 const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
@@ -401,7 +424,15 @@ async function resolveOwnerAccountId(
 export async function getSaasInbox(
   db: D1DatabaseLike | null | undefined,
   sessionToken: unknown,
-  { nowMs = Date.now() }: { readonly nowMs?: number } = {},
+  {
+    nowMs = Date.now(),
+    demoDb = null,
+    adminSubject = '',
+  }: {
+    readonly nowMs?: number;
+    readonly demoDb?: D1DatabaseLike | null;
+    readonly adminSubject?: string;
+  } = {},
 ): Promise<Record<string, unknown>> {
   if (typeof db?.prepare !== 'function') return { status: 'unavailable' };
   const admin = await requirePlatformSaasAdmin(db, sessionToken);
@@ -449,6 +480,58 @@ export async function getSaasInbox(
     `)
     .all<PaymentRow>();
 
+  let newDemoLeads = 0;
+  let dueFollowups = 0;
+  let unreadNotifications = 0;
+  let recentDemoLeads: readonly unknown[] = [];
+  let dueFollowupLeads: readonly unknown[] = [];
+
+  if (await hasCrmTables(db)) {
+    const resolvedSubject = adminSubject.trim() || admin.subject;
+    const notifRes = await listAdminNotifications(db, {
+      adminSubject: resolvedSubject,
+      demoDb,
+      skipAutoSync: true,
+      limit: 10,
+      nowMs: ts,
+    });
+    unreadNotifications = Number(notifRes.unreadCount ?? 0);
+
+    const demoList = await listCrmLeads(db, sessionToken, {
+      source: 'DEMO',
+      limit: 5,
+      skipAutoSync: true,
+      demoDb,
+      nowMs: ts,
+    });
+    if (demoList.status === 'ok') {
+      const c = demoList.counts as Record<string, number> | undefined;
+      newDemoLeads = Number(c?.demoActive ?? 0) + Number(c?.newLead ?? 0);
+      dueFollowups = Number(c?.dueFollowups ?? 0);
+      recentDemoLeads = Array.isArray(demoList.leads) ? demoList.leads : [];
+    }
+
+    const dueList = await listCrmLeads(db, sessionToken, {
+      followupFilter: 'OVERDUE',
+      limit: 5,
+      skipAutoSync: true,
+      demoDb,
+      nowMs: ts,
+    });
+    const todayList = await listCrmLeads(db, sessionToken, {
+      followupFilter: 'DUE_TODAY',
+      limit: 5,
+      skipAutoSync: true,
+      demoDb,
+      nowMs: ts,
+    });
+    const combinedDue = [
+      ...(Array.isArray(dueList.leads) ? dueList.leads : []),
+      ...(Array.isArray(todayList.leads) ? todayList.leads : []),
+    ];
+    dueFollowupLeads = combinedDue.slice(0, 5);
+  }
+
   return {
     status: 'ok',
     counts: {
@@ -458,8 +541,13 @@ export async function getSaasInbox(
       expiringSubscriptions: Number(expiringSubs?.n ?? 0),
       pendingSupportRequests: Number(pendingSupportRequests?.n ?? 0),
       activeSupportSessions: Number(activeSupportSessions?.n ?? 0),
+      newDemoLeads,
+      dueFollowups,
+      unreadNotifications,
     },
     pendingPayments: (recentPayments?.results || []).map(mapPaymentRow),
+    recentDemoLeads,
+    dueFollowupLeads,
   };
 }
 
@@ -470,8 +558,18 @@ export async function listSaasShops(
   {
     search = '',
     statusFilter = 'ALL',
+    lifecycleFilter = 'ACTIVE',
+    pilotShopId = '',
+    pilotD1Id = '',
     limit = 50,
-  }: { readonly search?: unknown; readonly statusFilter?: unknown; readonly limit?: unknown } = {},
+  }: {
+    readonly search?: unknown;
+    readonly statusFilter?: unknown;
+    readonly lifecycleFilter?: unknown;
+    readonly pilotShopId?: unknown;
+    readonly pilotD1Id?: unknown;
+    readonly limit?: unknown;
+  } = {},
 ): Promise<Record<string, unknown>> {
   if (typeof db?.prepare !== 'function') return { status: 'unavailable' };
   const admin = await requirePlatformSaasAdmin(db, sessionToken);
@@ -480,6 +578,8 @@ export async function listSaasShops(
   const safeLimit = parseSafeLimit(limit, 50, 200);
   const cleanSearch = typeof search === 'string' ? search.trim().toLowerCase().slice(0, 100) : '';
   const filter = typeof statusFilter === 'string' ? statusFilter.trim().toUpperCase() : 'ALL';
+  const lcFilter = typeof lifecycleFilter === 'string' ? lifecycleFilter.trim().toUpperCase() : 'ACTIVE';
+  const hasLifecycle = await hasLifecycleTable(db);
 
   const clauses: string[] = [];
   const binds: unknown[] = [];
@@ -502,6 +602,13 @@ export async function listSaasShops(
     } else if (SUBSCRIPTION_STATUSES.has(filter)) {
       clauses.push("COALESCE(sub.status, 'TRIAL') = ?");
       binds.push(filter);
+    }
+  }
+  if (hasLifecycle) {
+    if (lcFilter === 'DELETED') {
+      clauses.push("lc.state IN ('SOFT_DELETED', 'PURGED')");
+    } else if (lcFilter !== 'ALL') {
+      clauses.push("COALESCE(lc.state, 'ACTIVE') = 'ACTIVE'");
     }
   }
   const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -528,7 +635,13 @@ export async function listSaasShops(
         oa_acc.enabled AS owner_access_enabled,
         prov.stage AS provisioning_stage,
         prov.binding_key,
-        b.database_id AS bound_database_id
+        prov.database_id AS prov_database_id,
+        b.database_id AS bound_database_id,
+        ${hasLifecycle ? "COALESCE(lc.state, 'ACTIVE') AS lifecycle_state, lc.deleted_at_ms, lc.purged_at_ms," : "'ACTIVE' AS lifecycle_state, NULL AS deleted_at_ms, NULL AS purged_at_ms,"}
+        (SELECT COALESCE(
+           (SELECT idn.mobile_key FROM platform_owner_identities idn WHERE idn.shop_id = r.shop_id AND idn.mobile_key IS NOT NULL ORDER BY idn.created_at_ms DESC LIMIT 1),
+           (SELECT sr.mobile_key FROM platform_signup_requests sr WHERE sr.shop_id = r.shop_id ORDER BY sr.created_at_ms DESC LIMIT 1)
+        )) AS mobile_key
       FROM platform_shop_reservations r
       LEFT JOIN saas_shop_billing_state bs ON bs.shop_id = r.shop_id
       LEFT JOIN saas_owner_accounts oa ON oa.owner_account_id = bs.owner_account_id
@@ -537,6 +650,7 @@ export async function listSaasShops(
       LEFT JOIN platform_shop_owner_access oa_acc ON oa_acc.shop_id = r.shop_id
       LEFT JOIN platform_shop_provisioning prov ON prov.shop_id = r.shop_id
       LEFT JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
+      ${hasLifecycle ? 'LEFT JOIN saas_shop_lifecycle lc ON lc.shop_id = r.shop_id' : ''}
       ${whereSql}
       ORDER BY r.created_at_ms DESC
       LIMIT ?
@@ -544,28 +658,43 @@ export async function listSaasShops(
     .bind(...binds, safeLimit)
     .all<ShopListRow>();
 
-  const shops = (res?.results || []).map((row) => ({
-    shopId: row.shop_id,
-    businessName: row.display_name,
-    createdAtMs: Number(row.created_at_ms),
-    ownerAccountId: row.owner_account_id,
-    ownerEmail: row.primary_email || '',
-    billingState: row.billing_state || 'ACTIVE',
-    legacyFullAccess: Number(row.legacy_full_access ?? 0) === 1,
-    frozenReason: row.frozen_reason || '',
-    planCode: row.plan_code || 'FREE',
-    subscriptionStatus: row.subscription_status || 'TRIAL',
-    startsAtMs: row.starts_at_ms != null ? Number(row.starts_at_ms) : null,
-    endsAtMs: row.ends_at_ms != null ? Number(row.ends_at_ms) : null,
-    graceEndsAtMs: row.grace_ends_at_ms != null ? Number(row.grace_ends_at_ms) : null,
-    expiryNote: row.expiry_note || '',
-    maxShops: row.max_shops != null ? Number(row.max_shops) : 1,
-    maxUsers: row.max_users != null ? Number(row.max_users) : 1,
-    securityFrozen: row.owner_access_enabled != null && Number(row.owner_access_enabled) === 0,
-    provisioningStage: row.provisioning_stage || null,
-    bindingKey: row.binding_key || null,
-    bound: Boolean(row.bound_database_id),
-  }));
+  const shops = (res?.results || []).map((row) => {
+    const lcState = (row.lifecycle_state || 'ACTIVE') as ShopLifecycleState;
+    const isPilot = isPilotShopTarget({
+      shopId: row.shop_id,
+      databaseId: row.bound_database_id || row.prov_database_id || null,
+      bindingKey: row.binding_key,
+      pilotShopId,
+      pilotD1Id,
+    });
+    return {
+      shopId: row.shop_id,
+      businessName: row.display_name,
+      createdAtMs: Number(row.created_at_ms),
+      ownerAccountId: row.owner_account_id,
+      ownerEmail: row.primary_email || '',
+      mobileKey: row.mobile_key ?? null,
+      billingState: row.billing_state || 'ACTIVE',
+      legacyFullAccess: Number(row.legacy_full_access ?? 0) === 1,
+      frozenReason: row.frozen_reason || '',
+      planCode: row.plan_code || 'FREE',
+      subscriptionStatus: row.subscription_status || 'TRIAL',
+      startsAtMs: row.starts_at_ms != null ? Number(row.starts_at_ms) : null,
+      endsAtMs: row.ends_at_ms != null ? Number(row.ends_at_ms) : null,
+      graceEndsAtMs: row.grace_ends_at_ms != null ? Number(row.grace_ends_at_ms) : null,
+      expiryNote: row.expiry_note || '',
+      maxShops: row.max_shops != null ? Number(row.max_shops) : 1,
+      maxUsers: row.max_users != null ? Number(row.max_users) : 1,
+      securityFrozen: row.owner_access_enabled != null && Number(row.owner_access_enabled) === 0,
+      provisioningStage: row.provisioning_stage || null,
+      bindingKey: row.binding_key || null,
+      bound: Boolean(row.bound_database_id),
+      lifecycleState: lcState,
+      deletedAtMs: row.deleted_at_ms != null ? Number(row.deleted_at_ms) : null,
+      purgedAtMs: row.purged_at_ms != null ? Number(row.purged_at_ms) : null,
+      isPilotShop: isPilot,
+    };
+  });
 
   return { status: 'ok', shops };
 }
@@ -574,13 +703,24 @@ export async function listSaasShops(
 export async function getSaasShopDetail(
   db: D1DatabaseLike | null | undefined,
   sessionToken: unknown,
-  { shopId, nowMs = Date.now() }: { readonly shopId?: unknown; readonly nowMs?: number } = {},
+  {
+    shopId,
+    pilotShopId = '',
+    pilotD1Id = '',
+    nowMs = Date.now(),
+  }: {
+    readonly shopId?: unknown;
+    readonly pilotShopId?: unknown;
+    readonly pilotD1Id?: unknown;
+    readonly nowMs?: number;
+  } = {},
 ): Promise<Record<string, unknown>> {
   if (typeof db?.prepare !== 'function') return { status: 'unavailable' };
   const admin = await requirePlatformSaasAdmin(db, sessionToken);
   if (!admin) return { status: 'denied' };
   if (!isUuid(shopId)) return { status: 'invalid', message: 'Valid shopId (UUID) is required.' };
   const ts = parseTimestampMs(nowMs) ?? Date.now();
+  const hasLifecycle = await hasLifecycleTable(db);
 
   const row = await db
     .prepare(`
@@ -604,7 +744,17 @@ export async function getSaasShopDetail(
         oa_acc.enabled AS owner_access_enabled,
         prov.stage AS provisioning_stage,
         prov.binding_key,
-        b.database_id AS bound_database_id
+        prov.database_id AS prov_database_id,
+        b.database_id AS bound_database_id,
+        ${
+          hasLifecycle
+            ? "COALESCE(lc.state, 'ACTIVE') AS lifecycle_state, lc.deleted_at_ms, lc.deleted_by_subject, lc.delete_reason, lc.restored_at_ms, lc.purged_at_ms, lc.purged_by_subject, lc.purge_reason, lc.released_binding_key,"
+            : "'ACTIVE' AS lifecycle_state, NULL AS deleted_at_ms, NULL AS deleted_by_subject, '' AS delete_reason, NULL AS restored_at_ms, NULL AS purged_at_ms, NULL AS purged_by_subject, '' AS purge_reason, NULL AS released_binding_key,"
+        }
+        (SELECT COALESCE(
+           (SELECT idn.mobile_key FROM platform_owner_identities idn WHERE idn.shop_id = r.shop_id AND idn.mobile_key IS NOT NULL ORDER BY idn.created_at_ms DESC LIMIT 1),
+           (SELECT sr.mobile_key FROM platform_signup_requests sr WHERE sr.shop_id = r.shop_id ORDER BY sr.created_at_ms DESC LIMIT 1)
+        )) AS mobile_key
       FROM platform_shop_reservations r
       LEFT JOIN saas_shop_billing_state bs ON bs.shop_id = r.shop_id
       LEFT JOIN saas_owner_accounts oa ON oa.owner_account_id = bs.owner_account_id
@@ -613,6 +763,7 @@ export async function getSaasShopDetail(
       LEFT JOIN platform_shop_owner_access oa_acc ON oa_acc.shop_id = r.shop_id
       LEFT JOIN platform_shop_provisioning prov ON prov.shop_id = r.shop_id
       LEFT JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
+      ${hasLifecycle ? 'LEFT JOIN saas_shop_lifecycle lc ON lc.shop_id = r.shop_id' : ''}
       WHERE r.shop_id = ?
       LIMIT 1
     `)
@@ -733,6 +884,50 @@ export async function getSaasShopDetail(
         .first<PlanRow>()
     : null;
 
+  const lcState = (row.lifecycle_state || 'ACTIVE') as ShopLifecycleState;
+  const isPilot = isPilotShopTarget({
+    shopId: row.shop_id,
+    databaseId: row.bound_database_id || row.prov_database_id || null,
+    bindingKey: row.binding_key,
+    pilotShopId,
+    pilotD1Id,
+  });
+  const deleteWarnings = await computeShopDeleteWarnings(db, shopId, ownerAccountId);
+
+  let crmLeadRow: {
+    readonly lead_id: string;
+    readonly stage: string;
+    readonly owner_name: string;
+    readonly whatsapp_number: string;
+    readonly district: string;
+    readonly next_followup_at_ms: number | null;
+    readonly last_contacted_at_ms: number | null;
+    readonly last_contact_channel: string | null;
+    readonly mobile_key: string | null;
+    readonly gmail: string | null;
+  } | null = null;
+  if (await hasCrmTables(db)) {
+    const emailLower = (row.primary_email || '').trim().toLowerCase();
+    const canonicalLocal = emailLower.includes('@')
+      ? `${emailLower.slice(0, emailLower.indexOf('@')).replaceAll('.', '')}@gmail.com`
+      : null;
+    crmLeadRow = await db
+      .prepare(`
+        SELECT
+          lead_id, stage, owner_name, whatsapp_number, district,
+          next_followup_at_ms, last_contacted_at_ms, last_contact_channel,
+          mobile_key, gmail
+        FROM saas_crm_leads
+        WHERE shop_id = ?
+           OR (? IS NOT NULL AND canonical_gmail = ?)
+           OR (? IS NOT NULL AND mobile_key = ?)
+        ORDER BY updated_at_ms DESC
+        LIMIT 1
+      `)
+      .bind(shopId, canonicalLocal, canonicalLocal, row.mobile_key ?? null, row.mobile_key ?? null)
+      .first();
+  }
+
   return {
     status: 'ok',
     shop: {
@@ -766,6 +961,34 @@ export async function getSaasShopDetail(
     smsBalance,
     recentInvoices,
     recentPayments,
+    lifecycle: {
+      state: lcState,
+      deletedAtMs: row.deleted_at_ms != null ? Number(row.deleted_at_ms) : null,
+      deletedBy: row.deleted_by_subject ?? null,
+      deleteReason: row.delete_reason || '',
+      restoredAtMs: row.restored_at_ms != null ? Number(row.restored_at_ms) : null,
+      purgedAtMs: row.purged_at_ms != null ? Number(row.purged_at_ms) : null,
+      purgedBy: row.purged_by_subject ?? null,
+      purgeReason: row.purge_reason || '',
+      releasedBindingKey: row.released_binding_key ?? null,
+      isPilotShop: isPilot,
+      canSoftDelete: lcState === 'ACTIVE',
+      canRestore: lcState === 'SOFT_DELETED',
+      canPurge: lcState === 'SOFT_DELETED' && !isPilot,
+    },
+    deleteWarnings,
+    contact: {
+      gmail: row.primary_email || crmLeadRow?.gmail || '',
+      mobileKey: row.mobile_key ?? crmLeadRow?.mobile_key ?? null,
+      whatsappNumber: crmLeadRow?.whatsapp_number || row.mobile_key || null,
+      ownerName: crmLeadRow?.owner_name || String(ownerAccount?.displayName ?? ''),
+      district: crmLeadRow?.district || '',
+      crmLeadId: crmLeadRow?.lead_id ?? null,
+      crmStage: crmLeadRow?.stage ?? null,
+      nextFollowupAtMs: crmLeadRow?.next_followup_at_ms != null ? Number(crmLeadRow.next_followup_at_ms) : null,
+      lastContactedAtMs: crmLeadRow?.last_contacted_at_ms != null ? Number(crmLeadRow.last_contacted_at_ms) : null,
+      lastContactChannel: crmLeadRow?.last_contact_channel ?? null,
+    },
   };
 }
 
@@ -2223,6 +2446,12 @@ export async function verifySaasPayment(
     }
     return { status: 'conflict', code: 'ALREADY_VERIFIED', message: 'Payment was already processed.' };
   }
+
+  await autoConvertCrmLeadForPaidOwner(db, {
+    ownerAccountId: invoice.owner_account_id,
+    shopId: targetShopId,
+    nowMs: ts,
+  }).catch(() => 0);
 
   return {
     status: 'approved',
