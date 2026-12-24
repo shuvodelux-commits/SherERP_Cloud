@@ -28,6 +28,14 @@ import {
   PLATFORM_TEAM_ROUTE_PATHS,
   registerPlatformTeamRoutes,
 } from './modules/m14-platform-team-routes.ts';
+import {
+  PLATFORM_SHOP_LIFECYCLE_ROUTES,
+  registerPlatformShopLifecycleRoutes,
+} from './modules/m15-platform-shop-lifecycle-routes.ts';
+import {
+  PLATFORM_CRM_ROUTES,
+  registerPlatformCrmRoutes,
+} from './modules/m15-platform-crm-routes.ts';
 import { hostedSupportEnabled } from './auth/m03-hosted-support-scope.ts';
 
 const CONTROL_ROUTES = new Set([
@@ -48,6 +56,8 @@ const CONTROL_ROUTES = new Set([
   ...PLATFORM_SUPPORT_CONFIG_ROUTES,
   ...PLATFORM_OPS_ROUTES,
   ...PLATFORM_TEAM_ROUTE_PATHS,
+  ...PLATFORM_SHOP_LIFECYCLE_ROUTES,
+  ...PLATFORM_CRM_ROUTES,
 ]);
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -135,6 +145,8 @@ const limitBody = bodyLimit({
 });
 
 registerPlatformSignupAdminRoutes(controlApp, { limitIngress, limitBody });
+registerPlatformShopLifecycleRoutes(controlApp, { limitIngress, limitBody });
+registerPlatformCrmRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformSaasRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformSupportConfigRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformOpsRoutes(controlApp, { limitIngress, limitBody });

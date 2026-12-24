@@ -61,6 +61,7 @@ export const CONTROL_D1_MIGRATIONS = Object.freeze([
   { path: 'staging-migrations/platform-onboarding/0019_control_saas_core.sql', table: 'saas_shop_feature_quota_events' },
   { path: 'staging-migrations/platform-onboarding/0020_control_saas_ops.sql', table: 'saas_sms_sender_requests' },
   { path: 'staging-migrations/platform-onboarding/0021_platform_admin_team.sql', table: 'platform_staff_login_attempts' },
+  { path: 'staging-migrations/platform-onboarding/0022_control_shop_delete_and_crm.sql', table: 'saas_admin_notification_reads' },
   { path: 'staging-migrations/platform-support/0002_support_write_authority.sql', table: 'm03_support_write_grants' },
 ].map(entry => Object.freeze(entry)));
 
@@ -269,6 +270,28 @@ export function validatePortableAccountConfig(input) {
   const usedNames = new Set([controlName, pilotName]);
   const usedIds = new Set([controlId, pilotId, pilotShopId, pilotMarker]);
 
+  let demoDb = null;
+  const rawDemoDb = input.d1.demoDb ?? input.d1.demo ?? null;
+  if (rawDemoDb !== undefined && rawDemoDb !== null) {
+    if (!isPlainObject(rawDemoDb)) fail('PORTABLE_CONFIG_D1_INVALID');
+    const demoName = typeof rawDemoDb.database_name === 'string'
+      ? rawDemoDb.database_name.trim()
+      : (typeof rawDemoDb.name === 'string' ? rawDemoDb.name.trim() : '');
+    const demoId = typeof rawDemoDb.database_id === 'string'
+      ? rawDemoDb.database_id.trim().toLowerCase()
+      : (typeof rawDemoDb.id === 'string' ? rawDemoDb.id.trim().toLowerCase() : '');
+    if (!DB_NAME_RE.test(demoName) || !isNonZeroUuid(demoId)) {
+      fail('PORTABLE_CONFIG_D1_INVALID');
+    }
+    if (usedNames.has(demoName) || usedIds.has(demoId)) {
+      fail('PORTABLE_CONFIG_D1_DUPLICATE');
+    }
+    usedBindings.add('DEMO_DB');
+    usedNames.add(demoName);
+    usedIds.add(demoId);
+    demoDb = { name: demoName, id: demoId };
+  }
+
   const rawPool = Array.isArray(input.d1.pool) ? input.d1.pool : [];
   if (rawPool.length > 9) fail('PORTABLE_CONFIG_POOL_INVALID');
   const pool = [];
@@ -412,6 +435,7 @@ export function validatePortableAccountConfig(input) {
     d1: {
       control: { name: controlName, id: controlId },
       pilot: { name: pilotName, id: pilotId, shopId: pilotShopId, marker: pilotMarker },
+      ...(demoDb ? { demoDb } : {}),
       pool,
     },
     rateLimits: {
@@ -474,6 +498,14 @@ export function buildPortableAdminConfig(input, { configInWranglerDir = true } =
       migrations_dir: rel('staging-migrations/shop-identity'),
       remote: false,
     },
+    ...(cfg.d1.demoDb
+      ? [{
+          binding: 'DEMO_DB',
+          database_name: cfg.d1.demoDb.name,
+          database_id: cfg.d1.demoDb.id,
+          remote: false,
+        }]
+      : []),
     ...cfg.d1.pool.map(slot => ({
       binding: slot.binding,
       database_name: slot.database_name,

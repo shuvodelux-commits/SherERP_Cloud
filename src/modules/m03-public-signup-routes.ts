@@ -474,6 +474,23 @@ async function findSignupConflict(
   { gmail, mobileKey }: { readonly gmail: string | null; readonly mobileKey: string | null },
 ): Promise<string | null> {
   if (!controlDb?.prepare) return null;
+  const hasLifecycle = Boolean(
+    await controlDb
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_shop_lifecycle' LIMIT 1")
+      .first()
+      .catch(() => null),
+  );
+  const activeGuard = hasLifecycle
+    ? `AND (
+        status = 'PENDING'
+        OR shop_id IS NULL
+        OR NOT EXISTS(
+          SELECT 1 FROM saas_shop_lifecycle lc
+          WHERE lc.shop_id = platform_signup_requests.shop_id
+            AND lc.state IN ('SOFT_DELETED', 'PURGED')
+        )
+      )`
+    : '';
   if (gmail) {
     const canonical = canonicalGmailKey(gmail) as string | null;
     const canonicalLocal = canonical ? canonical.slice(0, canonical.indexOf('@')) : '';
@@ -481,6 +498,7 @@ async function findSignupConflict(
       `SELECT status FROM platform_signup_requests
        WHERE (gmail = ? OR replace(substr(gmail, 1, instr(gmail, '@') - 1), '.', '') = ?)
          AND status IN ('PENDING', 'APPROVED')
+         ${activeGuard}
        LIMIT 1`,
     ).bind(gmail, canonicalLocal).first<{ readonly status?: string }>().catch(() => null);
     if (byGmail) {
@@ -491,7 +509,11 @@ async function findSignupConflict(
   }
   if (mobileKey) {
     const byMobile = await controlDb.prepare(
-      `SELECT status FROM platform_signup_requests WHERE mobile_key = ? AND status IN ('PENDING', 'APPROVED') LIMIT 1`,
+      `SELECT status FROM platform_signup_requests
+       WHERE mobile_key = ?
+         AND status IN ('PENDING', 'APPROVED')
+         ${activeGuard}
+       LIMIT 1`,
     ).bind(mobileKey).first<{ readonly status?: string }>().catch(() => null);
     if (byMobile) {
       return byMobile.status === 'PENDING'

@@ -231,6 +231,27 @@ export function buildAdminControlDeployment(env) {
     });
   }
 
+  const hasDemoName = typeof env.ADMIN_DEMO_DB_NAME === 'string' && env.ADMIN_DEMO_DB_NAME.trim().length > 0;
+  const hasDemoId = typeof env.ADMIN_DEMO_DB_ID === 'string' && env.ADMIN_DEMO_DB_ID.trim().length > 0;
+  if (hasDemoName !== hasDemoId) fail('ADMIN_DEMO_DB_INVALID');
+  if (hasDemoName && hasDemoId) {
+    const demoName = env.ADMIN_DEMO_DB_NAME.trim();
+    const demoId = env.ADMIN_DEMO_DB_ID.trim().toLowerCase();
+    if (!DB_NAME_RE.test(demoName) || !isNonZeroUuid(demoId) ||
+        usedDbNames.has(demoName) || usedDbIds.has(demoId)) {
+      fail('ADMIN_DEMO_DB_INVALID');
+    }
+    usedBindings.add('DEMO_DB');
+    usedDbNames.add(demoName);
+    usedDbIds.add(demoId);
+    d1Databases.push({
+      binding: 'DEMO_DB',
+      database_name: demoName,
+      database_id: demoId,
+      remote: false,
+    });
+  }
+
   const poolBindings = parsePoolBindings(
     env.ADMIN_SHOP_POOL_BINDINGS,
     usedBindings,

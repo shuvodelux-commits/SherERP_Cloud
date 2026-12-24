@@ -134,6 +134,8 @@
     "src/db/m14-support-config-edit.ts",
     "src/db/m14-saas-ops.ts",
     "src/db/m14-platform-team.ts",
+    "src/db/m15-shop-lifecycle.ts",
+    "src/db/m15-crm.ts",
     "src/ui/demo-access-gate-page.ts",
     "src/ui/public-signup-page.ts",
     "src/modules/business-type-presets.ts",
@@ -171,6 +173,8 @@
     "src/modules/m14-platform-support-config-routes.ts",
     "src/modules/m14-platform-ops-routes.ts",
     "src/modules/m14-platform-team-routes.ts",
+    "src/modules/m15-platform-shop-lifecycle-routes.ts",
+    "src/modules/m15-platform-crm-routes.ts",
     "src/modules/m14-owner-portal-routes.ts",
     "src/modules/m14-owner-ops-routes.ts",
     "src/modules/m14-subscription-guard.ts"

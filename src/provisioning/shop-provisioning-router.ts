@@ -99,17 +99,33 @@ export async function listAvailablePoolSlots(
   const usedBindings = new Set<string>();
   const usedIds = new Set<string>();
 
-  const provRows = await controlDb.prepare(
-    'SELECT binding_key, database_id FROM platform_shop_provisioning WHERE binding_key IS NOT NULL OR database_id IS NOT NULL',
-  ).all<ProvisioningRow>().catch((): D1QueryResultLike<ProvisioningRow> => ({ results: [] }));
+  const provRows = await controlDb
+    .prepare(
+      'SELECT binding_key, database_id FROM platform_shop_provisioning WHERE released_at_ms IS NULL AND (binding_key IS NOT NULL OR database_id IS NOT NULL)',
+    )
+    .all<ProvisioningRow>()
+    .catch(async (): Promise<D1QueryResultLike<ProvisioningRow>> =>
+      controlDb
+        .prepare(
+          'SELECT binding_key, database_id FROM platform_shop_provisioning WHERE binding_key IS NOT NULL OR database_id IS NOT NULL',
+        )
+        .all<ProvisioningRow>()
+        .catch((): D1QueryResultLike<ProvisioningRow> => ({ results: [] })),
+    );
   for (const r of provRows?.results || []) {
     if (r.binding_key) usedBindings.add(r.binding_key);
     if (r.database_id) usedIds.add(String(r.database_id).toLowerCase());
   }
 
-  const bindRows = await controlDb.prepare(
-    'SELECT database_id FROM platform_shop_bindings',
-  ).all<BindingRow>().catch((): D1QueryResultLike<BindingRow> => ({ results: [] }));
+  const bindRows = await controlDb
+    .prepare('SELECT database_id FROM platform_shop_bindings WHERE released_at_ms IS NULL')
+    .all<BindingRow>()
+    .catch(async (): Promise<D1QueryResultLike<BindingRow>> =>
+      controlDb
+        .prepare('SELECT database_id FROM platform_shop_bindings')
+        .all<BindingRow>()
+        .catch((): D1QueryResultLike<BindingRow> => ({ results: [] })),
+    );
   for (const r of bindRows?.results || []) {
     if (r.database_id) usedIds.add(String(r.database_id).toLowerCase());
   }

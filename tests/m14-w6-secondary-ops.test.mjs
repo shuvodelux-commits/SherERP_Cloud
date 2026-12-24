@@ -88,7 +88,7 @@ async function openW6Fixture({ apply0020 = true } = {}) {
 
     controlSqlite.prepare('INSERT INTO platform_shop_reservations VALUES (?,?,?,?,?)')
       .run(shopId, crypto.randomUUID(), name, 'super-admin-w6', now - 50_000);
-    controlSqlite.prepare('INSERT INTO platform_shop_bindings VALUES (?,?,?,?,?)')
+    controlSqlite.prepare('INSERT INTO platform_shop_bindings(shop_id, database_id, database_marker, verified_by_subject, verified_at_ms) VALUES (?,?,?,?,?)')
       .run(shopId, databaseId, databaseMarker, 'super-admin-w6', now - 49_000);
     controlSqlite.prepare('INSERT INTO platform_owner_invitations VALUES (?,?,?,?,?,?,?)')
       .run(inviteHash, shopId, GOOGLE_ISSUER, sub, 'super-admin-w6', now - 48_000, now + 60_000);
