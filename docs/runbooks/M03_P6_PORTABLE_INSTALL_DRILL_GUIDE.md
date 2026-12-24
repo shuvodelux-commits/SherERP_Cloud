@@ -1,13 +1,13 @@
 # M03 / PORT-00 — P6 Zero-Code-Edit Portable Cloudflare Install Drill Guide (#699)
 
-**Purpose:** Step-by-step operator guide to execute the **P6 acceptance drill** for GitHub issue `#699` — deploying the full **SherERP / HisabIQ** SaaS stack (`admin` Control Center + `shererp` Owner/Staff ERP) onto a **second, empty Cloudflare account** from this repository with **zero application code edits**.
+**Purpose:** Step-by-step operator guide to execute the **P6 acceptance drill** for GitHub issue `#699` — deploying the full **SherERP / HisabIQ** SaaS stack (`admin` Tenant Control Center + `shererp` Owner/Staff ERP, including M14 SaaS Control Center/Tenant Portal/Team RBAC and M15 Safe Shop Delete/CRM/Notifications) onto a **second, empty Cloudflare account** from this repository with **zero application code edits**.
 
 **Verified Baseline:**
-- Repository: `shuvodelux-commits/SherERP_Cloud` at `main@9343346a` (includes PR `#1018` idempotent `0016_platform_support_grants_and_events.sql` and opt-in `hostedSupportEnabled` in `scripts/portable-account-config.mjs`).
+- Repository: `shuvodelux-commits/SherERP_Cloud` at `main@94781f44` (includes all **28** ordered Control D1 migrations through `0022_control_shop_delete_and_crm.sql`, M14 W1–W7, M15 W1–W3, `npm run build:admin-frontend` in `scripts/setup-cloudflare-account.mjs`, opt-in `hostedSupportEnabled`, and optional `DEMO_DB` support in `scripts/portable-account-config.mjs`).
 - Companion setup reference: [`docs/runbooks/M03_PORTABLE_ACCOUNT_SETUP.md`](./M03_PORTABLE_ACCOUNT_SETUP.md).
 - Credentials template: [`.env.account.example`](../../.env.account.example).
 
-> **Safety Rule:** Never commit `.env.account*`, `.wrangler/account-deploy-config.json`, Cloudflare API tokens, Google OAuth secrets, TOTP secrets, or customer/staff PII to Git or GitHub issues/PRs.
+> **Safety Rule:** Never commit `.env.account*`, `.wrangler/account-deploy-config.json`, Cloudflare API tokens, Google OAuth secrets, TOTP secrets/KEKs, or customer/staff PII to Git or GitHub issues/PRs.
 
 ---
 
@@ -21,8 +21,12 @@ Before running any command, prepare the following human-owned items for the **se
    - `Account` → **D1: Edit**
    - `Account` → **Account Settings: Read**
 3. **Fresh Google OAuth 2.0 Web Client ID** (`GOOGLE_CLIENT_ID`, format `*.apps.googleusercontent.com`) in Google Cloud Console (you will add the printed `admin` and `shererp` HTTPS origins to **Authorized JavaScript origins** after deployment).
-4. **Optional Transactional Email Credentials:** `BREVO_API_KEY` or `RESEND_API_KEY` plus `EMAIL_FROM`. Leave blank to start with `EMAIL_PROVIDER=disabled`.
-5. **Two Test Gmail Accounts** (or owner emails) to verify two-shop provisioning and cross-shop isolation.
+4. **Optional Transactional Email & SMS Credentials:** `BREVO_API_KEY` or `RESEND_API_KEY` plus `EMAIL_FROM`, and optional `SMS_PROVIDER` / `SMS_API_KEY` / `SMS_SENDER_ID`. Leave blank to start with `EMAIL_PROVIDER=disabled` and `SMS_PROVIDER=disabled`.
+5. **Optional M14-W7 / M15 Add-Ons (configure via Cloudflare Secrets / Build Vars after initial deploy):**
+   - **M14-W7 Multi-Staff Admin Auth (`Team & Roles`):** Install Worker secret `PLATFORM_STAFF_TOTP_KEK` (32 random bytes, 64 lowercase hex chars) on `admin` and set `PLATFORM_STAFF_AUTH_ENABLED="true"` when ready.
+   - **M14-W4 Owner Tenant Portal:** `OWNER_PORTAL_ENABLED` starts `false` by default in portable config; flip to `"true"` on `shererp` when ready to expose `/app/subscription` and `/app/support`.
+   - **M15 Demo Leads CRM Sync (`DEMO_DB`):** Optional. CRM works cleanly with Control D1 Trial & Manual leads when `DEMO_DB` is unbound; to also sync Demo leads, provide `d1.demoDb` in `HISABIQ_DEPLOY_CONFIG_JSON` (or set `ADMIN_DEMO_DB_ID` + `ADMIN_DEMO_DB_NAME` on `admin` Workers Builds).
+6. **Two Test Gmail Accounts** (or owner emails) to verify two-shop provisioning and cross-shop isolation.
 
 ---
 
@@ -38,7 +42,7 @@ git rev-parse --short HEAD
 git status --porcelain
 ```
 
-Confirm `git status --porcelain` is **empty** and `HEAD` is at `9343346a` (or newer reviewed `main`).
+Confirm `git status --porcelain` is **empty** and `HEAD` is at `94781f44` (or newer reviewed `main` including this PR).
 
 Create a separate, gitignored env file for the second account so you never overwrite a primary `.env.account`:
 
@@ -69,7 +73,7 @@ Leave `CLOUDFLARE_ACCOUNT_ID`, `WORKERS_SUBDOMAIN`, D1 names, and pool slots bla
 npm run setup:account -- --plan --env-file .env.account.second
 ```
 
-Verify the printed plan targets the **second** Cloudflare Account ID and `*.workers.dev` subdomain (confirm it does **not** match your primary production account ID).
+Verify the printed plan targets the **second** Cloudflare Account ID and `*.workers.dev` subdomain (confirm it does **not** match your primary production account ID) and reports `controlMigrationsCount: 28`.
 
 ### Step 3.2 — Full Provision, Migrate, Build, Deploy & Secret Upload
 
@@ -80,9 +84,10 @@ npm run setup:account -- --apply --env-file .env.account.second
 What `--apply` executes automatically:
 1. Auto-discovers the second Cloudflare Account ID and `*.workers.dev` subdomain.
 2. Creates missing D1 databases: `hisabiq-control-db`, `hisabiq-shop-001`, and `hisabiq-shop-pool-01..03`.
-3. Applies all Control D1 migrations idempotently—including `staging-migrations/platform-onboarding/0016_platform_support_grants_and_events.sql`—and verifies `PRAGMA quick_check` + `PRAGMA foreign_key_check`.
-4. Bootstraps the Pilot Shop D1 (`shop_identity` + Shop ERP migrations).
-5. Builds `build:hisabiq-ui` and `build:owner-frontend`, bundles the Shop bootstrap SQL into the Admin Worker, and deploys both **`admin`** and **`shererp`** Workers with all D1 bindings, rate limiters, and runtime variables configured.
+3. Applies all **28 Control D1 migrations** idempotently—including `0016` hosted support grants, `0017` owner recovery subject rotation, `0018` signup funnel metadata, `0019` M14 SaaS core, `0020` M14 secondary ops, `0021` M14-W7 multi-staff admin team, `0022` M15 two-stage shop delete/pool recycle + Demo/Trial CRM & notifications (`saas_admin_notification_reads`), and `0002_support_write_authority.sql`—and verifies `PRAGMA quick_check` + `PRAGMA foreign_key_check`.
+   - *Upgrade note (existing populated Control D1 only):* On a fresh empty Control D1, `0022` applies directly. When upgrading an existing live Control D1 that already has child FK rows referencing `platform_shop_bindings(shop_id)`, capture a D1 Time Travel bookmark first and run Section 2 of `0022_control_shop_delete_and_crm.sql` in a single multi-statement D1 query wrapped with `PRAGMA defer_foreign_keys = ON;` ... `PRAGMA defer_foreign_keys = OFF;`.
+4. Bootstraps the Pilot Shop D1 (`shop_identity` + full Shop ERP migrations).
+5. Builds **`build:admin-frontend`** (`dist-admin/` strict-CSP Tenant Control Center SPA), **`build:hisabiq-ui`**, and **`build:owner-frontend`** (`dist-owner/`), bundles the Shop bootstrap SQL into the Admin Worker, and deploys both **`admin`** and **`shererp`** Workers with all D1 bindings, rate limiters (`PLATFORM_INGRESS`, `OWNER_INGRESS`, `OWNER_OTP_LIMITER`, `OWNER_SMS_LIMITER`), observability (Logs + Traces), and runtime variables (`PLATFORM_SAAS_CONTROL_ENABLED=true`, etc.) configured.
 6. Uploads any provided secrets via the Cloudflare Secrets API (never written to tracked files).
 7. Saves the secret-free topology to gitignored `.wrangler/account-deploy-config.json` (`0600`) and prints the single-line `HISABIQ_DEPLOY_CONFIG_JSON`.
 
@@ -97,7 +102,7 @@ npm run setup:account -- --apply --env-file .env.account.second
 ```
 
 Confirm:
-- All Control D1 migrations (including `0016_platform_support_grants_and_events.sql`) succeed idempotently with **0 SQL errors**.
+- All **28** Control D1 migrations (`0001`–`0022` + `platform-support/0002`) are skipped idempotently (`0` applied, `28` skipped, `0` SQL errors).
 - Existing `shop_identity` is preserved without duplicate rows or errors.
 
 Then confirm **zero tracked source edits**:
@@ -124,9 +129,10 @@ npm run setup:account -- --export-builds-config --env-file .env.account.second
 ```
 
 1. **Cloudflare Dashboard → Workers & Pages → `admin` → Settings → Builds:**
-   - **Build command:** `node scripts/build-admin-control-deploy.mjs --generate`
+   - **Build command:** `npm run build:admin-frontend && node scripts/build-admin-control-deploy.mjs --generate`
    - **Deploy command:** `npx wrangler@4.161.0 deploy --config .wrangler/admin-control-deploy.jsonc`
    - **Variable:** `HISABIQ_DEPLOY_CONFIG_JSON` = *(paste exported JSON)*
+   - *(Optional M15 Demo CRM sync):* Include `d1.demoDb` inside `HISABIQ_DEPLOY_CONFIG_JSON` or add Build Vars `ADMIN_DEMO_DB_ID` + `ADMIN_DEMO_DB_NAME`.
 2. **Cloudflare Dashboard → Workers & Pages → `shererp` → Settings → Builds:**
    - **Build command:** `npm run build:hisabiq-ui && npm run build:owner-frontend && node scripts/build-shop-user-deploy.mjs --generate`
    - **Deploy command:** `npx wrangler@4.161.0 deploy --config wrangler.shop-user.jsonc`
@@ -138,13 +144,16 @@ npm run setup:account -- --export-builds-config --env-file .env.account.second
 
 Complete every item below on the second Cloudflare account and note the observed HTTP status codes / outcomes:
 
-- [ ] **1. Fail-closed unauthenticated access:** `GET <ADMIN_URL>/control` redirects (`302`), and unauthenticated `GET <OWNER_URL>/api/owner/dashboard` returns `401` with `Cache-Control: no-store` and `HSTS`.
-- [ ] **2. First Super Admin enrollment & MFA:** Complete one-time Super Admin bootstrap with Google + TOTP on `<ADMIN_URL>/control`; confirm login succeeds and invalid/missing TOTP fails closed.
+- [ ] **1. Fail-closed unauthenticated access (Core + M14/M15):**
+  - `GET <ADMIN_URL>/` returns `200` (HisabIQ Tenant Control Center sign-in) and `GET <ADMIN_URL>/control` redirects (`302 -> /`).
+  - Unauthenticated `GET <OWNER_URL>/api/owner/dashboard` returns `401` with `Cache-Control: no-store` and `HSTS`.
+  - Unauthenticated M15 Control Center endpoints (`POST <ADMIN_URL>/api/platform/saas/shops/{delete,restore,purge}`, `/crm/{sync,leads/list}`, `GET /crm/templates`, `POST /notifications/list`) return `401` (NOT `404`).
+- [ ] **2. First Super Admin enrollment & MFA:** Complete one-time Super Admin bootstrap with Google + TOTP on `<ADMIN_URL>/` (`PLATFORM_BOOTSTRAP_CODE` + `PLATFORM_FACTOR_ENCRYPTION_KEY`); confirm `/control` loads the strict-CSP Admin SPA (`dist-admin/`) with zero console/CSP errors and invalid/missing TOTP fails closed.
 - [ ] **3. `hostedSupportEnabled` default-off check:** Confirm `PLATFORM_HOSTED_SUPPORT_ENABLED` is **not** set by default and Read-Only Support routes return `403` / remain hidden in `/control`.
 - [ ] **4. `hostedSupportEnabled` explicit opt-in check (optional/recommended):** Enable `hostedSupportEnabled: true` via config only, redeploy `admin`, and confirm Read-Only Support activates and routes cleanly to a provisioned Shop D1 (and immediately revokes on **End Support Visit**).
-- [ ] **5. Two-shop provisioning & cross-shop isolation:** From `/control`, provision **2 separate businesses** using only business name + Owner Gmail (`Shop A` and `Shop B`). Sign in as `Owner A` and `Owner B` separately and confirm neither can access the other shop's data.
+- [ ] **5. Two-shop provisioning, M15 CRM/Lifecycle & cross-shop isolation:** From `/control`, provision **2 separate businesses** using only business name + Owner Gmail (`Shop A` and `Shop B`). Confirm CRM / Leads (`/saas/crm`) and the topbar Notification Bell load cleanly without `DEMO_DB` errors, and sign in as `Owner A` and `Owner B` separately to confirm neither can access the other shop's data.
 - [ ] **6. Clean-shop operational lifecycle:** On `Shop A`, verify **Product create → Supplier + Purchase (FIFO stock + payable) → Open Cash Session + POS Sale + Invoice print/preview → Sale Return reversal → Day Book / Cash Book / Reports**.
-- [ ] **7. Zero code edits & idempotency:** Re-running `--apply` produced `0` errors and `git status --porcelain` / `git diff` remained empty.
+- [ ] **7. Zero code edits & idempotency:** Re-running `--apply` skipped all `28` Control migrations with `0` errors and `git status --porcelain` / `git diff` remained empty.
 
 ---
 
@@ -158,7 +167,7 @@ rm -f .env.account.second
 
 ---
 
-## 6. Redacted GitHub Closure Templates (`#699` & `#456`)
+## 6. Redacted GitHub Closure Templates (`#699`)
 
 After all checks pass, fill in the non-sensitive metadata below (never paste tokens, API keys, or PII) and post on issue `#699` before closing it as `completed`:
 
@@ -170,21 +179,12 @@ After all checks pass, fill in the non-sensitive metadata below (never paste tok
 
 | Check | Verified Result |
 | --- | --- |
-| **Control D1 (`0001`–`0016`)** | Provisioned `<CONTROL_D1_UUID>`; all 21 Control migrations applied cleanly including `0016_platform_support_grants_and_events.sql`. Re-running `npm run setup:account -- --apply` succeeded idempotently (`0` SQL errors). |
+| **Control D1 (`0001`–`0022` + `platform-support/0002`)** | Provisioned `<CONTROL_D1_UUID>`; all 28 Control migrations applied cleanly including `0017`–`0022` (M14/M15) with `PRAGMA quick_check = ok` and `foreign_key_check = []`. Re-running `npm run setup:account -- --apply` succeeded idempotently (`0` applied, `28` skipped, `0` SQL errors). |
 | **Shop D1s (Pilot + Pool)** | Provisioned Pilot `<PILOT_D1_UUID>` and pool slots `<SHOP_POOL_01_UUID>`, `<SHOP_POOL_02_UUID>`, `<SHOP_POOL_03_UUID>`; all Shop ERP migrations applied cleanly. |
-| **Workers Deploy (`admin` & `shererp`)** | Both Workers deployed cleanly from unmodified `main@<MAIN_SHA>` via `scripts/setup-cloudflare-account.mjs` and `scripts/portable-account-config.mjs` (PR `#1018`). |
-| **Super Admin MFA & Fail-Closed** | First Super Admin enrolled with Google + TOTP; unauthenticated `/control` returned `<HTTP_CONTROL_UNAUTH>` and `/api/owner/dashboard` returned `<HTTP_DASHBOARD_UNAUTH>`. |
+| **Workers Deploy (`admin` & `shererp`)** | Built `dist-admin/` (`build:admin-frontend`), `build:hisabiq-ui`, and `dist-owner/` (`build:owner-frontend`) and deployed both Workers cleanly from unmodified `main@<MAIN_SHA>` via `scripts/setup-cloudflare-account.mjs` and `scripts/portable-account-config.mjs`. |
+| **Super Admin MFA & Fail-Closed (Core + M14/M15)** | First Super Admin enrolled with Google + TOTP; strict-CSP `/control` SPA rendered cleanly; unauthenticated `/control` returned `<HTTP_CONTROL_UNAUTH>`, `/api/owner/dashboard` returned `<HTTP_DASHBOARD_UNAUTH>`, and M15 `/api/platform/saas/{shops,crm,notifications}/*` routes returned `401`. |
 | **`hostedSupportEnabled` Default-Off / Opt-In** | Default deploy kept Read-Only Support disabled (`<HTTP_SUPPORT_OFF>`); config-only `hostedSupportEnabled: true` activated Read-Only Support cleanly (`<HTTP_SUPPORT_ON>`). |
-| **Two-Shop Isolation & Lifecycle** | Provisioned 2 separate businesses from `/control`; verified cross-shop isolation and clean-shop Product → Purchase → POS/Cash Session → Return → Reports lifecycle. |
+| **Two-Shop Isolation, M15 CRM & Clean-Shop Lifecycle** | Provisioned 2 separate businesses from `/control`; verified `/saas/crm` + Notification Bell, cross-shop isolation, and clean-shop Product → Purchase → POS/Cash Session → Return → Reports lifecycle. |
 
 All non-sensitive P6 acceptance gates verified with zero secrets or PII committed. Closing `#699` as `completed`.
-```
-
-Then post a short board update on issue `#456`:
-
-```markdown
-### PORT-00 Portable Install Closure Update (`main` @ `<MAIN_SHA>`)
-
-- **Closed `#699` (`completed`):** Completed P6 zero-code-edit portable install drill on a second, empty Cloudflare account (`<UTC_TIMESTAMP>`), confirming idempotent `0016` migration, clean `admin`/`shererp` deployment, Super Admin MFA bootstrap, default-off/opt-in `hostedSupportEnabled`, and two-shop isolation + clean-shop lifecycle.
-- **Remaining open issues:** `#594` (raise `required_approving_review_count` to `1` when a second write-level collaborator joins) and `#456` (this board).
 ```
