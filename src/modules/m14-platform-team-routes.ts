@@ -25,13 +25,17 @@ import {
   type TeamTotpEnvView,
 } from '../auth/platform-staff-auth.ts';
 import {
+  archivePlatformRole,
   completeStaffEnrollment,
+  createPlatformRole,
   invitePlatformStaff,
+  listPlatformRoles,
   listPlatformTeam,
   resetPlatformStaffTotp,
   revokePlatformStaffSessions,
   startStaffEnrollment,
   issuePlatformStaffSession,
+  updatePlatformRole,
   updatePlatformStaffRole,
   updatePlatformStaffStatus,
 } from '../db/m14-platform-team.ts';
@@ -53,6 +57,10 @@ export const PLATFORM_TEAM_ROUTE_PATHS = Object.freeze([
   '/api/platform/saas/team/status/update',
   '/api/platform/saas/team/totp/reset',
   '/api/platform/saas/team/sessions/revoke',
+  '/api/platform/saas/roles/list',
+  '/api/platform/saas/roles/create',
+  '/api/platform/saas/roles/update',
+  '/api/platform/saas/roles/archive',
 ]);
 
 function jsonResponse(
@@ -418,6 +426,77 @@ export function registerPlatformTeamRoutes(
     const result = await revokePlatformStaffSessions(auth.db, {
       principal: auth.principal,
       staffId: body.data.staffId,
+      reason: body.data.reason,
+    });
+    return jsonResponse(c, mapDomainStatusToHttp(result.status), result as unknown as Record<string, unknown>);
+  });
+
+  // --- Custom & Editable Platform Roles (SUPER_ADMIN only) ---
+
+  app.post('/api/platform/saas/roles/list', limitIngress, limitBody, async (c) => {
+    const auth = await guardSuperAdmin(c);
+    if (!auth.ok) return auth.res;
+    const body = await readStrictJsonBody(c);
+    if (!body.ok) {
+      return jsonResponse(c, 400, { error: 'Invalid JSON body', code: 'INVALID_JSON' });
+    }
+    const result = await listPlatformRoles(auth.db);
+    return jsonResponse(c, 200, result as unknown as Record<string, unknown>);
+  });
+
+  app.post('/api/platform/saas/roles/create', limitIngress, limitBody, async (c) => {
+    const auth = await guardSuperAdmin(c);
+    if (!auth.ok) return auth.res;
+    const body = await readStrictJsonBody(c);
+    if (!body.ok) {
+      return jsonResponse(c, 400, { error: 'Invalid JSON body', code: 'INVALID_JSON' });
+    }
+    const result = await createPlatformRole(auth.db, {
+      principal: auth.principal,
+      env: auth.env,
+      roleCode: body.data.roleCode,
+      label: body.data.label,
+      description: body.data.description,
+      permissions: body.data.permissions,
+      totpCode: body.data.totpCode,
+      reason: body.data.reason,
+    });
+    return jsonResponse(c, mapDomainStatusToHttp(result.status), result as unknown as Record<string, unknown>);
+  });
+
+  app.post('/api/platform/saas/roles/update', limitIngress, limitBody, async (c) => {
+    const auth = await guardSuperAdmin(c);
+    if (!auth.ok) return auth.res;
+    const body = await readStrictJsonBody(c);
+    if (!body.ok) {
+      return jsonResponse(c, 400, { error: 'Invalid JSON body', code: 'INVALID_JSON' });
+    }
+    const result = await updatePlatformRole(auth.db, {
+      principal: auth.principal,
+      env: auth.env,
+      roleCode: body.data.roleCode,
+      label: body.data.label,
+      description: body.data.description,
+      permissions: body.data.permissions,
+      totpCode: body.data.totpCode,
+      reason: body.data.reason,
+    });
+    return jsonResponse(c, mapDomainStatusToHttp(result.status), result as unknown as Record<string, unknown>);
+  });
+
+  app.post('/api/platform/saas/roles/archive', limitIngress, limitBody, async (c) => {
+    const auth = await guardSuperAdmin(c);
+    if (!auth.ok) return auth.res;
+    const body = await readStrictJsonBody(c);
+    if (!body.ok) {
+      return jsonResponse(c, 400, { error: 'Invalid JSON body', code: 'INVALID_JSON' });
+    }
+    const result = await archivePlatformRole(auth.db, {
+      principal: auth.principal,
+      env: auth.env,
+      roleCode: body.data.roleCode,
+      archived: body.data.archived,
+      totpCode: body.data.totpCode,
       reason: body.data.reason,
     });
     return jsonResponse(c, mapDomainStatusToHttp(result.status), result as unknown as Record<string, unknown>);

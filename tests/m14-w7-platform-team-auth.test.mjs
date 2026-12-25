@@ -40,9 +40,10 @@ const STAFF_KEK_V2 = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d
 const STAFF_KEK_V1 = '09182736455463728190a1b2c3d4e5f609182736455463728190a1b2c3d4e5f6';
 const CHALLENGE_COOKIE = '__Host-shererp-platform-challenge';
 
+const IDX_0021 = CONTROL_D1_MIGRATIONS.findIndex((m) => m.path === MIGRATION_0021_PATH);
 const PRE_0021_CONTROL_FILES = CONTROL_D1_MIGRATIONS
-  .map((m) => m.path)
-  .filter((p) => p !== MIGRATION_0021_PATH);
+  .slice(0, IDX_0021 >= 0 ? IDX_0021 : CONTROL_D1_MIGRATIONS.length)
+  .map((m) => m.path);
 
 function applySqlFile(sqlite, relPath) {
   const sql = readFileSync(join(ROOT, relPath), 'utf8');

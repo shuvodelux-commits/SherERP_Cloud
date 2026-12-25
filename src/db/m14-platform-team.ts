@@ -21,6 +21,9 @@ import { readBrowserAdminFactorRecord } from '../auth/browser-first-admin-setup.
 import { deriveAdminTotpStepAuditUuid } from './m14-saas-support.ts';
 import { cleanText, isUniqueConstraintError, isUuid } from './m14-saas-validation.ts';
 import {
+  PLATFORM_PERMISSION_CATALOG,
+  PLATFORM_ROLE_PERMISSIONS,
+  PLATFORM_STAFF_ROLES,
   STAFF_INVITE_TTL_MS,
   STAFF_SESSION_MS,
   buildTotpOtpauthUri,
@@ -28,11 +31,16 @@ import {
   decryptStaffTotpSecret,
   encryptStaffTotpSecret,
   generateStaffTotpSecretHex,
+  isBuiltInRoleCode,
   isValidRoleCode,
+  normalizeRoleCode,
   normalizeStaffEmail,
   parseStaffKekConfig,
+  parseStoredRolePermissions,
+  sanitizeAssignablePermissions,
   verifyStaffGoogleIdToken,
   type PlatformAdminPrincipal,
+  type PlatformPermissionCatalogItem,
   type PlatformStaffRoleCode,
   type PlatformStaffStatus,
   type TeamTotpEnvView,
@@ -44,7 +52,7 @@ const ATTEMPT_WINDOW_MS = 60_000;
 const MAX_ATTEMPTS = 5;
 const NOW_SQL = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const TEAM_TOTP_ACTIONS_SQL =
-  "'SUPPORT_CONFIG_EDIT', 'TEAM_STAFF_INVITE', 'TEAM_ROLE_UPDATE', 'TEAM_STATUS_UPDATE', 'TEAM_TOTP_RESET', 'TEAM_STAFF_ENROLL'";
+  "'SUPPORT_CONFIG_EDIT', 'TEAM_STAFF_INVITE', 'TEAM_ROLE_UPDATE', 'TEAM_STATUS_UPDATE', 'TEAM_TOTP_RESET', 'TEAM_STAFF_ENROLL', 'TEAM_ROLE_CREATE', 'TEAM_ROLE_EDIT', 'TEAM_ROLE_ARCHIVE'";
 
 const VALID_STATUS_SET: ReadonlySet<string> = new Set(['INVITED', 'ACTIVE', 'SUSPENDED', 'REVOKED']);
 const VALID_MUTATION_STATUS_SET: ReadonlySet<string> = new Set(['ACTIVE', 'SUSPENDED', 'REVOKED']);
@@ -557,6 +565,7 @@ export async function invitePlatformStaff(
     displayName,
     roleCode,
     totpCode,
+    nowMs: inputNowMs,
   }: {
     readonly principal: PlatformAdminPrincipal;
     readonly env: TeamTotpEnvView;
@@ -564,19 +573,29 @@ export async function invitePlatformStaff(
     readonly displayName: unknown;
     readonly roleCode: unknown;
     readonly totpCode: unknown;
+    readonly nowMs?: number;
   },
 ) {
   const cleanEmail = normalizeStaffEmail(email);
   const cleanName = cleanText(displayName, 2, 120);
-  if (!cleanEmail || !cleanName || !isValidRoleCode(roleCode)) {
+  const normalizedRole = normalizeRoleCode(roleCode);
+  if (!cleanEmail || !cleanName || !normalizedRole) {
     return {
       status: 'invalid' as const,
       code: 'INVALID_INVITE_INPUT',
       message: 'Valid email, displayName (2–120 chars), and roleCode are required.',
     };
   }
+  const roleAssignable = await isRoleAssignable(db, normalizedRole);
+  if (!roleAssignable) {
+    return {
+      status: 'invalid' as const,
+      code: 'ROLE_NOT_FOUND_OR_ARCHIVED',
+      message: `Role '${normalizedRole}' does not exist or is archived.`,
+    };
+  }
 
-  const nowMs = Date.now();
+  const nowMs = typeof inputNowMs === 'number' && Number.isFinite(inputNowMs) ? inputNowMs : Date.now();
   const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
   if (!totpCheck.ok) {
     return {
@@ -597,7 +616,7 @@ export async function invitePlatformStaff(
   const auditId = await deriveAdminTotpStepAuditUuid(principal.subject, totpCheck.matchedStep);
   const detailsJson = JSON.stringify({
     email: cleanEmail,
-    roleCode,
+    roleCode: normalizedRole,
     totpOtpStep: totpCheck.matchedStep,
     invitedBy: principal.subject,
   });
@@ -641,7 +660,7 @@ export async function invitePlatformStaff(
             SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_STAFF_INVITE' AND target_id = ?
           )
         `)
-        .bind(assignmentId, staffId, roleCode, principal.subject, nowMs, nowMs, auditId, staffId),
+        .bind(assignmentId, staffId, normalizedRole, principal.subject, nowMs, nowMs, auditId, staffId),
       db
         .prepare(`
           INSERT INTO platform_staff_invitations(
@@ -1228,6 +1247,7 @@ export async function updatePlatformStaffRole(
     roleCode,
     totpCode,
     reason,
+    nowMs: inputNowMs,
   }: {
     readonly principal: PlatformAdminPrincipal;
     readonly env: TeamTotpEnvView;
@@ -1235,10 +1255,12 @@ export async function updatePlatformStaffRole(
     readonly roleCode: unknown;
     readonly totpCode: unknown;
     readonly reason: unknown;
+    readonly nowMs?: number;
   },
 ) {
   const cleanReason = cleanText(reason, 8, 250);
-  if (!isUuid(staffId) || !isValidRoleCode(roleCode) || !cleanReason) {
+  const normalizedRole = normalizeRoleCode(roleCode);
+  if (!isUuid(staffId) || !normalizedRole || !cleanReason) {
     return {
       status: 'invalid' as const,
       code: 'INVALID_ROLE_UPDATE',
@@ -1252,8 +1274,16 @@ export async function updatePlatformStaffRole(
       message: 'Operators cannot modify their own role assignment.',
     };
   }
+  const roleAssignable = await isRoleAssignable(db, normalizedRole);
+  if (!roleAssignable) {
+    return {
+      status: 'invalid' as const,
+      code: 'ROLE_NOT_FOUND_OR_ARCHIVED',
+      message: `Role '${normalizedRole}' does not exist or is archived.`,
+    };
+  }
 
-  const nowMs = Date.now();
+  const nowMs = typeof inputNowMs === 'number' && Number.isFinite(inputNowMs) ? inputNowMs : Date.now();
   const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
   if (!totpCheck.ok) {
     return { status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied', code: totpCheck.code, message: totpCheck.message };
@@ -1263,7 +1293,7 @@ export async function updatePlatformStaffRole(
   if (!existing) {
     return { status: 'not-found' as const, code: 'STAFF_NOT_FOUND', message: 'Operator not found.' };
   }
-  if (existing.roleCode === roleCode) {
+  if (existing.roleCode === normalizedRole) {
     return { status: 'ok' as const, staff: existing };
   }
 
@@ -1271,7 +1301,7 @@ export async function updatePlatformStaffRole(
   const newAssignmentId = crypto.randomUUID();
   const detailsJson = JSON.stringify({
     previousRole: existing.roleCode,
-    newRole: roleCode,
+    newRole: normalizedRole,
     reason: cleanReason,
     totpOtpStep: totpCheck.matchedStep,
   });
@@ -1312,7 +1342,7 @@ export async function updatePlatformStaffRole(
             SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_ROLE_UPDATE' AND target_id = ?
           )
         `)
-        .bind(newAssignmentId, staffId, roleCode, principal.subject, nowMs, nowMs, auditId, staffId),
+        .bind(newAssignmentId, staffId, normalizedRole, principal.subject, nowMs, nowMs, auditId, staffId),
       db
         .prepare(`
           UPDATE platform_staff
@@ -1691,4 +1721,554 @@ export async function revokePlatformStaffSessions(
     staffId,
     revokedSessions: Number(batchRes[0]?.meta?.changes || 0),
   };
+}
+
+// --- M17-W1: Custom & Editable Platform Roles ---
+
+export interface PlatformRoleDto {
+  readonly roleCode: string;
+  readonly label: string;
+  readonly description: string;
+  readonly isSystem: boolean;
+  readonly isLocked: boolean;
+  readonly permissions: readonly string[];
+  readonly status: 'ACTIVE' | 'ARCHIVED';
+  readonly activeStaffCount: number;
+  readonly createdBySubject: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+interface RawPlatformRoleRow {
+  readonly role_code: string;
+  readonly label: string;
+  readonly description: string;
+  readonly is_system: number;
+  readonly is_locked: number;
+  readonly permissions_json: string;
+  readonly status: 'ACTIVE' | 'ARCHIVED';
+  readonly active_staff_count?: number;
+  readonly created_by_subject: string;
+  readonly created_at_ms: number;
+  readonly updated_at_ms: number;
+}
+
+function mapPlatformRoleRow(row: RawPlatformRoleRow): PlatformRoleDto {
+  return {
+    roleCode: row.role_code,
+    label: row.label,
+    description: row.description || '',
+    isSystem: Number(row.is_system) === 1,
+    isLocked: Number(row.is_locked) === 1,
+    permissions: parseStoredRolePermissions(row.role_code, row.permissions_json),
+    status: row.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
+    activeStaffCount: Number(row.active_staff_count || 0),
+    createdBySubject: row.created_by_subject,
+    createdAtMs: Number(row.created_at_ms),
+    updatedAtMs: Number(row.updated_at_ms),
+  };
+}
+
+async function hasPlatformRolesTable(db: D1DatabaseLike): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'platform_roles' LIMIT 1")
+      .first<{ readonly name?: string }>();
+    return row?.name === 'platform_roles';
+  } catch {
+    return false;
+  }
+}
+
+async function isRoleAssignable(db: D1DatabaseLike, roleCode: string): Promise<boolean> {
+  const hasTable = await hasPlatformRolesTable(db);
+  if (!hasTable) {
+    return isBuiltInRoleCode(roleCode);
+  }
+  const row = await db
+    .prepare("SELECT role_code FROM platform_roles WHERE role_code = ? AND status = 'ACTIVE' LIMIT 1")
+    .bind(roleCode)
+    .first<{ readonly role_code?: string }>();
+  return Boolean(row?.role_code);
+}
+
+async function fetchPlatformRoleByCode(db: D1DatabaseLike, roleCode: string): Promise<PlatformRoleDto | null> {
+  const row = await db
+    .prepare(`
+      SELECT
+        r.role_code, r.label, r.description, r.is_system, r.is_locked,
+        r.permissions_json, r.status, r.created_by_subject, r.created_at_ms, r.updated_at_ms,
+        (
+          SELECT COUNT(DISTINCT a.staff_id)
+          FROM platform_staff_assignments a
+          JOIN platform_staff s ON s.staff_id = a.staff_id
+          WHERE a.role_code = r.role_code
+            AND a.status = 'ACTIVE'
+            AND s.status IN ('INVITED', 'ACTIVE', 'SUSPENDED')
+        ) AS active_staff_count
+      FROM platform_roles r
+      WHERE r.role_code = ?
+      LIMIT 1
+    `)
+    .bind(roleCode)
+    .first<RawPlatformRoleRow>();
+  return row ? mapPlatformRoleRow(row) : null;
+}
+
+const BUILT_IN_LABELS: Readonly<Record<string, { readonly label: string; readonly description: string }>> =
+  Object.freeze({
+    SUPER_ADMIN: {
+      label: 'Super Admin',
+      description: 'Full platform authority including Team/Roles, Shop Purge, and TOTP Emergency Support Override.',
+    },
+    OPS_ADMIN: {
+      label: 'Operations Admin',
+      description: 'Day-to-day signups, subscriptions, shop & demo account controls, CRM, and operations.',
+    },
+    BILLING_ADMIN: {
+      label: 'Billing Admin',
+      description: 'Plans, catalog, invoices, manual payment verification, refunds, and SMS credit ledger.',
+    },
+    SUPPORT_AGENT: {
+      label: 'Support Agent',
+      description: 'Tickets, services, knowledge base, CRM follow-ups, and owner-consented read-only support.',
+    },
+    READ_ONLY_AUDITOR: {
+      label: 'Read-Only Auditor',
+      description: 'Read-only inspection across shops, billing, CRM, support logs, reports, and audit trail.',
+    },
+  });
+
+export async function listPlatformRoles(
+  db: D1DatabaseLike,
+): Promise<{
+  readonly status: 'ok';
+  readonly tableReady: boolean;
+  readonly roles: readonly PlatformRoleDto[];
+  readonly permissionCatalog: readonly PlatformPermissionCatalogItem[];
+}> {
+  const hasTable = await hasPlatformRolesTable(db);
+  if (!hasTable) {
+    const roles: PlatformRoleDto[] = PLATFORM_STAFF_ROLES.map((code) => ({
+      roleCode: code,
+      label: BUILT_IN_LABELS[code]?.label || code,
+      description: BUILT_IN_LABELS[code]?.description || '',
+      isSystem: true,
+      isLocked: code === 'SUPER_ADMIN',
+      permissions: PLATFORM_ROLE_PERMISSIONS[code],
+      status: 'ACTIVE',
+      activeStaffCount: 0,
+      createdBySubject: 'system-seed',
+      createdAtMs: 1735084800000,
+      updatedAtMs: 1735084800000,
+    }));
+    return {
+      status: 'ok',
+      tableReady: false,
+      roles,
+      permissionCatalog: PLATFORM_PERMISSION_CATALOG,
+    };
+  }
+
+  const res = await db
+    .prepare(`
+      SELECT
+        r.role_code, r.label, r.description, r.is_system, r.is_locked,
+        r.permissions_json, r.status, r.created_by_subject, r.created_at_ms, r.updated_at_ms,
+        (
+          SELECT COUNT(DISTINCT a.staff_id)
+          FROM platform_staff_assignments a
+          JOIN platform_staff s ON s.staff_id = a.staff_id
+          WHERE a.role_code = r.role_code
+            AND a.status = 'ACTIVE'
+            AND s.status IN ('INVITED', 'ACTIVE', 'SUSPENDED')
+        ) AS active_staff_count
+      FROM platform_roles r
+      ORDER BY r.is_locked DESC, r.is_system DESC, r.status ASC, r.role_code ASC
+    `)
+    .all<RawPlatformRoleRow>();
+
+  return {
+    status: 'ok',
+    tableReady: true,
+    roles: (res.results || []).map(mapPlatformRoleRow),
+    permissionCatalog: PLATFORM_PERMISSION_CATALOG,
+  };
+}
+
+export async function createPlatformRole(
+  db: D1DatabaseLike,
+  {
+    principal,
+    env,
+    roleCode,
+    label,
+    description = '',
+    permissions,
+    totpCode,
+    reason,
+    nowMs: inputNowMs,
+  }: {
+    readonly principal: PlatformAdminPrincipal;
+    readonly env: TeamTotpEnvView;
+    readonly roleCode: unknown;
+    readonly label: unknown;
+    readonly description?: unknown;
+    readonly permissions: unknown;
+    readonly totpCode: unknown;
+    readonly reason?: unknown;
+    readonly nowMs?: number;
+  },
+) {
+  const hasTable = await hasPlatformRolesTable(db);
+  if (!hasTable) {
+    return {
+      status: 'unavailable' as const,
+      code: 'PLATFORM_ROLES_MIGRATION_REQUIRED',
+      message: 'Migration 0023 (platform_roles) must be applied before creating custom roles.',
+    };
+  }
+  const normalizedCode = normalizeRoleCode(roleCode);
+  const cleanLabel = cleanText(label, 2, 80);
+  const cleanDesc = cleanText(description, 0, 300) ?? '';
+  const cleanReason = cleanText(reason, 4, 250) ?? 'Create custom platform role';
+  if (!normalizedCode || !cleanLabel) {
+    return {
+      status: 'invalid' as const,
+      code: 'INVALID_ROLE_INPUT',
+      message: 'Valid roleCode (3–40 uppercase letters/numbers/_) and label (2–80 chars) are required.',
+    };
+  }
+  if (normalizedCode === 'SUPER_ADMIN' || isBuiltInRoleCode(normalizedCode)) {
+    return {
+      status: 'conflict' as const,
+      code: 'ROLE_CODE_RESERVED',
+      message: `Role code '${normalizedCode}' already exists as a built-in role.`,
+    };
+  }
+  const permCheck = sanitizeAssignablePermissions(permissions);
+  if (!permCheck.ok) {
+    return {
+      status: (permCheck.code === 'PRIVILEGED_PERMISSION_FORBIDDEN' ? 'forbidden' : 'invalid') as 'forbidden' | 'invalid',
+      code: permCheck.code,
+      message: permCheck.message,
+    };
+  }
+
+  const nowMs = typeof inputNowMs === 'number' && Number.isFinite(inputNowMs) ? inputNowMs : Date.now();
+  const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
+  if (!totpCheck.ok) {
+    return {
+      status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied',
+      code: totpCheck.code,
+      message: totpCheck.message,
+    };
+  }
+
+  const auditId = await deriveAdminTotpStepAuditUuid(principal.subject, totpCheck.matchedStep);
+  const permsJson = JSON.stringify(permCheck.permissions);
+  const detailsJson = JSON.stringify({
+    roleCode: normalizedCode,
+    label: cleanLabel,
+    permissions: permCheck.permissions,
+    reason: cleanReason,
+    totpOtpStep: totpCheck.matchedStep,
+  });
+
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
+  try {
+    const batchRes = await db.batch<D1QueryResultLike>([
+      buildStepUpAuditStatement(db, {
+        auditId,
+        principal,
+        action: 'TEAM_ROLE_CREATE',
+        targetId: normalizedCode,
+        detailsJson,
+        matchedStep: totpCheck.matchedStep,
+        nowMs,
+      }),
+      db
+        .prepare(`
+          INSERT INTO platform_roles(
+            role_code, label, description, is_system, is_locked,
+            permissions_json, status, created_by_subject, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, ?, 0, 0, ?, 'ACTIVE', ?, ?, ?
+          WHERE EXISTS(
+            SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_ROLE_CREATE' AND target_id = ?
+          )
+        `)
+        .bind(normalizedCode, cleanLabel, cleanDesc, permsJson, principal.subject, nowMs, nowMs, auditId, normalizedCode),
+    ]);
+    const auditInserted = Number(batchRes[0]?.results?.length || batchRes[0]?.meta?.changes || 0) === 1;
+    const roleInserted = Number(batchRes[1]?.meta?.changes || 0) === 1;
+    if (!auditInserted || !roleInserted) {
+      return {
+        status: 'totp-denied' as const,
+        code: 'TOTP_CODE_ALREADY_USED',
+        message: 'Authenticator code was already used. Wait for the next 30-second code.',
+      };
+    }
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      return {
+        status: 'conflict' as const,
+        code: 'ROLE_ALREADY_EXISTS',
+        message: `Role '${normalizedCode}' already exists.`,
+      };
+    }
+    throw err;
+  }
+
+  const created = await fetchPlatformRoleByCode(db, normalizedCode);
+  return { status: 'created' as const, role: created };
+}
+
+export async function updatePlatformRole(
+  db: D1DatabaseLike,
+  {
+    principal,
+    env,
+    roleCode,
+    label,
+    description,
+    permissions,
+    totpCode,
+    reason,
+    nowMs: inputNowMs,
+  }: {
+    readonly principal: PlatformAdminPrincipal;
+    readonly env: TeamTotpEnvView;
+    readonly roleCode: unknown;
+    readonly label?: unknown;
+    readonly description?: unknown;
+    readonly permissions: unknown;
+    readonly totpCode: unknown;
+    readonly reason?: unknown;
+    readonly nowMs?: number;
+  },
+) {
+  const hasTable = await hasPlatformRolesTable(db);
+  if (!hasTable) {
+    return {
+      status: 'unavailable' as const,
+      code: 'PLATFORM_ROLES_MIGRATION_REQUIRED',
+      message: 'Migration 0023 (platform_roles) must be applied before editing roles.',
+    };
+  }
+  const normalizedCode = normalizeRoleCode(roleCode);
+  if (!normalizedCode) {
+    return { status: 'invalid' as const, code: 'INVALID_ROLE_CODE', message: 'Valid roleCode is required.' };
+  }
+  if (normalizedCode === 'SUPER_ADMIN') {
+    return {
+      status: 'forbidden' as const,
+      code: 'SUPER_ADMIN_ROLE_LOCKED',
+      message: 'SUPER_ADMIN is permanently locked and cannot be edited.',
+    };
+  }
+  const existing = await fetchPlatformRoleByCode(db, normalizedCode);
+  if (!existing) {
+    return { status: 'not-found' as const, code: 'ROLE_NOT_FOUND', message: `Role '${normalizedCode}' not found.` };
+  }
+  if (existing.isLocked) {
+    return {
+      status: 'forbidden' as const,
+      code: 'SUPER_ADMIN_ROLE_LOCKED',
+      message: `Role '${normalizedCode}' is locked and cannot be modified.`,
+    };
+  }
+
+  const cleanLabel = label !== undefined ? cleanText(label, 2, 80) : existing.label;
+  const cleanDesc = description !== undefined ? (cleanText(description, 0, 300) ?? '') : existing.description;
+  const cleanReason = cleanText(reason, 4, 250) ?? 'Update platform role permissions';
+  if (!cleanLabel) {
+    return { status: 'invalid' as const, code: 'INVALID_ROLE_LABEL', message: 'Role label must be 2–80 characters.' };
+  }
+  const permCheck = sanitizeAssignablePermissions(permissions);
+  if (!permCheck.ok) {
+    return {
+      status: (permCheck.code === 'PRIVILEGED_PERMISSION_FORBIDDEN' ? 'forbidden' : 'invalid') as 'forbidden' | 'invalid',
+      code: permCheck.code,
+      message: permCheck.message,
+    };
+  }
+
+  const nowMs = typeof inputNowMs === 'number' && Number.isFinite(inputNowMs) ? inputNowMs : Date.now();
+  const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
+  if (!totpCheck.ok) {
+    return {
+      status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied',
+      code: totpCheck.code,
+      message: totpCheck.message,
+    };
+  }
+
+  const auditId = await deriveAdminTotpStepAuditUuid(principal.subject, totpCheck.matchedStep);
+  const permsJson = JSON.stringify(permCheck.permissions);
+  const detailsJson = JSON.stringify({
+    roleCode: normalizedCode,
+    previousLabel: existing.label,
+    newLabel: cleanLabel,
+    previousPermissions: existing.permissions,
+    newPermissions: permCheck.permissions,
+    reason: cleanReason,
+    totpOtpStep: totpCheck.matchedStep,
+  });
+
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
+  const batchRes = await db.batch<D1QueryResultLike>([
+    buildStepUpAuditStatement(db, {
+      auditId,
+      principal,
+      action: 'TEAM_ROLE_EDIT',
+      targetId: normalizedCode,
+      detailsJson,
+      matchedStep: totpCheck.matchedStep,
+      nowMs,
+    }),
+    db
+      .prepare(`
+        UPDATE platform_roles
+        SET label = ?, description = ?, permissions_json = ?, updated_at_ms = ?
+        WHERE role_code = ?
+          AND is_locked = 0
+          AND EXISTS(
+            SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_ROLE_EDIT' AND target_id = ?
+          )
+      `)
+      .bind(cleanLabel, cleanDesc, permsJson, nowMs, normalizedCode, auditId, normalizedCode),
+  ]);
+  const auditInserted = Number(batchRes[0]?.results?.length || batchRes[0]?.meta?.changes || 0) === 1;
+  const roleUpdated = Number(batchRes[1]?.meta?.changes || 0) === 1;
+  if (!auditInserted || !roleUpdated) {
+    return {
+      status: 'totp-denied' as const,
+      code: 'TOTP_CODE_ALREADY_USED',
+      message: 'Authenticator code was already used. Wait for the next 30-second code.',
+    };
+  }
+
+  const updated = await fetchPlatformRoleByCode(db, normalizedCode);
+  return { status: 'ok' as const, role: updated };
+}
+
+export async function archivePlatformRole(
+  db: D1DatabaseLike,
+  {
+    principal,
+    env,
+    roleCode,
+    archived,
+    totpCode,
+    reason,
+    nowMs: inputNowMs,
+  }: {
+    readonly principal: PlatformAdminPrincipal;
+    readonly env: TeamTotpEnvView;
+    readonly roleCode: unknown;
+    readonly archived: unknown;
+    readonly totpCode: unknown;
+    readonly reason?: unknown;
+    readonly nowMs?: number;
+  },
+) {
+  const hasTable = await hasPlatformRolesTable(db);
+  if (!hasTable) {
+    return {
+      status: 'unavailable' as const,
+      code: 'PLATFORM_ROLES_MIGRATION_REQUIRED',
+      message: 'Migration 0023 (platform_roles) must be applied first.',
+    };
+  }
+  const normalizedCode = normalizeRoleCode(roleCode);
+  if (!normalizedCode || typeof archived !== 'boolean') {
+    return { status: 'invalid' as const, code: 'INVALID_ROLE_ARCHIVE', message: 'Valid roleCode and archived boolean are required.' };
+  }
+  const existing = await fetchPlatformRoleByCode(db, normalizedCode);
+  if (!existing) {
+    return { status: 'not-found' as const, code: 'ROLE_NOT_FOUND', message: `Role '${normalizedCode}' not found.` };
+  }
+  if (existing.isSystem || existing.isLocked) {
+    return {
+      status: 'forbidden' as const,
+      code: 'SYSTEM_ROLE_LOCKED',
+      message: `Built-in system role '${normalizedCode}' cannot be archived.`,
+    };
+  }
+  if (archived && existing.activeStaffCount > 0) {
+    return {
+      status: 'conflict' as const,
+      code: 'ROLE_HAS_ACTIVE_STAFF',
+      message: `Cannot archive '${normalizedCode}' while ${existing.activeStaffCount} staff operator(s) are assigned to it.`,
+    };
+  }
+
+  const nextStatus = archived ? 'ARCHIVED' : 'ACTIVE';
+  if (existing.status === nextStatus) {
+    return { status: 'ok' as const, role: existing };
+  }
+
+  const cleanReason = cleanText(reason, 4, 250) ?? (archived ? 'Archive custom role' : 'Restore custom role');
+  const nowMs = typeof inputNowMs === 'number' && Number.isFinite(inputNowMs) ? inputNowMs : Date.now();
+  const totpCheck = await verifyCallerSuperAdminTotp(db, env, principal, totpCode, nowMs);
+  if (!totpCheck.ok) {
+    return {
+      status: (totpCheck.rateLimited ? 'rate-limited' : 'totp-denied') as 'rate-limited' | 'totp-denied',
+      code: totpCheck.code,
+      message: totpCheck.message,
+    };
+  }
+
+  const auditId = await deriveAdminTotpStepAuditUuid(principal.subject, totpCheck.matchedStep);
+  const detailsJson = JSON.stringify({
+    roleCode: normalizedCode,
+    previousStatus: existing.status,
+    newStatus: nextStatus,
+    reason: cleanReason,
+    totpOtpStep: totpCheck.matchedStep,
+  });
+
+  if (typeof db.batch !== 'function') {
+    return { status: 'unavailable' as const, code: 'CONTROL_DB_UNAVAILABLE', message: 'Control database unavailable.' };
+  }
+  const batchRes = await db.batch<D1QueryResultLike>([
+    buildStepUpAuditStatement(db, {
+      auditId,
+      principal,
+      action: 'TEAM_ROLE_ARCHIVE',
+      targetId: normalizedCode,
+      detailsJson,
+      matchedStep: totpCheck.matchedStep,
+      nowMs,
+    }),
+    db
+      .prepare(`
+        UPDATE platform_roles
+        SET status = ?, updated_at_ms = ?
+        WHERE role_code = ?
+          AND is_system = 0
+          AND is_locked = 0
+          AND EXISTS(
+            SELECT 1 FROM saas_audit_log WHERE id = ? AND action = 'TEAM_ROLE_ARCHIVE' AND target_id = ?
+          )
+      `)
+      .bind(nextStatus, nowMs, normalizedCode, auditId, normalizedCode),
+  ]);
+  const auditInserted = Number(batchRes[0]?.results?.length || batchRes[0]?.meta?.changes || 0) === 1;
+  const roleUpdated = Number(batchRes[1]?.meta?.changes || 0) === 1;
+  if (!auditInserted || !roleUpdated) {
+    return {
+      status: 'totp-denied' as const,
+      code: 'TOTP_CODE_ALREADY_USED',
+      message: 'Authenticator code was already used. Wait for the next 30-second code.',
+    };
+  }
+
+  const updated = await fetchPlatformRoleByCode(db, normalizedCode);
+  return { status: 'ok' as const, role: updated };
 }
