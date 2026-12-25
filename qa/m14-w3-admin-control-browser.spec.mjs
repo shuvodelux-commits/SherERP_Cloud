@@ -529,6 +529,13 @@ function startMockControlServer(state) {
             rootSuperAdminEnabled: true,
             activeSuperAdminCount: 1,
           });
+        case '/api/platform/saas/roles/list':
+          return json(200, {
+            status: 'ok',
+            tableReady: true,
+            roles: [],
+            permissionCatalog: [],
+          });
         default:
           return json(404, { error: `Unhandled mock route: ${url.pathname}` });
       }

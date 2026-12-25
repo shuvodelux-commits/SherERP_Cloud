@@ -6,6 +6,7 @@
 @import 'tailwindcss/components';
 @import 'tailwindcss/utilities';
 @import '../theme.css';
+@import '../motion/buttonFeedback.css';
 
 :root {
   color-scheme: light;
@@ -129,5 +130,181 @@
   }
   .motion-tab-list > [role='tab'] {
     position: relative;
+  }
+
+  /* M17-W2: HisabIQ POS-style compositor-only animations (100% style-src 'self' CSP safe)
+   * Uses fill-mode `backwards` + `transform: none` endpoint so ancestor elements never retain
+   * a synthetic containing block that would trap `position: fixed` modals or drawers. */
+  .admin-page-enter {
+    animation: admin-fade-lift var(--duration-modal, 250ms) var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-card-stagger > * {
+    animation: admin-card-in 240ms var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+  .admin-card-stagger > *:nth-child(2) {
+    animation-delay: 35ms;
+  }
+  .admin-card-stagger > *:nth-child(3) {
+    animation-delay: 70ms;
+  }
+  .admin-card-stagger > *:nth-child(4) {
+    animation-delay: 105ms;
+  }
+  .admin-card-stagger > *:nth-child(5) {
+    animation-delay: 140ms;
+  }
+  .admin-card-stagger > *:nth-child(6) {
+    animation-delay: 175ms;
+  }
+
+  .admin-modal-backdrop {
+    animation: admin-backdrop-in 170ms var(--ease-enter, cubic-bezier(0, 0, 0.2, 1)) backwards;
+  }
+
+  .admin-modal-panel {
+    animation: admin-modal-pop var(--duration-modal, 250ms) var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-drawer-right {
+    animation: admin-slide-right 260ms var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-drawer-left {
+    animation: admin-slide-left 240ms var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-popover-enter {
+    animation: admin-popover-in var(--duration-dropdown, 200ms) var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-toast-enter {
+    animation: admin-toast-in 220ms var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-nav-indicator {
+    transform-origin: center;
+    animation: admin-indicator-in 200ms var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)) backwards;
+  }
+
+  .admin-tab-btn {
+    transition:
+      color var(--duration-normal, 150ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1)),
+      border-color var(--duration-dropdown, 200ms) var(--hisabiq-ease-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--duration-normal, 150ms) var(--ease-standard, cubic-bezier(0.2, 0, 0, 1));
+  }
+}
+
+@keyframes admin-fade-lift {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes admin-modal-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-slide-right {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-slide-left {
+  from {
+    opacity: 0;
+    transform: translateX(-20px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes admin-indicator-in {
+  from {
+    opacity: 0;
+    transform: scaleY(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-page-enter,
+  .admin-card-stagger > *,
+  .admin-modal-backdrop,
+  .admin-modal-panel,
+  .admin-drawer-right,
+  .admin-drawer-left,
+  .admin-popover-enter,
+  .admin-toast-enter,
+  .admin-nav-indicator,
+  .admin-tab-btn {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
   }
 }

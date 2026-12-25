@@ -136,7 +136,7 @@ export function NotificationBell({
         aria-expanded={open}
         aria-haspopup="dialog"
         onClick={onToggle}
-        className="relative grid size-9 shrink-0 place-items-center rounded-md border border-border bg-card text-ink-600 transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+        className="hisabiq-button hisabiq-btn-tactile relative grid size-9 shrink-0 place-items-center rounded-md border border-border bg-card text-ink-600 hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
       >
         <Bell aria-hidden="true" className="size-4" />
         {unreadCount > 0 && (
@@ -154,7 +154,7 @@ export function NotificationBell({
           role="dialog"
           aria-label="In-app notifications"
           data-notification-popover=""
-          className="fixed inset-x-3 top-16 z-50 flex max-h-[75vh] flex-col overflow-hidden rounded-xl border border-ink-100 bg-card shadow-pop sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-96"
+          className="admin-popover-enter fixed inset-x-3 top-16 z-50 flex max-h-[75vh] flex-col overflow-hidden rounded-xl border border-ink-100 bg-card shadow-pop sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-96"
         >
           <div className="flex items-center justify-between gap-2 border-b border-ink-100 px-3.5 py-2.5">
             <div>

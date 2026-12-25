@@ -12,16 +12,22 @@
  * - Strict CSP: zero inline `style={{...}}`.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
 import {
+  Ban,
   CalendarClock,
   ExternalLink,
+  KeyRound,
+  LogOut,
   MessageCircle,
   MessageSquare,
   Phone,
   Plus,
   RefreshCw,
   Send,
+  ShieldAlert,
+  SlidersHorizontal,
   X,
 } from 'lucide-react';
 import { adminToast as toast } from '../AdminToast';
@@ -43,7 +49,16 @@ import {
   th,
   type StatusTone,
 } from '../AdminUi';
-import { formatAdminDate, formatAdminDateTime } from '../adminApi';
+import {
+  DEMO_CATEGORY_OPTIONS,
+  applyDemoAccountControl,
+  canControlDemoAccounts,
+  fetchDemoAccounts,
+  formatAdminDate,
+  formatAdminDateTime,
+  type DemoAccountControlAction,
+  type DemoAccountDto,
+} from '../adminApi';
 import { useAdminShell } from '../AdminShell';
 import {
   CRM_OUTCOMES,
@@ -117,6 +132,7 @@ export function CrmLeadsPage() {
   const { session, refreshShell } = useAdminShell();
   const location = useLocation();
   const canEdit = canManageCrm(session);
+  const canControlDemo = canControlDemoAccounts(session);
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -149,6 +165,13 @@ export function CrmLeadsPage() {
   const [activeLead, setActiveLead] = useState<CrmLeadItem | null>(null);
   const [activities, setActivities] = useState<CrmActivityItem[]>([]);
   const [templates, setTemplates] = useState<CrmOutreachTemplate[]>([]);
+
+  // M17 Direct Demo Account Controls inside CRM Lead Drawer
+  const [demoAccount, setDemoAccount] = useState<DemoAccountDto | null>(null);
+  const [demoCtrlBusy, setDemoCtrlBusy] = useState(false);
+  const [demoCtrlPrompt, setDemoCtrlPrompt] = useState<DemoAccountControlAction | null>(null);
+  const [demoCtrlReason, setDemoCtrlReason] = useState('');
+  const [demoCtrlCategory, setDemoCtrlCategory] = useState('hardware');
 
   // Editable Lead form in Drawer
   const [editOwnerName, setEditOwnerName] = useState('');
@@ -221,10 +244,32 @@ export function CrmLeadsPage() {
     }
   }, [templateLang]);
 
+  const loadDemoStatusForLead = useCallback(async (lead: CrmLeadItem) => {
+    if (!lead.gmail || !lead.sourcesSeen.includes('DEMO')) {
+      setDemoAccount(null);
+      return;
+    }
+    const res = await fetchDemoAccounts({ search: lead.gmail, limit: 10 });
+    if (res.ok && res.data && Array.isArray(res.data.accounts)) {
+      const target = lead.gmail.trim().toLowerCase();
+      const match =
+        res.data.accounts.find(
+          (a) => a.canonicalGmail.toLowerCase() === target || a.gmail.toLowerCase() === target,
+        ) ?? null;
+      setDemoAccount(match);
+      if (match?.lockedCategory) setDemoCtrlCategory(match.lockedCategory);
+    } else {
+      setDemoAccount(null);
+    }
+  }, []);
+
   const openLeadDrawer = useCallback(
     async (leadId: string) => {
       setSelectedLeadId(leadId);
       setDrawerLoading(true);
+      setDemoAccount(null);
+      setDemoCtrlPrompt(null);
+      setDemoCtrlReason('');
       try {
         const res = await fetchCrmLeadDetail(leadId);
         if (!res.ok || !res.data) {
@@ -235,12 +280,40 @@ export function CrmLeadsPage() {
         setActivities(res.data.activities || []);
         setTemplates(res.data.templates || []);
         hydrateDrawer(res.data.lead, res.data.templates || []);
+        void loadDemoStatusForLead(res.data.lead);
       } finally {
         setDrawerLoading(false);
       }
     },
-    [hydrateDrawer],
+    [hydrateDrawer, loadDemoStatusForLead],
   );
+
+  const runDemoQuickAction = async (
+    action: DemoAccountControlAction,
+    opts: { reason?: string; newCategory?: string } = {},
+  ) => {
+    if (!activeLead?.gmail) return;
+    setDemoCtrlBusy(true);
+    try {
+      const res = await applyDemoAccountControl({
+        canonicalGmail: demoAccount?.canonicalGmail || activeLead.gmail,
+        mobileKey: demoAccount?.mobileKey || activeLead.mobileKey || undefined,
+        action,
+        reason: opts.reason || `CRM quick action: ${action}`,
+        ...(opts.newCategory ? { newCategory: opts.newCategory } : {}),
+      });
+      if (!res.ok || !res.data) {
+        toast.error(res.error || 'Demo account control failed.');
+        return;
+      }
+      setDemoAccount(res.data.account);
+      setDemoCtrlPrompt(null);
+      setDemoCtrlReason('');
+      toast.success(`Demo account updated (${action.replace(/_/g, ' ')}).`);
+    } finally {
+      setDemoCtrlBusy(false);
+    }
+  };
 
   // Support navigation from NotificationBell or ShopContactCrmCard (`state.openLeadId`)
   useEffect(() => {
@@ -652,7 +725,7 @@ export function CrmLeadsPage() {
       )}
 
       {/* Slide-Over Lead Detail Drawer */}
-      {selectedLeadId && (
+      {selectedLeadId && createPortal(
         <div
           role="dialog"
           aria-modal="true"
@@ -661,9 +734,9 @@ export function CrmLeadsPage() {
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) setSelectedLeadId(null);
           }}
-          className="fixed inset-0 z-50 flex justify-end bg-ink/45 backdrop-blur-[1px]"
+          className="admin-modal-backdrop fixed inset-0 z-[110] flex justify-end bg-ink/45 backdrop-blur-[1px]"
         >
-          <div className="flex h-full w-full max-w-2xl flex-col overflow-hidden border-l border-ink-100 bg-card shadow-pop">
+          <div className="admin-drawer-right flex h-full w-full max-w-2xl flex-col overflow-hidden border-l border-ink-100 bg-card shadow-pop">
             <div className="flex items-start justify-between gap-2 border-b border-ink-100 px-4 py-3">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -699,7 +772,7 @@ export function CrmLeadsPage() {
                 type="button"
                 aria-label="Close lead drawer"
                 onClick={() => setSelectedLeadId(null)}
-                className="grid size-8 shrink-0 place-items-center rounded-md text-ink-500 hover:bg-ink-50"
+                className="hisabiq-button hisabiq-btn-tactile grid size-8 shrink-0 place-items-center rounded-md text-ink-500 hover:bg-ink-50"
               >
                 <X className="size-4" aria-hidden="true" />
               </button>
@@ -723,7 +796,7 @@ export function CrmLeadsPage() {
                         <button
                           type="button"
                           onClick={() => onPickTemplate(selectedTemplateId, 'bn')}
-                          className={`rounded-md px-2 py-1 text-[11px] font-medium ${
+                          className={`hisabiq-button hisabiq-btn-tactile rounded-md px-2 py-1 text-[11px] font-medium ${
                             templateLang === 'bn' ? 'bg-teal-600 text-white' : 'border border-ink-200 bg-card text-ink'
                           }`}
                         >
@@ -732,7 +805,7 @@ export function CrmLeadsPage() {
                         <button
                           type="button"
                           onClick={() => onPickTemplate(selectedTemplateId, 'en')}
-                          className={`rounded-md px-2 py-1 text-[11px] font-medium ${
+                          className={`hisabiq-button hisabiq-btn-tactile rounded-md px-2 py-1 text-[11px] font-medium ${
                             templateLang === 'en' ? 'bg-teal-600 text-white' : 'border border-ink-200 bg-card text-ink'
                           }`}
                         >
@@ -765,7 +838,7 @@ export function CrmLeadsPage() {
                           href={outreachUrls.callHref}
                           data-crm-outreach-call=""
                           onClick={() => onOutreachClick('CALL')}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-ink-200 bg-card px-3 text-xs font-medium text-ink transition-colors hover:bg-ink-50"
+                          className="hisabiq-button hisabiq-btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg border border-ink-200 bg-card px-3 text-xs font-medium text-ink hover:bg-ink-50"
                         >
                           <Phone className="size-3.5 text-teal-600" aria-hidden="true" />
                           Call {activeLead.mobileKey}
@@ -778,7 +851,7 @@ export function CrmLeadsPage() {
                           rel="noopener noreferrer"
                           data-crm-outreach-whatsapp=""
                           onClick={() => onOutreachClick('WHATSAPP')}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-teal-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-teal-700"
+                          className="hisabiq-button hisabiq-btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg bg-teal-600 px-3 text-xs font-semibold text-white hover:bg-teal-700"
                         >
                           <MessageCircle className="size-3.5" aria-hidden="true" />
                           WhatsApp
@@ -789,7 +862,7 @@ export function CrmLeadsPage() {
                           href={outreachUrls.smsHref}
                           data-crm-outreach-sms=""
                           onClick={() => onOutreachClick('SMS')}
-                          className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-ink-200 bg-card px-3 text-xs font-medium text-ink transition-colors hover:bg-ink-50"
+                          className="hisabiq-button hisabiq-btn-tactile inline-flex h-9 items-center gap-1.5 rounded-lg border border-ink-200 bg-card px-3 text-xs font-medium text-ink hover:bg-ink-50"
                         >
                           <MessageSquare className="size-3.5 text-info" aria-hidden="true" />
                           SMS
@@ -797,6 +870,173 @@ export function CrmLeadsPage() {
                       )}
                     </div>
                   </section>
+
+                  {/* M17 Direct Demo Store Access Controls (for DEMO source leads) */}
+                  {activeLead.sourcesSeen.includes('DEMO') && activeLead.gmail && (
+                    <section
+                      data-crm-demo-controls=""
+                      className="space-y-2.5 rounded-xl border border-ink-200 bg-card p-3.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-ink">
+                            Demo Store Access Controls{' '}
+                            <span className="font-bn font-normal text-ink-400">ডেমো অ্যাকাউন্ট কন্ট্রোল</span>
+                          </p>
+                          <p className="text-[11px] text-ink-500">
+                            Live status on <code className="font-mono">demo.myhisabiq.com</code> for{' '}
+                            <span className="font-mono">{activeLead.gmail}</span>
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            tone={
+                              demoAccount?.accessStatus === 'BLOCKED'
+                                ? 'danger'
+                                : demoAccount?.accessStatus === 'SUSPENDED'
+                                  ? 'warning'
+                                  : 'success'
+                            }
+                            dot
+                          >
+                            {demoAccount?.accessStatus ?? 'ACTIVE'}
+                          </Badge>
+                          {(demoAccount?.lockedCategory || activeLead.businessCategory) && (
+                            <Badge tone="teal">{demoAccount?.lockedCategory || activeLead.businessCategory}</Badge>
+                          )}
+                        </div>
+                      </div>
+
+                      {demoAccount?.controlReason && (
+                        <p className="rounded-md bg-ink-50 px-2.5 py-1.5 text-[11px] text-ink-600">
+                          Reason: {demoAccount.controlReason}
+                        </p>
+                      )}
+
+                      {canControlDemo ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {demoAccount?.accessStatus === 'BLOCKED' || demoAccount?.accessStatus === 'SUSPENDED' ? (
+                              <Button
+                                kind="primary"
+                                data-crm-demo-btn="unblock"
+                                disabled={demoCtrlBusy}
+                                onClick={() => void runDemoQuickAction('unblock', { reason: 'Unblocked from CRM drawer' })}
+                                className="h-8 px-2.5 text-xs"
+                              >
+                                Unblock Demo
+                              </Button>
+                            ) : (
+                              <>
+                                <Button
+                                  kind="danger"
+                                  data-crm-demo-btn="block"
+                                  disabled={demoCtrlBusy}
+                                  onClick={() => {
+                                    setDemoCtrlPrompt('block');
+                                    setDemoCtrlReason('');
+                                  }}
+                                  className="h-8 px-2.5 text-xs"
+                                >
+                                  <Ban className="size-3.5" aria-hidden="true" />
+                                  Block Demo
+                                </Button>
+                                <Button
+                                  data-crm-demo-btn="suspend"
+                                  disabled={demoCtrlBusy}
+                                  onClick={() => {
+                                    setDemoCtrlPrompt('suspend');
+                                    setDemoCtrlReason('');
+                                  }}
+                                  className="h-8 px-2.5 text-xs"
+                                >
+                                  <ShieldAlert className="size-3.5" aria-hidden="true" />
+                                  Suspend
+                                </Button>
+                              </>
+                            )}
+                            <Button
+                              data-crm-demo-btn="change_category"
+                              disabled={demoCtrlBusy}
+                              onClick={() => {
+                                setDemoCtrlPrompt('change_category');
+                                setDemoCtrlCategory(demoAccount?.lockedCategory || 'hardware');
+                                setDemoCtrlReason('');
+                              }}
+                              className="h-8 px-2.5 text-xs"
+                            >
+                              <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                              Category
+                            </Button>
+                            <Button
+                              data-crm-demo-btn="reset_otp"
+                              disabled={demoCtrlBusy}
+                              onClick={() => void runDemoQuickAction('reset_otp', { reason: 'Reset OTP cooldown from CRM' })}
+                              className="h-8 px-2.5 text-xs"
+                            >
+                              <KeyRound className="size-3.5" aria-hidden="true" />
+                              Reset OTP
+                            </Button>
+                            <Button
+                              data-crm-demo-btn="force_signout"
+                              disabled={demoCtrlBusy}
+                              onClick={() => void runDemoQuickAction('force_signout', { reason: 'Forced demo sign-out from CRM' })}
+                              className="h-8 px-2.5 text-xs"
+                            >
+                              <LogOut className="size-3.5" aria-hidden="true" />
+                              Sign Out
+                            </Button>
+                          </div>
+
+                          {demoCtrlPrompt && (
+                            <div className="space-y-2 rounded-lg border border-ink-200 bg-ink-50/50 p-2.5">
+                              {demoCtrlPrompt === 'change_category' && (
+                                <Field label="New Locked Demo Category">
+                                  <Select
+                                    value={demoCtrlCategory}
+                                    onChange={setDemoCtrlCategory}
+                                    options={[...DEMO_CATEGORY_OPTIONS]}
+                                  />
+                                </Field>
+                              )}
+                              <Field label="Reason">
+                                <Input
+                                  value={demoCtrlReason}
+                                  onChange={setDemoCtrlReason}
+                                  placeholder="Enter short reason..."
+                                />
+                              </Field>
+                              <div className="flex justify-end gap-1.5">
+                                <Button onClick={() => setDemoCtrlPrompt(null)} className="h-8 px-2.5 text-xs">
+                                  Cancel
+                                </Button>
+                                <Button
+                                  kind={demoCtrlPrompt === 'change_category' ? 'primary' : 'danger'}
+                                  disabled={
+                                    demoCtrlBusy ||
+                                    (demoCtrlPrompt !== 'change_category' && demoCtrlReason.trim().length < 4)
+                                  }
+                                  onClick={() =>
+                                    void runDemoQuickAction(demoCtrlPrompt, {
+                                      reason: demoCtrlReason.trim() || `CRM action: ${demoCtrlPrompt}`,
+                                      ...(demoCtrlPrompt === 'change_category'
+                                        ? { newCategory: demoCtrlCategory }
+                                        : {}),
+                                    })
+                                  }
+                                  className="h-8 px-2.5 text-xs"
+                                >
+                                  {demoCtrlBusy ? 'Applying…' : 'Confirm'}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-[11px] text-ink-500">Read-only role — demo account mutations disabled.</p>
+                      )}
+                    </section>
+                  )}
 
                   {/* Immediate Inline Log Activity Box */}
                   {canEdit && (
@@ -935,7 +1175,8 @@ export function CrmLeadsPage() {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

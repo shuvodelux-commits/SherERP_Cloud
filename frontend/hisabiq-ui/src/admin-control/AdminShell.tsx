@@ -86,7 +86,7 @@ function NavigationTree({
   const indicator = (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-sidebar-primary"
+      className="admin-nav-indicator pointer-events-none absolute inset-y-1.5 left-0 w-[3px] rounded-full bg-sidebar-primary"
     />
   );
 
@@ -437,7 +437,7 @@ export function AdminShell() {
                 aria-controls="saas-mobile-drawer"
                 aria-expanded={drawerOpen}
                 onClick={() => setDrawerOpen(true)}
-                className="grid size-9 shrink-0 place-items-center rounded-md text-ink-600 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring lg:hidden"
+                className="hisabiq-button hisabiq-btn-tactile grid size-9 shrink-0 place-items-center rounded-md text-ink-600 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring lg:hidden"
               >
                 <Menu aria-hidden="true" className="size-5" />
               </button>
@@ -461,7 +461,7 @@ export function AdminShell() {
                 aria-label={resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
                 title={resolvedTheme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
                 data-admin-theme-toggle=""
-                className="grid size-9 shrink-0 place-items-center rounded-md border border-border bg-card text-ink-600 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                className="hisabiq-button hisabiq-btn-tactile grid size-9 shrink-0 place-items-center rounded-md border border-border bg-card text-ink-600 hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring"
               >
                 {resolvedTheme === 'dark' ? (
                   <Sun aria-hidden="true" className="size-4" />
@@ -481,7 +481,7 @@ export function AdminShell() {
               <a
                 href="/"
                 title="Platform Auth Home"
-                className="ref-action hidden h-9 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-[13px] font-medium text-ink hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring md:inline-flex"
+                className="hisabiq-button hisabiq-btn-tactile ref-action hidden h-9 shrink-0 items-center gap-1.5 rounded-md border border-border bg-card px-3 text-[13px] font-medium text-ink hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring md:inline-flex"
               >
                 Auth Home
               </a>
@@ -490,14 +490,16 @@ export function AdminShell() {
           </header>
 
           <main id="saas-main" tabIndex={-1} className="min-w-0 flex-1 px-3 py-4 sm:px-4 sm:py-5 lg:px-6">
-            <Outlet />
+            <div key={location.pathname} data-admin-page-motion="" className="admin-page-enter">
+              <Outlet />
+            </div>
           </main>
         </div>
 
         {createPortal(
           drawerOpen ? (
             <div
-              className="fixed inset-0 z-[100] bg-ink/50 lg:hidden"
+              className="admin-modal-backdrop fixed inset-0 z-[100] bg-ink/50 lg:hidden"
               onMouseDown={(event) => {
                 if (event.target === event.currentTarget) closeDrawer();
               }}
@@ -508,7 +510,7 @@ export function AdminShell() {
                 aria-modal="true"
                 aria-label="Control Center navigation"
                 id="saas-mobile-drawer"
-                className="flex h-full w-[min(320px,calc(100vw-40px))] flex-col overflow-hidden border-r border-sidebar-border bg-sidebar shadow-pop"
+                className="admin-drawer-left flex h-full w-[min(320px,calc(100vw-40px))] flex-col overflow-hidden border-r border-sidebar-border bg-sidebar shadow-pop"
               >
                 <div className="flex h-14 shrink-0 items-center justify-between border-b border-sidebar-border px-3">
                   <Link
