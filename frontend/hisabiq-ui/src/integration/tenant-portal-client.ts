@@ -72,6 +72,7 @@ export interface PortalPlanItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string;
   readonly priceMinor: number;
   readonly maxShops: number;
   readonly maxUsers: number;
@@ -82,6 +83,7 @@ export interface PortalAddonItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string;
   readonly kind: 'FEATURE' | 'SMS_PACK' | 'USERS' | 'SHOPS' | string;
   readonly priceMinor: number;
   readonly payload: Record<string, unknown>;
@@ -561,13 +563,13 @@ export function buildPreviewTenantPortalData(shopName = 'Demo Hardware & Sanitar
     payments: [],
     catalog: {
       plans: [
-        { id: 'p-free', code: 'FREE', name: 'Free', priceMinor: 0, maxShops: 1, maxUsers: 1, features: ['reports.sales_summary'] },
-        { id: 'p-counter', code: 'COUNTER', name: 'Counter', priceMinor: 29900, maxShops: 1, maxUsers: 3, features: ['reports.sales_summary', 'reports.stock', 'reports.due'] },
-        { id: 'p-pro', code: 'PRO', name: 'Pro', priceMinor: 49900, maxShops: 2, maxUsers: 10, features: ['invoices.premium', 'reports.sales_summary', 'reports.stock', 'reports.due', 'reports.profit', 'reports.daybook'] },
-        { id: 'p-plus', code: 'PLUS', name: 'Plus', priceMinor: 99900, maxShops: 5, maxUsers: 25, features: ['invoices.premium', 'reports.sales_summary', 'reports.stock', 'reports.due', 'reports.profit', 'reports.daybook', 'reports.balance_sheet', 'sms.gateway', 'backup.r2'] },
+        { id: 'p-free', code: 'FREE', name: 'Free', description: 'Starter POS & basic daily sales summary', priceMinor: 0, maxShops: 1, maxUsers: 1, features: ['reports.sales_summary'] },
+        { id: 'p-counter', code: 'COUNTER', name: 'Counter', description: 'Single-shop billing, stock & due tracking', priceMinor: 29900, maxShops: 1, maxUsers: 3, features: ['reports.sales_summary', 'reports.stock', 'reports.due'] },
+        { id: 'p-pro', code: 'PRO', name: 'Pro', description: 'Multi-shop POS with profit, Day Book & branded invoices', priceMinor: 49900, maxShops: 2, maxUsers: 10, features: ['invoices.premium', 'reports.sales_summary', 'reports.stock', 'reports.due', 'reports.profit', 'reports.daybook'] },
+        { id: 'p-plus', code: 'PLUS', name: 'Plus', description: 'Full ERP suite with balance sheet, SMS gateway & R2 backup', priceMinor: 99900, maxShops: 5, maxUsers: 25, features: ['invoices.premium', 'reports.sales_summary', 'reports.stock', 'reports.due', 'reports.profit', 'reports.daybook', 'reports.balance_sheet', 'sms.gateway', 'backup.r2'] },
       ],
       addons: [
-        { id: 'a-sms-500', code: 'SMS_500', name: '500 SMS Pack', kind: 'SMS_PACK', priceMinor: 20000, payload: { credits: 500 } },
+        { id: 'a-sms-500', code: 'SMS_500', name: '500 SMS Pack', description: 'Instant invoice & due reminder SMS credits', kind: 'SMS_PACK', priceMinor: 20000, payload: { credits: 500 } },
       ],
     },
     settings: {

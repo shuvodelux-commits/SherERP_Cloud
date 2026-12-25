@@ -97,6 +97,7 @@ interface PlanRow {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string | null;
   readonly price_minor: number;
   readonly max_shops: number;
   readonly max_users: number;
@@ -108,6 +109,7 @@ interface AddonRow {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string | null;
   readonly kind: string;
   readonly price_minor: number;
   readonly payload_json: string;
@@ -516,6 +518,17 @@ function mapOwnerSupportRequest(row: SupportRequestRow, nowMs: number): Record<s
 }
 
 /** 1. GET /api/owner/portal/subscription */
+async function hasCatalogDescriptionsTable(db: D1DatabaseLike): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_catalog_descriptions' LIMIT 1")
+      .first<{ readonly ok?: number }>();
+    return Boolean(row?.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function getOwnerPortalSubscription(
   db: D1DatabaseLike | null | undefined,
   { shopId, nowMs = Date.now() }: { readonly shopId?: unknown; readonly nowMs?: number } = {},
@@ -530,6 +543,7 @@ export async function getOwnerPortalSubscription(
   const ownerAccountId = billing.ownerAccountId;
   const currentShopId = billing.shopId;
   const dhakaYearMonth = computeDhakaYearMonth(ts);
+  const hasDesc = await hasCatalogDescriptionsTable(db!);
 
   const [
     grantsRes,
@@ -583,12 +597,32 @@ export async function getOwnerPortalSubscription(
       `)
       .bind(ownerAccountId)
       .all<PaymentRow>(),
-    db!
-      .prepare("SELECT * FROM saas_plans WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC")
-      .all<PlanRow>(),
-    db!
-      .prepare("SELECT * FROM saas_addons WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC")
-      .all<AddonRow>(),
+    hasDesc
+      ? db!
+          .prepare(`
+            SELECT p.*, COALESCE(d.description, '') AS description
+            FROM saas_plans p
+            LEFT JOIN saas_catalog_descriptions d ON d.entity = 'plan' AND d.code = p.code
+            WHERE p.status = 'ACTIVE'
+            ORDER BY p.price_minor ASC, p.code ASC
+          `)
+          .all<PlanRow>()
+      : db!
+          .prepare("SELECT * FROM saas_plans WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC")
+          .all<PlanRow>(),
+    hasDesc
+      ? db!
+          .prepare(`
+            SELECT a.*, COALESCE(d.description, '') AS description
+            FROM saas_addons a
+            LEFT JOIN saas_catalog_descriptions d ON d.entity = 'addon' AND d.code = a.code
+            WHERE a.status = 'ACTIVE'
+            ORDER BY a.price_minor ASC, a.code ASC
+          `)
+          .all<AddonRow>()
+      : db!
+          .prepare("SELECT * FROM saas_addons WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC")
+          .all<AddonRow>(),
     db!
       .prepare('SELECT key, value_json FROM saas_platform_settings')
       .all<SettingRow>(),
@@ -717,6 +751,7 @@ export async function getOwnerPortalSubscription(
           id: p.id,
           code: p.code,
           name: p.name,
+          description: typeof p.description === 'string' ? p.description : '',
           priceMinor: Number(p.price_minor),
           maxShops: Number(p.max_shops),
           maxUsers: Number(p.max_users),
@@ -726,6 +761,7 @@ export async function getOwnerPortalSubscription(
           id: a.id,
           code: a.code,
           name: a.name,
+          description: typeof a.description === 'string' ? a.description : '',
           kind: a.kind,
           priceMinor: Number(a.price_minor),
           payload: safeJsonParse<Record<string, unknown>>(a.payload_json, {}),

@@ -444,6 +444,7 @@ function startMockControlServer(state) {
               id: `plan-${code.toLowerCase()}`,
               code,
               name: String(body.name || code),
+              description: typeof body.description === 'string' ? body.description : '',
               priceMinor: Number(body.priceMinor || 0),
               maxShops: Number(body.maxShops || 1),
               maxUsers: Number(body.maxUsers || 1),
@@ -462,6 +463,7 @@ function startMockControlServer(state) {
               id: `addon-${code.toLowerCase()}`,
               code,
               name: String(body.name || code),
+              description: typeof body.description === 'string' ? body.description : '',
               kind: String(body.kind || 'SMS_PACK'),
               priceMinor: Number(body.priceMinor || 0),
               payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
@@ -474,7 +476,24 @@ function startMockControlServer(state) {
             else state.catalogAddons.push(item);
             return json(200, { status: 'ok', entity: 'addon', item });
           }
-          return json(200, { status: 'ok', entity: ent, item: { id: `offer-${code.toLowerCase()}`, ...body, code } });
+          const offerItem = {
+            id: `offer-${code.toLowerCase()}`,
+            code,
+            name: String(body.name || code),
+            discountType: body.discountType === 'FIXED_MINOR' ? 'FIXED_MINOR' : 'PERCENT',
+            discountValue: Number(body.discountValue || 10),
+            validFromMs: body.validFromMs != null ? Number(body.validFromMs) : null,
+            validToMs: body.validToMs != null ? Number(body.validToMs) : null,
+            maxRedemptions: body.maxRedemptions != null ? Number(body.maxRedemptions) : null,
+            redemptionsCount: 0,
+            status: String(body.status || 'ACTIVE'),
+            createdAtMs: NOW,
+            updatedAtMs: Date.now(),
+          };
+          const oIdx = state.catalogOffers.findIndex((o) => o.code === code);
+          if (oIdx >= 0) state.catalogOffers[oIdx] = offerItem;
+          else state.catalogOffers.push(offerItem);
+          return json(200, { status: 'ok', entity: 'offer', item: offerItem });
         }
         case '/api/platform/saas/catalog/delete': {
           const ent = String(body.entity || '').toLowerCase();
@@ -644,16 +663,23 @@ test('M14-W3 Playwright Chromium: hardened CSP zero-error render, live flows/mod
   await page.waitForSelector('[data-catalog-page]');
   await page.waitForSelector('[data-plan-row="PRO"]');
 
-  // Create new Plan
+  // Create new Plan with short description
   await page.click('button:has-text("New Plan")');
   await page.waitForSelector('text=Create New Plan');
   await page.fill('input[placeholder="BUSINESS_PRO"]', 'GROWTH');
   await page.fill('input[placeholder="Business Pro"]', 'Growth Tier');
+  await page.fill('input[placeholder="Best for growing shops with multiple counters"]', 'Multi-counter billing and profit insights');
   await page.click('button:has-text("Create Plan")');
-  await page.waitForSelector('[data-plan-row="GROWTH"]');
+  await page.waitForSelector('[data-plan-row="GROWTH"]:has-text("Multi-counter billing and profit insights")');
   assert.ok(
-    state.apiCalls.some((c) => c.path === '/api/platform/saas/catalog/upsert' && c.body.entity === 'plan' && c.body.code === 'GROWTH'),
-    'Expected Plan create API call',
+    state.apiCalls.some(
+      (c) =>
+        c.path === '/api/platform/saas/catalog/upsert' &&
+        c.body.entity === 'plan' &&
+        c.body.code === 'GROWTH' &&
+        c.body.description === 'Multi-counter billing and profit insights',
+    ),
+    'Expected Plan create API call with description',
   );
 
   // Edit GROWTH Plan
@@ -673,15 +699,16 @@ test('M14-W3 Playwright Chromium: hardened CSP zero-error render, live flows/mod
     'Expected Plan delete API call',
   );
 
-  // Switch to Add-ons tab -> Create, Edit, and Delete an Add-on
+  // Switch to Add-ons tab -> Create, Edit, and Delete an Add-on with short description
   await page.click('button[role="tab"]:has-text("Add-ons")');
   await page.waitForSelector('[data-addon-row="SMS_500"]');
   await page.click('button:has-text("New Add-on")');
   await page.waitForSelector('text=Create New Add-on');
   await page.fill('input[placeholder="SMS_1000"]', 'SMS_1000');
   await page.fill('input[placeholder="SMS Pack 1000"]', 'SMS Pack 1000');
+  await page.fill('input[placeholder="Instant SMS credits for invoice & due alerts"]', '1,000 instant invoice & due SMS alerts');
   await page.click('button:has-text("Create Add-on")');
-  await page.waitForSelector('[data-addon-row="SMS_1000"]');
+  await page.waitForSelector('[data-addon-row="SMS_1000"]:has-text("1,000 instant invoice & due SMS alerts")');
 
   await page.click('[data-addon-row="SMS_1000"] button:has-text("Edit")');
   await page.waitForSelector('text=Edit Add-on · SMS_1000');
@@ -697,6 +724,33 @@ test('M14-W3 Playwright Chromium: hardened CSP zero-error render, live flows/mod
     state.apiCalls.some((c) => c.path === '/api/platform/saas/catalog/delete' && c.body.entity === 'addon' && c.body.code === 'SMS_1000'),
     'Expected Add-on delete API call',
   );
+
+  // Switch to Offers tab -> Create Offer with Dhaka validity start/end date pickers, edit & delete
+  await page.click('button[role="tab"]:has-text("Offers")');
+  await page.click('button:has-text("New Offer")');
+  await page.waitForSelector('text=Create Discount Offer');
+  await page.fill('input[placeholder="EID20"]', 'EID26');
+  await page.fill('input[placeholder="Eid 20% Promo"]', 'Eid 2026 Promo');
+  const dateInputs = page.locator('[role="dialog"] input[type="date"]');
+  await dateInputs.nth(0).fill('2026-12-26');
+  await dateInputs.nth(1).fill('2026-12-31');
+  await page.click('button:has-text("Save Offer")');
+  await page.waitForSelector('[data-offer-row="EID26"]:has-text("26 Dec 2026")');
+  assert.ok(
+    state.apiCalls.some(
+      (c) =>
+        c.path === '/api/platform/saas/catalog/upsert' &&
+        c.body.entity === 'offer' &&
+        c.body.code === 'EID26' &&
+        c.body.validFromMs === Date.parse('2026-12-26T00:00:00.000+06:00') &&
+        c.body.validToMs === Date.parse('2026-12-31T23:59:59.999+06:00'),
+    ),
+    'Expected Offer create API call with exact Dhaka validity start/end timestamps',
+  );
+  await page.click('[data-offer-row="EID26"] button:has-text("Delete")');
+  await page.waitForSelector('text=Remove Offer · EID26');
+  await page.click('button:has-text("Delete Permanently")');
+  await page.waitForSelector('[data-offer-row="EID26"]', { state: 'detached' });
 
   // 8. Responsive sweep across 1024 / 768 / 390 / 320px (Light + Dark) with strict zero-overflow check
   await page.click('a[href="#/saas/tenants"]');
