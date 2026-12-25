@@ -30,6 +30,7 @@ export type SettingsSectionId =
   | 'finance'
   | 'notifications'
   | 'interface'
+  | 'printers'
   | 'team'
   | 'data'
   | 'sessions'
@@ -66,6 +67,7 @@ export const settingsSections: SettingsSection[] = [
   { id: 'finance', label: 'Money & accounts', bn: 'টাকা ও হিসাব', icon: Wallet, desc: 'Where cash, bank and mobile money go by default, and when old entries lock.', group: 'Business', scope: 'business' },
   { id: 'notifications', label: 'Notifications & SMS', bn: 'বার্তা ও এসএমএস', icon: Bell, desc: 'Customer messages and sender name.', group: 'Business', scope: 'business' },
   { id: 'interface', label: 'Interface & workflows', bn: 'ইন্টারফেস ও কাজের ধারা', icon: SlidersHorizontal, desc: 'Columns, details, record links and quick actions per module.', group: 'Workspace', scope: 'everyone' },
+  { id: 'printers', label: 'Printers & devices', bn: 'প্রিন্টার ও ডিভাইস', icon: Printer, desc: 'Connect Bluetooth, USB, or A4 printers on this device.', group: 'Workspace', scope: 'everyone' },
   { id: 'team', label: 'Users & roles', bn: 'ব্যবহারকারী ও ভূমিকা', icon: Users, desc: 'Team members, roles and what each role can see.', group: 'Workspace', scope: 'business' },
   { id: 'sessions', label: 'Logged-in devices', bn: 'লগইন করা ডিভাইস', icon: MonitorSmartphone, desc: 'See who is signed in where, and sign out or pause anyone.', group: 'Workspace', scope: 'business', nested: true },
   { id: 'activity', label: 'Staff activity', bn: 'কর্মীদের কাজের লগ', icon: Activity, desc: 'Plain-language log of sales, discounts, deletes and sign-ins.', group: 'Workspace', scope: 'business', nested: true },

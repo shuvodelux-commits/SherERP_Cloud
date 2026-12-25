@@ -13,6 +13,7 @@ import { DataSettings as MagicDataSettings } from './magic/DataSettings';
 import { SessionsPage as MagicSessionsPage } from './magic/security/SessionsPage';
 import { ActivityPage as MagicActivityPage } from './magic/security/ActivityPage';
 import { OfflinePage as MagicOfflinePage } from './magic/security/OfflinePage';
+import { PrintersSettingsPage } from './printers/PrintersSettingsPage';
 import { SaveBar } from './magic/SaveBar';
 import { LIVE_HIDDEN_SETTINGS_SECTIONS, settingsSections, type SettingsSectionId } from './magic/settingsSections';
 import { download as downloadSettings } from './ui';
@@ -1623,6 +1624,8 @@ export function TenantSettingsPage() {
                 <SettingsPageContent key="invoices-numbering" sectionOverride="invoices" embedded hideHeader />
               </section>
             </div>
+          ) : activeId === 'printers' ? (
+            <PrintersSettingsPage />
           ) : activeId === 'team' ? (
             <MagicTeamSettings
               canEdit={canManage(state, actorId, 'team')}

@@ -66,6 +66,13 @@ import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
 import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale } from '../integration/shererp-live-store';
 import { useSession } from '../integration/SessionProvider.tsx';
 import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
+import {
+  claimSaleAutoPrint,
+  getDirectPrintTransportHook,
+  resolvePosDefaultPaper,
+  useDevicePrinters,
+} from '../printing/devicePrinters';
+import { PosPrinterPill } from '../components/pos/PosPrinterPill';
 import { trackUxEvent } from '../analytics';
 import type { SaleLine, SaleTemplate, SalesInvoice } from '../types/erp';
 import type { PartyWorkspaceContext } from '../utils/partyNavigation';
@@ -693,8 +700,13 @@ export function Pos() {
     sessionMode === 'shererp' &&
     sessionSnapshot.status === 'authenticated' &&
     (!isStaffSession || sessionSnapshot.permissions.includes('sale.invoice.void'));
-  const defaultPrintPaper = resolveDefaultPrintPaper(
+  const {
+    state: devicePrintersState,
+    resolveForPaper: resolveDevicePrinterForPaper,
+  } = useDevicePrinters();
+  const defaultPrintPaper = resolvePosDefaultPaper(
     settingsState.sections.invoices.design?.paper || settingsState.sections.invoices.paper,
+    devicePrintersState,
   );
   const secondaryPrintPapers = otherPrintPapers(defaultPrintPaper);
   const paperBtnLabel = (paper: 'A4' | '80 mm' | '58 mm') =>
@@ -704,13 +716,37 @@ export function Pos() {
     ? (posBiz.nameBn || posBiz.name || 'HisabIQ')
     : (posBiz.name || 'HisabIQ');
   const posShopPhone = posBiz.phone || '';
-  const printCompletedReceipt = (paperOverride?: 'A4' | '80 mm' | '58 mm') => {
-    if (!completed) return;
+  const printSaleReceipt = (
+    sale: CompletedSale,
+    paperOverride?: 'A4' | '80 mm' | '58 mm',
+  ) => {
     const effectivePaper = resolveDefaultPrintPaper(defaultPrintPaper, paperOverride);
+    const targetPrinter = resolveDevicePrinterForPaper(effectivePaper);
+    const directHook = getDirectPrintTransportHook();
+    if (directHook && targetPrinter && targetPrinter.transport !== 'system') {
+      void directHook(targetPrinter, { sale, paper: effectivePaper, language: personal.language })
+        .then((handled) => {
+          if (handled) return;
+          return import('../components/brand/printReceipt').then(({ printReceipt }) => {
+            const ok = printReceipt(
+              { ...sale, language: personal.language },
+              undefined,
+              { liveMode, paperOverride: effectivePaper },
+            );
+            if (!ok) {
+              toast.error(text('Could not open the print document. Try again.', 'প্রিন্ট ডকুমেন্ট খোলা যায়নি। আবার চেষ্টা করুন।'));
+            }
+          });
+        })
+        .catch(() => {
+          toast.error(text('Could not open the print document. Try again.', 'প্রিন্ট ডকুমেন্ট খোলা যায়নি। আবার চেষ্টা করুন।'));
+        });
+      return;
+    }
     void import('../components/brand/printReceipt')
       .then(({ printReceipt }) => {
         const ok = printReceipt(
-          { ...completed, language: personal.language },
+          { ...sale, language: personal.language },
           undefined,
           { liveMode, paperOverride: effectivePaper },
         );
@@ -722,6 +758,25 @@ export function Pos() {
         toast.error(text('Could not open the print document. Try again.', 'প্রিন্ট ডকুমেন্ট খোলা যায়নি। আবার চেষ্টা করুন।'));
       });
   };
+  const printCompletedReceipt = (paperOverride?: 'A4' | '80 mm' | '58 mm') => {
+    if (!completed) return;
+    printSaleReceipt(completed, paperOverride);
+  };
+
+  useEffect(() => {
+    if (!completed || editing || !liveMode) return;
+    const targetPrinter = resolveDevicePrinterForPaper(defaultPrintPaper);
+    if (
+      claimSaleAutoPrint({
+        invoiceId: completed.invoice,
+        isDraft: false,
+        isPreview: !liveMode,
+        printer: targetPrinter,
+      })
+    ) {
+      printSaleReceipt(completed, defaultPrintPaper);
+    }
+  }, [completed, editing, liveMode, defaultPrintPaper]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -870,6 +925,7 @@ export function Pos() {
           {showHelper && <span className="font-bn text-xs text-ink-500 sm:text-sm">{pageTitleBn}</span>}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          <PosPrinterPill />
           {moduleSettingsAction}
           <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 xl:flex">
             <Keyboard className="size-3.5" aria-hidden="true" />
