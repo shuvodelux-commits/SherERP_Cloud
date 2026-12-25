@@ -16,7 +16,7 @@ import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts
 
 export function CashSessionDialog() {
   const { text, showHelper } = useUiCopy();
-  const { open, setOpen, sessionOpen, startSession, saveCount, openingCash, expectedCash:expected, sampleMovements, lastCount, revision, businessDate, sessionDate, previousClosing, drawerBalance, canView, canStart, canClose, enabled, startBlocked, mode, busy, error, dayStatus, accounts: serverAccounts, accountsAccess, historyAccess, reopenSession, hasPendingOperation, confirmPendingOperation, refresh } = useCashSession();
+  const { open, setOpen, sessionOpen, startSession, saveCount, openingCash, expectedCash:expected, sampleMovements, lastCount, revision, businessDate, sessionDate, previousClosing, drawerBalance, history, canView, canStart, canClose, enabled, startBlocked, mode, busy, error, dayStatus, accounts: serverAccounts, accountsAccess, historyAccess, reopenSession, hasPendingOperation, confirmPendingOperation, refresh } = useCashSession();
   const isLive = mode === 'connected' || isSherErpLiveModeActive();
   const [counts, setCounts] = useState<Record<number, string>>({});
   const [countMode,setCountMode]=useState<'total'|'notes'>('total');
