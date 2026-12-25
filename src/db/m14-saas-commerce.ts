@@ -37,6 +37,10 @@ import {
   listCrmLeads,
 } from './m15-crm.ts';
 import {
+  getShopAccountControlState,
+  hasShopAccountControlsTable,
+} from './m17-account-controls.ts';
+import {
   ADDON_KINDS,
   ALLOWED_SAAS_SETTING_KEYS,
   CATALOG_CODE_RE,
@@ -248,6 +252,11 @@ interface ShopListRow {
   readonly purge_reason?: string | null;
   readonly released_binding_key?: string | null;
   readonly mobile_key?: string | null;
+  readonly signin_blocked?: number | null;
+  readonly signin_block_reason?: string | null;
+  readonly suspended?: number | null;
+  readonly suspend_reason?: string | null;
+  readonly sessions_revoked_before_ms?: number | null;
 }
 
 const ADMIN_EXISTS_SQL = `EXISTS(SELECT 1 ${CURRENT_PLATFORM_ADMIN_FROM})`;
@@ -580,6 +589,7 @@ export async function listSaasShops(
   const filter = typeof statusFilter === 'string' ? statusFilter.trim().toUpperCase() : 'ALL';
   const lcFilter = typeof lifecycleFilter === 'string' ? lifecycleFilter.trim().toUpperCase() : 'ACTIVE';
   const hasLifecycle = await hasLifecycleTable(db);
+  const hasAccountControls = await hasShopAccountControlsTable(db);
 
   const clauses: string[] = [];
   const binds: unknown[] = [];
@@ -599,6 +609,14 @@ export async function listSaasShops(
       clauses.push("COALESCE(bs.billing_state, 'ACTIVE') = 'PLAN_FROZEN'");
     } else if (filter === 'SECURITY_FROZEN') {
       clauses.push('oa_acc.enabled = 0');
+    } else if (filter === 'PAID') {
+      clauses.push("COALESCE(sub.status, 'TRIAL') = 'ACTIVE'");
+    } else if (filter === 'BLOCKED_OR_SUSPENDED') {
+      if (hasAccountControls) {
+        clauses.push("(COALESCE(ac.signin_blocked, 0) = 1 OR COALESCE(ac.suspended, 0) = 1 OR COALESCE(sub.status, 'TRIAL') = 'SUSPENDED' OR oa_acc.enabled = 0)");
+      } else {
+        clauses.push("(COALESCE(sub.status, 'TRIAL') = 'SUSPENDED' OR oa_acc.enabled = 0)");
+      }
     } else if (SUBSCRIPTION_STATUSES.has(filter)) {
       clauses.push("COALESCE(sub.status, 'TRIAL') = ?");
       binds.push(filter);
@@ -638,6 +656,7 @@ export async function listSaasShops(
         prov.database_id AS prov_database_id,
         b.database_id AS bound_database_id,
         ${hasLifecycle ? "COALESCE(lc.state, 'ACTIVE') AS lifecycle_state, lc.deleted_at_ms, lc.purged_at_ms," : "'ACTIVE' AS lifecycle_state, NULL AS deleted_at_ms, NULL AS purged_at_ms,"}
+        ${hasAccountControls ? "COALESCE(ac.signin_blocked, 0) AS signin_blocked, COALESCE(ac.signin_block_reason, '') AS signin_block_reason, COALESCE(ac.suspended, 0) AS suspended, COALESCE(ac.suspend_reason, '') AS suspend_reason, COALESCE(ac.sessions_revoked_before_ms, 0) AS sessions_revoked_before_ms," : "0 AS signin_blocked, '' AS signin_block_reason, 0 AS suspended, '' AS suspend_reason, 0 AS sessions_revoked_before_ms,"}
         (SELECT COALESCE(
            (SELECT idn.mobile_key FROM platform_owner_identities idn WHERE idn.shop_id = r.shop_id AND idn.mobile_key IS NOT NULL ORDER BY idn.created_at_ms DESC LIMIT 1),
            (SELECT sr.mobile_key FROM platform_signup_requests sr WHERE sr.shop_id = r.shop_id ORDER BY sr.created_at_ms DESC LIMIT 1)
@@ -651,6 +670,7 @@ export async function listSaasShops(
       LEFT JOIN platform_shop_provisioning prov ON prov.shop_id = r.shop_id
       LEFT JOIN platform_shop_bindings b ON b.shop_id = r.shop_id
       ${hasLifecycle ? 'LEFT JOIN saas_shop_lifecycle lc ON lc.shop_id = r.shop_id' : ''}
+      ${hasAccountControls ? 'LEFT JOIN saas_shop_account_controls ac ON ac.shop_id = r.shop_id' : ''}
       ${whereSql}
       ORDER BY r.created_at_ms DESC
       LIMIT ?
@@ -686,6 +706,11 @@ export async function listSaasShops(
       maxShops: row.max_shops != null ? Number(row.max_shops) : 1,
       maxUsers: row.max_users != null ? Number(row.max_users) : 1,
       securityFrozen: row.owner_access_enabled != null && Number(row.owner_access_enabled) === 0,
+      signinBlocked: Number(row.signin_blocked ?? 0) === 1,
+      signinBlockReason: row.signin_block_reason || '',
+      suspended: Number(row.suspended ?? 0) === 1 || row.subscription_status === 'SUSPENDED',
+      suspendReason: row.suspend_reason || '',
+      sessionsRevokedBeforeMs: Number(row.sessions_revoked_before_ms ?? 0),
       provisioningStage: row.provisioning_stage || null,
       bindingKey: row.binding_key || null,
       bound: Boolean(row.bound_database_id),
@@ -928,6 +953,8 @@ export async function getSaasShopDetail(
       .first();
   }
 
+  const accountControl = await getShopAccountControlState(db, shopId);
+
   return {
     status: 'ok',
     shop: {
@@ -938,10 +965,13 @@ export async function getSaasShopDetail(
       legacyFullAccess: Number(row.legacy_full_access ?? 0) === 1,
       frozenReason: row.frozen_reason || '',
       securityFrozen: row.owner_access_enabled != null && Number(row.owner_access_enabled) === 0,
+      signinBlocked: accountControl.signinBlocked,
+      suspended: accountControl.suspended || row.subscription_status === 'SUSPENDED',
       provisioningStage: row.provisioning_stage || null,
       bindingKey: row.binding_key || null,
       bound: Boolean(row.bound_database_id),
     },
+    accountControl,
     ownerAccount,
     siblingShops,
     subscription: {

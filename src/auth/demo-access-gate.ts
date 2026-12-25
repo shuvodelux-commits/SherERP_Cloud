@@ -69,6 +69,8 @@ export interface DemoSessionTokenPayload {
   readonly ownerName: string;
   readonly gmailMasked: string;
   readonly mobileMasked: string;
+  readonly canonicalGmail?: string;
+  readonly iat?: number;
   readonly exp: number;
 }
 
@@ -98,6 +100,21 @@ interface DemoLeadRow {
   readonly locked_category: string;
   readonly shop_name: string;
   readonly owner_name?: string;
+}
+
+interface DemoAccountControlRow {
+  readonly canonical_gmail: string;
+  readonly mobile_key: string;
+  readonly status: 'ACTIVE' | 'SUSPENDED' | 'BLOCKED';
+  readonly reason: string;
+  readonly sessions_revoked_before_ms: number;
+  readonly otp_reset_after_ms: number;
+}
+
+interface DemoStoreSettingsRow {
+  readonly singleton: number;
+  readonly paused: number;
+  readonly pause_message: string;
 }
 
 interface DemoRecentOtpRow {
@@ -199,6 +216,28 @@ const ENSURE_DEMO_OTP_SQL = `CREATE TABLE IF NOT EXISTS demo_otp_challenges (
 
 const ENSURE_DEMO_OTP_IDX_SQL = `CREATE INDEX IF NOT EXISTS idx_demo_otp_gmail_time
   ON demo_otp_challenges(canonical_gmail, issued_at_ms DESC)`;
+
+const ENSURE_DEMO_CONTROLS_SQL = `CREATE TABLE IF NOT EXISTS demo_account_controls (
+  canonical_gmail TEXT PRIMARY KEY CHECK(length(canonical_gmail) BETWEEN 11 AND 128),
+  mobile_key TEXT NOT NULL DEFAULT '' CHECK(length(mobile_key) = 0 OR length(mobile_key) = 11),
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'SUSPENDED', 'BLOCKED')),
+  reason TEXT NOT NULL DEFAULT '' CHECK(length(reason) <= 300),
+  sessions_revoked_before_ms INTEGER NOT NULL DEFAULT 0 CHECK(sessions_revoked_before_ms >= 0),
+  otp_reset_after_ms INTEGER NOT NULL DEFAULT 0 CHECK(otp_reset_after_ms >= 0),
+  updated_by TEXT NOT NULL DEFAULT '' CHECK(length(updated_by) <= 255),
+  updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms > 0)
+) STRICT`;
+
+const ENSURE_DEMO_CONTROLS_MOBILE_IDX_SQL = `CREATE INDEX IF NOT EXISTS idx_demo_controls_mobile
+  ON demo_account_controls(mobile_key)`;
+
+const ENSURE_DEMO_STORE_SETTINGS_SQL = `CREATE TABLE IF NOT EXISTS demo_store_settings (
+  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+  paused INTEGER NOT NULL DEFAULT 0 CHECK(paused IN (0, 1)),
+  pause_message TEXT NOT NULL DEFAULT '' CHECK(length(pause_message) <= 300),
+  updated_by TEXT NOT NULL DEFAULT '' CHECK(length(updated_by) <= 255),
+  updated_at_ms INTEGER NOT NULL CHECK(updated_at_ms > 0)
+) STRICT`;
 
 function toHex(bytes: ArrayBuffer | Uint8Array): string {
   const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -347,16 +386,66 @@ export function hasDemoEmailProviderConfigured(
   return hasFrom && (hasResend || hasBrevo);
 }
 
-async function ensureDemoTables(demoDb: D1DatabaseLike | null | undefined): Promise<boolean> {
+export async function ensureDemoTables(demoDb: D1DatabaseLike | null | undefined): Promise<boolean> {
   if (!demoDb || typeof demoDb.prepare !== 'function') return false;
   try {
     await demoDb.prepare(ENSURE_DEMO_LEADS_SQL).run();
     await demoDb.prepare(ENSURE_DEMO_OTP_SQL).run();
     await demoDb.prepare(ENSURE_DEMO_OTP_IDX_SQL).run();
+    await demoDb.prepare(ENSURE_DEMO_CONTROLS_SQL).run();
+    await demoDb.prepare(ENSURE_DEMO_CONTROLS_MOBILE_IDX_SQL).run();
+    await demoDb.prepare(ENSURE_DEMO_STORE_SETTINGS_SQL).run();
     return true;
   } catch {
     return false;
   }
+}
+
+async function readDemoPauseStatus(
+  demoDb: D1DatabaseLike,
+): Promise<{ readonly paused: boolean; readonly pauseMessage: string }> {
+  const row = await demoDb
+    .prepare('SELECT singleton, paused, pause_message FROM demo_store_settings WHERE singleton = 1 LIMIT 1')
+    .first<DemoStoreSettingsRow>()
+    .catch(() => null);
+  return {
+    paused: Number(row?.paused ?? 0) === 1,
+    pauseMessage: row?.pause_message || '',
+  };
+}
+
+async function readDemoAccountControl(
+  demoDb: D1DatabaseLike,
+  canonicalGmail: string,
+  mobileKey?: string | null,
+): Promise<DemoAccountControlRow | null> {
+  if (mobileKey && mobileKey.length === 11) {
+    return (
+      (await demoDb
+        .prepare(`
+          SELECT canonical_gmail, mobile_key, status, reason, sessions_revoked_before_ms, otp_reset_after_ms
+          FROM demo_account_controls
+          WHERE canonical_gmail = ? OR mobile_key = ?
+          ORDER BY CASE status WHEN 'BLOCKED' THEN 0 WHEN 'SUSPENDED' THEN 1 ELSE 2 END ASC
+          LIMIT 1
+        `)
+        .bind(canonicalGmail, mobileKey)
+        .first<DemoAccountControlRow>()
+        .catch(() => null)) || null
+    );
+  }
+  return (
+    (await demoDb
+      .prepare(`
+        SELECT canonical_gmail, mobile_key, status, reason, sessions_revoked_before_ms, otp_reset_after_ms
+        FROM demo_account_controls
+        WHERE canonical_gmail = ?
+        LIMIT 1
+      `)
+      .bind(canonicalGmail)
+      .first<DemoAccountControlRow>()
+      .catch(() => null)) || null
+  );
 }
 
 async function signPayload(secret: string, obj: object): Promise<string> {
@@ -446,6 +535,38 @@ export async function issueDemoChallenge(
   const hasDb = demoDb ? await ensureDemoTables(demoDb) : false;
 
   if (hasDb && demoDb) {
+    const pauseStatus = await readDemoPauseStatus(demoDb);
+    if (pauseStatus.paused) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'DEMO_STORE_PAUSED',
+        message: pauseStatus.pauseMessage || 'Demo store sign-ins are temporarily paused. Please try again shortly.',
+      };
+    }
+
+    const controlRow = await readDemoAccountControl(demoDb, parsedGmail.canonicalGmail, mobileKey);
+    if (controlRow?.status === 'BLOCKED') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEMO_ACCOUNT_BLOCKED',
+        message: controlRow.reason
+          ? `Demo access is blocked for this account (${controlRow.reason}).`
+          : 'Demo access is blocked for this Gmail or mobile number.',
+      };
+    }
+    if (controlRow?.status === 'SUSPENDED') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEMO_ACCOUNT_SUSPENDED',
+        message: controlRow.reason
+          ? `Demo access is currently suspended (${controlRow.reason}).`
+          : 'Demo access is currently suspended for this account.',
+      };
+    }
+
     // Enforce permanent single-category lock per Gmail OR BD mobile number
     const existingLead = await demoDb
       .prepare(
@@ -468,8 +589,9 @@ export async function issueDemoChallenge(
       };
     }
 
-    // Cooldown & 24-hour OTP cap
-    const windowStartMs = nowMs - 24 * 60 * 60 * 1000;
+    // Cooldown & 24-hour OTP cap (honoring admin otp_reset_after_ms override)
+    const otpResetAfter = Number(controlRow?.otp_reset_after_ms ?? 0);
+    const windowStartMs = Math.max(nowMs - 24 * 60 * 60 * 1000, otpResetAfter);
     const recent = await demoDb
       .prepare(
         `SELECT MAX(issued_at_ms) AS last_issued_ms, COUNT(*) AS sent_24h
@@ -608,6 +730,38 @@ export async function verifyDemoChallenge(
   const hasDb = demoDb ? await ensureDemoTables(demoDb) : false;
 
   if (hasDb && demoDb) {
+    const pauseStatus = await readDemoPauseStatus(demoDb);
+    if (pauseStatus.paused) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'DEMO_STORE_PAUSED',
+        message: pauseStatus.pauseMessage || 'Demo store sign-ins are temporarily paused. Please try again shortly.',
+      };
+    }
+
+    const controlRow = await readDemoAccountControl(demoDb, String(payload.g || ''), String(payload.m || ''));
+    if (controlRow?.status === 'BLOCKED') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEMO_ACCOUNT_BLOCKED',
+        message: controlRow.reason
+          ? `Demo access is blocked for this account (${controlRow.reason}).`
+          : 'Demo access is blocked for this Gmail or mobile number.',
+      };
+    }
+    if (controlRow?.status === 'SUSPENDED') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'DEMO_ACCOUNT_SUSPENDED',
+        message: controlRow.reason
+          ? `Demo access is currently suspended (${controlRow.reason}).`
+          : 'Demo access is currently suspended for this account.',
+      };
+    }
+
     const row = await demoDb
       .prepare(
         `SELECT challenge_id, canonical_gmail, mobile_key, category, code_hash, attempts, expires_at_ms, consumed_at_ms
@@ -717,6 +871,8 @@ export async function verifyDemoChallenge(
     ownerName: cleanText(String(payload.o || ''), 80),
     gmailMasked: maskGmail(String(payload.gr || payload.g)),
     mobileMasked: maskBdMobile(String(payload.m)),
+    canonicalGmail: String(payload.g || ''),
+    iat: nowMs,
     exp: nowMs + DEMO_SESSION_TTL_MS,
   };
   const cookieValue = await signPayload(secret, session);
@@ -746,8 +902,39 @@ export async function readVerifiedDemoSession(
   const payload = await verifySignedPayload(secret, rawToken);
   if (!payload || payload.v !== 1 || payload.locked !== true) return null;
   if (nowMs > Number(payload.exp)) return null;
-  const safeCategory = normalizeDemoCategory(payload.category);
+  let safeCategory = normalizeDemoCategory(payload.category);
   if (!safeCategory) return null;
+
+  const demoDb = (env as OwnerWorkerEnv | null | undefined)?.DEMO_DB;
+  if (demoDb && typeof demoDb.prepare === 'function') {
+    const hasDb = await ensureDemoTables(demoDb);
+    if (hasDb) {
+      const pauseStatus = await readDemoPauseStatus(demoDb);
+      if (pauseStatus.paused) return null;
+
+      const canonicalGmail = typeof payload.canonicalGmail === 'string' ? payload.canonicalGmail.trim() : '';
+      if (canonicalGmail) {
+        const ctrl = await readDemoAccountControl(demoDb, canonicalGmail);
+        if (ctrl) {
+          if (ctrl.status === 'BLOCKED' || ctrl.status === 'SUSPENDED') return null;
+          const issuedAt = Number(payload.iat ?? 0);
+          if (Number(ctrl.sessions_revoked_before_ms || 0) > 0 && issuedAt <= Number(ctrl.sessions_revoked_before_ms)) {
+            return null;
+          }
+        }
+        const leadRow = await demoDb
+          .prepare('SELECT locked_category FROM demo_access_leads WHERE canonical_gmail = ? LIMIT 1')
+          .bind(canonicalGmail)
+          .first<{ readonly locked_category?: string }>()
+          .catch(() => null);
+        if (leadRow?.locked_category) {
+          const updatedCat = normalizeDemoCategory(leadRow.locked_category);
+          if (updatedCat) safeCategory = updatedCat;
+        }
+      }
+    }
+  }
+
   return {
     locked: true,
     category: safeCategory,

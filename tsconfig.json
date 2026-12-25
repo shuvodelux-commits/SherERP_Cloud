@@ -175,6 +175,8 @@
     "src/modules/m14-platform-team-routes.ts",
     "src/modules/m15-platform-shop-lifecycle-routes.ts",
     "src/modules/m15-platform-crm-routes.ts",
+    "src/db/m17-account-controls.ts",
+    "src/modules/m17-account-controls-routes.ts",
     "src/modules/m14-owner-portal-routes.ts",
     "src/modules/m14-owner-ops-routes.ts",
     "src/modules/m14-subscription-guard.ts",

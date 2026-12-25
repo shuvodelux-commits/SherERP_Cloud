@@ -153,10 +153,14 @@ export async function listEligibleShopsForGoogleIdentity(
   const hasRecovery = await hasTable(db, 'platform_owner_recovery_overrides');
   const hasSaas = await hasSaasCoreTables(db);
   const hasLifecycle = await hasTable(db, 'saas_shop_lifecycle');
+  const hasAccountControls = await hasTable(db, 'saas_shop_account_controls');
   const billingSelect = hasSaas ? ", COALESCE(bs.billing_state, 'ACTIVE') AS billing_state" : ", 'ACTIVE' AS billing_state";
   const billingJoin = hasSaas ? 'LEFT JOIN saas_shop_billing_state bs ON bs.shop_id = b.shop_id' : '';
   const lifecycleGuard = hasLifecycle
     ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = b.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))"
+    : '';
+  const signinBlockGuard = hasAccountControls
+    ? 'AND NOT EXISTS(SELECT 1 FROM saas_shop_account_controls ac WHERE ac.shop_id = b.shop_id AND ac.signin_blocked = 1)'
     : '';
 
   const byShop = new Map<string, EligibleOwnerShop>();
@@ -175,6 +179,7 @@ export async function listEligibleShopsForGoogleIdentity(
         ${billingJoin}
         WHERE r.status = 'ACTIVE' AND r.issuer = ? AND r.subject = ?
           ${lifecycleGuard}
+          ${signinBlockGuard}
         ORDER BY res.created_at_ms ASC
       `)
       .bind(identity.issuer, identity.subject)
@@ -209,6 +214,7 @@ export async function listEligibleShopsForGoogleIdentity(
       WHERE o.issuer = ? AND o.subject = ?
         ${hasRecovery ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = o.shop_id)' : ''}
         ${lifecycleGuard}
+        ${signinBlockGuard}
       ORDER BY res.created_at_ms ASC
     `)
     .bind(identity.issuer, identity.subject)
@@ -247,6 +253,7 @@ export async function listEligibleShopsForGoogleIdentity(
           ${hasRecovery ? 'AND NOT EXISTS(SELECT 1 FROM platform_owner_recovery_overrides r WHERE r.shop_id = ga.shop_id)' : ''}
           AND NOT EXISTS(SELECT 1 FROM platform_shop_owner_access a WHERE a.shop_id = ga.shop_id AND a.enabled = 0)
           ${lifecycleGuard}
+          ${signinBlockGuard}
         ORDER BY res.created_at_ms ASC
       `)
       .bind(identity.email)

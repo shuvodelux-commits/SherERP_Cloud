@@ -14,12 +14,22 @@ import { CURRENT_PLATFORM_ADMIN_FROM, matchingStep } from './platform-superadmin
 import { PLATFORM_ADMIN_TRUSTED_SESSION_MS } from './platform-admin-trusted-session.ts';
 import { createOpaqueSessionToken, hashOpaqueSessionToken } from './session-token.ts';
 
-export type PlatformStaffRoleCode =
+export type BuiltInPlatformRoleCode =
   | 'SUPER_ADMIN'
   | 'OPS_ADMIN'
   | 'BILLING_ADMIN'
   | 'SUPPORT_AGENT'
   | 'READ_ONLY_AUDITOR';
+
+export type PlatformStaffRoleCode = BuiltInPlatformRoleCode | (string & {});
+
+export interface PlatformPermissionCatalogItem {
+  readonly key: string;
+  readonly group: string;
+  readonly groupBn: string;
+  readonly label: string;
+  readonly labelBn: string;
+}
 
 export type PlatformStaffStatus = 'INVITED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
 
@@ -77,6 +87,8 @@ interface StaffSessionRow {
   readonly google_subject: string | null;
   readonly role_code: PlatformStaffRoleCode;
   readonly factor_version: number;
+  readonly role_permissions_json?: string | null;
+  readonly role_status?: string | null;
 }
 
 interface GoogleJwk {
@@ -92,7 +104,7 @@ interface GoogleJwksResponse {
   readonly keys?: readonly GoogleJwk[];
 }
 
-export const PLATFORM_STAFF_ROLES: readonly PlatformStaffRoleCode[] = Object.freeze([
+export const PLATFORM_STAFF_ROLES: readonly BuiltInPlatformRoleCode[] = Object.freeze([
   'SUPER_ADMIN',
   'OPS_ADMIN',
   'BILLING_ADMIN',
@@ -100,14 +112,71 @@ export const PLATFORM_STAFF_ROLES: readonly PlatformStaffRoleCode[] = Object.fre
   'READ_ONLY_AUDITOR',
 ]);
 
-const ROLE_SET: ReadonlySet<string> = new Set(PLATFORM_STAFF_ROLES);
+const BUILT_IN_ROLE_SET: ReadonlySet<string> = new Set(PLATFORM_STAFF_ROLES);
+const CUSTOM_ROLE_CODE_RE = /^[A-Z][A-Z0-9_]{2,39}$/;
 
-export const PLATFORM_ROLE_PERMISSIONS: Readonly<Record<PlatformStaffRoleCode, readonly string[]>> =
+export const SUPER_ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
+  '*',
+  'team.manage',
+  'roles.manage',
+  'shops.delete',
+  'shops.purge',
+  'support.config_edit',
+]);
+
+export const PLATFORM_PERMISSION_CATALOG: readonly PlatformPermissionCatalogItem[] = Object.freeze([
+  // Overview & Shops
+  { key: 'saas.read', group: 'Shops & Accounts', groupBn: 'শপ ও অ্যাকাউন্ট', label: 'View Inbox & Dashboard', labelBn: 'ইনবক্স ও ড্যাশবোর্ড দেখা' },
+  { key: 'shops.read', group: 'Shops & Accounts', groupBn: 'শপ ও অ্যাকাউন্ট', label: 'View Shops & Details', labelBn: 'শপ তালিকা ও বিবরণ দেখা' },
+  { key: 'shops.control', group: 'Shops & Accounts', groupBn: 'শপ ও অ্যাকাউন্ট', label: 'Control Trial/Paid Accounts (Block, Suspend, Force Sign-Out, Trial Extend)', labelBn: 'ট্রায়াল/পেইড অ্যাকাউন্ট কন্ট্রোল (ব্লক, সাসপেন্ড, ফোর্স লগআউট, ট্রায়াল বৃদ্ধি)' },
+  { key: 'demo.control', group: 'Shops & Accounts', groupBn: 'শপ ও অ্যাকাউন্ট', label: 'Control Demo Accounts (Block, Suspend, Category Unlock, OTP Reset, Global Pause)', labelBn: 'ডেমো অ্যাকাউন্ট কন্ট্রোল (ব্লক, সাসপেন্ড, ক্যাটাগরি আনলক, OTP রিসেট, পজ)' },
+  { key: 'signups.manage', group: 'Shops & Accounts', groupBn: 'শপ ও অ্যাকাউন্ট', label: 'Approve / Reject Shop Signups', labelBn: 'নতুন শপ সাইনআপ অ্যাপ্রুভ/রিজেক্ট' },
+  { key: 'subscriptions.manage', group: 'Shops & Accounts', groupBn: 'শপ ও অ্যাকাউন্ট', label: 'Update Subscriptions & Feature Entitlements', labelBn: 'সাবস্ক্রিপশন ও ফিচার পরিবর্তন' },
+  // Billing & SMS
+  { key: 'billing.read', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'View Invoices, Payments & Refunds', labelBn: 'ইনভয়েস, পেমেন্ট ও রিফান্ড দেখা' },
+  { key: 'catalog.read', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'View Plans, Add-ons & Offers', labelBn: 'প্ল্যান, অ্যাড-অন ও অফার দেখা' },
+  { key: 'catalog.manage', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'Edit Plans, Add-ons & Offers', labelBn: 'প্ল্যান, অ্যাড-অন ও অফার এডিট' },
+  { key: 'invoices.manage', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'Create & Manage Invoices', labelBn: 'ইনভয়েস তৈরি ও পরিচালনা' },
+  { key: 'payments.verify', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'Verify / Reject Manual Payments', labelBn: 'ম্যানুয়াল পেমেন্ট ভেরিফাই/রিজেক্ট' },
+  { key: 'refunds.manage', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'Create & Process Refunds', labelBn: 'রিফান্ড তৈরি ও প্রসেস' },
+  { key: 'sms.read', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'View SMS Credit Ledger', labelBn: 'SMS ক্রেডিট লেজার দেখা' },
+  { key: 'sms.ledger', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'Adjust SMS Credits', labelBn: 'SMS ক্রেডিট অ্যাডজাস্ট' },
+  { key: 'sms_senders.manage', group: 'Billing & SMS', groupBn: 'বিলিং ও এসএমএস', label: 'Approve / Reject SMS Sender IDs', labelBn: 'SMS সেন্ডার আইডি অ্যাপ্রুভ/রিজেক্ট' },
+  // CRM & Support
+  { key: 'crm.read', group: 'CRM & Support', groupBn: 'সিআরএম ও সাপোর্ট', label: 'View Demo & Trial CRM Leads', labelBn: 'ডেমো ও ট্রায়াল CRM লিড দেখা' },
+  { key: 'crm.manage', group: 'CRM & Support', groupBn: 'সিআরএম ও সাপোর্ট', label: 'Manage CRM Leads, Notes & Outreach Templates', labelBn: 'CRM লিড, নোট ও টেমপ্লেট পরিচালনা' },
+  { key: 'support.read', group: 'CRM & Support', groupBn: 'সিআরএম ও সাপোর্ট', label: 'View Support Sessions & Audit', labelBn: 'সাপোর্ট সেশন ও লগ দেখা' },
+  { key: 'support.request', group: 'CRM & Support', groupBn: 'সিআরএম ও সাপোর্ট', label: 'Request Owner Support Consent', labelBn: 'ওনার সাপোর্ট অনুমতি চাওয়া' },
+  { key: 'support.erp.read', group: 'CRM & Support', groupBn: 'সিআরএম ও সাপোর্ট', label: 'Launch Read-Only Support ERP', labelBn: 'রিড-অনলি সাপোর্ট ERP দেখা' },
+  // Secondary Operations
+  { key: 'ops.read', group: 'Operations', groupBn: 'অপারেশনস', label: 'View Secondary Ops Summary', labelBn: 'অপারেশনস সারসংক্ষেপ দেখা' },
+  { key: 'ops.manage', group: 'Operations', groupBn: 'অপারেশনস', label: 'Manage General Platform Operations', labelBn: 'সাধারণ অপারেশনস পরিচালনা' },
+  { key: 'tickets.read', group: 'Operations', groupBn: 'অপারেশনস', label: 'View Support Tickets', labelBn: 'সাপোর্ট টিকিট দেখা' },
+  { key: 'tickets.manage', group: 'Operations', groupBn: 'অপারেশনস', label: 'Reply & Update Support Tickets', labelBn: 'সাপোর্ট টিকিট উত্তর ও আপডেট' },
+  { key: 'services.read', group: 'Operations', groupBn: 'অপারেশনস', label: 'View Concierge Service Requests', labelBn: 'সার্ভিস রিকোয়েস্ট দেখা' },
+  { key: 'services.manage', group: 'Operations', groupBn: 'অপারেশনস', label: 'Manage Service Requests', labelBn: 'সার্ভিস রিকোয়েস্ট পরিচালনা' },
+  { key: 'kb.read', group: 'Operations', groupBn: 'অপারেশনস', label: 'View Knowledge Base Articles', labelBn: 'নলেজ বেস আর্টিকেল দেখা' },
+  { key: 'kb.manage', group: 'Operations', groupBn: 'অপারেশনস', label: 'Create & Edit Knowledge Base Articles', labelBn: 'নলেজ বেস তৈরি ও এডিট' },
+  { key: 'announcements.manage', group: 'Operations', groupBn: 'অপারেশনস', label: 'Publish Platform Announcements', labelBn: 'প্ল্যাটফর্ম ঘোষণা প্রকাশ' },
+  { key: 'data_requests.manage', group: 'Operations', groupBn: 'অপারেশনস', label: 'Process Tenant Data Requests', labelBn: 'ডেটা রিকোয়েস্ট প্রসেস' },
+  // Reports, Audit & Settings
+  { key: 'reports.read', group: 'Reports & Audit', groupBn: 'রিপোর্ট ও অডিট', label: 'View SaaS Revenue & Growth Reports', labelBn: 'আয় ও গ্রোথ রিপোর্ট দেখা' },
+  { key: 'audit.read', group: 'Reports & Audit', groupBn: 'রিপোর্ট ও অডিট', label: 'View Immutable Audit Trail', labelBn: 'অডিট লগ দেখা' },
+  { key: 'settings.read', group: 'Reports & Audit', groupBn: 'রিপোর্ট ও অডিট', label: 'View Platform Settings', labelBn: 'প্ল্যাটফর্ম সেটিংস দেখা' },
+]);
+
+export const ASSIGNABLE_PERMISSION_SET: ReadonlySet<string> = new Set(
+  PLATFORM_PERMISSION_CATALOG.map((item) => item.key),
+);
+
+export const PLATFORM_ROLE_PERMISSIONS: Readonly<Record<BuiltInPlatformRoleCode, readonly string[]>> =
   Object.freeze({
     SUPER_ADMIN: Object.freeze(['*']),
     OPS_ADMIN: Object.freeze([
       'saas.read',
       'shops.read',
+      'shops.control',
+      'demo.control',
       'signups.manage',
       'subscriptions.manage',
       'ops.read',
@@ -239,8 +308,76 @@ export async function revokePlatformStaffSessionByToken(
   }
 }
 
+export function isBuiltInRoleCode(value: unknown): value is BuiltInPlatformRoleCode {
+  return typeof value === 'string' && BUILT_IN_ROLE_SET.has(value);
+}
+
+export function normalizeRoleCode(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!CUSTOM_ROLE_CODE_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
 export function isValidRoleCode(value: unknown): value is PlatformStaffRoleCode {
-  return typeof value === 'string' && ROLE_SET.has(value);
+  return typeof value === 'string' && CUSTOM_ROLE_CODE_RE.test(value);
+}
+
+export function sanitizeAssignablePermissions(
+  input: unknown,
+): { readonly ok: true; readonly permissions: readonly string[] } | { readonly ok: false; readonly code: string; readonly message: string } {
+  if (!Array.isArray(input) || input.length === 0 || input.length > 64) {
+    return {
+      ok: false,
+      code: 'INVALID_PERMISSIONS',
+      message: 'Select at least one valid permission for this role.',
+    };
+  }
+  const unique = new Set<string>();
+  for (const raw of input) {
+    if (typeof raw !== 'string') {
+      return { ok: false, code: 'INVALID_PERMISSIONS', message: 'Every permission must be a string.' };
+    }
+    const key = raw.trim();
+    if (SUPER_ADMIN_ONLY_PERMISSIONS.has(key)) {
+      return {
+        ok: false,
+        code: 'PRIVILEGED_PERMISSION_FORBIDDEN',
+        message: `Permission '${key}' is strictly reserved for SUPER_ADMIN and cannot be assigned to custom or non-Super-Admin roles.`,
+      };
+    }
+    if (!ASSIGNABLE_PERMISSION_SET.has(key)) {
+      return {
+        ok: false,
+        code: 'UNKNOWN_PERMISSION',
+        message: `Unknown permission key '${key}'.`,
+      };
+    }
+    unique.add(key);
+  }
+  return { ok: true, permissions: Array.from(unique).sort() };
+}
+
+export function parseStoredRolePermissions(roleCode: string, permissionsJson: string | null | undefined): readonly string[] {
+  if (roleCode === 'SUPER_ADMIN') return PLATFORM_ROLE_PERMISSIONS.SUPER_ADMIN;
+  if (typeof permissionsJson === 'string' && permissionsJson.trim().startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(permissionsJson);
+      if (Array.isArray(parsed)) {
+        const clean = parsed
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter((item) => !SUPER_ADMIN_ONLY_PERMISSIONS.has(item) && ASSIGNABLE_PERMISSION_SET.has(item));
+        return Array.from(new Set(clean)).sort();
+      }
+    } catch {
+      // fall through to static fallback
+    }
+  }
+  if (isBuiltInRoleCode(roleCode)) {
+    return PLATFORM_ROLE_PERMISSIONS[roleCode];
+  }
+  return Object.freeze([]);
 }
 
 export function normalizeStaffEmail(value: unknown): string | null {
@@ -634,10 +771,12 @@ export async function resolvePlatformAdminPrincipal(
 
   if (!staffAuthEnabled) return null;
 
+  let staff: StaffSessionRow | null = null;
   try {
-    const staff = await db
+    staff = await db
       .prepare(`
-        SELECT st.staff_id, st.email, st.display_name, st.google_subject, a.role_code, st.factor_version
+        SELECT st.staff_id, st.email, st.display_name, st.google_subject, a.role_code, st.factor_version,
+               r.permissions_json AS role_permissions_json, r.status AS role_status
         FROM platform_staff_sessions s
         JOIN platform_staff st
           ON st.staff_id = s.staff_id
@@ -646,6 +785,8 @@ export async function resolvePlatformAdminPrincipal(
         JOIN platform_staff_assignments a
           ON a.staff_id = st.staff_id
          AND a.status = 'ACTIVE'
+        LEFT JOIN platform_roles r
+          ON r.role_code = a.role_code
         WHERE s.token_hash = ?
           AND s.issued_at_ms <= ${NOW_SQL}
           AND s.expires_at_ms > ${NOW_SQL}
@@ -654,21 +795,50 @@ export async function resolvePlatformAdminPrincipal(
       `)
       .bind(tokenHash)
       .first<StaffSessionRow>();
-
-    if (!staff || !isValidRoleCode(staff.role_code)) return null;
-    return {
-      actorType: 'ADMIN',
-      principalId: staff.staff_id,
-      subject: staff.google_subject || staff.staff_id,
-      email: staff.email,
-      displayName: staff.display_name,
-      role: staff.role_code,
-      isRootSuperAdmin: false,
-      permissions: PLATFORM_ROLE_PERMISSIONS[staff.role_code],
-      sessionHash: tokenHash,
-      factorVersion: Number(staff.factor_version) || 1,
-    };
   } catch {
-    return null;
+    try {
+      staff = await db
+        .prepare(`
+          SELECT st.staff_id, st.email, st.display_name, st.google_subject, a.role_code, st.factor_version
+          FROM platform_staff_sessions s
+          JOIN platform_staff st
+            ON st.staff_id = s.staff_id
+           AND st.status = 'ACTIVE'
+           AND st.factor_version = s.factor_version
+          JOIN platform_staff_assignments a
+            ON a.staff_id = st.staff_id
+           AND a.status = 'ACTIVE'
+          WHERE s.token_hash = ?
+            AND s.issued_at_ms <= ${NOW_SQL}
+            AND s.expires_at_ms > ${NOW_SQL}
+            AND s.revoked_at_ms IS NULL
+          LIMIT 1
+        `)
+        .bind(tokenHash)
+        .first<StaffSessionRow>();
+    } catch {
+      return null;
+    }
   }
+
+  if (!staff || !isValidRoleCode(staff.role_code)) return null;
+  if (staff.role_status === 'ARCHIVED') return null;
+
+  const permissions =
+    staff.role_code === 'SUPER_ADMIN'
+      ? PLATFORM_ROLE_PERMISSIONS.SUPER_ADMIN
+      : parseStoredRolePermissions(staff.role_code, staff.role_permissions_json);
+
+  return {
+    actorType: 'ADMIN',
+    principalId: staff.staff_id,
+    subject: staff.google_subject || staff.staff_id,
+    email: staff.email,
+    displayName: staff.display_name,
+    role: staff.role_code,
+    isRootSuperAdmin: false,
+    permissions,
+    sessionHash: tokenHash,
+    factorVersion: Number(staff.factor_version) || 1,
+  };
 }

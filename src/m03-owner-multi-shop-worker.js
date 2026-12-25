@@ -218,6 +218,7 @@ async function resolveSessionScopedEnv(env, sessionToken) {
   const tokenHash = await hashOpaqueSessionToken(sessionToken);
   if (!tokenHash) return null;
   const hasLifecycle = await hasControlTable(env.CONTROL_DB, 'saas_shop_lifecycle');
+  const hasControls = await hasControlTable(env.CONTROL_DB, 'saas_shop_account_controls');
   const row = await env.CONTROL_DB.prepare(`
     SELECT s.shop_id, b.database_id, b.database_marker, p.binding_key
     FROM platform_shop_owner_sessions s
@@ -225,6 +226,7 @@ async function resolveSessionScopedEnv(env, sessionToken) {
     LEFT JOIN platform_shop_provisioning p ON p.shop_id = s.shop_id
     WHERE s.token_hash = ?
       ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = s.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
+      ${hasControls ? 'AND NOT EXISTS(SELECT 1 FROM saas_shop_account_controls ac WHERE ac.shop_id = s.shop_id AND (ac.signin_blocked = 1 OR (ac.sessions_revoked_before_ms > 0 AND s.issued_at_ms < ac.sessions_revoked_before_ms)))' : ''}
     LIMIT 1
   `).bind(tokenHash).first().catch(() => null);
   if (!row) return null;
@@ -238,6 +240,7 @@ async function resolveStaffShopScopedEnv(env, shopId) {
     return null;
   }
   const hasLifecycle = await hasControlTable(env.CONTROL_DB, 'saas_shop_lifecycle');
+  const hasControls = await hasControlTable(env.CONTROL_DB, 'saas_shop_account_controls');
   const row = await env.CONTROL_DB.prepare(`
     SELECT b.shop_id, b.database_id, b.database_marker, p.binding_key
     FROM platform_shop_bindings b
@@ -245,6 +248,7 @@ async function resolveStaffShopScopedEnv(env, shopId) {
     LEFT JOIN platform_shop_owner_access a ON a.shop_id = b.shop_id
     WHERE b.shop_id = ? AND (a.enabled IS NULL OR a.enabled = 1)
       ${hasLifecycle ? "AND NOT EXISTS(SELECT 1 FROM saas_shop_lifecycle lc WHERE lc.shop_id = b.shop_id AND lc.state IN ('SOFT_DELETED', 'PURGED'))" : ''}
+      ${hasControls ? 'AND NOT EXISTS(SELECT 1 FROM saas_shop_account_controls ac WHERE ac.shop_id = b.shop_id AND ac.signin_blocked = 1)' : ''}
     LIMIT 1
   `).bind(shopId).first().catch(() => null);
   if (!row) return null;

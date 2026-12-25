@@ -36,6 +36,10 @@ import {
   PLATFORM_CRM_ROUTES,
   registerPlatformCrmRoutes,
 } from './modules/m15-platform-crm-routes.ts';
+import {
+  PLATFORM_ACCOUNT_CONTROL_ROUTES,
+  registerPlatformAccountControlRoutes,
+} from './modules/m17-account-controls-routes.ts';
 import { hostedSupportEnabled } from './auth/m03-hosted-support-scope.ts';
 
 const CONTROL_ROUTES = new Set([
@@ -58,6 +62,7 @@ const CONTROL_ROUTES = new Set([
   ...PLATFORM_TEAM_ROUTE_PATHS,
   ...PLATFORM_SHOP_LIFECYCLE_ROUTES,
   ...PLATFORM_CRM_ROUTES,
+  ...PLATFORM_ACCOUNT_CONTROL_ROUTES,
 ]);
 
 const API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
@@ -151,6 +156,7 @@ registerPlatformSaasRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformSupportConfigRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformOpsRoutes(controlApp, { limitIngress, limitBody });
 registerPlatformTeamRoutes(controlApp, { limitIngress, limitBody });
+registerPlatformAccountControlRoutes(controlApp, { limitIngress, limitBody });
 
 export default {
   async fetch(request, env, ctx) {

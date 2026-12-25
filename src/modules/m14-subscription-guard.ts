@@ -26,6 +26,7 @@ import { validateOwnerStaffSession } from '../auth/m04-owner-staff-browser-auth.
 import { validateOwnerSession } from '../auth/platform-owner-sessions.ts';
 import { pilotShopConfiguration, pilotShopIdentityMatches } from '../auth/platform-shop-binding.ts';
 import { resolveShopBillingContext } from '../db/m14-tenant-portal.ts';
+import { getShopAccountControlState } from '../db/m17-account-controls.ts';
 
 const OWNER_SESSION_COOKIE = '__Host-shererp-owner-session';
 
@@ -115,6 +116,48 @@ export function createOwnerSubscriptionGuardMiddleware(): HonoRouteMiddlewareLik
     }
 
     if (staffSession?.authenticated === true && staffScope?.shopId) {
+      const accountControl = await getShopAccountControlState(c.env.CONTROL_DB, staffScope.shopId).catch(() => null);
+      if (accountControl?.tableReady) {
+        if (accountControl.signinBlocked) {
+          return c.json(
+            {
+              success: false,
+              code: 'SHOP_SIGNIN_BLOCKED',
+              message: accountControl.signinBlockReason
+                ? `Sign-in for this shop is blocked (${accountControl.signinBlockReason}).`
+                : 'Sign-in for this shop is currently blocked by platform administration.',
+            },
+            403,
+          );
+        }
+        const staffCreatedAt = Number((staffSession as unknown as { readonly createdAtMs?: number })?.createdAtMs ?? 0);
+        if (
+          accountControl.sessionsRevokedBeforeMs > 0 &&
+          (staffCreatedAt === 0 || staffCreatedAt < accountControl.sessionsRevokedBeforeMs)
+        ) {
+          return c.json(
+            {
+              success: false,
+              code: 'SESSION_REVOKED',
+              message: 'Your session was signed out by an administrator. Please sign in again.',
+            },
+            401,
+          );
+        }
+        if (accountControl.suspended && !isAllowedUnderBillingLock(method, pathname)) {
+          return c.json(
+            {
+              success: false,
+              code: 'SHOP_SUSPENDED',
+              message: accountControl.suspendReason
+                ? `This shop is suspended (${accountControl.suspendReason}).`
+                : 'This shop is currently suspended. Contact the shop owner or support.',
+            },
+            402,
+          );
+        }
+      }
+
       const billing = await resolveShopBillingContext(c.env.CONTROL_DB, staffScope.shopId, Date.now());
       if (!billing.tableReady || !billing.found) return next();
       if (billing.isPlanFrozen) {
@@ -143,11 +186,38 @@ export function createOwnerSubscriptionGuardMiddleware(): HonoRouteMiddlewareLik
     // 2. Authenticated Owner session
     if (!ownerToken) return next();
 
-    // Fast path: safe read/portal routes stay allowed for Owners regardless of billing state
-    if (isAllowedUnderBillingLock(method, pathname)) return next();
-
     const session = await validateOwnerSession(c.env, ownerToken).catch(() => null);
     if (!session?.shopId) return next();
+
+    const accountControl = await getShopAccountControlState(c.env.CONTROL_DB, session.shopId).catch(() => null);
+    if (accountControl?.tableReady && accountControl.signinBlocked) {
+      return c.json(
+        {
+          success: false,
+          code: 'SHOP_SIGNIN_BLOCKED',
+          message: accountControl.signinBlockReason
+            ? `Sign-in for this shop is blocked (${accountControl.signinBlockReason}).`
+            : 'Sign-in for this shop is currently blocked. Contact HisabIQ support.',
+        },
+        403,
+      );
+    }
+
+    // Fast path: safe read/portal routes stay allowed for Owners when not sign-in blocked
+    if (isAllowedUnderBillingLock(method, pathname)) return next();
+
+    if (accountControl?.tableReady && accountControl.suspended) {
+      return c.json(
+        {
+          success: false,
+          code: 'SHOP_SUSPENDED',
+          message: accountControl.suspendReason
+            ? `This shop is currently suspended (${accountControl.suspendReason}).`
+            : 'This shop is currently suspended. Visit Subscription & Billing or contact support.',
+        },
+        402,
+      );
+    }
 
     const billing = await resolveShopBillingContext(c.env.CONTROL_DB, session.shopId, Date.now());
     if (!billing.tableReady || !billing.found) return next();
