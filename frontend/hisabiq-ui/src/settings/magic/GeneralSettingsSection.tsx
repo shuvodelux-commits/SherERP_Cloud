@@ -15,6 +15,11 @@ import { updateBusinessProfile } from '../../integration/settings-team.ts';
 import { ApiError } from '../../integration/errors.ts';
 import { saveCashEnabled } from '../../services/cashSessionApi.ts';
 import { useOptionalCashSession } from '../../contexts/CashSessionContext';
+import {
+  isUxAnalyticsOptedOut,
+  setUxAnalyticsOptOut,
+  UX_OPT_OUT_CHANGE_EVENT,
+} from '../../analytics';
 import type { SettingsSection } from './settingsSections';
 
 type Value = string | number | boolean;
@@ -45,6 +50,63 @@ type Props = {
  * Retains every source field and interactive control, including those that do
  * not have an equivalent in the old HisabIQ settings schema.
  */
+/**
+ * Browser-local privacy toggle controlling anonymous UX telemetry opt-out
+ * (`hisabiq:ux-analytics-opt-out`). Never touches server business settings.
+ */
+export function UxTelemetryOptOutCard() {
+  const { text } = useUiCopy();
+  const [shareTelemetry, setShareTelemetry] = useState<boolean>(() => !isUxAnalyticsOptedOut());
+
+  useEffect(() => {
+    const sync = () => setShareTelemetry(!isUxAnalyticsOptedOut());
+    window.addEventListener(UX_OPT_OUT_CHANGE_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(UX_OPT_OUT_CHANGE_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  const handleToggle = (enabled: boolean) => {
+    setUxAnalyticsOptOut(!enabled);
+    setShareTelemetry(enabled);
+  };
+
+  return (
+    <SettingCard
+      title={text('Privacy & UX telemetry', 'গোপনীয়তা ও ইউএক্স টেলিমেট্রি')}
+      titleBn="গোপনীয়তা ও ইউএক্স টেলিমেট্রি"
+    >
+      <div
+        data-ux-telemetry-setting=""
+        className="flex min-w-0 items-start justify-between gap-3"
+      >
+        <div className="min-w-0">
+          <label
+            htmlFor="hisabiq-ux-telemetry-toggle"
+            className="block cursor-pointer text-[13px] font-medium text-ink"
+          >
+            Share anonymous UX telemetry to improve HisabIQ
+          </label>
+          <p className="mt-1 text-xs text-ink-500">
+            {text(
+              'Helps us spot slow screens and confusing flows. All amounts, customer names, phone numbers, and inputs are strictly masked and never collected.',
+              'অ্যাপের গতি ও ব্যবহার সহজ করতে সাহায্য করে। কোনো টাকার পরিমাণ, ক্রেতার নাম, ফোন নম্বর বা ইনপুট কখনো সংগ্রহ করা হয় না।',
+            )}
+          </p>
+        </div>
+        <SettingsToggle
+          id="hisabiq-ux-telemetry-toggle"
+          checked={shareTelemetry}
+          onCheckedChange={handleToggle}
+          aria-label="Share anonymous UX telemetry to improve HisabIQ"
+        />
+      </div>
+    </SettingCard>
+  );
+}
+
 export function GeneralSettingsSection({
   section, canEdit, onDirtyChange, footer, renderPreview,
 }: Props) {
@@ -428,6 +490,9 @@ export function GeneralSettingsSection({
         </SettingCard>
         {renderPreview && <aside className="min-w-0 xl:sticky xl:top-20 xl:self-start">{renderPreview(shown)}</aside>}
       </div>
+      {(section.id === 'personal' || section.id === 'security' || section.id === 'business') && (
+        <UxTelemetryOptOutCard />
+      )}
 
       <SaveBar
         dirty={dirty} saving={saving}

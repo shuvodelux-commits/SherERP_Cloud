@@ -1,0 +1,100 @@
+/**
+ * M16-W2: Privacy-First UX Analytics Barrel Export (Zero New Dependencies).
+ *
+ * Never import this barrel inside `frontend/hisabiq-ui/src/admin-control/**`.
+ */
+export {
+  ALLOWED_POSTHOG_HOSTS,
+  UX_CONFIG_META_NAME,
+  UX_OPT_OUT_CHANGE_EVENT,
+  UX_OPT_OUT_STORAGE_KEY,
+  decodeBase64Utf8,
+  isAdminControlLocation,
+  isDoNotTrackEnabled,
+  isUxAnalyticsOptedOut,
+  isValidClarityProjectId,
+  isValidPosthogHost,
+  isValidPosthogPublicKey,
+  parseUxAnalyticsRuntimeConfig,
+  readUxAnalyticsRuntimeConfig,
+  setUxAnalyticsOptOut,
+  type DocumentLike,
+  type LocationLike,
+  type MetaElementLike,
+  type NavigatorLike,
+  type PosthogAllowedHost,
+  type ReadUxConfigOptions,
+  type StorageLike,
+  type UxAnalyticsRuntimeConfig,
+  type UxAnalyticsSurface,
+  type WindowLike,
+} from './uxConfig.ts';
+
+export {
+  ALLOWED_UX_EVENTS,
+  BD_MOBILE_VALUE_RE,
+  DEMO_DISTINCT_ID_STORAGE_KEY,
+  FORBIDDEN_PROPERTY_KEY_RE,
+  MAX_EVENT_PROPERTIES,
+  MAX_STRING_PROPERTY_LENGTH,
+  buildOwnerDistinctId,
+  containsForbiddenPiiValue,
+  getOrCreateDemoDistinctId,
+  isAllowedUxEvent,
+  isForbiddenPropertyKey,
+  sanitizeUxRoutePath,
+  scrubUxEvent,
+  scrubUxProperties,
+  sha256Hex,
+  type AllowedUxEventName,
+  type CryptoLike,
+  type ScrubbedPropertyValue,
+  type ScrubbedUxEvent,
+  type SubtleCryptoLike,
+} from './piiScrubber.ts';
+
+export {
+  CLARITY_SCRIPT_ID,
+  CLARITY_TAG_BASE_URL,
+  loadClarity,
+  setClarityConsent,
+  tagClarityMetadata,
+  type ClarityDocumentLike,
+  type ClarityQueueFn,
+  type ClarityScriptElementLike,
+  type ClarityTags,
+  type ClarityWindowLike,
+  type LoadClarityOptions,
+  type LoadClarityResult,
+} from './clarityLoader.ts';
+
+export {
+  POSTHOG_FLAGS_SESSION_KEY,
+  POSTHOG_FLUSH_INTERVAL_MS,
+  POSTHOG_MAX_BATCH_SIZE,
+  POSTHOG_MAX_QUEUE_SIZE,
+  createPosthogClient,
+  evaluateExperiment,
+  flushUxEvents,
+  initPosthogClient,
+  loadFeatureFlags,
+  resetUxIdentity,
+  subscribeUxFlags,
+  trackUxEvent,
+  type FeatureFlagsMap,
+  type FeatureFlagValue,
+  type PosthogClient,
+  type PosthogClientDeps,
+  type PosthogDocumentLike,
+  type PosthogEventPayload,
+  type PosthogIdentity,
+  type PosthogNavigatorLike,
+  type PosthogWindowLike,
+} from './posthogClient.ts';
+
+export {
+  UxAnalyticsProvider,
+  UxRouteTracker,
+  useExperiment,
+  type UxAnalyticsProviderProps,
+} from './useExperiment.ts';

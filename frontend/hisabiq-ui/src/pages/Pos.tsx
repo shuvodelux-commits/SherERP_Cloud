@@ -64,6 +64,7 @@ import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
 import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale } from '../integration/shererp-live-store';
+import { trackUxEvent } from '../analytics';
 import type { SaleLine, SaleTemplate, SalesInvoice } from '../types/erp';
 import type { PartyWorkspaceContext } from '../utils/partyNavigation';
 
@@ -285,9 +286,12 @@ export function Pos() {
   };
   const checkoutIssue=validatePosCheckout({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},posPaymentAccountsByMethod);
   const validationError=cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
+  const checkoutStartedAtRef = useRef<number | null>(null);
   const beginReview=()=>{
     if(validationError){toast.error(validationError);return;}
     if(cart.totals.total<=0||(cart.totals.due>0&&!cart.customer&&!(cart.customerDetails.name.trim()&&cart.customerDetails.phone.trim())))return;
+    checkoutStartedAtRef.current = Date.now();
+    trackUxEvent('pos_checkout_started', { itemCount: cart.lines.length });
     openSaleReview();
   };
   const invoice = editing && sourceInvoice ? sourceInvoice.invoice : `INV-${String(invoiceNo).padStart(6, '0')}`;
@@ -642,6 +646,14 @@ export function Pos() {
       payments:activePayments.map(row=>({id:row.id,method:row.method,account:row.account,amount:Number(row.amount)})),
       change:t.change
     };
+    const checkoutDurationMs = checkoutStartedAtRef.current !== null
+      ? Math.max(0, Date.now() - checkoutStartedAtRef.current)
+      : 0;
+    const checkoutUxPayload = {
+      durationMs: checkoutDurationMs,
+      itemCount: cart.lines.length,
+      paymentMethod: completedPayload.method,
+    };
     if (isSherErpLiveModeActive() && !editing) {
       const res = await persistSherErpPosSale({ ...completedPayload, customerId: cart.customer?.id });
       if (!res.ok) {
@@ -650,12 +662,16 @@ export function Pos() {
         throw new Error(msg);
       }
       const authoritativeInvoice = res.data?.invoiceId || completedPayload.invoice;
+      checkoutStartedAtRef.current = null;
+      trackUxEvent('pos_checkout_completed', checkoutUxPayload);
       triggerCompleteSuccess();
       setCompletedCustomerId(cart.customer?.id);
       setReceiptSmsOpen(false);
       setCompleted({ ...completedPayload, invoice: authoritativeInvoice });
       return;
     }
+    checkoutStartedAtRef.current = null;
+    trackUxEvent('pos_checkout_completed', checkoutUxPayload);
     notifySherErpSaleCompleted({ ...completedPayload, customerId: cart.customer?.id });
     triggerCompleteSuccess();
     setCompletedCustomerId(cart.customer?.id);
@@ -942,7 +958,7 @@ export function Pos() {
         </div>
       )}
 
-      <div data-pos-layout className="pos-columns grid min-w-0 grid-cols-1 gap-3">
+      <div data-pos-layout data-clarity-mask="true" className="pos-columns grid min-w-0 grid-cols-1 gap-3">
         <div className="min-w-0 space-y-2.5">
           <CartTable
             lines={cart.lines}

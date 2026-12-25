@@ -1,6 +1,6 @@
 import './settings/navigationGuard';
 import './recovery/adapters';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { PageBoundary } from './components/layout/PageBoundary';
 import { DemoModeBanner } from './components/layout/DemoModeBanner';
 
@@ -9,8 +9,9 @@ import { useTheme } from './contexts/ThemeContext';
 import { Toaster } from 'sonner';
 
 import { AppShell } from './components/layout/AppShell';
+import { UxAnalyticsProvider, UxRouteTracker } from './analytics';
 import { readIntegrationMode } from './integration/config.ts';
-import { SessionProvider } from './integration/SessionProvider.tsx';
+import { SessionProvider, useSession } from './integration/SessionProvider.tsx';
 import { ConnectedWorkspaceGate } from './integration/ConnectedWorkspaceGate.tsx';
 import { SherErpSessionGate } from './integration/SherErpSessionGate.tsx';
 import { routeLoaders } from './navigation/routePreloaders';
@@ -50,6 +51,27 @@ const Daybook = lazy(() => routeLoaders.daybook().then(module => ({ default: mod
 const Accounts = lazy(() => routeLoaders.accounts().then(module => ({ default: module.Accounts })));
 const AuditLedger = lazy(() => routeLoaders.auditLedger().then(module => ({ default: module.AuditLedger })));
 const GlobalSearch = lazy(() => routeLoaders.globalSearch().then(module => ({ default: module.GlobalSearch })));
+
+function AppUxAnalyticsBridge({
+  category,
+  children,
+}: {
+  readonly category?: string | null;
+  readonly children: ReactNode;
+}) {
+  const { snapshot } = useSession();
+  const shopId = snapshot.status === 'authenticated' ? snapshot.tenantId : null;
+  const role = snapshot.status === 'authenticated' ? snapshot.roleName : null;
+
+  return (
+    <UxAnalyticsProvider shopId={shopId} role={role} category={category}>
+      <UxRouteTracker />
+      <div data-clarity-mask="true" className="min-h-screen w-full">
+        {children}
+      </div>
+    </UxAnalyticsProvider>
+  );
+}
 
 export function App() {
   const { resolvedTheme } = useTheme();
@@ -93,9 +115,14 @@ export function App() {
     return () => window.removeEventListener(DEMO_PROFILE_CHANGED_EVENT, onDemoChanged);
   }, [integrationMode]);
 
+  const demoCategory = integrationMode === 'preview'
+    ? (lockedDemoSession?.category ?? readDemoShopProfile()?.category ?? null)
+    : null;
+
   return (
     <HashRouter>
       <SessionProvider mode={integrationMode}>
+        <AppUxAnalyticsBridge category={demoCategory}>
         {integrationMode === 'preview' && <DemoModeBanner />}
         <Toaster theme={resolvedTheme} position="bottom-right" toastOptions={{ style: { fontFamily: 'Geist' } }} />
         <Routes key={integrationMode === 'preview' ? demoEpoch : 'live'}>
@@ -152,6 +179,7 @@ export function App() {
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        </AppUxAnalyticsBridge>
       </SessionProvider>
     </HashRouter>
   );

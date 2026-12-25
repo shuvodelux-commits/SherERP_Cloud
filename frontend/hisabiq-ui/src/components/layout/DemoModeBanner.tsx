@@ -32,6 +32,7 @@ import {
 } from '../../utils/demoSandbox';
 import { DemoRegistrationModal } from './DemoRegistrationModal';
 import { DemoTrialModal } from './DemoTrialModal';
+import { trackUxEvent } from '../../analytics';
 
 export function DemoModeBanner() {
   const location = useLocation();
@@ -138,13 +139,14 @@ export function DemoModeBanner() {
       >
         <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 px-3 py-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-semibold tracking-tight">
+            <span data-clarity-unmask="true" className="inline-flex items-center gap-1.5 font-semibold tracking-tight">
               <Sparkles className="size-3.5 shrink-0 opacity-90" aria-hidden="true" />
               <span>Interactive Demo</span>
             </span>
 
             <span
               data-demo-locked-category={activeCategory}
+              data-clarity-unmask="true"
               className="inline-flex h-7 items-center gap-1.5 rounded-full border border-inverse-foreground/25 bg-inverse-foreground/10 px-2.5 text-[11px] font-medium text-inverse-foreground"
             >
               <Lock className="size-3 shrink-0 text-teal-300" aria-hidden="true" />
@@ -153,7 +155,7 @@ export function DemoModeBanner() {
             </span>
 
             {gmailMasked && (
-              <span className="hidden text-[11px] text-inverse-foreground/75 xl:inline">
+              <span data-clarity-mask="true" className="hidden text-[11px] text-inverse-foreground/75 xl:inline">
                 {gmailMasked}
               </span>
             )}
@@ -205,7 +207,11 @@ export function DemoModeBanner() {
             <button
               type="button"
               data-demo-open-trial=""
-              onClick={() => setTrialOpen(true)}
+              data-clarity-unmask="true"
+              onClick={() => {
+                trackUxEvent('demo_trial_cta_clicked', { category: activeCategory, source: 'banner' });
+                setTrialOpen(true);
+              }}
               className="inline-flex h-7 items-center gap-1.5 rounded-full bg-teal-500 px-3 text-[11px] font-semibold text-white transition-colors hover:bg-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inverse-foreground/60"
             >
               <Gift className="size-3" aria-hidden="true" />
@@ -231,6 +237,8 @@ export function DemoModeBanner() {
                 href={directTrialUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                data-clarity-unmask="true"
+                onClick={() => trackUxEvent('demo_trial_cta_clicked', { category: activeCategory, source: 'nudge' })}
                 className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-teal-950 transition-opacity hover:opacity-90"
               >
                 Request Free Trial →
