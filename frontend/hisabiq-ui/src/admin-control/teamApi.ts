@@ -4,23 +4,68 @@
  */
 import type { AdminFetchOptions, ApiReply } from './adminApi';
 
-export type PlatformStaffRoleCode =
+export type BuiltInPlatformRoleCode =
   | 'SUPER_ADMIN'
   | 'OPS_ADMIN'
   | 'BILLING_ADMIN'
   | 'SUPPORT_AGENT'
   | 'READ_ONLY_AUDITOR';
 
+export type PlatformStaffRoleCode = string;
+
 export type PlatformStaffStatus = 'INVITED' | 'ACTIVE' | 'SUSPENDED' | 'REVOKED';
 
 export interface PlatformRoleDefinition {
-  readonly code: PlatformStaffRoleCode;
+  readonly code: BuiltInPlatformRoleCode;
   readonly label: string;
   readonly bn: string;
   readonly summary: string;
   readonly permitted: readonly string[];
   readonly denied: readonly string[];
 }
+
+export interface PlatformPermissionCatalogItem {
+  readonly key: string;
+  readonly group: string;
+  readonly groupBn: string;
+  readonly label: string;
+  readonly labelBn: string;
+}
+
+export interface PlatformRoleDto {
+  readonly roleCode: string;
+  readonly label: string;
+  readonly description: string;
+  readonly isSystem: boolean;
+  readonly isLocked: boolean;
+  readonly permissions: readonly string[];
+  readonly status: 'ACTIVE' | 'ARCHIVED';
+  readonly activeStaffCount: number;
+  readonly createdBySubject: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+}
+
+export interface PlatformRolesListResponse {
+  readonly status: string;
+  readonly tableReady: boolean;
+  readonly roles: readonly PlatformRoleDto[];
+  readonly permissionCatalog: readonly PlatformPermissionCatalogItem[];
+}
+
+export interface PlatformRoleMutationResponse {
+  readonly status: string;
+  readonly role: PlatformRoleDto;
+}
+
+export const SUPER_ADMIN_ONLY_PERMISSIONS: readonly string[] = [
+  '*',
+  'team.manage',
+  'roles.manage',
+  'shops.delete',
+  'shops.purge',
+  'support.config_edit',
+];
 
 export const PLATFORM_ROLE_DEFINITIONS: readonly PlatformRoleDefinition[] = [
   {
@@ -35,8 +80,8 @@ export const PLATFORM_ROLE_DEFINITIONS: readonly PlatformRoleDefinition[] = [
     code: 'OPS_ADMIN',
     label: 'Operations Admin',
     bn: 'অপারেশনস অ্যাডমিন',
-    summary: 'Day-to-day shop onboarding, subscriptions, secondary ops modules, and owner-approved support.',
-    permitted: ['Shops & Signups', 'Subscriptions', 'Tickets, Announcements, Services, Data Requests, KB, SMS Senders', 'Owner-Approved Read-Only Support'],
+    summary: 'Day-to-day shop onboarding, subscriptions, account controls, demo controls, and owner-approved support.',
+    permitted: ['Shops & Signups', 'Shop & Demo Account Controls', 'Subscriptions & CRM', 'Owner-Approved Read-Only Support'],
     denied: ['Team & Roles mutations', 'Security Freeze / Unfreeze', 'TOTP Override', 'Refunds'],
   },
   {
@@ -280,6 +325,83 @@ export function revokePlatformStaffSessions(
     {
       staffId: payload.staffId,
       ...(payload.reason && payload.reason.trim() ? { reason: payload.reason.trim() } : {}),
+    },
+    options,
+  );
+}
+
+export function fetchPlatformRoles(
+  options?: AdminFetchOptions,
+): Promise<ApiReply<PlatformRolesListResponse>> {
+  return teamPost<PlatformRolesListResponse>('/api/platform/saas/roles/list', {}, options);
+}
+
+export function createPlatformRole(
+  payload: {
+    readonly roleCode: string;
+    readonly label: string;
+    readonly description: string;
+    readonly permissions: readonly string[];
+    readonly totpCode: string;
+    readonly reason: string;
+  },
+  options?: AdminFetchOptions,
+): Promise<ApiReply<PlatformRoleMutationResponse>> {
+  return teamPost<PlatformRoleMutationResponse>(
+    '/api/platform/saas/roles/create',
+    {
+      roleCode: payload.roleCode.trim().toUpperCase(),
+      label: payload.label.trim(),
+      description: payload.description.trim(),
+      permissions: [...payload.permissions],
+      totpCode: payload.totpCode.trim(),
+      reason: payload.reason.trim(),
+    },
+    options,
+  );
+}
+
+export function updatePlatformRole(
+  payload: {
+    readonly roleCode: string;
+    readonly label: string;
+    readonly description: string;
+    readonly permissions: readonly string[];
+    readonly totpCode: string;
+    readonly reason: string;
+  },
+  options?: AdminFetchOptions,
+): Promise<ApiReply<PlatformRoleMutationResponse>> {
+  return teamPost<PlatformRoleMutationResponse>(
+    '/api/platform/saas/roles/update',
+    {
+      roleCode: payload.roleCode.trim().toUpperCase(),
+      label: payload.label.trim(),
+      description: payload.description.trim(),
+      permissions: [...payload.permissions],
+      totpCode: payload.totpCode.trim(),
+      reason: payload.reason.trim(),
+    },
+    options,
+  );
+}
+
+export function archivePlatformRole(
+  payload: {
+    readonly roleCode: string;
+    readonly archived: boolean;
+    readonly totpCode: string;
+    readonly reason: string;
+  },
+  options?: AdminFetchOptions,
+): Promise<ApiReply<PlatformRoleMutationResponse>> {
+  return teamPost<PlatformRoleMutationResponse>(
+    '/api/platform/saas/roles/archive',
+    {
+      roleCode: payload.roleCode.trim().toUpperCase(),
+      archived: payload.archived,
+      totpCode: payload.totpCode.trim(),
+      reason: payload.reason.trim(),
     },
     options,
   );

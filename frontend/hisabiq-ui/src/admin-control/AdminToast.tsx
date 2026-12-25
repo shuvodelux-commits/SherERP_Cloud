@@ -32,10 +32,10 @@ export function AdminToastHost() {
 
   useEffect(() => {
     const onItem: Listener = (item) => {
-      setItems((prev) => [...prev.slice(-3), item]);
+      setItems((prev) => [...prev.slice(-1), item]);
       window.setTimeout(() => {
         setItems((prev) => prev.filter((x) => x.id !== item.id));
-      }, 4500);
+      }, 4000);
     };
     listeners.add(onItem);
     return () => {
@@ -48,12 +48,12 @@ export function AdminToastHost() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed bottom-4 right-4 z-[200] flex max-w-sm flex-col gap-2"
+      className="pointer-events-none fixed inset-x-3 bottom-3 z-[200] flex flex-col gap-2 sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-96"
     >
       {items.map((item) => {
         const toneCls =
           item.tone === 'success'
-            ? 'border-teal-300 bg-teal-50 text-teal-900 dark:border-teal-700 dark:bg-teal-950 dark:text-teal-100'
+            ? 'border-teal-300 bg-teal-50 text-teal-950 dark:border-teal-600 dark:bg-teal-950 dark:text-white'
             : item.tone === 'error'
               ? 'border-danger/40 bg-danger-bg text-danger'
               : 'border-border bg-card text-ink';
@@ -63,7 +63,7 @@ export function AdminToastHost() {
           <div
             key={item.id}
             role={item.tone === 'error' ? 'alert' : 'status'}
-            className={`pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-pop ${toneCls}`}
+            className={`admin-toast-enter pointer-events-auto flex items-start gap-2 rounded-lg border px-3 py-2.5 text-xs shadow-pop ${toneCls}`}
           >
             <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <p className="min-w-0 flex-1 leading-snug">{item.message}</p>

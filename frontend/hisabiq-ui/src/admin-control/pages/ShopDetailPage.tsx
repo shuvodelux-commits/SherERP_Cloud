@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Clock, Database, ExternalLink, KeyRound, Lock, Mail,
-  Plus, RefreshCw, ShieldAlert, SlidersHorizontal, Unlock,
+  ArrowLeft, Ban, CalendarPlus, Clock, Database, ExternalLink, KeyRound, Lock, LogOut, Mail,
+  Plus, RefreshCw, ShieldAlert, ShieldOff, SlidersHorizontal, Unlock,
 } from 'lucide-react';
 import { adminToast as toast } from '../AdminToast';
-import { Badge, Button, Card, EmptyRow, Field, Input, Notice, Panel, Select, Tabs, td, th } from '../AdminUi';
+import { Badge, Button, Card, EmptyRow, Field, Input, Modal, Notice, Panel, Select, Tabs, td, th } from '../AdminUi';
 import {
   adjustSaasSmsCredits,
+  applyShopAccountControl,
   bootstrapShopPoolDb,
+  canControlShopAccounts,
   endSupportSession,
   extendSupportSession,
   fetchRecoveryEvents,
@@ -28,6 +30,7 @@ import {
   type SaasShopDetailResponse,
   type SaasSupportRequestItem,
   type SaasSupportSessionItem,
+  type ShopAccountControlAction,
 } from '../adminApi';
 import {
   AssistedSafeConfigModal,
@@ -44,9 +47,69 @@ import { useAdminShell } from '../AdminShell';
 
 type DetailTab = 'overview' | 'plan' | 'support' | 'security' | 'history';
 
+function shopControlMeta(action: ShopAccountControlAction): {
+  title: string;
+  confirmLabel: string;
+  danger: boolean;
+  description: string;
+} {
+  switch (action) {
+    case 'block_signin':
+      return {
+        title: 'Block Sign-In (সাইন-ইন ব্লক)',
+        confirmLabel: 'Block Sign-In',
+        danger: true,
+        description: 'Immediately blocks Owner & Staff sign-in and revokes all active browser sessions for this shop.',
+      };
+    case 'unblock_signin':
+      return {
+        title: 'Unblock Sign-In (সাইন-ইন চালু)',
+        confirmLabel: 'Unblock Sign-In',
+        danger: false,
+        description: 'Restores Owner & Staff sign-in access for this shop.',
+      };
+    case 'suspend':
+      return {
+        title: 'Suspend Store Account (অ্যাকাউন্ট সাসপেন্ড)',
+        confirmLabel: 'Suspend Store',
+        danger: true,
+        description: 'Suspends the shop subscription, blocks writes/sign-in, and revokes active sessions until unsuspended.',
+      };
+    case 'unsuspend':
+      return {
+        title: 'Unsuspend Store Account (সাসপেন্ড প্রত্যাহার)',
+        confirmLabel: 'Unsuspend Store',
+        danger: false,
+        description: 'Restores the shop from SUSPENDED back to its prior subscription status.',
+      };
+    case 'force_signout':
+      return {
+        title: 'Force Sign-Out All Devices',
+        confirmLabel: 'Force Sign-Out',
+        danger: true,
+        description: 'Invalidates every active Owner & Staff session cookie across all devices without blocking future logins.',
+      };
+    case 'extend_trial':
+      return {
+        title: 'Extend Trial Period (ট্রায়াল মেয়াদ বাড়ান)',
+        confirmLabel: 'Extend Trial',
+        danger: false,
+        description: 'Extends the shop trial expiry by the selected number of days (1–90 days).',
+      };
+    case 'expire_trial':
+      return {
+        title: 'Expire Trial Immediately (ট্রায়াল শেষ করুন)',
+        confirmLabel: 'Expire Trial Now',
+        danger: true,
+        description: 'Marks this trial expired immediately; the Owner ERP switches to read-only renewal mode.',
+      };
+  }
+}
+
 export function ShopDetailPage() {
   const { tenantId: shopId = '' } = useParams();
   const { session, refreshShell } = useAdminShell();
+  const canControlAccount = canControlShopAccounts(session);
   const [tab, setTab] = useState<DetailTab>('overview');
   const [loading, setLoading] = useState(true);
   const [detail, setDetail] = useState<SaasShopDetailResponse | null>(null);
@@ -72,6 +135,12 @@ export function ShopDetailPage() {
   const [freezeModal, setFreezeModal] = useState(false);
   const [recoverModal, setRecoverModal] = useState(false);
   const [safeConfigModal, setSafeConfigModal] = useState(false);
+
+  // M17 Account Access Control modal state
+  const [accountCtrlAction, setAccountCtrlAction] = useState<ShopAccountControlAction | null>(null);
+  const [accountCtrlReason, setAccountCtrlReason] = useState('');
+  const [accountCtrlDays, setAccountCtrlDays] = useState('7');
+  const [accountCtrlBusy, setAccountCtrlBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!shopId) return;
@@ -130,11 +199,63 @@ export function ShopDetailPage() {
     );
   }
 
-  const { shop, ownerAccount, siblingShops, subscription, featureGrants, smsBalance, recentInvoices, recentPayments } = detail;
+  const {
+    shop,
+    ownerAccount,
+    siblingShops,
+    subscription,
+    accountControl,
+    featureGrants,
+    smsBalance,
+    recentInvoices,
+    recentPayments,
+  } = detail;
+  const isSigninBlocked = Boolean(accountControl?.signinBlocked);
+  const isAccountSuspended = Boolean(accountControl?.suspended) || subscription.status === 'SUSPENDED';
   const activeSession = sessions.find((s) => s.active && s.expiresAtMs > nowMs && s.endedAtMs === null) ?? null;
   const approvedRequest = requests.find((r) => r.effectiveStatus === 'APPROVED') ?? null;
   const remainingMin = activeSession ? Math.max(0, Math.ceil((activeSession.expiresAtMs - nowMs) / 60_000)) : 0;
   const capRemainingMin = activeSession ? Math.max(0, Math.ceil((activeSession.maxExpiresAtMs - activeSession.expiresAtMs) / 60_000)) : 0;
+
+  const openAccountControl = (action: ShopAccountControlAction) => {
+    setAccountCtrlAction(action);
+    setAccountCtrlReason('');
+    setAccountCtrlDays('7');
+  };
+
+  const onConfirmAccountControl = async () => {
+    if (!accountCtrlAction) return;
+    if (accountCtrlReason.trim().length < 4) {
+      toast.error('Please enter an audit reason (at least 4 characters).');
+      return;
+    }
+    const parsedDays = accountCtrlAction === 'extend_trial' ? Number(accountCtrlDays.trim()) : undefined;
+    if (
+      accountCtrlAction === 'extend_trial' &&
+      (!Number.isInteger(parsedDays) || (parsedDays ?? 0) < 1 || (parsedDays ?? 0) > 90)
+    ) {
+      toast.error('Enter whole trial extension days between 1 and 90.');
+      return;
+    }
+    setAccountCtrlBusy(true);
+    try {
+      const res = await applyShopAccountControl({
+        shopId: shop.shopId,
+        action: accountCtrlAction,
+        reason: accountCtrlReason.trim(),
+        ...(parsedDays ? { days: parsedDays } : {}),
+      });
+      if (!res.ok) {
+        toast.error(res.error || 'Account control update failed.');
+        return;
+      }
+      toast.success(`Applied ${accountCtrlAction.replace(/_/g, ' ')} on ${shop.businessName}.`);
+      setAccountCtrlAction(null);
+      await Promise.all([load(), refreshShell()]);
+    } finally {
+      setAccountCtrlBusy(false);
+    }
+  };
 
   const onSyncPool = async () => {
     setBusy(true);
@@ -336,6 +457,8 @@ export function ShopDetailPage() {
               <Badge tone={subscription.status === 'ACTIVE' ? 'success' : subscription.status === 'EXPIRED' ? 'danger' : 'warning'} dot>
                 {subscription.planCode} · {subscription.status}
               </Badge>
+              {isSigninBlocked && <Badge tone="danger">Sign-In Blocked</Badge>}
+              {isAccountSuspended && <Badge tone="danger">Suspended</Badge>}
               {shop.securityFrozen && <Badge tone="danger">Security Frozen</Badge>}
               {shop.billingState === 'PLAN_FROZEN' && <Badge tone="warning">Plan Frozen</Badge>}
               {detail.lifecycle?.state === 'SOFT_DELETED' && <Badge tone="warning">SOFT_DELETED</Badge>}
@@ -437,6 +560,137 @@ export function ShopDetailPage() {
               )}
             </Panel>
           </div>
+
+          {/* M17 Account Access & Trial Controls Panel */}
+          <Panel
+            data-shop-account-controls-card=""
+            title="Account Access & Trial Controls (অ্যাকাউন্ট ও ট্রায়াল কন্ট্রোল)"
+            subtitle="Block Owner/Staff sign-in, suspend store access, force sign-out all devices, or extend/expire trial."
+          >
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-3">
+                <div className="rounded-lg border border-ink-100 bg-ink-50/40 px-3 py-2">
+                  <p className="text-[11px] text-ink-500">Sign-In Access</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <Badge tone={isSigninBlocked ? 'danger' : 'success'} dot>
+                      {isSigninBlocked ? 'Sign-In Blocked' : 'Sign-In Allowed'}
+                    </Badge>
+                  </div>
+                  {accountControl?.signinBlockReason && (
+                    <p className="mt-1 truncate text-[11px] text-ink-500" title={accountControl.signinBlockReason}>
+                      {accountControl.signinBlockReason}
+                    </p>
+                  )}
+                </div>
+                <div className="rounded-lg border border-ink-100 bg-ink-50/40 px-3 py-2">
+                  <p className="text-[11px] text-ink-500">Store Suspension</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <Badge tone={isAccountSuspended ? 'danger' : 'success'} dot>
+                      {isAccountSuspended ? 'Suspended' : 'Active Access'}
+                    </Badge>
+                  </div>
+                  {accountControl?.suspendReason && (
+                    <p className="mt-1 truncate text-[11px] text-ink-500" title={accountControl.suspendReason}>
+                      {accountControl.suspendReason}
+                    </p>
+                  )}
+                </div>
+                <div className="rounded-lg border border-ink-100 bg-ink-50/40 px-3 py-2">
+                  <p className="text-[11px] text-ink-500">Last Force Sign-Out / Trial Ends</p>
+                  <p className="mt-1 font-medium text-ink">
+                    {accountControl?.sessionsRevokedBeforeMs
+                      ? formatAdminDateTime(accountControl.sessionsRevokedBeforeMs)
+                      : 'Never revoked'}
+                  </p>
+                  <p className="text-[11px] text-ink-500">
+                    Expires: {formatAdminDate(subscription.endsAtMs)}
+                  </p>
+                </div>
+              </div>
+
+              {canControlAccount ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {isSigninBlocked ? (
+                    <Button
+                      kind="primary"
+                      data-shop-ctrl-btn="unblock_signin"
+                      disabled={busy}
+                      onClick={() => openAccountControl('unblock_signin')}
+                    >
+                      <Unlock className="size-3.5" aria-hidden="true" />
+                      Unblock Sign-In
+                    </Button>
+                  ) : (
+                    <Button
+                      kind="danger"
+                      data-shop-ctrl-btn="block_signin"
+                      disabled={busy}
+                      onClick={() => openAccountControl('block_signin')}
+                    >
+                      <Ban className="size-3.5" aria-hidden="true" />
+                      Block Sign-In
+                    </Button>
+                  )}
+
+                  {isAccountSuspended ? (
+                    <Button
+                      kind="primary"
+                      data-shop-ctrl-btn="unsuspend"
+                      disabled={busy}
+                      onClick={() => openAccountControl('unsuspend')}
+                    >
+                      <Unlock className="size-3.5" aria-hidden="true" />
+                      Unsuspend Store
+                    </Button>
+                  ) : (
+                    <Button
+                      kind="danger"
+                      data-shop-ctrl-btn="suspend"
+                      disabled={busy}
+                      onClick={() => openAccountControl('suspend')}
+                    >
+                      <ShieldOff className="size-3.5" aria-hidden="true" />
+                      Suspend Store
+                    </Button>
+                  )}
+
+                  <Button
+                    data-shop-ctrl-btn="force_signout"
+                    disabled={busy}
+                    onClick={() => openAccountControl('force_signout')}
+                  >
+                    <LogOut className="size-3.5" aria-hidden="true" />
+                    Force Sign-Out All Devices
+                  </Button>
+
+                  <Button
+                    data-shop-ctrl-btn="extend_trial"
+                    disabled={busy}
+                    onClick={() => openAccountControl('extend_trial')}
+                  >
+                    <CalendarPlus className="size-3.5" aria-hidden="true" />
+                    Extend Trial
+                  </Button>
+
+                  {subscription.status === 'TRIAL' && (
+                    <Button
+                      kind="danger"
+                      data-shop-ctrl-btn="expire_trial"
+                      disabled={busy}
+                      onClick={() => openAccountControl('expire_trial')}
+                    >
+                      <Clock className="size-3.5" aria-hidden="true" />
+                      Expire Trial Now
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-ink-500">
+                  Read-only access — <code className="font-mono">shops.control</code> permission required to modify account access.
+                </p>
+              )}
+            </div>
+          </Panel>
 
           <Panel title="Recent Invoices & Payments" subtitle="Latest Control D1 billing records for this owner account">
             <div className="space-y-2 text-xs">
@@ -827,6 +1081,77 @@ export function ShopDetailPage() {
           }}
         />
       )}
+      {accountCtrlAction && (() => {
+        const meta = shopControlMeta(accountCtrlAction);
+        return (
+          <Modal
+            title={meta.title}
+            dialogProps={{ 'data-shop-ctrl-modal': '' }}
+            onClose={() => setAccountCtrlAction(null)}
+            footer={
+              <>
+                <Button onClick={() => setAccountCtrlAction(null)}>Cancel</Button>
+                <Button
+                  kind={meta.danger ? 'danger' : 'primary'}
+                  data-shop-ctrl-confirm=""
+                  disabled={accountCtrlBusy || accountCtrlReason.trim().length < 4}
+                  onClick={() => void onConfirmAccountControl()}
+                >
+                  {accountCtrlBusy ? 'Applying...' : meta.confirmLabel}
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <div className="rounded-lg border border-ink-100 bg-ink-50/50 p-3">
+                <p className="font-semibold text-ink">{shop.businessName}</p>
+                <p className="text-ink-500">
+                  {ownerAccount?.primaryEmail || 'No email'} · {subscription.planCode} ({subscription.status})
+                </p>
+              </div>
+              <p className="text-ink-600">{meta.description}</p>
+              {accountCtrlAction === 'extend_trial' && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(['7', '14', '30'] as const).map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setAccountCtrlDays(d)}
+                        className={`hisabiq-button hisabiq-btn-tactile rounded-md border px-2.5 py-1 text-xs font-medium ${
+                          accountCtrlDays === d
+                            ? 'border-teal-600 bg-teal-600 text-white'
+                            : 'border-ink-200 bg-card text-ink hover:bg-ink-50'
+                        }`}
+                      >
+                        +{d} days
+                      </button>
+                    ))}
+                  </div>
+                  <Field label="Extension Days (1–90)">
+                    <Input
+                      type="number"
+                      min={1}
+                      max={90}
+                      value={accountCtrlDays}
+                      onChange={setAccountCtrlDays}
+                      placeholder="7"
+                    />
+                  </Field>
+                </div>
+              )}
+              <Field label="Audit Reason (required, min 4 chars)">
+                <Input
+                  data-shop-ctrl-reason=""
+                  value={accountCtrlReason}
+                  onChange={setAccountCtrlReason}
+                  placeholder="Describe why this access control action is required..."
+                />
+              </Field>
+            </div>
+          </Modal>
+        );
+      })()}
     </div>
   );
 }

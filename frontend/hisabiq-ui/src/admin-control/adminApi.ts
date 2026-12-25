@@ -118,7 +118,94 @@ export interface SaasShopListItem {
   readonly deletedAtMs?: number | null;
   readonly purgedAtMs?: number | null;
   readonly isPilotShop?: boolean;
+  readonly signinBlocked?: boolean;
+  readonly signinBlockReason?: string;
+  readonly suspended?: boolean;
+  readonly suspendReason?: string;
+  readonly sessionsRevokedBeforeMs?: number;
 }
+
+export interface ShopAccountControlDto {
+  readonly tableReady?: boolean;
+  readonly shopId: string;
+  readonly signinBlocked: boolean;
+  readonly signinBlockReason: string;
+  readonly signinBlockedAtMs?: number | null;
+  readonly signinBlockedBy?: string | null;
+  readonly suspended: boolean;
+  readonly suspendReason: string;
+  readonly suspendedAtMs?: number | null;
+  readonly suspendedBy?: string | null;
+  readonly priorSubscriptionStatus?: string | null;
+  readonly sessionsRevokedBeforeMs: number;
+  readonly updatedAtMs?: number | null;
+}
+
+export interface DemoAccountDto {
+  readonly canonicalGmail: string;
+  readonly gmail: string;
+  readonly mobileKey: string;
+  readonly lockedCategory: string;
+  readonly shopName: string;
+  readonly ownerName: string;
+  readonly verifiedAtMs: number | null;
+  readonly lastVisitMs: number | null;
+  readonly visitCount: number;
+  readonly accessStatus: 'ACTIVE' | 'SUSPENDED' | 'BLOCKED';
+  readonly controlReason: string;
+  readonly sessionsRevokedBeforeMs: number;
+  readonly otpResetAfterMs: number;
+  readonly updatedBy: string | null;
+  readonly controlUpdatedAtMs: number | null;
+}
+
+export interface DemoStoreSettingsDto {
+  readonly paused: boolean;
+  readonly pauseMessage: string;
+  readonly updatedBy: string | null;
+  readonly updatedAtMs: number | null;
+}
+
+export interface DemoAccountsSummary {
+  readonly total: number;
+  readonly active: number;
+  readonly suspended: number;
+  readonly blocked: number;
+}
+
+export interface DemoAccountsListResponse {
+  readonly status: string;
+  readonly demoDbConnected: boolean;
+  readonly storeSettings: DemoStoreSettingsDto;
+  readonly summary: DemoAccountsSummary;
+  readonly accounts: DemoAccountDto[];
+}
+
+export type ShopAccountControlAction =
+  | 'block_signin'
+  | 'unblock_signin'
+  | 'suspend'
+  | 'unsuspend'
+  | 'force_signout'
+  | 'extend_trial'
+  | 'expire_trial';
+
+export type DemoAccountControlAction =
+  | 'block'
+  | 'suspend'
+  | 'unblock'
+  | 'force_signout'
+  | 'change_category'
+  | 'reset_otp';
+
+export const DEMO_CATEGORY_OPTIONS: readonly { readonly value: string; readonly label: string }[] = [
+  { value: 'hardware', label: 'Hardware & Sanitary (হার্ডওয়্যার ও স্যানিটারি)' },
+  { value: 'pharmacy', label: 'Pharmacy & Medicine (ফার্মেসি ও ওষুধ)' },
+  { value: 'fabric', label: 'Fabric & Cloth Shop (কাপড়ের দোকান)' },
+  { value: 'tiles', label: 'Tiles & Ceramics (টাইলস ও সিরামিকস)' },
+  { value: 'electronics', label: 'Electronics & Mobile (ইলেকট্রনিক্স)' },
+  { value: 'grocery', label: 'Grocery / Super Shop (মুদি ও সুপার শপ)' },
+];
 
 export interface SaasFeatureGrantItem {
   readonly shopId?: string;
@@ -197,6 +284,7 @@ export interface SaasShopDetailResponse {
     readonly graceEndsAtMs: number | null;
     readonly expiryNote: string;
   };
+  readonly accountControl?: ShopAccountControlDto;
   readonly featureGrants: SaasFeatureGrantItem[];
   readonly smsBalance: number;
   readonly recentInvoices: SaasInvoiceItem[];
@@ -1106,4 +1194,116 @@ export function formatAdminDateTime(ms: number | null | undefined): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+export function canControlShopAccounts(session: PlatformAdminSession | null): boolean {
+  if (!session) return false;
+  if (session.isRootSuperAdmin) return true;
+  const perms = session.permissions;
+  if (!Array.isArray(perms)) return false;
+  return perms.includes('*') || perms.includes('shops.control');
+}
+
+export function canControlDemoAccounts(session: PlatformAdminSession | null): boolean {
+  if (!session) return false;
+  if (session.isRootSuperAdmin) return true;
+  const perms = session.permissions;
+  if (!Array.isArray(perms)) return false;
+  return perms.includes('*') || perms.includes('demo.control');
+}
+
+export function applyShopAccountControl(
+  payload: {
+    readonly shopId: string;
+    readonly action: ShopAccountControlAction;
+    readonly reason: string;
+    readonly days?: number;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{
+    readonly status: string;
+    readonly shopId: string;
+    readonly action: ShopAccountControlAction;
+    readonly accountControl: ShopAccountControlDto;
+  }>(
+    '/api/platform/saas/shops/account-control',
+    'POST',
+    {
+      shopId: payload.shopId,
+      action: payload.action,
+      reason: payload.reason.trim(),
+      ...(typeof payload.days === 'number' ? { days: payload.days } : {}),
+    },
+    opts,
+  );
+}
+
+export function fetchDemoAccounts(
+  filter: {
+    readonly search?: string;
+    readonly statusFilter?: 'ALL' | 'ACTIVE' | 'SUSPENDED' | 'BLOCKED';
+    readonly limit?: number;
+  } = {},
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<DemoAccountsListResponse>(
+    '/api/platform/saas/demo-accounts/list',
+    'POST',
+    {
+      ...(filter.search && filter.search.trim() ? { search: filter.search.trim() } : {}),
+      ...(filter.statusFilter && filter.statusFilter !== 'ALL' ? { statusFilter: filter.statusFilter } : {}),
+      ...(typeof filter.limit === 'number' ? { limit: filter.limit } : {}),
+    },
+    opts,
+  );
+}
+
+export function applyDemoAccountControl(
+  payload: {
+    readonly canonicalGmail: string;
+    readonly mobileKey?: string;
+    readonly action: DemoAccountControlAction;
+    readonly reason?: string;
+    readonly newCategory?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{
+    readonly status: string;
+    readonly action: DemoAccountControlAction;
+    readonly account: DemoAccountDto;
+  }>(
+    '/api/platform/saas/demo-accounts/control',
+    'POST',
+    {
+      canonicalGmail: payload.canonicalGmail.trim().toLowerCase(),
+      ...(payload.mobileKey ? { mobileKey: payload.mobileKey.trim() } : {}),
+      action: payload.action,
+      ...(payload.reason && payload.reason.trim() ? { reason: payload.reason.trim() } : {}),
+      ...(payload.newCategory ? { newCategory: payload.newCategory } : {}),
+    },
+    opts,
+  );
+}
+
+export function setDemoStoreGlobalPause(
+  payload: {
+    readonly paused: boolean;
+    readonly pauseMessage?: string;
+  },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{
+    readonly status: string;
+    readonly storeSettings: DemoStoreSettingsDto;
+  }>(
+    '/api/platform/saas/demo-accounts/global-pause',
+    'POST',
+    {
+      paused: payload.paused,
+      pauseMessage: (payload.pauseMessage ?? '').trim(),
+    },
+    opts,
+  );
 }

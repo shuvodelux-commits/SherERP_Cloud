@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Info, Search, X } from 'lucide-react';
 
 export type StatusTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral' | 'teal' | 'ink';
@@ -31,6 +32,7 @@ export function Button({
   disabled = false,
   className = '',
   title,
+  ...rest
 }: {
   children: React.ReactNode;
   onClick?: () => void;
@@ -39,7 +41,7 @@ export function Button({
   disabled?: boolean;
   className?: string;
   title?: string;
-}) {
+} & Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'type' | 'onClick' | 'disabled' | 'className' | 'title'>) {
   const tone =
     kind === 'primary'
       ? 'bg-teal-600 text-white hover:bg-teal-700'
@@ -50,11 +52,12 @@ export function Button({
           : 'border border-ink-200 bg-card text-ink hover:bg-ink-50';
   return (
     <button
+      {...rest}
       type={type}
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-50 ${tone} ${className}`}
+      className={`hisabiq-button hisabiq-btn-tactile inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-50 ${tone} ${className}`}
     >
       {children}
     </button>
@@ -64,12 +67,13 @@ export function Button({
 export function Card({
   children,
   className = '',
+  ...rest
 }: {
   children: React.ReactNode;
   className?: string;
-}) {
+} & React.HTMLAttributes<HTMLDivElement>) {
   return (
-    <div className={`rounded-xl border border-ink-100 bg-card shadow-card ${className}`}>
+    <div {...rest} className={`rounded-xl border border-ink-100 bg-card shadow-card ${className}`}>
       {children}
     </div>
   );
@@ -80,14 +84,15 @@ export function Panel({
   subtitle,
   actions,
   children,
+  ...rest
 }: {
   title?: string;
   subtitle?: string;
   actions?: React.ReactNode;
   children: React.ReactNode;
-}) {
+} & React.HTMLAttributes<HTMLElement>) {
   return (
-    <section className="rounded-xl border border-ink-100 bg-card p-4 shadow-card">
+    <section {...rest} className="rounded-xl border border-ink-100 bg-card p-4 shadow-card">
       {(title || actions) && (
         <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
           <div>
@@ -107,11 +112,15 @@ export function Modal({
   onClose,
   children,
   footer,
+  maxWidthClass = 'max-w-lg',
+  dialogProps,
 }: {
   title: string;
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  maxWidthClass?: string;
+  dialogProps?: React.HTMLAttributes<HTMLDivElement> & Record<`data-${string}`, string | undefined>;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -121,24 +130,25 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div
+      {...dialogProps}
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4 backdrop-blur-[1px]"
+      className="admin-modal-backdrop fixed inset-0 z-[110] grid place-items-center bg-ink/45 p-4 backdrop-blur-[1px]"
     >
-      <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-xl border border-ink-100 bg-card shadow-pop">
+      <div className={`admin-modal-panel flex max-h-[90vh] w-full ${maxWidthClass} flex-col overflow-hidden rounded-xl border border-ink-100 bg-card shadow-pop`}>
         <div className="flex items-center justify-between border-b border-ink-100 px-4 py-3">
           <h3 className="text-[15px] font-semibold text-ink">{title}</h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="grid size-8 place-items-center rounded-md text-ink-400 hover:bg-ink-50"
+            className="hisabiq-button hisabiq-btn-tactile grid size-8 place-items-center rounded-md text-ink-400 hover:bg-ink-50"
           >
             <X className="size-4" />
           </button>
@@ -150,7 +160,8 @@ export function Modal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -178,19 +189,24 @@ export function Input({
   placeholder,
   type = 'text',
   min,
+  max,
   disabled,
+  ...rest
 }: {
   value: string | number;
   onChange: (v: string) => void;
   placeholder?: string;
   type?: string;
   min?: number;
+  max?: number;
   disabled?: boolean;
-}) {
+} & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'placeholder' | 'type' | 'min' | 'max' | 'disabled'>) {
   return (
     <input
+      {...rest}
       type={type}
       min={min}
+      max={max}
       value={value}
       disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
@@ -204,13 +220,15 @@ export function Textarea({
   value,
   onChange,
   placeholder,
+  ...rest
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
-}) {
+} & Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange' | 'placeholder'>) {
   return (
     <textarea
+      {...rest}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
@@ -269,7 +287,7 @@ export function Tabs({
     <div
       role="tablist"
       aria-label={label}
-      className="erp-scroll-rail flex gap-1 overflow-x-auto border-b border-ink-100 px-3"
+      className="erp-scroll-rail motion-tab-list flex gap-1 overflow-x-auto border-b border-ink-100 px-3"
     >
       {items.map((item) => {
         const active = item.id === value;
@@ -280,7 +298,7 @@ export function Tabs({
             type="button"
             aria-selected={active}
             onClick={() => onChange(item.id)}
-            className={`relative -mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+            className={`admin-tab-btn relative -mb-px flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-[13px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
               active
                 ? 'border-teal-600 text-teal-700 dark:border-teal-400 dark:text-teal-300'
                 : 'border-transparent text-ink-500 hover:text-ink'
@@ -359,9 +377,9 @@ export function SummaryStrip({
 }) {
   const toneCls = { danger: 'text-danger', warning: 'text-warning', success: 'text-success' };
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <div className="admin-card-stagger grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {items.map((item) => (
-        <div key={item.label} className="rounded-xl border border-ink-100 bg-card px-4 py-3 shadow-card">
+        <div key={item.label} className="rounded-xl border border-ink-100 bg-card px-4 py-3 shadow-card transition-shadow hover:shadow-md">
           <p className="text-[11px] font-medium uppercase tracking-wide text-ink-500">{item.label}</p>
           <p className={`mt-1 text-xl font-semibold tabular-nums ${item.tone ? toneCls[item.tone] : 'text-ink'}`}>
             {item.value}
