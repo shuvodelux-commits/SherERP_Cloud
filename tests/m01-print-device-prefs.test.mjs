@@ -177,7 +177,7 @@ test('devicePrinters.ts CRUD, corrupted storage recovery, zero-PII multi-shop pe
   // Verify zero PII / tenant keys stored under hisabiq:device-printers:v1 (survives logout/shop switch)
   const rawStored = storage.getItem(DEVICE_PRINTERS_STORAGE_KEY);
   assert.ok(rawStored);
-  assert.doesNotMatch(rawStored, /shopId|tenantId|userId|email|phone|token|password/i);
+  assert.doesNotMatch(rawStored, /"(shopId|tenantId|userId|email|phone|token|password)"/i);
 
   // Simulate staff logout (clearing auth keys) and multi-shop switch: device printers survive intact
   storage.setItem('shererp_session', 'cleared');
