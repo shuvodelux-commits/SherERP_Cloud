@@ -1,8 +1,9 @@
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {sourceDeleteErrorCopy} from '../../deletion/errorCopy';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, ExternalLink, Pencil, Printer, Save, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { printElement } from '../../printing/printDocument';
 import { Button } from '../Button';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Input } from '../Input';
@@ -44,6 +45,7 @@ export function VoucherActionDialog({
     ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
     : 'Owner';
   const [mode, setMode] = useState<'view' | 'edit' | 'delete'>('view');
+  const printRef = useRef<HTMLDivElement>(null);
   const [date, setDate] = useState('');
   const [reference, setReference] = useState('');
   const [description, setDescription] = useState('');
@@ -113,7 +115,10 @@ export function VoucherActionDialog({
         </DialogHeader>
 
         {mode === 'view' && (
-          <div className="space-y-3">
+          <div ref={printRef} id="voucher-action-print" className="space-y-3">
+            <div className="hidden border-b border-border pb-2 print:block">
+              <h2 className="text-base font-semibold text-ink">{source.reference} · {deleted ? 'Deleted' : 'Posted'}</h2>
+            </div>
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
               <Detail label="Transaction Date">{source.transactionDate}</Detail>
               <Detail label="Created Date">{source.createdAt.slice(0, 10)}</Detail>
@@ -163,7 +168,13 @@ export function VoucherActionDialog({
 
         <DialogFooter>
           {mode === 'view' && <>
-            <Button variant="outline" onClick={() => window.print()}><Printer className="size-4" /> Print</Button>
+            <Button
+              variant="outline"
+              data-voucher-print-btn=""
+              onClick={() => void printElement(printRef.current, { pageCss: '@page{size:A4 portrait;margin:12mm}', paper: 'A4' })}
+            >
+              <Printer className="size-4" /> Print
+            </Button>
             {!deleted && manual && <Button variant="outline" onClick={() => onDuplicate(source)}><Copy className="size-4" /> Duplicate</Button>}
             {!deleted && manual && <Button variant="outline" onClick={() => setMode('edit')}><Pencil className="size-4" /> Edit</Button>}
             {!deleted && manual && <Button variant="outline" onClick={() => { setReason(''); setMode('delete'); }}><Trash2 className="size-4" /> Delete</Button>}

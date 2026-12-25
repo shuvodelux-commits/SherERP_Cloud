@@ -55,9 +55,107 @@ export function buildInPagePrintIsolationCss(): string {
     `html,body{height:auto!important;min-height:0!important;overflow:visible!important;margin:0!important;padding:0!important;background:#fff!important}`,
     `body > :not(#${PRINT_ROOT_ID}){display:none!important}`,
     `[data-radix-portal],[role="dialog"],[data-slot="dialog-overlay"],[data-slot="dialog-content"]{display:none!important}`,
+    `#${PRINT_ROOT_ID},#${PRINT_ROOT_ID} *{visibility:visible!important}`,
     `#${PRINT_ROOT_ID}{display:block!important;position:static!important;left:auto!important;top:auto!important;visibility:visible!important;width:auto!important;height:auto!important;overflow:visible!important;background:#fff!important;color:#000!important}`,
     `}`,
   ].join('');
+}
+
+export interface ExtractedPrintParts {
+  readonly markup: string;
+  readonly baseCss: string;
+  readonly lang?: string;
+}
+
+/**
+ * Extracts `<style>` rules, `<body>` inner HTML, and `<html lang="...">` from a
+ * self-contained HTML document (such as `reportHtml()` or `renderInstallmentLifecyclePrint()`),
+ * scoping `body{...}` rules to `#hisabiq-print-root{...}` so screen layout is unaffected.
+ */
+export function extractPrintParts(fullHtml: string): ExtractedPrintParts {
+  const langMatch = /<html[^>]*\blang=["']([^"']+)["']/i.exec(fullHtml);
+  const styles: string[] = [];
+  const styleRe = /<style[^>]*>([\s\S]*?)<\/style>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = styleRe.exec(fullHtml)) !== null) {
+    const scoped = m[1].replace(/(^|[}\s,])body(\s*\{)/gi, `$1#${PRINT_ROOT_ID}$2`);
+    styles.push(scoped);
+  }
+  const bodyMatch = /<body[^>]*>([\s\S]*?)<\/body>/i.exec(fullHtml);
+  const markup = bodyMatch ? bodyMatch[1] : fullHtml;
+  return {
+    markup,
+    baseCss: styles.join('\n'),
+    lang: langMatch ? langMatch[1] : undefined,
+  };
+}
+
+/**
+ * Prints a self-contained HTML document (e.g., from `reportHtml()` or
+ * `renderInstallmentLifecyclePrint()`) via the popup-free `#hisabiq-print-root` engine.
+ */
+export function printHtmlDocument(
+  fullHtml: string,
+  options: {
+    readonly paper?: PrintablePaper | 'Business Pad';
+    readonly lang?: string;
+    readonly fallbackCleanupMs?: number;
+  } = {},
+): Promise<boolean> {
+  const parts = extractPrintParts(fullHtml);
+  return printDocument({
+    markup: parts.markup,
+    baseCss: parts.baseCss,
+    paper: options.paper ?? 'A4',
+    lang: options.lang ?? parts.lang,
+    fallbackCleanupMs: options.fallbackCleanupMs,
+  });
+}
+
+/**
+ * Clones an on-screen statement/voucher DOM node into `#hisabiq-print-root` so
+ * dialog chrome, scrollbars, and legacy `position: fixed` print rules never clip
+ * multi-page A4 output.
+ */
+export function printElement(
+  element: HTMLElement | null,
+  options: {
+    readonly pageCss?: string;
+    readonly extraCss?: string;
+    readonly paper?: PrintablePaper | 'Business Pad';
+    readonly lang?: string;
+    readonly fallbackCleanupMs?: number;
+  } = {},
+): Promise<boolean> {
+  if (!element || typeof document === 'undefined') {
+    return Promise.resolve(false);
+  }
+  const clone = element.cloneNode(true) as HTMLElement;
+  if (clone.id) {
+    clone.setAttribute('data-print-source-id', clone.id);
+    clone.removeAttribute('id');
+  }
+  clone.querySelectorAll('style').forEach((node) => node.remove());
+
+  const elementPrintCss = [
+    options.pageCss ?? '@page{size:A4 portrait;margin:12mm}',
+    `@media print{`,
+    `#${PRINT_ROOT_ID} *{color:#000!important;background:transparent!important;box-shadow:none!important}`,
+    `#${PRINT_ROOT_ID} .overflow-x-auto{overflow:visible!important}`,
+    `#${PRINT_ROOT_ID} table{min-width:0!important;width:100%!important}`,
+    `#${PRINT_ROOT_ID} thead{display:table-header-group}`,
+    `#${PRINT_ROOT_ID} tr{break-inside:avoid;page-break-inside:avoid}`,
+    `}`,
+    options.extraCss ?? '',
+  ].join('');
+
+  return printDocument({
+    markup: clone.outerHTML,
+    baseCss: elementPrintCss,
+    paper: options.paper ?? 'A4',
+    lang: options.lang,
+    fallbackCleanupMs: options.fallbackCleanupMs,
+  });
 }
 
 export interface PrintDocumentOptions {
