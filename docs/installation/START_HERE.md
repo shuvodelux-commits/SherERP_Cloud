@@ -2,38 +2,34 @@
 
 **One document: GitHub → Cloudflare → D1 → Google sign-in → Super Admin → Shop Owner frontend → business creation → verification.**
 
-> **Important status — 20 November 2026.** This guide describes both the **steps that work now** and the **steps the project must finish before a real installation**. The repository is an MVP under development, **NOT a ready-to-install production financial ERP**. In particular, first-Super-Admin operational bootstrap, private hosted Worker promotion, dynamic Shop D1 onboarding, the fully connected Owner ERP, and M10/M11 financial/recovery release approval are **not complete**. A successful Worker build is not permission to use it for live transactions.
+> **Current Status — 25 December 2026 (`main@0054aa97`).** Automated zero-code-edit portable Cloudflare installation is **implemented and active** via [`scripts/setup-cloudflare-account.mjs`](../../scripts/setup-cloudflare-account.mjs) and [`scripts/portable-account-config.mjs`](../../scripts/portable-account-config.mjs), covering all **30** ordered Control D1 migrations (`0001`–`0024` + `platform-support/0002`), Pilot + Pool Shop D1 provisioning, strict-CSP Admin Control Center (`dist-admin/`), Owner ERP & Tenant Portal (`dist-owner/`), M14–M17 SaaS/CRM/Roles/Account Controls, and single-variable `HISABIQ_DEPLOY_CONFIG_JSON` Workers Builds export.
 >
-> **Source reviewed:** `shuvodelux-commits/SherERP_Cloud`, GitHub `main` at `e81e243b94ff7712ae6c42392ae4fc4c763faf8d`. Newer commits may change commands or gates; verify the latest `PROJECT.md`, `AGENTS.md`, issue [#699](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/699), onboarding [#690](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/690), and release [#306](https://github.com/shuvodelux-commits/SherERP_Cloud/issues/306) before any hosted changes.
+> **Start here for a fresh Cloudflare account install:**
+> 1. **Operator Setup Reference:** [`docs/runbooks/M03_PORTABLE_ACCOUNT_SETUP.md`](../runbooks/M03_PORTABLE_ACCOUNT_SETUP.md) (`npm run setup:account -- --plan` / `--apply` / `--export-builds-config`).
+> 2. **P6 Second-Account Zero-Code-Edit Drill Guide (`#699`):** [`docs/runbooks/M03_P6_PORTABLE_INSTALL_DRILL_GUIDE.md`](../runbooks/M03_P6_PORTABLE_INSTALL_DRILL_GUIDE.md).
+> 3. **Latest Project State:** [`PROJECT.md`](../../PROJECT.md) and [`AGENTS.md`](../../AGENTS.md).
 >
-> **Scope:** a **NEW, EMPTY, DISPOSABLE** Cloudflare account/business pilot. Moving historical business data is a different, protected migration; do not use this guide to migrate financial records. Nothing here authorizes edits to the original Google Apps Script/Sheets, remote business SQL, or production Worker releases.
+> **Scope & Safety:** This guide targets a **NEW, EMPTY** Cloudflare account setup. Moving historical business data is a separate, consented migration; never commit `.env.account*`, `.wrangler/account-deploy-config.json`, API tokens, TOTP secrets/KEKs, or customer/staff PII. The detailed `20 November 2026` manual P0/P1 preparation steps below are retained for historical reference.
 
-## How to read this guide
+## Quick installation map (`main@0054aa97`)
 
-Every stage shows one of three labels:
-
-- **SAFE NOW** — local preparation, configuration checking, Google/Cloudflare dashboard preparation, and read-only verification. You may follow these after choosing an isolated account.
-- **CONTROLLED CLOUD SETUP** — deliberately creates new, EMPTY resources in the account you selected. This changes that account and should only be done when you intend to use it for a disposable pilot. It does not enable real ERP financial operations.
-- **STOP / RELEASE GATE** — the repository does **not yet** supply a reviewed, end-to-end operator workflow. The section explains exactly what must be implemented/verified. Do not invent missing SQL, make an unprotected Worker public, or change disabled flags to force progress.
-
-**End-state goal:** from the same reviewed GitHub release, connect a new Cloudflare account; configure two separate private Workers and two D1 databases; securely enroll the first administrator; create two shops; and run accurate, isolated ERP transactions. This end-state is **not yet achieved**.
-
-### Quick installation map
-
-| Stage | You will obtain | Today |
+| Stage | You will obtain | Current Status |
 | --- | --- | --- |
-| 1. GitHub | One source repository and pinned release | **SAFE NOW** |
-| 2. Local tools | Node, npm, Wrangler; successful build/checks | **SAFE NOW** |
-| 3. Cloudflare account | Account ID and `workers.dev` namespace | **SAFE NOW** |
-| 4. Empty D1 databases | Control D1 ID and one disposable Shop D1 ID | **CONTROLLED CLOUD SETUP** |
-| 5. Google | OAuth Web client ID; authorized Admin and Owner origins | **SAFE NOW** |
-| 6. Admin authentication | Select Google/TOTP or the existing Access profile | **SAFE NOW** (verify before publishing) |
-| 7. Instance configuration | Validated ignored JSON and disabled Worker drafts | **SAFE NOW** |
-| 8. Platform schema / first administrator | Versioned migrations, single-use setup ticket, MFA | **STOP / RELEASE GATE** |
-| 9. Deploy private Admin Worker | Authenticated Control Center | **STOP / RELEASE GATE** |
-| 10. Deploy Owner frontend/Worker | Owner Gmail sign-in and correctly scoped shop | **STOP / RELEASE GATE** |
-| 11. Add business | Real provisioned Shop D1, Owner, tested ERP | **STOP / RELEASE GATE** |
-| 12. Go live | Exact accounting + restore + security signoff | **STOP / RELEASE GATE** |
+| 1. GitHub | One source repository (`shuvodelux-commits/SherERP_Cloud`, `main`) | **READY** |
+| 2. Local tools | Node 22+, npm, Wrangler, clean `main` checkout | **READY** |
+| 3. Cloudflare account & API token | Account ID, `*.workers.dev` subdomain, scoped token (`Workers Scripts: Edit`, `D1: Edit`, `Account Settings: Read`) | **READY** |
+| 4. Automated D1 & schema bootstrap | `npm run setup:account -- --apply` creates Control D1 (`30` migrations through `0024`), Pilot Shop D1, and `SHOP_POOL_01..03` | **READY** (see `M03_PORTABLE_ACCOUNT_SETUP.md`) |
+| 5. Google OAuth | Web Client ID (`*.apps.googleusercontent.com`) + authorized Admin/Owner HTTPS origins | **READY** |
+| 6. Admin & Owner Workers deploy | Strict-CSP `admin` Control Center (`dist-admin/`) + `shererp` Owner ERP (`dist-owner/`) + `HISABIQ_DEPLOY_CONFIG_JSON` | **READY** (`--apply` + `--export-builds-config`) |
+| 7. First Super Admin & Team RBAC | One-time `PLATFORM_BOOTSTRAP_CODE` + Google + TOTP MFA; optional M14-W7/M17 custom roles (`PLATFORM_STAFF_TOTP_KEK`) | **READY** |
+| 8. Multi-shop onboarding & verification | Provision businesses directly from `/control` (bundled Shop D1 bootstrap SQL, zero per-tenant CLI) | **READY** |
+| 9. `#699` P6 Closure Drill | Execute the zero-code-edit rehearsal on a **second, empty Cloudflare account** and post redacted evidence on `#699` | **READY TO EXECUTE** (see `M03_P6_PORTABLE_INSTALL_DRILL_GUIDE.md`) |
+
+---
+
+## Historical Manual Preparation Reference (20 November 2026 Baseline)
+
+> The sections below preserve the original `20 November 2026` manual P0/P1 walkthrough (labels `SAFE NOW`, `CONTROLLED CLOUD SETUP`, `STOP / RELEASE GATE` reflect that historical checkpoint). For live deployments on `main`, use `npm run setup:account` per [`M03_PORTABLE_ACCOUNT_SETUP.md`](../runbooks/M03_PORTABLE_ACCOUNT_SETUP.md).
 
 ## Part A — Prepare the new installation
 
