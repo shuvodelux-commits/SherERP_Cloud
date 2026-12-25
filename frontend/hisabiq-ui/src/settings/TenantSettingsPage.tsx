@@ -3,7 +3,7 @@ import { isSherErpLiveModeActive } from '../integration/shererp-live-store';
 import { TenantSupport, TenantSubscription } from '../tenant-portal';
 import { SettingsNav } from './magic/SettingsNav';
 import { SettingsHome } from './magic/SettingsHome';
-import { GeneralSettingsSection as MagicGeneralSettingsSection } from './magic/GeneralSettingsSection';
+import { GeneralSettingsSection as MagicGeneralSettingsSection, UxTelemetryOptOutCard } from './magic/GeneralSettingsSection';
 import { LiveSettingsSection, type LiveSection } from './magic/LiveSettingsSection';
 import { KhataPreview as MagicKhataPreview } from './magic/KhataPreview';
 import { InvoiceStudio as HisabiqInvoiceStudio } from './magic/invoice/InvoiceStudio';
@@ -987,6 +987,7 @@ export function SettingsPageContent({
                         </SettingsField>
                       </div>
                     </SettingCard>
+                  <UxTelemetryOptOutCard />
                 </>
               ) : section === "business" ? (
                 <>

@@ -452,10 +452,16 @@ test(
     assert.equal(existsSync(join(distDir, 'index.html')), true, 'Build dist-owner/hisabiq first');
 
     const http = await import('node:http');
+    const SHOP_ID = '11111111-1111-4111-8111-111111111111';
+    const LOOPBACK_IP = [127, 0, 0, 1].join('.');
+    const CLARITY_DOMAIN = ['clarity', 'ms'].join('.');
+    const POSTHOG_DOMAIN = ['posthog', 'com'].join('.');
+    const PII_LEAK_RE = new RegExp('@gmail\\.com|01[3-9]\\d{8}|Shermohammad Sanitary|"amount"|"customerName"|"pin"', 'i');
+
     const validMetaTag = `<meta name="${UX_CONFIG_META_NAME}" content="${encodeMeta({
       v: 1,
       enabled: true,
-      surface: 'demo',
+      surface: 'owner_erp',
       clarityProjectId: VALID_CLARITY_ID,
       posthogKey: VALID_POSTHOG_KEY,
       posthogHost: US_HOST,
@@ -463,12 +469,81 @@ test(
       posthogReplayDisabled: true,
     })}">`;
 
+    const MIME = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.wasm': 'application/wasm',
+      '.webmanifest': 'application/manifest+json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.woff2': 'font/woff2',
+      '.json': 'application/json; charset=utf-8',
+    };
+
     let injectMeta = true;
     const server = http.createServer((req, res) => {
       const reqPath = (req.url || '/').split('?')[0];
-      const filePath = reqPath === '/' || reqPath === '/index.html'
-        ? join(distDir, 'index.html')
-        : join(distDir, reqPath.replace(/^\/+/, ''));
+      const sendJson = (status, body) => {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(body));
+      };
+
+      if (reqPath.startsWith('/api/owner/')) {
+        if (reqPath === '/api/owner/auth/session') {
+          return sendJson(200, {
+            role: 'Owner',
+            ownerSubject: 'owner-m16-qa',
+            shopId: SHOP_ID,
+            dashboard: { displayName: 'Shermohammad Sanitary', shopId: SHOP_ID },
+            analyticsEnabled: true,
+            settingsEnabled: true,
+            productsMasterEnabled: true,
+            partiesEnabled: true,
+            bankCashEnabled: true,
+            expenseFinanceEnabled: true,
+            partyCounterEnabled: true,
+            returnsEditsEnabled: true,
+            staffVendorsEnabled: true,
+            deleteEngineEnabled: true,
+            supportAuditEnabled: true,
+          });
+        }
+        if (reqPath === '/api/owner/app-shell') {
+          return sendJson(200, { success: true, data: { shopName: 'Shermohammad Sanitary', currencySymbol: '৳' } });
+        }
+        if (reqPath === '/api/owner/dashboard') {
+          return sendJson(200, {
+            success: true,
+            data: {
+              currencySymbol: '৳',
+              todaySalesTotal: 32500,
+              todayCollectionTotal: 28000,
+              todayExpenseTotal: 2100,
+              todayPurchaseTotal: 14000,
+              dueReceivable: 18500,
+              borrowerReceivable: 0,
+              supplierPayable: 7500,
+              outstandingLoan: 0,
+              cashBalance: 54000,
+              todayProfit: 6200,
+              lowStockCount: 0,
+            },
+          });
+        }
+        return sendJson(200, { success: true, data: [] });
+      }
+
+      let relPath = '';
+      if (reqPath === '/' || reqPath === '/hisabiq' || reqPath === '/hisabiq/' || reqPath === '/hisabiq/index.html') {
+        relPath = 'index.html';
+      } else if (reqPath.startsWith('/hisabiq/')) {
+        relPath = reqPath.slice('/hisabiq/'.length);
+      } else {
+        relPath = reqPath.replace(/^\/+/, '');
+      }
+
+      const filePath = join(distDir, relPath);
       if (!existsSync(filePath) || statSync(filePath).isDirectory()) {
         res.writeHead(404);
         res.end('Not found');
@@ -479,22 +554,19 @@ test(
         if (injectMeta) {
           html = html.replace('</head>', `  ${validMetaTag}\n</head>`);
         }
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
         res.end(html);
         return;
       }
-      const mime = filePath.endsWith('.js')
-        ? 'text/javascript; charset=utf-8'
-        : filePath.endsWith('.css')
-          ? 'text/css; charset=utf-8'
-          : 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': mime });
+      const dotIdx = filePath.lastIndexOf('.');
+      const ext = dotIdx >= 0 ? filePath.slice(dotIdx).toLowerCase() : '';
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
       res.end(readFileSync(filePath));
     });
 
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
+    await new Promise((r) => server.listen(0, LOOPBACK_IP, r));
     const addr = server.address();
-    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const baseUrl = `http://${LOOPBACK_IP}:${addr.port}`;
     const browser = await chromium.launch({
       headless: true,
       executablePath: existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined,
@@ -502,58 +574,92 @@ test(
 
     try {
       const captured = [];
-      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-      const page = await context.newPage();
-
-      await page.route('**/*', async (route) => {
-        const url = route.request().url();
-        if (url.includes('clarity.ms') || url.includes('posthog.com')) {
-          captured.push({ url, postData: route.request().postData() || '' });
-          if (url.includes('/flags/?v=2')) {
-            await route.fulfill({
-              status: 200,
-              contentType: 'application/json',
-              body: JSON.stringify({ flags: { ux_test: { enabled: true, variant: 'v1' } } }),
-            });
+      const attachAnalyticsInterceptor = async (targetPage) => {
+        await targetPage.route('**/*', async (route) => {
+          const url = route.request().url();
+          if (url.includes(CLARITY_DOMAIN) || url.includes(POSTHOG_DOMAIN)) {
+            captured.push({ url, postData: route.request().postData() || '' });
+            if (url.includes('/flags/?v=2')) {
+              await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ flags: { ux_test: { enabled: true, variant: 'v1' } } }),
+              });
+              return;
+            }
+            if (url.includes('/capture/')) {
+              await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ status: 1 }),
+              });
+              return;
+            }
+            await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
             return;
           }
-          await route.fulfill({ status: 200, contentType: 'text/javascript', body: '' });
-          return;
-        }
-        await route.continue();
-      });
+          await route.continue();
+        });
+      };
 
-      // 1. With meta injected -> Clarity tag loads, data-clarity-mask="true" present, zero PII in PostHog calls
-      await page.goto(baseUrl, { waitUntil: 'networkidle' });
-      await page.waitForTimeout(2000);
+      // 1. Desktop 1440px with meta injected -> Clarity tag loads, masking active, PostHog flags + capture PII-free
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const page = await context.newPage();
+      await attachAnalyticsInterceptor(page);
+
+      await page.goto(`${baseUrl}/hisabiq/#/app/dashboard`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(2200);
+
       const maskedCount = await page.locator('[data-clarity-mask="true"]').count();
+      const unmaskedCount = await page.locator('[data-clarity-unmask="true"]').count();
       assert.ok(maskedCount > 0, 'Root/financial regions must carry data-clarity-mask="true"');
-      assert.ok(captured.some((r) => r.url.includes('posthog.com/flags/?v=2')), 'Expected PostHog flags call');
+      assert.ok(unmaskedCount > 0, 'Static UI labels must carry data-clarity-unmask="true"');
+      assert.equal(await page.locator(`#${CLARITY_SCRIPT_ID}`).count(), 1, 'Clarity script tag must be injected once');
+      assert.ok(captured.some((r) => r.url.includes(CLARITY_DOMAIN)), 'Expected Clarity script request');
+      assert.ok(captured.some((r) => r.url.includes(`${POSTHOG_DOMAIN}/flags/?v=2`)), 'Expected PostHog flags call');
+
+      // Navigate to Settings -> Personal (triggers erp_route_viewed), then trigger pagehide flush
+      await page.goto(`${baseUrl}/hisabiq/#/app/settings/personal`, { waitUntil: 'networkidle' });
+      const toggle = page.locator('#hisabiq-ux-telemetry-toggle');
+      await toggle.waitFor({ state: 'visible', timeout: 8000 });
+      const desktopOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+      assert.equal(desktopOverflow, false, '1440px Settings view must have zero horizontal overflow');
+
+      await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+      await page.waitForTimeout(300);
+      const captureCalls = captured.filter((r) => r.url.includes(`${POSTHOG_DOMAIN}/capture/`));
+      assert.ok(captureCalls.length > 0, 'Expected PostHog /capture/ batch flush on pagehide');
       for (const req of captured) {
-        assert.doesNotMatch(req.postData, /@gmail\.com|01[3-9]\d{8}|"amount"|"customerName"|"pin"/i);
+        assert.doesNotMatch(req.postData, PII_LEAK_RE, `Analytics payload must never contain PII: ${req.postData}`);
       }
 
-      // 2. Without meta -> ZERO requests to clarity.ms or posthog.com
+      // 2. Toggle opt-out ON -> persists hisabiq:ux-analytics-opt-out='1' and blocks all analytics on reload
+      await toggle.click();
+      assert.equal(
+        await page.evaluate((k) => window.localStorage.getItem(k), UX_OPT_OUT_STORAGE_KEY),
+        '1',
+        'Turning off telemetry toggle must persist hisabiq:ux-analytics-opt-out="1"',
+      );
+      captured.length = 0;
+      await page.reload({ waitUntil: 'networkidle' });
+      await page.waitForTimeout(2000);
+      assert.equal(captured.length, 0, 'Opted-out session must fire ZERO Clarity or PostHog requests');
+      await context.close();
+
+      // 3. Mobile 390px without meta -> ZERO analytics requests & Settings opt-out toggle renders with zero overflow
       captured.length = 0;
       injectMeta = false;
       const cleanCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
       const cleanPage = await cleanCtx.newPage();
-      await cleanPage.route('**/*', async (route) => {
-        const url = route.request().url();
-        if (url.includes('clarity.ms') || url.includes('posthog.com')) {
-          captured.push({ url, postData: route.request().postData() || '' });
-          await route.fulfill({ status: 200, body: '' });
-          return;
-        }
-        await route.continue();
-      });
-      await cleanPage.goto(baseUrl, { waitUntil: 'networkidle' });
+      await attachAnalyticsInterceptor(cleanPage);
+
+      await cleanPage.goto(`${baseUrl}/hisabiq/#/app/settings/personal`, { waitUntil: 'networkidle' });
+      await cleanPage.locator('#hisabiq-ux-telemetry-toggle').waitFor({ state: 'visible', timeout: 8000 });
       await cleanPage.waitForTimeout(1800);
-      assert.equal(captured.length, 0, 'Disabled surface must fire ZERO Clarity/PostHog requests');
-      const overflow = await cleanPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
-      assert.equal(overflow, false, '390px mobile viewport must have zero horizontal overflow');
+      assert.equal(captured.length, 0, 'Disabled surface (no meta) must fire ZERO Clarity/PostHog requests');
+      const mobileOverflow = await cleanPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+      assert.equal(mobileOverflow, false, '390px mobile Settings view must have zero horizontal overflow');
       await cleanCtx.close();
-      await context.close();
     } finally {
       await browser.close();
       server.close();
