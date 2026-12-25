@@ -168,48 +168,47 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
  if(!quote)return null;
  const status=quoteDisplayStatus(quote);
  const printQuotationDocument=(paperOverride:'A4'|'80 mm'|'58 mm'='A4')=>{
-  const view=window.open('','_blank');
-  if(!view){toast.error(ql('Allow the print popup and try again.'));return;}
-  view.opener=null;
   const sub=quoteSubtotal(quote);
   const tot=quoteTotal(quote);
-  void import('../components/brand/printReceipt').then(({printReceipt})=>printReceipt({
-   language,
-   documentTitle:{en:'Quotation',bn:'মূল্য প্রস্তাব'},
-   invoice:quote.number,
-   dateTime:`${quote.date} · Valid: ${quote.validUntil}`,
-   customer:quote.customerName,
-   customerPhone:quote.customerPhone,
-   lines:quote.lines.map(l=>({name:l.name,qty:l.tileSnapshot?`${l.tileSnapshot.displaySqft} Sqft`: `${l.quantity} ${l.unit}`,price:l.tileSnapshot?l.tileSnapshot.unitRate:l.price,total:quoteLineTotal(l),tileSnapshot:l.tileSnapshot})),
-   subtotal:sub,
-   discount:quote.discount,
-   rounding:0,
-   total:tot,
-   paid:0,
-   due:tot,
-   method:'Quotation',
-   branding:{
-    name:biz.name,
-    nameBn:biz.nameBn,
-    address:biz.address,
-    phone:biz.phone,
-    logo:safeLogo,
-    showLogo:tenantState.sections.invoices.showLogo && Boolean(safeLogo),
-    footer:quote.note || tenantState.sections.invoices.footer,
-    design:{
-     ...structuredClone(tenantState.sections.invoices.design),
-     paper:paperOverride,
+  void import('../components/brand/printReceipt').then(({printReceipt})=>{
+   const ok=printReceipt({
+    language,
+    documentTitle:{en:'Quotation',bn:'মূল্য প্রস্তাব'},
+    invoice:quote.number,
+    dateTime:`${quote.date} · Valid: ${quote.validUntil}`,
+    customer:quote.customerName,
+    customerPhone:quote.customerPhone,
+    lines:quote.lines.map(l=>({name:l.name,qty:l.tileSnapshot?`${l.tileSnapshot.displaySqft} Sqft`: `${l.quantity} ${l.unit}`,price:l.tileSnapshot?l.tileSnapshot.unitRate:l.price,total:quoteLineTotal(l),tileSnapshot:l.tileSnapshot})),
+    subtotal:sub,
+    discount:quote.discount,
+    rounding:0,
+    total:tot,
+    paid:0,
+    due:tot,
+    method:'Quotation',
+    branding:{
+     name:biz.name,
+     nameBn:biz.nameBn,
+     address:biz.address,
+     phone:biz.phone,
+     logo:safeLogo,
      showLogo:tenantState.sections.invoices.showLogo && Boolean(safeLogo),
-     showPayments:false,
-     showDue:false,
-     note:quote.note,
+     footer:quote.note || tenantState.sections.invoices.footer,
+     design:{
+      ...structuredClone(tenantState.sections.invoices.design),
+      paper:paperOverride,
+      showLogo:tenantState.sections.invoices.showLogo && Boolean(safeLogo),
+      showPayments:false,
+      showDue:false,
+      note:quote.note,
+     },
     },
-   },
-  },view,{liveMode,paperOverride})).catch(()=>{view.close();toast.error(ql('Could not open the print document. Try again.'));});
+   },undefined,{liveMode,paperOverride});
+   if(!ok)toast.error(ql('Could not open the print document. Try again.'));
+  }).catch(()=>{toast.error(ql('Could not open the print document. Try again.'));});
  };
  return <Dialog open={true} onOpenChange={value=>!value&&onClose()}>
   <DialogContent role="dialog" aria-label={'Quotation '+quote.number} className="sales-mobile-dialog max-h-[94vh] w-[calc(100vw-1rem)] overflow-y-auto sm:max-w-3xl">
-   <style>{'@media print { body * { visibility:hidden !important } #quotation-print, #quotation-print * {visibility:visible !important} #quotation-print {position:absolute !important;inset:0; width:100%;background:white;color:black;padding:24px} }'}</style>
    <DialogHeader>
     <DialogTitle>{quote.number} <StatusBadge tone={statusTone[status]}>{ql(status)}</StatusBadge></DialogTitle>
     <DialogDescription>{liveMode?ql('Price estimate — does not reserve stock or post to ledger until converted.'):ql('Quotation preview only — not an invoice or payment request.')}</DialogDescription>
@@ -244,7 +243,7 @@ function QuotationDetail({quote,onClose,onEdit,onDuplicate,onTransition,onDelete
     <p className="text-[11px] text-ink-500">{ql("Quotation only. No stock reservation or financial posting.")}</p>
    </div>
    <div className="flex flex-wrap gap-2">
-    <Button variant="outline" size="sm" onClick={()=>liveMode?printQuotationDocument('A4'):window.print()}><Printer className="size-4"/> {ql("Print")}</Button>
+    <Button variant="outline" size="sm" onClick={()=>printQuotationDocument('A4')}><Printer className="size-4"/> {ql("Print")}</Button>
     <Button variant="outline" size="sm" onClick={()=>onDuplicate(quote)}><Copy className="size-4"/> {ql("Duplicate")}</Button>
     {quote.status!=='Declined'&&<Button variant="outline" size="sm" onClick={()=>onEdit(quote)}><Pencil className="size-4"/> {ql("Revise")}</Button>}
     {quote.status==='Draft'&&<Button size="sm" onClick={()=>onTransition(quote,'Sent')}><Send className="size-4"/> {ql("Mark sent")}</Button>}

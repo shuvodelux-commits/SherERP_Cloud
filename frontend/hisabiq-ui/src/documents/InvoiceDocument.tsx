@@ -128,6 +128,7 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
       padOffset={d.topOffset}
       footer={d.footer || p.branding?.footer}
       invoice={invoice}
+      printMode={p.printMode}
     />
   );
 }
