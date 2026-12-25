@@ -1483,6 +1483,270 @@ export async function upsertSaasCatalogItem(
   return { status: 'invalid', message: 'entity must be plan, addon, or offer.' };
 }
 
+const PROTECTED_SYSTEM_PLANS: ReadonlySet<string> = new Set(['FREE', 'PRO']);
+
+/** 6b. Safely delete an unused Plan, Addon, or Offer from the SaaS Catalog (atomic + audited). */
+export async function deleteSaasCatalogItem(
+  db: D1DatabaseLike | null | undefined,
+  sessionToken: unknown,
+  input: Record<string, unknown> = {},
+): Promise<Record<string, unknown>> {
+  if (typeof db?.prepare !== 'function' || typeof db?.batch !== 'function') {
+    return { status: 'unavailable' };
+  }
+  const admin = await requirePlatformSaasAdmin(db, sessionToken);
+  if (!admin) return { status: 'denied' };
+
+  const ts = parseTimestampMs(input.nowMs) ?? Date.now();
+  const entity = typeof input.entity === 'string' ? input.entity.trim().toLowerCase() : '';
+  const code = typeof input.code === 'string' ? input.code.trim().toUpperCase() : '';
+  const h = admin.sessionHash;
+  const auditId = crypto.randomUUID();
+
+  if (entity === 'plan') {
+    if (!PLAN_CODE_RE.test(code)) {
+      return { status: 'invalid', message: 'Valid plan code is required.' };
+    }
+    if (PROTECTED_SYSTEM_PLANS.has(code)) {
+      return {
+        status: 'conflict',
+        code: 'SYSTEM_PLAN_PROTECTED',
+        message: `System plan ${code} cannot be permanently deleted. Edit or archive it instead.`,
+      };
+    }
+    const existing = await db
+      .prepare('SELECT id, code, name, price_minor, status FROM saas_plans WHERE code = ? LIMIT 1')
+      .bind(code)
+      .first<PlanRow>();
+    if (!existing) {
+      return { status: 'not-found', message: `Plan ${code} not found.` };
+    }
+    const subCountRow = await db
+      .prepare('SELECT COUNT(*) AS n FROM saas_subscriptions WHERE plan_code = ?')
+      .bind(code)
+      .first<CountRow>();
+    const subCount = Number(subCountRow?.n ?? 0);
+    if (subCount > 0) {
+      return {
+        status: 'conflict',
+        code: 'PLAN_IN_USE',
+        message: `Cannot delete plan ${code} while ${subCount} subscription(s) use it. Archive it instead.`,
+      };
+    }
+    const pendingInvRow = await db
+      .prepare("SELECT COUNT(*) AS n FROM saas_invoices WHERE plan_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING')")
+      .bind(code)
+      .first<CountRow>();
+    const pendingInvCount = Number(pendingInvRow?.n ?? 0);
+    if (pendingInvCount > 0) {
+      return {
+        status: 'conflict',
+        code: 'CATALOG_ITEM_HAS_PENDING_INVOICES',
+        message: `Cannot delete plan ${code} while ${pendingInvCount} pending invoice(s) reference it. Archive it instead.`,
+      };
+    }
+
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await db.batch<D1QueryResultLike>([
+        db
+          .prepare(`
+            INSERT INTO saas_audit_log(
+              id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+            )
+            SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_PLAN_DELETE', 'PLAN', ?, ?, ? ${admin.fromSql}
+              AND EXISTS(SELECT 1 FROM saas_plans WHERE code = ? AND code NOT IN ('FREE', 'PRO'))
+              AND NOT EXISTS(SELECT 1 FROM saas_subscriptions WHERE plan_code = ?)
+              AND NOT EXISTS(SELECT 1 FROM saas_invoices WHERE plan_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING'))
+            RETURNING id
+          `)
+          .bind(
+            auditId,
+            code,
+            JSON.stringify({ code, name: existing.name, priceMinor: Number(existing.price_minor), previousStatus: existing.status }),
+            ts,
+            h,
+            code,
+            code,
+            code,
+          ),
+        db
+          .prepare(`
+            DELETE FROM saas_plans
+            WHERE code = ?
+              AND code NOT IN ('FREE', 'PRO')
+              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+            RETURNING code
+          `)
+          .bind(code, auditId),
+      ]);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/FOREIGN KEY constraint failed/i.test(msg)) {
+        return {
+          status: 'conflict',
+          code: 'PLAN_IN_USE',
+          message: `Cannot delete plan ${code} while subscriptions reference it. Archive it instead.`,
+        };
+      }
+      throw err;
+    }
+
+    if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
+      const stillAdmin = await requirePlatformSaasAdmin(db, sessionToken);
+      if (!stillAdmin) return { status: 'denied' };
+      return {
+        status: 'conflict',
+        code: 'PLAN_IN_USE',
+        message: `Plan ${code} could not be deleted (in use, pending invoices, or already removed).`,
+      };
+    }
+    return { status: 'ok', entity: 'plan', code, deleted: true, auditId };
+  }
+
+  if (entity === 'addon') {
+    if (!CATALOG_CODE_RE.test(code)) {
+      return { status: 'invalid', message: 'Valid add-on code is required.' };
+    }
+    const existing = await db
+      .prepare('SELECT id, code, name, kind, price_minor, status FROM saas_addons WHERE code = ? LIMIT 1')
+      .bind(code)
+      .first<AddonRow>();
+    if (!existing) {
+      return { status: 'not-found', message: `Add-on ${code} not found.` };
+    }
+    const pendingInvRow = await db
+      .prepare("SELECT COUNT(*) AS n FROM saas_invoices WHERE addon_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING')")
+      .bind(code)
+      .first<CountRow>();
+    const pendingInvCount = Number(pendingInvRow?.n ?? 0);
+    if (pendingInvCount > 0) {
+      return {
+        status: 'conflict',
+        code: 'CATALOG_ITEM_HAS_PENDING_INVOICES',
+        message: `Cannot delete add-on ${code} while ${pendingInvCount} pending invoice(s) reference it. Archive it instead.`,
+      };
+    }
+
+    const results = await db.batch<D1QueryResultLike>([
+      db
+        .prepare(`
+          INSERT INTO saas_audit_log(
+            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+          )
+          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_ADDON_DELETE', 'ADDON', ?, ?, ? ${admin.fromSql}
+            AND EXISTS(SELECT 1 FROM saas_addons WHERE code = ?)
+            AND NOT EXISTS(SELECT 1 FROM saas_invoices WHERE addon_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING'))
+          RETURNING id
+        `)
+        .bind(
+          auditId,
+          code,
+          JSON.stringify({ code, name: existing.name, kind: existing.kind, priceMinor: Number(existing.price_minor), previousStatus: existing.status }),
+          ts,
+          h,
+          code,
+          code,
+        ),
+      db
+        .prepare(`
+          DELETE FROM saas_addons
+          WHERE code = ?
+            AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+          RETURNING code
+        `)
+        .bind(code, auditId),
+    ]);
+
+    if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
+      const stillAdmin = await requirePlatformSaasAdmin(db, sessionToken);
+      if (!stillAdmin) return { status: 'denied' };
+      return {
+        status: 'conflict',
+        code: 'CATALOG_ITEM_HAS_PENDING_INVOICES',
+        message: `Add-on ${code} could not be deleted (pending invoices or already removed).`,
+      };
+    }
+    return { status: 'ok', entity: 'addon', code, deleted: true, auditId };
+  }
+
+  if (entity === 'offer') {
+    if (!CATALOG_CODE_RE.test(code)) {
+      return { status: 'invalid', message: 'Valid offer code is required.' };
+    }
+    const existing = await db
+      .prepare('SELECT id, code, name, discount_type, discount_value, redemptions_count, status FROM saas_offers WHERE code = ? LIMIT 1')
+      .bind(code)
+      .first<OfferRow>();
+    if (!existing) {
+      return { status: 'not-found', message: `Offer ${code} not found.` };
+    }
+    if (Number(existing.redemptions_count ?? 0) > 0) {
+      return {
+        status: 'conflict',
+        code: 'OFFER_IN_USE',
+        message: `Cannot delete offer ${code} because it has ${Number(existing.redemptions_count)} redemption(s). Pause or end it instead.`,
+      };
+    }
+    const pendingInvRow = await db
+      .prepare("SELECT COUNT(*) AS n FROM saas_invoices WHERE offer_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING')")
+      .bind(code)
+      .first<CountRow>();
+    const pendingInvCount = Number(pendingInvRow?.n ?? 0);
+    if (pendingInvCount > 0) {
+      return {
+        status: 'conflict',
+        code: 'CATALOG_ITEM_HAS_PENDING_INVOICES',
+        message: `Cannot delete offer ${code} while ${pendingInvCount} pending invoice(s) reference it. Pause or end it instead.`,
+      };
+    }
+
+    const results = await db.batch<D1QueryResultLike>([
+      db
+        .prepare(`
+          INSERT INTO saas_audit_log(
+            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+          )
+          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_OFFER_DELETE', 'OFFER', ?, ?, ? ${admin.fromSql}
+            AND EXISTS(SELECT 1 FROM saas_offers WHERE code = ? AND redemptions_count = 0)
+            AND NOT EXISTS(SELECT 1 FROM saas_invoices WHERE offer_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING'))
+          RETURNING id
+        `)
+        .bind(
+          auditId,
+          code,
+          JSON.stringify({ code, name: existing.name, discountType: existing.discount_type, discountValue: Number(existing.discount_value), previousStatus: existing.status }),
+          ts,
+          h,
+          code,
+          code,
+        ),
+      db
+        .prepare(`
+          DELETE FROM saas_offers
+          WHERE code = ?
+            AND redemptions_count = 0
+            AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+          RETURNING code
+        `)
+        .bind(code, auditId),
+    ]);
+
+    if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
+      const stillAdmin = await requirePlatformSaasAdmin(db, sessionToken);
+      if (!stillAdmin) return { status: 'denied' };
+      return {
+        status: 'conflict',
+        code: 'OFFER_IN_USE',
+        message: `Offer ${code} could not be deleted (in use, pending invoices, or already removed).`,
+      };
+    }
+    return { status: 'ok', entity: 'offer', code, deleted: true, auditId };
+  }
+
+  return { status: 'invalid', message: 'entity must be plan, addon, or offer.' };
+}
+
 /** 7. List SaaS Invoices. */
 export async function listSaasInvoices(
   db: D1DatabaseLike | null | undefined,

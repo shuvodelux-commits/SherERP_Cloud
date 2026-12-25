@@ -25,6 +25,7 @@ import {
   adjustSaasSmsCredits,
   createSaasInvoice,
   createSaasRefund,
+  deleteSaasCatalogItem,
   getSaasInbox,
   getSaasReportsSummary,
   getSaasSettings,
@@ -58,6 +59,7 @@ export const PLATFORM_SAAS_ROUTES: readonly string[] = Object.freeze([
   '/api/platform/saas/subscriptions/update',
   '/api/platform/saas/catalog/list',
   '/api/platform/saas/catalog/upsert',
+  '/api/platform/saas/catalog/delete',
   '/api/platform/saas/invoices/list',
   '/api/platform/saas/invoices/create',
   '/api/platform/saas/payments/list',
@@ -275,6 +277,20 @@ export function registerPlatformSaasRoutes(
       validToMs: body.validToMs,
       maxRedemptions: body.maxRedemptions,
       status: body.status,
+      nowMs: Date.now(),
+    });
+    return respond(c, res);
+  });
+
+  app.post('/api/platform/saas/catalog/delete', limitIngress, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const auth = await authorize(c, 'catalog.manage');
+    if (!auth.ok) return auth.res;
+    const body = await readJson(c);
+    if (!body) return c.json({ error: 'Invalid JSON request' }, 400);
+    const res = await deleteSaasCatalogItem(c.env?.CONTROL_DB, auth.tokenArg, {
+      entity: body.entity,
+      code: body.code,
       nowMs: Date.now(),
     });
     return respond(c, res);

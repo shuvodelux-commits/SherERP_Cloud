@@ -175,6 +175,14 @@ function createMockState() {
         updatedAtMs: NOW - 1800_000,
       },
     ],
+    catalogPlans: [
+      { id: 'plan-free', code: 'FREE', name: 'Free', priceMinor: 0, maxShops: 1, maxUsers: 1, features: ['reports.sales_summary'], status: 'ACTIVE', createdAtMs: NOW, updatedAtMs: NOW },
+      { id: 'plan-pro', code: 'PRO', name: 'Pro', priceMinor: 49900, maxShops: 2, maxUsers: 10, features: ['invoices.premium', 'reports.profit'], status: 'ACTIVE', createdAtMs: NOW, updatedAtMs: NOW },
+    ],
+    catalogAddons: [
+      { id: 'addon-sms-500', code: 'SMS_500', name: 'SMS Pack 500', kind: 'SMS_PACK', priceMinor: 25000, payload: { credits: 500 }, status: 'ACTIVE', createdAtMs: NOW, updatedAtMs: NOW },
+    ],
+    catalogOffers: [],
     supportRequests: [
       {
         requestId: 'sreq-001',
@@ -424,13 +432,62 @@ function startMockControlServer(state) {
         case '/api/platform/saas/catalog/list':
           return json(200, {
             status: 'ok',
-            plans: [
-              { id: 'p1', code: 'FREE', name: 'Free', priceMinor: 0, maxShops: 1, maxUsers: 1, features: ['reports.sales_summary'], status: 'ACTIVE', createdAtMs: NOW, updatedAtMs: NOW },
-              { id: 'p2', code: 'PRO', name: 'Pro', priceMinor: 49900, maxShops: 2, maxUsers: 10, features: ['invoices.premium', 'reports.profit'], status: 'ACTIVE', createdAtMs: NOW, updatedAtMs: NOW },
-            ],
-            addons: [],
-            offers: [],
+            plans: state.catalogPlans,
+            addons: state.catalogAddons,
+            offers: state.catalogOffers,
           });
+        case '/api/platform/saas/catalog/upsert': {
+          const ent = String(body.entity || '').toLowerCase();
+          const code = String(body.code || '').toUpperCase();
+          if (ent === 'plan') {
+            const item = {
+              id: `plan-${code.toLowerCase()}`,
+              code,
+              name: String(body.name || code),
+              priceMinor: Number(body.priceMinor || 0),
+              maxShops: Number(body.maxShops || 1),
+              maxUsers: Number(body.maxUsers || 1),
+              features: Array.isArray(body.features) ? body.features : [],
+              status: body.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
+              createdAtMs: NOW,
+              updatedAtMs: Date.now(),
+            };
+            const idx = state.catalogPlans.findIndex((p) => p.code === code);
+            if (idx >= 0) state.catalogPlans[idx] = item;
+            else state.catalogPlans.push(item);
+            return json(200, { status: 'ok', entity: 'plan', item });
+          }
+          if (ent === 'addon') {
+            const item = {
+              id: `addon-${code.toLowerCase()}`,
+              code,
+              name: String(body.name || code),
+              kind: String(body.kind || 'SMS_PACK'),
+              priceMinor: Number(body.priceMinor || 0),
+              payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
+              status: body.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
+              createdAtMs: NOW,
+              updatedAtMs: Date.now(),
+            };
+            const idx = state.catalogAddons.findIndex((a) => a.code === code);
+            if (idx >= 0) state.catalogAddons[idx] = item;
+            else state.catalogAddons.push(item);
+            return json(200, { status: 'ok', entity: 'addon', item });
+          }
+          return json(200, { status: 'ok', entity: ent, item: { id: `offer-${code.toLowerCase()}`, ...body, code } });
+        }
+        case '/api/platform/saas/catalog/delete': {
+          const ent = String(body.entity || '').toLowerCase();
+          const code = String(body.code || '').toUpperCase();
+          if (ent === 'plan') {
+            state.catalogPlans = state.catalogPlans.filter((p) => p.code !== code);
+          } else if (ent === 'addon') {
+            state.catalogAddons = state.catalogAddons.filter((a) => a.code !== code);
+          } else if (ent === 'offer') {
+            state.catalogOffers = state.catalogOffers.filter((o) => o.code !== code);
+          }
+          return json(200, { status: 'ok', entity: ent, code, deleted: true });
+        }
         case '/api/platform/saas/reports/summary':
           return json(200, {
             status: 'ok',
@@ -574,6 +631,65 @@ test('M14-W3 Playwright Chromium: hardened CSP zero-error render, live flows/mod
   // 7. Verify Team & Roles route (now live in M14-W7) renders cleanly without JS/CSP errors
   await page.click('a[href="#/saas/team"]');
   await page.waitForSelector('[data-team-roles-page]');
+
+  // 7b. Verify Plans & Add-ons Catalog Create, Edit, and Delete flows under hardened CSP
+  await page.click('a[href="#/saas/plans"]');
+  await page.waitForSelector('[data-catalog-page]');
+  await page.waitForSelector('[data-plan-row="PRO"]');
+
+  // Create new Plan
+  await page.click('button:has-text("New Plan")');
+  await page.waitForSelector('text=Create New Plan');
+  await page.fill('input[placeholder="BUSINESS_PRO"]', 'GROWTH');
+  await page.fill('input[placeholder="Business Pro"]', 'Growth Tier');
+  await page.click('button:has-text("Create Plan")');
+  await page.waitForSelector('[data-plan-row="GROWTH"]');
+  assert.ok(
+    state.apiCalls.some((c) => c.path === '/api/platform/saas/catalog/upsert' && c.body.entity === 'plan' && c.body.code === 'GROWTH'),
+    'Expected Plan create API call',
+  );
+
+  // Edit GROWTH Plan
+  await page.click('[data-plan-row="GROWTH"] button:has-text("Edit")');
+  await page.waitForSelector('text=Edit Plan · GROWTH');
+  await page.fill('input[placeholder="Business Pro"]', 'Growth Tier V2');
+  await page.click('button:has-text("Save Plan Changes")');
+  await page.waitForSelector('[data-plan-row="GROWTH"]:has-text("Growth Tier V2")');
+
+  // Delete GROWTH Plan
+  await page.click('[data-plan-row="GROWTH"] button:has-text("Delete")');
+  await page.waitForSelector('text=Remove Plan · GROWTH');
+  await page.click('button:has-text("Delete Permanently")');
+  await page.waitForSelector('[data-plan-row="GROWTH"]', { state: 'detached' });
+  assert.ok(
+    state.apiCalls.some((c) => c.path === '/api/platform/saas/catalog/delete' && c.body.entity === 'plan' && c.body.code === 'GROWTH'),
+    'Expected Plan delete API call',
+  );
+
+  // Switch to Add-ons tab -> Create, Edit, and Delete an Add-on
+  await page.click('button[role="tab"]:has-text("Add-ons")');
+  await page.waitForSelector('[data-addon-row="SMS_500"]');
+  await page.click('button:has-text("New Add-on")');
+  await page.waitForSelector('text=Create New Add-on');
+  await page.fill('input[placeholder="SMS_1000"]', 'SMS_1000');
+  await page.fill('input[placeholder="SMS Pack 1000"]', 'SMS Pack 1000');
+  await page.click('button:has-text("Create Add-on")');
+  await page.waitForSelector('[data-addon-row="SMS_1000"]');
+
+  await page.click('[data-addon-row="SMS_1000"] button:has-text("Edit")');
+  await page.waitForSelector('text=Edit Add-on · SMS_1000');
+  await page.fill('input[placeholder="SMS Pack 1000"]', 'SMS Pack 1000 Plus');
+  await page.click('button:has-text("Save Add-on Changes")');
+  await page.waitForSelector('[data-addon-row="SMS_1000"]:has-text("SMS Pack 1000 Plus")');
+
+  await page.click('[data-addon-row="SMS_1000"] button:has-text("Delete")');
+  await page.waitForSelector('text=Remove Add-on · SMS_1000');
+  await page.click('button:has-text("Delete Permanently")');
+  await page.waitForSelector('[data-addon-row="SMS_1000"]', { state: 'detached' });
+  assert.ok(
+    state.apiCalls.some((c) => c.path === '/api/platform/saas/catalog/delete' && c.body.entity === 'addon' && c.body.code === 'SMS_1000'),
+    'Expected Add-on delete API call',
+  );
 
   // 8. Responsive sweep across 1024 / 768 / 390 / 320px (Light + Dark) with strict zero-overflow check
   await page.click('a[href="#/saas/tenants"]');
