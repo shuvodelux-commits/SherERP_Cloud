@@ -1,5 +1,6 @@
-import {useState} from 'react';
+import {useRef,useState} from 'react';
 import {Download,Printer} from 'lucide-react';
+import {printElement} from '../../printing/printDocument';
 import {Button} from '../Button';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '../Dialog';
 import {taka} from '../../utils/currency';
@@ -18,8 +19,15 @@ export function VendorStatementDialog({open,onClose,party,state,range}:Props){
  const liveMode=isSherErpLiveModeActive();
  const biz=tenantState.sections.business;
  const safeLogo=sanitizePrintLogoUri(biz.logo);
+ const printRef=useRef<HTMLDivElement>(null);
  const [side,setSide]=useState<VendorSide>('payable');
  const statement=projectVendorStatement(state,party.id,side,range);
+ const handlePrint=()=>{
+  void printElement(printRef.current,{
+   pageCss:'@page{size:A4 portrait;margin:12mm}',
+   paper:'A4',
+  });
+ };
  const download=()=>{
   const csv=serializeVendorStatementCsv(statement,party.name);
   const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
@@ -40,7 +48,7 @@ export function VendorStatementDialog({open,onClose,party,state,range}:Props){
       role="tab" aria-selected={side===value} onClick={()=>setSide(value)}>
       {value==='payable'?text('You owe Vendor','ভেন্ডরকে দিতে হবে'):text('Vendor owes you','ভেন্ডরের কাছে পাবেন')}</Button>)}
    </div>
-   <div className="space-y-4 rounded-lg border border-border bg-card p-3 text-ink" id="vendor-statement-print">
+   <div ref={printRef} className="space-y-4 rounded-lg border border-border bg-card p-3 text-ink" id="vendor-statement-print">
     {liveMode && (
       <div className="flex items-center gap-3 border-b border-border pb-3">
         {safeLogo && <img src={safeLogo} alt="Business logo" className="size-10 object-contain" />}
@@ -89,7 +97,7 @@ export function VendorStatementDialog({open,onClose,party,state,range}:Props){
    <div className="flex justify-end gap-2">
     <Button size="sm" variant="outline" onClick={onClose}>{text("Close","বন্ধ করুন")}</Button>
     <Button size="sm" variant="outline" onClick={download}><Download className="size-4"/> {text("Export CSV","CSV নামান")}</Button>
-    <Button size="sm" onClick={()=>window.print()}><Printer className="size-4"/> {text("Print","প্রিন্ট করুন")}</Button>
+    <Button size="sm" data-vendor-statement-print-btn="" onClick={handlePrint}><Printer className="size-4"/> {text("Print","প্রিন্ট করুন")}</Button>
    </div>
   </DialogContent>
  </Dialog>;

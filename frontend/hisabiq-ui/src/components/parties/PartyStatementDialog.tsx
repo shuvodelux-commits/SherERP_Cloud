@@ -1,4 +1,6 @@
+import {useRef} from 'react';
 import {useTenantSettings} from '../../settings/TenantSettingsProvider';
+import {printElement} from '../../printing/printDocument';
 import {outputProfileDefaults} from '../../documents/outputProfile';
 import {sanitizePrintLogoUri} from '../../documents/previewSettings';
 import {isSherErpLiveModeActive} from '../../integration/shererp-live-store.ts';
@@ -39,37 +41,24 @@ export function PartyStatementDialog({open,onClose,party,statement}:Props){
     a.download='party-ledger-'+party.id+'-'+(statement.from||'all')+'-'+(statement.to||businessToday())+'.csv';
     document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
   };
+  const printRef=useRef<HTMLDivElement>(null);
   const rows=statementPrintRows(statement);
+  const handlePrint=()=>{
+    void printElement(printRef.current,{
+      pageCss:`@page{size:A4 ${profile.orientation.toLowerCase()};margin:${profile.margin}mm}`,
+      paper:'A4',
+      lang:language==='Bangla'?'bn':'en',
+    });
+  };
   return <Dialog open={open} onOpenChange={value=>!value&&onClose()}>
     <DialogContent role="dialog" aria-modal="true" aria-label={text("Party ledger statement","পক্ষের হিসাবের বিবরণ")}
       data-party-statement-dialog="" className="max-h-[92vh] overflow-y-auto sm:max-w-4xl">
-      <style>{`@media print {
-        body:has([data-party-statement-dialog]) { overflow: visible !important; height: auto !important; }
-        body:has([data-party-statement-dialog]) > :not([data-party-statement-dialog]) { display: none !important; }
-        [data-party-statement-dialog] {
-          display: block !important; position: static !important; inset: auto !important;
-          width: 100% !important; max-width: none !important; height: auto !important; max-height: none !important;
-          transform: none !important; translate: none !important; scale: none !important;
-          overflow: visible !important; padding: 0 !important; border: 0 !important; box-shadow: none !important;
-        }
-        [data-party-statement-dialog] > :not(#party-statement-print):not(style) { display: none !important; }
-        [data-party-statement-dialog] #party-statement-print {
-          position: static !important; inset: auto !important; overflow: visible !important;
-          color: black !important; background: white !important;
-        }
-        [data-party-statement-dialog] #party-statement-print * { color: black !important; background: transparent !important; }
-        [data-party-statement-dialog] #party-statement-print .overflow-x-auto { overflow: visible !important; }
-        [data-party-statement-dialog] #party-statement-print table { min-width: 0 !important; }
-        [data-party-statement-dialog] #party-statement-print thead { display: table-header-group; }
-        [data-party-statement-dialog] #party-statement-print tr { break-inside: avoid; }
-      }`}</style>
       <DialogHeader>
         <DialogTitle>{text('Party ledger statement','পক্ষের হিসাবের বিবরণ')}</DialogTitle>
         <DialogDescription>{liveMode?text('Dated ledger statement ready to print or Save as PDF.','তারিখ অনুযায়ী হিসাব বিবরণী। প্রিন্ট বা পিডিএফ সেভ করুন।'):text('Clean dated statement. Print using your browser or Save as PDF; no backend posting.','তারিখ অনুযায়ী হিসাব। প্রিন্ট বা পিডিএফ সেভ করুন। আসল সার্ভারের খাতায় কোনো লেখা হবে না।')}</DialogDescription>
       </DialogHeader>
-      <div id="party-statement-print" className="party-statement-print min-w-0 max-w-full space-y-4 rounded-lg border border-border bg-card p-4 text-ink">
+      <div ref={printRef} id="party-statement-print" className="party-statement-print min-w-0 max-w-full space-y-4 rounded-lg border border-border bg-card p-4 text-ink">
         <div className="min-w-0 break-words border-b border-border pb-3">
-          <style>{`@page{size:A4 ${profile.orientation.toLowerCase()};margin:${profile.margin}mm}`}</style>
           {profile.showBusiness && (
             <div className="flex items-start gap-3">
               {state.sections.invoices.showLogo && safeLogo && (
@@ -123,7 +112,7 @@ export function PartyStatementDialog({open,onClose,party,statement}:Props){
       <div className="flex flex-wrap justify-end gap-2 party-statement-controls">
         <Button variant="outline" onClick={onClose}>{text('Close','বন্ধ করুন')}</Button>
         <Button variant="outline" onClick={download}><Download className="size-4"/> {text('Export CSV','CSV ডাউনলোড')}</Button>
-        <Button onClick={()=>window.print()}><Printer className="size-4"/> {text('Print','প্রিন্ট')}</Button>
+        <Button data-party-statement-print-btn="" onClick={handlePrint}><Printer className="size-4"/> {text('Print','প্রিন্ট')}</Button>
         <PartyWhatsAppShareButton
           statement={{
             businessName: liveMode ? (language === 'Bangla' ? (biz.nameBn || biz.name) : biz.name) : 'HisabIQ',

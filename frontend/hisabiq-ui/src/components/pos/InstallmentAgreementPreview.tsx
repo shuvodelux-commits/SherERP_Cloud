@@ -11,6 +11,7 @@ import type {InstallmentPaymentPreviewEvent} from '../../installments/collection
 import {projectInstallmentLifecycle,type InstallmentLifecycleEvent} from '../../installments/lifecycle';
 import {returnEligibility} from '../../installments/historicalLines';
 import {renderInstallmentLifecyclePrint} from '../../installments/printLifecycle';
+import {printHtmlDocument} from '../../printing/printDocument';
 import type {PreviewInstallmentAgreement} from '../../data/installmentPreviewStore';
 
 /** Source-derived read-only preview; receipt allocations never write to real ledger. */
@@ -27,10 +28,9 @@ export function InstallmentAgreementPreview({agreement,receipts=[],events=[],onR
   .map(e=>(e as Extract<InstallmentLifecycleEvent,{type:'receipt-reversal'}>).sourceReceiptId));
  const printPreview=()=>{
   const html=renderInstallmentLifecyclePrint(agreement,receipts,events,businessToday());
-  const popup=window.open('','_blank');
-  if(!popup){toast.error(text('Allow popups to print the agreement preview.','প্রিভিউ প্রিন্ট করতে পপআপ চালু করুন।'));return;}
-  popup.document.open();popup.document.write(html);popup.document.close();
-  popup.focus();popup.print();
+  void printHtmlDocument(html,{paper:'A4',lang:'en'}).then(ok=>{
+   if(!ok)toast.error(text('Could not open the print dialog. Try again.','প্রিন্ট ডায়ালগ খোলা যায়নি। আবার চেষ্টা করুন।'));
+  });
  };
  return <div className="mt-3 space-y-2">
    <details className="overflow-hidden rounded-xl border border-border bg-card">

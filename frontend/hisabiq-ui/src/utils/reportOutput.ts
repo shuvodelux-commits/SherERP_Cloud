@@ -4,6 +4,7 @@ import {getHydratedSherErpSettings, isSherErpLiveModeActive} from '../integratio
 import {documentHeading} from '../i18n/documentCopy.ts';
 import type {UiLanguage} from '../i18n/uiCopy';
 import {documentLabel,printDocumentLanguage} from '../i18n/documentCopy.ts';
+import {printHtmlDocument} from '../printing/printDocument.ts';
 
 export type Report={
  title:string;
@@ -45,11 +46,9 @@ export function reportCsv(headers:string[],rows:(string|number)[][]):string{
  const cell=(value:string|number)=>{let text=String(value);if(typeof value==='string'&&/^\s*[=+@-]/.test(text))text="'"+text;return '"'+text.replace(/"/g,'""')+'"';};
  return '\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\r\n');
 }
-/** An isolated print document avoids the Party statement's page-wide visibility rules. */
+/** Prints any report via the popup-free `#hisabiq-print-root` in-page engine. */
 export function printReport(report:Report):boolean{
- const preview=window.open('','_blank');
- if(!preview)return false;
- preview.opener=null;
+ if(typeof document==='undefined'||typeof window==='undefined')return false;
  const liveMode=report.liveMode??isSherErpLiveModeActive();
  const settings=readPreviewSettings();
  const hydrated=liveMode?getHydratedSherErpSettings():null;
@@ -68,8 +67,11 @@ export function printReport(report:Report):boolean{
   businessPhone,
   businessLogo,
  };
- preview.document.write(reportHtml(configured));preview.document.close();
- setTimeout(()=>{preview.focus();preview.print();},100);
+ const language=configured.profile?.language??configured.language??'English + Bangla';
+ void printHtmlDocument(reportHtml(configured),{
+  paper:'A4',
+  lang:printDocumentLanguage(language),
+ });
  return true;
 }
 export function downloadReport(filename:string,headers:string[],rows:(string|number)[][]):void{
