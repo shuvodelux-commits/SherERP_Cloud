@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Plus, RefreshCw } from 'lucide-react';
+import { Archive, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { adminToast as toast } from '../AdminToast';
 import { Badge, Button, Card, EmptyRow, Field, Input, Modal, PageTitle, Select, SummaryStrip, Tabs, Textarea, td, th } from '../AdminUi';
 import {
   adjustSaasSmsCredits,
   createSaasInvoice,
   createSaasRefund,
+  deleteSaasCatalogItem,
   fetchSaasCatalog,
   fetchSaasInvoices,
   fetchSaasPayments,
@@ -591,18 +592,109 @@ export function RefundsPage() {
   );
 }
 
+const CATALOG_FEATURE_PRESETS: readonly { value: string; label: string }[] = [
+  { value: 'pos.basic', label: 'pos.basic — Core POS & Inventory' },
+  { value: 'pos.receipt_print', label: 'pos.receipt_print — Receipt Printing' },
+  { value: 'invoices.premium', label: 'invoices.premium — Premium Invoice Designs' },
+  { value: 'reports.sales_summary', label: 'reports.sales_summary — Sales Summary' },
+  { value: 'reports.stock', label: 'reports.stock — Stock & Valuation' },
+  { value: 'reports.due', label: 'reports.due — Due Report' },
+  { value: 'reports.profit', label: 'reports.profit — Profit & Margin' },
+  { value: 'reports.daybook', label: 'reports.daybook — Day Book' },
+  { value: 'reports.balance_sheet', label: 'reports.balance_sheet — Balance Sheet' },
+  { value: 'sms.gateway', label: 'sms.gateway — Automated SMS Gateway' },
+  { value: 'backup.r2', label: 'backup.r2 — Automated R2 Cloud Backup' },
+];
+
+const FEATURE_KEY_RE = /^[a-z][a-z0-9_]{1,24}\.[a-z][a-z0-9_]{1,36}$/;
+const PLAN_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,31}$/;
+const CATALOG_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,47}$/;
+const PROTECTED_SYSTEM_PLANS = new Set(['FREE', 'PRO']);
+
+function summarizeAddonPayload(kind: SaasAddonItem['kind'], payload: Record<string, unknown>): string {
+  if (kind === 'SMS_PACK' && typeof payload.credits === 'number') {
+    return `${payload.credits.toLocaleString()} SMS credits`;
+  }
+  if (kind === 'FEATURE' && typeof payload.featureKey === 'string') {
+    const parts = [payload.featureKey];
+    if (typeof payload.days === 'number') parts.push(`${payload.days}d`);
+    if (typeof payload.usageLimit === 'number') {
+      parts.push(`${payload.usageLimit} / ${String(payload.usagePeriod || 'LIFETIME')}`);
+    }
+    return parts.join(' · ');
+  }
+  if (kind === 'USERS' && typeof payload.extraUsers === 'number') {
+    return `+${payload.extraUsers} extra user(s)`;
+  }
+  if (kind === 'SHOPS' && typeof payload.extraShops === 'number') {
+    return `+${payload.extraShops} extra shop(s)`;
+  }
+  return JSON.stringify(payload || {});
+}
+
+type DeleteCatalogTarget =
+  | { entity: 'plan'; item: SaasPlanItem }
+  | { entity: 'addon'; item: SaasAddonItem }
+  | { entity: 'offer'; item: SaasOfferItem };
+
 export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'addons' | 'offers' }) {
+  const { session } = useAdminShell();
+  const canManageCatalog =
+    !session?.permissions ||
+    session.isRootSuperAdmin ||
+    session.permissions.includes('*') ||
+    session.permissions.includes('catalog.manage');
+
   const [section, setSection] = useState<'plans' | 'addons' | 'offers'>(defaultSection);
   const [plans, setPlans] = useState<SaasPlanItem[]>([]);
   const [addons, setAddons] = useState<SaasAddonItem[]>([]);
   const [offers, setOffers] = useState<SaasOfferItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [editOffer, setEditOffer] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Plan modal state
+  const [planModalMode, setPlanModalMode] = useState<'create' | 'edit' | null>(null);
+  const [planCode, setPlanCode] = useState('');
+  const [planName, setPlanName] = useState('');
+  const [planPriceBdt, setPlanPriceBdt] = useState('0');
+  const [planMaxShops, setPlanMaxShops] = useState('1');
+  const [planMaxUsers, setPlanMaxUsers] = useState('2');
+  const [planStatus, setPlanStatus] = useState<'ACTIVE' | 'ARCHIVED'>('ACTIVE');
+  const [planFeatures, setPlanFeatures] = useState<string[]>(['pos.basic', 'reports.sales_summary']);
+  const [customPlanFeature, setCustomPlanFeature] = useState('');
+  const [planError, setPlanError] = useState('');
+
+  // Add-on modal state
+  const [addonModalMode, setAddonModalMode] = useState<'create' | 'edit' | null>(null);
+  const [addonCode, setAddonCode] = useState('');
+  const [addonName, setAddonName] = useState('');
+  const [addonKind, setAddonKind] = useState<'SMS_PACK' | 'FEATURE' | 'USERS' | 'SHOPS'>('SMS_PACK');
+  const [addonPriceBdt, setAddonPriceBdt] = useState('250');
+  const [addonStatus, setAddonStatus] = useState<'ACTIVE' | 'ARCHIVED'>('ACTIVE');
+  const [addonCredits, setAddonCredits] = useState('500');
+  const [addonFeatureKey, setAddonFeatureKey] = useState('reports.profit');
+  const [addonCustomFeatureKey, setAddonCustomFeatureKey] = useState('');
+  const [addonDays, setAddonDays] = useState('30');
+  const [addonUsageLimit, setAddonUsageLimit] = useState('');
+  const [addonUsagePeriod, setAddonUsagePeriod] = useState<'NONE' | 'LIFETIME' | 'MONTHLY' | 'DAILY'>('NONE');
+  const [addonExtraUsers, setAddonExtraUsers] = useState('1');
+  const [addonExtraShops, setAddonExtraShops] = useState('1');
+  const [addonExtraPayload, setAddonExtraPayload] = useState<Record<string, unknown>>({});
+  const [addonError, setAddonError] = useState('');
+
+  // Offer modal state
+  const [offerModalMode, setOfferModalMode] = useState<'create' | 'edit' | null>(null);
   const [offerCode, setOfferCode] = useState('');
   const [offerName, setOfferName] = useState('');
   const [discountType, setDiscountType] = useState<'PERCENT' | 'FIXED_MINOR'>('PERCENT');
   const [discountValue, setDiscountValue] = useState('15');
   const [maxRedemptions, setMaxRedemptions] = useState('');
+  const [offerStatus, setOfferStatus] = useState<'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ENDED'>('ACTIVE');
+  const [offerError, setOfferError] = useState('');
+
+  // Delete / Archive modal state
+  const [deleteTarget, setDeleteTarget] = useState<DeleteCatalogTarget | null>(null);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     setSection(defaultSection);
@@ -626,34 +718,432 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     void load();
   }, [load]);
 
-  const saveOffer = async () => {
-    const res = await upsertSaasCatalogItem({
-      entity: 'offer',
-      code: offerCode.trim().toUpperCase(),
-      name: offerName.trim(),
-      discountType,
-      discountValue: Number(discountValue),
-      maxRedemptions: maxRedemptions.trim() ? Number(maxRedemptions) : null,
-      status: 'ACTIVE',
-    });
-    if (!res.ok) return toast.error(res.error || 'Could not save offer');
-    toast.success(`Saved offer ${offerCode.trim().toUpperCase()}`);
-    setEditOffer(false);
-    setOfferCode('');
-    setOfferName('');
-    await load();
+  // --- Plan handlers ---
+  const openCreatePlan = () => {
+    setPlanModalMode('create');
+    setPlanCode('');
+    setPlanName('');
+    setPlanPriceBdt('299');
+    setPlanMaxShops('1');
+    setPlanMaxUsers('2');
+    setPlanStatus('ACTIVE');
+    setPlanFeatures(['pos.basic', 'pos.receipt_print', 'reports.sales_summary']);
+    setCustomPlanFeature('');
+    setPlanError('');
   };
 
+  const openEditPlan = (p: SaasPlanItem) => {
+    setPlanModalMode('edit');
+    setPlanCode(p.code);
+    setPlanName(p.name);
+    setPlanPriceBdt(String(Number((p.priceMinor / 100).toFixed(2))));
+    setPlanMaxShops(String(p.maxShops));
+    setPlanMaxUsers(String(p.maxUsers));
+    setPlanStatus(p.status);
+    setPlanFeatures([...p.features]);
+    setCustomPlanFeature('');
+    setPlanError('');
+  };
+
+  const togglePlanFeature = (key: string) => {
+    setPlanFeatures((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
+  };
+
+  const addCustomPlanFeature = () => {
+    const clean = customPlanFeature.trim().toLowerCase();
+    if (!FEATURE_KEY_RE.test(clean)) {
+      setPlanError('Custom feature key must look like namespace.feature (e.g. cnc.milling).');
+      return;
+    }
+    setPlanError('');
+    setPlanFeatures((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setCustomPlanFeature('');
+  };
+
+  const savePlan = async () => {
+    const code = planCode.trim().toUpperCase();
+    const name = planName.trim();
+    const bdt = Number(planPriceBdt);
+    const maxShops = Number(planMaxShops);
+    const maxUsers = Number(planMaxUsers);
+    if (!PLAN_CODE_RE.test(code)) {
+      setPlanError('Plan code must be 2–32 chars (A–Z, 0–9, _ or -).');
+      return;
+    }
+    if (!name || name.length > 80) {
+      setPlanError('Plan name is required (1–80 chars).');
+      return;
+    }
+    if (!Number.isFinite(bdt) || bdt < 0 || bdt > 1_000_000) {
+      setPlanError('Monthly price must be 0 or greater (BDT).');
+      return;
+    }
+    if (!Number.isInteger(maxShops) || maxShops < 1 || maxShops > 100) {
+      setPlanError('Max shops must be an integer between 1 and 100.');
+      return;
+    }
+    if (!Number.isInteger(maxUsers) || maxUsers < 1 || maxUsers > 500) {
+      setPlanError('Max users must be an integer between 1 and 500.');
+      return;
+    }
+    setPlanError('');
+    setSaving(true);
+    try {
+      const res = await upsertSaasCatalogItem({
+        entity: 'plan',
+        code,
+        name,
+        priceMinor: Math.round(bdt * 100),
+        maxShops,
+        maxUsers,
+        features: planFeatures,
+        status: planStatus,
+      });
+      if (!res.ok) {
+        setPlanError(res.error || 'Could not save plan');
+        return;
+      }
+      toast.success(planModalMode === 'edit' ? `Updated plan ${code}` : `Created plan ${code}`);
+      setPlanModalMode(null);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- Add-on handlers ---
+  const openCreateAddon = () => {
+    setAddonModalMode('create');
+    setAddonCode('');
+    setAddonName('');
+    setAddonKind('SMS_PACK');
+    setAddonPriceBdt('250');
+    setAddonStatus('ACTIVE');
+    setAddonCredits('500');
+    setAddonFeatureKey('reports.profit');
+    setAddonCustomFeatureKey('');
+    setAddonDays('30');
+    setAddonUsageLimit('');
+    setAddonUsagePeriod('NONE');
+    setAddonExtraUsers('1');
+    setAddonExtraShops('1');
+    setAddonExtraPayload({});
+    setAddonError('');
+  };
+
+  const openEditAddon = (a: SaasAddonItem) => {
+    const p = a.payload || {};
+    const knownKeys = new Set(['credits', 'featureKey', 'days', 'usageLimit', 'usagePeriod', 'extraUsers', 'extraShops']);
+    const extras: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(p)) {
+      if (!knownKeys.has(k)) extras[k] = v;
+    }
+    setAddonModalMode('edit');
+    setAddonCode(a.code);
+    setAddonName(a.name);
+    setAddonKind(a.kind);
+    setAddonPriceBdt(String(Number((a.priceMinor / 100).toFixed(2))));
+    setAddonStatus(a.status);
+    setAddonCredits(typeof p.credits === 'number' ? String(p.credits) : '500');
+    const rawFk = typeof p.featureKey === 'string' ? p.featureKey : 'reports.profit';
+    const isPreset = CATALOG_FEATURE_PRESETS.some((item) => item.value === rawFk);
+    setAddonFeatureKey(isPreset ? rawFk : '__custom__');
+    setAddonCustomFeatureKey(isPreset ? '' : rawFk);
+    setAddonDays(typeof p.days === 'number' ? String(p.days) : '');
+    setAddonUsageLimit(typeof p.usageLimit === 'number' ? String(p.usageLimit) : '');
+    const rawPeriod = typeof p.usagePeriod === 'string' ? p.usagePeriod.toUpperCase() : 'NONE';
+    setAddonUsagePeriod(
+      rawPeriod === 'LIFETIME' || rawPeriod === 'MONTHLY' || rawPeriod === 'DAILY' ? rawPeriod : 'NONE',
+    );
+    setAddonExtraUsers(typeof p.extraUsers === 'number' ? String(p.extraUsers) : '1');
+    setAddonExtraShops(typeof p.extraShops === 'number' ? String(p.extraShops) : '1');
+    setAddonExtraPayload(extras);
+    setAddonError('');
+  };
+
+  const saveAddon = async () => {
+    const code = addonCode.trim().toUpperCase();
+    const name = addonName.trim();
+    const bdt = Number(addonPriceBdt);
+    if (!CATALOG_CODE_RE.test(code)) {
+      setAddonError('Add-on code must be 2–48 chars (A–Z, 0–9, _ or -).');
+      return;
+    }
+    if (!name || name.length > 80) {
+      setAddonError('Add-on name is required (1–80 chars).');
+      return;
+    }
+    if (!Number.isFinite(bdt) || bdt < 0 || bdt > 1_000_000) {
+      setAddonError('Price must be 0 or greater (BDT).');
+      return;
+    }
+
+    const payload: Record<string, unknown> = { ...addonExtraPayload };
+    if (addonKind === 'SMS_PACK') {
+      const credits = Number(addonCredits);
+      if (!Number.isInteger(credits) || credits < 1 || credits > 1_000_000) {
+        setAddonError('SMS credits must be a positive integer (1–1,000,000).');
+        return;
+      }
+      payload.credits = credits;
+    } else if (addonKind === 'FEATURE') {
+      const fk = (addonFeatureKey === '__custom__' ? addonCustomFeatureKey : addonFeatureKey).trim().toLowerCase();
+      if (!FEATURE_KEY_RE.test(fk)) {
+        setAddonError('Feature key must look like namespace.feature (e.g. reports.profit).');
+        return;
+      }
+      payload.featureKey = fk;
+      if (addonDays.trim()) {
+        const d = Number(addonDays);
+        if (!Number.isInteger(d) || d < 1 || d > 3650) {
+          setAddonError('Duration days must be between 1 and 3650.');
+          return;
+        }
+        payload.days = d;
+      }
+      if (addonUsageLimit.trim()) {
+        const lim = Number(addonUsageLimit);
+        if (!Number.isInteger(lim) || lim < 1 || lim > 1_000_000) {
+          setAddonError('Usage limit must be a positive integer.');
+          return;
+        }
+        payload.usageLimit = lim;
+        payload.usagePeriod = addonUsagePeriod === 'NONE' ? 'LIFETIME' : addonUsagePeriod;
+      } else if (addonUsagePeriod !== 'NONE') {
+        payload.usagePeriod = addonUsagePeriod;
+      }
+    } else if (addonKind === 'USERS') {
+      const extraUsers = Number(addonExtraUsers);
+      if (!Number.isInteger(extraUsers) || extraUsers < 1 || extraUsers > 500) {
+        setAddonError('Extra users must be an integer between 1 and 500.');
+        return;
+      }
+      payload.extraUsers = extraUsers;
+    } else if (addonKind === 'SHOPS') {
+      const extraShops = Number(addonExtraShops);
+      if (!Number.isInteger(extraShops) || extraShops < 1 || extraShops > 100) {
+        setAddonError('Extra shops must be an integer between 1 and 100.');
+        return;
+      }
+      payload.extraShops = extraShops;
+    }
+
+    setAddonError('');
+    setSaving(true);
+    try {
+      const res = await upsertSaasCatalogItem({
+        entity: 'addon',
+        code,
+        name,
+        kind: addonKind,
+        priceMinor: Math.round(bdt * 100),
+        payload,
+        status: addonStatus,
+      });
+      if (!res.ok) {
+        setAddonError(res.error || 'Could not save add-on');
+        return;
+      }
+      toast.success(addonModalMode === 'edit' ? `Updated add-on ${code}` : `Created add-on ${code}`);
+      setAddonModalMode(null);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- Offer handlers ---
+  const openCreateOffer = () => {
+    setOfferModalMode('create');
+    setOfferCode('');
+    setOfferName('');
+    setDiscountType('PERCENT');
+    setDiscountValue('15');
+    setMaxRedemptions('');
+    setOfferStatus('ACTIVE');
+    setOfferError('');
+  };
+
+  const openEditOffer = (o: SaasOfferItem) => {
+    setOfferModalMode('edit');
+    setOfferCode(o.code);
+    setOfferName(o.name);
+    setDiscountType(o.discountType);
+    setDiscountValue(
+      o.discountType === 'FIXED_MINOR'
+        ? String(Number((o.discountValue / 100).toFixed(2)))
+        : String(o.discountValue),
+    );
+    setMaxRedemptions(o.maxRedemptions != null ? String(o.maxRedemptions) : '');
+    setOfferStatus(o.status);
+    setOfferError('');
+  };
+
+  const saveOffer = async () => {
+    const code = offerCode.trim().toUpperCase();
+    const name = offerName.trim();
+    const rawVal = Number(discountValue);
+    if (!CATALOG_CODE_RE.test(code)) {
+      setOfferError('Offer code must be 2–48 chars (A–Z, 0–9, _ or -).');
+      return;
+    }
+    if (!name || name.length > 80) {
+      setOfferError('Offer name is required.');
+      return;
+    }
+    const normalizedVal = discountType === 'FIXED_MINOR' ? Math.round(rawVal * 100) : Math.round(rawVal);
+    if (!Number.isFinite(rawVal) || normalizedVal < 1 || (discountType === 'PERCENT' && normalizedVal > 100)) {
+      setOfferError(discountType === 'PERCENT' ? 'Percent discount must be 1–100.' : 'Fixed discount must be positive BDT.');
+      return;
+    }
+    setOfferError('');
+    setSaving(true);
+    try {
+      const res = await upsertSaasCatalogItem({
+        entity: 'offer',
+        code,
+        name,
+        discountType,
+        discountValue: normalizedVal,
+        maxRedemptions: maxRedemptions.trim() ? Number(maxRedemptions) : null,
+        status: offerStatus,
+      });
+      if (!res.ok) {
+        setOfferError(res.error || 'Could not save offer');
+        return;
+      }
+      toast.success(offerModalMode === 'edit' ? `Updated offer ${code}` : `Saved offer ${code}`);
+      setOfferModalMode(null);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- Archive & Delete handlers ---
+  const openDeleteModal = (target: DeleteCatalogTarget) => {
+    setDeleteTarget(target);
+    setDeleteError('');
+  };
+
+  const archiveDeleteTarget = async () => {
+    if (!deleteTarget) return;
+    setSaving(true);
+    setDeleteError('');
+    try {
+      let res;
+      if (deleteTarget.entity === 'plan') {
+        const p = deleteTarget.item;
+        const nextStatus = p.status === 'ARCHIVED' ? 'ACTIVE' : 'ARCHIVED';
+        res = await upsertSaasCatalogItem({
+          entity: 'plan',
+          code: p.code,
+          name: p.name,
+          priceMinor: p.priceMinor,
+          maxShops: p.maxShops,
+          maxUsers: p.maxUsers,
+          features: p.features,
+          status: nextStatus,
+        });
+        if (!res.ok) {
+          setDeleteError(res.error || 'Could not update plan status');
+          return;
+        }
+        toast.success(nextStatus === 'ARCHIVED' ? `Archived plan ${p.code}` : `Re-activated plan ${p.code}`);
+      } else if (deleteTarget.entity === 'addon') {
+        const a = deleteTarget.item;
+        const nextStatus = a.status === 'ARCHIVED' ? 'ACTIVE' : 'ARCHIVED';
+        res = await upsertSaasCatalogItem({
+          entity: 'addon',
+          code: a.code,
+          name: a.name,
+          kind: a.kind,
+          priceMinor: a.priceMinor,
+          payload: a.payload,
+          status: nextStatus,
+        });
+        if (!res.ok) {
+          setDeleteError(res.error || 'Could not update add-on status');
+          return;
+        }
+        toast.success(nextStatus === 'ARCHIVED' ? `Archived add-on ${a.code}` : `Re-activated add-on ${a.code}`);
+      } else {
+        const o = deleteTarget.item;
+        const nextStatus = o.status === 'ENDED' ? 'ACTIVE' : 'ENDED';
+        res = await upsertSaasCatalogItem({
+          entity: 'offer',
+          code: o.code,
+          name: o.name,
+          discountType: o.discountType,
+          discountValue: o.discountValue,
+          validFromMs: o.validFromMs,
+          validToMs: o.validToMs,
+          maxRedemptions: o.maxRedemptions,
+          status: nextStatus,
+        });
+        if (!res.ok) {
+          setDeleteError(res.error || 'Could not update offer status');
+          return;
+        }
+        toast.success(nextStatus === 'ENDED' ? `Ended offer ${o.code}` : `Re-activated offer ${o.code}`);
+      }
+      setDeleteTarget(null);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmPermanentDelete = async () => {
+    if (!deleteTarget) return;
+    setSaving(true);
+    setDeleteError('');
+    try {
+      const res = await deleteSaasCatalogItem({
+        entity: deleteTarget.entity,
+        code: deleteTarget.item.code,
+      });
+      if (!res.ok) {
+        setDeleteError(res.error || 'Could not delete item');
+        return;
+      }
+      toast.success(`Deleted ${deleteTarget.entity} ${deleteTarget.item.code}`);
+      setDeleteTarget(null);
+      await load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const isProtectedSystemPlan =
+    deleteTarget?.entity === 'plan' && PROTECTED_SYSTEM_PLANS.has(deleteTarget.item.code);
+
+  const customFeaturesSelected = planFeatures.filter(
+    (fk) => !CATALOG_FEATURE_PRESETS.some((preset) => preset.value === fk),
+  );
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-catalog-page>
       <PageTitle
         title={section === 'plans' ? 'Plans' : section === 'addons' ? 'Add-ons & packages' : 'Offers'}
         bn="ক্যাটালগ"
         description="Live Control D1 catalog for subscription plans, SMS/feature add-ons, and discount offers."
         actions={
           <>
-            {section === 'offers' && (
-              <Button kind="primary" onClick={() => setEditOffer(true)}>
+            {canManageCatalog && section === 'plans' && (
+              <Button kind="primary" onClick={openCreatePlan}>
+                <Plus className="size-4" />
+                New Plan
+              </Button>
+            )}
+            {canManageCatalog && section === 'addons' && (
+              <Button kind="primary" onClick={openCreateAddon}>
+                <Plus className="size-4" />
+                New Add-on
+              </Button>
+            )}
+            {canManageCatalog && section === 'offers' && (
+              <Button kind="primary" onClick={openCreateOffer}>
                 <Plus className="size-4" />
                 New Offer
               </Button>
@@ -687,20 +1177,42 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   <th className={th}>Limits</th>
                   <th className={th}>Features</th>
                   <th className={th}>Status</th>
+                  {canManageCatalog && <th className={`${th} text-right`}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {plans.length === 0 ? (
-                  <EmptyRow cols={6} text="No plans configured." />
+                  <EmptyRow cols={canManageCatalog ? 7 : 6} text="No plans configured." />
                 ) : (
                   plans.map((p) => (
-                    <tr key={p.id} className="border-b border-ink-100 last:border-0">
+                    <tr key={p.id} className="border-b border-ink-100 last:border-0" data-plan-row={p.code}>
                       <td className={`${td} font-mono text-xs font-semibold`}>{p.code}</td>
                       <td className={td}>{p.name}</td>
                       <td className={`${td} font-semibold`}>{formatBdtMinor(p.priceMinor)}</td>
-                      <td className={td}>{p.maxShops} shop(s) · {p.maxUsers} user(s)</td>
-                      <td className={`${td} text-xs text-ink-600`}>{p.features.join(', ')}</td>
+                      <td className={`${td} whitespace-nowrap`}>{p.maxShops} shop(s) · {p.maxUsers} user(s)</td>
+                      <td className={`${td} text-xs text-ink-600`}>
+                        {p.features.length > 0 ? p.features.join(', ') : '—'}
+                      </td>
                       <td className={td}><Badge tone={p.status === 'ACTIVE' ? 'success' : 'neutral'}>{p.status}</Badge></td>
+                      {canManageCatalog && (
+                        <td className={`${td} text-right`}>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button onClick={() => openEditPlan(p)} className="h-8 px-2.5 text-xs" title={`Edit plan ${p.code}`}>
+                              <Pencil className="size-3.5" />
+                              Edit
+                            </Button>
+                            <Button
+                              kind="danger"
+                              onClick={() => openDeleteModal({ entity: 'plan', item: p })}
+                              className="h-8 px-2.5 text-xs"
+                              title={`Archive or delete plan ${p.code}`}
+                            >
+                              <Trash2 className="size-3.5" />
+                              Delete
+                            </Button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -717,22 +1229,42 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   <th className={th}>Name</th>
                   <th className={th}>Kind</th>
                   <th className={th}>Price</th>
-                  <th className={th}>Payload</th>
+                  <th className={th}>Details</th>
                   <th className={th}>Status</th>
+                  {canManageCatalog && <th className={`${th} text-right`}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {addons.length === 0 ? (
-                  <EmptyRow cols={6} text="No add-ons configured." />
+                  <EmptyRow cols={canManageCatalog ? 7 : 6} text="No add-ons configured." />
                 ) : (
                   addons.map((a) => (
-                    <tr key={a.id} className="border-b border-ink-100 last:border-0">
+                    <tr key={a.id} className="border-b border-ink-100 last:border-0" data-addon-row={a.code}>
                       <td className={`${td} font-mono text-xs font-semibold`}>{a.code}</td>
                       <td className={td}>{a.name}</td>
                       <td className={td}><Badge tone="info">{a.kind}</Badge></td>
                       <td className={`${td} font-semibold`}>{formatBdtMinor(a.priceMinor)}</td>
-                      <td className={`${td} font-mono text-xs text-ink-600`}>{JSON.stringify(a.payload)}</td>
+                      <td className={`${td} text-xs text-ink-600`}>{summarizeAddonPayload(a.kind, a.payload)}</td>
                       <td className={td}><Badge tone={a.status === 'ACTIVE' ? 'success' : 'neutral'}>{a.status}</Badge></td>
+                      {canManageCatalog && (
+                        <td className={`${td} text-right`}>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button onClick={() => openEditAddon(a)} className="h-8 px-2.5 text-xs" title={`Edit add-on ${a.code}`}>
+                              <Pencil className="size-3.5" />
+                              Edit
+                            </Button>
+                            <Button
+                              kind="danger"
+                              onClick={() => openDeleteModal({ entity: 'addon', item: a })}
+                              className="h-8 px-2.5 text-xs"
+                              title={`Archive or delete add-on ${a.code}`}
+                            >
+                              <Trash2 className="size-3.5" />
+                              Delete
+                            </Button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -750,14 +1282,15 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   <th className={th}>Discount</th>
                   <th className={th}>Redemptions</th>
                   <th className={th}>Status</th>
+                  {canManageCatalog && <th className={`${th} text-right`}>Actions</th>}
                 </tr>
               </thead>
               <tbody>
                 {offers.length === 0 ? (
-                  <EmptyRow cols={5} text="No discount offers configured yet." />
+                  <EmptyRow cols={canManageCatalog ? 6 : 5} text="No discount offers configured yet." />
                 ) : (
                   offers.map((o) => (
-                    <tr key={o.id} className="border-b border-ink-100 last:border-0">
+                    <tr key={o.id} className="border-b border-ink-100 last:border-0" data-offer-row={o.code}>
                       <td className={`${td} font-mono text-xs font-semibold`}>{o.code}</td>
                       <td className={td}>{o.name}</td>
                       <td className={td}>
@@ -767,6 +1300,25 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                         {o.redemptionsCount} / {o.maxRedemptions ?? '∞'}
                       </td>
                       <td className={td}><Badge tone={o.status === 'ACTIVE' ? 'success' : 'neutral'}>{o.status}</Badge></td>
+                      {canManageCatalog && (
+                        <td className={`${td} text-right`}>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <Button onClick={() => openEditOffer(o)} className="h-8 px-2.5 text-xs" title={`Edit offer ${o.code}`}>
+                              <Pencil className="size-3.5" />
+                              Edit
+                            </Button>
+                            <Button
+                              kind="danger"
+                              onClick={() => openDeleteModal({ entity: 'offer', item: o })}
+                              className="h-8 px-2.5 text-xs"
+                              title={`End or delete offer ${o.code}`}
+                            >
+                              <Trash2 className="size-3.5" />
+                              Delete
+                            </Button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -775,29 +1327,329 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
           </div>
         )}
       </Card>
-      {editOffer && (
+
+      {/* Create / Edit Plan Modal */}
+      {planModalMode && (
         <Modal
-          title="Upsert Discount Offer"
-          onClose={() => setEditOffer(false)}
+          title={planModalMode === 'edit' ? `Edit Plan · ${planCode}` : 'Create New Plan'}
+          onClose={() => !saving && setPlanModalMode(null)}
           footer={
             <>
-              <Button onClick={() => setEditOffer(false)}>Cancel</Button>
-              <Button kind="primary" onClick={() => void saveOffer()}>Save Offer</Button>
+              <Button onClick={() => setPlanModalMode(null)} disabled={saving}>Cancel</Button>
+              <Button kind="primary" onClick={() => void savePlan()} disabled={saving}>
+                {saving ? 'Saving...' : planModalMode === 'edit' ? 'Save Plan Changes' : 'Create Plan'}
+              </Button>
             </>
           }
         >
           <div className="space-y-3">
+            {planError && (
+              <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
+                {planError}
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <Field label="Code"><Input value={offerCode} onChange={setOfferCode} placeholder="EID20" /></Field>
-              <Field label="Name"><Input value={offerName} onChange={setOfferName} placeholder="Eid 20% Promo" /></Field>
+              <Field label="Plan Code" hint="2–32 chars (A–Z, 0–9, _ or -)">
+                <Input
+                  value={planCode}
+                  onChange={(v) => setPlanCode(v.toUpperCase())}
+                  placeholder="BUSINESS_PRO"
+                  disabled={planModalMode === 'edit'}
+                />
+              </Field>
+              <Field label="Display Name">
+                <Input value={planName} onChange={setPlanName} placeholder="Business Pro" />
+              </Field>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+              <Field label="Price (BDT/mo)">
+                <Input type="number" min={0} value={planPriceBdt} onChange={setPlanPriceBdt} />
+              </Field>
+              <Field label="Max Shops">
+                <Input type="number" min={1} value={planMaxShops} onChange={setPlanMaxShops} />
+              </Field>
+              <Field label="Max Users">
+                <Input type="number" min={1} value={planMaxUsers} onChange={setPlanMaxUsers} />
+              </Field>
+              <Field label="Status">
+                <Select
+                  label="Plan status"
+                  value={planStatus}
+                  onChange={(v) => setPlanStatus(v as 'ACTIVE' | 'ARCHIVED')}
+                  options={['ACTIVE', 'ARCHIVED']}
+                />
+              </Field>
+            </div>
+            <div className="space-y-2">
+              <span className="block text-xs font-medium text-ink-700">Included Features ({planFeatures.length})</span>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {CATALOG_FEATURE_PRESETS.map((preset) => {
+                  const checked = planFeatures.includes(preset.value);
+                  return (
+                    <label
+                      key={preset.value}
+                      className={`flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                        checked
+                          ? 'border-teal-500 bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-200'
+                          : 'border-ink-100 bg-card text-ink-700 hover:bg-ink-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => togglePlanFeature(preset.value)}
+                        className="size-3.5 accent-teal-600"
+                      />
+                      <span className="truncate font-mono text-[11px]">{preset.value}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              {customFeaturesSelected.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {customFeaturesSelected.map((fk) => (
+                    <button
+                      key={fk}
+                      type="button"
+                      onClick={() => togglePlanFeature(fk)}
+                      className="inline-flex items-center gap-1 rounded-full border border-teal-500 bg-teal-50 px-2 py-0.5 font-mono text-[11px] text-teal-700 dark:bg-teal-950/60 dark:text-teal-200"
+                      title="Click to remove"
+                    >
+                      {fk} ×
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex gap-2 pt-1">
+                <Input
+                  value={customPlanFeature}
+                  onChange={setCustomPlanFeature}
+                  placeholder="Custom key e.g. cnc.milling"
+                />
+                <Button onClick={addCustomPlanFeature}>Add</Button>
+              </div>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Create / Edit Add-on Modal */}
+      {addonModalMode && (
+        <Modal
+          title={addonModalMode === 'edit' ? `Edit Add-on · ${addonCode}` : 'Create New Add-on'}
+          onClose={() => !saving && setAddonModalMode(null)}
+          footer={
+            <>
+              <Button onClick={() => setAddonModalMode(null)} disabled={saving}>Cancel</Button>
+              <Button kind="primary" onClick={() => void saveAddon()} disabled={saving}>
+                {saving ? 'Saving...' : addonModalMode === 'edit' ? 'Save Add-on Changes' : 'Create Add-on'}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            {addonError && (
+              <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
+                {addonError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Add-on Code" hint="2–48 chars (A–Z, 0–9, _ or -)">
+                <Input
+                  value={addonCode}
+                  onChange={(v) => setAddonCode(v.toUpperCase())}
+                  placeholder="SMS_1000"
+                  disabled={addonModalMode === 'edit'}
+                />
+              </Field>
+              <Field label="Display Name">
+                <Input value={addonName} onChange={setAddonName} placeholder="SMS Pack 1000" />
+              </Field>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <Field label="Type">
-                <Select value={discountType} onChange={(v) => setDiscountType(v as 'PERCENT' | 'FIXED_MINOR')} options={['PERCENT', 'FIXED_MINOR']} />
+              <Field label="Kind">
+                <Select
+                  label="Add-on kind"
+                  value={addonKind}
+                  onChange={(v) => setAddonKind(v as 'SMS_PACK' | 'FEATURE' | 'USERS' | 'SHOPS')}
+                  options={[
+                    { value: 'SMS_PACK', label: 'SMS Pack' },
+                    { value: 'FEATURE', label: 'Feature Unlock' },
+                    { value: 'USERS', label: 'Extra Users' },
+                    { value: 'SHOPS', label: 'Extra Shops' },
+                  ]}
+                />
               </Field>
-              <Field label="Value"><Input type="number" min={1} value={discountValue} onChange={setDiscountValue} /></Field>
-              <Field label="Max Uses"><Input type="number" min={1} value={maxRedemptions} onChange={setMaxRedemptions} placeholder="Unlimited" /></Field>
+              <Field label="Price (BDT)">
+                <Input type="number" min={0} value={addonPriceBdt} onChange={setAddonPriceBdt} />
+              </Field>
+              <Field label="Status">
+                <Select
+                  label="Add-on status"
+                  value={addonStatus}
+                  onChange={(v) => setAddonStatus(v as 'ACTIVE' | 'ARCHIVED')}
+                  options={['ACTIVE', 'ARCHIVED']}
+                />
+              </Field>
             </div>
+
+            {addonKind === 'SMS_PACK' && (
+              <Field label="SMS Credits Included" hint="Credited automatically to saas_sms_ledger on payment approval">
+                <Input type="number" min={1} value={addonCredits} onChange={setAddonCredits} placeholder="500" />
+              </Field>
+            )}
+
+            {addonKind === 'FEATURE' && (
+              <div className="space-y-3 rounded-lg border border-ink-100 bg-ink-50/50 p-3">
+                <Field label="Feature Key">
+                  <Select
+                    label="Add-on feature key"
+                    value={addonFeatureKey}
+                    onChange={setAddonFeatureKey}
+                    options={[
+                      ...CATALOG_FEATURE_PRESETS,
+                      { value: '__custom__', label: 'Custom feature key...' },
+                    ]}
+                  />
+                </Field>
+                {addonFeatureKey === '__custom__' && (
+                  <Field label="Custom Feature Key" hint="Format: namespace.feature">
+                    <Input value={addonCustomFeatureKey} onChange={setAddonCustomFeatureKey} placeholder="reports.custom" />
+                  </Field>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Field label="Duration (Days)" hint="Blank = permanent">
+                    <Input type="number" min={1} value={addonDays} onChange={setAddonDays} placeholder="30" />
+                  </Field>
+                  <Field label="Usage Limit" hint="Blank = unlimited">
+                    <Input type="number" min={1} value={addonUsageLimit} onChange={setAddonUsageLimit} placeholder="100" />
+                  </Field>
+                  <Field label="Usage Period">
+                    <Select
+                      label="Usage period"
+                      value={addonUsagePeriod}
+                      onChange={(v) => setAddonUsagePeriod(v as 'NONE' | 'LIFETIME' | 'MONTHLY' | 'DAILY')}
+                      options={['NONE', 'LIFETIME', 'MONTHLY', 'DAILY']}
+                    />
+                  </Field>
+                </div>
+              </div>
+            )}
+
+            {addonKind === 'USERS' && (
+              <Field label="Extra Staff Seats">
+                <Input type="number" min={1} value={addonExtraUsers} onChange={setAddonExtraUsers} placeholder="2" />
+              </Field>
+            )}
+
+            {addonKind === 'SHOPS' && (
+              <Field label="Extra Shop Slots">
+                <Input type="number" min={1} value={addonExtraShops} onChange={setAddonExtraShops} placeholder="1" />
+              </Field>
+            )}
+          </div>
+        </Modal>
+      )}
+
+      {/* Create / Edit Offer Modal */}
+      {offerModalMode && (
+        <Modal
+          title={offerModalMode === 'edit' ? `Edit Offer · ${offerCode}` : 'Create Discount Offer'}
+          onClose={() => !saving && setOfferModalMode(null)}
+          footer={
+            <>
+              <Button onClick={() => setOfferModalMode(null)} disabled={saving}>Cancel</Button>
+              <Button kind="primary" onClick={() => void saveOffer()} disabled={saving}>
+                {saving ? 'Saving...' : 'Save Offer'}
+              </Button>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            {offerError && (
+              <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
+                {offerError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Code">
+                <Input
+                  value={offerCode}
+                  onChange={(v) => setOfferCode(v.toUpperCase())}
+                  placeholder="EID20"
+                  disabled={offerModalMode === 'edit'}
+                />
+              </Field>
+              <Field label="Name"><Input value={offerName} onChange={setOfferName} placeholder="Eid 20% Promo" /></Field>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Type">
+                <Select
+                  label="Offer discount type"
+                  value={discountType}
+                  onChange={(v) => setDiscountType(v as 'PERCENT' | 'FIXED_MINOR')}
+                  options={[
+                    { value: 'PERCENT', label: 'Percent (%)' },
+                    { value: 'FIXED_MINOR', label: 'Fixed Amount (BDT)' },
+                  ]}
+                />
+              </Field>
+              <Field label={discountType === 'PERCENT' ? 'Discount (%)' : 'Discount (BDT)'}>
+                <Input type="number" min={1} value={discountValue} onChange={setDiscountValue} />
+              </Field>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field label="Max Uses"><Input type="number" min={1} value={maxRedemptions} onChange={setMaxRedemptions} placeholder="Unlimited" /></Field>
+              <Field label="Status">
+                <Select
+                  label="Offer status"
+                  value={offerStatus}
+                  onChange={(v) => setOfferStatus(v as 'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ENDED')}
+                  options={['ACTIVE', 'DRAFT', 'PAUSED', 'ENDED']}
+                />
+              </Field>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Archive or Permanently Delete Confirmation Modal */}
+      {deleteTarget && (
+        <Modal
+          title={`Remove ${deleteTarget.entity === 'plan' ? 'Plan' : deleteTarget.entity === 'addon' ? 'Add-on' : 'Offer'} · ${deleteTarget.item.code}`}
+          onClose={() => !saving && setDeleteTarget(null)}
+          footer={
+            <>
+              <Button onClick={() => setDeleteTarget(null)} disabled={saving}>Cancel</Button>
+              <Button onClick={() => void archiveDeleteTarget()} disabled={saving}>
+                <Archive className="size-4" />
+                {deleteTarget.entity === 'offer'
+                  ? deleteTarget.item.status === 'ENDED' ? 'Re-activate' : 'End Offer'
+                  : deleteTarget.item.status === 'ARCHIVED' ? 'Re-activate' : 'Archive'}
+              </Button>
+              {!isProtectedSystemPlan && (
+                <Button kind="danger" onClick={() => void confirmPermanentDelete()} disabled={saving}>
+                  <Trash2 className="size-4" />
+                  {saving ? 'Deleting...' : 'Delete Permanently'}
+                </Button>
+              )}
+            </>
+          }
+        >
+          <div className="space-y-3 text-[13px] text-ink-700">
+            <p>
+              Choose whether to <strong>archive</strong> <span className="font-mono font-semibold text-ink">{deleteTarget.item.code}</span> ({deleteTarget.item.name}) to hide it from new owner purchases while preserving existing history, or <strong>delete it permanently</strong>.
+            </p>
+            {isProtectedSystemPlan && (
+              <div className="rounded-lg border border-warning/30 bg-warning-bg px-3 py-2 text-xs text-warning">
+                <strong>{deleteTarget.item.code}</strong> is a core system plan used by signup trials and account recovery. It cannot be permanently deleted, but you can edit or archive it.
+              </div>
+            )}
+            {deleteError && (
+              <div className="rounded-lg border border-danger/30 bg-danger-bg px-3 py-2 text-xs text-danger">
+                {deleteError}
+              </div>
+            )}
           </div>
         </Modal>
       )}

@@ -602,6 +602,19 @@ export function upsertSaasCatalogItem(
   );
 }
 
+export function deleteSaasCatalogItem(
+  payload: { entity: 'plan' | 'addon' | 'offer'; code: string },
+  opts?: AdminFetchOptions,
+) {
+  return requestJson<{
+    status: string;
+    entity: 'plan' | 'addon' | 'offer';
+    code: string;
+    deleted: boolean;
+    auditId?: string;
+  }>('/api/platform/saas/catalog/delete', 'POST', payload, opts);
+}
+
 export function fetchSaasInvoices(
   filter: { ownerAccountId?: string; shopId?: string; status?: string; limit?: number } = {},
   opts?: AdminFetchOptions,

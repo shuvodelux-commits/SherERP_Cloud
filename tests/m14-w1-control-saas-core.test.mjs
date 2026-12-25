@@ -2440,3 +2440,231 @@ test('M14-W1 Rebuild-2 Hygiene #7: processSaasRefund re-asserts cumulative COMPL
     h.close();
   }
 });
+
+
+test('M14 Catalog CRUD: Create, Edit, and Safe Delete for Plans, Add-ons, and Offers via /api/platform/saas/catalog/delete', async () => {
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const env = adminWorkerEnv(h.controlDb);
+    const callJson = async (targetEnv, token, path, body) => {
+      const res = await callAdminApi(targetEnv, token, path, { body });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+      return { status: res.status, data };
+    };
+    const ownerA = h.sqlite
+      .prepare('SELECT owner_account_id FROM saas_shop_billing_state WHERE shop_id = ?')
+      .get(h.shopA).owner_account_id;
+
+    // 1. Create a custom plan, edit it, and verify persistence
+    const createPlan = await callJson(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      entity: 'plan',
+      code: 'STARTER_X',
+      name: 'Starter X',
+      priceMinor: 29900,
+      maxShops: 2,
+      maxUsers: 4,
+      features: ['pos.basic', 'reports.sales_summary'],
+      status: 'ACTIVE',
+    });
+    assert.equal(createPlan.status, 200);
+    assert.equal(createPlan.data.item.code, 'STARTER_X');
+
+    const editPlan = await callJson(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      entity: 'plan',
+      code: 'STARTER_X',
+      name: 'Starter X Plus',
+      priceMinor: 34900,
+      maxShops: 3,
+      maxUsers: 6,
+      features: ['pos.basic', 'reports.sales_summary', 'invoices.premium'],
+      status: 'ACTIVE',
+    });
+    assert.equal(editPlan.status, 200);
+    assert.equal(editPlan.data.item.name, 'Starter X Plus');
+    assert.equal(editPlan.data.item.priceMinor, 34900);
+
+    // 2. System plans FREE & PRO cannot be permanently deleted (409 SYSTEM_PLAN_PROTECTED)
+    for (const sysCode of ['FREE', 'PRO']) {
+      const delSys = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+        entity: 'plan',
+        code: sysCode,
+      });
+      assert.equal(delSys.status, 409, `Expected 409 for system plan ${sysCode}, got ${delSys.status}`);
+      assert.equal(delSys.data?.code, 'SYSTEM_PLAN_PROTECTED');
+    }
+
+    // 3. Plan with an open UNPAID invoice cannot be deleted (409 CATALOG_ITEM_HAS_PENDING_INVOICES)
+    const invPlan = await createSaasInvoice(h.controlDb, h.adminToken, {
+      ownerAccountId: ownerA,
+      shopId: h.shopA,
+      kind: 'PLAN_UPGRADE',
+      planCode: 'STARTER_X',
+      months: 1,
+      description: 'Pending Starter X upgrade',
+      nowMs: h.now + 100,
+    });
+    assert.equal(invPlan.status, 'ok');
+
+    const delPendingPlan = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'plan',
+      code: 'STARTER_X',
+    });
+    assert.equal(delPendingPlan.status, 409);
+    assert.equal(delPendingPlan.data?.code, 'CATALOG_ITEM_HAS_PENDING_INVOICES');
+
+    // Void the invoice, attach a subscription to STARTER_X -> blocked with 409 PLAN_IN_USE
+    h.sqlite.prepare("UPDATE saas_invoices SET status = 'VOID' WHERE id = ?").run(invPlan.invoice.id);
+    h.sqlite.prepare("UPDATE saas_subscriptions SET plan_code = 'STARTER_X' WHERE owner_account_id = ?").run(ownerA);
+
+    const delInUsePlan = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'plan',
+      code: 'STARTER_X',
+    });
+    assert.equal(delInUsePlan.status, 409);
+    assert.equal(delInUsePlan.data?.code, 'PLAN_IN_USE');
+
+    // Move subscription back to FREE -> unused STARTER_X deletes cleanly + writes immutable audit row
+    h.sqlite.prepare("UPDATE saas_subscriptions SET plan_code = 'FREE' WHERE owner_account_id = ?").run(ownerA);
+    const delPlanOk = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'plan',
+      code: 'STARTER_X',
+    });
+    assert.equal(delPlanOk.status, 200);
+    assert.equal(delPlanOk.data?.deleted, true);
+    assert.equal(delPlanOk.data?.code, 'STARTER_X');
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_plans WHERE code = 'STARTER_X'").get().n,
+      0,
+    );
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_audit_log WHERE action = 'CATALOG_PLAN_DELETE' AND target_id = 'STARTER_X'").get().n,
+      1,
+    );
+
+    // Deleting again returns 404
+    const delPlanAgain = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'plan',
+      code: 'STARTER_X',
+    });
+    assert.equal(delPlanAgain.status, 404);
+
+    // 4. Create, edit, pending-invoice guard, and delete an Add-on
+    const createAddon = await callJson(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      entity: 'addon',
+      code: 'SMS_1000',
+      name: 'SMS Pack 1000',
+      kind: 'SMS_PACK',
+      priceMinor: 45000,
+      payload: { credits: 1000 },
+      status: 'ACTIVE',
+    });
+    assert.equal(createAddon.status, 200);
+
+    const editAddon = await callJson(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      entity: 'addon',
+      code: 'SMS_1000',
+      name: 'SMS Pack 1000 Promo',
+      kind: 'SMS_PACK',
+      priceMinor: 42000,
+      payload: { credits: 1000 },
+      status: 'ACTIVE',
+    });
+    assert.equal(editAddon.status, 200);
+    assert.equal(editAddon.data.item.priceMinor, 42000);
+
+    const invAddon = await createSaasInvoice(h.controlDb, h.adminToken, {
+      ownerAccountId: ownerA,
+      shopId: h.shopA,
+      kind: 'SMS_PACK',
+      addonCode: 'SMS_1000',
+      description: 'Pending SMS 1000',
+      nowMs: h.now + 200,
+    });
+    assert.equal(invAddon.status, 'ok');
+
+    const delAddonBlocked = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'addon',
+      code: 'SMS_1000',
+    });
+    assert.equal(delAddonBlocked.status, 409);
+    assert.equal(delAddonBlocked.data?.code, 'CATALOG_ITEM_HAS_PENDING_INVOICES');
+
+    // Mark invoice PAID (historical) -> addon can now be deleted cleanly
+    h.sqlite.prepare("UPDATE saas_invoices SET status = 'PAID', paid_at_ms = ? WHERE id = ?").run(h.now + 250, invAddon.invoice.id);
+    const delAddonOk = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'addon',
+      code: 'SMS_1000',
+    });
+    assert.equal(delAddonOk.status, 200);
+    assert.equal(delAddonOk.data?.deleted, true);
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_addons WHERE code = 'SMS_1000'").get().n,
+      0,
+    );
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_audit_log WHERE action = 'CATALOG_ADDON_DELETE' AND target_id = 'SMS_1000'").get().n,
+      1,
+    );
+
+    // 5. Offer delete guard (redeemed -> 409 OFFER_IN_USE; unredeemed -> 200)
+    const createOffer = await callJson(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      entity: 'offer',
+      code: 'WINTER25',
+      name: 'Winter 25%',
+      discountType: 'PERCENT',
+      discountValue: 25,
+      status: 'ACTIVE',
+    });
+    assert.equal(createOffer.status, 200);
+    h.sqlite.prepare("UPDATE saas_offers SET redemptions_count = 1 WHERE code = 'WINTER25'").run();
+    const delOfferBlocked = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'offer',
+      code: 'WINTER25',
+    });
+    assert.equal(delOfferBlocked.status, 409);
+    assert.equal(delOfferBlocked.data?.code, 'OFFER_IN_USE');
+
+    const createOffer2 = await callJson(env, h.adminToken, '/api/platform/saas/catalog/upsert', {
+      entity: 'offer',
+      code: 'UNUSED10',
+      name: 'Unused 10%',
+      discountType: 'PERCENT',
+      discountValue: 10,
+      status: 'DRAFT',
+    });
+    assert.equal(createOffer2.status, 200);
+    const delOfferOk = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'offer',
+      code: 'UNUSED10',
+    });
+    assert.equal(delOfferOk.status, 200);
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_audit_log WHERE action = 'CATALOG_OFFER_DELETE' AND target_id = 'UNUSED10'").get().n,
+      1,
+    );
+
+    // 6. Transport & auth boundaries: unauth 401, query string 400, flag off 404
+    const unauth = await callJson(env, '', '/api/platform/saas/catalog/delete', {
+      entity: 'plan',
+      code: 'COUNTER',
+    });
+    assert.equal(unauth.status, 401);
+
+    const qs = await callJson(env, h.adminToken, '/api/platform/saas/catalog/delete?entity=plan', {
+      entity: 'plan',
+      code: 'COUNTER',
+    });
+    assert.equal(qs.status, 400);
+
+    const offEnv = { ...env, PLATFORM_SAAS_CONTROL_ENABLED: 'false' };
+    const offRes = await callJson(offEnv, h.adminToken, '/api/platform/saas/catalog/delete', {
+      entity: 'plan',
+      code: 'COUNTER',
+    });
+    assert.equal(offRes.status, 404);
+  } finally {
+    h.close();
+  }
+});
