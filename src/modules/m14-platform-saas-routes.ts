@@ -265,6 +265,7 @@ export function registerPlatformSaasRoutes(
       entity: body.entity,
       code: body.code,
       name: body.name,
+      description: body.description,
       priceMinor: body.priceMinor,
       maxShops: body.maxShops,
       maxUsers: body.maxUsers,

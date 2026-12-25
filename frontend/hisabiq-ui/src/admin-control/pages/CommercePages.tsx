@@ -610,6 +610,62 @@ const FEATURE_KEY_RE = /^[a-z][a-z0-9_]{1,24}\.[a-z][a-z0-9_]{1,36}$/;
 const PLAN_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,31}$/;
 const CATALOG_CODE_RE = /^[A-Z0-9][A-Z0-9_-]{1,47}$/;
 const PROTECTED_SYSTEM_PLANS = new Set(['FREE', 'PRO']);
+const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DATE_INPUT_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/;
+
+function epochMsToDhakaDateInput(ms: number | null | undefined): string {
+  if (!ms || !Number.isFinite(ms)) return '';
+  const shifted = new Date(ms + DHAKA_OFFSET_MS);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function dhakaDateInputToEpochMs(dateStr: string, boundary: 'start' | 'end'): number | null {
+  const clean = dateStr.trim();
+  if (!clean) return null;
+  const match = DATE_INPUT_RE.exec(clean);
+  if (!match) return null;
+  const y = Number(match[1]);
+  const mo = Number(match[2]);
+  const d = Number(match[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const utcMidnight = Date.UTC(y, mo - 1, d, 0, 0, 0, 0);
+  const verify = new Date(utcMidnight);
+  if (verify.getUTCFullYear() !== y || verify.getUTCMonth() !== mo - 1 || verify.getUTCDate() !== d) {
+    return null;
+  }
+  const dhakaStart = utcMidnight - DHAKA_OFFSET_MS;
+  return boundary === 'start' ? dhakaStart : dhakaStart + DAY_MS - 1;
+}
+
+function formatDhakaDate(ms: number): string {
+  return new Date(ms).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Dhaka',
+  });
+}
+
+function formatOfferValidity(fromMs: number | null, toMs: number | null): {
+  label: string;
+  scheduleTag: 'Scheduled' | 'Expired' | null;
+} {
+  const now = Date.now();
+  let scheduleTag: 'Scheduled' | 'Expired' | null = null;
+  if (fromMs != null && now < fromMs) scheduleTag = 'Scheduled';
+  else if (toMs != null && now > toMs) scheduleTag = 'Expired';
+
+  if (fromMs == null && toMs == null) return { label: 'Always', scheduleTag: null };
+  if (fromMs != null && toMs != null) {
+    return { label: `${formatDhakaDate(fromMs)} – ${formatDhakaDate(toMs)}`, scheduleTag };
+  }
+  if (fromMs != null) return { label: `From ${formatDhakaDate(fromMs)}`, scheduleTag };
+  return { label: `Until ${formatDhakaDate(toMs)}`, scheduleTag };
+}
 
 function summarizeAddonPayload(kind: SaasAddonItem['kind'], payload: Record<string, unknown>): string {
   if (kind === 'SMS_PACK' && typeof payload.credits === 'number') {
@@ -656,6 +712,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
   const [planModalMode, setPlanModalMode] = useState<'create' | 'edit' | null>(null);
   const [planCode, setPlanCode] = useState('');
   const [planName, setPlanName] = useState('');
+  const [planDescription, setPlanDescription] = useState('');
   const [planPriceBdt, setPlanPriceBdt] = useState('0');
   const [planMaxShops, setPlanMaxShops] = useState('1');
   const [planMaxUsers, setPlanMaxUsers] = useState('2');
@@ -668,6 +725,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
   const [addonModalMode, setAddonModalMode] = useState<'create' | 'edit' | null>(null);
   const [addonCode, setAddonCode] = useState('');
   const [addonName, setAddonName] = useState('');
+  const [addonDescription, setAddonDescription] = useState('');
   const [addonKind, setAddonKind] = useState<'SMS_PACK' | 'FEATURE' | 'USERS' | 'SHOPS'>('SMS_PACK');
   const [addonPriceBdt, setAddonPriceBdt] = useState('250');
   const [addonStatus, setAddonStatus] = useState<'ACTIVE' | 'ARCHIVED'>('ACTIVE');
@@ -689,6 +747,8 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
   const [discountType, setDiscountType] = useState<'PERCENT' | 'FIXED_MINOR'>('PERCENT');
   const [discountValue, setDiscountValue] = useState('15');
   const [maxRedemptions, setMaxRedemptions] = useState('');
+  const [offerValidFrom, setOfferValidFrom] = useState('');
+  const [offerValidTo, setOfferValidTo] = useState('');
   const [offerStatus, setOfferStatus] = useState<'DRAFT' | 'ACTIVE' | 'PAUSED' | 'ENDED'>('ACTIVE');
   const [offerError, setOfferError] = useState('');
 
@@ -723,6 +783,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     setPlanModalMode('create');
     setPlanCode('');
     setPlanName('');
+    setPlanDescription('');
     setPlanPriceBdt('299');
     setPlanMaxShops('1');
     setPlanMaxUsers('2');
@@ -736,6 +797,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     setPlanModalMode('edit');
     setPlanCode(p.code);
     setPlanName(p.name);
+    setPlanDescription(p.description || '');
     setPlanPriceBdt(String(Number((p.priceMinor / 100).toFixed(2))));
     setPlanMaxShops(String(p.maxShops));
     setPlanMaxUsers(String(p.maxUsers));
@@ -774,6 +836,11 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
       setPlanError('Plan name is required (1–80 chars).');
       return;
     }
+    const cleanDesc = planDescription.trim();
+    if (cleanDesc.length > 240) {
+      setPlanError('Description must be 240 characters or fewer.');
+      return;
+    }
     if (!Number.isFinite(bdt) || bdt < 0 || bdt > 1_000_000) {
       setPlanError('Monthly price must be 0 or greater (BDT).');
       return;
@@ -793,6 +860,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
         entity: 'plan',
         code,
         name,
+        description: cleanDesc,
         priceMinor: Math.round(bdt * 100),
         maxShops,
         maxUsers,
@@ -816,6 +884,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     setAddonModalMode('create');
     setAddonCode('');
     setAddonName('');
+    setAddonDescription('');
     setAddonKind('SMS_PACK');
     setAddonPriceBdt('250');
     setAddonStatus('ACTIVE');
@@ -841,6 +910,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     setAddonModalMode('edit');
     setAddonCode(a.code);
     setAddonName(a.name);
+    setAddonDescription(a.description || '');
     setAddonKind(a.kind);
     setAddonPriceBdt(String(Number((a.priceMinor / 100).toFixed(2))));
     setAddonStatus(a.status);
@@ -871,6 +941,11 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     }
     if (!name || name.length > 80) {
       setAddonError('Add-on name is required (1–80 chars).');
+      return;
+    }
+    const cleanDesc = addonDescription.trim();
+    if (cleanDesc.length > 240) {
+      setAddonError('Description must be 240 characters or fewer.');
       return;
     }
     if (!Number.isFinite(bdt) || bdt < 0 || bdt > 1_000_000) {
@@ -935,6 +1010,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
         entity: 'addon',
         code,
         name,
+        description: cleanDesc,
         kind: addonKind,
         priceMinor: Math.round(bdt * 100),
         payload,
@@ -960,6 +1036,8 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
     setDiscountType('PERCENT');
     setDiscountValue('15');
     setMaxRedemptions('');
+    setOfferValidFrom('');
+    setOfferValidTo('');
     setOfferStatus('ACTIVE');
     setOfferError('');
   };
@@ -975,6 +1053,8 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
         : String(o.discountValue),
     );
     setMaxRedemptions(o.maxRedemptions != null ? String(o.maxRedemptions) : '');
+    setOfferValidFrom(epochMsToDhakaDateInput(o.validFromMs));
+    setOfferValidTo(epochMsToDhakaDateInput(o.validToMs));
     setOfferStatus(o.status);
     setOfferError('');
   };
@@ -996,6 +1076,16 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
       setOfferError(discountType === 'PERCENT' ? 'Percent discount must be 1–100.' : 'Fixed discount must be positive BDT.');
       return;
     }
+    const validFromMs = offerValidFrom.trim() ? dhakaDateInputToEpochMs(offerValidFrom, 'start') : null;
+    const validToMs = offerValidTo.trim() ? dhakaDateInputToEpochMs(offerValidTo, 'end') : null;
+    if ((offerValidFrom.trim() && validFromMs === null) || (offerValidTo.trim() && validToMs === null)) {
+      setOfferError('Enter valid YYYY-MM-DD start/end dates or leave blank.');
+      return;
+    }
+    if (validFromMs !== null && validToMs !== null && validToMs <= validFromMs) {
+      setOfferError('Valid Until date cannot be earlier than Valid From date.');
+      return;
+    }
     setOfferError('');
     setSaving(true);
     try {
@@ -1005,6 +1095,8 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
         name,
         discountType,
         discountValue: normalizedVal,
+        validFromMs,
+        validToMs,
         maxRedemptions: maxRedemptions.trim() ? Number(maxRedemptions) : null,
         status: offerStatus,
       });
@@ -1039,6 +1131,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
           entity: 'plan',
           code: p.code,
           name: p.name,
+          description: p.description ?? '',
           priceMinor: p.priceMinor,
           maxShops: p.maxShops,
           maxUsers: p.maxUsers,
@@ -1057,6 +1150,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
           entity: 'addon',
           code: a.code,
           name: a.name,
+          description: a.description ?? '',
           kind: a.kind,
           priceMinor: a.priceMinor,
           payload: a.payload,
@@ -1187,7 +1281,12 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   plans.map((p) => (
                     <tr key={p.id} className="border-b border-ink-100 last:border-0" data-plan-row={p.code}>
                       <td className={`${td} font-mono text-xs font-semibold`}>{p.code}</td>
-                      <td className={td}>{p.name}</td>
+                      <td className={td}>
+                        <div className="font-medium text-ink">{p.name}</div>
+                        {p.description && (
+                          <p className="mt-0.5 max-w-xs text-[11px] leading-snug text-ink-500">{p.description}</p>
+                        )}
+                      </td>
                       <td className={`${td} font-semibold`}>{formatBdtMinor(p.priceMinor)}</td>
                       <td className={`${td} whitespace-nowrap`}>{p.maxShops} shop(s) · {p.maxUsers} user(s)</td>
                       <td className={`${td} text-xs text-ink-600`}>
@@ -1241,7 +1340,12 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   addons.map((a) => (
                     <tr key={a.id} className="border-b border-ink-100 last:border-0" data-addon-row={a.code}>
                       <td className={`${td} font-mono text-xs font-semibold`}>{a.code}</td>
-                      <td className={td}>{a.name}</td>
+                      <td className={td}>
+                        <div className="font-medium text-ink">{a.name}</div>
+                        {a.description && (
+                          <p className="mt-0.5 max-w-xs text-[11px] leading-snug text-ink-500">{a.description}</p>
+                        )}
+                      </td>
                       <td className={td}><Badge tone="info">{a.kind}</Badge></td>
                       <td className={`${td} font-semibold`}>{formatBdtMinor(a.priceMinor)}</td>
                       <td className={`${td} text-xs text-ink-600`}>{summarizeAddonPayload(a.kind, a.payload)}</td>
@@ -1280,6 +1384,7 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   <th className={th}>Code</th>
                   <th className={th}>Name</th>
                   <th className={th}>Discount</th>
+                  <th className={th}>Validity</th>
                   <th className={th}>Redemptions</th>
                   <th className={th}>Status</th>
                   {canManageCatalog && <th className={`${th} text-right`}>Actions</th>}
@@ -1287,14 +1392,27 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
               </thead>
               <tbody>
                 {offers.length === 0 ? (
-                  <EmptyRow cols={canManageCatalog ? 6 : 5} text="No discount offers configured yet." />
+                  <EmptyRow cols={canManageCatalog ? 7 : 6} text="No discount offers configured yet." />
                 ) : (
-                  offers.map((o) => (
+                  offers.map((o) => {
+                    const validity = formatOfferValidity(o.validFromMs, o.validToMs);
+                    return (
                     <tr key={o.id} className="border-b border-ink-100 last:border-0" data-offer-row={o.code}>
                       <td className={`${td} font-mono text-xs font-semibold`}>{o.code}</td>
                       <td className={td}>{o.name}</td>
                       <td className={td}>
                         {o.discountType === 'PERCENT' ? `${o.discountValue}%` : formatBdtMinor(o.discountValue)}
+                      </td>
+                      <td className={`${td} whitespace-nowrap text-xs text-ink-600`}>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span>{validity.label}</span>
+                          {o.status === 'ACTIVE' && validity.scheduleTag === 'Scheduled' && (
+                            <Badge tone="info">Scheduled</Badge>
+                          )}
+                          {o.status === 'ACTIVE' && validity.scheduleTag === 'Expired' && (
+                            <Badge tone="warning">Expired</Badge>
+                          )}
+                        </div>
                       </td>
                       <td className={td}>
                         {o.redemptionsCount} / {o.maxRedemptions ?? '∞'}
@@ -1320,7 +1438,8 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                         </td>
                       )}
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1361,6 +1480,16 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                 <Input value={planName} onChange={setPlanName} placeholder="Business Pro" />
               </Field>
             </div>
+            <Field
+              label="Short Description"
+              hint={`Optional · shown to owners on Subscription page (${planDescription.trim().length}/240 chars)`}
+            >
+              <Input
+                value={planDescription}
+                onChange={setPlanDescription}
+                placeholder="Best for growing shops with multiple counters"
+              />
+            </Field>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <Field label="Price (BDT/mo)">
                 <Input type="number" min={0} value={planPriceBdt} onChange={setPlanPriceBdt} />
@@ -1466,6 +1595,16 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                 <Input value={addonName} onChange={setAddonName} placeholder="SMS Pack 1000" />
               </Field>
             </div>
+            <Field
+              label="Short Description"
+              hint={`Optional · shown to owners on Subscription page (${addonDescription.trim().length}/240 chars)`}
+            >
+              <Input
+                value={addonDescription}
+                onChange={setAddonDescription}
+                placeholder="Instant SMS credits for invoice & due alerts"
+              />
+            </Field>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Field label="Kind">
                 <Select
@@ -1608,6 +1747,39 @@ export function CatalogPage({ defaultSection }: { defaultSection: 'plans' | 'add
                   options={['ACTIVE', 'DRAFT', 'PAUSED', 'ENDED']}
                 />
               </Field>
+            </div>
+            <div className="space-y-2 rounded-lg border border-ink-100 bg-ink-50/40 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink-700">Validity Window (Asia/Dhaka · Optional)</span>
+                {(offerValidFrom || offerValidTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOfferValidFrom('');
+                      setOfferValidTo('');
+                    }}
+                    className="text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-300"
+                  >
+                    Clear dates
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field label="Valid From" hint="Start of Dhaka day (blank = immediate)">
+                  <Input
+                    type="date"
+                    value={offerValidFrom}
+                    onChange={setOfferValidFrom}
+                  />
+                </Field>
+                <Field label="Valid Until" hint="End of Dhaka day (blank = no expiry)">
+                  <Input
+                    type="date"
+                    value={offerValidTo}
+                    onChange={setOfferValidTo}
+                  />
+                </Field>
+              </div>
             </div>
           </div>
         </Modal>

@@ -378,6 +378,9 @@ export function TenantSubscriptionPage({ embedded = false }: { embedded?: boolea
                   <p className="mt-1 text-xs text-ink-500">
                     {plan.maxShops} {plan.maxShops === 1 ? 'shop' : 'shops'} · {plan.maxUsers} users
                   </p>
+                  {plan.description && (
+                    <p className="mt-1.5 text-xs leading-snug text-ink-600">{plan.description}</p>
+                  )}
                 </div>
                 {plan.priceMinor > 0 && (
                   <Button
@@ -418,6 +421,9 @@ export function TenantSubscriptionPage({ embedded = false }: { embedded?: boolea
                     <p className="text-xs text-ink-500">
                       {formatPortalBdt(addon.priceMinor)} · {addon.kind}
                     </p>
+                    {addon.description && (
+                      <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-ink-600">{addon.description}</p>
+                    )}
                   </div>
                   <Button
                     size="sm"

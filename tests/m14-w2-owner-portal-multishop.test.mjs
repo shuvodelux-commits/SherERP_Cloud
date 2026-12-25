@@ -1507,3 +1507,38 @@ test('M14-W2-Fix (#1187) RED/GREEN: downgrade-freeze cannot unfreeze PLAN_FROZEN
   const raceStatuses = [race1.status, race2.status].sort((a, b) => a - b);
   assert.deepEqual(raceStatuses, [202, 402], 'Concurrent shops/create must never exceed max_shops');
 });
+
+
+test('M14 Catalog Enhancements: /api/owner/portal/subscription returns Plan & Add-on descriptions with pre-0024 fallback', async (t) => {
+  const fx = await createMultiShopSaaSFixture();
+  t.after(() => fx.close());
+
+  // 1. Before 0024 is applied: returns description: '' cleanly
+  const preRes = await fx.callOwnerApi('/api/owner/portal/subscription', { method: 'GET' });
+  assert.equal(preRes.status, 200);
+  const preBody = await preRes.json();
+  const prePro = preBody.data.catalog.plans.find((p) => p.code === 'PRO');
+  const preSms = preBody.data.catalog.addons.find((a) => a.code === 'SMS_500');
+  assert.equal(prePro?.description, '');
+  assert.equal(preSms?.description, '');
+
+  // 2. Apply 0024 and insert custom descriptions -> owner portal returns them
+  const sql0024 = readFileSync('staging-migrations/platform-onboarding/0024_control_catalog_descriptions.sql', 'utf8');
+  fx.controlSqlite.exec(sql0024);
+  fx.controlSqlite
+    .prepare(`
+      INSERT INTO saas_catalog_descriptions(entity, code, description, updated_at_ms)
+      VALUES ('plan', 'PRO', 'Multi-shop POS + Profit & Day Book', ?),
+             ('addon', 'SMS_500', '500 instant invoice & due reminder SMS', ?)
+      ON CONFLICT(entity, code) DO UPDATE SET description = excluded.description, updated_at_ms = excluded.updated_at_ms
+    `)
+    .run(fx.now, fx.now);
+
+  const postRes = await fx.callOwnerApi('/api/owner/portal/subscription', { method: 'GET' });
+  assert.equal(postRes.status, 200);
+  const postBody = await postRes.json();
+  const postPro = postBody.data.catalog.plans.find((p) => p.code === 'PRO');
+  const postSms = postBody.data.catalog.addons.find((a) => a.code === 'SMS_500');
+  assert.equal(postPro?.description, 'Multi-shop POS + Profit & Day Book');
+  assert.equal(postSms?.description, '500 instant invoice & due reminder SMS');
+});

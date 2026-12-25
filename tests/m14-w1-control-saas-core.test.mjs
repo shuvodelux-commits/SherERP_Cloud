@@ -2668,3 +2668,161 @@ test('M14 Catalog CRUD: Create, Edit, and Safe Delete for Plans, Add-ons, and Of
     h.close();
   }
 });
+
+
+test('M14 Catalog Enhancements: 0024_control_catalog_descriptions.sql, Plan/Add-on descriptions (with pre-0024 fallback) & Offer validity windows', async () => {
+  const MIGRATION_0024_PATH = 'staging-migrations/platform-onboarding/0024_control_catalog_descriptions.sql';
+
+  // 1. 0024 registered in CONTROL_D1_MIGRATIONS with sentinel saas_catalog_descriptions
+  assert.equal(existsSync(MIGRATION_0024_PATH), true, '0024_control_catalog_descriptions.sql must exist');
+  assert.ok(
+    CONTROL_D1_MIGRATIONS.some(
+      (m) => m.path === MIGRATION_0024_PATH && m.table === 'saas_catalog_descriptions',
+    ),
+    'CONTROL_D1_MIGRATIONS must register 0024_control_catalog_descriptions.sql (saas_catalog_descriptions)',
+  );
+
+  const h = await openControlDb({ apply0019: true, seedLegacyShops: true });
+  try {
+    const env = adminWorkerEnv(h.controlDb);
+    const callJson = async (path, body) => {
+      const res = await callAdminApi(env, h.adminToken, path, { body });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+      return { status: res.status, data };
+    };
+
+    // 2. Pre-0024 graceful fallback: list & upsert succeed with description = ''
+    const preList = await callJson('/api/platform/saas/catalog/list', { includeArchived: true });
+    assert.equal(preList.status, 200);
+    assert.equal(preList.data.plans[0].description, '');
+    assert.equal(preList.data.addons[0].description, '');
+
+    const preUpsert = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'plan',
+      code: 'PRE24',
+      name: 'Pre 0024 Plan',
+      description: 'Ignored safely until 0024 applied',
+      priceMinor: 15000,
+      maxShops: 1,
+      maxUsers: 2,
+      features: ['pos.basic'],
+      status: 'ACTIVE',
+    });
+    assert.equal(preUpsert.status, 200);
+
+    // 3. Apply 0024 twice via splitSqlStatements -> idempotent & integrity ok
+    const sql0024 = readFileSync(MIGRATION_0024_PATH, 'utf8');
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (const stmt of splitSqlStatements(sql0024)) {
+        h.sqlite.exec(stmt);
+      }
+    }
+    assert.equal(h.sqlite.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(h.sqlite.prepare('PRAGMA foreign_key_check').all(), []);
+
+    // 4. Plan & Add-on description create, edit, 240-char limit & delete cleanup
+    const tooLong = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'plan',
+      code: 'DESC_PLAN',
+      name: 'Desc Plan',
+      description: 'x'.repeat(241),
+      priceMinor: 25000,
+      maxShops: 1,
+      maxUsers: 2,
+      features: ['pos.basic'],
+      status: 'ACTIVE',
+    });
+    assert.equal(tooLong.status, 400);
+
+    const createPlan = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'plan',
+      code: 'DESC_PLAN',
+      name: 'Desc Plan',
+      description: 'Best for growing hardware & sanitary shops',
+      priceMinor: 25000,
+      maxShops: 2,
+      maxUsers: 5,
+      features: ['pos.basic', 'invoices.premium'],
+      status: 'ACTIVE',
+    });
+    assert.equal(createPlan.status, 200);
+    assert.equal(createPlan.data.item.description, 'Best for growing hardware & sanitary shops');
+
+    const createAddon = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'addon',
+      code: 'DESC_SMS',
+      name: 'Desc SMS Pack',
+      description: 'Instant 750 Bangla/English SMS credits',
+      kind: 'SMS_PACK',
+      priceMinor: 32000,
+      payload: { credits: 750 },
+      status: 'ACTIVE',
+    });
+    assert.equal(createAddon.status, 200);
+    assert.equal(createAddon.data.item.description, 'Instant 750 Bangla/English SMS credits');
+
+    const listed = await callJson('/api/platform/saas/catalog/list', { includeArchived: true });
+    assert.equal(listed.status, 200);
+    const listedPlan = listed.data.plans.find((p) => p.code === 'DESC_PLAN');
+    const listedAddon = listed.data.addons.find((a) => a.code === 'DESC_SMS');
+    assert.equal(listedPlan?.description, 'Best for growing hardware & sanitary shops');
+    assert.equal(listedAddon?.description, 'Instant 750 Bangla/English SMS credits');
+
+    // Delete plan & addon -> descriptions cleaned up from saas_catalog_descriptions
+    assert.equal((await callJson('/api/platform/saas/catalog/delete', { entity: 'plan', code: 'DESC_PLAN' })).status, 200);
+    assert.equal((await callJson('/api/platform/saas/catalog/delete', { entity: 'addon', code: 'DESC_SMS' })).status, 200);
+    assert.equal(
+      h.sqlite.prepare("SELECT COUNT(*) AS n FROM saas_catalog_descriptions WHERE code IN ('DESC_PLAN', 'DESC_SMS')").get().n,
+      0,
+    );
+
+    // 5. Offer validity start/end date persistence, validation & clearing
+    const fromMs = Date.parse('2026-12-26T00:00:00.000+06:00');
+    const toMs = Date.parse('2026-12-31T23:59:59.999+06:00');
+
+    const badWindow = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'offer',
+      code: 'EID_WIN',
+      name: 'Eid Window',
+      discountType: 'PERCENT',
+      discountValue: 20,
+      validFromMs: toMs,
+      validToMs: fromMs,
+      status: 'ACTIVE',
+    });
+    assert.equal(badWindow.status, 400);
+
+    const createOffer = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'offer',
+      code: 'EID_WIN',
+      name: 'Eid Window',
+      discountType: 'PERCENT',
+      discountValue: 20,
+      validFromMs: fromMs,
+      validToMs: toMs,
+      status: 'ACTIVE',
+    });
+    assert.equal(createOffer.status, 200);
+    assert.equal(createOffer.data.item.validFromMs, fromMs);
+    assert.equal(createOffer.data.item.validToMs, toMs);
+
+    // Clear dates back to null
+    const clearedOffer = await callJson('/api/platform/saas/catalog/upsert', {
+      entity: 'offer',
+      code: 'EID_WIN',
+      name: 'Eid Window Always',
+      discountType: 'PERCENT',
+      discountValue: 20,
+      validFromMs: null,
+      validToMs: null,
+      status: 'ACTIVE',
+    });
+    assert.equal(clearedOffer.status, 200);
+    assert.equal(clearedOffer.data.item.validFromMs, null);
+    assert.equal(clearedOffer.data.item.validToMs, null);
+  } finally {
+    h.close();
+  }
+});

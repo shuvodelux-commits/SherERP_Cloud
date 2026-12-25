@@ -298,6 +298,7 @@ export interface SaasPlanItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string;
   readonly priceMinor: number;
   readonly maxShops: number;
   readonly maxUsers: number;
@@ -311,6 +312,7 @@ export interface SaasAddonItem {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string;
   readonly kind: 'FEATURE' | 'SMS_PACK' | 'USERS' | 'SHOPS';
   readonly priceMinor: number;
   readonly payload: Record<string, unknown>;

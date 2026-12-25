@@ -112,6 +112,7 @@ interface PlanRow {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string | null;
   readonly price_minor: number;
   readonly max_shops: number;
   readonly max_users: number;
@@ -125,6 +126,7 @@ interface AddonRow {
   readonly id: string;
   readonly code: string;
   readonly name: string;
+  readonly description?: string | null;
   readonly kind: string;
   readonly price_minor: number;
   readonly payload_json: string;
@@ -1220,6 +1222,17 @@ export async function updateSaasSubscription(
   };
 }
 
+async function hasCatalogDescriptionsTable(db: D1DatabaseLike): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_catalog_descriptions' LIMIT 1")
+      .first<{ readonly ok?: number }>();
+    return Boolean(row?.ok);
+  } catch {
+    return false;
+  }
+}
+
 /** 5. List SaaS Plans, Addons & Offers. */
 export async function listSaasCatalog(
   db: D1DatabaseLike | null | undefined,
@@ -1231,12 +1244,51 @@ export async function listSaasCatalog(
   if (!admin) return { status: 'denied' };
 
   const showAll = includeArchived !== false;
-  const plansRes = showAll
-    ? await db.prepare('SELECT * FROM saas_plans ORDER BY price_minor ASC, code ASC').all<PlanRow>()
-    : await db.prepare("SELECT * FROM saas_plans WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC").all<PlanRow>();
-  const addonsRes = showAll
-    ? await db.prepare('SELECT * FROM saas_addons ORDER BY price_minor ASC, code ASC').all<AddonRow>()
-    : await db.prepare("SELECT * FROM saas_addons WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC").all<AddonRow>();
+  const hasDesc = await hasCatalogDescriptionsTable(db);
+  const plansRes = hasDesc
+    ? showAll
+      ? await db
+          .prepare(`
+            SELECT p.*, COALESCE(d.description, '') AS description
+            FROM saas_plans p
+            LEFT JOIN saas_catalog_descriptions d ON d.entity = 'plan' AND d.code = p.code
+            ORDER BY p.price_minor ASC, p.code ASC
+          `)
+          .all<PlanRow>()
+      : await db
+          .prepare(`
+            SELECT p.*, COALESCE(d.description, '') AS description
+            FROM saas_plans p
+            LEFT JOIN saas_catalog_descriptions d ON d.entity = 'plan' AND d.code = p.code
+            WHERE p.status = 'ACTIVE'
+            ORDER BY p.price_minor ASC, p.code ASC
+          `)
+          .all<PlanRow>()
+    : showAll
+      ? await db.prepare('SELECT * FROM saas_plans ORDER BY price_minor ASC, code ASC').all<PlanRow>()
+      : await db.prepare("SELECT * FROM saas_plans WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC").all<PlanRow>();
+  const addonsRes = hasDesc
+    ? showAll
+      ? await db
+          .prepare(`
+            SELECT a.*, COALESCE(d.description, '') AS description
+            FROM saas_addons a
+            LEFT JOIN saas_catalog_descriptions d ON d.entity = 'addon' AND d.code = a.code
+            ORDER BY a.price_minor ASC, a.code ASC
+          `)
+          .all<AddonRow>()
+      : await db
+          .prepare(`
+            SELECT a.*, COALESCE(d.description, '') AS description
+            FROM saas_addons a
+            LEFT JOIN saas_catalog_descriptions d ON d.entity = 'addon' AND d.code = a.code
+            WHERE a.status = 'ACTIVE'
+            ORDER BY a.price_minor ASC, a.code ASC
+          `)
+          .all<AddonRow>()
+    : showAll
+      ? await db.prepare('SELECT * FROM saas_addons ORDER BY price_minor ASC, code ASC').all<AddonRow>()
+      : await db.prepare("SELECT * FROM saas_addons WHERE status = 'ACTIVE' ORDER BY price_minor ASC, code ASC").all<AddonRow>();
   const offersRes = showAll
     ? await db.prepare('SELECT * FROM saas_offers ORDER BY created_at_ms DESC, code ASC').all<OfferRow>()
     : await db.prepare("SELECT * FROM saas_offers WHERE status = 'ACTIVE' ORDER BY created_at_ms DESC, code ASC").all<OfferRow>();
@@ -1247,6 +1299,7 @@ export async function listSaasCatalog(
       id: p.id,
       code: p.code,
       name: p.name,
+      description: typeof p.description === 'string' ? p.description : '',
       priceMinor: Number(p.price_minor),
       maxShops: Number(p.max_shops),
       maxUsers: Number(p.max_users),
@@ -1259,6 +1312,7 @@ export async function listSaasCatalog(
       id: a.id,
       code: a.code,
       name: a.name,
+      description: typeof a.description === 'string' ? a.description : '',
       kind: a.kind,
       priceMinor: Number(a.price_minor),
       payload: safeJsonParse<Record<string, unknown>>(a.payload_json, {}),
@@ -1303,6 +1357,12 @@ export async function upsertSaasCatalogItem(
   if (entity === 'plan') {
     const code = typeof input.code === 'string' ? input.code.trim().toUpperCase() : '';
     const name = cleanText(input.name, 1, 80);
+    const hasDescriptionInput = input.description !== undefined;
+    const description = hasDescriptionInput
+      ? input.description === null
+        ? ''
+        : cleanText(input.description, 0, 240)
+      : '';
     const priceMinor = parseIntInRange(input.priceMinor, 0, 100_000_000);
     const maxShops = parseIntInRange(input.maxShops ?? 1, 1, 100);
     const maxUsers = parseIntInRange(input.maxUsers ?? 1, 1, 500);
@@ -1311,6 +1371,7 @@ export async function upsertSaasCatalogItem(
     if (
       !PLAN_CODE_RE.test(code) ||
       !name ||
+      description === null ||
       priceMinor === null ||
       maxShops === null ||
       maxUsers === null ||
@@ -1320,7 +1381,8 @@ export async function upsertSaasCatalogItem(
       return { status: 'invalid', message: 'Invalid plan specification.' };
     }
     const id = `plan-${code.toLowerCase()}`;
-    const results = await db.batch<D1QueryResultLike>([
+    const hasDesc = await hasCatalogDescriptionsTable(db);
+    const stmts: D1PreparedStatementLike[] = [
       db
         .prepare(`
           INSERT INTO saas_plans(
@@ -1338,6 +1400,23 @@ export async function upsertSaasCatalogItem(
           WHERE ${admin.existsSql}
         `)
         .bind(id, code, name, priceMinor, maxShops, maxUsers, JSON.stringify(features), itemStatus, ts, ts, h, h),
+    ];
+    if (hasDesc && hasDescriptionInput) {
+      stmts.push(
+        db
+          .prepare(`
+            INSERT INTO saas_catalog_descriptions(entity, code, description, updated_at_ms)
+            SELECT 'plan', ?, ?, ? ${admin.fromSql}
+            ON CONFLICT(entity, code) DO UPDATE SET
+              description = excluded.description,
+              updated_at_ms = excluded.updated_at_ms
+            WHERE ${admin.existsSql}
+          `)
+          .bind(code, description, ts, h, h),
+      );
+    }
+    const auditIdx = stmts.length;
+    stmts.push(
       db
         .prepare(`
           INSERT INTO saas_audit_log(
@@ -1346,19 +1425,59 @@ export async function upsertSaasCatalogItem(
           SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_PLAN_UPSERT', 'PLAN', ?, ?, ? ${admin.fromSql}
           RETURNING id
         `)
-        .bind(auditId, code, JSON.stringify({ code, name, priceMinor, maxShops, maxUsers, status: itemStatus }), ts, h),
-    ]);
-    if (results[1]?.results?.length !== 1) return { status: 'denied' };
+        .bind(
+          auditId,
+          code,
+          JSON.stringify({
+            code,
+            name,
+            ...(hasDescriptionInput ? { description } : {}),
+            priceMinor,
+            maxShops,
+            maxUsers,
+            status: itemStatus,
+          }),
+          ts,
+          h,
+        ),
+    );
+    const results = await db.batch<D1QueryResultLike>(stmts);
+    if (results[auditIdx]?.results?.length !== 1) return { status: 'denied' };
+    let effectiveDescription = hasDesc && hasDescriptionInput ? description : '';
+    if (hasDesc && !hasDescriptionInput) {
+      const descRow = await db
+        .prepare("SELECT description FROM saas_catalog_descriptions WHERE entity = 'plan' AND code = ? LIMIT 1")
+        .bind(code)
+        .first<{ readonly description?: string }>();
+      effectiveDescription = typeof descRow?.description === 'string' ? descRow.description : '';
+    }
     return {
       status: 'ok',
       entity: 'plan',
-      item: { id, code, name, priceMinor, maxShops, maxUsers, features, status: itemStatus, updatedAtMs: ts },
+      item: {
+        id,
+        code,
+        name,
+        description: effectiveDescription,
+        priceMinor,
+        maxShops,
+        maxUsers,
+        features,
+        status: itemStatus,
+        updatedAtMs: ts,
+      },
     };
   }
 
   if (entity === 'addon') {
     const code = typeof input.code === 'string' ? input.code.trim().toUpperCase() : '';
     const name = cleanText(input.name, 1, 80);
+    const hasDescriptionInput = input.description !== undefined;
+    const description = hasDescriptionInput
+      ? input.description === null
+        ? ''
+        : cleanText(input.description, 0, 240)
+      : '';
     const kind = typeof input.kind === 'string' ? input.kind.trim().toUpperCase() : '';
     const priceMinor = parseIntInRange(input.priceMinor, 0, 100_000_000);
     const payload = input.payload === undefined ? {} : isPlainObject(input.payload) ? input.payload : null;
@@ -1366,6 +1485,7 @@ export async function upsertSaasCatalogItem(
     if (
       !CATALOG_CODE_RE.test(code) ||
       !name ||
+      description === null ||
       !ADDON_KINDS.has(kind) ||
       priceMinor === null ||
       !payload ||
@@ -1374,7 +1494,8 @@ export async function upsertSaasCatalogItem(
       return { status: 'invalid', message: 'Invalid addon specification.' };
     }
     const id = `addon-${code.toLowerCase()}`;
-    const results = await db.batch<D1QueryResultLike>([
+    const hasDesc = await hasCatalogDescriptionsTable(db);
+    const stmts: D1PreparedStatementLike[] = [
       db
         .prepare(`
           INSERT INTO saas_addons(
@@ -1391,6 +1512,23 @@ export async function upsertSaasCatalogItem(
           WHERE ${admin.existsSql}
         `)
         .bind(id, code, name, kind, priceMinor, JSON.stringify(payload), itemStatus, ts, ts, h, h),
+    ];
+    if (hasDesc && hasDescriptionInput) {
+      stmts.push(
+        db
+          .prepare(`
+            INSERT INTO saas_catalog_descriptions(entity, code, description, updated_at_ms)
+            SELECT 'addon', ?, ?, ? ${admin.fromSql}
+            ON CONFLICT(entity, code) DO UPDATE SET
+              description = excluded.description,
+              updated_at_ms = excluded.updated_at_ms
+            WHERE ${admin.existsSql}
+          `)
+          .bind(code, description, ts, h, h),
+      );
+    }
+    const auditIdx = stmts.length;
+    stmts.push(
       db
         .prepare(`
           INSERT INTO saas_audit_log(
@@ -1399,13 +1537,45 @@ export async function upsertSaasCatalogItem(
           SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_ADDON_UPSERT', 'ADDON', ?, ?, ? ${admin.fromSql}
           RETURNING id
         `)
-        .bind(auditId, code, JSON.stringify({ code, name, kind, priceMinor, status: itemStatus }), ts, h),
-    ]);
-    if (results[1]?.results?.length !== 1) return { status: 'denied' };
+        .bind(
+          auditId,
+          code,
+          JSON.stringify({
+            code,
+            name,
+            ...(hasDescriptionInput ? { description } : {}),
+            kind,
+            priceMinor,
+            status: itemStatus,
+          }),
+          ts,
+          h,
+        ),
+    );
+    const results = await db.batch<D1QueryResultLike>(stmts);
+    if (results[auditIdx]?.results?.length !== 1) return { status: 'denied' };
+    let effectiveDescription = hasDesc && hasDescriptionInput ? description : '';
+    if (hasDesc && !hasDescriptionInput) {
+      const descRow = await db
+        .prepare("SELECT description FROM saas_catalog_descriptions WHERE entity = 'addon' AND code = ? LIMIT 1")
+        .bind(code)
+        .first<{ readonly description?: string }>();
+      effectiveDescription = typeof descRow?.description === 'string' ? descRow.description : '';
+    }
     return {
       status: 'ok',
       entity: 'addon',
-      item: { id, code, name, kind, priceMinor, payload, status: itemStatus, updatedAtMs: ts },
+      item: {
+        id,
+        code,
+        name,
+        description: effectiveDescription,
+        kind,
+        priceMinor,
+        payload,
+        status: itemStatus,
+        updatedAtMs: ts,
+      },
     };
   }
 
@@ -1576,40 +1746,55 @@ export async function deleteSaasCatalogItem(
       };
     }
 
-    let results: readonly D1QueryResultLike[];
-    try {
-      results = await db.batch<D1QueryResultLike>([
+    const hasDesc = await hasCatalogDescriptionsTable(db);
+    const deleteStmts: D1PreparedStatementLike[] = [
+      db
+        .prepare(`
+          INSERT INTO saas_audit_log(
+            id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
+          )
+          SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_PLAN_DELETE', 'PLAN', ?, ?, ? ${admin.fromSql}
+            AND EXISTS(SELECT 1 FROM saas_plans WHERE code = ? AND code NOT IN ('FREE', 'PRO'))
+            AND NOT EXISTS(SELECT 1 FROM saas_subscriptions WHERE plan_code = ?)
+            AND NOT EXISTS(SELECT 1 FROM saas_invoices WHERE plan_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING'))
+          RETURNING id
+        `)
+        .bind(
+          auditId,
+          code,
+          JSON.stringify({ code, name: existing.name, priceMinor: Number(existing.price_minor), previousStatus: existing.status }),
+          ts,
+          h,
+          code,
+          code,
+          code,
+        ),
+      db
+        .prepare(`
+          DELETE FROM saas_plans
+          WHERE code = ?
+            AND code NOT IN ('FREE', 'PRO')
+            AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+          RETURNING code
+        `)
+        .bind(code, auditId),
+    ];
+    if (hasDesc) {
+      deleteStmts.push(
         db
           .prepare(`
-            INSERT INTO saas_audit_log(
-              id, actor_type, actor_id, owner_account_id, shop_id, action, target_type, target_id, details_json, created_at_ms
-            )
-            SELECT ?, 'ADMIN', f.subject, NULL, NULL, 'CATALOG_PLAN_DELETE', 'PLAN', ?, ?, ? ${admin.fromSql}
-              AND EXISTS(SELECT 1 FROM saas_plans WHERE code = ? AND code NOT IN ('FREE', 'PRO'))
-              AND NOT EXISTS(SELECT 1 FROM saas_subscriptions WHERE plan_code = ?)
-              AND NOT EXISTS(SELECT 1 FROM saas_invoices WHERE plan_code = ? AND status IN ('UNPAID', 'VERIFICATION_PENDING'))
-            RETURNING id
-          `)
-          .bind(
-            auditId,
-            code,
-            JSON.stringify({ code, name: existing.name, priceMinor: Number(existing.price_minor), previousStatus: existing.status }),
-            ts,
-            h,
-            code,
-            code,
-            code,
-          ),
-        db
-          .prepare(`
-            DELETE FROM saas_plans
-            WHERE code = ?
-              AND code NOT IN ('FREE', 'PRO')
+            DELETE FROM saas_catalog_descriptions
+            WHERE entity = 'plan'
+              AND code = ?
               AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
-            RETURNING code
           `)
           .bind(code, auditId),
-      ]);
+      );
+    }
+
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await db.batch<D1QueryResultLike>(deleteStmts);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err ?? '');
       if (/FOREIGN KEY constraint failed/i.test(msg)) {
@@ -1658,7 +1843,8 @@ export async function deleteSaasCatalogItem(
       };
     }
 
-    const results = await db.batch<D1QueryResultLike>([
+    const hasDesc = await hasCatalogDescriptionsTable(db);
+    const deleteAddonStmts: D1PreparedStatementLike[] = [
       db
         .prepare(`
           INSERT INTO saas_audit_log(
@@ -1686,7 +1872,21 @@ export async function deleteSaasCatalogItem(
           RETURNING code
         `)
         .bind(code, auditId),
-    ]);
+    ];
+    if (hasDesc) {
+      deleteAddonStmts.push(
+        db
+          .prepare(`
+            DELETE FROM saas_catalog_descriptions
+            WHERE entity = 'addon'
+              AND code = ?
+              AND EXISTS(SELECT 1 FROM saas_audit_log WHERE id = ?)
+          `)
+          .bind(code, auditId),
+      );
+    }
+
+    const results = await db.batch<D1QueryResultLike>(deleteAddonStmts);
 
     if (results[0]?.results?.length !== 1 || results[1]?.results?.length !== 1) {
       const stillAdmin = await requirePlatformSaasAdmin(db, sessionToken);

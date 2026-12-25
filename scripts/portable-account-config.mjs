@@ -69,6 +69,7 @@ export const CONTROL_D1_MIGRATIONS = Object.freeze([
   { path: 'staging-migrations/platform-onboarding/0021_platform_admin_team.sql', table: 'platform_staff_login_attempts' },
   { path: 'staging-migrations/platform-onboarding/0022_control_shop_delete_and_crm.sql', table: 'saas_admin_notification_reads' },
   { path: 'staging-migrations/platform-onboarding/0023_control_custom_roles_and_account_controls.sql', table: 'saas_shop_account_controls' },
+  { path: 'staging-migrations/platform-onboarding/0024_control_catalog_descriptions.sql', table: 'saas_catalog_descriptions' },
   { path: 'staging-migrations/platform-support/0002_support_write_authority.sql', table: 'm03_support_write_grants' },
 ].map(entry => Object.freeze(entry)));
 
