@@ -25,6 +25,8 @@ export interface DevicePrinterProfile {
   readonly autoCut: boolean;
   /** Cash drawer kick is strictly limited to cash sales. */
   readonly cashDrawerKick: boolean;
+  /** Alias for `cashDrawerKick` used by direct ESC/POS dispatcher. */
+  readonly openDrawerOnCash: boolean;
   /** Auto-print after confirmed sale (OFF by default). */
   readonly autoPrint: boolean;
   readonly serialBaud: 9600 | 115200;
@@ -52,6 +54,7 @@ export interface DevicePrinterInput {
   readonly copies?: 1 | 2;
   readonly autoCut?: boolean;
   readonly cashDrawerKick?: boolean;
+  readonly openDrawerOnCash?: boolean;
   readonly autoPrint?: boolean;
   readonly serialBaud?: 9600 | 115200;
   readonly status?: PrinterStatus;
@@ -65,7 +68,7 @@ export interface StorageLike {
   removeItem?(key: string): void;
 }
 
-/** Optional direct-transport hook registered by PR 3 (ESC/POS) without modifying PR 2. */
+/** Optional direct-transport hook registered by PR 3 (ESC/POS). */
 export type DirectPrintTransportHook = (
   printer: DevicePrinterProfile,
   payload: unknown,
@@ -146,6 +149,7 @@ function sanitizePrinter(raw: unknown): DevicePrinterProfile | null {
       ? 'system'
       : 'reconnect';
 
+  const openDrawer = Boolean(r.openDrawerOnCash ?? r.cashDrawerKick);
   const now = new Date().toISOString();
   const profile: DevicePrinterProfile = {
     id,
@@ -156,7 +160,8 @@ function sanitizePrinter(raw: unknown): DevicePrinterProfile | null {
     paper,
     copies,
     autoCut: Boolean(r.autoCut),
-    cashDrawerKick: Boolean(r.cashDrawerKick),
+    cashDrawerKick: openDrawer,
+    openDrawerOnCash: openDrawer,
     autoPrint: Boolean(r.autoPrint),
     serialBaud,
     status,
@@ -301,6 +306,7 @@ export function upsertDevicePrinter(
   const now = new Date().toISOString();
   const existing = input.id ? current.printers.find((p) => p.id === input.id) : undefined;
   const id = existing?.id ?? input.id ?? makePrinterId();
+  const drawerFlag = input.openDrawerOnCash ?? input.cashDrawerKick ?? existing?.openDrawerOnCash ?? false;
 
   const candidate = sanitizePrinter({
     id,
@@ -311,7 +317,8 @@ export function upsertDevicePrinter(
     paper: input.paper,
     copies: input.copies ?? existing?.copies ?? 1,
     autoCut: input.autoCut ?? existing?.autoCut ?? isThermalPaper(input.paper),
-    cashDrawerKick: input.cashDrawerKick ?? existing?.cashDrawerKick ?? false,
+    cashDrawerKick: drawerFlag,
+    openDrawerOnCash: drawerFlag,
     autoPrint: input.autoPrint ?? existing?.autoPrint ?? false,
     serialBaud: input.serialBaud ?? existing?.serialBaud ?? 9600,
     status:
@@ -413,10 +420,6 @@ export function setPrinterStatus(
   return writeDevicePrinters({ ...current, printers }, storage);
 }
 
-/**
- * Smart router: routes `A4` to the active A4 printer (or first A4 printer / null -> System)
- * and `58 mm` / `80 mm` to the active thermal printer (falling back to any matching thermal printer).
- */
 export function resolvePrinterForPaper(
   paper: PrinterPaper,
   state?: DevicePrintersState,
@@ -441,10 +444,6 @@ export function resolvePrinterForPaper(
   );
 }
 
-/**
- * Resolves the POS primary print paper size: prefers the device's active thermal
- * printer paper when configured, otherwise falls back to the shop's invoice paper setting.
- */
 export function resolvePosDefaultPaper(
   shopPaper?: string,
   state?: DevicePrintersState,
@@ -461,10 +460,6 @@ export function resolvePosDefaultPaper(
   return resolveDefaultPrintPaper(shopPaper);
 }
 
-// ---------------------------------------------------------------------------
-// Once-per-operationId / invoiceId auto-print guard
-// ---------------------------------------------------------------------------
-
 const MAX_GUARD_KEYS = 500;
 const autoPrintedKeys = new Set<string>();
 
@@ -476,10 +471,6 @@ export interface AutoPrintClaimParams {
   readonly printer: DevicePrinterProfile | null;
 }
 
-/**
- * Atomically claims a one-time auto-print token for a confirmed sale (both online
- * server-confirmed and M12 offline-committed). Never fires for drafts or previews.
- */
 export function claimSaleAutoPrint(params: AutoPrintClaimParams): boolean {
   if (params.isDraft || params.isPreview) return false;
   if (!params.printer || !params.printer.autoPrint) return false;
@@ -504,7 +495,6 @@ export function resetAutoPrintGuardForTests(): void {
   autoPrintedKeys.clear();
 }
 
-/** React subscription hook for `hisabiq:device-printers:v1`. */
 export function useDevicePrinters() {
   const state = useSyncExternalStore(
     subscribeDevicePrinters,

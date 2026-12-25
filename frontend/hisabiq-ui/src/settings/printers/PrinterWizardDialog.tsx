@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   HelpCircle,
   Laptop,
+  Plug,
   Printer,
   Smartphone,
 } from 'lucide-react';
@@ -16,7 +17,6 @@ import { toast } from 'sonner';
 import { Button, Input, SettingsDialog, Switch } from '../ui';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { useTenantSettings } from '../TenantSettingsProvider';
-import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import {
   DEVICE_CLASS_OPTIONS,
   detectBrowserCapabilities,
@@ -27,12 +27,15 @@ import {
   type PrinterTransport,
 } from '../../printing/capabilities';
 import {
-  getDirectPrintTransportHook,
   isThermalPaper,
   type DevicePrinterInput,
   type DevicePrinterProfile,
   type PrinterPaper,
 } from '../../printing/devicePrinters';
+import {
+  connectPrinterHardware,
+  dispatchDirectTestPrint,
+} from '../../printing/printDispatcher';
 
 const WIZARD_STEPS = [
   { id: 'device', label: 'This device', bn: 'এই ডিভাইস' },
@@ -89,12 +92,16 @@ export function PrinterWizardDialog({
   const [copies, setCopies] = useState<1 | 2>(editingPrinter?.copies ?? 1);
   const [autoCut, setAutoCut] = useState<boolean>(editingPrinter?.autoCut ?? true);
   const [cashDrawerKick, setCashDrawerKick] = useState<boolean>(
-    editingPrinter?.cashDrawerKick ?? false,
+    editingPrinter?.openDrawerOnCash ?? editingPrinter?.cashDrawerKick ?? false,
   );
   const [autoPrint, setAutoPrint] = useState<boolean>(editingPrinter?.autoPrint ?? false);
   const [serialBaud, setSerialBaud] = useState<9600 | 115200>(
     editingPrinter?.serialBaud ?? 9600,
   );
+  const [vendorId, setVendorId] = useState<number | undefined>(editingPrinter?.vendorId);
+  const [productId, setProductId] = useState<number | undefined>(editingPrinter?.productId);
+  const [connected, setConnected] = useState<boolean>(false);
+  const [connecting, setConnecting] = useState<boolean>(false);
   const [setAsDefault, setSetAsDefault] = useState<boolean>(true);
   const [testSent, setTestSent] = useState<boolean>(false);
   const [testing, setTesting] = useState<boolean>(false);
@@ -105,6 +112,8 @@ export function PrinterWizardDialog({
   )
     ? transport
     : matrix.recommended;
+
+  const draftId = editingPrinter?.id ?? 'wizard-preview-printer';
 
   const handleDeviceClassChange = (nextClass: DeviceClass) => {
     setDeviceClass(nextClass);
@@ -134,12 +143,34 @@ export function PrinterWizardDialog({
     }
   };
 
+  const handleLiveConnect = async () => {
+    setConnecting(true);
+    try {
+      const res = await connectPrinterHardware({
+        id: draftId,
+        transport: effectiveTransport,
+        vendorId,
+        productId,
+      });
+      if (res.ok) {
+        setConnected(true);
+        if (typeof res.vendorId === 'number') setVendorId(res.vendorId);
+        if (typeof res.productId === 'number') setProductId(res.productId);
+        toast.success(text('Printer connected on this device.', 'এই ডিভাইসে প্রিন্টার যুক্ত হয়েছে।'));
+      } else if (res.error) {
+        toast.error(language === 'Bangla' ? res.error.bn : `${res.error.en} · ${res.error.bn}`);
+      }
+    } finally {
+      setConnecting(false);
+    }
+  };
+
   const sendTestPrint = async () => {
     setTesting(true);
     try {
       const biz = tenantSettings.sections.business;
       const previewProfile: DevicePrinterProfile = {
-        id: editingPrinter?.id ?? 'test-preview',
+        id: draftId,
         nickname: nickname.trim() || `Counter ${paper}`,
         deviceClass,
         connectionType,
@@ -148,75 +179,30 @@ export function PrinterWizardDialog({
         copies,
         autoCut,
         cashDrawerKick: false,
+        openDrawerOnCash: false,
         autoPrint: false,
         serialBaud,
         status: effectiveTransport === 'system' ? 'system' : 'ready',
+        vendorId,
+        productId,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
-      const directHook = getDirectPrintTransportHook();
-      if (directHook && effectiveTransport !== 'system') {
-        const directOk = await directHook(previewProfile, { testPrint: true, language });
-        if (directOk) {
-          setTestSent(true);
-          toast.success(text('Test receipt sent directly to printer.', 'টেস্ট রসিদ সরাসরি প্রিন্টারে পাঠানো হয়েছে।'));
-          return;
-        }
-      }
-
-      const { printReceipt } = await import('../../components/brand/printReceipt');
-      const ok = printReceipt(
-        {
-          invoice: 'TEST-001',
-          customer: text('Test Customer · নমুনা ক্রেতা', 'নমুনা ক্রেতা · Test Customer'),
-          lines: [
-            {
-              name: 'HisabIQ Thermal Test · হিসাবিক টেস্ট প্রিন্ট',
-              quantity: '1 Pcs',
-              price: 100,
-              total: 100,
-            },
-          ],
-          subtotal: 100,
-          discount: 0,
-          rounding: 0,
-          total: 100,
-          paid: 100,
-          due: 0,
-          method: 'Cash',
-          payments: [{ method: 'Cash', amount: 100 }],
-          change: 0,
-          language,
-          branding: {
-            name: biz.name || 'HisabIQ',
-            nameBn: biz.nameBn,
-            phone: biz.phone,
-            address: biz.address,
-            logo: biz.logo,
-            showLogo: tenantSettings.sections.invoices.showLogo,
-            footer: tenantSettings.sections.invoices.footer,
-            design: {
-              ...tenantSettings.sections.invoices.design,
-              paper,
-            },
-          },
-        },
-        undefined,
-        {
-          liveMode: isSherErpLiveModeActive(),
-          paperOverride: paper,
-        },
-      );
-      if (!ok) {
-        toast.error(text('Could not open the print dialog. Try again.', 'প্রিন্ট ডায়ালগ খোলা যায়নি। আবার চেষ্টা করুন।'));
+      const res = await dispatchDirectTestPrint(previewProfile, {
+        shopName: biz.name || 'HisabIQ',
+        shopNameBn: biz.nameBn,
+        language,
+        explicitDrawerTest: false,
+      });
+      if (!res.ok) {
+        toast.error(text('Could not send test print. Try again.', 'টেস্ট প্রিন্ট পাঠানো যায়নি। আবার চেষ্টা করুন।'));
       } else {
         setTestSent(true);
         toast.success(
-          text(
-            `Test receipt opened for ${paper}.`,
-            `${paper} এর জন্য টেস্ট রসিদ খোলা হয়েছে।`,
-          ),
+          res.mode === 'direct'
+            ? text(`Direct ESC/POS ruler test sent (${paper}).`, `${paper} সরাসরি ESC/POS রুলার টেস্ট পাঠানো হয়েছে।`)
+            : text(`Test receipt opened for ${paper}.`, `${paper} এর জন্য টেস্ট রসিদ খোলা হয়েছে।`),
         );
       }
     } catch {
@@ -228,6 +214,7 @@ export function PrinterWizardDialog({
 
   const handleSave = () => {
     const cleanName = nickname.trim() || (paper === 'A4' ? 'Office A4 Printer' : `Counter ${paper} Thermal`);
+    const drawerAllowed = isThermalPaper(paper) ? cashDrawerKick : false;
     const saved = onSave(
       {
         id: editingPrinter?.id,
@@ -238,10 +225,13 @@ export function PrinterWizardDialog({
         paper,
         copies,
         autoCut: isThermalPaper(paper) ? autoCut : false,
-        cashDrawerKick: isThermalPaper(paper) ? cashDrawerKick : false,
+        cashDrawerKick: drawerAllowed,
+        openDrawerOnCash: drawerAllowed,
         autoPrint,
         serialBaud,
-        status: effectiveTransport === 'system' ? 'system' : 'ready',
+        vendorId,
+        productId,
+        status: effectiveTransport === 'system' ? 'system' : connected ? 'ready' : 'reconnect',
       },
       { setAsDefault },
     );
@@ -619,6 +609,22 @@ export function PrinterWizardDialog({
                 </p>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {effectiveTransport !== 'system' && effectiveTransport !== 'rawbt' && (
+                    <Button
+                      variant="outline"
+                      onClick={() => void handleLiveConnect()}
+                      disabled={connecting}
+                      className="[@media(pointer:coarse)]:min-h-11"
+                      data-printer-wizard-connect-btn=""
+                    >
+                      <Plug className="size-4" aria-hidden="true" />
+                      {connecting
+                        ? text('Connecting…', 'সংযোগ হচ্ছে…')
+                        : connected
+                          ? text('Connected', 'সংযুক্ত')
+                          : text('Connect hardware', 'প্রিন্টার যুক্ত করুন')}
+                    </Button>
+                  )}
                   <Button
                     onClick={() => void sendTestPrint()}
                     disabled={testing}
@@ -658,8 +664,8 @@ export function PrinterWizardDialog({
                     </li>
                     <li>
                       {text(
-                        'Direct USB/Bluetooth ESC/POS engine will automatically use this saved profile once enabled.',
-                        'ডাইরেক্ট USB/ব্লুটুথ ESC/POS ইঞ্জিন যুক্ত হলে স্বয়ংক্রিয়ভাবে এই প্রোফাইল ব্যবহার করবে।',
+                        'If direct USB/Bluetooth fails or disconnects, HisabIQ automatically falls back to System Print.',
+                        'সরাসরি USB/ব্লুটুথ ব্যর্থ হলে হিসাবিক স্বয়ংক্রিয়ভাবে সিস্টেম প্রিন্ট খুলবে।',
                       )}
                     </li>
                   </ul>

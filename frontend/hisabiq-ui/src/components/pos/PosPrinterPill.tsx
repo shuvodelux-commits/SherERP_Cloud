@@ -8,19 +8,20 @@ import {
   useDevicePrinters,
   type DevicePrinterProfile,
 } from '../../printing/devicePrinters';
+import { reconnectPrinterHardware } from '../../printing/printDispatcher';
 
 /**
  * Compact POS Printer Status Pill.
  * Shown inside POS ONLY when >=1 device printer is saved (hidden otherwise).
+ * Importing `printDispatcher` also registers the direct ESC/POS transport hook for POS.
  */
 export function PosPrinterPill() {
-  const { text } = useUiCopy();
+  const { text, language } = useUiCopy();
   const {
     printers,
     activeThermalPrinter,
     activeA4Printer,
     setActive,
-    setStatus,
   } = useDevicePrinters();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -61,6 +62,15 @@ export function PosPrinterPill() {
       : active.status === 'reconnect'
         ? 'bg-warning'
         : 'bg-teal-600';
+
+  const handleReconnectTap = async (p: DevicePrinterProfile) => {
+    const res = await reconnectPrinterHardware(p, { allowPrompt: true });
+    if (res.ok) {
+      toast.success(text(`Reconnected ${p.nickname}`, `${p.nickname} পুনঃসংযুক্ত হয়েছে`));
+    } else if (res.error) {
+      toast.error(language === 'Bangla' ? res.error.bn : `${res.error.en} · ${res.error.bn}`);
+    }
+  };
 
   return (
     <div ref={containerRef} className="relative" data-pos-printer-pill="">
@@ -122,12 +132,7 @@ export function PosPrinterPill() {
                   {p.status === 'reconnect' && p.transport !== 'system' && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setStatus(p.id, 'ready');
-                        toast.success(
-                          text(`Reconnected ${p.nickname}`, `${p.nickname} পুনঃসংযুক্ত হয়েছে`),
-                        );
-                      }}
+                      onClick={() => void handleReconnectTap(p)}
                       className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-ink hover:bg-ink-50"
                     >
                       <RefreshCw className="size-3" aria-hidden="true" />

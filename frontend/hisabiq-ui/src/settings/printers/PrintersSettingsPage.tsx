@@ -13,13 +13,15 @@ import { toast } from 'sonner';
 import { Button, SettingCard } from '../ui';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { useTenantSettings } from '../TenantSettingsProvider';
-import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import {
-  getDirectPrintTransportHook,
   isThermalPaper,
   useDevicePrinters,
   type DevicePrinterProfile,
 } from '../../printing/devicePrinters';
+import {
+  dispatchDirectTestPrint,
+  reconnectPrinterHardware,
+} from '../../printing/printDispatcher';
 import { PrinterWizardDialog } from './PrinterWizardDialog';
 
 export function PrintersSettingsPage() {
@@ -32,7 +34,6 @@ export function PrintersSettingsPage() {
     upsertPrinter,
     removePrinter,
     setActive,
-    setStatus,
   } = useDevicePrinters();
 
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -50,76 +51,35 @@ export function PrintersSettingsPage() {
 
   const runTestPrint = async (printer: DevicePrinterProfile) => {
     try {
-      const directHook = getDirectPrintTransportHook();
-      if (directHook && printer.transport !== 'system') {
-        const directOk = await directHook(printer, { testPrint: true, language });
-        if (directOk) {
-          setStatus(printer.id, 'ready');
-          toast.success(text(`Test sent to ${printer.nickname}.`, `${printer.nickname}-এ টেস্ট পাঠানো হয়েছে।`));
-          return;
-        }
-      }
-
       const biz = tenantSettings.sections.business;
-      const { printReceipt } = await import('../../components/brand/printReceipt');
-      const ok = printReceipt(
-        {
-          invoice: 'TEST-001',
-          customer: text('Test Customer · নমুনা ক্রেতা', 'নমুনা ক্রেতা · Test Customer'),
-          lines: [
-            {
-              name: `${printer.nickname} · হিসাবিক টেস্ট প্রিন্ট`,
-              quantity: '1 Pcs',
-              price: 100,
-              total: 100,
-            },
-          ],
-          subtotal: 100,
-          discount: 0,
-          rounding: 0,
-          total: 100,
-          paid: 100,
-          due: 0,
-          method: 'Cash',
-          payments: [{ method: 'Cash', amount: 100 }],
-          change: 0,
-          language,
-          branding: {
-            name: biz.name || 'HisabIQ',
-            nameBn: biz.nameBn,
-            phone: biz.phone,
-            address: biz.address,
-            logo: biz.logo,
-            showLogo: tenantSettings.sections.invoices.showLogo,
-            footer: tenantSettings.sections.invoices.footer,
-            design: {
-              ...tenantSettings.sections.invoices.design,
-              paper: printer.paper,
-            },
-          },
-        },
-        undefined,
-        {
-          liveMode: isSherErpLiveModeActive(),
-          paperOverride: printer.paper,
-        },
-      );
-      if (!ok) {
-        toast.error(text('Could not open the print dialog. Try again.', 'প্রিন্ট ডায়ালগ খোলা যায়নি। আবার চেষ্টা করুন।'));
+      const res = await dispatchDirectTestPrint(printer, {
+        shopName: biz.name || 'HisabIQ',
+        shopNameBn: biz.nameBn,
+        language,
+        explicitDrawerTest: false,
+      });
+      if (!res.ok) {
+        toast.error(text('Could not send test print. Try again.', 'টেস্ট প্রিন্ট পাঠানো যায়নি। আবার চেষ্টা করুন।'));
+      } else if (res.mode === 'direct') {
+        toast.success(text(`Test sent directly to ${printer.nickname}.`, `${printer.nickname}-এ সরাসরি টেস্ট পাঠানো হয়েছে।`));
       }
     } catch {
       toast.error(text('Could not send test print.', 'টেস্ট প্রিন্ট পাঠানো যায়নি।'));
     }
   };
 
-  const handleReconnect = (printer: DevicePrinterProfile) => {
-    setStatus(printer.id, printer.transport === 'system' ? 'system' : 'ready');
-    toast.success(
-      text(
-        `${printer.nickname} marked ready on this device.`,
-        `এই ডিভাইসে ${printer.nickname} প্রস্তুত হিসেবে চিহ্নিত হয়েছে।`,
-      ),
-    );
+  const handleReconnect = async (printer: DevicePrinterProfile) => {
+    const res = await reconnectPrinterHardware(printer, { allowPrompt: true });
+    if (res.ok) {
+      toast.success(
+        text(
+          `${printer.nickname} reconnected and ready.`,
+          `${printer.nickname} পুনঃসংযুক্ত এবং প্রস্তুত।`,
+        ),
+      );
+    } else if (res.error) {
+      toast.error(language === 'Bangla' ? res.error.bn : `${res.error.en} · ${res.error.bn}`);
+    }
   };
 
   return (
@@ -210,7 +170,7 @@ export function PrintersSettingsPage() {
                     {isThermalPaper(printer.paper) && printer.autoCut
                       ? ` · ${text('Auto-cut', 'অটো-কাট')}`
                       : ''}
-                    {isThermalPaper(printer.paper) && printer.cashDrawerKick
+                    {isThermalPaper(printer.paper) && (printer.openDrawerOnCash || printer.cashDrawerKick)
                       ? ` · ${text('Drawer (cash only)', 'ড্রয়ার (শুধু ক্যাশ)')}`
                       : ''}
                     {printer.autoPrint ? ` · ${text('Auto-print ON', 'অটো-প্রিন্ট চালু')}` : ''}
@@ -232,7 +192,7 @@ export function PrintersSettingsPage() {
                       size="sm"
                       variant="outline"
                       className="[@media(pointer:coarse)]:min-h-11"
-                      onClick={() => handleReconnect(printer)}
+                      onClick={() => void handleReconnect(printer)}
                     >
                       <RefreshCw className="size-3.5" aria-hidden="true" />
                       {text('Reconnect', 'পুনঃসংযোগ')}
