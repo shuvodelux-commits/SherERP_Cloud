@@ -7,6 +7,12 @@ import { dirname, resolve } from 'node:path';
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (specifier === 'react') {
+      return {
+        shortCircuit: true,
+        url: 'data:text/javascript,export function useSyncExternalStore(_sub,getSnap){return getSnap();}',
+      };
+    }
     if (
       (specifier.startsWith('./') || specifier.startsWith('../')) &&
       !/\.[a-z0-9]+$/i.test(specifier) &&
