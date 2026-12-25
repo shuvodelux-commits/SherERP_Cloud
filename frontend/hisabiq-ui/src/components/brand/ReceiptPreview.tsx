@@ -39,6 +39,8 @@ export type ReceiptPreviewProps = {
   change?: number;
   dateTime?: string;
   branding?: ReceiptBranding;
+  /** When true, applies exact printable widths (e.g. 272px for 80mm, 181px for 58mm) for printing. */
+  printMode?: boolean;
 };
 
 const n = (v: number) => formatNumber(v, v % 1 ? 2 : 0);

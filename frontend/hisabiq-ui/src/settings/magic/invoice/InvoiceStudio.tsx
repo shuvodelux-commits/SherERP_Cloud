@@ -591,8 +591,8 @@ export function InvoiceStudio({ canEdit: previewCanEdit, connectedReadOnly = fal
         },
       },
     }, undefined, { liveMode: isSherErp });
-    if (!ok) setFeedback('Allow print popups and try again.');
-    else setFeedback('Print preview opened.');
+    if (!ok) setFeedback('Could not open the print dialog. Try again.');
+    else setFeedback('Print dialog opened.');
   };
 
   const handleSherErpLogoSelect = (file: File | null) => {

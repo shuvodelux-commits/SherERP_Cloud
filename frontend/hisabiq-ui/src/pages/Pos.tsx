@@ -6,7 +6,7 @@ import {posPresentationError} from '../components/pos/presentationCopy';
 import {useUiCopy} from '../i18n/useUiCopy';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Copy, FileClock, FileText, Keyboard, MessageSquare, Pencil, Printer, Plus } from 'lucide-react';
+import { ArrowLeft, Ban, CheckCircle2, Copy, CornerUpLeft, FileClock, FileText, Keyboard, MessageSquare, Pencil, Printer, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
 import { useActionFeedback } from '../hooks/useActionFeedback';
@@ -64,6 +64,8 @@ import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
 import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale } from '../integration/shererp-live-store';
+import { useSession } from '../integration/SessionProvider.tsx';
+import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
 import { trackUxEvent } from '../analytics';
 import type { SaleLine, SaleTemplate, SalesInvoice } from '../types/erp';
 import type { PartyWorkspaceContext } from '../utils/partyNavigation';
@@ -680,6 +682,23 @@ export function Pos() {
   };
 
   const liveMode = isSherErpLiveModeActive();
+  const { mode: sessionMode, snapshot: sessionSnapshot } = useSession();
+  const isStaffSession =
+    sessionMode === 'shererp' &&
+    sessionSnapshot.status === 'authenticated' &&
+    sessionSnapshot.features.includes('staff-rbac');
+  const canReturnCompletedSale =
+    !isStaffSession || sessionSnapshot.permissions.includes('sale.return.create');
+  const canVoidCompletedSale =
+    sessionMode === 'shererp' &&
+    sessionSnapshot.status === 'authenticated' &&
+    (!isStaffSession || sessionSnapshot.permissions.includes('sale.invoice.void'));
+  const defaultPrintPaper = resolveDefaultPrintPaper(
+    settingsState.sections.invoices.design?.paper || settingsState.sections.invoices.paper,
+  );
+  const secondaryPrintPapers = otherPrintPapers(defaultPrintPaper);
+  const paperBtnLabel = (paper: 'A4' | '80 mm' | '58 mm') =>
+    paper === '80 mm' ? '80mm' : paper === '58 mm' ? '58mm' : 'A4';
   const posBiz = settingsState.sections.business;
   const posShopName = personal.language === 'Bangla'
     ? (posBiz.nameBn || posBiz.name || 'HisabIQ')
@@ -687,16 +706,19 @@ export function Pos() {
   const posShopPhone = posBiz.phone || '';
   const printCompletedReceipt = (paperOverride?: 'A4' | '80 mm' | '58 mm') => {
     if (!completed) return;
-    const view = window.open('', '_blank');
-    if (!view) {
-      toast.error(text('Allow the print popup and try again.', 'প্রিন্টের উইন্ডো খুলতে দিন, তারপর আবার চেষ্টা করুন।'));
-      return;
-    }
-    view.opener = null;
+    const effectivePaper = resolveDefaultPrintPaper(defaultPrintPaper, paperOverride);
     void import('../components/brand/printReceipt')
-      .then(({ printReceipt }) => printReceipt({ ...completed, language: personal.language }, view, { liveMode, paperOverride }))
+      .then(({ printReceipt }) => {
+        const ok = printReceipt(
+          { ...completed, language: personal.language },
+          undefined,
+          { liveMode, paperOverride: effectivePaper },
+        );
+        if (!ok) {
+          toast.error(text('Could not open the print document. Try again.', 'প্রিন্ট ডকুমেন্ট খোলা যায়নি। আবার চেষ্টা করুন।'));
+        }
+      })
       .catch(() => {
-        view.close();
         toast.error(text('Could not open the print document. Try again.', 'প্রিন্ট ডকুমেন্ট খোলা যায়নি। আবার চেষ্টা করুন।'));
       });
   };
@@ -1130,19 +1152,83 @@ export function Pos() {
                 {text('Payment Receipt SMS', 'পেমেন্ট রসিদ SMS')}
               </Button>
             )}
-            <Button variant="outline" onClick={() => printCompletedReceipt()}>
-              <Printer className="size-4" /> {text('Print receipt','রসিদ প্রিন্ট')}
+            <Button
+              variant="default"
+              className="[@media(pointer:coarse)]:min-h-11"
+              data-pos-print-primary=""
+              data-pos-print-paper={defaultPrintPaper}
+              onClick={() => printCompletedReceipt(defaultPrintPaper)}
+            >
+              <Printer className="size-4" />
+              {text(
+                `Print (${paperBtnLabel(defaultPrintPaper)})`,
+                `প্রিন্ট (${paperBtnLabel(defaultPrintPaper)})`,
+              )}
             </Button>
-            <Button variant="outline" size="sm" data-pos-print-paper="A4" onClick={() => printCompletedReceipt('A4')}>
-              A4
-            </Button>
-            <Button variant="outline" size="sm" data-pos-print-paper="80 mm" onClick={() => printCompletedReceipt('80 mm')}>
-              80mm
-            </Button>
-            <Button variant="outline" size="sm" data-pos-print-paper="58 mm" onClick={() => printCompletedReceipt('58 mm')}>
-              58mm
-            </Button>
-            <Button onClick={closeCompletedSale}>
+            {secondaryPrintPapers.includes('A4') && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-pos-print-paper="A4"
+                onClick={() => printCompletedReceipt('A4')}
+              >
+                A4
+              </Button>
+            )}
+            {secondaryPrintPapers.includes('80 mm') && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-pos-print-paper="80 mm"
+                onClick={() => printCompletedReceipt('80 mm')}
+              >
+                80mm
+              </Button>
+            )}
+            {secondaryPrintPapers.includes('58 mm') && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-pos-print-paper="58 mm"
+                onClick={() => printCompletedReceipt('58 mm')}
+              >
+                58mm
+              </Button>
+            )}
+            {completed && !editing && canReturnCompletedSale && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-pos-completed-return=""
+                onClick={() => {
+                  const invNo = completed.invoice;
+                  setCompleted(null);
+                  navigate(`/app/sales?tab=return&invoice=${encodeURIComponent(invNo)}`);
+                }}
+              >
+                <CornerUpLeft className="size-4" /> {text('Return', 'ফেরত')}
+              </Button>
+            )}
+            {completed && !editing && canVoidCompletedSale && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-danger/30 text-danger hover:bg-danger-bg/50 [@media(pointer:coarse)]:min-h-11"
+                data-pos-completed-void=""
+                onClick={() => {
+                  const invNo = completed.invoice;
+                  setCompleted(null);
+                  navigate(`/app/sales?action=void&invoice=${encodeURIComponent(invNo)}`);
+                }}
+              >
+                <Ban className="size-4" /> {text('Void sale', 'বিক্রি বাতিল')}
+              </Button>
+            )}
+            <Button variant="outline" className="[@media(pointer:coarse)]:min-h-11" onClick={closeCompletedSale}>
               {editing||partyContext ? <ArrowLeft className="size-4" /> : <Plus className="size-4" />}
               {partyContext?uiText(personal.language,'Back to party','পার্টিতে ফিরুন'):editing ? text('Back to sales','বিক্রিতে ফিরুন') : text('New sale','নতুন বিক্রি')}
             </Button>

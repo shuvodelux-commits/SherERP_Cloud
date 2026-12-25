@@ -111,6 +111,18 @@ export function validateInvoiceDesign(value: unknown): string | null {
     return "Keep each invoice section exactly once.";
   return null;
 }
+export const THERMAL_PRINTABLE_MM = { "58 mm": 48, "80 mm": 72 } as const;
+
+export function thermalPageCss(
+  paper: "58 mm" | "80 mm",
+  contentHeightMm: number,
+): string {
+  const w = paper === "58 mm" ? 58 : 80;
+  const safeHeight = Number.isFinite(contentHeightMm) ? contentHeightMm : 60;
+  const h = Math.max(60, Math.ceil(safeHeight) + 6);
+  return `@page{size:${w}mm ${h}mm;margin:0}#document-receipt{width:${THERMAL_PRINTABLE_MM[paper]}mm;margin:0 auto}`;
+}
+
 export function invoicePageCss(d: InvoiceDesign): string {
   const size =
     d.paper === "A4" || d.paper === "Business Pad"

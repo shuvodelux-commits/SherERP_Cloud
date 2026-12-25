@@ -71,17 +71,19 @@ import {positiveSalesAmount, salesPaymentRemainder, salesPaymentTotal} from '../
 import { invoiceReceipt, invoiceQuantity, returnDocument } from '../utils/salesDocuments';
 import {planBundleReturn,type BundleReturnSelection} from '../bundles/bundleReturn';
 import { downloadReport, printReport } from '../utils/reportOutput';
+import { useTenantSettings } from '../settings/TenantSettingsProvider';
+import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
 const printInvoice = (
   invoice: SalesInvoice,
   language: UiLanguage = 'English + Bangla',
   paperOverride?: 'A4' | '80 mm' | '58 mm',
 ) => {
-  const view = window.open('', '_blank');
-  if (!view) { toast.error(salesLabel(language,'Allow the print popup and try again.')); return; }
-  view.opener = null;
   void import('../components/brand/printReceipt')
-    .then(({ printReceipt }) => printReceipt(invoiceReceipt(invoice, language, paperOverride), view, { paperOverride }))
-    .catch(() => { view.close(); toast.error(salesLabel(language,'Could not open the print document. Try again.')); });
+    .then(({ printReceipt }) => {
+      const ok = printReceipt(invoiceReceipt(invoice, language, paperOverride), undefined, { paperOverride });
+      if (!ok) toast.error(salesLabel(language, 'Could not open the print document. Try again.'));
+    })
+    .catch(() => { toast.error(salesLabel(language, 'Could not open the print document. Try again.')); });
 };
 const printReturn = (item: SalesReturn,language:UiLanguage='English + Bangla') => { if (!printReport(returnDocument(item,language))) toast.error(salesLabel(language,'Allow the print popup and try again.')); };
 
@@ -342,6 +344,13 @@ function InvoiceDialog({
   onReturn: (invoice: SalesInvoice) => void;
 }) {
   const {text,word,language}=useUiCopy();
+  const { state: tenantSettings } = useTenantSettings();
+  const defaultPrintPaper = resolveDefaultPrintPaper(
+    tenantSettings.sections.invoices.design?.paper || tenantSettings.sections.invoices.paper,
+  );
+  const secondaryPrintPapers = otherPrintPapers(defaultPrintPaper);
+  const paperBtnLabel = (paper: 'A4' | '80 mm' | '58 mm') =>
+    paper === '80 mm' ? '80mm' : paper === '58 mm' ? '58mm' : 'A4';
   const navigate = useNavigate();
   return (
     <Dialog open={!!invoice} onOpenChange={(open) => !open && onClose()}>
@@ -438,18 +447,52 @@ function InvoiceDialog({
                   <BookOpen className="size-4" /> {text('Ledger','খাতা')}
                 </Button>
               )}
-              <Button variant="outline" onClick={() => printInvoice(invoice,language)}>
-                <Printer className="size-4" /> {text('Print','প্রিন্ট')}
+              <Button
+                variant="default"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-sales-print-primary=""
+                data-print-paper={defaultPrintPaper}
+                onClick={() => printInvoice(invoice, language, defaultPrintPaper)}
+              >
+                <Printer className="size-4" />
+                {text(
+                  `Print (${paperBtnLabel(defaultPrintPaper)})`,
+                  `প্রিন্ট (${paperBtnLabel(defaultPrintPaper)})`,
+                )}
               </Button>
-              <Button variant="outline" size="sm" data-print-paper="A4" onClick={() => printInvoice(invoice, language, 'A4')}>
-                A4
-              </Button>
-              <Button variant="outline" size="sm" data-print-paper="80 mm" onClick={() => printInvoice(invoice, language, '80 mm')}>
-                80mm
-              </Button>
-              <Button variant="outline" size="sm" data-print-paper="58 mm" onClick={() => printInvoice(invoice, language, '58 mm')}>
-                58mm
-              </Button>
+              {secondaryPrintPapers.includes('A4') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="[@media(pointer:coarse)]:min-h-11"
+                  data-print-paper="A4"
+                  onClick={() => printInvoice(invoice, language, 'A4')}
+                >
+                  A4
+                </Button>
+              )}
+              {secondaryPrintPapers.includes('80 mm') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="[@media(pointer:coarse)]:min-h-11"
+                  data-print-paper="80 mm"
+                  onClick={() => printInvoice(invoice, language, '80 mm')}
+                >
+                  80mm
+                </Button>
+              )}
+              {secondaryPrintPapers.includes('58 mm') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="[@media(pointer:coarse)]:min-h-11"
+                  data-print-paper="58 mm"
+                  onClick={() => printInvoice(invoice, language, '58 mm')}
+                >
+                  58mm
+                </Button>
+              )}
               <Button variant="outline" onClick={() => navigate(`/app/pos?mode=duplicate&invoice=${invoice.invoice}`)}>
                 <Copy className="size-4" /> {text('Duplicate','নকল বিল')}
               </Button>
@@ -922,6 +965,37 @@ export function Sales() {
     setDetail(null);
     chooseTab('return');
   };
+
+  // Handoff from POS Sale Completed Return / Void actions (reuses existing Sales flows; zero duplicate logic)
+  const handledHandoffRef = useRef<string | null>(null);
+  const routeInvoice = searchParams.get('invoice');
+  const routeAction = searchParams.get('action');
+  useEffect(() => {
+    if (!routeInvoice) return;
+    const key = `${routeTab ?? ''}:${routeAction ?? ''}:${routeInvoice}`;
+    if (handledHandoffRef.current === key) return;
+    const matched = invoices.find((inv) => inv.invoice === routeInvoice || inv.id === routeInvoice);
+    if (!matched) return;
+    if (routeTab === 'return') {
+      handledHandoffRef.current = key;
+      openReturn(matched);
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        next.delete('invoice');
+        return next;
+      }, { replace: true });
+    } else if (routeAction === 'void' && canVoidLiveSale) {
+      handledHandoffRef.current = key;
+      setVoidReason('');
+      setVoidTarget(matched);
+      setSearchParams((current) => {
+        const next = new URLSearchParams(current);
+        next.delete('action');
+        next.delete('invoice');
+        return next;
+      }, { replace: true });
+    }
+  }, [routeInvoice, routeAction, routeTab, invoices, canVoidLiveSale]);
 
   const savePayment = (invoice: SalesInvoice, rows: PaymentDraft[]) => {
     const amount = salesPaymentTotal(rows);

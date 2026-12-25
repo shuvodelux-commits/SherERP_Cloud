@@ -54,19 +54,23 @@ export type InvoiceDocumentProps = {
   offline?: boolean;
   /** Real sale/quotation to print; settings preview falls back to sample sale. */
   invoice?: RichInvoiceData;
+  /** When true, applies exact printable widths (272px for 80mm, 181px for 58mm) without distorting the Settings preview card. */
+  printMode?: boolean;
 };
 
 const widths: Record<PaperSize, number> = { a4: 595, pad: 595, '80mm': 302, '58mm': 220 };
+const printWidths: Record<PaperSize, number> = { a4: 595, pad: 595, '80mm': 272, '58mm': 181 };
 
 /**
  * Unified 6-design HisabIQ invoice renderer used across Settings live preview,
  * POS, Sales, Quotations, and printReceipt.
  * Designs: Standard, Classic, Compact, Modern, Elegant, Bold × A4 / 80mm / 58mm / Business Pad.
  */
-export function InvoiceDocument({ design, paper, lang, accent, content, padOffset = 30, footer, offline, invoice }: InvoiceDocumentProps) {
+export function InvoiceDocument({ design, paper, lang, accent, content, padOffset = 30, footer, offline, invoice, printMode = false }: InvoiceDocumentProps) {
   const inv: RichInvoiceData = invoice ?? sampleInvoice;
   const bn = lang === 'bn';
   const thermal = paper === '80mm' || paper === '58mm';
+  const docWidth = printMode ? printWidths[paper] : widths[paper];
   const safeLogo = sanitizePrintLogoUri(inv.logoUrl);
 
   const L = (key: DocCopyKey) =>
@@ -184,10 +188,10 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
     const small = paper === '58mm';
     return (
       <article
-        style={{ width: widths[paper] }}
+        style={{ width: docWidth }}
         data-invoice-template={design}
         data-invoice-paper={paper}
-        className={`invoice-document theme-light bg-white px-3 py-4 text-ink ${small ? 'text-[9.5px]' : 'text-[11px]'} ${fontCls} ${design === 'compact' ? 'leading-tight' : ''}`}
+        className={`invoice-document theme-light bg-white px-3 py-4 text-ink ${small ? 'text-[10px]' : 'text-[11px]'} ${fontCls} ${design === 'compact' ? 'leading-tight' : ''}`}
         aria-label="Receipt preview"
       >
         {design === 'bold' ? (
@@ -223,32 +227,65 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
         )}
         <Dash />
         <ul className={design === 'compact' ? 'space-y-0.5' : 'space-y-1.5'}>
-          {inv.lines.map((l, idx) => (
-            <li key={`${l.sku || l.name}-${idx}`}>
-              <div className="flex justify-between gap-2">
-                <span className="min-w-0">{bn ? (l.nameBn || l.name) : l.name}</span>
-                <span className="shrink-0">{M(lineTotal(l))}</span>
-              </div>
-              {l.tileSnapshot ? (
-                <div className="text-ink-500" data-invoice-tile-qty>
-                  <span data-invoice-tile-spec>
-                    {l.tileSnapshot.displaySqft} Sqft ({formatTilePackLabel(l.tileSnapshot.boxes, l.tileSnapshot.extraPieces, l.tileSnapshot.boxUnitName)}) × {M(l.tileSnapshot.unitRate)}/{l.tileSnapshot.pricingUnit}
-                  </span>
-                  {l.tileSnapshot.wastagePct > 0 ? ` · +${l.tileSnapshot.wastagePct}%` : ''}
+          {inv.lines.map((l, idx) => {
+            const itemName = bn ? (l.nameBn || l.name) : l.name;
+            const qtyRateText = l.tileSnapshot
+              ? `${l.tileSnapshot.displaySqft} Sqft (${formatTilePackLabel(l.tileSnapshot.boxes, l.tileSnapshot.extraPieces, l.tileSnapshot.boxUnitName)}) × ${M(l.tileSnapshot.unitRate)}/${l.tileSnapshot.pricingUnit}${l.tileSnapshot.wastagePct > 0 ? ` · +${l.tileSnapshot.wastagePct}%` : ''}`
+              : `${l.qtyLabel ? l.qtyLabel : `${N(l.qty)} ${bn ? (l.unitBn || l.unit) : l.unit}`} × ${M(l.rate)}`;
+            const extraText = lineExtra(l);
+
+            if (small) {
+              return (
+                <li key={`${l.sku || l.name}-${idx}`} data-thermal-58-row="" className="break-words">
+                  <div className="font-medium leading-snug break-words">
+                    {itemName}
+                    {lang === 'mixed' && l.nameBn && l.nameBn !== l.name && (
+                      <span className="ml-1 font-bn font-normal">({l.nameBn})</span>
+                    )}
+                  </div>
+                  <div className="flex items-baseline justify-between gap-1.5 text-ink-600">
+                    <span className="min-w-0 break-words" {...(l.tileSnapshot ? { 'data-invoice-tile-qty': '', 'data-invoice-tile-spec': '' } : {})}>
+                      {qtyRateText}
+                    </span>
+                    <span className="shrink-0 font-semibold text-ink">{M(lineTotal(l))}</span>
+                  </div>
+                  {extraText && <div className="text-[0.9em] text-ink-500 break-words">{extraText}</div>}
+                  {l.bundleItems && l.bundleItems.length > 0 && (
+                    <div className="pl-2 text-[0.9em] text-ink-500">
+                      {l.bundleItems.map((b, bi) => <p key={bi}>· {b.name} — {b.quantityLabel}</p>)}
+                    </div>
+                  )}
+                </li>
+              );
+            }
+
+            return (
+              <li key={`${l.sku || l.name}-${idx}`}>
+                <div className="flex justify-between gap-2">
+                  <span className="min-w-0 break-words">{itemName}</span>
+                  <span className="shrink-0">{M(lineTotal(l))}</span>
                 </div>
-              ) : (
-                <div className="text-ink-500">
-                  {l.qtyLabel ? l.qtyLabel : `${N(l.qty)} ${bn ? (l.unitBn || l.unit) : l.unit}`} × {M(l.rate)}
-                  {lineExtra(l) && ` · ${lineExtra(l)}`}
-                </div>
-              )}
-              {l.bundleItems && l.bundleItems.length > 0 && (
-                <div className="pl-2 text-[0.88em] text-ink-500">
-                  {l.bundleItems.map((b, bi) => <p key={bi}>· {b.name} — {b.quantityLabel}</p>)}
-                </div>
-              )}
-            </li>
-          ))}
+                {l.tileSnapshot ? (
+                  <div className="text-ink-500" data-invoice-tile-qty>
+                    <span data-invoice-tile-spec>
+                      {l.tileSnapshot.displaySqft} Sqft ({formatTilePackLabel(l.tileSnapshot.boxes, l.tileSnapshot.extraPieces, l.tileSnapshot.boxUnitName)}) × {M(l.tileSnapshot.unitRate)}/{l.tileSnapshot.pricingUnit}
+                    </span>
+                    {l.tileSnapshot.wastagePct > 0 ? ` · +${l.tileSnapshot.wastagePct}%` : ''}
+                  </div>
+                ) : (
+                  <div className="text-ink-500">
+                    {l.qtyLabel ? l.qtyLabel : `${N(l.qty)} ${bn ? (l.unitBn || l.unit) : l.unit}`} × {M(l.rate)}
+                    {extraText && ` · ${extraText}`}
+                  </div>
+                )}
+                {l.bundleItems && l.bundleItems.length > 0 && (
+                  <div className="pl-2 text-[0.88em] text-ink-500">
+                    {l.bundleItems.map((b, bi) => <p key={bi}>· {b.name} — {b.quantityLabel}</p>)}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
         <Dash />
         <div className="space-y-0.5">{totals}</div>
