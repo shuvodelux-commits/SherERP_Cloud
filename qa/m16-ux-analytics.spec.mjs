@@ -375,24 +375,29 @@ test('M16-W2 posthogClient: batches events, caps /flags/?v=2 to 1 call/session, 
   assert.equal(client.evaluateExperiment('disabled_flag', 'control'), 'control');
   assert.equal(client.evaluateExperiment('unknown_flag', 'control'), 'control');
 
-  // Batching: $feature_flag_called (1) + 2 events = 3 -> auto-flushes to /capture/ with ZERO PII
+  // Batching: $feature_flag_called (1) + 2 events = 3 -> auto-flushes to official /batch/ with ZERO PII
   assert.equal(client.trackUxEvent('pos_checkout_started', { itemCount: 2, customerName: 'Blocked PII' }), true);
   assert.equal(client.trackUxEvent('non_allowlisted_event', { ok: true }), false);
   assert.equal(client.trackUxEvent('pos_checkout_completed', { itemCount: 2, durationMs: 900, amount: 9999 }), true);
 
   await new Promise((r) => setTimeout(r, 10));
-  const captureReqs = requests.filter((r) => r.url === `${EU_HOST}/capture/`);
+  const captureReqs = requests.filter((r) => r.url === `${EU_HOST}/batch/`);
   assert.equal(captureReqs.length, 1);
   assert.equal(captureReqs[0].body.api_key, VALID_POSTHOG_KEY);
+  assert.equal(captureReqs[0].body.historical_migration, false);
   assert.equal(captureReqs[0].body.batch.length, 3);
+  for (const item of captureReqs[0].body.batch) {
+    assert.equal(item.distinct_id, 'ux_0123456789abcdef01234567', 'Each batch event must carry top-level distinct_id');
+    assert.equal(item.properties.$process_person_profile, false, 'Each event must mark $process_person_profile: false for anonymous $0 billing');
+  }
   const captureStr = JSON.stringify(captureReqs[0].body);
   assert.doesNotMatch(captureStr, /Blocked PII|customerName|9999|amount/);
 
-  // Beacon flush on pagehide
+  // Beacon flush on pagehide -> official /batch/
   client.trackUxEvent('erp_print_triggered', { format: 'thermal' });
   assert.equal(await client.flush({ useBeacon: true }), true);
   assert.equal(beacons.length, 1);
-  assert.equal(beacons[0].url, `${EU_HOST}/capture/`);
+  assert.equal(beacons[0].url, `${EU_HOST}/batch/`);
 
   // Opt-out blocks tracking & returns fallback immediately
   setUxAnalyticsOptOut(true, localStore);
@@ -587,7 +592,7 @@ test(
               });
               return;
             }
-            if (url.includes('/capture/')) {
+            if (url.includes('/batch/')) {
               await route.fulfill({
                 status: 200,
                 contentType: 'application/json',
@@ -602,7 +607,7 @@ test(
         });
       };
 
-      // 1. Desktop 1440px with meta injected -> Clarity tag loads, masking active, PostHog flags + capture PII-free
+      // 1. Desktop 1440px with meta injected -> Clarity tag loads, masking active, PostHog flags + /batch/ PII-free
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
       await attachAnalyticsInterceptor(page);
@@ -627,8 +632,21 @@ test(
 
       await page.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
       await page.waitForTimeout(300);
-      const captureCalls = captured.filter((r) => r.url.includes(`${POSTHOG_DOMAIN}/capture/`));
-      assert.ok(captureCalls.length > 0, 'Expected PostHog /capture/ batch flush on pagehide');
+      const batchCalls = captured.filter((r) => r.url.includes(`${POSTHOG_DOMAIN}/batch/`));
+      assert.ok(batchCalls.length > 0, 'Expected PostHog /batch/ flush on pagehide');
+      const allBatchEvents = batchCalls.flatMap((call) => {
+        const parsed = JSON.parse(call.postData || '{}');
+        assert.equal(parsed.historical_migration, false, 'PostHog /batch/ must send historical_migration: false');
+        return Array.isArray(parsed.batch) ? parsed.batch : [];
+      });
+      assert.ok(
+        allBatchEvents.some((ev) => ev.event === 'erp_route_viewed' && ev.properties?.route === '/app/dashboard'),
+        'Initial /app/dashboard route view must not be dropped during async SHA-256 distinct_id boot',
+      );
+      assert.ok(
+        allBatchEvents.every((ev) => ev.distinct_id && ev.properties?.$process_person_profile === false),
+        'All PostHog batch events must carry top-level distinct_id and $process_person_profile: false',
+      );
       for (const req of captured) {
         assert.doesNotMatch(req.postData, PII_LEAK_RE, `Analytics payload must never contain PII: ${req.postData}`);
       }

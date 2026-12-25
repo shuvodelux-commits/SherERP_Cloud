@@ -145,15 +145,20 @@ export function UxRouteTracker(): null {
   const lastTrackedRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const config = readUxAnalyticsRuntimeConfig();
-    if (!config || !config.posthogKey) return;
-
     const cleanRoute = sanitizeUxRoutePath(location.pathname);
-    if (lastTrackedRef.current === cleanRoute) return;
-    lastTrackedRef.current = cleanRoute;
 
-    const eventName = config.surface === 'demo' ? 'demo_module_opened' : 'erp_route_viewed';
-    trackUxEvent(eventName, { route: cleanRoute });
+    const tryTrack = () => {
+      if (lastTrackedRef.current === cleanRoute) return;
+      const config = readUxAnalyticsRuntimeConfig();
+      if (!config || !config.posthogKey) return;
+      const eventName = config.surface === 'demo' ? 'demo_module_opened' : 'erp_route_viewed';
+      if (trackUxEvent(eventName, { route: cleanRoute })) {
+        lastTrackedRef.current = cleanRoute;
+      }
+    };
+
+    tryTrack();
+    return subscribeUxFlags(tryTrack);
   }, [location.pathname]);
 
   return null;

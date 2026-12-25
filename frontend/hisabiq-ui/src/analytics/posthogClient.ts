@@ -3,8 +3,10 @@
  *
  * Hard $0 Cost & Privacy Invariants:
  * - ZERO `posthog-js`, ZERO `rrweb`, ZERO Session Replay, ZERO autocapture.
- * - Events batched to `POST ${posthogHost}/capture/` with `{ api_key, batch }`
+ * - Events batched to `POST ${posthogHost}/batch/` with `{ api_key, historical_migration: false, batch }`
  *   (max 1 flush per 10s, on `pagehide`/`visibilitychange`, or when queue hits 10).
+ * - Every event carries top-level `distinct_id` and `properties.$process_person_profile = false`
+ *   for strictly anonymous $0/4x-cheaper PostHog event billing.
  * - Feature flags fetched via `POST ${posthogHost}/flags/?v=2` at most ONCE per tab
  *   session and cached in `sessionStorage` under `hisabiq:ux-flags:v1`.
  * - Every event passes through `scrubUxEvent()` before entering the queue.
@@ -39,6 +41,7 @@ export type FeatureFlagsMap = Record<string, FeatureFlagValue>;
 
 export interface PosthogEventPayload {
   readonly event: string;
+  readonly distinct_id: string;
   readonly properties: Record<string, ScrubbedPropertyValue>;
   readonly timestamp: string;
 }
@@ -287,8 +290,8 @@ export function createPosthogClient(deps: PosthogClientDeps = {}): PosthogClient
     if (cached) {
       flagsCache = cached;
       flagsLoadedForKey = sessionKey;
-      notifyFlagListeners();
     }
+    notifyFlagListeners();
   }
 
   function trackUxEvent(eventName: string, properties?: Record<string, unknown>): boolean {
@@ -300,11 +303,13 @@ export function createPosthogClient(deps: PosthogClientDeps = {}): PosthogClient
       ...scrubbed.properties,
       distinct_id: activeIdentity.distinctId,
       surface: activeIdentity.surface ?? activeConfig.surface,
+      $process_person_profile: false,
       $lib: 'hisabiq-ux-zero-dep',
     };
 
     const entry: PosthogEventPayload = {
       event: scrubbed.event,
+      distinct_id: activeIdentity.distinctId,
       properties: payloadProps,
       timestamp: new Date(nowFn()).toISOString(),
     };
@@ -337,9 +342,10 @@ export function createPosthogClient(deps: PosthogClientDeps = {}): PosthogClient
     }
 
     const batch = queue.splice(0, maxBatchSize);
-    const url = `${activeConfig.posthogHost}/capture/`;
+    const url = `${activeConfig.posthogHost}/batch/`;
     const bodyStr = JSON.stringify({
       api_key: activeConfig.posthogKey,
+      historical_migration: false,
       batch,
     });
 
