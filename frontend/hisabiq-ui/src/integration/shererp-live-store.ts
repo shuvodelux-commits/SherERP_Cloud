@@ -3585,8 +3585,10 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     }
   } else if (section === 'money') {
     const moneyPatch: Record<string, string | number | boolean> = {};
-    if (typeof value.defaultBank === 'string' && value.defaultBank.trim()) {
-      moneyPatch['Default Bank Account'] = value.defaultBank.trim();
+    const nextBank = typeof value.defaultBank === 'string' ? value.defaultBank.trim() : '';
+    const prevBank = (hydratedSettings?.defaultBankAccount ?? '').trim();
+    if (nextBank && nextBank !== 'Dutch-Bangla Bank · 4582' && nextBank !== prevBank) {
+      moneyPatch['Default Bank Account'] = nextBank;
     }
     if (typeof value.dayBookEditableDays === 'number' && Number.isFinite(value.dayBookEditableDays)) {
       moneyPatch['Day Book Editable Days'] = Math.max(0, Math.round(value.dayBookEditableDays));
@@ -3595,7 +3597,11 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       moneyPatch['Require Cash Session'] = value.cashSession;
     }
     if (Object.keys(moneyPatch).length > 0) {
-      sendOwnerWrite('/api/owner/settings', moneyPatch);
+      const prevSettings = hydratedSettings;
+      sendOwnerWrite('/api/owner/settings', moneyPatch, false, prevSettings ? () => {
+        hydratedSettings = prevSettings;
+        notifySettingsSubscribers();
+      } : undefined);
       if (hydratedSettings) {
         hydratedSettings = {
           ...hydratedSettings,

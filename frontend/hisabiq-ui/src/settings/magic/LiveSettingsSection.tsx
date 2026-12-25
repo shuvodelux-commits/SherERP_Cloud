@@ -102,7 +102,9 @@ export function LiveSettingsSection({
     setBaseline(JSON.stringify(draft));
     setNotice(result.persisted === false
       ? 'Applied in memory only; export a settings backup before leaving.'
-      : 'Saved for this business on this device. Server sync is not connected.');
+      : liveMode
+        ? 'Saved to your HisabIQ workspace.'
+        : 'Saved for this business on this device. Server sync is not connected.');
   };
   const saveDraft = () => {
     if (!dirty || !canEdit) return;
