@@ -1,4 +1,4 @@
-import { computeTileLine, type TileLineRequest, type TileLineSnapshot, type TilePricingUnit } from '../utils/tileMath';
+import { computeTileLine, projectTileStock, type TileLineRequest, type TileLineSnapshot, type TilePricingUnit } from '../utils/tileMath';
 import { useMemo, useState } from 'react';
 import { products } from '../data/products';
 import { productOffers } from '../data/productOffers';
@@ -175,7 +175,70 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
     }
   };
 
+  const deriveTileUnitPrice = (product: Product, nextUnit: TilePricingUnit): number => {
+    const spec = product.tileSpec!;
+    const proj = projectTileStock(spec, spec.piecesPerBox);
+    const sqftPerBox = Number(proj?.sqftPerBoxDisplay || 0);
+    const sqftPerPiece = Number(proj?.sqftPerPieceDisplay || 0);
+    const baseSqft =
+      spec.sellingSqftPrice !== null && spec.sellingSqftPrice !== undefined
+        ? spec.sellingSqftPrice
+        : spec.sellingSqftPricePaisa !== null && spec.sellingSqftPricePaisa !== undefined
+          ? spec.sellingSqftPricePaisa / 100
+          : sqftPerPiece > 0
+            ? product.sellPrice / sqftPerPiece
+            : product.sellPrice;
+    if (nextUnit === 'Sqft') return Number(baseSqft.toFixed(2));
+    if (nextUnit === 'Box') {
+      return sqftPerBox > 0
+        ? Number((baseSqft * sqftPerBox).toFixed(2))
+        : Number((product.sellPrice * spec.piecesPerBox).toFixed(2));
+    }
+    return sqftPerPiece > 0 ? Number((baseSqft * sqftPerPiece).toFixed(2)) : product.sellPrice;
+  };
+
   const addProduct = (product: Product) => {
+    if (product.tileSpec?.enabled) {
+      const existing = lines.find((l) => l.product.id === product.id && Boolean(l.product.tileSpec?.enabled));
+      if (existing) {
+        const spec = product.tileSpec;
+        const proj = projectTileStock(spec, spec.piecesPerBox);
+        const sqftPerBox = Number(proj?.sqftPerBoxDisplay || 0) || 16;
+        const prevReq: TileLineRequest = existing.tileRequest ?? {
+          mode: 'pack',
+          boxes: Math.max(1, existing.tileSnapshot?.boxes ?? 1),
+          extraPieces: existing.tileSnapshot?.extraPieces ?? 0,
+          fulfillment: spec.defaultFulfillment,
+          pricingUnit: (existing.unit === 'Box' || existing.unit === 'Pcs' || existing.unit === 'Sqft') ? existing.unit : (spec.sellingPricingUnit || 'Sqft'),
+        };
+        const nextReq: TileLineRequest = prevReq.mode === 'area'
+          ? {
+              ...prevReq,
+              requestedSqft: String(Number(((parseFloat(prevReq.requestedSqft || '0') || 0) + sqftPerBox).toFixed(2))),
+            }
+          : {
+              ...prevReq,
+              boxes: (prevReq.boxes ?? 0) + 1,
+            };
+        const rateNum = Number(existing.price);
+        const snap = computeTileLine(spec, nextReq, Number.isFinite(rateNum) && rateNum >= 0 ? rateNum : undefined) ?? undefined;
+        setLines((ls) =>
+          ls.map((l) => l.key === existing.key ? {
+            ...l,
+            qty: String(snap?.pieces ?? l.qty),
+            tileRequest: nextReq,
+            tileSnapshot: snap ?? l.tileSnapshot,
+            stockSource: undefined,
+          } : l)
+        );
+        setLastAdded(existing.key);
+        return;
+      }
+      const l = line(product, 1);
+      setLines((ls) => [...ls, l]);
+      setLastAdded(l.key);
+      return;
+    }
     const candidate = product.stockViewUnit ?? product.altUnit?.unit ?? product.unit;
     const preferredUnit = unitsFor(product).includes(candidate) ? candidate : product.unit;
     const currentRevision=product.kind==='Bundle'?getBundleVersion(product.id)?.revision:undefined;
@@ -206,6 +269,9 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
         if (l.product.tileSpec?.enabled && (patch.tileRequest !== undefined || patch.price !== undefined || patch.unit !== undefined)) {
           const spec = l.product.tileSpec;
           const nextPricingUnit: TilePricingUnit = (next.unit === 'Box' || next.unit === 'Pcs' || next.unit === 'Sqft') ? next.unit : (spec.sellingPricingUnit || 'Sqft');
+          if (patch.unit && patch.unit !== l.unit && patch.price === undefined) {
+            next.price = String(deriveTileUnitPrice(l.product, nextPricingUnit));
+          }
           const rateNum = Number(next.price);
           const nextReq: TileLineRequest = {
             ...(next.tileRequest ?? { mode: 'pack', boxes: 1, extraPieces: 0 }),
@@ -222,7 +288,7 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
           next.bundleSources=undefined;
           next.bundleSerials=undefined;
         }
-        if (patch.unit && patch.unit !== l.unit) {
+        if (patch.unit && patch.unit !== l.unit && !l.product.tileSpec?.enabled) {
           next.price = String(resolveLotSalePrice(l.product, patch.unit, Math.max(1, Number(next.qty) || 1) * productUnitFactor(l.product, patch.unit), availableStockLots(), productOffers).price);
           if (!next.unitQuantities) next.secondaryQty = '';
         }

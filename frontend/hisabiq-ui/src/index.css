@@ -197,6 +197,10 @@
 [data-numeric-input][data-stepper-size="compact"] [data-number-stepper] { width: 14px; }
 [data-numeric-input]:hover > [data-number-stepper],
 [data-numeric-input]:focus-within > [data-number-stepper] { pointer-events: auto; }
+[data-numeric-input][data-always-stepper="true"] > [data-number-stepper] {
+  opacity: 1;
+  pointer-events: auto;
+}
 [data-number-stepper] > button {
   height: 50%;
   min-height: 0 !important;
@@ -696,7 +700,7 @@
 .dark [data-sabab-segmented-thumb] {
   box-shadow: inset 0 0 0 1px rgb(var(--color-teal) / 0.55), 0 1px 2px rgb(var(--shadow-rgb) / 0.45);
 }
-@media (max-width: 359px) {
+@media (max-width: 639px) {
   .pos-screen [data-pos-header-actions] .hisabiq-button {
     padding-inline: 8px;
     font-size: 12px;
@@ -984,6 +988,10 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
   @container pos-cart (min-width: 760px) {
     :root [data-pos-compact] [data-cart-kind="sale"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
       grid-template-columns: 40px minmax(180px, 1fr) var(--cart-quantity-width, 134px) 88px minmax(140px, 152px) minmax(76px, max-content) 32px;
+    }
+    :root [data-pos-compact] [data-cart-kind="sale"]:has([data-tile-qty-control]) :is([data-cart-header], [data-cart-row], [data-cart-add]) {
+      min-width: 0 !important;
+      grid-template-columns: 36px minmax(132px, 1fr) 172px 74px minmax(168px, 184px) minmax(72px, max-content) 28px;
     }
   }
   :root [data-cart-kind="purchase"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
