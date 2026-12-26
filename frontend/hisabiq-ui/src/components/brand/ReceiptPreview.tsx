@@ -45,7 +45,7 @@ export type ReceiptPreviewProps = {
 
 const n = (v: number) => formatNumber(v, v % 1 ? 2 : 0);
 
-function currentReceiptDateTime(): string {
+export function currentReceiptDateTime(): string {
   const time = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Dhaka',
     hour: '2-digit',

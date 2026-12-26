@@ -9,6 +9,8 @@ type DragSnapshot = {
   toIndex: number;
   startY: number;
   currentY: number;
+  minDy: number;
+  maxDy: number;
   pointerId: number;
   rects: Array<{ key: string; top: number; height: number; center: number }>;
   itemShift: number;
@@ -16,7 +18,7 @@ type DragSnapshot = {
 
 /**
  * 60fps GPU-composited press-and-hold (220ms) & grip-drag FLIP reorder hook
- * for handheld POS cart rows.
+ * for POS cart rows (handheld, tablet, and desktop).
  *
  * Zero React list re-renders occur during pointer movement — sibling rows glide
  * smoothly via `translate3d` and commit once to `onReorder` on release.
@@ -66,6 +68,7 @@ export function useSmoothCartDrag(
       node.style.zIndex = '';
       node.style.willChange = '';
       node.style.pointerEvents = '';
+      node.style.opacity = '';
     }
   }, []);
 
@@ -74,36 +77,38 @@ export function useSmoothCartDrag(
     const snap = dragRef.current;
     if (!snap) return;
 
-    const dy = snap.currentY - snap.startY;
+    const dy = Math.max(snap.minDy, Math.min(snap.maxDy, snap.currentY - snap.startY));
     const draggedNode = rowNodesRef.current.get(snap.key);
     if (draggedNode) {
       draggedNode.style.transition = 'none';
       draggedNode.style.zIndex = '30';
       draggedNode.style.willChange = 'transform';
+      draggedNode.style.opacity = '1';
       draggedNode.style.transform = reducedMotionRef.current
         ? `translate3d(0, ${dy}px, 0)`
-        : `translate3d(0, ${dy}px, 0) scale(1.02)`;
+        : `translate3d(0, ${dy}px, 0) scale(1.006)`;
     }
 
     const draggedRect = snap.rects[snap.fromIndex];
-    const draggedCenter = draggedRect.center + dy;
 
-    // Compute target slot index from center crossings
+    // Compute target slot index using a snappy 35% edge-crossing threshold
     let targetIndex = snap.fromIndex;
     if (dy > 0) {
+      const leadEdge = draggedRect.top + dy + draggedRect.height * 0.65;
       for (let i = snap.fromIndex + 1; i < snap.rects.length; i++) {
-        if (draggedCenter > snap.rects[i].center) targetIndex = i;
+        if (leadEdge > snap.rects[i].center) targetIndex = i;
       }
     } else if (dy < 0) {
+      const leadEdge = draggedRect.top + dy + draggedRect.height * 0.35;
       for (let i = snap.fromIndex - 1; i >= 0; i--) {
-        if (draggedCenter < snap.rects[i].center) targetIndex = i;
+        if (leadEdge < snap.rects[i].center) targetIndex = i;
       }
     }
     snap.toIndex = targetIndex;
 
     const siblingTransition = reducedMotionRef.current
       ? 'none'
-      : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+      : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease';
 
     for (let i = 0; i < snap.rects.length; i++) {
       const entry = snap.rects[i];
@@ -118,6 +123,7 @@ export function useSmoothCartDrag(
       }
       node.style.transition = siblingTransition;
       node.style.willChange = 'transform';
+      node.style.opacity = '0.84';
       node.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : 'translate3d(0, 0, 0)';
     }
   }, []);
@@ -140,6 +146,11 @@ export function useSmoothCartDrag(
         ? Math.max(0, rects[1].top - (rects[0].top + rects[0].height))
         : 0;
     const itemShift = rects[fromIndex].height + gap;
+    const minDy = rects[0].top - rects[fromIndex].top;
+    const maxDy =
+      rects[rects.length - 1].top +
+      rects[rects.length - 1].height -
+      (rects[fromIndex].top + rects[fromIndex].height);
 
     dragRef.current = {
       key,
@@ -147,6 +158,8 @@ export function useSmoothCartDrag(
       toIndex: fromIndex,
       startY,
       currentY: startY,
+      minDy,
+      maxDy,
       pointerId,
       rects,
       itemShift,

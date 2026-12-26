@@ -51,8 +51,11 @@ function buildPreparedReceipt(props: ReceiptPreviewProps, options: ReceiptPrintO
   const thermalCss = design && (design.paper === '58 mm' || design.paper === '80 mm')
     ? buildThermalInkCss(design.paper)
     : '';
+  const a4PrintCss =
+    '#document-receipt .invoice-document[data-invoice-paper="a4"],#document-receipt .invoice-document[data-invoice-paper="pad"]{width:100%!important;max-width:100%!important;padding:0!important;box-shadow:none!important}' +
+    '#document-receipt th[data-invoice-col="qty"],#document-receipt th[data-invoice-col="rate"],#document-receipt th[data-invoice-col="amount"],#document-receipt td[data-invoice-col="qty"],#document-receipt td[data-invoice-col="rate"],#document-receipt td[data-invoice-col="amount"]{white-space:nowrap!important}';
   const css = design
-    ? printCss + invoicePageCss(design) + '#document-receipt{width:auto} .invoice-document{box-shadow:none;overflow-wrap:anywhere}thead{display:table-header-group}tr{break-inside:avoid}.invoice-classic .invoice-business{border-top:4px solid #0d7c74;padding-top:12px}.invoice-compact{font-size:11px}.invoice-compact>div{margin-top:8px}.invoice-compact td{padding:4px}' + thermalCss
+    ? printCss + invoicePageCss(design) + '#document-receipt{width:auto} .invoice-document{box-shadow:none}thead{display:table-header-group}tr{break-inside:avoid}.invoice-classic .invoice-business{border-top:4px solid #0d7c74;padding-top:12px}.invoice-compact{font-size:11px}.invoice-compact>div{margin-top:8px}.invoice-compact td{padding:4px}' + a4PrintCss + thermalCss
     : printCss;
   const docLang = design?.language ?? resolvedProps.language ?? 'English + Bangla';
   const titleText = resolvedProps.branding?.name
@@ -85,7 +88,7 @@ export function receiptPrintHtml(
       <title>{titleText}</title>{baseUrl && <base href={baseUrl} />}
       {styles.map((style, i) => style.href ? <link key={i} rel="stylesheet" href={style.href} /> : <style key={i} dangerouslySetInnerHTML={{ __html: (style.css ?? '').replace(/<\/style/gi, '<\\/style') }} />)}
       <style dangerouslySetInnerHTML={{ __html: css }} />
-    </head><body><main id="document-receipt"><ReceiptPreview {...resolvedProps} />{!liveMode && <p style={{ fontSize: 10, textAlign: 'center' }}>{documentLabel(docLang, 'HisabIQ UI preview')}</p>}</main></body></html>
+    </head><body><main id="document-receipt"><ReceiptPreview {...resolvedProps} />{!liveMode && <p style={{ fontSize: 9, color: '#607086', margin: '6px 0 0', textAlign: 'center' }}>{documentLabel(docLang, 'HisabIQ UI preview')}</p>}</main></body></html>
   );
 }
 
@@ -123,7 +126,7 @@ export function printReceipt(
     <main id="document-receipt">
       <ReceiptPreview {...resolvedProps} />
       {!liveMode && (
-        <p style={{ fontSize: 10, textAlign: 'center' }}>
+        <p style={{ fontSize: 9, color: '#607086', margin: '6px 0 0', textAlign: 'center' }}>
           {documentLabel(docLang, 'HisabIQ UI preview')}
         </p>
       )}

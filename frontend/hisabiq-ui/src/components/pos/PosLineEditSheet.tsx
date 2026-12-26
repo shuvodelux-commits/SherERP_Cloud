@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { sababDuration, sababDurationMs, sababEase } from '../../motion/sababMotion';
+import { MotionTabList, MotionTabIndicator } from '../../motion/MotionTabList';
 import { NumericInput } from '../NumericInput';
 import { AppSelect } from '../AppSelect';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
@@ -305,10 +306,10 @@ export function PosLineEditSheet({
     };
 
     const tabBtnClass = (selected: boolean) =>
-      `hisabiq-pos-pressable relative flex min-h-9 flex-1 items-center justify-center gap-1 whitespace-nowrap border-b-2 px-2 text-xs font-semibold transition-colors motion-reduce:active:scale-100 ${
+      `hisabiq-pos-pressable relative flex min-h-9 flex-1 items-center justify-center gap-1 whitespace-nowrap px-2 text-xs font-semibold transition-colors motion-reduce:active:scale-100 ${
         selected
-          ? 'border-primary text-primary'
-          : 'border-transparent text-ink-500 hover:text-ink'
+          ? 'text-primary'
+          : 'text-ink-500 hover:text-ink'
       }`;
 
     return (
@@ -373,8 +374,8 @@ export function PosLineEditSheet({
           </div>
         </div>
 
-        {/* Segmented edit tabs */}
-        <div role="tablist" aria-label={text('Edit item sections', 'পণ্য সম্পাদনার বিভাগ')} className="flex border-b border-border bg-ink-50/40 px-2">
+        {/* HisabIQ 2px sliding underline tabs */}
+        <MotionTabList aria-label={text('Edit item sections', 'পণ্য সম্পাদনার বিভাগ')} className="flex border-b border-border bg-card px-2">
           <button
             type="button"
             role="tab"
@@ -384,6 +385,7 @@ export function PosLineEditSheet({
             className={tabBtnClass(effectiveTab === 'price')}
           >
             {text('Price & Qty', 'দাম ও পরিমাণ')}
+            <MotionTabIndicator active={effectiveTab === 'price'} />
           </button>
           <button
             type="button"
@@ -394,6 +396,7 @@ export function PosLineEditSheet({
             className={tabBtnClass(effectiveTab === 'unit')}
           >
             {isTile ? text('Unit / Tile', 'একক / টাইলস') : word('unit')}
+            <MotionTabIndicator active={effectiveTab === 'unit'} />
           </button>
           {hasSerialOrStockTab && (
             <button
@@ -408,9 +411,10 @@ export function PosLineEditSheet({
               {serialOrStockAlert && (
                 <span aria-hidden="true" className="size-1.5 rounded-full bg-warning" />
               )}
+              <MotionTabIndicator active={effectiveTab === 'serial'} />
             </button>
           )}
-        </div>
+        </MotionTabList>
 
         {/* Scrollable tab body */}
         <div className="flex-1 space-y-2.5 overflow-y-auto px-3 py-2.5 overscroll-contain">

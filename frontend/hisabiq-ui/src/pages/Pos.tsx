@@ -19,7 +19,9 @@ import { DraftsMenu } from '../components/pos/DraftsMenu';
 import { SaleTemplatesMenu } from '../components/pos/SaleTemplatesMenu';
 import { SaleTemplateDialog } from '../components/pos/SaleTemplateDialog';
 import { ProductThumb } from '../components/ProductThumb';
-import { ReceiptPreview, type ReceiptLine, type ReceiptBranding, type ReceiptPayment } from '../components/brand/ReceiptPreview';
+import { ReceiptPreview, currentReceiptDateTime, type ReceiptLine, type ReceiptBranding, type ReceiptPayment } from '../components/brand/ReceiptPreview';
+import { ScaledDocumentPreview } from '../components/brand/ScaledDocumentPreview';
+import { MotionTabList, MotionTabIndicator } from '../motion/MotionTabList';
 import { SmsReminderDialog } from '../components/notifications/SmsReminderDialog';
 import { readSmsReminderState, subscribeSmsReminderState } from '../notifications/smsReminderEngine';
 import { makePosPaymentRow, posPaymentAccountsByMethod, usePosCart, type CartLine, type PosPaymentRow } from '../hooks/usePosCart';
@@ -668,6 +670,9 @@ export function Pos() {
     const remainingLots=stockLots.map(lot=>({...lot}));
     const completedPayload: CompletedSale = {
       invoice,
+      dateTime: editing && sourceInvoice
+        ? [sourceInvoice.date, sourceInvoice.time].filter(Boolean).join(', ') || currentReceiptDateTime()
+        : currentReceiptDateTime(),
       customer: cart.customerDetails.name.trim() || cart.customer?.name || undefined,
       customerPhone: cart.customerDetails.phone.trim() || undefined,
       guardianName: cart.customerDetails.guardianName.trim() || undefined,
@@ -1177,12 +1182,11 @@ export function Pos() {
         </div>
       )}
 
-      {/* Sticky handheld 2-tab bar (phone only, <768px) */}
-      <div
-        role="tablist"
+      {/* Sticky handheld 2-tab HisabIQ underline strip (phone only, <768px) */}
+      <MotionTabList
         aria-label={text('POS sections', 'বিক্রির বিভাগ')}
         data-testid="pos-mobile-tabs"
-        className="sticky top-0 z-30 -mx-1 grid grid-cols-2 rounded-xl border border-border bg-card/95 p-1 shadow-xs backdrop-blur md:hidden"
+        className="sticky top-0 z-30 -mx-1 grid grid-cols-2 border-b border-border bg-card/95 backdrop-blur md:hidden"
       >
         <button
           type="button"
@@ -1190,20 +1194,19 @@ export function Pos() {
           data-testid="pos-tab-cart"
           aria-selected={mobileTab === 'cart'}
           onClick={() => setMobileTab('cart')}
-          className={`hisabiq-pos-pressable flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
-            mobileTab === 'cart'
-              ? 'bg-primary text-primary-foreground shadow-xs'
-              : 'text-ink-600 hover:bg-ink-50 hover:text-ink'
+          className={`hisabiq-pos-pressable relative flex h-10 items-center justify-center gap-1.5 text-[13px] font-semibold transition-colors motion-reduce:active:scale-100 ${
+            mobileTab === 'cart' ? 'text-primary' : 'text-ink-500 hover:text-ink'
           }`}
         >
           <span>{text('Cart', 'কার্ট')}</span>
           <span
             className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums leading-none ${
-              mobileTab === 'cart' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-ink-100 text-ink-600'
+              mobileTab === 'cart' ? 'bg-teal-50 text-teal-700' : 'bg-ink-100 text-ink-600'
             }`}
           >
             {cart.lines.length}
           </span>
+          <MotionTabIndicator active={mobileTab === 'cart'} />
         </button>
         <button
           type="button"
@@ -1211,10 +1214,8 @@ export function Pos() {
           data-testid="pos-tab-checkout"
           aria-selected={mobileTab === 'checkout'}
           onClick={() => setMobileTab('checkout')}
-          className={`hisabiq-pos-pressable relative flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
-            mobileTab === 'checkout'
-              ? 'bg-primary text-primary-foreground shadow-xs'
-              : 'text-ink-600 hover:bg-ink-50 hover:text-ink'
+          className={`hisabiq-pos-pressable relative flex h-10 items-center justify-center gap-1.5 text-[13px] font-semibold transition-colors motion-reduce:active:scale-100 ${
+            mobileTab === 'checkout' ? 'text-primary' : 'text-ink-500 hover:text-ink'
           }`}
         >
           <span>{text('Customer & Pay', 'ক্রেতা ও পেমেন্ট')}</span>
@@ -1224,8 +1225,9 @@ export function Pos() {
               className={`size-1.5 rounded-full ${validationError ? 'bg-danger' : 'bg-teal-500'}`}
             />
           )}
+          <MotionTabIndicator active={mobileTab === 'checkout'} />
         </button>
-      </div>
+      </MotionTabList>
 
       <div data-pos-layout data-clarity-mask="true" className="pos-columns grid min-w-0 grid-cols-1 gap-3">
         <div className={`pos-left-col min-w-0 space-y-2.5 ${mobileTab === 'checkout' ? 'hidden md:block' : ''}`}>
@@ -1386,8 +1388,12 @@ export function Pos() {
                 : (completed && completed.due > 0 ? text(` · Due ${taka(completed.due)} (not posted to ledger)`,` · বাকি ${taka(completed.due)} (খাতায় যোগ হয়নি)`) : text(' · fully paid in preview',' · প্রিভিউতে পুরো টাকা জমা'))}
             </DialogDescription>
           </DialogHeader>
-          <div role="region" aria-label={text('Sale receipt preview','বিক্রির রসিদের প্রিভিউ')} tabIndex={0} className="max-h-[52vh] overflow-auto rounded-lg bg-ink-50 py-4 scrollbar-thin">
-            {completed && <ReceiptPreview {...completed} language={personal.language} />}
+          <div role="region" aria-label={text('Sale receipt preview','বিক্রির রসিদের প্রিভিউ')} tabIndex={0} className="max-h-[56vh] overflow-auto rounded-lg bg-ink-50 p-2.5 sm:p-4 scrollbar-thin">
+            {completed && (
+              <ScaledDocumentPreview>
+                <ReceiptPreview {...completed} language={personal.language} />
+              </ScaledDocumentPreview>
+            )}
           </div>
           {completedInstallment && <InstallmentAgreementPreview agreement={completedInstallment}
              receipts={completedReceipts} events={completedLifecycle}
@@ -1396,112 +1402,123 @@ export function Pos() {
              onReturn={()=>setAdjustmentMode('Return')}
              onSettle={()=>setAdjustmentMode('Settlement')}
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
-          <DialogFooter className="flex-wrap gap-1.5">
-            {!isSherErpLiveModeActive() && completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
-              <Button type="button" variant="outline" onClick={simulateVendorSources}
-                disabled={!!demoVendorInvoice||editing}
-                title={editing?text('Historical source updates are not available in demo mode','ডেমো মোডে পুরোনো উৎস বদলানো যাবে না'):
-                  demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন')}>
-                {demoVendorInvoice?text('Vendor source recorded','ভেন্ডরের উৎস রাখা হয়েছে'):text('Record Vendor source','ভেন্ডরের উৎস যোগ করুন')}
-              </Button>}
-            {completed && completed.paid > 0 && smsReminderState.config.autoReminders.paymentReceived && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="pos-payment-receipt-sms-btn"
-                onClick={() => setReceiptSmsOpen(true)}
-              >
-                <MessageSquare className="size-4" />
-                {text('Payment Receipt SMS', 'পেমেন্ট রসিদ SMS')}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="default"
-              className="[@media(pointer:coarse)]:min-h-11"
-              data-pos-print-primary=""
-              data-pos-print-paper={defaultPrintPaper}
-              onClick={() => printCompletedReceipt(defaultPrintPaper)}
-            >
-              <Printer className="size-4" />
-              {text(
-                `Print (${paperBtnLabel(defaultPrintPaper)})`,
-                `প্রিন্ট (${paperBtnLabel(defaultPrintPaper)})`,
-              )}
-            </Button>
-            {secondaryPrintPapers.includes('A4') && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="[@media(pointer:coarse)]:min-h-11"
-                data-pos-print-paper="A4"
-                onClick={() => printCompletedReceipt('A4')}
-              >
-                A4
-              </Button>
-            )}
-            {secondaryPrintPapers.includes('80 mm') && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="[@media(pointer:coarse)]:min-h-11"
-                data-pos-print-paper="80 mm"
-                onClick={() => printCompletedReceipt('80 mm')}
-              >
-                80mm
-              </Button>
-            )}
-            {secondaryPrintPapers.includes('58 mm') && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="[@media(pointer:coarse)]:min-h-11"
-                data-pos-print-paper="58 mm"
-                onClick={() => printCompletedReceipt('58 mm')}
-              >
-                58mm
-              </Button>
-            )}
-            {completed && !editing && canReturnCompletedSale && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="[@media(pointer:coarse)]:min-h-11"
-                data-pos-completed-return=""
-                onClick={() => {
-                  const invNo = completed.invoice;
-                  setCompleted(null);
-                  navigate(`/app/sales?tab=return&invoice=${encodeURIComponent(invNo)}`);
-                }}
-              >
-                <CornerUpLeft className="size-4" /> {text('Return', 'ফেরত')}
-              </Button>
-            )}
-            {completed && !editing && canVoidCompletedSale && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="border-danger/30 text-danger hover:bg-danger-bg/50 [@media(pointer:coarse)]:min-h-11"
-                data-pos-completed-void=""
-                onClick={() => {
-                  const invNo = completed.invoice;
-                  setCompleted(null);
-                  navigate(`/app/sales?action=void&invoice=${encodeURIComponent(invNo)}`);
-                }}
-              >
-                <Ban className="size-4" /> {text('Void sale', 'বিক্রি বাতিল')}
-              </Button>
-            )}
-            <Button type="button" variant="outline" className="[@media(pointer:coarse)]:min-h-11" onClick={closeCompletedSale}>
-              {editing||partyContext ? <ArrowLeft className="size-4" /> : <Plus className="size-4" />}
-              {partyContext?uiText(personal.language,'Back to party','পার্টিতে ফিরুন'):editing ? text('Back to sales','বিক্রিতে ফিরুন') : text('New sale','নতুন বিক্রি')}
-            </Button>
+          <DialogFooter className="flex-col gap-2 sm:flex-col">
+            <div data-testid="pos-completed-actions" className="flex w-full flex-col gap-2">
+              <div data-testid="pos-completed-print-row" className="flex w-full items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="default"
+                  className="min-w-0 flex-1 px-3"
+                  data-pos-print-primary=""
+                  data-pos-print-paper={defaultPrintPaper}
+                  onClick={() => printCompletedReceipt(defaultPrintPaper)}
+                >
+                  <Printer className="size-4 shrink-0" />
+                  <span className="truncate">
+                    {text(
+                      `Print (${paperBtnLabel(defaultPrintPaper)})`,
+                      `প্রিন্ট (${paperBtnLabel(defaultPrintPaper)})`,
+                    )}
+                  </span>
+                </Button>
+                {secondaryPrintPapers.includes('A4') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 px-3"
+                    data-pos-print-paper="A4"
+                    onClick={() => printCompletedReceipt('A4')}
+                  >
+                    A4
+                  </Button>
+                )}
+                {secondaryPrintPapers.includes('80 mm') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 px-3"
+                    data-pos-print-paper="80 mm"
+                    onClick={() => printCompletedReceipt('80 mm')}
+                  >
+                    80mm
+                  </Button>
+                )}
+                {secondaryPrintPapers.includes('58 mm') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 px-3"
+                    data-pos-print-paper="58 mm"
+                    onClick={() => printCompletedReceipt('58 mm')}
+                  >
+                    58mm
+                  </Button>
+                )}
+              </div>
+              <div data-testid="pos-completed-workflow-row" className="flex w-full flex-wrap items-center gap-1.5">
+                <Button type="button" variant="outline" className="min-w-[90px] flex-1 px-2.5" onClick={closeCompletedSale}>
+                  {editing||partyContext ? <ArrowLeft className="size-4 shrink-0" /> : <Plus className="size-4 shrink-0" />}
+                  <span className="truncate">{partyContext?uiText(personal.language,'Back to party','পার্টিতে ফিরুন'):editing ? text('Back to sales','বিক্রিতে ফিরুন') : text('New sale','নতুন বিক্রি')}</span>
+                </Button>
+                {completed && !editing && canReturnCompletedSale && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="min-w-[90px] flex-1 px-2.5"
+                    data-pos-completed-return=""
+                    onClick={() => {
+                      const invNo = completed.invoice;
+                      setCompleted(null);
+                      navigate(`/app/sales?tab=return&invoice=${encodeURIComponent(invNo)}`);
+                    }}
+                  >
+                    <CornerUpLeft className="size-4 shrink-0" /> {text('Return', 'ফেরত')}
+                  </Button>
+                )}
+                {completed && !editing && canVoidCompletedSale && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 border-danger/30 px-2.5 text-danger hover:bg-danger-bg/50"
+                    data-pos-completed-void=""
+                    onClick={() => {
+                      const invNo = completed.invoice;
+                      setCompleted(null);
+                      navigate(`/app/sales?action=void&invoice=${encodeURIComponent(invNo)}`);
+                    }}
+                  >
+                    <Ban className="size-4 shrink-0" /> {text('Void sale', 'বিক্রি বাতিল')}
+                  </Button>
+                )}
+                {completed && completed.paid > 0 && smsReminderState.config.autoReminders.paymentReceived && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0 px-2.5"
+                    data-testid="pos-payment-receipt-sms-btn"
+                    aria-label={text('Payment Receipt SMS', 'পেমেন্ট রসিদ SMS')}
+                    title={text('Payment Receipt SMS', 'পেমেন্ট রসিদ SMS')}
+                    onClick={() => setReceiptSmsOpen(true)}
+                  >
+                    <MessageSquare className="size-4 shrink-0" />
+                    {text('SMS', 'SMS')}
+                  </Button>
+                )}
+                {!isSherErpLiveModeActive() && completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
+                  <Button type="button" variant="outline" size="sm" className="shrink-0 px-3" onClick={simulateVendorSources}
+                    disabled={!!demoVendorInvoice||editing}
+                    title={editing?text('Historical source updates are not available in demo mode','ডেমো মোডে পুরোনো উৎস বদলানো যাবে না'):
+                      demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন')}>
+                    {demoVendorInvoice?text('Vendor source recorded','ভেন্ডরের উৎস রাখা হয়েছে'):text('Record Vendor source','ভেন্ডরের উৎস যোগ করুন')}
+                  </Button>}
+              </div>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

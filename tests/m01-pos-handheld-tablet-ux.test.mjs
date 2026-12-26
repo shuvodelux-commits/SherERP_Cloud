@@ -149,7 +149,7 @@ test('CartTable wires non-nested semantic edit buttons, semantic info tokens, ta
   assert.match(cart, /data-cart-scroll-right=/);
   assert.match(cart, /data-pos-cart-scroll-cue=""/);
   assert.match(cart, /32px\]/);
-  assert.match(cart, /sababDuration/);
+  assert.match(cart, /data-cart-motion=/);
 });
 
 test('PosLineEditSheet and PosCheckoutSheet use sababMotion tokens, semantic scrim/shadow tokens, stable focus trap/return, semantic info tokens, and badge pop', () => {
@@ -355,4 +355,85 @@ test('PosLineEditSheet renders Photo-4 docked bottom tabbed editor with inline T
   assert.match(cart, /lastAddedViaKeyboard/);
 });
 
+test('Mobile cart uses compact 2-line info-rich cards with live stock badge, zero dead min-h-6 gap, and no Bangla name', () => {
+  const cart = readUi('components/pos/CartTable.tsx');
+  const mobileStart = cart.indexOf('data-pos-mobile-cart=""');
+  const desktopStart = cart.indexOf('<div data-cart-header');
+  assert.ok(mobileStart > 0 && desktopStart > mobileStart);
+  const mobileBlock = cart.slice(mobileStart, desktopStart);
 
+  assert.match(mobileBlock, /data-pos-mobile-stock=""/);
+  assert.match(mobileBlock, /data-pos-mobile-row-meta=""/);
+  assert.doesNotMatch(mobileBlock, /min-h-6\s+w-full/);
+  assert.doesNotMatch(mobileBlock, /min-h-6\s+min-w-0/);
+  assert.doesNotMatch(mobileBlock, /l\.product\.nameBn/);
+});
+
+test('Desktop/Tablet cart unifies Hold & Rearrange via useSmoothCartDrag (no Reorder.Group) with bounded snappy drag', () => {
+  const cart = readUi('components/pos/CartTable.tsx');
+  assert.doesNotMatch(cart, /<Reorder\.Group/);
+  assert.doesNotMatch(cart, /SortableCartRow/);
+  assert.match(cart, /data-cart-row="sale"[\s\S]*?onPointerDown=\{\(e\)\s*=>\s*smoothDrag\.startHoldDrag/);
+  assert.match(cart, /ring-2 ring-inset ring-teal-500/);
+
+  const hook = readUi('hooks/useSmoothCartDrag.ts');
+  assert.match(hook, /minDy/);
+  assert.match(hook, /maxDy/);
+  assert.match(hook, /0\.65/);
+  assert.match(hook, /0\.35/);
+  assert.match(hook, /scale\(1\.006\)/);
+  assert.match(hook, /node\.style\.opacity\s*=\s*''/);
+});
+
+test('Both POS mobile tabs and PosLineEditSheet tabs use HisabIQ MotionTabList + MotionTabIndicator underline strip', () => {
+  const pos = readUi('pages/Pos.tsx');
+  assert.match(pos, /import\s*\{\s*MotionTabList,\s*MotionTabIndicator\s*\}\s*from\s*'\.\.\/motion\/MotionTabList'/);
+  assert.match(pos, /<MotionTabList[\s\S]*?data-testid="pos-mobile-tabs"/);
+  assert.match(pos, /<MotionTabIndicator\s+active=\{mobileTab\s*===\s*'cart'\}/);
+  assert.match(pos, /<MotionTabIndicator\s+active=\{mobileTab\s*===\s*'checkout'\}/);
+  // No filled teal pill box on the mobile tabs bar
+  const tabsStart = pos.indexOf('data-testid="pos-mobile-tabs"');
+  const tabsEnd = pos.indexOf('</MotionTabList>', tabsStart);
+  assert.ok(tabsStart > 0 && tabsEnd > tabsStart);
+  assert.doesNotMatch(pos.slice(tabsStart, tabsEnd), /bg-primary text-primary-foreground/);
+
+  const sheet = readUi('components/pos/PosLineEditSheet.tsx');
+  assert.match(sheet, /import\s*\{\s*MotionTabList,\s*MotionTabIndicator\s*\}\s*from\s*'\.\.\/\.\.\/motion\/MotionTabList'/);
+  assert.match(sheet, /<MotionTabList[\s\S]*?aria-label=\{text\('Edit item sections'/);
+  assert.match(sheet, /<MotionTabIndicator\s+active=\{effectiveTab\s*===\s*'price'\}/);
+  assert.match(sheet, /<MotionTabIndicator\s+active=\{effectiveTab\s*===\s*'unit'\}/);
+  assert.match(sheet, /<MotionTabIndicator\s+active=\{effectiveTab\s*===\s*'serial'\}/);
+  assert.doesNotMatch(sheet, /border-b-2/);
+});
+
+test('Sale Complete modal uses ScaledDocumentPreview, compact 2-row action bar, and populated receipt dateTime', () => {
+  const pos = readUi('pages/Pos.tsx');
+  assert.ok(existsSync(uiUrl('components/brand/ScaledDocumentPreview.tsx')), 'ScaledDocumentPreview.tsx must exist');
+  assert.match(pos, /<ScaledDocumentPreview>/);
+  assert.match(pos, /data-testid="pos-completed-actions"/);
+  assert.match(pos, /data-testid="pos-completed-print-row"/);
+  assert.match(pos, /data-testid="pos-completed-workflow-row"/);
+  assert.match(pos, /dateTime:\s*/);
+});
+
+test('A4 Invoice renderer enforces non-empty date, fixed colgroup/nowrap numeric columns, single-line signatures, and clean printMode width', () => {
+  const adapter = readUi('documents/InvoiceDocument.tsx');
+  assert.match(adapter, /currentReceiptDateTime/);
+
+  const doc = readUi('settings/magic/invoice/InvoiceDocument.tsx');
+  assert.match(doc, /<colgroup>/);
+  assert.match(doc, /data-invoice-col=/);
+  assert.match(doc, /whitespace-nowrap/);
+  assert.match(doc, /min-w-\[200px\]/);
+  assert.match(doc, /break-inside-avoid/);
+  assert.match(doc, /printMode\s*\?\s*\{\s*width:\s*'100%'/);
+
+  const printReceipt = readUi('components/brand/printReceipt.tsx');
+  const sharedCssLine = printReceipt.slice(
+    printReceipt.indexOf('const css = design'),
+    printReceipt.indexOf('const docLang ='),
+  );
+  assert.doesNotMatch(sharedCssLine, /overflow-wrap:anywhere/, 'A4/Pad shared CSS must not force mid-word breaks');
+  assert.match(printReceipt, /data-invoice-paper="a4"/);
+  assert.match(printReceipt, /data-invoice-col="rate"/);
+});
