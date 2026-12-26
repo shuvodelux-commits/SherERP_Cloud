@@ -59,6 +59,8 @@ ref)
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const composingRef = useRef(false);
+  const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const movedDuringTouchRef = useRef(false);
 
   const setInputRef = useCallback((node: HTMLInputElement | null) => {
     inputRef.current = node;
@@ -66,10 +68,11 @@ ref)
     else if (ref) ref.current = node;
   }, [ref]);
 
-  const results = useMemo(() => {
+  const { results, totalMatches } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = (suppliedProducts ?? seedProducts).filter((p) => p.active && (mode !== 'purchase' || (p.kind !== 'Service' && p.kind !== 'Bundle')));
-    return rankSearch(list,q,p=>[p.name,p.nameBn,p.sku,p.category,p.brand]).slice(0,8);
+    const ranked = rankSearch(list, q, (p) => [p.name, p.nameBn, p.sku, p.category, p.brand]);
+    return { results: ranked.slice(0, 60), totalMatches: ranked.length };
   }, [query, suppliedProducts, mode]);
 
   const updatePosition = useCallback(() => {
@@ -169,7 +172,10 @@ ref)
       }
     };
 
-    const onViewportChange = () => updatePosition();
+    const onViewportChange = (event: Event) => {
+      if (event.type === 'scroll' && listRef.current?.contains(event.target as Node)) return;
+      updatePosition();
+    };
 
     document.addEventListener('pointerdown', onOutsideInteraction);
     document.addEventListener('mousedown', onOutsideInteraction);
@@ -233,7 +239,18 @@ ref)
           transition={{ duration: reducedMotion ? 0 : 0.14, ease: sababEase.out }}
           role="listbox"
           aria-label={mode === 'purchase' ? 'Purchase product suggestions' : (ariaLabel ? ariaLabel + ' options' : metadata('POS product suggestions','বিক্রির পণ্যের তালিকা'))}
-          className="fixed z-[110] overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-pop scrollbar-thin"
+          onPointerDown={(e) => {
+            pointerOriginRef.current = { x: e.clientX, y: e.clientY };
+            movedDuringTouchRef.current = false;
+          }}
+          onPointerMove={(e) => {
+            const origin = pointerOriginRef.current;
+            if (!origin) return;
+            if (Math.abs(e.clientX - origin.x) > 8 || Math.abs(e.clientY - origin.y) > 8) {
+              movedDuringTouchRef.current = true;
+            }
+          }}
+          className="fixed z-[110] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-1 shadow-pop scrollbar-thin"
           style={{
             top: position?.top ?? 0,
             left: position?.left ?? 0,
@@ -242,6 +259,26 @@ ref)
             visibility: position ? 'visible' : 'hidden',
             transformOrigin: position?.opensUp ? 'bottom center' : 'top center'
           }}>
+          <li
+            role="presentation"
+            data-pos-combobox-header=""
+            className="sticky -top-1 z-10 -mx-1 -mt-1 mb-1 flex items-center justify-between gap-2 rounded-t-xl border-b border-border bg-card px-2.5 py-1.5 text-[11px] text-ink-500"
+          >
+            <span className="truncate">
+              {query.trim()
+                ? text(`${results.length} of ${totalMatches} matches`, `${totalMatches}টির মধ্যে ${results.length}টি ফল`)
+                : text(`All products (${results.length}${totalMatches > results.length ? ` of ${totalMatches}` : ''}) · Scroll to browse`, `সব পণ্য (${results.length}) · স্ক্রল করে দেখুন`)}
+            </span>
+            <button
+              type="button"
+              data-pos-combobox-close=""
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpen(false)}
+              className="shrink-0 rounded-md border border-border bg-ink-50 px-2 py-0.5 text-[11px] font-medium text-ink-700 hover:bg-ink-100"
+            >
+              {text('Done', 'বন্ধ')}
+            </button>
+          </li>
           {results.map((p, i) => {
             const status = stockStatus(p);
             const activeOffer = activeOfferFor(p.id, productOffers);
@@ -268,11 +305,18 @@ ref)
                 id={'pos-product-option-' + p.id}
                 aria-selected={i === active}
                 onMouseDown={(e) => {
+                  // Keep input focus on desktop clicks without selecting prematurely on touch scroll.
                   e.preventDefault();
+                }}
+                onClick={() => {
+                  if (movedDuringTouchRef.current) {
+                    movedDuringTouchRef.current = false;
+                    return;
+                  }
                   choose(p);
                 }}
                 onMouseEnter={() => setActive(i)}
-                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 ${i === active ? 'bg-teal-50' : ''}`}>
+                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 transition-colors ${i === active ? 'bg-teal-50 dark:bg-teal-500/15' : 'hover:bg-ink-50'}`}>
                 <ProductThumb src={p.image} size={32} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-medium text-ink">{p.name}</p>

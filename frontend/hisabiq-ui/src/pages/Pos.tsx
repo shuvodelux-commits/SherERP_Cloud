@@ -13,6 +13,7 @@ import { useActionFeedback } from '../hooks/useActionFeedback';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '../components/Dialog';
 import { CartTable } from '../components/pos/CartTable';
 import { CheckoutPanel } from '../components/pos/CheckoutPanel';
+import { PosCheckoutSheet } from '../components/pos/PosCheckoutSheet';
 import { TransactionReviewDialog } from '../components/TransactionReviewDialog';
 import { DraftsMenu } from '../components/pos/DraftsMenu';
 import { SaleTemplatesMenu } from '../components/pos/SaleTemplatesMenu';
@@ -294,11 +295,13 @@ export function Pos() {
     return issue?text(...messages[issue]):'';
   };
   const checkoutIssue=validatePosCheckout({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},posPaymentAccountsByMethod);
-  const validationError=cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
+  const validationError=cart.lines.length===0?'':cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
+  const [mobileCheckoutOpen, setMobileCheckoutOpen] = useState(false);
   const checkoutStartedAtRef = useRef<number | null>(null);
   const beginReview=()=>{
     if(validationError){toast.error(validationError);return;}
     if(cart.totals.total<=0||(cart.totals.due>0&&!cart.customer&&!(cart.customerDetails.name.trim()&&cart.customerDetails.phone.trim())))return;
+    setMobileCheckoutOpen(false);
     checkoutStartedAtRef.current = Date.now();
     trackUxEvent('pos_checkout_started', { itemCount: cart.lines.length });
     openSaleReview();
@@ -917,8 +920,43 @@ export function Pos() {
     if(installmentHistoryOpen&&historySelected)setHistoryLifecycle(source);
     else setCompletedLifecycle(source);
   };
+  const checkoutSharedProps = {
+    invoice,
+    dateLabel: editing && sourceInvoice
+      ? (expenseDateIso(sourceInvoice.date) ? datePickerDayLabel(personal.language, expenseDateIso(sourceInvoice.date)) : sourceInvoice.date)
+      : datePickerDayLabel(personal.language, businessToday()),
+    totals: cart.totals,
+    customer: cart.customer,
+    onCustomer: cart.setCustomer,
+    customerDetails: cart.customerDetails,
+    onCustomerDetails: cart.setCustomerDetails,
+    discount: cart.discount,
+    onDiscount: cart.setDiscount,
+    discountMode: cart.discountMode,
+    onDiscountMode: cart.setDiscountMode,
+    payments: cart.payments,
+    onPayments: cart.setPayments,
+    onComplete: beginReview,
+    validationError,
+    availableCredit,
+    previousCustomerBalance: customerSettlement?.netBalance ?? null,
+    onQuickAddCustomer: () => setInstallmentCustomerQuickAddOpen(true),
+    onClear: () => {
+      cart.reset();
+      setInstallmentMode('Regular');
+      setInstallmentRows([]);
+      setMobileCheckoutOpen(false);
+    },
+    paidRef,
+    completeRef,
+    completeFeedbackState,
+    completeLabel: editing
+      ? uiText(personal.language, 'Preview sale update', 'বিক্রি সংশোধন দেখুন')
+      : uiText(personal.language, 'Preview sale', 'বিক্রির হিসাব দেখুন'),
+  };
+
   return (
-    <div data-pos-compact="" className="pos-screen mx-auto max-w-[1440px] min-w-0 space-y-2.5">
+    <div data-pos-compact="" className="pos-screen mx-auto max-w-[1440px] min-w-0 space-y-2.5 pb-24 md:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{text(pageTitle,pageTitleBn)}</h1>
@@ -1037,7 +1075,7 @@ export function Pos() {
       )}
 
       <div data-pos-layout data-clarity-mask="true" className="pos-columns grid min-w-0 grid-cols-1 gap-3">
-        <div className="min-w-0 space-y-2.5">
+        <div className="pos-left-col min-w-0 space-y-2.5">
           <CartTable
             lines={cart.lines}
             lastAdded={cart.lastAdded}
@@ -1056,7 +1094,7 @@ export function Pos() {
               </h2>
               <span className="text-[11px] text-ink-500">{text('Tap to add','যোগ করতে চাপুন')}</span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            <div className="pos-quick-grid grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
               {getQuickItems(previewCatalog).map((p) =>
               <button
                 key={p.id}
@@ -1083,34 +1121,17 @@ export function Pos() {
           </section>
         </div>
 
-        <CheckoutPanel
-          invoice={invoice}
-          dateLabel={editing&&sourceInvoice
-            ? (expenseDateIso(sourceInvoice.date) ? datePickerDayLabel(personal.language,expenseDateIso(sourceInvoice.date)) : sourceInvoice.date)
-            : datePickerDayLabel(personal.language,businessToday())}
-          totals={cart.totals}
-          customer={cart.customer}
-          onCustomer={cart.setCustomer}
-          customerDetails={cart.customerDetails}
-          onCustomerDetails={cart.setCustomerDetails}
-          discount={cart.discount}
-          onDiscount={cart.setDiscount}
-          discountMode={cart.discountMode}
-          onDiscountMode={cart.setDiscountMode}
-          payments={cart.payments}
-          onPayments={cart.setPayments}
-          onComplete={beginReview}
-          validationError={validationError}
-          availableCredit={availableCredit}
-          previousCustomerBalance={customerSettlement?.netBalance??null}
-          onQuickAddCustomer={()=>setInstallmentCustomerQuickAddOpen(true)}
-          onClear={()=>{cart.reset();setInstallmentMode('Regular');setInstallmentRows([]);}}
-          paidRef={paidRef}
-          completeRef={completeRef}
-          completeFeedbackState={completeFeedbackState}
-          completeLabel={editing ? uiText(personal.language,'Preview sale update','বিক্রি সংশোধন দেখুন') : uiText(personal.language,'Preview sale','বিক্রির হিসাব দেখুন')} />
-        
+        <div className="hidden min-w-0 md:sticky md:top-16 md:block md:self-start">
+          <CheckoutPanel {...checkoutSharedProps} completeFeedbackState={completeFeedbackState} />
+        </div>
       </div>
+
+      <PosCheckoutSheet
+        open={mobileCheckoutOpen}
+        onOpenChange={setMobileCheckoutOpen}
+        lineCount={cart.lines.length}
+        {...checkoutSharedProps}
+      />
 
       {templateEditorOpen && <SaleTemplateDialog template={null} onClose={()=>setTemplateEditorOpen(false)} />}
       <Dialog open={Boolean(pendingTemplate)} onOpenChange={open=>{if(!open)setPendingTemplate(null);}}>

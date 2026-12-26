@@ -38,7 +38,7 @@ type Totals = {
   itemCount: number;
 };
 
-type CheckoutPanelProps = {
+export type CheckoutPanelProps = {
   invoice: string;
   /** Display-only source/business date supplied by POS. */
   dateLabel?: string;
@@ -65,6 +65,8 @@ type CheckoutPanelProps = {
   availableCredit?: number;
   installment?: InstallmentTerms;
   onQuickAddCustomer?:()=>void;
+  /** When embedded inside handheld PosCheckoutSheet, omit outer card border/shadow. */
+  sheetMode?: boolean;
 };
 
 const methods: PosPaymentMethod[] = ['Cash', 'Bank', 'bKash', 'Nagad', 'Card', 'Customer Credit'];
@@ -129,7 +131,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   };
 
   return (
-    <aside data-pos-checkout aria-label={text('Sale checkout','বিক্রির টাকা নিন')} className="flex min-w-0 flex-col rounded-xl border border-border bg-card shadow-card">
+    <aside data-pos-checkout aria-label={text('Sale checkout','বিক্রির টাকা নিন')} className={props.sheetMode ? 'flex min-w-0 flex-col bg-card' : 'flex min-w-0 flex-col rounded-xl border border-border bg-card shadow-card'}>
       <div className="space-y-2 border-b border-border p-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">

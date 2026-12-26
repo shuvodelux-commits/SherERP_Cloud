@@ -5,7 +5,7 @@ import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {productUnitFactor} from '../../utils/unitChain';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
-import { AlertTriangle, Eye, GripVertical, ScanLine, X } from 'lucide-react';
+import { AlertTriangle, Eye, GripVertical, Minus, Plus, ScanLine, SlidersHorizontal, X } from 'lucide-react';
 import { ProductCombobox } from './ProductCombobox';
 import { TileQuantityControl } from './TileQuantityControl';
 import { CompoundQuantityInput } from '../transactions/CompoundQuantityInput';
@@ -14,6 +14,8 @@ import {saleLineBaseQty,saleLineTotal,saleLineQuantities} from '../../utils/posM
 import { ProductThumb } from '../ProductThumb';
 import { SerialPickerDialog } from './SerialPickerDialog';
 import { StockShortageDialog } from './StockShortageDialog';
+import { PosLineEditSheet, type BundleComponentRowInfo } from './PosLineEditSheet';
+import { useSmoothCartDrag } from '../../hooks/useSmoothCartDrag';
 import type { CartLine } from '../../hooks/usePosCart';
 import type { Product } from '../../types/erp';
 import { formatStock, unitsFor } from '../../utils/units';
@@ -38,7 +40,7 @@ type CartTableProps = {
   lines: CartLine[];
   lastAdded: string | null;
   onAdd: (p: Product) => void;
-  onUpdate: (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials'>>) => void;
+  onUpdate: (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials' | 'tileRequest' | 'tileSnapshot'>>) => void;
   onRemove: (key: string) => void;
   onReorder: (orderedKeys: string[]) => void;
   onMove: (key: string, delta: number) => void;
@@ -132,6 +134,22 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
     const timer = window.setTimeout(() => setRevealedPurchase(null), 1500);
     return () => window.clearTimeout(timer);
   }, [revealedPurchase]);
+  const [isHandheld, setIsHandheld] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const sync = () => setIsHandheld(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  const reduceMotion = useReducedMotion();
+  const [editingLineKey, setEditingLineKey] = useState<string | null>(null);
+  const lineKeys = useMemo(() => lines.map((l) => l.key), [lines]);
+  const smoothDrag = useSmoothCartDrag(lineKeys, onReorder, Boolean(reduceMotion));
+
   const [serialLine, setSerialLine] = useState<CartLine | null>(null);
   const [shortageLine, setShortageLine] = useState<CartLine | null>(null);
   const [shortageComponent,setShortageComponent]=useState<{lineKey:string;productId:string}|null>(null);
@@ -150,12 +168,12 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
    requestedBaseQty:saleLineBaseQty(l),choice:l.stockSource})),stockLots);
 
   useEffect(() => {
-    if (lastAdded) {
+    if (lastAdded && !isHandheld) {
       const el = qtyRefs.current[lastAdded];
       el?.focus();
       el?.select();
     }
-  }, [lastAdded, lines.length]);
+  }, [lastAdded, lines.length, isHandheld]);
 
   const backToSearch = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -171,10 +189,304 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
 
   const activeGrid = lines.some((line) => line.product.tileSpec?.enabled) ? tileGrid : defaultGrid;
 
+  const editingLineIndex = editingLineKey ? lines.findIndex((l) => l.key === editingLineKey) : -1;
+  const editingLine = editingLineIndex >= 0 ? lines[editingLineIndex] : null;
+  const editingLineMeta = useMemo(() => {
+    if (!editingLine) return null;
+    const factor = productUnitFactor(editingLine.product, editingLine.unit) || 1;
+    const baseQty = saleLineBaseQty(editingLine);
+    const lotPrice =
+      editingLine.product.kind !== 'Service' && editingLine.product.kind !== 'Bundle'
+        ? resolveLotSalePrice(editingLine.product, editingLine.unit, baseQty, availableStockLots())
+        : null;
+    const recipe =
+      editingLine.product.kind === 'Bundle' && editingLine.bundleRevision
+        ? getBundleVersion(editingLine.product.id, editingLine.bundleRevision)
+        : undefined;
+    const bundleCost = recipe
+      ? priceBundleComponents(recipe.components, catalog, availableStockLots(), editingLine.product.sellPrice)
+      : null;
+    const purchasePrice =
+      editingLine.product.kind === 'Bundle'
+        ? bundleCost?.componentPurchaseCost ?? 0
+        : factor > 1
+          ? editingLine.product.purchasePrice * factor
+          : editingLine.product.purchasePrice;
+    const shortageBaseQty =
+      editingLine.product.kind === 'Bundle'
+        ? 0
+        : Math.max(0, baseQty - (allocations.find((a) => a.key === editingLine.key)?.ownBaseQty ?? 0));
+    const bundleComponents: BundleComponentRowInfo[] | undefined =
+      editingLine.product.kind === 'Bundle' && recipe
+        ? recipe.components.map((child) => {
+            const item = catalog.find((p) => p.id === child.productId);
+            const row = componentPlan.rows.find(
+              (r) => r.sourceLineKey === editingLine.key && r.componentProductId === child.productId,
+            );
+            const source = editingLine.bundleSources?.[child.productId];
+            return {
+              productId: child.productId,
+              name: item?.name ?? child.productId,
+              unit: item?.unit ?? '',
+              totalQty: child.baseQty * (Number(editingLine.qty) || 0),
+              ownBaseQty: row?.ownBaseQty ?? 0,
+              shortageBaseQty: row?.shortageBaseQty ?? 0,
+              serialRequired: item?.serialTracking === 'Required',
+              serialOptional: item?.serialTracking === 'Optional',
+              selectedSerials: editingLine.bundleSerials?.[child.productId] ?? [],
+              sourceLabel:
+                source?.mode === 'Vendor'
+                  ? source.vendorName + (source.unitCost === null ? text(' · Price pending', ' · দাম পরে') : '')
+                  : source?.mode === 'Negative'
+                    ? text('Negative Sale', 'নেগেটিভ বিক্রি')
+                    : undefined,
+            };
+          })
+        : undefined;
+    return {
+      purchasePrice,
+      shortageBaseQty,
+      lotPriceMixed: Boolean(lotPrice?.mixed),
+      bundleComponents,
+    };
+  }, [editingLine, allocations, catalog, componentPlan.rows, text]);
+
+  const stepMobileLineQty = (line: CartLine, delta: number) => {
+    const current = parseFloat(line.qty) || 0;
+    const next = Math.max(0, Math.round((current + delta) * 1000) / 1000);
+    if (next <= 0) {
+      onRemove(line.key);
+      return;
+    }
+    if (line.unitQuantities) {
+      onUpdate(line.key, {
+        qty: String(next),
+        unitQuantities: { ...line.unitQuantities, [line.unit]: String(next) },
+      });
+    } else {
+      onUpdate(line.key, { qty: String(next) });
+    }
+  };
+
   return (
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
-      tabIndex={cartOverflows ? 0 : undefined}
-      className="overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+      tabIndex={cartOverflows && !isHandheld ? 0 : undefined}
+      className={isHandheld
+        ? 'rounded-xl border border-border bg-card shadow-card'
+        : 'overflow-x-auto rounded-xl border border-border bg-card shadow-card focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring'}>
+      {isHandheld ? (
+        <div data-pos-mobile-cart="" data-testid="pos-cart" className="divide-y divide-border">
+          {lines.length > 0 && (
+            <div className="flex items-center justify-between gap-2 bg-ink-50/60 px-3 py-1.5 text-[11px] text-ink-500">
+              <span className="font-medium text-ink-700">
+                {text(`${lines.length} ${lines.length === 1 ? 'item' : 'items'} in cart`, `কার্টে ${lines.length}টি পণ্য`)}
+              </span>
+              <span className="truncate">
+                {lines.length > 1
+                  ? text('Tap to edit · Hold to reorder', 'এডিট করতে ট্যাপ · ধরে সাজান')
+                  : text('Tap row to edit price/unit', 'দাম বা একক বদলাতে ট্যাপ করুন')}
+              </span>
+            </div>
+          )}
+
+          {lines.map((l, i) => {
+            const baseQty = saleLineBaseQty(l);
+            const lineTotal = saleLineTotal(l);
+            const factor = productUnitFactor(l.product, l.unit) || 1;
+            const shortage =
+              l.product.kind === 'Bundle'
+                ? 0
+                : Math.max(0, baseQty - (allocations.find((a) => a.key === l.key)?.ownBaseQty ?? 0));
+            const isTile = Boolean(l.product.tileSpec?.enabled && l.tileSnapshot);
+            const isMultiUnit = Boolean(l.product.unitRelations && l.product.unitRelations.length > 1);
+            const isDragging = smoothDrag.draggingKey === l.key;
+            const serialNeedsAction =
+              l.product.serialTracking &&
+              l.product.serialTracking !== 'Off' &&
+              ((l.product.serialTracking === 'Required' &&
+                l.serials.length !== requiredSerialCount(l.product, baseQty)) ||
+                l.serials.length > Math.ceil(baseQty));
+            const qtyLabel = isTile && l.tileSnapshot
+              ? `${l.tileSnapshot.boxes} ${l.tileSnapshot.boxUnitName}${l.tileSnapshot.extraPieces ? ` +${l.tileSnapshot.extraPieces}` : ''}`
+              : factor > 1 && Number(l.secondaryQty) > 0
+                ? `${l.qty} ${unitSymbol(l.unit)} + ${l.secondaryQty} ${unitSymbol(l.product.unit)}`
+                : `${l.qty} ${unitSymbol(l.unit)}`;
+
+            return (
+              <div
+                key={l.key}
+                ref={(node) => smoothDrag.registerRow(l.key, node)}
+                data-testid="pos-mobile-cart-row"
+                data-line-key={l.key}
+                data-dragging={isDragging ? 'true' : 'false'}
+                onPointerDown={(e) => smoothDrag.startHoldDrag(l.key, e)}
+                onClick={() => {
+                  if (smoothDrag.suppressClickRef.current) return;
+                  setEditingLineKey(l.key);
+                }}
+                className={`relative select-none bg-card px-2.5 py-2.5 transition-shadow ${
+                  isDragging
+                    ? 'rounded-xl ring-2 ring-teal-500 shadow-lg'
+                    : 'active:bg-ink-50/70'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  {/* Row number + immediate grip drag handle */}
+                  <button
+                    type="button"
+                    data-testid="pos-drag-handle"
+                    aria-label={text(
+                      `Reorder ${l.product.name}, position ${i + 1} of ${lines.length}`,
+                      `${l.product.name} এর ক্রম বদলান, ${lines.length}টির মধ্যে ${i + 1}`,
+                    )}
+                    onPointerDown={(e) => smoothDrag.startImmediateGripDrag(l.key, e)}
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onMove(l.key, e.key === 'ArrowUp' ? -1 : 1);
+                    }}
+                    style={{ touchAction: 'none' }}
+                    className="mt-0.5 flex h-8 shrink-0 cursor-grab items-center gap-0.5 rounded-md px-1 text-ink-400 hover:bg-ink-100 hover:text-teal-700 active:cursor-grabbing"
+                  >
+                    <span className="min-w-[14px] text-left text-[11px] font-semibold tabular-nums">{i + 1}</span>
+                    <GripVertical className="size-3.5" aria-hidden="true" />
+                  </button>
+
+                  {/* Product title, subtitle, and badges */}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="line-clamp-2 text-[13px] font-semibold leading-snug text-ink">
+                        {l.product.name}
+                      </p>
+                      <span
+                        data-pos-line-total=""
+                        className="shrink-0 text-[13.5px] font-bold tabular-nums text-ink"
+                      >
+                        ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
+                      </span>
+                    </div>
+
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <p className="min-w-0 truncate text-[11px] text-ink-500">
+                        ৳{formatNumber(Number(l.price) || 0, Number(l.price) % 1 ? 2 : 0)}/{unitSymbol(l.unit)}
+                        {isTile && l.tileSnapshot ? ` · ${l.tileSnapshot.displaySqft} Sqft` : ''}
+                      </p>
+
+                      {/* Inline compact stepper for standard products; tap-to-edit pill for tiles/multi-unit */}
+                      {isTile || isMultiUnit || (factor > 1 && Number(l.secondaryQty) > 0) ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingLineKey(l.key);
+                          }}
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-teal-200 bg-teal-50/70 px-2 text-[11px] font-semibold text-teal-800 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200"
+                        >
+                          <span>{qtyLabel}</span>
+                          <SlidersHorizontal className="size-3" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <div
+                          data-no-hold-drag=""
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex h-7 shrink-0 items-center overflow-hidden rounded-lg border border-border bg-ink-50/70"
+                        >
+                          <button
+                            type="button"
+                            aria-label={text(`Decrease quantity of ${l.product.name}`, `${l.product.name} এর পরিমাণ কমান`)}
+                            onClick={() => stepMobileLineQty(l, -1)}
+                            className="flex h-full w-7 items-center justify-center text-ink-600 hover:bg-ink-100 active:bg-ink-200"
+                          >
+                            <Minus className="size-3" />
+                          </button>
+                          <span className="min-w-[34px] px-1 text-center text-xs font-semibold tabular-nums text-ink">
+                            {l.qty}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={text(`Increase quantity of ${l.product.name}`, `${l.product.name} এর পরিমাণ বাড়ান`)}
+                            onClick={() => stepMobileLineQty(l, 1)}
+                            className="flex h-full w-7 items-center justify-center text-teal-700 hover:bg-teal-50 active:bg-teal-100"
+                          >
+                            <Plus className="size-3" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Actionable status chips */}
+                    {(shortage > 0 ||
+                      (l.product.serialTracking && l.product.serialTracking !== 'Off') ||
+                      l.product.kind === 'Bundle') && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                        {l.product.serialTracking && l.product.serialTracking !== 'Off' && (
+                          <button
+                            type="button"
+                            onClick={() => setSerialLine(l)}
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                              serialNeedsAction
+                                ? 'bg-warning-bg text-warning'
+                                : 'bg-teal-50 text-teal-700'
+                            }`}
+                          >
+                            <ScanLine className="size-3" />
+                            {word('serials')} {l.serials.length}/
+                            {Math.max(requiredSerialCount(l.product, baseQty), Math.ceil(baseQty))}
+                          </button>
+                        )}
+                        {l.product.kind === 'Bundle' && (
+                          <span className="rounded-md bg-teal-50 px-1.5 py-0.5 text-[10.5px] font-medium text-teal-800">
+                            {text('Package', 'প্যাকেজ')}
+                          </span>
+                        )}
+                        {shortage > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShortageLine(l)}
+                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                              !l.stockSource
+                                ? 'bg-danger-bg text-danger'
+                                : l.stockSource.mode === 'Negative'
+                                  ? 'bg-warning-bg text-warning'
+                                  : 'bg-blue-50 text-blue-700'
+                            }`}
+                          >
+                            <AlertTriangle className="size-3" />
+                            {!l.stockSource
+                              ? `${word('short')} ${formatStock({ ...l.product, stock: shortage })} · ${word('chooseSource')}`
+                              : l.stockSource.mode === 'Negative'
+                                ? word('negativeSale')
+                                : l.stockSource.vendorName}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Desktop-like inline Add Product row directly inside the handheld cart */}
+          <div data-testid="pos-mobile-add-row" className="flex items-center gap-2 bg-teal-50/35 px-2.5 py-2">
+            <span className="w-5 shrink-0 text-center text-xs font-semibold tabular-nums text-teal-600">
+              {lines.length + 1}.
+            </span>
+            <div className="min-w-0 flex-1">
+              <ProductCombobox localizeMetadata posKeyboardSafety ref={searchRef} products={catalog} onSelect={onAdd} />
+            </div>
+          </div>
+
+          {lines.length === 0 && (
+            <p className="px-4 py-3.5 text-center text-xs text-ink-500">
+              {word('cartEmpty')}
+            </p>
+          )}
+        </div>
+      ) : (
+      <>
       <div data-cart-header className={`${activeGrid} border-b border-border px-3.5 py-2.5 text-xs font-medium text-ink-500`}>
         <span className="text-left">#</span>
         <span>{word('product')}</span>
@@ -436,6 +748,28 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
           {word("cartEmpty")}
         </p>
       }
+      </>
+      )}
+
+      {isHandheld && (
+        <PosLineEditSheet
+          line={editingLine}
+          index={editingLineIndex}
+          totalLines={lines.length}
+          purchasePrice={editingLineMeta?.purchasePrice ?? 0}
+          shortageBaseQty={editingLineMeta?.shortageBaseQty ?? 0}
+          lotPriceMixed={editingLineMeta?.lotPriceMixed ?? false}
+          bundleComponents={editingLineMeta?.bundleComponents}
+          onClose={() => setEditingLineKey(null)}
+          onUpdate={onUpdate}
+          onMove={onMove}
+          onRemove={onRemove}
+          onOpenSerial={(target) => setSerialLine(target)}
+          onOpenShortage={(target) => setShortageLine(target)}
+          onOpenBundleShortage={(lineKey, productId) => setShortageComponent({ lineKey, productId })}
+          onOpenBundleSerial={(lineKey, productId) => setSerialComponent({ lineKey, productId })}
+        />
+      )}
 
       {serialLine && (() => {
         const baseQty = saleLineBaseQty(serialLine);
