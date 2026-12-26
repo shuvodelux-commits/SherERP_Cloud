@@ -20,6 +20,8 @@
   --color-ring: 13 124 116;
   --color-inverse: 11 26 44;
   --color-inverse-foreground: 255 255 255;
+  --shadow-rgb: 11 26 44;
+  --scrim-bg: rgb(11 26 44 / 0.45);
   --color-ink: 11 26 44;
   --color-ink-900: 11 26 44;
   --color-ink-800: 20 38 59;
@@ -83,6 +85,8 @@
   --color-ring: 61 184 172;
   --color-inverse: 34 54 79;
   --color-inverse-foreground: 255 255 255;
+  --shadow-rgb: 0 0 0;
+  --scrim-bg: rgb(0 0 0 / 0.6);
   --color-ink: 237 243 250;
   --color-ink-900: 237 243 250;
   --color-ink-800: 218 230 244;

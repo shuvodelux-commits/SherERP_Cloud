@@ -164,8 +164,8 @@ ref)
     const onKey = (event: KeyboardEvent) => {
       if (posKeyboardSafety && (composingRef.current || event.isComposing || event.keyCode === 229)) return;
       if (event.key === 'Escape' && !event.defaultPrevented) {
-        const dialogs = document.querySelectorAll('[data-dialog-root]');
-        if (dialogs.length && dialogs[dialogs.length - 1] !== rootRef.current?.closest('[data-dialog-root]')) return;
+        const dialogs = document.querySelectorAll('[data-dialog-root], [data-slot="dialog-content"]');
+        if (dialogs.length && dialogs[dialogs.length - 1] !== rootRef.current?.closest('[data-dialog-root], [data-slot="dialog-content"]')) return;
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
@@ -250,7 +250,7 @@ ref)
               movedDuringTouchRef.current = true;
             }
           }}
-          className="fixed z-[110] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-1 shadow-pop scrollbar-thin"
+          className="fixed z-[110] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-1 pb-2 shadow-pop scrollbar-thin"
           style={{
             top: position?.top ?? 0,
             left: position?.left ?? 0,
@@ -326,7 +326,7 @@ ref)
                 </div>
                 <div className="text-right">
                   <p className="text-[13px] font-medium text-ink">
-                    {mode !== 'purchase' && activeOffer && <span className="mr-1 text-[10px] font-normal text-ink-400 line-through">{taka(normalPrice)}</span>}
+                    {mode !== 'purchase' && activeOffer && <span className="mr-1 text-[11px] font-normal text-ink-400 line-through">{taka(normalPrice)}</span>}
                     {taka(effectivePrice, effectivePrice % 1 ? 2 : 0)}
                     <span className="font-normal text-ink-400">/{unitSymbol(displayUnit)}</span>
                   </p>
@@ -376,7 +376,7 @@ ref)
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
         onKeyDown={onKeyDown}
-        placeholder={text("Add product… name, SKU or বাংলা","পণ্য খুঁজুন বা যোগ করুন… নাম, SKU বা বাংলা")}
+        placeholder={text("Add product… name or SKU","পণ্য খুঁজুন… নাম বা SKU")}
         className={`h-9 w-full rounded-lg border border-dashed border-teal-400 bg-teal-50/40 pl-8 text-sm text-ink placeholder:text-ink-500 transition-colors focus:border-solid focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20 ${query ? 'pr-9 sm:pr-20' : 'pr-3 sm:pr-12'}`} />
       {query&&<button type="button" aria-label={text("Clear product search","পণ্যের খোঁজ খালি করুন")} title={text("Clear product search","পণ্যের খোঁজ খালি করুন")}
         onMouseDown={event=>event.preventDefault()}
@@ -384,7 +384,7 @@ ref)
         className="hisabiq-pos-pressable absolute right-1.5 top-1/2 z-10 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-400 hover:bg-ink-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-teal-500/30 sm:right-11">
         <X className="size-4" aria-hidden="true"/>
       </button>}
-      <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-ink-200 bg-card px-1.5 text-[10px] text-ink-500 sm:block">
+      <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-ink-200 bg-card px-1.5 text-[11px] text-ink-500 sm:block">
         F2
       </kbd>
       {listbox}

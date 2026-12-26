@@ -140,7 +140,7 @@ test('Handheld 390px phone: focus-to-browse full scrollable catalog, compact car
 
     // 3. Tap first row opens PosLineEditSheet, reorder moves row down cleanly
     const firstBefore = await page.locator('[data-testid="pos-mobile-cart-row"]').first().innerText();
-    await page.locator('[data-testid="pos-mobile-cart-row"]').first().click();
+    await page.locator('[data-testid="pos-mobile-cart-row"] [data-pos-mobile-row-edit]').first().click();
     await page.waitForSelector('[data-testid="pos-line-edit-sheet"]');
     await page.locator('[data-testid="pos-line-edit-sheet"] button[aria-label*="Move item down"]').click();
     await page.keyboard.press('Escape');
@@ -214,13 +214,13 @@ test('Tablet (768px), Split Desktop (1024px), and Wide Desktop (1440px) share un
 });
 
 test('Keyboard Enter/Escape focus restore, Dark mode parity across 390/768/1440, tactile motion vs reduced-motion, and smooth details accordion', async () => {
-  // 1. Handheld keyboard open/close focus restore + reduced-motion disable check
+  // 1. Handheld keyboard open/close focus restore + zero focus steal on edit + reduced-motion disable check
   const phone = await openPos({ width: 390, height: 844 }, { hasTouch: true, reducedMotion: 'no-preference' });
   try {
     await phone.page.locator('.pos-quick-grid button').nth(0).click();
-    const row = phone.page.locator('[data-testid="pos-mobile-cart-row"]').first();
-    await row.waitFor();
-    await row.focus();
+    const rowEdit = phone.page.locator('[data-testid="pos-mobile-cart-row"] [data-pos-mobile-row-edit]').first();
+    await rowEdit.waitFor();
+    await rowEdit.focus();
     await phone.page.keyboard.press('Enter');
     await phone.page.waitForSelector('[data-testid="pos-line-edit-sheet"]');
     await phone.page.waitForTimeout(150);
@@ -229,12 +229,24 @@ test('Keyboard Enter/Escape focus restore, Dark mode parity across 390/768/1440,
       return Boolean(sheet && sheet.contains(document.activeElement));
     });
     assert.ok(focusInside, 'Focus must move inside PosLineEditSheet on open');
+
+    // Step quantity inside the sheet and ensure focus is NOT stolen back to Close button
+    const incBtn = phone.page.locator('[data-testid="pos-line-edit-sheet"] button[aria-label*="Increase quantity"]');
+    if (await incBtn.count()) {
+      await incBtn.click();
+      await phone.page.waitForTimeout(120);
+      const stayedOnInc = await phone.page.evaluate(() =>
+        (document.activeElement?.getAttribute('aria-label') || '').includes('Increase quantity'),
+      );
+      assert.ok(stayedOnInc, 'Stepping quantity inside PosLineEditSheet must not steal focus back to Close');
+    }
+
     await phone.page.keyboard.press('Escape');
     await phone.page.waitForFunction(() => !document.querySelector('[data-testid="pos-line-edit-sheet"]'));
-    const restored = await phone.page.evaluate(
-      () => document.activeElement?.getAttribute('data-testid') === 'pos-mobile-cart-row',
+    const restored = await phone.page.evaluate(() =>
+      document.activeElement?.hasAttribute('data-pos-mobile-row-edit'),
     );
-    assert.ok(restored, 'Closing PosLineEditSheet with Escape must restore focus to the cart row');
+    assert.ok(restored, 'Closing PosLineEditSheet with Escape must restore focus to the row edit button');
 
     // Tactile quick card transform transition enabled when reducedMotion is no-preference
     const transitionActive = await phone.page.evaluate(() => {

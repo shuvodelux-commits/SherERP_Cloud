@@ -247,15 +247,21 @@ export function useSmoothCartDrag(
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancel);
       clearPendingHold();
+      resetAllTransforms();
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
     };
-  }, [applyDragFrame, clearPendingHold, finishDrag]);
+  }, [applyDragFrame, clearPendingHold, finishDrag, resetAllTransforms]);
 
   const startHoldDrag = useCallback((key: string, event: React.PointerEvent) => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
     if (keysRef.current.length < 2) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, input, select, textarea, a, [data-no-hold-drag]')) return;
+    if (
+      target?.closest('input, select, textarea, a, [data-no-hold-drag]') ||
+      (target?.closest('button') && !target.closest('button[data-hold-drag-ok]'))
+    ) {
+      return;
+    }
 
     clearPendingHold();
     const pointerId = event.pointerId;

@@ -38,13 +38,13 @@
   color: var(--inverse-foreground) !important;
   opacity: 1 !important;
   cursor: wait;
-  box-shadow: 0 4px 12px -4px rgb(var(--color-ink-900) / 0.32);
+  box-shadow: 0 4px 12px -4px rgb(var(--shadow-rgb) / 0.32);
 }
 
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="success"] {
   background-color: rgb(var(--color-success-solid)) !important;
   border-color: var(--success) !important;
-  color: var(--primary-foreground) !important;
+  color: var(--inverse-foreground) !important;
   opacity: 1 !important;
   box-shadow:
     0 0 0 3px rgb(var(--color-success-solid) / 0.22),
@@ -54,7 +54,7 @@
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="error"] {
   background-color: rgb(var(--color-danger-solid)) !important;
   border-color: var(--danger) !important;
-  color: var(--primary-foreground) !important;
+  color: var(--inverse-foreground) !important;
   opacity: 1 !important;
   box-shadow: 0 0 0 3px rgb(var(--color-danger-solid) / 0.18) !important;
 }
@@ -142,7 +142,7 @@
   }
   .hisabiq-pos-quick-card:hover:not(:disabled) {
     transform: translateY(-1px);
-    box-shadow: 0 4px 12px -4px rgb(var(--color-ink-900) / 0.14);
+    box-shadow: 0 4px 12px -4px rgb(var(--shadow-rgb) / 0.14);
   }
   .hisabiq-pos-quick-card:hover:not(:disabled) .hisabiq-pos-quick-plus,
   .hisabiq-pos-quick-card:focus-visible .hisabiq-pos-quick-plus {

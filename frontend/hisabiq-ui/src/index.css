@@ -276,6 +276,19 @@
   [data-pos-checkout] { position: sticky; top: 64px; align-self: start; }
   [data-pos-checkout] [data-pos-customer-fields] { grid-template-columns: minmax(0, 1fr); }
 }
+@container pos-screen (min-width: 680px) and (max-width: 899px) {
+  [data-pos-checkout] [data-pos-payment-row] {
+    grid-template-columns: minmax(0, 1fr) 36px;
+  }
+  [data-pos-checkout] [data-pos-payment-row] > [data-pos-payment-account],
+  [data-pos-checkout] [data-pos-payment-row] > :nth-child(2) {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+  [data-pos-checkout] [data-pos-payment-row] > [data-pos-payment-remove] {
+    order: 2;
+  }
+}
 @container pos-screen (min-width: 900px) {
   [data-pos-layout] {
     grid-template-columns: minmax(0, 1fr) 312px;
@@ -296,7 +309,7 @@
   [data-cart-kind="sale"] [data-cart-header],
   [data-cart-kind="sale"] [data-cart-row],
   [data-cart-kind="sale"] [data-cart-add] {
-    grid-template-columns: 44px minmax(130px, 1fr) minmax(150px, 168px) minmax(92px, 106px) minmax(158px, 174px) minmax(104px, 126px) 28px;
+    grid-template-columns: 40px minmax(180px, 1fr) minmax(134px, 150px) minmax(88px, 98px) minmax(140px, 158px) minmax(92px, 114px) 32px;
     gap: 6px;
   }
   [data-cart-kind="sale"] [data-cart-header] { display: grid; }
@@ -681,7 +694,14 @@
   transition: background-color var(--duration-normal) var(--ease-enter), border-color var(--duration-normal) var(--ease-enter), color var(--duration-normal) var(--ease-enter), box-shadow var(--duration-normal) var(--ease-enter), transform var(--duration-fast) var(--ease-enter);
 }
 .dark [data-sabab-segmented-thumb] {
-  box-shadow: inset 0 0 0 1px rgb(var(--color-teal) / 0.55), 0 1px 2px rgb(var(--color-ink-900) / 0.25);
+  box-shadow: inset 0 0 0 1px rgb(var(--color-teal) / 0.55), 0 1px 2px rgb(var(--shadow-rgb) / 0.45);
+}
+@media (max-width: 359px) {
+  .pos-screen [data-pos-header-actions] .hisabiq-button {
+    padding-inline: 8px;
+    font-size: 12px;
+    gap: 4px;
+  }
 }
 /* Icon-only controls are also 36 x 36, regardless of legacy icon-xs/sm/lg. */
 :where(.erp-workspace, [data-dialog-root], .erp-settings, .hisabiq-app, [data-slot="dialog-content"], [data-slot="alert-dialog-content"], [role="dialog"])
@@ -959,7 +979,12 @@ input:not([data-slot="input"]):not(.numeric-input-control):not([data-calculator-
     /* Routine two-unit rows fit 1440px desktop without horizontal scrollbars while
        preserving smooth in-cart horizontal scroll on narrower tablets & 3/4-unit chains. */
     min-width: calc(608px + var(--cart-quantity-width, 144px)) !important;
-    grid-template-columns: 44px minmax(130px, 1fr) var(--cart-quantity-width, 144px) 104px minmax(152px, 176px) minmax(72px, max-content) 28px;
+    grid-template-columns: 44px minmax(130px, 1fr) var(--cart-quantity-width, 144px) 104px minmax(152px, 176px) minmax(72px, max-content) 32px;
+  }
+  @container pos-cart (min-width: 760px) {
+    :root [data-pos-compact] [data-cart-kind="sale"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
+      grid-template-columns: 40px minmax(180px, 1fr) var(--cart-quantity-width, 134px) 88px minmax(140px, 152px) minmax(76px, max-content) 32px;
+    }
   }
   :root [data-cart-kind="purchase"] :is([data-cart-header], [data-cart-row], [data-cart-add]) {
     min-width: calc(752px + var(--cart-quantity-width, 162px)) !important;

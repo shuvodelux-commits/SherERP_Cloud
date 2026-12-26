@@ -108,6 +108,8 @@ export function PosLineEditSheet({
   const [showCost, setShowCost] = useState(false);
   const sheetRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setShowCost(false);
@@ -131,7 +133,7 @@ export function PosLineEditSheet({
       if (dialogs.length > 0) return;
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key === 'Tab' && sheetRef.current) {
@@ -162,7 +164,7 @@ export function PosLineEditSheet({
       unlock();
       if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (typeof document === 'undefined') return null;
 
@@ -188,7 +190,7 @@ export function PosLineEditSheet({
     return (
       <div className="flex max-h-[88dvh] flex-col">
         {/* Sheet drag indicator */}
-        <div className="flex justify-center pt-2 pb-1">
+        <div className="flex justify-center pt-2.5 pb-1.5">
           <span className="h-1 w-10 rounded-full bg-ink-300" aria-hidden="true" />
         </div>
 
@@ -334,8 +336,9 @@ export function PosLineEditSheet({
                   options={units.map((u) => ({ value: u, label: unitSymbol(u), ariaLabel: u }))}
                 />
               ) : (
-                <div className="flex h-10 items-center rounded-lg border border-border bg-ink-50/60 px-3 text-sm font-medium text-ink">
-                  {unitSymbol(l.unit)}
+                <div className="flex h-10 items-center gap-2 rounded-lg bg-ink-50/70 px-3 text-sm font-medium text-ink-700">
+                  <span>{unitSymbol(l.unit)}</span>
+                  <span className="text-[11px] font-normal text-ink-500">({text('Fixed unit', 'নির্ধারিত একক')})</span>
                 </div>
               )}
             </div>
@@ -360,7 +363,7 @@ export function PosLineEditSheet({
                 </button>
               </div>
               <div className="relative">
-                <span className="pointer-events-none absolute left-2.5 top-1/2 z-10 -translate-y-1/2 text-xs text-ink-400">
+                <span className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-sm font-medium text-ink-500">
                   ৳
                 </span>
                 <NumericInput
@@ -533,7 +536,7 @@ export function PosLineEditSheet({
             exit={{ opacity: 0 }}
             transition={{ duration: reducedMotion ? 0 : sababDuration.modalExit }}
             onClick={onClose}
-            className="fixed inset-0 bg-black/50 backdrop-blur-[1.5px]"
+            className="fixed inset-0 bg-[var(--scrim-bg)] backdrop-blur-[1.5px]"
             aria-hidden="true"
           />
           <motion.div

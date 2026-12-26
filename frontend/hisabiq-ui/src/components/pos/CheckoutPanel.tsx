@@ -173,7 +173,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           ]}
         />}
 
-        <section className="rounded-lg border border-border bg-ink-50/50 dark:bg-ink-100/5">
+        <section className="rounded-lg border border-border bg-ink-50/50">
           <button type="button" data-testid="pos-invoice-details-toggle"
             aria-expanded={customerDetailsOpen} aria-controls={customerDetailsId}
             onClick={()=>setCustomerDetailsOpen(open=>!open)}
@@ -181,9 +181,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <span className="min-w-0 flex-1">
               <span className="block text-[12px] font-semibold leading-tight text-ink">
                 {word("invoiceCustomer")}
-                {showHelper && <span className="font-bn font-normal text-ink-500"> · ক্রেতার তথ্য</span>}
               </span>
-              {!customerDetailsOpen && <span className="mt-0.5 block truncate text-[10.5px] text-ink-500">
+              {showHelper && <span className="font-bn block text-[11px] font-normal leading-tight text-ink-500">ক্রেতার তথ্য</span>}
+              {!customerDetailsOpen && <span className="mt-0.5 block truncate text-[11px] text-ink-500">
                 {customerDetails.name.trim() || (showCustomerPhone && customerDetails.phone.trim())
                   ? [customerDetails.name.trim(), showCustomerPhone ? customerDetails.phone.trim() : ''].filter(Boolean).join(' · ')
                   : visibleCustomerFields}
@@ -240,7 +240,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                     />
                     )}
                   </div>
-                  <p className="mt-2 text-[10.5px] text-ink-500">{word("customerOptional")}</p>
+                  <p className="mt-2 text-[11px] text-ink-500">{word("customerOptional")}</p>
                 </div>
               </motion.div>
             )}
@@ -296,7 +296,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[13px] font-medium leading-tight text-ink">{word("payments")} {showHelper && <span className="font-bn text-[11px] font-normal text-ink-500">· পেমেন্ট</span>}</p>
-            <p className="truncate text-[10.5px] text-ink-400">{word("paymentHint")}</p>
+            <p className="truncate text-[11px] text-ink-400">{word("paymentHint")}</p>
           </div>
           <Button
             type="button"
@@ -310,7 +310,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <div className="space-y-1.5">
           {payments.map((payment, index) => (
             <div key={payment.id} className="rounded-lg border border-border bg-ink-50/40 p-1.5">
-              <div className="grid grid-cols-[92px_minmax(0,1fr)_28px] gap-1.5">
+              <div data-pos-payment-row="" className="grid grid-cols-[92px_minmax(0,1fr)_36px] gap-1.5">
                 <FormSelect
                   aria-label={text(`Payment method ${index+1}`,`পেমেন্টের মাধ্যম ${index+1}`)}
                   value={payment.method}
@@ -318,6 +318,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   options={methods.map(method => ({ value: method, label: text(method, method === "Cash" ? "ক্যাশ" : method === "Bank" ? "ব্যাংক" : method === "Card" ? "কার্ড" : method === "Customer Credit" ? "ক্রেতার অগ্রিম জমা" : method) }))}
                 />
                 <FormSelect
+                  data-pos-payment-account=""
                   aria-label={text(`Payment account ${index+1}`,`পেমেন্টের হিসাব ${index+1}`)}
                   value={payment.account}
                   onChange={(event) => updatePayment(payment.id, { account: event.target.value })}
@@ -325,6 +326,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 />
                 <button
                   type="button"
+                  data-pos-payment-remove=""
                   disabled={payments.length === 1}
                   onClick={() => props.onPayments((rows) => rows.filter((row) => row.id !== payment.id))}
                   className="hisabiq-pos-pressable flex size-9 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger disabled:opacity-30"
@@ -349,7 +351,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 <button
                   type="button"
                   onClick={() => fillRemaining(payment.id)}
-                  className="hisabiq-pos-pressable h-9 rounded-md border border-border bg-card px-2 text-[10.5px] font-medium text-teal-700 hover:bg-teal-50">
+                  className="hisabiq-pos-pressable h-9 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-teal-700 hover:bg-teal-50">
                   {word("remaining")}
                 </button>
               </div>
@@ -370,15 +372,15 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
 
         <div data-pos-summary-strip="" className="grid grid-cols-3 gap-1.5 rounded-lg bg-ink-50 px-2.5 py-2 text-center">
           <div className="min-w-0">
-            <span className="block truncate text-[10.5px] text-ink-500">{word("paid")}</span>
+            <span className="block truncate text-[11px] text-ink-500">{word("paid")}</span>
             <span className="block truncate text-xs font-semibold text-ink">{taka(totals.paidNum)}</span>
           </div>
           <div className="min-w-0 border-x border-border/70 px-1">
-            <span className="block truncate text-[10.5px] text-ink-500" title={word("changeToReturn")}>{text("Change", "ফেরত")}</span>
+            <span className="block truncate text-[11px] text-ink-500" title={word("changeToReturn")}>{text("Change", "ফেরত")}</span>
             <span className={`block truncate text-xs font-semibold ${totals.change > 0 ? 'text-success' : 'text-ink'}`}>{taka(totals.change)}</span>
           </div>
           <div className="min-w-0">
-            <span className="block truncate text-[10.5px] text-ink-500">{word("due")}</span>
+            <span className="block truncate text-[11px] text-ink-500">{word("due")}</span>
             <span className={`block truncate text-xs font-semibold ${totals.due > 0 ? 'text-danger' : 'text-ink'}`}>{taka(totals.due)}</span>
           </div>
         </div>
@@ -394,7 +396,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <div className="min-w-0">
               <p>{text("Enter customer name + phone, or select an existing customer, to record", "বাকি রাখতে ক্রেতার নাম ও ফোন দিন অথবা আগের ক্রেতা বাছুন। বাকি টাকা:")} {taka(totals.due)} {language !== "Bangla" && "as due."}</p>
               {!customerDetailsOpen && <button type="button" onClick={()=>setCustomerDetailsOpen(true)}
-                className="mt-1.5 rounded-sm font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning">
+                className="mt-1.5 min-h-6 rounded-sm py-0.5 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning">
                 {text('Enter customer details','ক্রেতার তথ্য দিন')}
               </button>}
             </div>
@@ -402,6 +404,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         )}
 
         <Button
+          type="button"
           data-erp-workflow-action="complete"
           ref={props.completeRef}
           onClick={props.onComplete}
@@ -415,7 +418,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <span>{props.completeLabel ?? word('completeSale')}</span>
             <span className="whitespace-nowrap">{taka(totals.total)}</span>
           </span>
-          <kbd className="hidden shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[10px] font-medium sm:inline-block">F9</kbd>
+          <kbd className="hidden shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[11px] font-medium sm:inline-block">F9</kbd>
         </Button>
       </div>
     </aside>

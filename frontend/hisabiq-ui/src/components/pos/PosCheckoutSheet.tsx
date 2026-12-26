@@ -32,6 +32,8 @@ export function PosCheckoutSheet({
   const reducedMotion = useReducedMotion();
   const sheetRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
   useEffect(() => {
     if (!open) return;
@@ -49,7 +51,7 @@ export function PosCheckoutSheet({
       if (nestedDialogs.length > 0) return;
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
-        onOpenChange(false);
+        onOpenChangeRef.current(false);
         return;
       }
       if (event.key === 'Tab' && sheetRef.current) {
@@ -80,7 +82,7 @@ export function PosCheckoutSheet({
       unlock();
       if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
     };
-  }, [open, onOpenChange]);
+  }, [open]);
 
   const hasItems = lineCount > 0;
   const hasError = Boolean(checkoutProps.validationError && hasItems);
@@ -91,19 +93,19 @@ export function PosCheckoutSheet({
       <div
         data-testid="pos-mobile-paybar"
         data-print-hide=""
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgb(var(--color-ink-900)/0.1)] backdrop-blur dark:shadow-[0_-8px_24px_rgb(0_0_0/0.45)] min-[360px]:py-2.5 md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgb(var(--shadow-rgb)/0.14)] backdrop-blur dark:shadow-[0_-8px_24px_rgb(var(--shadow-rgb)/0.45)] min-[360px]:py-2.5 md:hidden"
       >
         <div className="mx-auto flex max-w-lg items-center gap-1.5 min-[360px]:gap-2">
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span
                 key={lineCount}
-                className="hisabiq-pos-badge-pop shrink-0 whitespace-nowrap rounded bg-ink-100 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-ink-600 min-[360px]:text-[10.5px]"
+                className="hisabiq-pos-badge-pop shrink-0 whitespace-nowrap rounded bg-ink-100 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink-600"
               >
                 {lineCount} {text(lineCount === 1 ? 'item' : 'items', 'টি')}
               </span>
               {hasError && (
-                <span className="inline-flex items-center gap-1 truncate rounded bg-danger-bg px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                <span className="inline-flex items-center gap-1 truncate rounded bg-danger-bg px-1.5 py-0.5 text-[11px] font-medium text-danger">
                   <AlertTriangle className="size-3 shrink-0" />
                   {text('Check cart', 'কার্ট দেখুন')}
                 </span>
@@ -154,7 +156,7 @@ export function PosCheckoutSheet({
                   exit={{ opacity: 0 }}
                   transition={{ duration: reducedMotion ? 0 : sababDuration.modalExit, ease: sababEase.enter }}
                   onClick={() => onOpenChange(false)}
-                  className="fixed inset-0 bg-black/50 backdrop-blur-[1.5px]"
+                  className="fixed inset-0 bg-[var(--scrim-bg)] backdrop-blur-[1.5px]"
                   aria-hidden="true"
                 />
                 <motion.div

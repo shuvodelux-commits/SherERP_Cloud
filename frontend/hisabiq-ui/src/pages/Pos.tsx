@@ -962,7 +962,7 @@ export function Pos() {
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{text(pageTitle,pageTitleBn)}</h1>
           {showHelper && <span className="font-bn text-xs text-ink-500 sm:text-sm">{pageTitleBn}</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+        <div data-pos-header-actions="" className="flex flex-wrap items-center gap-1 sm:gap-1.5">
           <PosPrinterPill />
           {moduleSettingsAction}
           <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 xl:flex">
@@ -974,7 +974,7 @@ export function Pos() {
             ['F9', text('Preview','প্রিভিউ')]].
             map(([k, l]) =>
             <span key={k} className="flex items-center gap-1">
-                <kbd className="rounded border border-ink-200 bg-ink-50 px-1 text-[10px] text-ink-600">{k}</kbd> {l}
+                <kbd className="rounded border border-ink-200 bg-ink-50 px-1 text-[11px] text-ink-600">{k}</kbd> {l}
               </span>
             )}
           </div>
@@ -997,7 +997,7 @@ export function Pos() {
             <p className="font-semibold">{uiText(personal.language,`Sale for ${contextualParty.name}`,`${contextualParty.name} এর নামে বিক্রি`)}</p>
             <p className="mt-1 text-xs">{uiText(personal.language,'Customer is preselected. Review products, price and payment before confirming.','ক্রেতা বাছা আছে। পণ্য, দাম ও পেমেন্ট দেখে তারপর নিশ্চিত করুন।')}</p>
           </div>
-          <Button size="sm" variant="outline" className="bg-card" onClick={returnToParty}>
+          <Button type="button" size="sm" variant="outline" className="bg-card" onClick={returnToParty}>
             <ArrowLeft className="size-4" /> {uiText(personal.language,'Back to party','পার্টিতে ফিরুন')}
           </Button>
         </div>
@@ -1012,7 +1012,7 @@ export function Pos() {
             </p>
             <p className="mt-1 text-xs">{text('No Sales invoice, stock deduction or Party ledger posting is linked by this handoff.','এতে বিক্রির ইনভয়েস, স্টক কমা বা পার্টির খাতায় যোগের সম্পর্ক তৈরি হয়নি।')}</p>
           </div>
-          <Button size="sm" variant="outline" onClick={()=>navigate('/app/online-sales')}>{text('Back to online orders','অনলাইন অর্ডারে ফিরুন')}</Button>
+          <Button type="button" size="sm" variant="outline" onClick={()=>navigate('/app/online-sales')}>{text('Back to online orders','অনলাইন অর্ডারে ফিরুন')}</Button>
         </div>
       )}
       {sourceInvoice && (editing || duplicating) && (
@@ -1028,7 +1028,7 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
             <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
           </Button>
         </div>
@@ -1049,7 +1049,7 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
             <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
           </Button>
         </div>
@@ -1068,7 +1068,7 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
             <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
           </Button>
         </div>
@@ -1104,14 +1104,14 @@ export function Pos() {
                 
                   <ProductThumb src={p.image} size={32} />
                   <span className="min-w-0 flex-1">
-                    <span className="line-clamp-2 text-[12.5px] font-medium leading-tight text-ink">{p.name}</span>
+                    <span className="line-clamp-2 text-[13px] font-medium leading-tight text-ink">{p.name}</span>
                     <span className="flex flex-wrap gap-x-1 text-[11px] text-ink-500">
                       {(() => {
                         const offer = activeOfferFor(p.id, productOffers);
                         const displayUnit = p.stockViewUnit ?? p.altUnit?.unit ?? p.unit;
                         const normalPrice = effectivePriceForUnit(p, undefined, displayUnit);
                         const price = effectivePriceForUnit(p, offer, displayUnit);
-                        return <>{offer && <span className="text-[10px] text-ink-400 line-through">{taka(normalPrice)}</span>}<span>{taka(price, price % 1 ? 2 : 0)}/{displayUnit}</span></>;
+                        return <>{offer && <span className="text-[11px] text-ink-400 line-through">{taka(normalPrice)}</span>}<span>{taka(price, price % 1 ? 2 : 0)}/{displayUnit}</span></>;
                       })()}
                     </span>
                   </span>
@@ -1213,7 +1213,7 @@ export function Pos() {
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
           <DialogFooter className="flex-wrap gap-1.5">
             {!isSherErpLiveModeActive() && completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
-              <Button variant="outline" onClick={simulateVendorSources}
+              <Button type="button" variant="outline" onClick={simulateVendorSources}
                 disabled={!!demoVendorInvoice||editing}
                 title={editing?text('Historical source updates are not available in demo mode','ডেমো মোডে পুরোনো উৎস বদলানো যাবে না'):
                   demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন')}>
@@ -1221,6 +1221,7 @@ export function Pos() {
               </Button>}
             {completed && completed.paid > 0 && smsReminderState.config.autoReminders.paymentReceived && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 data-testid="pos-payment-receipt-sms-btn"
@@ -1231,6 +1232,7 @@ export function Pos() {
               </Button>
             )}
             <Button
+              type="button"
               variant="default"
               className="[@media(pointer:coarse)]:min-h-11"
               data-pos-print-primary=""
@@ -1245,6 +1247,7 @@ export function Pos() {
             </Button>
             {secondaryPrintPapers.includes('A4') && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1256,6 +1259,7 @@ export function Pos() {
             )}
             {secondaryPrintPapers.includes('80 mm') && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1267,6 +1271,7 @@ export function Pos() {
             )}
             {secondaryPrintPapers.includes('58 mm') && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1278,6 +1283,7 @@ export function Pos() {
             )}
             {completed && !editing && canReturnCompletedSale && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1293,6 +1299,7 @@ export function Pos() {
             )}
             {completed && !editing && canVoidCompletedSale && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="border-danger/30 text-danger hover:bg-danger-bg/50 [@media(pointer:coarse)]:min-h-11"
@@ -1306,7 +1313,7 @@ export function Pos() {
                 <Ban className="size-4" /> {text('Void sale', 'বিক্রি বাতিল')}
               </Button>
             )}
-            <Button variant="outline" className="[@media(pointer:coarse)]:min-h-11" onClick={closeCompletedSale}>
+            <Button type="button" variant="outline" className="[@media(pointer:coarse)]:min-h-11" onClick={closeCompletedSale}>
               {editing||partyContext ? <ArrowLeft className="size-4" /> : <Plus className="size-4" />}
               {partyContext?uiText(personal.language,'Back to party','পার্টিতে ফিরুন'):editing ? text('Back to sales','বিক্রিতে ফিরুন') : text('New sale','নতুন বিক্রি')}
             </Button>
@@ -1338,7 +1345,7 @@ export function Pos() {
               'সংরক্ষিত কিস্তির পরিকল্পনা ও পেমেন্ট সময়সূচি দেখুন।')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
-            {listInstallmentPreviews().map(item=><Button key={item.id} variant="outline"
+            {listInstallmentPreviews().map(item=><Button key={item.id} type="button" variant="outline"
               className="h-auto w-full justify-between gap-2 py-2 text-left"
               onClick={()=>{setHistorySelected(item);setHistoryReceipts(listInstallmentReceipts(item.id));setHistoryLifecycle(listInstallmentLifecycleEvents(item.id));}}>
               <span className="min-w-0 truncate">{item.customerName} · {item.invoiceReference}</span>
@@ -1353,7 +1360,7 @@ export function Pos() {
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={()=>setInstallmentHistoryOpen(false)}>
+            <Button type="button" variant="outline" onClick={()=>setInstallmentHistoryOpen(false)}>
               {uiText(personal.language,'Close','বন্ধ করুন')}
             </Button>
           </DialogFooter>
