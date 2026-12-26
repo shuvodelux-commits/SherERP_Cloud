@@ -35,6 +35,7 @@ import { priceBundleComponents } from '../../bundles/bundlePricing';
 import { expandCartStockDemand } from '../../bundles/bundleCart';
 import {planComponentFulfillment,maxAffordableBundleSets,componentSourceKey} from '../../bundles/bundleFulfillment';
 import {resolveLotSalePrice} from '../../utils/lotSellingPrice';
+import { sababDuration } from '../../motion/sababMotion';
 
 type CartTableProps = {
   lines: CartLine[];
@@ -55,11 +56,12 @@ const cellInput =
 
 /** Drag only from the handle, leaving numeric inputs and product actions fully interactive. */
 function SortableCartRow({
-  line, index, count, onMove, rowGrid, children
+  line, index, count, justAdded, onMove, rowGrid, children
 }: {
   line: CartLine;
   index: number;
   count: number;
+  justAdded: boolean;
   onMove: (key: string, delta: number) => void;
   rowGrid: string;
   children: React.ReactNode;
@@ -76,11 +78,12 @@ function SortableCartRow({
       dragMomentum={false}
       data-testid="pos-cart-row" data-cart-row="sale" data-compound={productUnitFactor(line.product,line.unit)>1}
       data-line-key={line.key}
+      data-pos-just-added={justAdded ? 'true' : undefined}
       className={`${rowGrid} relative bg-card px-3.5 py-1.5`}
       initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={reduceMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
-      transition={{ duration: reduceMotion ? 0 : 0.16, layout: {duration: reduceMotion ? 0 : 0.16} }}
+      transition={{ duration: reduceMotion ? 0 : sababDuration.normal, layout: {duration: reduceMotion ? 0 : sababDuration.normal} }}
       data-cart-motion={reduceMotion ? 'reduced' : 'normal'}
       whileDrag={{ zIndex: 20, boxShadow: '0 4px 16px rgba(15, 23, 42, 0.13)' }}
     >
@@ -99,8 +102,7 @@ function SortableCartRow({
             event.stopPropagation();
             onMove(line.key, event.key === 'ArrowUp' ? -1 : 1);
           }}
-          style={{ touchAction: 'none' }}
-          className="flex size-6 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500"
+          className="hisabiq-pos-pressable flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500 motion-reduce:active:scale-100"
         >
           <GripVertical className="size-4" aria-hidden="true" />
         </button>
@@ -115,15 +117,24 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
   const catalog=usePreviewCatalog();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [cartOverflows, setCartOverflows] = useState(false);
+  const [cartScrollRight, setCartScrollRight] = useState(false);
   useEffect(() => {
     const cart = scrollRef.current;
     if (!cart) return;
-    const measure = () => setCartOverflows(cart.scrollWidth > cart.clientWidth + 1);
+    const measure = () => {
+      const overflows = cart.scrollWidth > cart.clientWidth + 1;
+      setCartOverflows(overflows);
+      setCartScrollRight(overflows && cart.scrollLeft + cart.clientWidth < cart.scrollWidth - 2);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(cart);
     for (const child of cart.children) observer.observe(child);
+    cart.addEventListener('scroll', measure, { passive: true });
     measure();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      cart.removeEventListener('scroll', measure);
+    };
   }, [lines]);
   const qtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const secondaryQtyRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -269,7 +280,9 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
   };
 
   return (
+    <div className="relative min-w-0">
     <div ref={scrollRef} data-cart-kind="sale" role="region" aria-label={text('Sale products', 'বিক্রির পণ্য')}
+      data-cart-scroll-right={cartScrollRight ? 'true' : 'false'}
       tabIndex={cartOverflows && !isHandheld ? 0 : undefined}
       className={isHandheld
         ? 'rounded-xl border border-border bg-card shadow-card'
@@ -316,15 +329,26 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
               <div
                 key={l.key}
                 ref={(node) => smoothDrag.registerRow(l.key, node)}
+                role="button"
+                tabIndex={0}
+                aria-label={text(`Edit ${l.product.name}`, `${l.product.name} সম্পাদনা`)}
                 data-testid="pos-mobile-cart-row"
                 data-line-key={l.key}
                 data-dragging={isDragging ? 'true' : 'false'}
+                data-pos-just-added={lastAdded === l.key ? 'true' : undefined}
                 onPointerDown={(e) => smoothDrag.startHoldDrag(l.key, e)}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setEditingLineKey(l.key);
+                  }
+                }}
                 onClick={() => {
                   if (smoothDrag.suppressClickRef.current) return;
                   setEditingLineKey(l.key);
                 }}
-                className={`relative select-none bg-card px-2.5 py-2.5 transition-shadow ${
+                className={`relative select-none bg-card px-2.5 py-2.5 outline-none transition-shadow focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500 ${
                   isDragging
                     ? 'rounded-xl ring-2 ring-teal-500 shadow-lg'
                     : 'active:bg-ink-50/70'
@@ -347,8 +371,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                       e.stopPropagation();
                       onMove(l.key, e.key === 'ArrowUp' ? -1 : 1);
                     }}
-                    style={{ touchAction: 'none' }}
-                    className="mt-0.5 flex h-8 shrink-0 cursor-grab items-center gap-0.5 rounded-md px-1 text-ink-400 hover:bg-ink-100 hover:text-teal-700 active:cursor-grabbing"
+                    className="hisabiq-pos-pressable mt-0.5 flex h-8 shrink-0 cursor-grab touch-none items-center gap-0.5 rounded-md px-1 text-ink-400 hover:bg-ink-100 hover:text-teal-700 active:cursor-grabbing motion-reduce:active:scale-100"
                   >
                     <span className="min-w-[14px] text-left text-[11px] font-semibold tabular-nums">{i + 1}</span>
                     <GripVertical className="size-3.5" aria-hidden="true" />
@@ -382,7 +405,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                             e.stopPropagation();
                             setEditingLineKey(l.key);
                           }}
-                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-teal-200 bg-teal-50/70 px-2 text-[11px] font-semibold text-teal-800 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200"
+                          className="hisabiq-pos-pressable inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-teal-200 bg-teal-50/70 px-2 text-[11px] font-semibold text-teal-800 motion-reduce:active:scale-100"
                         >
                           <span>{qtyLabel}</span>
                           <SlidersHorizontal className="size-3" aria-hidden="true" />
@@ -397,7 +420,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                             type="button"
                             aria-label={text(`Decrease quantity of ${l.product.name}`, `${l.product.name} এর পরিমাণ কমান`)}
                             onClick={() => stepMobileLineQty(l, -1)}
-                            className="flex h-full w-7 items-center justify-center text-ink-600 hover:bg-ink-100 active:bg-ink-200"
+                            className="hisabiq-pos-stepper-btn flex h-full w-7 items-center justify-center text-ink-600 hover:bg-ink-100 active:bg-ink-200 motion-reduce:active:scale-100"
                           >
                             <Minus className="size-3" />
                           </button>
@@ -408,7 +431,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                             type="button"
                             aria-label={text(`Increase quantity of ${l.product.name}`, `${l.product.name} এর পরিমাণ বাড়ান`)}
                             onClick={() => stepMobileLineQty(l, 1)}
-                            className="flex h-full w-7 items-center justify-center text-teal-700 hover:bg-teal-50 active:bg-teal-100"
+                            className="hisabiq-pos-stepper-btn flex h-full w-7 items-center justify-center text-teal-700 hover:bg-teal-50 active:bg-teal-100 motion-reduce:active:scale-100"
                           >
                             <Plus className="size-3" />
                           </button>
@@ -425,7 +448,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                           <button
                             type="button"
                             onClick={() => setSerialLine(l)}
-                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                            className={`hisabiq-pos-pressable inline-flex min-h-6 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium motion-reduce:active:scale-100 ${
                               serialNeedsAction
                                 ? 'bg-warning-bg text-warning'
                                 : 'bg-teal-50 text-teal-700'
@@ -445,12 +468,12 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                           <button
                             type="button"
                             onClick={() => setShortageLine(l)}
-                            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                            className={`hisabiq-pos-pressable inline-flex min-h-6 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium motion-reduce:active:scale-100 ${
                               !l.stockSource
                                 ? 'bg-danger-bg text-danger'
                                 : l.stockSource.mode === 'Negative'
                                   ? 'bg-warning-bg text-warning'
-                                  : 'bg-blue-50 text-blue-700'
+                                  : 'bg-info-bg text-info'
                             }`}
                           >
                             <AlertTriangle className="size-3" />
@@ -518,7 +541,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
             const invalidSets=l.product.kind==='Bundle'&&(!/^[1-9]\d*$/.test(l.qty.trim())||l.unit!=='Set'||Boolean(l.secondaryQty.trim()));
             const staleRecipe=l.product.kind==='Bundle'&&(!recipe||getBundleVersion(l.product.id)?.revision!==l.bundleRevision);
             return (
-              <SortableCartRow key={l.key} line={l} index={i} count={lines.length} onMove={onMove} rowGrid={activeGrid}>
+              <SortableCartRow key={l.key} line={l} index={i} count={lines.length} justAdded={lastAdded === l.key} onMove={onMove} rowGrid={activeGrid}>
                 <div className="flex min-w-0 items-center gap-2">
                   <ProductThumb src={l.product.image} size={28} />
                   <div className="min-w-0">
@@ -532,7 +555,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                         <button
                           type="button" data-table-badge=""
                           onClick={() => setSerialLine(l)}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                          className={`hisabiq-pos-pressable inline-flex min-h-6 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium motion-reduce:active:scale-100 ${
                             (l.product.serialTracking === 'Required' && l.serials.length !== requiredSerialCount(l.product, baseQty)) ||
                             l.serials.length > Math.ceil(baseQty)
                               ? 'bg-warning-bg text-warning'
@@ -562,12 +585,12 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                             return <div key={child.productId} className="flex flex-wrap items-center gap-1.5 rounded-md bg-ink-50/60 px-2 py-1.5" data-testid="bundle-component-item">
                               <span className="min-w-0 flex-1">{item?.name??child.productId}: {totalQty} {item?.unit??''}</span>
                               {needsSource&&<button type="button" aria-label={text(`Choose source for ${item?.name??child.productId} in ${l.product.name}`,`${l.product.name} এর ${item?.name??child.productId} এর উৎস বাছুন`)}
-                                className="rounded bg-warning-bg px-2 py-1 font-medium text-warning" onClick={()=>setShortageComponent({lineKey:l.key,productId:child.productId})}>
+                                className="hisabiq-pos-pressable min-h-6 rounded bg-warning-bg px-2 py-1 font-medium text-warning motion-reduce:active:scale-100" onClick={()=>setShortageComponent({lineKey:l.key,productId:child.productId})}>
                                 {source?.mode==='Vendor'?source.vendorName+(source.unitCost===null?text(' · Price pending',' · দাম পরে'):''):source?.mode==='Negative'?text('Negative Sale','নেগেটিভ বিক্রি'):text('Choose source','উৎস বাছুন')} · {row?.shortageBaseQty} {item?.unit}
                               </button>}
                               {(serialRequired||serialOptional)&&<button type="button"
                                 aria-label={text(`Serial numbers for ${item?.name??child.productId} in ${l.product.name}`,`${l.product.name} এর ${item?.name??child.productId} এর সিরিয়াল`)}
-                                className={'rounded px-2 py-1 font-medium '+(serialRequired&&selected.length!==Math.ceil(row?.ownBaseQty??totalQty)?'bg-warning-bg text-warning':'bg-teal-50 text-teal-700')}
+                                className={'hisabiq-pos-pressable min-h-6 rounded px-2 py-1 font-medium motion-reduce:active:scale-100 '+(serialRequired&&selected.length!==Math.ceil(row?.ownBaseQty??totalQty)?'bg-warning-bg text-warning':'bg-teal-50 text-teal-700')}
                                 onClick={()=>setSerialComponent({lineKey:l.key,productId:child.productId})}>
                                 <ScanLine className="mr-1 inline size-3"/>{word('serials')} {selected.length}/{Math.ceil(row?.ownBaseQty??totalQty)}
                               </button>}
@@ -579,12 +602,12 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                         <button
                           type="button"
                           onClick={() => setShortageLine(l)}
-                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                          className={`hisabiq-pos-pressable inline-flex min-h-6 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium motion-reduce:active:scale-100 ${
                             !l.stockSource
                               ? 'bg-danger-bg text-danger'
                               : l.stockSource.mode === 'Negative'
                                 ? 'bg-warning-bg text-warning'
-                                : 'bg-blue-50 text-blue-700'
+                                : 'bg-info-bg text-info'
                           }`}>
                           <AlertTriangle className="size-3" />
                           {!l.stockSource
@@ -700,7 +723,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                       aria-label={text(`Show purchase price for ${l.product.name}`, `কেনা দাম দেখুন: ${l.product.name}`)}
                       aria-pressed={revealedPurchase === l.key || hoveredPurchase === l.key}
                       onClick={() => setRevealedPurchase((current) => current === l.key ? null : l.key)}
-                      className={`flex size-6 shrink-0 items-center justify-center rounded text-helper transition-colors hover:bg-ink-50 hover:text-teal-700 ${revealedPurchase === l.key || hoveredPurchase === l.key ? 'opacity-0' : ''}`}>
+                      className={`hisabiq-pos-pressable flex size-6 shrink-0 items-center justify-center rounded text-helper hover:bg-ink-50 hover:text-teal-700 motion-reduce:active:scale-100 ${revealedPurchase === l.key || hoveredPurchase === l.key ? 'opacity-0' : ''}`}>
                       <Eye className="size-3.5" />
                     </button>
                     {(revealedPurchase === l.key || hoveredPurchase === l.key) && (
@@ -715,14 +738,14 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                     )}
                   </div>
                 </div></div>
-                <span data-pos-line-total data-cart-field={word('total')} className="text-right text-sm font-semibold text-ink">
+                <span data-pos-line-total data-cart-field={word('total')} className="text-right text-sm font-semibold tabular-nums text-ink">
                   ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
                 </span>
                 <button
                   type="button"
                   onClick={() => onRemove(l.key)}
                   aria-label={text(`Remove ${l.product.name}`, `পণ্য সরান: ${l.product.name}`)}
-                  className="flex size-8 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger">
+                  className="hisabiq-pos-pressable flex size-8 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger motion-reduce:active:scale-100">
                   
                   <X className="size-4" />
                 </button>
@@ -870,6 +893,18 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
           />
         );
       })()}
+    </div>
+    {cartOverflows && cartScrollRight && !isHandheld && (
+      <div
+        aria-hidden="true"
+        data-pos-cart-scroll-cue=""
+        className="pointer-events-none absolute inset-y-px right-px flex w-14 flex-col items-end justify-start rounded-r-xl bg-gradient-to-l from-card via-card/85 to-transparent pr-1.5 pt-2"
+      >
+        <span className="rounded-full border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-teal-800 shadow-xs">
+          {text('Scroll →', 'ডানে →')}
+        </span>
+      </div>
+    )}
     </div>);
 
 }

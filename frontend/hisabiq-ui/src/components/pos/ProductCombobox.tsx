@@ -3,7 +3,7 @@ import {rankSearch} from '../../utils/fuzzySearch';
 import React, { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { sababEase } from '../../motion/sababMotion';
+import { sababDuration, sababEase } from '../../motion/sababMotion';
 import { Plus, Search, X } from 'lucide-react';
 import { ProductThumb } from '../ProductThumb';
 import { products as seedProducts } from '../../data/products';
@@ -236,7 +236,7 @@ ref)
           initial={reducedMotion ? false : { opacity: 0, scale: 0.97, y: position?.opensUp ? 4 : -4 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.98, y: position?.opensUp ? 2 : -2, pointerEvents: 'none' }}
-          transition={{ duration: reducedMotion ? 0 : 0.14, ease: sababEase.out }}
+          transition={{ duration: reducedMotion ? 0 : sababDuration.dropdown, ease: sababEase.out }}
           role="listbox"
           aria-label={mode === 'purchase' ? 'Purchase product suggestions' : (ariaLabel ? ariaLabel + ' options' : metadata('POS product suggestions','বিক্রির পণ্যের তালিকা'))}
           onPointerDown={(e) => {
@@ -274,7 +274,7 @@ ref)
               data-pos-combobox-close=""
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setOpen(false)}
-              className="shrink-0 rounded-md border border-border bg-ink-50 px-2 py-0.5 text-[11px] font-medium text-ink-700 hover:bg-ink-100"
+              className="hisabiq-pos-pressable min-h-6 shrink-0 rounded-md border border-border bg-ink-50 px-2.5 py-0.5 text-[11px] font-medium text-ink-700 hover:bg-ink-100"
             >
               {text('Done', 'বন্ধ')}
             </button>
@@ -316,7 +316,7 @@ ref)
                   choose(p);
                 }}
                 onMouseEnter={() => setActive(i)}
-                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 transition-colors ${i === active ? 'bg-teal-50 dark:bg-teal-500/15' : 'hover:bg-ink-50'}`}>
+                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 transition-colors active:bg-teal-100/70 ${i === active ? 'bg-teal-50 text-ink' : 'hover:bg-ink-50'}`}>
                 <ProductThumb src={p.image} size={32} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-medium text-ink">{p.name}</p>
@@ -346,7 +346,7 @@ ref)
             );
           })}
           {results.length === 0 && <li className="px-3 py-3 text-xs text-ink-500">{text('No matching products.','কোনো পণ্য পাওয়া যায়নি।')} {onCreate ? text('Use Create new product below.','নিচ থেকে নতুন পণ্য যোগ করুন।') : text('Try another search.','অন্য নামে খুঁজুন।')}</li>}
-          {onCreate && <li><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {setOpen(false);onCreate(query.trim());}} className="mt-1 flex w-full items-center gap-2 rounded-lg border-t border-border px-3 py-2 text-left text-sm font-medium text-teal-700 hover:bg-teal-50"><Plus className="size-4"/>{text('Create new product','নতুন পণ্য যোগ করুন')} {query.trim() ? '· '+query.trim() : ''}</button></li>}
+          {onCreate && <li><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {setOpen(false);onCreate(query.trim());}} className="hisabiq-pos-pressable mt-1 flex w-full items-center gap-2 rounded-lg border-t border-border px-3 py-2 text-left text-sm font-medium text-teal-700 hover:bg-teal-50"><Plus className="size-4"/>{text('Create new product','নতুন পণ্য যোগ করুন')} {query.trim() ? '· '+query.trim() : ''}</button></li>}
         </motion.ul>}
         </AnimatePresence>,
         document.body
@@ -377,14 +377,14 @@ ref)
         onCompositionEnd={() => { composingRef.current = false; }}
         onKeyDown={onKeyDown}
         placeholder={text("Add product… name, SKU or বাংলা","পণ্য খুঁজুন বা যোগ করুন… নাম, SKU বা বাংলা")}
-        className={`h-9 w-full rounded-lg border border-dashed border-teal-400 bg-teal-50/40 pl-8 text-sm text-ink placeholder:text-ink-500 focus:border-solid focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20 ${query ? 'pr-20' : 'pr-12'}`} />
+        className={`h-9 w-full rounded-lg border border-dashed border-teal-400 bg-teal-50/40 pl-8 text-sm text-ink placeholder:text-ink-500 transition-colors focus:border-solid focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20 ${query ? 'pr-9 sm:pr-20' : 'pr-3 sm:pr-12'}`} />
       {query&&<button type="button" aria-label={text("Clear product search","পণ্যের খোঁজ খালি করুন")} title={text("Clear product search","পণ্যের খোঁজ খালি করুন")}
         onMouseDown={event=>event.preventDefault()}
         onClick={()=>{setQuery('');setActive(0);setOpen(true);inputRef.current?.focus();}}
-        className="absolute right-11 top-1/2 z-10 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-400 hover:bg-ink-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-teal-500/30">
+        className="hisabiq-pos-pressable absolute right-1.5 top-1/2 z-10 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-400 hover:bg-ink-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-teal-500/30 sm:right-11">
         <X className="size-4" aria-hidden="true"/>
       </button>}
-      <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-ink-200 bg-card px-1.5 text-[10px] text-ink-500">
+      <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-ink-200 bg-card px-1.5 text-[10px] text-ink-500 sm:block">
         F2
       </kbd>
       {listbox}

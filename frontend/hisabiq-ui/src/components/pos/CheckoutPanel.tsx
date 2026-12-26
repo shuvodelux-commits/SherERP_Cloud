@@ -2,7 +2,9 @@ import {NumericInput} from '../NumericInput';
 import {posMoney} from '../../utils/posCheckoutValidation';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, ChevronDown, Plus, Trash2 } from 'lucide-react';
+import { sababDuration, sababEase } from '../../motion/sababMotion';
 import { Button } from '../Button';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import type { ActionFeedbackState } from '../../hooks/useActionFeedback';
@@ -83,6 +85,7 @@ function Row({ label, value, muted = false }: { label: React.ReactNode; value: R
 export function CheckoutPanel(props: CheckoutPanelProps) {
   const { totals, customer, customerDetails, discountMode, payments } = props;
   const { language, text, word, showHelper } = useUiCopy();
+  const reducedMotion = useReducedMotion();
   const { state: businessSettings } = useTenantSettings();
   const salesFields = businessSettings.sections.sales;
   // A new credit customer still needs a phone for the existing due-sale checks.
@@ -133,15 +136,17 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   return (
     <aside data-pos-checkout aria-label={text('Sale checkout','বিক্রির টাকা নিন')} className={props.sheetMode ? 'flex min-w-0 flex-col bg-card' : 'flex min-w-0 flex-col rounded-xl border border-border bg-card shadow-card'}>
       <div className="space-y-2 border-b border-border p-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold leading-tight text-ink">{props.invoice}</p>
-            <p className="truncate text-[11px] text-ink-500">{props.dateLabel}{isSherErpLiveModeActive() ? '' : ` · ${text('POS preview','বিক্রির প্রিভিউ')}`}</p>
+        {!props.sheetMode && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold leading-tight text-ink">{props.invoice}</p>
+              <p className="truncate text-[11px] text-ink-500">{props.dateLabel}{isSherErpLiveModeActive() ? '' : ` · ${text('POS preview','বিক্রির প্রিভিউ')}`}</p>
+            </div>
+            <button type="button" onClick={props.onClear} className="hisabiq-pos-pressable flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
+              <Trash2 className="size-3.5" /> {word("clear")}
+            </button>
           </div>
-          <button onClick={props.onClear} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
-            <Trash2 className="size-3.5" /> {word("clear")}
-          </button>
-        </div>
+        )}
 
         <div className="flex min-w-0 items-center gap-1.5">
           <div className="min-w-0 flex-1">
@@ -172,7 +177,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           <button type="button" data-testid="pos-invoice-details-toggle"
             aria-expanded={customerDetailsOpen} aria-controls={customerDetailsId}
             onClick={()=>setCustomerDetailsOpen(open=>!open)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500">
+            className="hisabiq-pos-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500">
             <span className="min-w-0 flex-1">
               <span className="block text-[12px] font-semibold leading-tight text-ink">
                 {word("invoiceCustomer")}
@@ -184,48 +189,62 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   : visibleCustomerFields}
               </span>}
             </span>
-            <ChevronDown aria-hidden="true" className={'size-4 shrink-0 text-ink-500 transition-transform duration-200 '+
+            <ChevronDown aria-hidden="true" className={'size-4 shrink-0 text-ink-500 transition-transform duration-200 motion-reduce:transition-none '+
               (customerDetailsOpen?'rotate-180':'')}/>
           </button>
-          <div id={customerDetailsId} hidden={!customerDetailsOpen} className="border-t border-border px-2.5 pb-2.5 pt-2">
-            <div data-pos-customer-fields className="grid gap-2 sm:grid-cols-2">
-              <Input
-                value={customerDetails.name}
-                onChange={(event) => updateDetails({ name: event.target.value })}
-                placeholder={word("customerName")}
-                aria-label={word("customerName")}
-                className="h-9"
-              />
-              {showCustomerPhone && (
-              <Input
-                value={customerDetails.phone}
-                onChange={(event) => updateDetails({ phone: event.target.value })}
-                placeholder={word("phone")}
-                aria-label={word("customerPhone")}
-                className="h-9"
-              />
-              )}
-              {showGuardian && (
-              <Input
-                value={customerDetails.guardianName}
-                onChange={(event) => updateDetails({ guardianName: event.target.value })}
-                placeholder={word("guardianName")}
-                aria-label={word("guardianName")}
-                className="h-9"
-              />
-              )}
-              {showAddress && (
-              <Input
-                value={customerDetails.address}
-                onChange={(event) => updateDetails({ address: event.target.value })}
-                placeholder={word("address")}
-                aria-label={word("customerAddress")}
-                className="h-9"
-              />
-              )}
-            </div>
-            <p className="mt-2 text-[10.5px] text-ink-500">{word("customerOptional")}</p>
-          </div>
+          <AnimatePresence initial={false}>
+            {customerDetailsOpen && (
+              <motion.div
+                id={customerDetailsId}
+                key="customer-details"
+                initial={reducedMotion ? false : { opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                transition={{ duration: reducedMotion ? 0 : sababDuration.normal, ease: sababEase.out }}
+                className="overflow-hidden border-t border-border"
+              >
+                <div className="px-2.5 pb-2.5 pt-2">
+                  <div data-pos-customer-fields className="grid gap-2 sm:grid-cols-2">
+                    <Input
+                      value={customerDetails.name}
+                      onChange={(event) => updateDetails({ name: event.target.value })}
+                      placeholder={word("customerName")}
+                      aria-label={word("customerName")}
+                      className="h-9"
+                    />
+                    {showCustomerPhone && (
+                    <Input
+                      value={customerDetails.phone}
+                      onChange={(event) => updateDetails({ phone: event.target.value })}
+                      placeholder={word("phone")}
+                      aria-label={word("customerPhone")}
+                      className="h-9"
+                    />
+                    )}
+                    {showGuardian && (
+                    <Input
+                      value={customerDetails.guardianName}
+                      onChange={(event) => updateDetails({ guardianName: event.target.value })}
+                      placeholder={word("guardianName")}
+                      aria-label={word("guardianName")}
+                      className="h-9"
+                    />
+                    )}
+                    {showAddress && (
+                    <Input
+                      value={customerDetails.address}
+                      onChange={(event) => updateDetails({ address: event.target.value })}
+                      placeholder={word("address")}
+                      aria-label={word("customerAddress")}
+                      className="h-9"
+                    />
+                    )}
+                  </div>
+                  <p className="mt-2 text-[10.5px] text-ink-500">{word("customerOptional")}</p>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
       </div>
 
@@ -308,7 +327,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   type="button"
                   disabled={payments.length === 1}
                   onClick={() => props.onPayments((rows) => rows.filter((row) => row.id !== payment.id))}
-                  className="flex size-9 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger disabled:opacity-30"
+                  className="hisabiq-pos-pressable flex size-9 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger disabled:opacity-30"
                   aria-label={text(`Remove payment ${index + 1}`, `পেমেন্ট ${index + 1} সরান`)}>
                   <Trash2 className="size-3.5" />
                 </button>
@@ -330,7 +349,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 <button
                   type="button"
                   onClick={() => fillRemaining(payment.id)}
-                  className="h-9 rounded-md border border-border bg-card px-2 text-[10.5px] font-medium text-teal-700 hover:bg-teal-50">
+                  className="hisabiq-pos-pressable h-9 rounded-md border border-border bg-card px-2 text-[10.5px] font-medium text-teal-700 hover:bg-teal-50">
                   {word("remaining")}
                 </button>
               </div>
@@ -339,11 +358,11 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         </div>
 
         <div className="flex flex-wrap gap-1">
-          {props.installment?.mode!=='Installment' && <button onClick={() => setSinglePayment(totals.total)} className="h-8 rounded-md border border-teal-200 bg-teal-50 px-2 text-xs font-medium text-teal-800 hover:bg-teal-100">
+          {props.installment?.mode!=='Installment' && <button type="button" onClick={() => setSinglePayment(totals.total)} className="hisabiq-pos-pressable h-8 rounded-md border border-teal-200 bg-teal-50 px-2 text-xs font-medium text-teal-800 hover:bg-teal-100">
             {word("exact")}
           </button>}
           {quick.map((amount) => (
-            <button key={amount} onClick={() => setSinglePayment(amount, 'Cash')} className="h-8 rounded-md border border-border px-2 text-xs font-medium text-ink-700 hover:bg-ink-50">
+            <button type="button" key={amount} onClick={() => setSinglePayment(amount, 'Cash')} className="hisabiq-pos-pressable h-8 rounded-md border border-border px-2 text-xs font-medium text-ink-700 hover:bg-ink-50">
               ৳{formatNumber(amount)}
             </button>
           ))}
@@ -355,7 +374,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <span className="block truncate text-xs font-semibold text-ink">{taka(totals.paidNum)}</span>
           </div>
           <div className="min-w-0 border-x border-border/70 px-1">
-            <span className="block truncate text-[10.5px] text-ink-500">{word("changeToReturn")}</span>
+            <span className="block truncate text-[10.5px] text-ink-500" title={word("changeToReturn")}>{text("Change", "ফেরত")}</span>
             <span className={`block truncate text-xs font-semibold ${totals.change > 0 ? 'text-success' : 'text-ink'}`}>{taka(totals.change)}</span>
           </div>
           <div className="min-w-0">
@@ -396,7 +415,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <span>{props.completeLabel ?? word('completeSale')}</span>
             <span className="whitespace-nowrap">{taka(totals.total)}</span>
           </span>
-          <kbd className="shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[10px] font-medium">F9</kbd>
+          <kbd className="hidden shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[10px] font-medium sm:inline-block">F9</kbd>
         </Button>
       </div>
     </aside>

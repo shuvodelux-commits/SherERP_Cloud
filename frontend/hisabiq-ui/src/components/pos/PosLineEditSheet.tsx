@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
@@ -13,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { sababDuration, sababEase } from '../../motion/sababMotion';
 import { NumericInput } from '../NumericInput';
 import { AppSelect } from '../AppSelect';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
@@ -32,6 +33,9 @@ import { saleLineBaseQty, saleLineQuantities, saleLineTotal } from '../../utils/
 import { requiredSerialCount } from '../../utils/productFeatures';
 import { lockBodyScroll } from '../../utils/bodyScrollLock';
 import { useUiCopy } from '../../i18n/useUiCopy';
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 export type BundleComponentRowInfo = {
   productId: string;
@@ -102,29 +106,63 @@ export function PosLineEditSheet({
   const { text, word } = useUiCopy();
   const reducedMotion = useReducedMotion();
   const [showCost, setShowCost] = useState(false);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setShowCost(false);
   }, [line?.key]);
 
+  const isOpen = Boolean(line);
   useEffect(() => {
-    if (!line) return;
+    if (!isOpen) return;
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const unlock = lockBodyScroll();
+    const frame = window.requestAnimationFrame(() => {
+      const sheet = sheetRef.current;
+      if (sheet && !sheet.contains(document.activeElement)) {
+        const first = sheet.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+        (first ?? sheet).focus({ preventScroll: true });
+      }
+    });
     const onKey = (event: KeyboardEvent) => {
+      // Don't swallow Escape/Tab if a nested Serial/Shortage dialog is on top
+      const dialogs = document.querySelectorAll('[data-dialog-root], [data-slot="dialog-content"]');
+      if (dialogs.length > 0) return;
       if (event.key === 'Escape' && !event.defaultPrevented) {
-        // Don't swallow Escape if a nested Serial/Shortage dialog is on top
-        const dialogs = document.querySelectorAll('[data-dialog-root], [data-slot="dialog-content"]');
-        if (dialogs.length > 0) return;
         event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key === 'Tab' && sheetRef.current) {
+        const items = Array.from(sheetRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+          (el) => el.getClientRects().length > 0 && !el.closest('[hidden],[inert]'),
+        );
+        if (!items.length) {
+          event.preventDefault();
+          sheetRef.current.focus();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        if (event.shiftKey && (active === first || !items.includes(active as HTMLElement))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (active === last || !items.includes(active as HTMLElement))) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', onKey);
     return () => {
+      window.cancelAnimationFrame(frame);
       window.removeEventListener('keydown', onKey);
       unlock();
+      if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
     };
-  }, [line, onClose]);
+  }, [isOpen, onClose]);
 
   if (typeof document === 'undefined') return null;
 
@@ -151,7 +189,7 @@ export function PosLineEditSheet({
       <div className="flex max-h-[88dvh] flex-col">
         {/* Sheet drag indicator */}
         <div className="flex justify-center pt-2 pb-1">
-          <span className="h-1 w-10 rounded-full bg-ink-200 dark:bg-ink-700" aria-hidden="true" />
+          <span className="h-1 w-10 rounded-full bg-ink-300" aria-hidden="true" />
         </div>
 
         {/* Header */}
@@ -178,7 +216,7 @@ export function PosLineEditSheet({
               type="button"
               onClick={onClose}
               aria-label={text('Close item editor', 'সম্পাদনা বন্ধ করুন')}
-              className="flex size-9 items-center justify-center rounded-lg border border-border bg-card text-ink-500 hover:bg-ink-50 hover:text-ink"
+              className="hisabiq-pos-pressable flex size-9 items-center justify-center rounded-lg border border-border bg-card text-ink-500 hover:bg-ink-50 hover:text-ink motion-reduce:active:scale-100"
             >
               <X className="size-4" />
             </button>
@@ -234,7 +272,7 @@ export function PosLineEditSheet({
                   type="button"
                   onClick={() => stepSimpleQty(-1)}
                   aria-label={text('Decrease quantity', 'পরিমাণ কমান')}
-                  className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-ink-50 text-ink hover:bg-ink-100 active:scale-95"
+                  className="hisabiq-pos-stepper-btn flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-ink-50 text-ink hover:bg-ink-100 motion-reduce:active:scale-100"
                 >
                   <Minus className="size-4" />
                 </button>
@@ -255,7 +293,7 @@ export function PosLineEditSheet({
                   type="button"
                   onClick={() => stepSimpleQty(1)}
                   aria-label={text('Increase quantity', 'পরিমাণ বাড়ান')}
-                  className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-teal-50 text-teal-700 hover:bg-teal-100 active:scale-95"
+                  className="hisabiq-pos-stepper-btn flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-teal-50 text-teal-700 hover:bg-teal-100 motion-reduce:active:scale-100"
                 >
                   <Plus className="size-4" />
                 </button>
@@ -313,7 +351,7 @@ export function PosLineEditSheet({
                   data-pos-cost-eye=""
                   aria-pressed={showCost}
                   onClick={() => setShowCost((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-500 hover:bg-ink-100 hover:text-teal-700"
+                  className="hisabiq-pos-pressable inline-flex min-h-6 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-ink-500 hover:bg-ink-100 hover:text-teal-700 motion-reduce:active:scale-100"
                 >
                   <Eye className="size-3.5" />
                   {showCost
@@ -348,10 +386,10 @@ export function PosLineEditSheet({
             <button
               type="button"
               onClick={() => onOpenSerial(l)}
-              className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold ${
+              className={`hisabiq-pos-pressable flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold motion-reduce:active:scale-100 ${
                 serialIncomplete
                   ? 'border-warning/40 bg-warning-bg text-warning'
-                  : 'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200'
+                  : 'border-teal-200 bg-teal-50 text-teal-800'
               }`}
             >
               <span className="flex items-center gap-2">
@@ -369,12 +407,12 @@ export function PosLineEditSheet({
             <button
               type="button"
               onClick={() => onOpenShortage(l)}
-              className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold ${
+              className={`hisabiq-pos-pressable flex min-h-11 w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-semibold motion-reduce:active:scale-100 ${
                 !l.stockSource
                   ? 'border-danger/40 bg-danger-bg text-danger'
                   : l.stockSource.mode === 'Negative'
                     ? 'border-warning/40 bg-warning-bg text-warning'
-                    : 'border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-200'
+                    : 'border-info/40 bg-info-bg text-info'
               }`}
             >
               <span className="flex items-center gap-2">
@@ -410,7 +448,7 @@ export function PosLineEditSheet({
                       <button
                         type="button"
                         onClick={() => onOpenBundleShortage(l.key, comp.productId)}
-                        className="rounded-md bg-warning-bg px-2 py-1 text-[11px] font-medium text-warning"
+                        className="hisabiq-pos-pressable min-h-6 rounded-md bg-warning-bg px-2 py-1 text-[11px] font-medium text-warning motion-reduce:active:scale-100"
                       >
                         {comp.sourceLabel || text('Choose source', 'উৎস বাছুন')} · {comp.shortageBaseQty}{' '}
                         {comp.unit}
@@ -420,7 +458,7 @@ export function PosLineEditSheet({
                       <button
                         type="button"
                         onClick={() => onOpenBundleSerial(l.key, comp.productId)}
-                        className="rounded-md bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-700"
+                        className="hisabiq-pos-pressable min-h-6 rounded-md bg-teal-50 px-2 py-1 text-[11px] font-medium text-teal-700 motion-reduce:active:scale-100"
                       >
                         <ScanLine className="mr-1 inline size-3" />
                         {word('serials')} {comp.selectedSerials.length}/
@@ -443,7 +481,7 @@ export function PosLineEditSheet({
                 disabled={index <= 0}
                 onClick={() => onMove(l.key, -1)}
                 aria-label={text('Move item up', 'উপরে নিন')}
-                className="h-9 px-2.5"
+                className="hisabiq-pos-pressable h-9 px-2.5 motion-reduce:active:scale-100"
               >
                 <ArrowUp className="size-3.5" /> {text('Up', 'উপরে')}
               </Button>
@@ -454,7 +492,7 @@ export function PosLineEditSheet({
                 disabled={index >= totalLines - 1}
                 onClick={() => onMove(l.key, 1)}
                 aria-label={text('Move item down', 'নিচে নিন')}
-                className="h-9 px-2.5"
+                className="hisabiq-pos-pressable h-9 px-2.5 motion-reduce:active:scale-100"
               >
                 <ArrowDown className="size-3.5" /> {text('Down', 'নিচে')}
               </Button>
@@ -467,7 +505,7 @@ export function PosLineEditSheet({
                 onRemove(l.key);
                 onClose();
               }}
-              className="h-9 border-danger/30 text-danger hover:bg-danger-bg hover:text-danger"
+              className="hisabiq-pos-pressable h-9 border-danger/30 text-danger hover:bg-danger-bg hover:text-danger motion-reduce:active:scale-100"
             >
               <Trash2 className="size-3.5" /> {word('remove')}
             </Button>
@@ -476,7 +514,7 @@ export function PosLineEditSheet({
 
         {/* Sticky sheet footer */}
         <div className="border-t border-border bg-card px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <Button type="button" onClick={onClose} className="h-11 w-full gap-2 text-sm font-semibold">
+          <Button type="button" onClick={onClose} className="hisabiq-pos-pressable h-11 w-full gap-2 text-sm font-semibold motion-reduce:active:scale-100">
             <Check className="size-4" />
             {text('Done editing', 'সম্পাদনা শেষ')} · ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
           </Button>
@@ -493,12 +531,14 @@ export function PosLineEditSheet({
             initial={reducedMotion ? false : { opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: reducedMotion ? 0 : 0.18 }}
+            transition={{ duration: reducedMotion ? 0 : sababDuration.modalExit }}
             onClick={onClose}
-            className="fixed inset-0 bg-ink-900/45 backdrop-blur-[1.5px]"
+            className="fixed inset-0 bg-black/50 backdrop-blur-[1.5px]"
             aria-hidden="true"
           />
           <motion.div
+            ref={sheetRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             data-testid="pos-line-edit-sheet"
@@ -506,8 +546,8 @@ export function PosLineEditSheet({
             initial={reducedMotion ? false : { y: '100%' }}
             animate={{ y: 0 }}
             exit={reducedMotion ? { opacity: 0 } : { y: '100%' }}
-            transition={{ duration: reducedMotion ? 0 : 0.24, ease: [0.32, 0.72, 0, 1] }}
-            className="relative z-10 w-full max-w-lg rounded-t-2xl border-t border-border bg-card shadow-2xl"
+            transition={{ duration: reducedMotion ? 0 : sababDuration.modal, ease: sababEase.out }}
+            className="relative z-10 w-full max-w-lg rounded-t-2xl border-t border-border bg-card shadow-2xl outline-none"
           >
             {renderBody(line)}
           </motion.div>

@@ -962,7 +962,7 @@ export function Pos() {
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{text(pageTitle,pageTitleBn)}</h1>
           {showHelper && <span className="font-bn text-xs text-ink-500 sm:text-sm">{pageTitleBn}</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
           <PosPrinterPill />
           {moduleSettingsAction}
           <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 xl:flex">
@@ -992,7 +992,7 @@ export function Pos() {
       </div>
 
       {partyContext && contextualParty && (
-        <div className="flex flex-col gap-2 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 dark:bg-teal-900/20 dark:text-teal-900 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="font-semibold">{uiText(personal.language,`Sale for ${contextualParty.name}`,`${contextualParty.name} এর নামে বিক্রি`)}</p>
             <p className="mt-1 text-xs">{uiText(personal.language,'Customer is preselected. Review products, price and payment before confirming.','ক্রেতা বাছা আছে। পণ্য, দাম ও পেমেন্ট দেখে তারপর নিশ্চিত করুন।')}</p>
@@ -1004,7 +1004,7 @@ export function Pos() {
       )}
 
       {handoffOrder && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 dark:bg-teal-900/20 dark:text-teal-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900">
           <div>
             <p className="font-semibold">{text(`Prefilled from online order ${handoffOrder.number}`,`${handoffOrder.number} অনলাইন অর্ডার থেকে আনা`)}</p>
             <p className="mt-1 text-xs">
@@ -1098,12 +1098,13 @@ export function Pos() {
               {getQuickItems(previewCatalog).map((p) =>
               <button
                 key={p.id}
+                type="button"
                 onClick={() => cart.addProduct(p)}
-                className="group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-left shadow-card transition-colors hover:border-teal-300 hover:bg-teal-50/40 active:scale-[0.99]">
+                className="hisabiq-pos-quick-card group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-left shadow-card hover:border-teal-300 hover:bg-teal-50/40 motion-reduce:active:scale-100">
                 
                   <ProductThumb src={p.image} size={32} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-medium leading-tight text-ink">{p.name}</span>
+                    <span className="line-clamp-2 text-[12.5px] font-medium leading-tight text-ink">{p.name}</span>
                     <span className="flex flex-wrap gap-x-1 text-[11px] text-ink-500">
                       {(() => {
                         const offer = activeOfferFor(p.id, productOffers);
@@ -1114,7 +1115,7 @@ export function Pos() {
                       })()}
                     </span>
                   </span>
-                  <Plus className="size-4 text-helper group-hover:text-teal-600" aria-hidden="true" />
+                  <Plus className="hisabiq-pos-quick-plus size-4 shrink-0 text-helper group-hover:text-teal-600" aria-hidden="true" />
                 </button>
               )}
             </div>

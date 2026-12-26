@@ -92,3 +92,93 @@ test('GlobalSearchBox avoids overlapping ThemePicker icon on 390px phone viewpor
   assert.match(search, /max-\[420px\]:order-last/);
   assert.match(search, /pr-3 sm:pr-11/);
 });
+
+test('buttonFeedback.css defines tactile POS button animations, Quick Item micro-motion, and reduced-motion guards above row-flash keyframes', () => {
+  const css = readUi('motion/buttonFeedback.css');
+  const rowFlashIdx = css.indexOf('@keyframes hisabiq-row-flash-success');
+  assert.ok(rowFlashIdx > 0, 'buttonFeedback.css must keep @keyframes hisabiq-row-flash-success');
+  const beforeRowFlash = css.slice(0, rowFlashIdx);
+
+  assert.match(beforeRowFlash, /\.hisabiq-pos-pressable/);
+  assert.match(beforeRowFlash, /\.hisabiq-pos-stepper-btn/);
+  assert.match(beforeRowFlash, /\.hisabiq-pos-quick-card/);
+  assert.match(beforeRowFlash, /\.hisabiq-pos-quick-plus/);
+  assert.match(beforeRowFlash, /\.hisabiq-pos-cta-arrow/);
+  assert.match(beforeRowFlash, /@keyframes hisabiq-pos-row-added/);
+  assert.match(beforeRowFlash, /@keyframes hisabiq-pos-badge-pop/);
+  assert.match(beforeRowFlash, /@media \(hover: hover\) and \(pointer: fine\)/);
+
+  // Ensure reduced-motion disables all new POS animation primitives
+  const reducedSection = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  assert.match(reducedSection, /\.hisabiq-pos-pressable/);
+  assert.match(reducedSection, /\.hisabiq-pos-stepper-btn/);
+  assert.match(reducedSection, /\.hisabiq-pos-quick-card/);
+  assert.match(reducedSection, /\.hisabiq-pos-cta-arrow/);
+  assert.match(reducedSection, /\[data-pos-just-added="true"\]/);
+  assert.match(reducedSection, /\.hisabiq-pos-badge-pop/);
+});
+
+test('index.css aligns bare .hisabiq-button transform transition, hides orphaned row-4 Total, fixes drag-handle >=24px, and boosts dark segmented thumb', () => {
+  const css = readUi('index.css');
+  assert.match(css, /\.hisabiq-button\s*\{[^}]*transform\s+var\(--duration-fast\)\s+var\(--ease-enter\)/);
+  assert.match(css, /\[data-cart-add\]\s*>\s*:nth-child\(6\)\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /\[data-testid="pos-drag-handle"\]\s*\{\s*width:\s*24px;/);
+  assert.match(css, /\.dark\s+\[data-sabab-segmented-thumb\]/);
+});
+
+test('CartTable wires keyboard semantics, semantic info tokens, tactile buttons, row-added highlight, and tablet scroll cue', () => {
+  const cart = readUi('components/pos/CartTable.tsx');
+  assert.match(cart, /role="button"[\s\S]*?tabIndex=\{0\}[\s\S]*?data-testid="pos-mobile-cart-row"[\s\S]*?onKeyDown=/);
+  assert.doesNotMatch(cart, /bg-blue-50|text-blue-700/);
+  assert.doesNotMatch(cart, /dark:bg-teal-950|dark:text-teal-200/);
+  assert.match(cart, /bg-info-bg text-info/);
+  assert.match(cart, /hisabiq-pos-stepper-btn/);
+  assert.match(cart, /hisabiq-pos-pressable/);
+  assert.match(cart, /data-pos-just-added=/);
+  assert.match(cart, /data-cart-scroll-right=/);
+  assert.match(cart, /sababDuration/);
+});
+
+test('PosLineEditSheet and PosCheckoutSheet use sababMotion tokens, dark-safe scrims, focus trap/return, semantic info tokens, and badge pop', () => {
+  for (const rel of ['components/pos/PosLineEditSheet.tsx', 'components/pos/PosCheckoutSheet.tsx']) {
+    const src = readUi(rel);
+    assert.match(src, /from '\.\.\/\.\.\/motion\/sababMotion'/);
+    assert.doesNotMatch(src, /bg-ink-900\/45/);
+    assert.doesNotMatch(src, /dark:bg-ink-700/);
+    assert.match(src, /bg-black\/50/);
+    assert.match(src, /previousActive|openerRef/);
+    assert.match(src, /event\.key === 'Tab'/);
+    assert.match(src, /hisabiq-pos-pressable/);
+  }
+  const edit = readUi('components/pos/PosLineEditSheet.tsx');
+  assert.doesNotMatch(edit, /bg-blue-50|text-blue-700|border-blue-200|dark:bg-teal-950/);
+  assert.match(edit, /bg-info-bg text-info/);
+  assert.match(edit, /hisabiq-pos-stepper-btn/);
+
+  const checkoutSheet = readUi('components/pos/PosCheckoutSheet.tsx');
+  assert.match(checkoutSheet, /hisabiq-pos-cta-arrow/);
+  assert.match(checkoutSheet, /hisabiq-pos-badge-pop/);
+});
+
+test('CheckoutPanel adds tactile button classes, smooth Framer Motion details accordion, sheetMode header dedupe, and keeps zero setTimeout', () => {
+  const cp = readUi('components/pos/CheckoutPanel.tsx');
+  assert.match(cp, /AnimatePresence/);
+  assert.match(cp, /useReducedMotion/);
+  assert.match(cp, /hisabiq-pos-pressable/);
+  assert.match(cp, /!props\.sheetMode && \(/);
+  assert.doesNotMatch(cp, /setTimeout\s*\(/);
+});
+
+test('Pos.tsx wires Quick Item tactile card animation, ProductCombobox tactile dismiss, and removes dark-mode teal-950/900 wash bugs', () => {
+  const pos = readUi('pages/Pos.tsx');
+  assert.match(pos, /hisabiq-pos-quick-card/);
+  assert.match(pos, /hisabiq-pos-quick-plus/);
+  assert.doesNotMatch(pos, /dark:bg-teal-900\/20/);
+  assert.match(pos, /line-clamp-2/);
+
+  const combo = readUi('components/pos/ProductCombobox.tsx');
+  assert.match(combo, /hisabiq-pos-pressable/);
+  assert.match(combo, /min-h-6/);
+  assert.match(combo, /<kbd[^>]*hidden[^>]*sm:block/);
+});
+

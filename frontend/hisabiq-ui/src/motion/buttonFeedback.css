@@ -33,45 +33,45 @@
 }
 
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="working"] {
-  background-color: #1e293b !important;
-  border-color: #1e293b !important;
-  color: #f8fafc !important;
+  background-color: var(--inverse) !important;
+  border-color: var(--inverse) !important;
+  color: var(--inverse-foreground) !important;
   opacity: 1 !important;
   cursor: wait;
-  box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.32);
+  box-shadow: 0 4px 12px -4px rgb(var(--color-ink-900) / 0.32);
 }
 
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="success"] {
-  background-color: #16a34a !important;
-  border-color: #15803d !important;
-  color: #ffffff !important;
+  background-color: rgb(var(--color-success-solid)) !important;
+  border-color: var(--success) !important;
+  color: var(--primary-foreground) !important;
   opacity: 1 !important;
   box-shadow:
-    0 0 0 3px rgba(22, 163, 74, 0.22),
-    0 6px 14px -6px rgba(22, 163, 74, 0.35) !important;
+    0 0 0 3px rgb(var(--color-success-solid) / 0.22),
+    0 6px 14px -6px rgb(var(--color-success-solid) / 0.35) !important;
 }
 
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="error"] {
-  background-color: #dc2626 !important;
-  border-color: #b91c1c !important;
-  color: #ffffff !important;
+  background-color: rgb(var(--color-danger-solid)) !important;
+  border-color: var(--danger) !important;
+  color: var(--primary-foreground) !important;
   opacity: 1 !important;
-  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.18) !important;
+  box-shadow: 0 0 0 3px rgb(var(--color-danger-solid) / 0.18) !important;
 }
 
 .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="returning"] {
   transition:
-    background-color 300ms var(--hisabiq-ease-settle),
-    border-color 300ms var(--hisabiq-ease-settle),
-    color 280ms var(--hisabiq-ease-settle),
-    box-shadow 300ms var(--hisabiq-ease-settle),
-    transform 260ms var(--hisabiq-ease-settle);
+    background-color calc(var(--duration-modal) + 50ms) var(--hisabiq-ease-settle),
+    border-color calc(var(--duration-modal) + 50ms) var(--hisabiq-ease-settle),
+    color calc(var(--duration-modal) + 30ms) var(--hisabiq-ease-settle),
+    box-shadow calc(var(--duration-modal) + 50ms) var(--hisabiq-ease-settle),
+    transform var(--duration-modal) var(--hisabiq-ease-settle);
 }
 
 .hisabiq-btn-tick-path {
   stroke-dasharray: 24;
   stroke-dashoffset: 24;
-  animation: hisabiq-draw-tick 280ms var(--hisabiq-ease-spring) 40ms forwards;
+  animation: hisabiq-draw-tick calc(var(--duration-modal) + 30ms) var(--hisabiq-ease-spring) 40ms forwards;
 }
 
 .hisabiq-btn-label-swap {
@@ -79,6 +79,113 @@
   align-items: center;
   gap: 0.375rem;
   animation: hisabiq-label-in var(--duration-normal) var(--ease-enter) both;
+}
+
+/* POS tactile button & card motion primitives — compositor-only, zero money count-ups. */
+.hisabiq-pos-pressable {
+  transition:
+    transform var(--duration-fast) var(--ease-enter),
+    background-color var(--duration-normal) var(--ease-enter),
+    border-color var(--duration-normal) var(--ease-enter),
+    color var(--duration-normal) var(--ease-enter),
+    box-shadow var(--duration-normal) var(--ease-enter);
+}
+.hisabiq-pos-pressable:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.hisabiq-pos-stepper-btn {
+  transition:
+    transform var(--duration-fast) var(--hisabiq-ease-spring),
+    background-color var(--duration-fast) var(--ease-enter),
+    color var(--duration-fast) var(--ease-enter);
+}
+.hisabiq-pos-stepper-btn:active:not(:disabled) {
+  transform: scale(0.9);
+}
+
+.hisabiq-pos-quick-card {
+  transition:
+    transform var(--duration-fast) var(--ease-enter),
+    background-color var(--duration-normal) var(--ease-enter),
+    border-color var(--duration-normal) var(--ease-enter),
+    box-shadow var(--duration-normal) var(--ease-enter);
+}
+.hisabiq-pos-quick-card:active:not(:disabled) {
+  transform: scale(0.985);
+}
+.hisabiq-pos-quick-plus {
+  transition:
+    transform var(--duration-normal) var(--hisabiq-ease-spring),
+    color var(--duration-normal) var(--ease-enter);
+}
+
+.hisabiq-pos-cta-arrow {
+  transition: transform var(--duration-normal) var(--hisabiq-ease-spring);
+}
+.hisabiq-pos-pressable:active:not(:disabled) .hisabiq-pos-cta-arrow {
+  transform: translateX(2px);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .hisabiq-button.hisabiq-btn-tactile:hover:not(:disabled):not([data-hisabiq-feedback="working"]) {
+    transform: translateY(-1px);
+  }
+  .hisabiq-button.hisabiq-btn-tactile:active:not(:disabled) {
+    transform: translateY(0) scale(0.97);
+  }
+  .hisabiq-pos-pressable:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+  .hisabiq-pos-pressable:active:not(:disabled) {
+    transform: translateY(0) scale(0.97);
+  }
+  .hisabiq-pos-quick-card:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px -4px rgb(var(--color-ink-900) / 0.14);
+  }
+  .hisabiq-pos-quick-card:hover:not(:disabled) .hisabiq-pos-quick-plus,
+  .hisabiq-pos-quick-card:focus-visible .hisabiq-pos-quick-plus {
+    transform: rotate(90deg) scale(1.1);
+  }
+  .hisabiq-pos-pressable:hover:not(:disabled) .hisabiq-pos-cta-arrow,
+  .hisabiq-pos-pressable:focus-visible .hisabiq-pos-cta-arrow {
+    transform: translateX(3px);
+  }
+}
+
+/* Soft teal wash on newly added POS cart row (background only — never interferes with drag transform). */
+[data-pos-just-added="true"] {
+  animation: hisabiq-pos-row-added 900ms var(--hisabiq-ease-settle);
+}
+
+/* Crisp subtle pop on item-count badge (never on money figures). */
+.hisabiq-pos-badge-pop {
+  animation: hisabiq-pos-badge-pop 240ms var(--hisabiq-ease-spring);
+}
+
+@keyframes hisabiq-pos-row-added {
+  0% {
+    background-color: rgb(var(--color-teal) / 0.14);
+  }
+  45% {
+    background-color: rgb(var(--color-teal) / 0.08);
+  }
+  100% {
+    background-color: var(--card);
+  }
+}
+
+@keyframes hisabiq-pos-badge-pop {
+  0% {
+    transform: scale(0.88);
+  }
+  55% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 /* Soft green row highlight for newly created/updated Purchases, Parties, and Expenses rows.
@@ -122,6 +229,13 @@
   .hisabiq-button.hisabiq-btn-tactile[data-hisabiq-feedback="returning"],
   .hisabiq-btn-tick-path,
   .hisabiq-btn-label-swap,
+  .hisabiq-pos-pressable,
+  .hisabiq-pos-stepper-btn,
+  .hisabiq-pos-quick-card,
+  .hisabiq-pos-quick-plus,
+  .hisabiq-pos-cta-arrow,
+  .hisabiq-pos-badge-pop,
+  [data-pos-just-added="true"],
   [data-hisabiq-row-flash="success"],
   [data-hisabiq-row-flash="success"] > td {
     transition: none !important;

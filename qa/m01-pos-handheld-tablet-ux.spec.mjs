@@ -68,9 +68,10 @@ after(async () => {
   if (server?.listening) await new Promise((done) => server.close(done));
 });
 
-async function openPos(viewport, { hasTouch = false } = {}) {
-  const page = await browser.newPage({ viewport, hasTouch });
-  await page.addInitScript(() => {
+async function openPos(viewport, { hasTouch = false, dark = false, reducedMotion = 'no-preference' } = {}) {
+  const context = await browser.newContext({ viewport, hasTouch, reducedMotion });
+  const page = await context.newPage();
+  await page.addInitScript((isDark) => {
     try {
       localStorage.setItem(
         'hisabiq-demo-profile-v1',
@@ -84,8 +85,14 @@ async function openPos(viewport, { hasTouch = false } = {}) {
           backupNudgeDismissed: true,
         }),
       );
+      if (isDark) {
+        document.documentElement.classList.add('dark');
+        localStorage.setItem('hisabiq-theme', 'dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
     } catch {}
-  });
+  }, dark);
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.route(
@@ -94,11 +101,14 @@ async function openPos(viewport, { hasTouch = false } = {}) {
   );
   await page.goto(`${baseUrl}/#/app/pos`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('[data-pos-compact]', { timeout: 15000 });
-  return { page, errors };
+  if (dark) {
+    await page.evaluate(() => document.documentElement.classList.add('dark'));
+  }
+  return { page, context, errors };
 }
 
 test('Handheld 390px phone: focus-to-browse full scrollable catalog, compact cart, line edit sheet, reorder, and checkout sheet', async () => {
-  const { page, errors } = await openPos({ width: 390, height: 844 }, { hasTouch: true });
+  const { page, context, errors } = await openPos({ width: 390, height: 844 }, { hasTouch: true });
   try {
     // 1. Empty cart shows no spurious red validation banner
     assert.equal(await page.locator('[data-pos-checkout] [role="alert"]').count(), 0);
@@ -149,7 +159,7 @@ test('Handheld 390px phone: focus-to-browse full scrollable catalog, compact car
     assert.ok(overflowX <= 1, `Phone horizontal overflow detected: ${overflowX}px`);
     assert.deepEqual(errors, []);
   } finally {
-    await page.close();
+    await context.close();
   }
 });
 
@@ -159,7 +169,7 @@ test('Tablet (768px), Split Desktop (1024px), and Wide Desktop (1440px) share un
     { width: 1024, height: 768, hasTouch: false },
     { width: 1440, height: 900, hasTouch: false },
   ]) {
-    const { page, errors } = await openPos({ width: vp.width, height: vp.height }, { hasTouch: vp.hasTouch });
+    const { page, context, errors } = await openPos({ width: vp.width, height: vp.height }, { hasTouch: vp.hasTouch });
     try {
       // No empty-cart error alert
       assert.equal(await page.locator('[data-pos-checkout] [role="alert"]').count(), 0);
@@ -198,7 +208,84 @@ test('Tablet (768px), Split Desktop (1024px), and Wide Desktop (1440px) share un
       assert.ok(layout.overflowX <= 1, `${vp.width}px page overflow: ${layout.overflowX}px`);
       assert.deepEqual(errors, []);
     } finally {
-      await page.close();
+      await context.close();
+    }
+  }
+});
+
+test('Keyboard Enter/Escape focus restore, Dark mode parity across 390/768/1440, tactile motion vs reduced-motion, and smooth details accordion', async () => {
+  // 1. Handheld keyboard open/close focus restore + reduced-motion disable check
+  const phone = await openPos({ width: 390, height: 844 }, { hasTouch: true, reducedMotion: 'no-preference' });
+  try {
+    await phone.page.locator('.pos-quick-grid button').nth(0).click();
+    const row = phone.page.locator('[data-testid="pos-mobile-cart-row"]').first();
+    await row.waitFor();
+    await row.focus();
+    await phone.page.keyboard.press('Enter');
+    await phone.page.waitForSelector('[data-testid="pos-line-edit-sheet"]');
+    await phone.page.waitForTimeout(150);
+    const focusInside = await phone.page.evaluate(() => {
+      const sheet = document.querySelector('[data-testid="pos-line-edit-sheet"]');
+      return Boolean(sheet && sheet.contains(document.activeElement));
+    });
+    assert.ok(focusInside, 'Focus must move inside PosLineEditSheet on open');
+    await phone.page.keyboard.press('Escape');
+    await phone.page.waitForFunction(() => !document.querySelector('[data-testid="pos-line-edit-sheet"]'));
+    const restored = await phone.page.evaluate(
+      () => document.activeElement?.getAttribute('data-testid') === 'pos-mobile-cart-row',
+    );
+    assert.ok(restored, 'Closing PosLineEditSheet with Escape must restore focus to the cart row');
+
+    // Tactile quick card transform transition enabled when reducedMotion is no-preference
+    const transitionActive = await phone.page.evaluate(() => {
+      const btn = document.querySelector('.hisabiq-pos-quick-card');
+      if (!btn) return '';
+      return getComputedStyle(btn).transitionProperty;
+    });
+    assert.match(transitionActive, /transform/);
+    assert.deepEqual(phone.errors, []);
+  } finally {
+    await phone.context.close();
+  }
+
+  // 2. Reduced motion disables tactile transform transition
+  const reduced = await openPos({ width: 390, height: 844 }, { hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    const duration = await reduced.page.evaluate(() => {
+      const btn = document.querySelector('.hisabiq-pos-quick-card');
+      if (!btn) return '';
+      return getComputedStyle(btn).transitionDuration;
+    });
+    assert.equal(duration, '0s', 'Reduced motion must disable quick card transition duration');
+    assert.deepEqual(reduced.errors, []);
+  } finally {
+    await reduced.context.close();
+  }
+
+  // 3. Dark mode parity across 390, 768, and 1440 + Invoice customer details accordion
+  for (const vp of [
+    { width: 390, height: 844, hasTouch: true },
+    { width: 768, height: 1024, hasTouch: true },
+    { width: 1440, height: 900, hasTouch: false },
+  ]) {
+    const { page, context, errors } = await openPos({ width: vp.width, height: vp.height }, { hasTouch: vp.hasTouch, dark: true });
+    try {
+      await page.locator('.pos-quick-grid button').nth(0).click();
+      await page.locator('.pos-quick-grid button').nth(1).click();
+      const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      assert.ok(overflowX <= 1, `Dark mode ${vp.width}px horizontal overflow: ${overflowX}px`);
+      if (vp.width >= 768) {
+        const scrollRightFlag = await page.locator('[data-cart-kind="sale"]').getAttribute('data-cart-scroll-right');
+        assert.ok(scrollRightFlag === 'true' || scrollRightFlag === 'false');
+        const toggle = page.locator('[data-pos-checkout] button').filter({ hasText: /Invoice customer details/i }).first();
+        if (await toggle.count()) {
+          await toggle.click();
+          await page.waitForSelector('[data-pos-checkout] input');
+        }
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
     }
   }
 });
