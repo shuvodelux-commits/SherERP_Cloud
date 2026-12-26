@@ -57,7 +57,7 @@ export function AmountInWordsDisplay({
         className={`${language === "Bangla" ? "font-bn" : ""} ${variant === 'plain' ? 'mt-0' : 'mt-1'} min-w-0 whitespace-normal break-words [overflow-wrap:anywhere] ${styles.value}`}>
         {amountInWords(amount, language === "Bangla" ? "Bangla" : "English")}
       </p>
-      {language === 'English + Bangla' && <p lang="bn" className={`font-bn ${variant === 'plain' ? 'mt-0.5 text-[10.5px] leading-snug text-ink-500' : 'mt-1 text-[11px] leading-relaxed text-ink-600'}`}>{amountInWords(amount)}</p>}
+      {language === 'English + Bangla' && <p lang="bn" className={`font-bn ${variant === 'plain' ? 'mt-0.5 text-[11.5px] leading-normal text-ink-600' : 'mt-1 text-[11px] leading-relaxed text-ink-600'}`}>{amountInWords(amount)}</p>}
     </div>
   );
 }

@@ -2,7 +2,9 @@ import {NumericInput} from '../NumericInput';
 import {posMoney} from '../../utils/posCheckoutValidation';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, ChevronDown, Plus, Trash2 } from 'lucide-react';
+import { sababDuration, sababEase } from '../../motion/sababMotion';
 import { Button } from '../Button';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
 import type { ActionFeedbackState } from '../../hooks/useActionFeedback';
@@ -38,7 +40,7 @@ type Totals = {
   itemCount: number;
 };
 
-type CheckoutPanelProps = {
+export type CheckoutPanelProps = {
   invoice: string;
   /** Display-only source/business date supplied by POS. */
   dateLabel?: string;
@@ -65,6 +67,8 @@ type CheckoutPanelProps = {
   availableCredit?: number;
   installment?: InstallmentTerms;
   onQuickAddCustomer?:()=>void;
+  /** When embedded inside handheld PosCheckoutSheet, omit outer card border/shadow. */
+  sheetMode?: boolean;
 };
 
 const methods: PosPaymentMethod[] = ['Cash', 'Bank', 'bKash', 'Nagad', 'Card', 'Customer Credit'];
@@ -81,6 +85,7 @@ function Row({ label, value, muted = false }: { label: React.ReactNode; value: R
 export function CheckoutPanel(props: CheckoutPanelProps) {
   const { totals, customer, customerDetails, discountMode, payments } = props;
   const { language, text, word, showHelper } = useUiCopy();
+  const reducedMotion = useReducedMotion();
   const { state: businessSettings } = useTenantSettings();
   const salesFields = businessSettings.sections.sales;
   // A new credit customer still needs a phone for the existing due-sale checks.
@@ -129,17 +134,19 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   };
 
   return (
-    <aside data-pos-checkout aria-label={text('Sale checkout','বিক্রির টাকা নিন')} className="flex min-w-0 flex-col rounded-xl border border-border bg-card shadow-card">
+    <aside data-pos-checkout aria-label={text('Sale checkout','বিক্রির টাকা নিন')} className={props.sheetMode ? 'flex min-w-0 flex-col bg-card' : 'flex min-w-0 flex-col rounded-xl border border-border bg-card shadow-card'}>
       <div className="space-y-2 border-b border-border p-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold leading-tight text-ink">{props.invoice}</p>
-            <p className="truncate text-[11px] text-ink-500">{props.dateLabel}{isSherErpLiveModeActive() ? '' : ` · ${text('POS preview','বিক্রির প্রিভিউ')}`}</p>
+        {!props.sheetMode && (
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold leading-tight text-ink">{props.invoice}</p>
+              <p className="truncate text-[11px] text-ink-500">{props.dateLabel}{isSherErpLiveModeActive() ? '' : ` · ${text('POS preview','বিক্রির প্রিভিউ')}`}</p>
+            </div>
+            <button type="button" onClick={props.onClear} className="hisabiq-pos-pressable flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
+              <Trash2 className="size-3.5" /> {word("clear")}
+            </button>
           </div>
-          <button onClick={props.onClear} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
-            <Trash2 className="size-3.5" /> {word("clear")}
-          </button>
-        </div>
+        )}
 
         <div className="flex min-w-0 items-center gap-1.5">
           <div className="min-w-0 flex-1">
@@ -166,68 +173,82 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           ]}
         />}
 
-        <section className="rounded-lg border border-border bg-ink-50/50 dark:bg-ink-100/5">
+        <section className="rounded-lg border border-border bg-ink-50/50">
           <button type="button" data-testid="pos-invoice-details-toggle"
             aria-expanded={customerDetailsOpen} aria-controls={customerDetailsId}
             onClick={()=>setCustomerDetailsOpen(open=>!open)}
-            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500">
+            className="hisabiq-pos-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500">
             <span className="min-w-0 flex-1">
-              <span className="block text-[12px] font-semibold leading-tight text-ink">
-                {word("invoiceCustomer")}
-                {showHelper && <span className="font-bn font-normal text-ink-500"> · ক্রেতার তথ্য</span>}
+              <span className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] font-semibold leading-tight text-ink">
+                <span>{word("invoiceCustomer")}</span>
+                {showHelper && <span className="font-bn text-[11px] font-normal text-ink-500">ক্রেতার তথ্য</span>}
               </span>
-              {!customerDetailsOpen && <span className="mt-0.5 block truncate text-[10.5px] text-ink-500">
+              {!customerDetailsOpen && <span className="mt-0.5 block truncate text-[11px] text-ink-500">
                 {customerDetails.name.trim() || (showCustomerPhone && customerDetails.phone.trim())
                   ? [customerDetails.name.trim(), showCustomerPhone ? customerDetails.phone.trim() : ''].filter(Boolean).join(' · ')
                   : visibleCustomerFields}
               </span>}
             </span>
-            <ChevronDown aria-hidden="true" className={'size-4 shrink-0 text-ink-500 transition-transform duration-200 '+
+            <ChevronDown aria-hidden="true" className={'size-4 shrink-0 text-ink-500 transition-transform duration-200 motion-reduce:transition-none '+
               (customerDetailsOpen?'rotate-180':'')}/>
           </button>
-          <div id={customerDetailsId} hidden={!customerDetailsOpen} className="border-t border-border px-2.5 pb-2.5 pt-2">
-            <div data-pos-customer-fields className="grid gap-2 sm:grid-cols-2">
-              <Input
-                value={customerDetails.name}
-                onChange={(event) => updateDetails({ name: event.target.value })}
-                placeholder={word("customerName")}
-                aria-label={word("customerName")}
-                className="h-9"
-              />
-              {showCustomerPhone && (
-              <Input
-                value={customerDetails.phone}
-                onChange={(event) => updateDetails({ phone: event.target.value })}
-                placeholder={word("phone")}
-                aria-label={word("customerPhone")}
-                className="h-9"
-              />
-              )}
-              {showGuardian && (
-              <Input
-                value={customerDetails.guardianName}
-                onChange={(event) => updateDetails({ guardianName: event.target.value })}
-                placeholder={word("guardianName")}
-                aria-label={word("guardianName")}
-                className="h-9"
-              />
-              )}
-              {showAddress && (
-              <Input
-                value={customerDetails.address}
-                onChange={(event) => updateDetails({ address: event.target.value })}
-                placeholder={word("address")}
-                aria-label={word("customerAddress")}
-                className="h-9"
-              />
-              )}
-            </div>
-            <p className="mt-2 text-[10.5px] text-ink-500">{word("customerOptional")}</p>
-          </div>
+          <AnimatePresence initial={false}>
+            {customerDetailsOpen && (
+              <motion.div
+                id={customerDetailsId}
+                key="customer-details"
+                initial={reducedMotion ? false : { opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                transition={{ duration: reducedMotion ? 0 : sababDuration.normal, ease: sababEase.out }}
+                className="overflow-hidden border-t border-border"
+              >
+                <div className="px-2.5 pb-2.5 pt-2">
+                  <div data-pos-customer-fields className="grid gap-2 sm:grid-cols-2">
+                    <Input
+                      value={customerDetails.name}
+                      onChange={(event) => updateDetails({ name: event.target.value })}
+                      placeholder={word("customerName")}
+                      aria-label={word("customerName")}
+                      className="h-9"
+                    />
+                    {showCustomerPhone && (
+                    <Input
+                      value={customerDetails.phone}
+                      onChange={(event) => updateDetails({ phone: event.target.value })}
+                      placeholder={word("phone")}
+                      aria-label={word("customerPhone")}
+                      className="h-9"
+                    />
+                    )}
+                    {showGuardian && (
+                    <Input
+                      value={customerDetails.guardianName}
+                      onChange={(event) => updateDetails({ guardianName: event.target.value })}
+                      placeholder={word("guardianName")}
+                      aria-label={word("guardianName")}
+                      className="h-9"
+                    />
+                    )}
+                    {showAddress && (
+                    <Input
+                      value={customerDetails.address}
+                      onChange={(event) => updateDetails({ address: event.target.value })}
+                      placeholder={word("address")}
+                      aria-label={word("customerAddress")}
+                      className="h-9"
+                    />
+                    )}
+                  </div>
+                  <p className="mt-2 text-[11px] text-ink-500">{word("customerOptional")}</p>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </section>
       </div>
 
-      <div className="space-y-1.5 px-2.5 py-2">
+      <div className="space-y-1 px-2.5 py-1.5">
         <Row label={text(`Subtotal · ${totals.itemCount} items`, `পণ্যের মোট · ${totals.itemCount}টি`)} value={taka(totals.subtotal, totals.subtotal % 1 ? 2 : 0)} />
         <div className="flex items-center justify-between gap-2 text-[13px] text-ink-700">
           <span>{word("discount")}</span>
@@ -266,16 +287,16 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <AmountInWordsDisplay amount={totals.total} variant="plain" language={language} label={text('In words','কথায়')} />
       </div>
 
-      {props.installment?.mode==='Installment' && <div className="px-2.5 pt-2.5">
+      {props.installment?.mode==='Installment' && <div className="px-2.5 pt-2">
         <InstallmentTermsPanel terms={props.installment}
           invoiceTotalPaisa={Math.round(totals.total*100)}
           paidPaisa={Math.round(totals.paidNum*100)}/>
       </div>}
-      <div className="space-y-2 p-2.5">
+      <div className="space-y-1.5 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[13px] font-medium leading-tight text-ink">{word("payments")} {showHelper && <span className="font-bn text-[11px] font-normal text-ink-500">· পেমেন্ট</span>}</p>
-            <p className="truncate text-[10.5px] text-ink-400">{word("paymentHint")}</p>
+            <p className="truncate text-[11px] text-ink-400">{word("paymentHint")}</p>
           </div>
           <Button
             type="button"
@@ -289,7 +310,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <div className="space-y-1.5">
           {payments.map((payment, index) => (
             <div key={payment.id} className="rounded-lg border border-border bg-ink-50/40 p-1.5">
-              <div className="grid grid-cols-[92px_minmax(0,1fr)_28px] gap-1.5">
+              <div data-pos-payment-row="" className="grid grid-cols-[92px_minmax(0,1fr)_36px] gap-1.5">
                 <FormSelect
                   aria-label={text(`Payment method ${index+1}`,`পেমেন্টের মাধ্যম ${index+1}`)}
                   value={payment.method}
@@ -297,6 +318,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   options={methods.map(method => ({ value: method, label: text(method, method === "Cash" ? "ক্যাশ" : method === "Bank" ? "ব্যাংক" : method === "Card" ? "কার্ড" : method === "Customer Credit" ? "ক্রেতার অগ্রিম জমা" : method) }))}
                 />
                 <FormSelect
+                  data-pos-payment-account=""
                   aria-label={text(`Payment account ${index+1}`,`পেমেন্টের হিসাব ${index+1}`)}
                   value={payment.account}
                   onChange={(event) => updatePayment(payment.id, { account: event.target.value })}
@@ -304,9 +326,10 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 />
                 <button
                   type="button"
+                  data-pos-payment-remove=""
                   disabled={payments.length === 1}
                   onClick={() => props.onPayments((rows) => rows.filter((row) => row.id !== payment.id))}
-                  className="flex size-9 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger disabled:opacity-30"
+                  className="hisabiq-pos-pressable flex size-9 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger disabled:opacity-30"
                   aria-label={text(`Remove payment ${index + 1}`, `পেমেন্ট ${index + 1} সরান`)}>
                   <Trash2 className="size-3.5" />
                 </button>
@@ -328,7 +351,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 <button
                   type="button"
                   onClick={() => fillRemaining(payment.id)}
-                  className="h-9 rounded-md border border-border bg-card px-2 text-[10.5px] font-medium text-teal-700 hover:bg-teal-50">
+                  className="hisabiq-pos-pressable h-9 rounded-md border border-border bg-card px-2 text-[11px] font-medium text-teal-700 hover:bg-teal-50">
                   {word("remaining")}
                 </button>
               </div>
@@ -337,27 +360,27 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         </div>
 
         <div className="flex flex-wrap gap-1">
-          {props.installment?.mode!=='Installment' && <button onClick={() => setSinglePayment(totals.total)} className="h-8 rounded-md border border-teal-200 bg-teal-50 px-2 text-xs font-medium text-teal-800 hover:bg-teal-100">
+          {props.installment?.mode!=='Installment' && <button type="button" onClick={() => setSinglePayment(totals.total)} className="hisabiq-pos-pressable h-8 rounded-md border border-teal-200 bg-teal-50 px-2 text-xs font-medium text-teal-800 hover:bg-teal-100">
             {word("exact")}
           </button>}
           {quick.map((amount) => (
-            <button key={amount} onClick={() => setSinglePayment(amount, 'Cash')} className="h-8 rounded-md border border-border px-2 text-xs font-medium text-ink-700 hover:bg-ink-50">
+            <button type="button" key={amount} onClick={() => setSinglePayment(amount, 'Cash')} className="hisabiq-pos-pressable h-8 rounded-md border border-border px-2 text-xs font-medium text-ink-700 hover:bg-ink-50">
               ৳{formatNumber(amount)}
             </button>
           ))}
         </div>
 
-        <div data-pos-summary-strip="" className="grid grid-cols-3 gap-1.5 rounded-lg bg-ink-50 px-2.5 py-2 text-center">
+        <div data-pos-summary-strip="" className="grid grid-cols-3 gap-1.5 rounded-lg bg-ink-50 px-2.5 py-1.5 text-center">
           <div className="min-w-0">
-            <span className="block truncate text-[10.5px] text-ink-500">{word("paid")}</span>
+            <span className="block truncate text-[11px] text-ink-500">{word("paid")}</span>
             <span className="block truncate text-xs font-semibold text-ink">{taka(totals.paidNum)}</span>
           </div>
           <div className="min-w-0 border-x border-border/70 px-1">
-            <span className="block truncate text-[10.5px] text-ink-500">{word("changeToReturn")}</span>
+            <span className="block truncate text-[11px] text-ink-500" title={word("changeToReturn")}>{text("Change", "ফেরত")}</span>
             <span className={`block truncate text-xs font-semibold ${totals.change > 0 ? 'text-success' : 'text-ink'}`}>{taka(totals.change)}</span>
           </div>
           <div className="min-w-0">
-            <span className="block truncate text-[10.5px] text-ink-500">{word("due")}</span>
+            <span className="block truncate text-[11px] text-ink-500">{word("due")}</span>
             <span className={`block truncate text-xs font-semibold ${totals.due > 0 ? 'text-danger' : 'text-ink'}`}>{taka(totals.due)}</span>
           </div>
         </div>
@@ -365,15 +388,15 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           {text('Verified customer credit available','ক্রেতার যাচাই করা অগ্রিম জমা')}: {taka(props.availableCredit??0)}.
           {!isSherErpLiveModeActive() && <>{' '}{text('Preview only; this does not spend the credit.','শুধু প্রিভিউ; এতে জমা টাকা খরচ হবে না।')}</>}
         </p>}
-        {props.validationError&&<p role="alert" className="rounded-lg bg-danger-bg p-2.5 text-xs text-danger">{props.validationError}</p>}
+        {props.validationError&&<p role="alert" className="rounded-lg bg-danger-bg p-2 text-xs text-danger">{props.validationError}</p>}
 
         {dueWithoutCustomer && (
-          <div className="flex items-start gap-2 rounded-lg bg-warning-bg p-2.5 text-xs text-warning" role="status">
+          <div className="flex items-start gap-2 rounded-lg bg-warning-bg p-2 text-xs text-warning" role="status">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <div className="min-w-0">
               <p>{text("Enter customer name + phone, or select an existing customer, to record", "বাকি রাখতে ক্রেতার নাম ও ফোন দিন অথবা আগের ক্রেতা বাছুন। বাকি টাকা:")} {taka(totals.due)} {language !== "Bangla" && "as due."}</p>
               {!customerDetailsOpen && <button type="button" onClick={()=>setCustomerDetailsOpen(true)}
-                className="mt-1.5 rounded-sm font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning">
+                className="mt-1 min-h-6 rounded-sm py-0.5 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning">
                 {text('Enter customer details','ক্রেতার তথ্য দিন')}
               </button>}
             </div>
@@ -381,6 +404,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         )}
 
         <Button
+          type="button"
           data-erp-workflow-action="complete"
           ref={props.completeRef}
           onClick={props.onComplete}
@@ -394,7 +418,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <span>{props.completeLabel ?? word('completeSale')}</span>
             <span className="whitespace-nowrap">{taka(totals.total)}</span>
           </span>
-          <kbd className="shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[10px] font-medium">F9</kbd>
+          <kbd className="hidden shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[11px] font-medium sm:inline-block">F9</kbd>
         </Button>
       </div>
     </aside>

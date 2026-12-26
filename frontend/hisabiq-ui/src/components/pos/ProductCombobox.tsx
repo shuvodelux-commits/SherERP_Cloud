@@ -3,7 +3,7 @@ import {rankSearch} from '../../utils/fuzzySearch';
 import React, { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { sababEase } from '../../motion/sababMotion';
+import { sababDuration, sababEase } from '../../motion/sababMotion';
 import { Plus, Search, X } from 'lucide-react';
 import { ProductThumb } from '../ProductThumb';
 import { products as seedProducts } from '../../data/products';
@@ -59,6 +59,8 @@ ref)
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const composingRef = useRef(false);
+  const pointerOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const movedDuringTouchRef = useRef(false);
 
   const setInputRef = useCallback((node: HTMLInputElement | null) => {
     inputRef.current = node;
@@ -66,10 +68,11 @@ ref)
     else if (ref) ref.current = node;
   }, [ref]);
 
-  const results = useMemo(() => {
+  const { results, totalMatches } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = (suppliedProducts ?? seedProducts).filter((p) => p.active && (mode !== 'purchase' || (p.kind !== 'Service' && p.kind !== 'Bundle')));
-    return rankSearch(list,q,p=>[p.name,p.nameBn,p.sku,p.category,p.brand]).slice(0,8);
+    const ranked = rankSearch(list, q, (p) => [p.name, p.nameBn, p.sku, p.category, p.brand]);
+    return { results: ranked.slice(0, 60), totalMatches: ranked.length };
   }, [query, suppliedProducts, mode]);
 
   const updatePosition = useCallback(() => {
@@ -161,15 +164,18 @@ ref)
     const onKey = (event: KeyboardEvent) => {
       if (posKeyboardSafety && (composingRef.current || event.isComposing || event.keyCode === 229)) return;
       if (event.key === 'Escape' && !event.defaultPrevented) {
-        const dialogs = document.querySelectorAll('[data-dialog-root]');
-        if (dialogs.length && dialogs[dialogs.length - 1] !== rootRef.current?.closest('[data-dialog-root]')) return;
+        const dialogs = document.querySelectorAll('[data-dialog-root], [data-slot="dialog-content"]');
+        if (dialogs.length && dialogs[dialogs.length - 1] !== rootRef.current?.closest('[data-dialog-root], [data-slot="dialog-content"]')) return;
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
       }
     };
 
-    const onViewportChange = () => updatePosition();
+    const onViewportChange = (event: Event) => {
+      if (event.type === 'scroll' && listRef.current?.contains(event.target as Node)) return;
+      updatePosition();
+    };
 
     document.addEventListener('pointerdown', onOutsideInteraction);
     document.addEventListener('mousedown', onOutsideInteraction);
@@ -230,10 +236,21 @@ ref)
           initial={reducedMotion ? false : { opacity: 0, scale: 0.97, y: position?.opensUp ? 4 : -4 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.98, y: position?.opensUp ? 2 : -2, pointerEvents: 'none' }}
-          transition={{ duration: reducedMotion ? 0 : 0.14, ease: sababEase.out }}
+          transition={{ duration: reducedMotion ? 0 : sababDuration.dropdown, ease: sababEase.out }}
           role="listbox"
           aria-label={mode === 'purchase' ? 'Purchase product suggestions' : (ariaLabel ? ariaLabel + ' options' : metadata('POS product suggestions','বিক্রির পণ্যের তালিকা'))}
-          className="fixed z-[110] overflow-y-auto rounded-xl border border-border bg-card p-1 shadow-pop scrollbar-thin"
+          onPointerDown={(e) => {
+            pointerOriginRef.current = { x: e.clientX, y: e.clientY };
+            movedDuringTouchRef.current = false;
+          }}
+          onPointerMove={(e) => {
+            const origin = pointerOriginRef.current;
+            if (!origin) return;
+            if (Math.abs(e.clientX - origin.x) > 8 || Math.abs(e.clientY - origin.y) > 8) {
+              movedDuringTouchRef.current = true;
+            }
+          }}
+          className="fixed z-[110] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-border bg-card p-1 pb-2 shadow-pop scrollbar-thin"
           style={{
             top: position?.top ?? 0,
             left: position?.left ?? 0,
@@ -242,6 +259,26 @@ ref)
             visibility: position ? 'visible' : 'hidden',
             transformOrigin: position?.opensUp ? 'bottom center' : 'top center'
           }}>
+          <li
+            role="presentation"
+            data-pos-combobox-header=""
+            className="sticky -top-1 z-10 -mx-1 -mt-1 mb-1 flex items-center justify-between gap-2 rounded-t-xl border-b border-border bg-card px-2.5 py-1.5 text-[11px] text-ink-500"
+          >
+            <span className="truncate">
+              {query.trim()
+                ? text(`${results.length} of ${totalMatches} matches`, `${totalMatches}টির মধ্যে ${results.length}টি ফল`)
+                : text(`All products (${results.length}${totalMatches > results.length ? ` of ${totalMatches}` : ''}) · Scroll to browse`, `সব পণ্য (${results.length}) · স্ক্রল করে দেখুন`)}
+            </span>
+            <button
+              type="button"
+              data-pos-combobox-close=""
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setOpen(false)}
+              className="hisabiq-pos-pressable min-h-6 shrink-0 rounded-md border border-border bg-ink-50 px-2.5 py-0.5 text-[11px] font-medium text-ink-700 hover:bg-ink-100"
+            >
+              {text('Done', 'বন্ধ')}
+            </button>
+          </li>
           {results.map((p, i) => {
             const status = stockStatus(p);
             const activeOffer = activeOfferFor(p.id, productOffers);
@@ -268,11 +305,18 @@ ref)
                 id={'pos-product-option-' + p.id}
                 aria-selected={i === active}
                 onMouseDown={(e) => {
+                  // Keep input focus on desktop clicks without selecting prematurely on touch scroll.
                   e.preventDefault();
+                }}
+                onClick={() => {
+                  if (movedDuringTouchRef.current) {
+                    movedDuringTouchRef.current = false;
+                    return;
+                  }
                   choose(p);
                 }}
                 onMouseEnter={() => setActive(i)}
-                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 ${i === active ? 'bg-teal-50' : ''}`}>
+                className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 transition-colors active:bg-teal-100/70 ${i === active ? 'bg-teal-50 text-ink' : 'hover:bg-ink-50'}`}>
                 <ProductThumb src={p.image} size={32} />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-medium text-ink">{p.name}</p>
@@ -282,7 +326,7 @@ ref)
                 </div>
                 <div className="text-right">
                   <p className="text-[13px] font-medium text-ink">
-                    {mode !== 'purchase' && activeOffer && <span className="mr-1 text-[10px] font-normal text-ink-400 line-through">{taka(normalPrice)}</span>}
+                    {mode !== 'purchase' && activeOffer && <span className="mr-1 text-[11px] font-normal text-ink-400 line-through">{taka(normalPrice)}</span>}
                     {taka(effectivePrice, effectivePrice % 1 ? 2 : 0)}
                     <span className="font-normal text-ink-400">/{unitSymbol(displayUnit)}</span>
                   </p>
@@ -302,7 +346,7 @@ ref)
             );
           })}
           {results.length === 0 && <li className="px-3 py-3 text-xs text-ink-500">{text('No matching products.','কোনো পণ্য পাওয়া যায়নি।')} {onCreate ? text('Use Create new product below.','নিচ থেকে নতুন পণ্য যোগ করুন।') : text('Try another search.','অন্য নামে খুঁজুন।')}</li>}
-          {onCreate && <li><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {setOpen(false);onCreate(query.trim());}} className="mt-1 flex w-full items-center gap-2 rounded-lg border-t border-border px-3 py-2 text-left text-sm font-medium text-teal-700 hover:bg-teal-50"><Plus className="size-4"/>{text('Create new product','নতুন পণ্য যোগ করুন')} {query.trim() ? '· '+query.trim() : ''}</button></li>}
+          {onCreate && <li><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => {setOpen(false);onCreate(query.trim());}} className="hisabiq-pos-pressable mt-1 flex w-full items-center gap-2 rounded-lg border-t border-border px-3 py-2 text-left text-sm font-medium text-teal-700 hover:bg-teal-50"><Plus className="size-4"/>{text('Create new product','নতুন পণ্য যোগ করুন')} {query.trim() ? '· '+query.trim() : ''}</button></li>}
         </motion.ul>}
         </AnimatePresence>,
         document.body
@@ -332,15 +376,15 @@ ref)
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
         onKeyDown={onKeyDown}
-        placeholder={text("Add product… name, SKU or বাংলা","পণ্য খুঁজুন বা যোগ করুন… নাম, SKU বা বাংলা")}
-        className={`h-9 w-full rounded-lg border border-dashed border-teal-400 bg-teal-50/40 pl-8 text-sm text-ink placeholder:text-ink-500 focus:border-solid focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20 ${query ? 'pr-20' : 'pr-12'}`} />
+        placeholder={text("Add product… name or SKU","পণ্য খুঁজুন… নাম বা SKU")}
+        className={`h-9 w-full rounded-lg border border-dashed border-teal-400 bg-teal-50/40 pl-8 text-sm text-ink placeholder:text-ink-500 transition-colors focus:border-solid focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20 ${query ? 'pr-9 sm:pr-20' : 'pr-3 sm:pr-12'}`} />
       {query&&<button type="button" aria-label={text("Clear product search","পণ্যের খোঁজ খালি করুন")} title={text("Clear product search","পণ্যের খোঁজ খালি করুন")}
         onMouseDown={event=>event.preventDefault()}
         onClick={()=>{setQuery('');setActive(0);setOpen(true);inputRef.current?.focus();}}
-        className="absolute right-11 top-1/2 z-10 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-400 hover:bg-ink-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-teal-500/30">
+        className="hisabiq-pos-pressable absolute right-1.5 top-1/2 z-10 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-ink-400 hover:bg-ink-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-teal-500/30 sm:right-11">
         <X className="size-4" aria-hidden="true"/>
       </button>}
-      <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-ink-200 bg-card px-1.5 text-[10px] text-ink-500">
+      <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-ink-200 bg-card px-1.5 text-[11px] text-ink-500 sm:block">
         F2
       </kbd>
       {listbox}

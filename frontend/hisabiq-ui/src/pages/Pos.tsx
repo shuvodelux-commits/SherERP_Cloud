@@ -13,6 +13,7 @@ import { useActionFeedback } from '../hooks/useActionFeedback';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '../components/Dialog';
 import { CartTable } from '../components/pos/CartTable';
 import { CheckoutPanel } from '../components/pos/CheckoutPanel';
+import { PosCheckoutSheet } from '../components/pos/PosCheckoutSheet';
 import { TransactionReviewDialog } from '../components/TransactionReviewDialog';
 import { DraftsMenu } from '../components/pos/DraftsMenu';
 import { SaleTemplatesMenu } from '../components/pos/SaleTemplatesMenu';
@@ -294,11 +295,13 @@ export function Pos() {
     return issue?text(...messages[issue]):'';
   };
   const checkoutIssue=validatePosCheckout({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},posPaymentAccountsByMethod);
-  const validationError=cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
+  const validationError=cart.lines.length===0?'':cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
+  const [mobileCheckoutOpen, setMobileCheckoutOpen] = useState(false);
   const checkoutStartedAtRef = useRef<number | null>(null);
   const beginReview=()=>{
     if(validationError){toast.error(validationError);return;}
     if(cart.totals.total<=0||(cart.totals.due>0&&!cart.customer&&!(cart.customerDetails.name.trim()&&cart.customerDetails.phone.trim())))return;
+    setMobileCheckoutOpen(false);
     checkoutStartedAtRef.current = Date.now();
     trackUxEvent('pos_checkout_started', { itemCount: cart.lines.length });
     openSaleReview();
@@ -917,14 +920,49 @@ export function Pos() {
     if(installmentHistoryOpen&&historySelected)setHistoryLifecycle(source);
     else setCompletedLifecycle(source);
   };
+  const checkoutSharedProps = {
+    invoice,
+    dateLabel: editing && sourceInvoice
+      ? (expenseDateIso(sourceInvoice.date) ? datePickerDayLabel(personal.language, expenseDateIso(sourceInvoice.date)) : sourceInvoice.date)
+      : datePickerDayLabel(personal.language, businessToday()),
+    totals: cart.totals,
+    customer: cart.customer,
+    onCustomer: cart.setCustomer,
+    customerDetails: cart.customerDetails,
+    onCustomerDetails: cart.setCustomerDetails,
+    discount: cart.discount,
+    onDiscount: cart.setDiscount,
+    discountMode: cart.discountMode,
+    onDiscountMode: cart.setDiscountMode,
+    payments: cart.payments,
+    onPayments: cart.setPayments,
+    onComplete: beginReview,
+    validationError,
+    availableCredit,
+    previousCustomerBalance: customerSettlement?.netBalance ?? null,
+    onQuickAddCustomer: () => setInstallmentCustomerQuickAddOpen(true),
+    onClear: () => {
+      cart.reset();
+      setInstallmentMode('Regular');
+      setInstallmentRows([]);
+      setMobileCheckoutOpen(false);
+    },
+    paidRef,
+    completeRef,
+    completeFeedbackState,
+    completeLabel: editing
+      ? uiText(personal.language, 'Preview sale update', 'বিক্রি সংশোধন দেখুন')
+      : uiText(personal.language, 'Preview sale', 'বিক্রির হিসাব দেখুন'),
+  };
+
   return (
-    <div data-pos-compact="" className="pos-screen mx-auto max-w-[1440px] min-w-0 space-y-2.5">
+    <div data-pos-compact="" className="pos-screen mx-auto max-w-[1440px] min-w-0 space-y-2.5 pb-24 md:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-baseline gap-2">
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{text(pageTitle,pageTitleBn)}</h1>
           {showHelper && <span className="font-bn text-xs text-ink-500 sm:text-sm">{pageTitleBn}</span>}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div data-pos-header-actions="" className="flex flex-wrap items-center gap-1 sm:gap-1.5">
           <PosPrinterPill />
           {moduleSettingsAction}
           <div className="hidden items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] text-ink-500 xl:flex">
@@ -936,7 +974,7 @@ export function Pos() {
             ['F9', text('Preview','প্রিভিউ')]].
             map(([k, l]) =>
             <span key={k} className="flex items-center gap-1">
-                <kbd className="rounded border border-ink-200 bg-ink-50 px-1 text-[10px] text-ink-600">{k}</kbd> {l}
+                <kbd className="rounded border border-ink-200 bg-ink-50 px-1 text-[11px] text-ink-600">{k}</kbd> {l}
               </span>
             )}
           </div>
@@ -954,19 +992,19 @@ export function Pos() {
       </div>
 
       {partyContext && contextualParty && (
-        <div className="flex flex-col gap-2 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 dark:bg-teal-900/20 dark:text-teal-900 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="font-semibold">{uiText(personal.language,`Sale for ${contextualParty.name}`,`${contextualParty.name} এর নামে বিক্রি`)}</p>
             <p className="mt-1 text-xs">{uiText(personal.language,'Customer is preselected. Review products, price and payment before confirming.','ক্রেতা বাছা আছে। পণ্য, দাম ও পেমেন্ট দেখে তারপর নিশ্চিত করুন।')}</p>
           </div>
-          <Button size="sm" variant="outline" className="bg-card" onClick={returnToParty}>
+          <Button type="button" size="sm" variant="outline" className="bg-card" onClick={returnToParty}>
             <ArrowLeft className="size-4" /> {uiText(personal.language,'Back to party','পার্টিতে ফিরুন')}
           </Button>
         </div>
       )}
 
       {handoffOrder && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900 dark:bg-teal-900/20 dark:text-teal-200">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-teal-300 bg-teal-50 p-3 text-sm text-teal-900">
           <div>
             <p className="font-semibold">{text(`Prefilled from online order ${handoffOrder.number}`,`${handoffOrder.number} অনলাইন অর্ডার থেকে আনা`)}</p>
             <p className="mt-1 text-xs">
@@ -974,7 +1012,7 @@ export function Pos() {
             </p>
             <p className="mt-1 text-xs">{text('No Sales invoice, stock deduction or Party ledger posting is linked by this handoff.','এতে বিক্রির ইনভয়েস, স্টক কমা বা পার্টির খাতায় যোগের সম্পর্ক তৈরি হয়নি।')}</p>
           </div>
-          <Button size="sm" variant="outline" onClick={()=>navigate('/app/online-sales')}>{text('Back to online orders','অনলাইন অর্ডারে ফিরুন')}</Button>
+          <Button type="button" size="sm" variant="outline" onClick={()=>navigate('/app/online-sales')}>{text('Back to online orders','অনলাইন অর্ডারে ফিরুন')}</Button>
         </div>
       )}
       {sourceInvoice && (editing || duplicating) && (
@@ -990,7 +1028,7 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
             <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
           </Button>
         </div>
@@ -1011,7 +1049,7 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
             <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
           </Button>
         </div>
@@ -1030,14 +1068,14 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
             <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
           </Button>
         </div>
       )}
 
       <div data-pos-layout data-clarity-mask="true" className="pos-columns grid min-w-0 grid-cols-1 gap-3">
-        <div className="min-w-0 space-y-2.5">
+        <div className="pos-left-col min-w-0 space-y-2.5">
           <CartTable
             lines={cart.lines}
             lastAdded={cart.lastAdded}
@@ -1056,61 +1094,45 @@ export function Pos() {
               </h2>
               <span className="text-[11px] text-ink-500">{text('Tap to add','যোগ করতে চাপুন')}</span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            <div className="pos-quick-grid grid grid-cols-2 gap-1.5 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
               {getQuickItems(previewCatalog).map((p) =>
               <button
                 key={p.id}
+                type="button"
                 onClick={() => cart.addProduct(p)}
-                className="group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-left shadow-card transition-colors hover:border-teal-300 hover:bg-teal-50/40 active:scale-[0.99]">
+                className="hisabiq-pos-quick-card group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-left shadow-card hover:border-teal-300 hover:bg-teal-50/40 motion-reduce:active:scale-100">
                 
                   <ProductThumb src={p.image} size={32} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-medium leading-tight text-ink">{p.name}</span>
+                    <span className="line-clamp-2 text-[13px] font-medium leading-tight text-ink">{p.name}</span>
                     <span className="flex flex-wrap gap-x-1 text-[11px] text-ink-500">
                       {(() => {
                         const offer = activeOfferFor(p.id, productOffers);
                         const displayUnit = p.stockViewUnit ?? p.altUnit?.unit ?? p.unit;
                         const normalPrice = effectivePriceForUnit(p, undefined, displayUnit);
                         const price = effectivePriceForUnit(p, offer, displayUnit);
-                        return <>{offer && <span className="text-[10px] text-ink-400 line-through">{taka(normalPrice)}</span>}<span>{taka(price, price % 1 ? 2 : 0)}/{displayUnit}</span></>;
+                        return <>{offer && <span className="text-[11px] text-ink-400 line-through">{taka(normalPrice)}</span>}<span>{taka(price, price % 1 ? 2 : 0)}/{displayUnit}</span></>;
                       })()}
                     </span>
                   </span>
-                  <Plus className="size-4 text-helper group-hover:text-teal-600" aria-hidden="true" />
+                  <Plus className="hisabiq-pos-quick-plus size-4 shrink-0 text-helper group-hover:text-teal-600" aria-hidden="true" />
                 </button>
               )}
             </div>
           </section>
         </div>
 
-        <CheckoutPanel
-          invoice={invoice}
-          dateLabel={editing&&sourceInvoice
-            ? (expenseDateIso(sourceInvoice.date) ? datePickerDayLabel(personal.language,expenseDateIso(sourceInvoice.date)) : sourceInvoice.date)
-            : datePickerDayLabel(personal.language,businessToday())}
-          totals={cart.totals}
-          customer={cart.customer}
-          onCustomer={cart.setCustomer}
-          customerDetails={cart.customerDetails}
-          onCustomerDetails={cart.setCustomerDetails}
-          discount={cart.discount}
-          onDiscount={cart.setDiscount}
-          discountMode={cart.discountMode}
-          onDiscountMode={cart.setDiscountMode}
-          payments={cart.payments}
-          onPayments={cart.setPayments}
-          onComplete={beginReview}
-          validationError={validationError}
-          availableCredit={availableCredit}
-          previousCustomerBalance={customerSettlement?.netBalance??null}
-          onQuickAddCustomer={()=>setInstallmentCustomerQuickAddOpen(true)}
-          onClear={()=>{cart.reset();setInstallmentMode('Regular');setInstallmentRows([]);}}
-          paidRef={paidRef}
-          completeRef={completeRef}
-          completeFeedbackState={completeFeedbackState}
-          completeLabel={editing ? uiText(personal.language,'Preview sale update','বিক্রি সংশোধন দেখুন') : uiText(personal.language,'Preview sale','বিক্রির হিসাব দেখুন')} />
-        
+        <div className="hidden min-w-0 md:sticky md:top-16 md:block md:self-start">
+          <CheckoutPanel {...checkoutSharedProps} completeFeedbackState={completeFeedbackState} />
+        </div>
       </div>
+
+      <PosCheckoutSheet
+        open={mobileCheckoutOpen}
+        onOpenChange={setMobileCheckoutOpen}
+        lineCount={cart.lines.length}
+        {...checkoutSharedProps}
+      />
 
       {templateEditorOpen && <SaleTemplateDialog template={null} onClose={()=>setTemplateEditorOpen(false)} />}
       <Dialog open={Boolean(pendingTemplate)} onOpenChange={open=>{if(!open)setPendingTemplate(null);}}>
@@ -1191,7 +1213,7 @@ export function Pos() {
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
           <DialogFooter className="flex-wrap gap-1.5">
             {!isSherErpLiveModeActive() && completed?.lines.some(l=>l.stockSource?.mode==='Vendor')&&
-              <Button variant="outline" onClick={simulateVendorSources}
+              <Button type="button" variant="outline" onClick={simulateVendorSources}
                 disabled={!!demoVendorInvoice||editing}
                 title={editing?text('Historical source updates are not available in demo mode','ডেমো মোডে পুরোনো উৎস বদলানো যাবে না'):
                   demoVendorInvoice?text('Demo source already recorded','ডেমোর উৎস আগে রাখা হয়েছে'):text('Simulate source quantity for Vendor workspace','ভেন্ডরের জায়গায় উৎসের পরিমাণের ডেমো দেখুন')}>
@@ -1199,6 +1221,7 @@ export function Pos() {
               </Button>}
             {completed && completed.paid > 0 && smsReminderState.config.autoReminders.paymentReceived && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 data-testid="pos-payment-receipt-sms-btn"
@@ -1209,6 +1232,7 @@ export function Pos() {
               </Button>
             )}
             <Button
+              type="button"
               variant="default"
               className="[@media(pointer:coarse)]:min-h-11"
               data-pos-print-primary=""
@@ -1223,6 +1247,7 @@ export function Pos() {
             </Button>
             {secondaryPrintPapers.includes('A4') && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1234,6 +1259,7 @@ export function Pos() {
             )}
             {secondaryPrintPapers.includes('80 mm') && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1245,6 +1271,7 @@ export function Pos() {
             )}
             {secondaryPrintPapers.includes('58 mm') && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1256,6 +1283,7 @@ export function Pos() {
             )}
             {completed && !editing && canReturnCompletedSale && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="[@media(pointer:coarse)]:min-h-11"
@@ -1271,6 +1299,7 @@ export function Pos() {
             )}
             {completed && !editing && canVoidCompletedSale && (
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 className="border-danger/30 text-danger hover:bg-danger-bg/50 [@media(pointer:coarse)]:min-h-11"
@@ -1284,7 +1313,7 @@ export function Pos() {
                 <Ban className="size-4" /> {text('Void sale', 'বিক্রি বাতিল')}
               </Button>
             )}
-            <Button variant="outline" className="[@media(pointer:coarse)]:min-h-11" onClick={closeCompletedSale}>
+            <Button type="button" variant="outline" className="[@media(pointer:coarse)]:min-h-11" onClick={closeCompletedSale}>
               {editing||partyContext ? <ArrowLeft className="size-4" /> : <Plus className="size-4" />}
               {partyContext?uiText(personal.language,'Back to party','পার্টিতে ফিরুন'):editing ? text('Back to sales','বিক্রিতে ফিরুন') : text('New sale','নতুন বিক্রি')}
             </Button>
@@ -1316,7 +1345,7 @@ export function Pos() {
               'সংরক্ষিত কিস্তির পরিকল্পনা ও পেমেন্ট সময়সূচি দেখুন।')}</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
-            {listInstallmentPreviews().map(item=><Button key={item.id} variant="outline"
+            {listInstallmentPreviews().map(item=><Button key={item.id} type="button" variant="outline"
               className="h-auto w-full justify-between gap-2 py-2 text-left"
               onClick={()=>{setHistorySelected(item);setHistoryReceipts(listInstallmentReceipts(item.id));setHistoryLifecycle(listInstallmentLifecycleEvents(item.id));}}>
               <span className="min-w-0 truncate">{item.customerName} · {item.invoiceReference}</span>
@@ -1331,7 +1360,7 @@ export function Pos() {
               onReverseReceipt={id=>setReverseReceiptId(id)}/>}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={()=>setInstallmentHistoryOpen(false)}>
+            <Button type="button" variant="outline" onClick={()=>setInstallmentHistoryOpen(false)}>
               {uiText(personal.language,'Close','বন্ধ করুন')}
             </Button>
           </DialogFooter>
