@@ -7,7 +7,7 @@ import {unitSymbol} from '../../data/productUnits';
 import {useUiCopy} from '../../i18n/useUiCopy';
 
 /** One joined quantity field, in the configured largest-to-smallest unit order. */
-export function MultiUnitQuantityInput({product,quantities,onChange,disabled=false,primaryRef,onLastEnter,unitOrder,label,invalid,readableValues=false}:{
+export function MultiUnitQuantityInput({product,quantities,onChange,disabled=false,primaryRef,onLastEnter,unitOrder,label,invalid,readableValues=false,alwaysShowStepper=false,wheelOnHover=false}:{
   product:Pick<Product,'unit'|'altUnit'|'unitRelations'>;
   quantities:UnitQuantityMap;
   onChange:(next:UnitQuantityMap)=>void;
@@ -20,6 +20,8 @@ export function MultiUnitQuantityInput({product,quantities,onChange,disabled=fal
   invalid?:boolean;
   /** POS keeps multi-digit values readable in its narrow phone cart. */
   readableValues?:boolean;
+  alwaysShowStepper?:boolean;
+  wheelOnHover?:boolean;
 }) {
   const {text}=useUiCopy();
   const inputs=useRef<(HTMLInputElement|null)[]>([]);
@@ -40,7 +42,7 @@ export function MultiUnitQuantityInput({product,quantities,onChange,disabled=fal
             else onLastEnter?.();
           }}}
           style={readableValues ? {minWidth: `calc(${Math.max(2, String(quantities[unit] ?? '').length)}ch + 24px)`} : undefined}
-          stepperCompact aria-label={text('Quantity in '+unit,unit+' এককে পরিমাণ')}
+          stepperCompact alwaysShowStepper={alwaysShowStepper} wheelOnHover={wheelOnHover} aria-label={text('Quantity in '+unit,unit+' এককে পরিমাণ')}
           value={quantities[unit]??''} disabled={disabled} aria-invalid={invalid||undefined}
           type="text" inputMode="decimal" autoComplete="off" placeholder="0"
           onChange={event=>{

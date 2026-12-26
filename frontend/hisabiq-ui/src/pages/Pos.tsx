@@ -45,7 +45,7 @@ import { salesInvoices, type SalesDraft } from '../data/sales';
 import { parties } from '../data/parties';
 import {getSalesPreviewSnapshot,subscribeSalesPreview,updateSalesPreview} from '../data/salesPreviewStore';
 import {cartFromPreset} from '../utils/salePresets';
-import {validatePosCheckout,type PosCheckoutIssue} from '../utils/posCheckoutValidation';
+import {findFirstPosCheckoutProblem,type PosCheckoutIssue,type PosEditTab} from '../utils/posCheckoutValidation';
 import {customerSettlementAsOf} from '../utils/partySettlement';
 import { taka } from '../utils/currency';
 import { parseCompoundQuantity } from '../utils/posQuantity';
@@ -57,14 +57,15 @@ import { blendedVendorUnitCost } from '../utils/posStock';
 import {allocatePosStock} from '../vendor/vendorStock';
 import {usePreviewCatalog} from '../bundles/usePreviewCatalog';
 import {getBundleVersion,getProductImportPreviewSnapshot} from '../data/productImportPreviewStore';
-import {availableParties,availableStockLots} from '../data/erpDemoStore';
+import {availableParties,availableStockLots,createPreviewProduct} from '../data/erpDemoStore';
 import {getPartyPreviewSnapshot,subscribePartyPreview} from '../data/partyPreviewStore';
 import {expandCartStockDemand} from '../bundles/bundleCart';
 import {planComponentFulfillment,componentSourceKey} from '../bundles/bundleFulfillment';
 import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
-import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale } from '../integration/shererp-live-store';
+import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale, persistSherErpProductCreate } from '../integration/shererp-live-store';
+import { AddProductDialog, type ProductOpeningMeta } from '../components/products/AddProductDialog';
 import { useSession } from '../integration/SessionProvider.tsx';
 import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
 import {
@@ -294,14 +295,78 @@ export function Pos() {
     };
     return issue?text(...messages[issue]):'';
   };
-  const checkoutIssue=validatePosCheckout({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},posPaymentAccountsByMethod);
+  const cartProblem=cart.lines.length===0?null:findFirstPosCheckoutProblem({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},posPaymentAccountsByMethod);
+  const checkoutIssue=cartProblem?.issue??null;
   const validationError=cart.lines.length===0?'':cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
-  const [mobileCheckoutOpen, setMobileCheckoutOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'cart' | 'checkout'>('cart');
+  const [editingLineKey, setEditingLineKey] = useState<string | null>(null);
+  const [editingInitialTab, setEditingInitialTab] = useState<PosEditTab | undefined>(undefined);
+  const [errorLineKey, setErrorLineKey] = useState<string | null>(null);
+  const [lastAddedViaKeyboard, setLastAddedViaKeyboard] = useState(false);
+  const [createProductOpen, setCreateProductOpen] = useState(false);
+  useEffect(() => {
+    if (!cartProblem?.lineKey) {
+      setErrorLineKey(null);
+      return;
+    }
+    if (!cart.lines.some((l) => l.key === cartProblem.lineKey)) setErrorLineKey(null);
+  }, [cartProblem?.lineKey, cart.lines]);
+  const handleAddProduct = useCallback((product: import('../types/erp').Product, meta?: { viaKeyboard?: boolean }) => {
+    setLastAddedViaKeyboard(Boolean(meta?.viaKeyboard));
+    cart.addProduct(product);
+  }, [cart.addProduct]);
+  const handleCreateProduct = async (product: import('../types/erp').Product, opening?: ProductOpeningMeta) => {
+    const createdNow = Date.now();
+    let finalProduct: import('../types/erp').Product = {
+      ...product,
+      createdAtMs: product.createdAtMs ?? createdNow,
+      createdAt: product.createdAt ?? new Date(createdNow).toISOString(),
+    };
+    if (isSherErpLiveModeActive()) {
+      const res = await persistSherErpProductCreate(product);
+      if (!res.ok) {
+        const msg = res.message || text('Could not save product on server.', 'সার্ভারে পণ্য সংরক্ষণ করা যায়নি।');
+        toast.error(msg);
+        throw new Error(msg);
+      }
+      const realId = res.data?.id || res.data?.productId;
+      if (realId) finalProduct = { ...finalProduct, id: realId };
+    }
+    createPreviewProduct(finalProduct, opening);
+    handleAddProduct(finalProduct);
+    setCreateProductOpen(false);
+    toast.success(text(`${finalProduct.name} added to catalog & cart`, `${finalProduct.name} পণ্য তালিকা ও কার্টে যোগ হয়েছে`));
+  };
+  const handleEditLine = useCallback((key: string | null, tab?: PosEditTab) => {
+    setEditingLineKey(key);
+    setEditingInitialTab(tab);
+  }, []);
+  const handleWarningJump = useCallback(() => {
+    if (cartProblem?.lineKey) {
+      setMobileTab('cart');
+      setErrorLineKey(cartProblem.lineKey);
+      const isPhone = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches;
+      if (isPhone) {
+        setEditingLineKey(cartProblem.lineKey);
+        setEditingInitialTab(cartProblem.tab);
+      } else {
+        window.requestAnimationFrame(() => {
+          const row = document.querySelector<HTMLElement>(`[data-line-key="${cartProblem.lineKey}"]`);
+          row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const targetInput = row?.querySelector<HTMLInputElement>('input:not([disabled])');
+          targetInput?.focus();
+          targetInput?.select();
+        });
+      }
+      return;
+    }
+    setMobileTab('checkout');
+    window.requestAnimationFrame(() => paidRef.current?.focus());
+  }, [cartProblem]);
   const checkoutStartedAtRef = useRef<number | null>(null);
   const beginReview=()=>{
     if(validationError){toast.error(validationError);return;}
     if(cart.totals.total<=0||(cart.totals.due>0&&!cart.customer&&!(cart.customerDetails.name.trim()&&cart.customerDetails.phone.trim())))return;
-    setMobileCheckoutOpen(false);
     checkoutStartedAtRef.current = Date.now();
     trackUxEvent('pos_checkout_started', { itemCount: cart.lines.length });
     openSaleReview();
@@ -494,7 +559,7 @@ export function Pos() {
     const latest=getPartyPreviewSnapshot();
     const selected=latest.parties.find(p=>p.id===cart.customer?.id&&p.roles.includes('Customer')&&p.status!=='Inactive');
     const credit=selected?customerSettlementAsOf(latest.sources,selected.id,businessToday()).refundableCredit:0;
-    const issue=validatePosCheckout({...cart,total:cart.totals.total,customerId:selected?.id,availableCredit:credit},posPaymentAccountsByMethod);
+    const issue=findFirstPosCheckoutProblem({...cart,total:cart.totals.total,customerId:selected?.id,availableCredit:credit},posPaymentAccountsByMethod)?.issue??null;
     if(issue||(cart.customer&&!selected)){toast.error(issueText(issue)||text('Select an active Customer.','সক্রিয় ক্রেতা বাছুন।'));return;}
 
     const hasBundle=cart.lines.some(line=>line.product.kind==='Bundle');
@@ -788,13 +853,30 @@ export function Pos() {
         .some(dialog => dialog.getClientRects().length)) return;
       if (e.key === 'F2') {
         e.preventDefault();
-        searchRef.current?.focus();
+        setMobileTab('cart');
+        window.requestAnimationFrame(() => searchRef.current?.focus());
       } else if (e.key === 'F8') {
         e.preventDefault();
-        paidRef.current?.focus();
+        setMobileTab('checkout');
+        window.requestAnimationFrame(() => paidRef.current?.focus());
       } else if (e.key === 'F9') {
         e.preventDefault();
         completeRef.current?.click();
+      } else if (e.key === 'Enter') {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = el?.tagName;
+        const interactive =
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          tag === 'BUTTON' ||
+          tag === 'A' ||
+          Boolean(el?.closest('button,a,[role="button"],[role="option"],[role="tab"],[contenteditable="true"]'));
+        if (!interactive) {
+          e.preventDefault();
+          setMobileTab('cart');
+          window.requestAnimationFrame(() => searchRef.current?.focus());
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -859,6 +941,7 @@ export function Pos() {
       return existing?d.map(item=>item.id===existing.id?saved:item):[...d,saved];
     });
     cart.reset();
+    setMobileTab('cart');
     setInstallmentMode('Regular');setInstallmentRows([]);
     triggerDraftSuccess();
     if(draftContext)navigate('/app/sales?tab=drafts');
@@ -937,6 +1020,12 @@ export function Pos() {
     payments: cart.payments,
     onPayments: cart.setPayments,
     onComplete: beginReview,
+    onSaveDraft: holdCurrent,
+    draftFeedbackState,
+    onWarningAction: validationError ? handleWarningJump : undefined,
+    warningActionLabel: cartProblem?.productName
+      ? text(`Fix ${cartProblem.productName} →`, `ঠিক করুন →`)
+      : text('Fix →', 'ঠিক করুন →'),
     validationError,
     availableCredit,
     previousCustomerBalance: customerSettlement?.netBalance ?? null,
@@ -945,7 +1034,9 @@ export function Pos() {
       cart.reset();
       setInstallmentMode('Regular');
       setInstallmentRows([]);
-      setMobileCheckoutOpen(false);
+      setMobileTab('cart');
+      setEditingLineKey(null);
+      setErrorLineKey(null);
     },
     paidRef,
     completeRef,
@@ -978,6 +1069,18 @@ export function Pos() {
               </span>
             )}
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="pos-new-product-btn"
+            onClick={() => setCreateProductOpen(true)}
+            className="hisabiq-pos-pressable h-8 gap-1 border-teal-300 text-teal-700 hover:bg-teal-50 hover:text-teal-800"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span className="sm:hidden">{text('New', 'নতুন')}</span>
+            <span className="hidden sm:inline">{text('New Product', 'নতুন পণ্য')}</span>
+          </Button>
           <SaleTemplatesMenu templates={templates}
             onUse={selectSaleTemplate}
             onCreate={()=>setTemplateEditorOpen(true)} />
@@ -1074,17 +1177,73 @@ export function Pos() {
         </div>
       )}
 
+      {/* Sticky handheld 2-tab bar (phone only, <768px) */}
+      <div
+        role="tablist"
+        aria-label={text('POS sections', 'বিক্রির বিভাগ')}
+        data-testid="pos-mobile-tabs"
+        className="sticky top-0 z-30 -mx-1 grid grid-cols-2 rounded-xl border border-border bg-card/95 p-1 shadow-xs backdrop-blur md:hidden"
+      >
+        <button
+          type="button"
+          role="tab"
+          data-testid="pos-tab-cart"
+          aria-selected={mobileTab === 'cart'}
+          onClick={() => setMobileTab('cart')}
+          className={`hisabiq-pos-pressable flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+            mobileTab === 'cart'
+              ? 'bg-primary text-primary-foreground shadow-xs'
+              : 'text-ink-600 hover:bg-ink-50 hover:text-ink'
+          }`}
+        >
+          <span>{text('Cart', 'কার্ট')}</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[11px] tabular-nums leading-none ${
+              mobileTab === 'cart' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-ink-100 text-ink-600'
+            }`}
+          >
+            {cart.lines.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="pos-tab-checkout"
+          aria-selected={mobileTab === 'checkout'}
+          onClick={() => setMobileTab('checkout')}
+          className={`hisabiq-pos-pressable relative flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+            mobileTab === 'checkout'
+              ? 'bg-primary text-primary-foreground shadow-xs'
+              : 'text-ink-600 hover:bg-ink-50 hover:text-ink'
+          }`}
+        >
+          <span>{text('Customer & Pay', 'ক্রেতা ও পেমেন্ট')}</span>
+          {(Boolean(validationError && cart.lines.length > 0) || Boolean(cart.customer)) && mobileTab !== 'checkout' && (
+            <span
+              aria-hidden="true"
+              className={`size-1.5 rounded-full ${validationError ? 'bg-danger' : 'bg-teal-500'}`}
+            />
+          )}
+        </button>
+      </div>
+
       <div data-pos-layout data-clarity-mask="true" className="pos-columns grid min-w-0 grid-cols-1 gap-3">
-        <div className="pos-left-col min-w-0 space-y-2.5">
+        <div className={`pos-left-col min-w-0 space-y-2.5 ${mobileTab === 'checkout' ? 'hidden md:block' : ''}`}>
           <CartTable
             lines={cart.lines}
             lastAdded={cart.lastAdded}
-            onAdd={cart.addProduct}
+            lastAddedViaKeyboard={lastAddedViaKeyboard}
+            onAdd={handleAddProduct}
+            onCreateProduct={() => setCreateProductOpen(true)}
             onUpdate={cart.updateLine}
             onRemove={cart.removeLine}
             onReorder={cart.reorderLines}
             onMove={cart.moveLine}
-            searchRef={searchRef} />
+            searchRef={searchRef}
+            editingLineKey={editingLineKey}
+            editingInitialTab={editingInitialTab}
+            onEditLine={handleEditLine}
+            errorLineKey={errorLineKey} />
           
 
           <section aria-labelledby="quick-items">
@@ -1099,7 +1258,7 @@ export function Pos() {
               <button
                 key={p.id}
                 type="button"
-                onClick={() => cart.addProduct(p)}
+                onClick={() => handleAddProduct(p)}
                 className="hisabiq-pos-quick-card group flex items-center gap-2 rounded-lg border border-border bg-card px-2 py-1.5 text-left shadow-card hover:border-teal-300 hover:bg-teal-50/40 motion-reduce:active:scale-100">
                 
                   <ProductThumb src={p.image} size={32} />
@@ -1122,16 +1281,42 @@ export function Pos() {
           </section>
         </div>
 
+        {mobileTab === 'checkout' && (
+          <div data-testid="pos-mobile-checkout-tab" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-card md:hidden">
+            <CheckoutPanel
+              {...checkoutSharedProps}
+              sheetMode
+              onBackToCart={() => setMobileTab('cart')}
+              itemCountForBack={cart.lines.length}
+              completeFeedbackState={completeFeedbackState}
+            />
+          </div>
+        )}
+
         <div className="hidden min-w-0 md:sticky md:top-16 md:block md:self-start">
           <CheckoutPanel {...checkoutSharedProps} completeFeedbackState={completeFeedbackState} />
         </div>
       </div>
 
       <PosCheckoutSheet
-        open={mobileCheckoutOpen}
-        onOpenChange={setMobileCheckoutOpen}
+        activeTab={mobileTab}
+        onGoToCheckout={() => {
+          setMobileTab('checkout');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onWarningAction={validationError ? handleWarningJump : undefined}
+        warningLabel={cartProblem?.productName ? text(`Check: ${cartProblem.productName}`, `দেখুন: ${cartProblem.productName}`) : undefined}
         lineCount={cart.lines.length}
-        {...checkoutSharedProps}
+        totals={cart.totals}
+        customer={cart.customer}
+        validationError={validationError}
+        onClear={checkoutSharedProps.onClear}
+      />
+
+      <AddProductDialog
+        open={createProductOpen}
+        onOpenChange={setCreateProductOpen}
+        onSave={handleCreateProduct}
       />
 
       {templateEditorOpen && <SaleTemplateDialog template={null} onClose={()=>setTemplateEditorOpen(false)} />}

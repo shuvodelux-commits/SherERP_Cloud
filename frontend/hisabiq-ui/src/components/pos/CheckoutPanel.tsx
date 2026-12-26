@@ -3,7 +3,7 @@ import {posMoney} from '../../utils/posCheckoutValidation';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { AlertTriangle, ChevronDown, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ChevronDown, FileClock, Plus, Trash2 } from 'lucide-react';
 import { sababDuration, sababEase } from '../../motion/sababMotion';
 import { Button } from '../Button';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
@@ -59,6 +59,12 @@ export type CheckoutPanelProps = {
   onPayments: React.Dispatch<React.SetStateAction<PosPaymentRow[]>>;
   onComplete: () => void;
   onClear: () => void;
+  onSaveDraft?: () => void;
+  draftFeedbackState?: ActionFeedbackState;
+  onWarningAction?: () => void;
+  warningActionLabel?: string;
+  onBackToCart?: () => void;
+  itemCountForBack?: number;
   paidRef: React.RefObject<HTMLInputElement>;
   completeLabel?: string;
   completeRef?: React.RefObject<HTMLButtonElement>;
@@ -67,7 +73,7 @@ export type CheckoutPanelProps = {
   availableCredit?: number;
   installment?: InstallmentTerms;
   onQuickAddCustomer?:()=>void;
-  /** When embedded inside handheld PosCheckoutSheet, omit outer card border/shadow. */
+  /** When embedded inside handheld PosCheckoutSheet / 2-tab checkout view, omit outer card border/shadow. */
   sheetMode?: boolean;
 };
 
@@ -145,6 +151,27 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <button type="button" onClick={props.onClear} className="hisabiq-pos-pressable flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
               <Trash2 className="size-3.5" /> {word("clear")}
             </button>
+          </div>
+        )}
+        {props.sheetMode && props.onBackToCart && (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="pos-checkout-back-to-cart"
+              onClick={props.onBackToCart}
+              className="hisabiq-pos-pressable inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-semibold text-primary hover:bg-teal-50"
+            >
+              <ArrowLeft className="size-3.5" />
+              {text(`Back to Cart (${props.itemCountForBack ?? totals.itemCount})`, `কার্টে ফিরুন (${props.itemCountForBack ?? totals.itemCount})`)}
+            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="text-[11px] text-ink-500">{props.invoice}</span>
+              {(props.itemCountForBack ?? totals.itemCount) > 0 && (
+                <button type="button" onClick={props.onClear} className="hisabiq-pos-pressable flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-500 hover:bg-danger-bg hover:text-danger">
+                  <Trash2 className="size-3.5" /> {word("clear")}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -388,7 +415,20 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           {text('Verified customer credit available','ক্রেতার যাচাই করা অগ্রিম জমা')}: {taka(props.availableCredit??0)}.
           {!isSherErpLiveModeActive() && <>{' '}{text('Preview only; this does not spend the credit.','শুধু প্রিভিউ; এতে জমা টাকা খরচ হবে না।')}</>}
         </p>}
-        {props.validationError&&<p role="alert" className="rounded-lg bg-danger-bg p-2 text-xs text-danger">{props.validationError}</p>}
+        {props.validationError && (props.onWarningAction ? (
+          <button
+            type="button"
+            data-testid="pos-checkout-warning-btn"
+            role="alert"
+            onClick={props.onWarningAction}
+            className="hisabiq-pos-pressable flex w-full items-center justify-between gap-2 rounded-lg bg-danger-bg p-2 text-left text-xs font-medium text-danger hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+          >
+            <span className="min-w-0 flex-1">{props.validationError}</span>
+            <span className="shrink-0 whitespace-nowrap font-semibold underline underline-offset-2">{props.warningActionLabel || text('Fix →', 'ঠিক করুন →')}</span>
+          </button>
+        ) : (
+          <p role="alert" className="rounded-lg bg-danger-bg p-2 text-xs text-danger">{props.validationError}</p>
+        ))}
 
         {dueWithoutCustomer && (
           <div className="flex items-start gap-2 rounded-lg bg-warning-bg p-2 text-xs text-warning" role="status">
@@ -403,23 +443,44 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           </div>
         )}
 
-        <Button
-          type="button"
-          data-erp-workflow-action="complete"
-          ref={props.completeRef}
-          onClick={props.onComplete}
-          feedbackState={props.completeFeedbackState}
-          workingLabel={text('Processing…','প্রক্রিয়া চলছে…')}
-          successLabel={text('Completed','সম্পন্ন')}
-          errorLabel={text('Retry','আবার চেষ্টা করুন')}
-          disabled={totals.total === 0 || dueWithoutCustomer || Boolean(props.validationError) || (props.installment?.mode==='Installment' && !customer)}
-          className="h-10 w-full gap-2 px-3 text-sm font-semibold disabled:bg-ink-100 disabled:text-ink-600 disabled:opacity-100">
-          <span data-pos-complete-copy className="flex min-w-0 flex-1 flex-wrap items-center justify-center gap-x-1.5 leading-5">
-            <span>{props.completeLabel ?? word('completeSale')}</span>
-            <span className="whitespace-nowrap">{taka(totals.total)}</span>
-          </span>
-          <kbd className="hidden shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[11px] font-medium sm:inline-block">F9</kbd>
-        </Button>
+        <div className="flex items-center gap-1.5">
+          {props.onSaveDraft && (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="pos-save-draft-btn"
+              onClick={props.onSaveDraft}
+              feedbackState={props.draftFeedbackState}
+              workingLabel={text('Saving…','রাখা হচ্ছে…')}
+              successLabel={text('Saved','রাখা হয়েছে')}
+              errorLabel={text('Retry','আবার চেষ্টা করুন')}
+              disabled={totals.itemCount === 0 || Boolean(props.validationError)}
+              className="hisabiq-pos-pressable h-10 shrink-0 gap-1 px-2.5 text-xs font-semibold"
+            >
+              <FileClock className="size-3.5" aria-hidden="true" />
+              {text('Draft','খসড়া')}
+            </Button>
+          )}
+          <div className="min-w-0 flex-1">
+            <Button
+              type="button"
+              data-erp-workflow-action="complete"
+              ref={props.completeRef}
+              onClick={props.onComplete}
+              feedbackState={props.completeFeedbackState}
+              workingLabel={text('Processing…','প্রক্রিয়া চলছে…')}
+              successLabel={text('Completed','সম্পন্ন')}
+              errorLabel={text('Retry','আবার চেষ্টা করুন')}
+              disabled={totals.total === 0 || dueWithoutCustomer || Boolean(props.validationError) || (props.installment?.mode==='Installment' && !customer)}
+              className="h-10 w-full gap-2 px-3 text-sm font-semibold disabled:bg-ink-100 disabled:text-ink-600 disabled:opacity-100">
+              <span data-pos-complete-copy className="flex min-w-0 flex-1 items-center justify-center gap-x-1 whitespace-nowrap leading-5 text-[13px]">
+                <span className="truncate">{props.completeLabel ?? word('completeSale')}</span>
+                <span className="shrink-0 tabular-nums">{taka(totals.total)}</span>
+              </span>
+              <kbd className="hidden shrink-0 rounded border border-primary-foreground/40 px-1.5 text-[11px] font-medium 2xl:inline-block">F9</kbd>
+            </Button>
+          </div>
+        </div>
       </div>
     </aside>
   );

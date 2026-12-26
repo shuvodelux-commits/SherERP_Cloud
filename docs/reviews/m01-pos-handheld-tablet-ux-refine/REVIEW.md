@@ -91,3 +91,41 @@ All motion is **compositor-only** (`transform`, `opacity`, or background-tint hi
 - `images/768-tablet-before-light.png` → `images/768-tablet-after-light.png` (non-overlapping scroll footer, stacked `Cash counter`)
 - `images/1024-split-before-light.png` → `images/1024-split-after-light.png`
 - `images/1440-desktop-before-light.png` → `images/1440-desktop-after-light.png` & `images/1440-desktop-after-dark.png` (full product titles, zero scrollbar, `Preview sale` 19px above fold)
+
+---
+
+## Follow-up Refinement — 2-Tab Handheld POS, Photo-4 Docked Tabbed Line Editor & Tile Validation Fix (`feat/m01-pos-tabbed-ux-tile-fix`)
+
+> **Owner Sign-Off Constraint:** Existing Payment UI/UX in `CheckoutPanel.tsx` (`FormSelect` method/account rows, split-payment controls, `Remaining`, `Exact`, quick-cash buttons, `[data-pos-summary-strip]`, Customer Credit hint) was kept **100% untouched** (`git diff` confirmed zero lines modified inside the payment section).
+>
+> **UI Refinement Note:** Visual inspection was executed directly against real headless Chromium Playwright screenshots across `320`, `390`, `768`, `1024`, and `1440` (Light & Dark); Impeccable plugin is not installed in this environment, so Impeccable scores are **not** claimed.
+
+### Root Causes Fixed
+1. **False Tile Validation Warning (`posCheckoutValidation.ts`)**: `validatePosCheckout` previously checked `productUnitFactor(line.product, line.unit)` for tile products priced in `Sqft`/`Box`, returning `0` and triggering a false `"Enter a positive quantity..."` alert on valid tile carts. Added `findFirstPosCheckoutProblem()` checking `tileSnapshot` / `computeTileLine` first (returning `null` for valid `Sqft`/`Box`/`Pcs` lines) and pinpointing the offending `lineKey` + `tab` (`'price' | 'unit' | 'serial'`).
+2. **Tile Duplicate Merge & Price Clobber (`usePosCart.ts`)**: `addProduct` now merges duplicate tile lines and recomputes `tileRequest`/`tileSnapshot`; `updateLine` derives tile `Sqft`/`Box`/`Pcs` rates via `deriveTileUnitPrice` and guards `resolveLotSalePrice` with `!l.product.tileSpec?.enabled`.
+3. **Tile Floating Popover Overlap (`TileQuantityControl.tsx`)**: Added `inlineOptions?: boolean` so the docked Line Editor renders `Input mode`, `Wastage`, and `Rounding` inline with zero floating popover overlap over fields.
+4. **Hung `<AnimatePresence>` Exit Overlay (`PosLineEditSheet.tsx`)**: Switching tabs inside the docked sheet and pressing `Escape` left the scrim overlay mounted over the screen due to descendant `motion`/layoutId elements blocking `AnimatePresence` exit completion. Replaced with deterministic `activeLine = line ?? renderedLine` + `sababDurationMs.modalExit` unmount timer with `pointerEvents: 'none'` immediately on close (verified in E2E Test 2: tab-switch → `Escape` → immediate `Customer & Pay` click).
+
+### UX Enhancements Delivered
+- **2-Tab Handheld Workspace (`Pos.tsx`, `PosCheckoutSheet.tsx`)**: Sticky `Cart (N)` | `Customer & Pay` tab bar at `<768px` preserves customer/payment/discount state when switching back to add items; sticky bottom Pay Bar hides on Checkout tab and exposes a clickable warning pill (`pos-mobile-warning-btn`) jumping to the exact row & editor tab.
+- **Photo-4 Docked Tabbed Line Editor (`PosLineEditSheet.tsx`)**: Compact `max-h-[64dvh]` sheet with `↑`/`↓`/`🗑`/`×` header icons and `Price & Qty` | `Unit / Tile` | `Serial & Stock` tabs (with amber dot when action is needed).
+- **Always-Visible Edit Tab Steppers & Hover Mouse-Wheel (`NumericInput.tsx`, `index.css`, `CompoundQuantityInput.tsx`, `MultiUnitQuantityInput.tsx`, `TileQuantityControl.tsx`)**: Added `alwaysShowStepper` and `wheelOnHover` (`data-always-stepper="true"`, non-passive native `wheel` listener on wrapper).
+- **Inline Bottom Search + Keyboard `Enter` Loop + Editable Mobile Qty (`CartTable.tsx`, `ProductCombobox.tsx`, `Pos.tsx`)**: Idle `Enter` focuses bottom search → `ArrowDown` + `Enter` selects (`viaKeyboard: true`) → auto-focuses Qty input (including editable `pos-mobile-qty-input` on phone) → `Enter` advances through multi-unit fields back to bottom search.
+- **`+ New` Product Trigger (`Pos.tsx`)**: Teal-outline header button + search dropdown `onCreate` reusing full `AddProductDialog` (`persistSherErpProductCreate` live + `createPreviewProduct` + auto-add to cart).
+- **Single KISS `Draft` Button (`CheckoutPanel.tsx`)**: One outline `Draft` button (`pos-save-draft-btn`) placed directly beside `Preview sale` with zero duplicate Hold button and zero `setTimeout(`.
+
+### Visual Inspection Findings & Fixes (Real Playwright Screenshots)
+| Shot | Finding | Fix Applied | Re-verified |
+|---|---|---|---|
+| `390-phone-edit-tile-light.png` | `Escape` after tab-switch hung overlay scrim; `Wastage %` `h-7` cramped steppers; `Price / Sqft` (`h-9`) misaligned with `AppSelect` (`h-10`) | Deterministic `activeLine` + `sababDurationMs.modalExit` exit (`pointerEvents: 'none'`); bumped Wastage chips & box to `h-8` / `w-14`; aligned `Price / Sqft` & fixed-unit pill to `h-10` | Clean unmount & aligned rows in `390-phone-edit-tile-light/dark.png` |
+| `390-phone-edit-price-light.png` | Tile summary button wrapped `16.00 Sqft · 1 Box 0 Pcs` onto 2 lines | Formatted with `formatTilePackLabel` (`16.00 Sqft · 1 Box`) | Single crisp line verified |
+| `390-phone-cart-light.png` | `Drafts 0` wrapped to row 2 on 390px phone | Widened compact header action breakpoint to `max-width: 639px` in `index.css` | All 4 controls fit 1 crisp row at `390px` |
+| `1440-desktop-light/dark.png` | Tile joined `Price` column clipped `৳88`/`৳68` to 1 digit and pushed `Total` past right edge | Added balanced `746px` Tile grid rule (`:has([data-tile-qty-control])`) in `index.css`, narrowed unit select `66px → 56px`, tightened `Draft` + `Preview sale` row (`2xl:inline-block` on `F9`) | Full `৳ 88` / `৳ 68` / `৳1,408` / `৳816` / `৳11,500` + single-line `Draft` & `Preview sale ৳13,724` visible with zero scrollbar |
+
+### Follow-up Verified Screenshot Set (`docs/reviews/m01-pos-handheld-tablet-ux-refine/`)
+- `320-phone-cart-light.png` (`overflowX -15` / `0px`, `0` errors)
+- `390-phone-cart-light.png` (`0` warnings, single-row header, 2-tab bar, inline bottom search)
+- `390-phone-edit-tile-light.png` & `390-phone-edit-tile-dark.png` (inline Tile options, always-visible `▲/▼` steppers, aligned `h-10` price/unit row)
+- `390-phone-checkout-tab-light.png` & `390-phone-checkout-tab-dark.png` (2-tab checkout, untouched Payment UI, zero false warning)
+- `768-tablet-light.png`, `1024-split-light.png`, `1440-desktop-light.png`, `1440-desktop-dark.png`
+

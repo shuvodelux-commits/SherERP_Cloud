@@ -53,8 +53,8 @@ test('Handheld PosLineEditSheet and PosCheckoutSheet exist and reuse real POS co
   const checkoutSheet = readUi('components/pos/PosCheckoutSheet.tsx');
   assert.match(checkoutSheet, /data-testid="pos-mobile-paybar"/);
   assert.match(checkoutSheet, /data-testid="pos-mobile-pay-cta"/);
-  assert.match(checkoutSheet, /data-testid="pos-mobile-checkout-sheet"/);
-  assert.match(checkoutSheet, /<CheckoutPanel[\s\S]*sheetMode/);
+  assert.match(checkoutSheet, /data-testid="pos-mobile-warning-btn"/);
+  assert.doesNotMatch(checkoutSheet, /<span[^>]*>\s*<AlertTriangle[\s\S]*?Check cart/);
 });
 
 test('CartTable wires handheld compact cards + smooth drag + line edit sheet while preserving desktop/tablet table', () => {
@@ -68,9 +68,17 @@ test('CartTable wires handheld compact cards + smooth drag + line edit sheet whi
   assert.match(cart, /data-testid="pos-add-row"/);
 });
 
-test('Pos.tsx wires PosCheckoutSheet on handheld and suppresses empty-cart red validation error', () => {
+test('Pos.tsx wires 2-tab handheld workspace, PosCheckoutSheet Pay Bar, + New product, and suppresses empty-cart red validation error', () => {
   const pos = readUi('pages/Pos.tsx');
   assert.match(pos, /PosCheckoutSheet/);
+  assert.match(pos, /data-testid="pos-tab-cart"/);
+  assert.match(pos, /data-testid="pos-tab-checkout"/);
+  assert.match(pos, /data-testid="pos-mobile-checkout-tab"/);
+  assert.match(pos, /data-testid="pos-new-product-btn"/);
+  assert.match(pos, /AddProductDialog/);
+  assert.match(pos, /persistSherErpProductCreate/);
+  assert.match(pos, /createPreviewProduct/);
+  assert.match(pos, /findFirstPosCheckoutProblem/);
   assert.match(pos, /cart\.lines\.length\s*===\s*0\s*\?\s*''/);
   assert.match(pos, /pb-24 md:pb-0/);
 });
@@ -151,13 +159,13 @@ test('PosLineEditSheet and PosCheckoutSheet use sababMotion tokens, semantic scr
     assert.doesNotMatch(src, /bg-ink-900\/45/);
     assert.doesNotMatch(src, /dark:bg-ink-700/);
     assert.doesNotMatch(src, /bg-black\/50/);
-    assert.match(src, /bg-\[var\(--scrim-bg\)\]/);
-    assert.match(src, /previousActive|openerRef/);
-    assert.match(src, /onCloseRef|onOpenChangeRef/);
-    assert.match(src, /event\.key === 'Tab'/);
     assert.match(src, /hisabiq-pos-pressable/);
   }
   const edit = readUi('components/pos/PosLineEditSheet.tsx');
+  assert.match(edit, /bg-\[var\(--scrim-bg\)\]/);
+  assert.match(edit, /previousActive|openerRef/);
+  assert.match(edit, /onCloseRef|onOpenChangeRef/);
+  assert.match(edit, /event\.key === 'Tab'/);
   assert.doesNotMatch(edit, /bg-blue-50|text-blue-700|border-blue-200|dark:bg-teal-950/);
   assert.match(edit, /bg-info-bg text-info/);
   assert.match(edit, /hisabiq-pos-stepper-btn/);
@@ -168,7 +176,7 @@ test('PosLineEditSheet and PosCheckoutSheet use sababMotion tokens, semantic scr
   assert.match(checkoutSheet, /var\(--shadow-rgb\)/);
 });
 
-test('CheckoutPanel adds tactile button classes, smooth Framer Motion details accordion, sheetMode header dedupe, 36px delete track, and keeps zero setTimeout', () => {
+test('CheckoutPanel adds tactile button classes, smooth Framer Motion details accordion, sheetMode header dedupe, 36px delete track, KISS Draft button, clickable warning, and keeps payment UI untouched + zero setTimeout', () => {
   const cp = readUi('components/pos/CheckoutPanel.tsx');
   assert.match(cp, /AnimatePresence/);
   assert.match(cp, /useReducedMotion/);
@@ -176,6 +184,15 @@ test('CheckoutPanel adds tactile button classes, smooth Framer Motion details ac
   assert.match(cp, /!props\.sheetMode && \(/);
   assert.match(cp, /grid-cols-\[92px_minmax\(0,1fr\)_36px\]/);
   assert.match(cp, /data-pos-payment-row=""/);
+  assert.match(cp, /data-testid="pos-save-draft-btn"/);
+  assert.match(cp, /data-testid="pos-checkout-warning-btn"/);
+  assert.match(cp, /data-testid="pos-checkout-back-to-cart"/);
+  // Keep original Payment section untouched (FormSelect method/account + exact + quick-cash + summary strip)
+  assert.match(cp, /Payment method \$\{index\+1\}/);
+  assert.match(cp, /Payment account \$\{index\+1\}/);
+  assert.match(cp, /data-pos-summary-strip=""/);
+  assert.match(cp, /word\("exact"\)/);
+  assert.match(cp, /word\("remaining"\)/);
   assert.doesNotMatch(cp, /dark:bg-ink-100\/5/);
   assert.doesNotMatch(cp, /setTimeout\s*\(/);
 });
@@ -191,18 +208,151 @@ test('buttonFeedback.css and theme.css guarantee dark-mode contrast and non-inve
   assert.doesNotMatch(bf, /rgb\(var\(--color-ink-900\)/);
 });
 
-test('Pos.tsx wires Quick Item tactile card animation, ProductCombobox tactile dismiss, and removes dark-mode teal-950/900 wash bugs', () => {
+test('Pos.tsx wires Quick Item tactile card animation, ProductCombobox tactile dismiss + viaKeyboard + onCreate, and removes dark-mode teal-950/900 wash bugs', () => {
   const pos = readUi('pages/Pos.tsx');
   assert.match(pos, /hisabiq-pos-quick-card/);
   assert.match(pos, /hisabiq-pos-quick-plus/);
   assert.match(pos, /data-pos-header-actions=""/);
   assert.doesNotMatch(pos, /dark:bg-teal-900\/20/);
   assert.match(pos, /line-clamp-2/);
+  assert.match(pos, /lastAddedViaKeyboard/);
+  assert.match(pos, /e\.key === 'Enter'/);
 
   const combo = readUi('components/pos/ProductCombobox.tsx');
   assert.match(combo, /hisabiq-pos-pressable/);
   assert.match(combo, /min-h-6/);
   assert.match(combo, /data-slot="dialog-content"/);
   assert.match(combo, /<kbd[^>]*hidden[^>]*sm:block/);
+  assert.match(combo, /viaKeyboard/);
+  assert.match(combo, /choose\(results\[active\],\s*true\)/);
 });
+
+test('validatePosCheckout and findFirstPosCheckoutProblem accept valid tile lines (Sqft/Box/Pcs) and pinpoint invalid lines', async () => {
+  const { computeTileLine } = await import('../frontend/hisabiq-ui/src/utils/tileMath.ts');
+  const validation = await import('../frontend/hisabiq-ui/src/utils/posCheckoutValidation.ts');
+  assert.equal(typeof validation.findFirstPosCheckoutProblem, 'function', 'findFirstPosCheckoutProblem must be exported');
+
+  const spec = {
+    enabled: true,
+    length: '24',
+    width: '24',
+    dimensionUnit: 'in',
+    piecesPerBox: 4,
+    boxUnitName: 'Box',
+    coveragePolicy: 'nominal',
+    defaultFulfillment: 'loose',
+    sellingPricingUnit: 'Sqft',
+    sellingSqftPrice: 85,
+    sellingSqftPricePaisa: 8500,
+  };
+  const tileProduct = {
+    id: 'tl-p1',
+    name: '24x24" Mirror Polish Floor Tile',
+    unit: 'Pcs',
+    sellPrice: 340,
+    purchasePrice: 280,
+    stock: 320,
+    minStock: 40,
+    category: 'Floor Tiles',
+    active: true,
+    tileSpec: spec,
+  };
+  const baseDraft = {
+    discount: '',
+    discountMode: 'amount',
+    payments: [{ id: 'p-1', method: 'Cash', account: 'Cash counter', amount: '1360' }],
+    total: 1360,
+    availableCredit: 0,
+  };
+
+  for (const unit of ['Sqft', 'Box', 'Pcs']) {
+    const req = { mode: 'area', requestedSqft: '16', wastagePct: '0', fulfillment: 'loose', pricingUnit: unit, unitRate: unit === 'Sqft' ? 85 : unit === 'Box' ? 1360 : 340 };
+    const snap = computeTileLine(spec, req, req.unitRate);
+    assert.ok(snap && snap.pieces === 4, `Expected valid tile snapshot for ${unit}`);
+    const issue = validation.validatePosCheckout({
+      ...baseDraft,
+      lines: [{ key: 'k-tile', product: tileProduct, qty: String(snap.pieces), secondaryQty: '', unit, price: String(req.unitRate), tileRequest: req, tileSnapshot: snap }],
+    });
+    assert.equal(issue, null, `Valid tile line priced in ${unit} must NOT fail checkout validation`);
+  }
+
+  // Invalid tile line (missing snapshot & request) returns quantity on unit tab
+  const badTile = validation.findFirstPosCheckoutProblem({
+    ...baseDraft,
+    lines: [{ key: 'k-bad-tile', product: tileProduct, qty: '0', secondaryQty: '', unit: 'Sqft', price: '85' }],
+  });
+  assert.deepEqual(badTile, { issue: 'quantity', lineKey: 'k-bad-tile', productName: tileProduct.name, tab: 'unit' });
+
+  // Standard product with qty 0 returns quantity on price tab
+  const stdProduct = { id: 'p-std', name: 'LED Bulb 12W', unit: 'Pcs', sellPrice: 220, purchasePrice: 150, stock: 20, minStock: 5, category: 'Lighting', active: true };
+  const badQty = validation.findFirstPosCheckoutProblem({
+    ...baseDraft,
+    lines: [{ key: 'k-std', product: stdProduct, qty: '0', secondaryQty: '', unit: 'Pcs', price: '220' }],
+  });
+  assert.deepEqual(badQty, { issue: 'quantity', lineKey: 'k-std', productName: 'LED Bulb 12W', tab: 'price' });
+
+  // Invalid price returns price on price tab
+  const badPrice = validation.findFirstPosCheckoutProblem({
+    ...baseDraft,
+    lines: [{ key: 'k-price', product: stdProduct, qty: '2', secondaryQty: '', unit: 'Pcs', price: 'abc' }],
+  });
+  assert.deepEqual(badPrice, { issue: 'price', lineKey: 'k-price', productName: 'LED Bulb 12W', tab: 'price' });
+});
+
+test('usePosCart merges duplicate tile products and derives tile unit prices without resolveLotSalePrice clobber', () => {
+  const hook = readUi('hooks/usePosCart.ts');
+  assert.match(hook, /l\.product\.tileSpec\?\.enabled[\s\S]*?deriveTileUnitPrice/);
+  assert.match(hook, /if\s*\(patch\.unit\s*&&\s*patch\.unit\s*!==\s*l\.unit\s*&&\s*!l\.product\.tileSpec\?\.enabled\)/);
+  assert.match(hook, /l\.product\.id\s*===\s*product\.id\s*&&\s*Boolean\(l\.product\.tileSpec\?\.enabled\)/);
+});
+
+test('NumericInput, index.css, TileQuantityControl, and quantity inputs support always-visible steppers and hover mouse wheel', () => {
+  const num = readUi('components/NumericInput.tsx');
+  assert.match(num, /alwaysShowStepper\?:\s*boolean/);
+  assert.match(num, /wheelOnHover\?:\s*boolean/);
+  assert.match(num, /data-always-stepper=/);
+  assert.match(num, /hoveredRef/);
+  assert.match(num, /addEventListener\('wheel',\s*wheel,\s*\{\s*passive:\s*false\s*\}\)/);
+
+  const css = readUi('index.css');
+  assert.match(css, /\[data-numeric-input\]\[data-always-stepper="true"\]\s*>\s*\[data-number-stepper\]/);
+
+  const tile = readUi('components/pos/TileQuantityControl.tsx');
+  assert.match(tile, /inlineOptions\?:\s*boolean/);
+  assert.match(tile, /alwaysShowStepper\?:\s*boolean/);
+  assert.match(tile, /wheelOnHover\?:\s*boolean/);
+  assert.match(tile, /NumericInput/);
+
+  const compound = readUi('components/transactions/CompoundQuantityInput.tsx');
+  assert.match(compound, /alwaysShowStepper\?:\s*boolean/);
+  assert.match(compound, /wheelOnHover\?:\s*boolean/);
+
+  const multi = readUi('components/transactions/MultiUnitQuantityInput.tsx');
+  assert.match(multi, /alwaysShowStepper\?:\s*boolean/);
+  assert.match(multi, /wheelOnHover\?:\s*boolean/);
+});
+
+test('PosLineEditSheet renders Photo-4 docked bottom tabbed editor with inline Tile options and CartTable wires editable mobile qty + editing highlight', () => {
+  const sheet = readUi('components/pos/PosLineEditSheet.tsx');
+  assert.match(sheet, /max-h-\[64dvh\]/);
+  assert.match(sheet, /initialTab\?:\s*PosEditTab/);
+  assert.match(sheet, /data-testid="pos-edit-tab-price"/);
+  assert.match(sheet, /data-testid="pos-edit-tab-unit"/);
+  assert.match(sheet, /data-testid="pos-edit-tab-serial"/);
+  assert.match(sheet, /<TileQuantityControl[\s\S]*?inlineOptions/);
+  assert.match(sheet, /alwaysShowStepper/);
+  assert.match(sheet, /wheelOnHover/);
+  assert.match(sheet, /Move item up/);
+  assert.match(sheet, /Move item down/);
+  assert.match(sheet, /key="pos-line-edit-overlay"/);
+  assert.match(sheet, /pointerEvents:\s*closing\s*\?\s*'none'/);
+
+  const cart = readUi('components/pos/CartTable.tsx');
+  assert.match(cart, /data-testid="pos-mobile-qty-input"/);
+  assert.match(cart, /data-editing=/);
+  assert.match(cart, /data-error-line=/);
+  assert.match(cart, /onCreate=\{onCreateProduct\}/);
+  assert.match(cart, /lastAddedViaKeyboard/);
+});
+
 

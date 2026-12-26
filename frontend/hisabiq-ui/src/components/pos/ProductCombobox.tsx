@@ -20,7 +20,7 @@ import { getBundleProjection } from '../../bundles/bundleProjection';
 
 export type ProductPickerMode = 'sale' | 'purchase' | 'quotation' | 'online';
 type ProductComboboxProps = {
-  onSelect: (product: Product) => void;
+  onSelect: (product: Product, meta?: { viaKeyboard?: boolean }) => void;
   products?: readonly Product[];
   mode?: ProductPickerMode;
   onCreate?: (query: string) => void;
@@ -194,9 +194,9 @@ ref)
     };
   }, [open, updatePosition, posKeyboardSafety]);
 
-  const choose = (p: Product) => {
+  const choose = (p: Product, viaKeyboard = false) => {
     if (disabled) return;
-    onSelect(p);
+    onSelect(p, { viaKeyboard });
     setQuery('');
     setActive(0);
     setOpen(false);
@@ -215,7 +215,7 @@ ref)
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (!open) return; // Never select a suggestion the user has dismissed.
-      if (results[active]) choose(results[active]);
+      if (results[active]) choose(results[active], true);
       else if (onCreate && query.trim()) {setOpen(false); onCreate(query.trim());}
     } else if (e.key === 'Escape' && open) {
       // Consume the popup dismissal before the parent dialog sees Escape.
