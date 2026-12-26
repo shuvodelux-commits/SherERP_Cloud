@@ -374,7 +374,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                         if (smoothDrag.suppressClickRef.current) return;
                         setEditingLineKey(l.key);
                       }}
-                      className="flex w-full select-none items-start justify-between gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                      className="flex min-h-6 w-full select-none items-start justify-between gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
                     >
                       <span className="line-clamp-2 text-[13px] font-semibold leading-snug text-ink">
                         {l.product.name}
@@ -395,7 +395,7 @@ export function CartTable({ lines, lastAdded, onAdd, onUpdate, onRemove, onReord
                           if (smoothDrag.suppressClickRef.current) return;
                           setEditingLineKey(l.key);
                         }}
-                        className="min-w-0 flex-1 select-none truncate rounded text-left text-[11px] text-ink-500 outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                        className="min-h-6 min-w-0 flex-1 select-none truncate rounded text-left text-[11px] text-ink-500 outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
                       >
                         ৳{formatNumber(Number(l.price) || 0, Number(l.price) % 1 ? 2 : 0)}/{unitSymbol(l.unit)}
                         {isTile && l.tileSnapshot ? ` · ${l.tileSnapshot.displaySqft} Sqft` : ''}

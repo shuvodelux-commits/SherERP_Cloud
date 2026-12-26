@@ -211,7 +211,7 @@ export function PosLineEditSheet({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-lg bg-primary/10 px-2.5 py-1 text-sm font-bold tabular-nums text-primary">
+            <span className="rounded-lg bg-teal-50 px-2.5 py-1 text-sm font-bold tabular-nums text-teal-800">
               ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
             </span>
             <button
@@ -363,7 +363,7 @@ export function PosLineEditSheet({
                 </button>
               </div>
               <div className="relative">
-                <span className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-sm font-medium text-ink-500">
+                <span className="pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2 text-base font-medium leading-none text-ink-500">
                   ৳
                 </span>
                 <NumericInput

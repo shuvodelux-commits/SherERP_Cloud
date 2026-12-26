@@ -179,10 +179,10 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             onClick={()=>setCustomerDetailsOpen(open=>!open)}
             className="hisabiq-pos-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500">
             <span className="min-w-0 flex-1">
-              <span className="block text-[12px] font-semibold leading-tight text-ink">
-                {word("invoiceCustomer")}
+              <span className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] font-semibold leading-tight text-ink">
+                <span>{word("invoiceCustomer")}</span>
+                {showHelper && <span className="font-bn text-[11px] font-normal text-ink-500">ক্রেতার তথ্য</span>}
               </span>
-              {showHelper && <span className="font-bn block text-[11px] font-normal leading-tight text-ink-500">ক্রেতার তথ্য</span>}
               {!customerDetailsOpen && <span className="mt-0.5 block truncate text-[11px] text-ink-500">
                 {customerDetails.name.trim() || (showCustomerPhone && customerDetails.phone.trim())
                   ? [customerDetails.name.trim(), showCustomerPhone ? customerDetails.phone.trim() : ''].filter(Boolean).join(' · ')
@@ -248,7 +248,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         </section>
       </div>
 
-      <div className="space-y-1.5 px-2.5 py-2">
+      <div className="space-y-1 px-2.5 py-1.5">
         <Row label={text(`Subtotal · ${totals.itemCount} items`, `পণ্যের মোট · ${totals.itemCount}টি`)} value={taka(totals.subtotal, totals.subtotal % 1 ? 2 : 0)} />
         <div className="flex items-center justify-between gap-2 text-[13px] text-ink-700">
           <span>{word("discount")}</span>
@@ -287,12 +287,12 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <AmountInWordsDisplay amount={totals.total} variant="plain" language={language} label={text('In words','কথায়')} />
       </div>
 
-      {props.installment?.mode==='Installment' && <div className="px-2.5 pt-2.5">
+      {props.installment?.mode==='Installment' && <div className="px-2.5 pt-2">
         <InstallmentTermsPanel terms={props.installment}
           invoiceTotalPaisa={Math.round(totals.total*100)}
           paidPaisa={Math.round(totals.paidNum*100)}/>
       </div>}
-      <div className="space-y-2 p-2.5">
+      <div className="space-y-1.5 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[13px] font-medium leading-tight text-ink">{word("payments")} {showHelper && <span className="font-bn text-[11px] font-normal text-ink-500">· পেমেন্ট</span>}</p>
@@ -370,7 +370,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           ))}
         </div>
 
-        <div data-pos-summary-strip="" className="grid grid-cols-3 gap-1.5 rounded-lg bg-ink-50 px-2.5 py-2 text-center">
+        <div data-pos-summary-strip="" className="grid grid-cols-3 gap-1.5 rounded-lg bg-ink-50 px-2.5 py-1.5 text-center">
           <div className="min-w-0">
             <span className="block truncate text-[11px] text-ink-500">{word("paid")}</span>
             <span className="block truncate text-xs font-semibold text-ink">{taka(totals.paidNum)}</span>
@@ -388,15 +388,15 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           {text('Verified customer credit available','ক্রেতার যাচাই করা অগ্রিম জমা')}: {taka(props.availableCredit??0)}.
           {!isSherErpLiveModeActive() && <>{' '}{text('Preview only; this does not spend the credit.','শুধু প্রিভিউ; এতে জমা টাকা খরচ হবে না।')}</>}
         </p>}
-        {props.validationError&&<p role="alert" className="rounded-lg bg-danger-bg p-2.5 text-xs text-danger">{props.validationError}</p>}
+        {props.validationError&&<p role="alert" className="rounded-lg bg-danger-bg p-2 text-xs text-danger">{props.validationError}</p>}
 
         {dueWithoutCustomer && (
-          <div className="flex items-start gap-2 rounded-lg bg-warning-bg p-2.5 text-xs text-warning" role="status">
+          <div className="flex items-start gap-2 rounded-lg bg-warning-bg p-2 text-xs text-warning" role="status">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
             <div className="min-w-0">
               <p>{text("Enter customer name + phone, or select an existing customer, to record", "বাকি রাখতে ক্রেতার নাম ও ফোন দিন অথবা আগের ক্রেতা বাছুন। বাকি টাকা:")} {taka(totals.due)} {language !== "Bangla" && "as due."}</p>
               {!customerDetailsOpen && <button type="button" onClick={()=>setCustomerDetailsOpen(true)}
-                className="mt-1.5 min-h-6 rounded-sm py-0.5 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning">
+                className="mt-1 min-h-6 rounded-sm py-0.5 font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-warning">
                 {text('Enter customer details','ক্রেতার তথ্য দিন')}
               </button>}
             </div>
