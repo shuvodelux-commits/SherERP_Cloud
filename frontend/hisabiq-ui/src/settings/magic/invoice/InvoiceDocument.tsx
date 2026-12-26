@@ -348,53 +348,65 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
     );
   } else {
     header = (
-      <header className="flex items-start justify-between gap-4">
+      <header className="flex items-start justify-between gap-4 border-b border-ink-200 pb-3.5">
         <div className="flex items-center gap-3">
           <Logo size={design === 'compact' ? 32 : 42} />
-          <div><p className={`${design === 'compact' ? 'text-sm' : 'text-lg'} font-semibold`}>{biz.name}</p>{bizInfo}</div>
+          <div><p className={`${design === 'compact' ? 'text-sm' : 'text-lg'} font-semibold text-ink`}>{biz.name}</p>{bizInfo}</div>
         </div>
-        <p style={{ color: accent }} className={design === 'modern' ? 'text-3xl font-light' : design === 'compact' ? 'text-base font-semibold' : 'text-xl font-semibold'}>{title}</p>
+        <p style={{ color: accent }} className={`shrink-0 whitespace-nowrap ${design === 'modern' ? 'text-3xl font-light' : design === 'compact' ? 'text-base font-semibold' : 'text-xl font-semibold'}`}>{title}</p>
       </header>
     );
   }
 
   return (
     <article
-      style={{ width: widths[paper], minHeight: Math.round(widths[paper] * 1.414) }}
+      style={printMode ? { width: '100%', maxWidth: '100%', minHeight: '252mm' } : { width: widths[paper], minHeight: Math.round(widths[paper] * 1.414) }}
       data-invoice-template={design}
       data-invoice-paper={paper}
-      className={`invoice-document theme-light relative flex flex-col bg-white p-8 text-[11px] text-ink ${fontCls}`}
+      className={`invoice-document theme-light relative flex flex-col bg-white text-[11px] text-ink [font-feature-settings:normal] ${printMode ? 'p-0' : 'p-8'} ${fontCls}`}
       aria-label="Invoice preview"
     >
       {design === 'modern' && paper !== 'pad' && <span aria-hidden="true" style={{ background: accent }} className="absolute inset-y-0 left-0 w-1.5" />}
       {header}
-      <div className={`flex items-start justify-between gap-4 ${design === 'compact' ? 'mt-3' : 'mt-6'}`}>
+      <div className={`flex items-start justify-between gap-4 ${design === 'compact' ? 'mt-3' : 'mt-5'}`}>
         {content.customer ? (
-          <div>
+          <div className="min-w-0">
             <p className={`text-[10px] font-semibold ${design === 'elegant' ? 'uppercase tracking-wider' : ''}`} style={{ color: design === 'classic' ? undefined : accent }}>{L('billTo')}</p>
-            <p className="font-semibold">{cust.name}</p>
+            <p className="font-semibold text-ink">{cust.name}</p>
             {inv.guardianName && <p className="text-ink-600">{inv.guardianName}</p>}
             {content.phone && inv.customer.phone && <p className="text-ink-600">{N(inv.customer.phone)}</p>}
             {content.address && cust.address && <p className="text-ink-600">{cust.address}</p>}
           </div>
         ) : <span />}
-        <div className="space-y-0.5 text-right">
-          <p className="text-ink-500">{L('invoiceNo')}: <span className="font-semibold text-ink">{N(number)}</span></p>
-          <p className="text-ink-500">{L('date')}: <span className="text-ink">{dateDisplay}</span></p>
+        <div className="shrink-0 space-y-0.5 text-right">
+          <p className="whitespace-nowrap text-ink-500">{L('invoiceNo')}: <span className="font-semibold text-ink">{N(number)}</span></p>
+          <p className="whitespace-nowrap text-ink-500">{L('date')}: <span className="font-medium text-ink">{dateDisplay}</span></p>
         </div>
       </div>
-      <table data-erp-table className={`invoice-lines w-full border-collapse ${design === 'compact' ? 'mt-3 text-[10px]' : 'mt-5 text-[11px]'}`}>
+      <table data-erp-table className={`invoice-lines w-full table-auto border-collapse ${design === 'compact' ? 'mt-3 text-[10px]' : 'mt-5 text-[11px]'}`}>
+        <colgroup>
+          <col />
+          <col className="w-[19%]" />
+          <col className="w-[19%]" />
+          <col className="w-[17%]" />
+        </colgroup>
         <thead>
           <tr style={design === 'bold' ? { background: accent, color: '#fff' } : design === 'modern' ? { color: accent } : undefined} className={headCls}>
             {(['item', 'qty', 'rate', 'amount'] as DocCopyKey[]).map((k, i) => (
-              <th key={k} className={`px-2 ${cellPad} font-semibold ${i === 0 ? 'text-left' : 'text-right'} ${bordered}`}>{L(k)}</th>
+              <th
+                key={k}
+                data-invoice-col={k}
+                className={`px-2 ${cellPad} font-semibold ${i === 0 ? 'text-left' : 'whitespace-nowrap text-right'} ${bordered}`}
+              >
+                {L(k)}
+              </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {inv.lines.map((l, i) => (
-            <tr key={`${l.sku || l.name}-${i}`} className={design === 'classic' ? 'border border-ink' : design === 'compact' ? 'border-b border-dashed border-ink-200' : 'border-b border-ink-100'}>
-              <td className={`px-2 ${cellPad} ${bordered}`}>
+            <tr key={`${l.sku || l.name}-${i}`} className={`break-inside-avoid ${design === 'classic' ? 'border border-ink' : design === 'compact' ? 'border-b border-dashed border-ink-200' : 'border-b border-ink-100'}`}>
+              <td data-invoice-col="item" className={`px-2 ${cellPad} align-top break-words leading-snug ${bordered}`}>
                 <span className="mr-1 text-ink-400">{N(i + 1)}.</span>
                 {bn ? (l.nameBn || l.name) : l.name}
                 {lang === 'mixed' && l.nameBn && (
@@ -413,7 +425,7 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
                   </div>
                 )}
               </td>
-              <td className={`px-2 text-right ${bordered}`}>
+              <td data-invoice-col="qty" className={`px-2 ${cellPad} align-top whitespace-nowrap text-right ${bordered}`}>
                 {l.tileSnapshot ? (
                   <div data-invoice-tile-qty>
                     <span className="font-medium">{l.tileSnapshot.displaySqft} Sqft</span>
@@ -425,15 +437,15 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
                   l.qtyLabel ? l.qtyLabel : `${N(l.qty)} ${bn ? (l.unitBn || l.unit) : l.unit}`
                 )}
               </td>
-              <td className={`px-2 text-right ${bordered}`}>
+              <td data-invoice-col="rate" className={`px-2 ${cellPad} align-top whitespace-nowrap text-right ${bordered}`}>
                 {l.tileSnapshot ? `${M(l.tileSnapshot.unitRate)}/${l.tileSnapshot.pricingUnit}` : M(l.rate)}
               </td>
-              <td className={`px-2 text-right ${bordered}`}>{M(lineTotal(l))}</td>
+              <td data-invoice-col="amount" className={`px-2 ${cellPad} align-top whitespace-nowrap text-right font-medium ${bordered}`}>{M(lineTotal(l))}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <div className="mt-4 flex items-start justify-between gap-6">
+      <div className="mt-4 flex break-inside-avoid items-start justify-between gap-6">
         <div className="max-w-[55%] space-y-2 text-ink-600">
           {content.amountWords && <p><span className="font-medium text-ink">{L('inWords')}:</span> {docAmountWords(total, lang)}</p>}
           {content.servedBy && inv.servedBy && <p>{L('servedBy')}: {bn ? (inv.servedByBn || inv.servedBy) : inv.servedBy}</p>}
@@ -455,11 +467,11 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
           <div className={`w-[44%] space-y-1 ${design === 'classic' ? 'border border-ink p-2' : ''}`}>{totals}</div>
         )}
       </div>
-      <div className="mt-auto pt-10">
+      <div className="mt-auto break-inside-avoid pt-10">
         {content.signatures && (
           <div className="flex justify-between gap-6 text-ink-500">
-            <span className="w-40 border-t border-ink-300 pt-1 text-center">{L('customerSign')}</span>
-            <span className="w-40 border-t border-ink-300 pt-1 text-center">{L('authorizedSign')}</span>
+            <span className="min-w-[200px] whitespace-nowrap border-t border-ink-300 pt-1 text-center">{L('customerSign')}</span>
+            <span className="min-w-[200px] whitespace-nowrap border-t border-ink-300 pt-1 text-center">{L('authorizedSign')}</span>
           </div>
         )}
         {content.terms && <p className="mt-4 text-center text-[10px] text-ink-500">{termsLine}</p>}
@@ -472,8 +484,8 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
 function Row({ label, value, strong, danger, accent }: { label: React.ReactNode; value: string; strong?: boolean; danger?: boolean; accent?: string }) {
   return (
     <div className={`flex items-center justify-between gap-3 ${strong ? 'border-t border-ink-200 pt-1 text-[1.12em] font-semibold' : 'text-ink-600'} ${danger ? 'font-medium text-danger' : ''}`}>
-      <span>{label}</span>
-      <span style={accent ? { color: accent } : undefined}>{value}</span>
+      <span className="min-w-0">{label}</span>
+      <span className="shrink-0 whitespace-nowrap" style={accent ? { color: accent } : undefined}>{value}</span>
     </div>
   );
 }

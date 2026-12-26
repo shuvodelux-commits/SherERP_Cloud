@@ -324,13 +324,13 @@ ref)
                     {(!localizeMetadata||language!=='English') && p.nameBn && <><span className="font-bn">{p.nameBn}</span> · </>}{p.category}
                   </p>
                 </div>
-                <div className="text-right">
-                  <p className="text-[13px] font-medium text-ink">
+                <div className="max-w-[46%] shrink-0 text-right">
+                  <p className="truncate text-[13px] font-medium text-ink">
                     {mode !== 'purchase' && activeOffer && <span className="mr-1 text-[11px] font-normal text-ink-400 line-through">{taka(normalPrice)}</span>}
                     {taka(effectivePrice, effectivePrice % 1 ? 2 : 0)}
                     <span className="font-normal text-ink-400">/{unitSymbol(displayUnit)}</span>
                   </p>
-                  <p className={`text-[11px] ${sellableStatus === 'low' || sellableStatus === 'out' ? 'text-danger' : 'text-ink-500'}`}>
+                  <p className={`truncate text-[11px] ${sellableStatus === 'low' || sellableStatus === 'out' ? 'text-danger' : 'text-ink-500'}`}>
                     {p.kind === 'Bundle'
                       ? metadata('Package · '+bundleAvailable+' Set available','প্যাকেজ · '+bundleAvailable+' Set পাওয়া যায়')
                       : p.kind === 'Service'

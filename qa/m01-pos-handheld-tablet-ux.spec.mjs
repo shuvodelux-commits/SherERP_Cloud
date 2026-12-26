@@ -446,3 +446,134 @@ test('Keyboard Enter/Escape focus restore, Dark mode parity across 320/390/768/1
     }
   }
 });
+
+test('2-line info-rich mobile cart (stock, zero Bangla name), HisabIQ underline tabs, compact 2-row Sale Complete modal with scaled A4 invoice, and unified Desktop/Tablet drag', async () => {
+  // 1. Tiles 390px phone: 2-line compact row with stock + no Bangla name + HisabIQ underline tabs + Sale Complete modal
+  const phone = await openPos({ width: 390, height: 844 }, { hasTouch: true, category: 'tiles' });
+  try {
+    await phone.page.locator('.pos-quick-grid button').nth(0).click();
+    await phone.page.locator('.pos-quick-grid button').nth(1).click();
+    await phone.page.waitForFunction(() => document.querySelectorAll('[data-testid="pos-mobile-cart-row"]').length >= 2);
+
+    const rowAudit = await phone.page.evaluate(() => {
+      const row = document.querySelector('[data-testid="pos-mobile-cart-row"]');
+      const stock = row?.querySelector('[data-pos-mobile-stock]');
+      const title = row?.querySelector('[data-pos-mobile-row-edit]');
+      const meta = row?.querySelector('[data-pos-mobile-row-meta]');
+      const mainTabIndicator = document.querySelector('[data-testid="pos-mobile-tabs"] [data-motion-tab-indicator]');
+      return {
+        stockText: stock?.textContent?.trim() || '',
+        hasBanglaInRow: /[\u0980-\u09F2\u09F4-\u09FF]/.test((title?.textContent || '') + (meta?.textContent || '')),
+        rowHeight: row ? Math.round(row.getBoundingClientRect().height) : 999,
+        mainTabIndicatorH: mainTabIndicator ? Math.round(mainTabIndicator.getBoundingClientRect().height) : 0,
+      };
+    });
+    assert.ok(rowAudit.stockText.length > 0, `Mobile cart row must display stock badge: ${JSON.stringify(rowAudit)}`);
+    assert.equal(rowAudit.hasBanglaInRow, false, `Mobile cart row must omit Bangla name: ${JSON.stringify(rowAudit)}`);
+    assert.ok(rowAudit.rowHeight <= 86, `Expected compact 2-line row height <=86px, got ${rowAudit.rowHeight}px`);
+    assert.equal(rowAudit.mainTabIndicatorH, 2, `Expected 2px HisabIQ tab underline indicator, got ${rowAudit.mainTabIndicatorH}px`);
+
+    // Check HisabIQ 2px underline indicator inside PosLineEditSheet
+    await phone.page.locator('[data-testid="pos-mobile-cart-row"] [data-pos-mobile-row-edit]').first().click();
+    await phone.page.waitForSelector('[data-testid="pos-line-edit-sheet"] [data-motion-tab-indicator]');
+    const editIndicatorH = await phone.page.evaluate(() => {
+      const ind = document.querySelector('[data-testid="pos-line-edit-sheet"] [data-motion-tab-indicator]');
+      return ind ? Math.round(ind.getBoundingClientRect().height) : 0;
+    });
+    assert.equal(editIndicatorH, 2, `Expected 2px underline indicator inside PosLineEditSheet, got ${editIndicatorH}px`);
+    await phone.page.keyboard.press('Escape');
+    await phone.page.waitForFunction(() => !document.querySelector('[data-testid="pos-line-edit-sheet"]'));
+
+    // Complete preview sale -> verify 2-row compact buttons, scaled A4 preview, populated Date, nowrap numeric cols & single-line signatures
+    await phone.page.locator('[data-testid="pos-tab-checkout"]').click();
+    await phone.page.waitForSelector('[data-testid="pos-mobile-checkout-tab"] [data-erp-workflow-action="complete"]');
+    const exactBtn = phone.page.locator('[data-testid="pos-mobile-checkout-tab"] button').filter({ hasText: /Exact|Full|সমান|পুরো/i }).first();
+    if (await exactBtn.count()) await exactBtn.click();
+    await phone.page.locator('[data-testid="pos-mobile-checkout-tab"] [data-erp-workflow-action="complete"]').click();
+    const reviewConfirm = phone.page.locator('[role="dialog"] button').filter({ hasText: /Confirm sale/i });
+    if (await reviewConfirm.count()) {
+      await reviewConfirm.first().click();
+    }
+    await phone.page.waitForSelector('[data-testid="pos-completed-actions"]');
+    await phone.page.waitForTimeout(180);
+
+    const modalAudit = await phone.page.evaluate(() => {
+      const printRow = document.querySelector('[data-testid="pos-completed-print-row"]');
+      const printBtns = [...(printRow?.querySelectorAll('button') || [])].map((b) => {
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent?.trim(), y: Math.round(r.y), h: Math.round(r.height) };
+      });
+      const wfRow = document.querySelector('[data-testid="pos-completed-workflow-row"]');
+      const wfBtns = [...(wfRow?.querySelectorAll('button') || [])].map((b) => {
+        const r = b.getBoundingClientRect();
+        return { text: b.textContent?.trim(), y: Math.round(r.y), h: Math.round(r.height) };
+      });
+      const scrollRegion = document.querySelector('[aria-label="Sale receipt preview"]');
+      const article = document.querySelector('.invoice-document');
+      const dateText = article?.textContent?.match(/Date[^:]*:\s*([^\n]+?)(?:\s{2,}|Item|$)/)?.[1]?.trim() || '';
+      const numericWrapped = [...(article?.querySelectorAll('td[data-invoice-col="rate"], td[data-invoice-col="amount"]') || [])].filter((td) => {
+        const cs = getComputedStyle(td);
+        return cs.whiteSpace !== 'nowrap';
+      }).length;
+      const sigSpans = [...(article?.querySelectorAll('span') || [])].filter((s) => /Authorized signature|Customer signature/i.test(s.textContent || ''));
+      const sigAllNowrap = sigSpans.every((s) => getComputedStyle(s).whiteSpace === 'nowrap');
+      return {
+        printBtns,
+        wfBtns,
+        previewOverflowX: scrollRegion ? scrollRegion.scrollWidth - scrollRegion.clientWidth : 999,
+        dateText,
+        hasPaperA4: article?.getAttribute('data-invoice-paper') === 'a4',
+        numericWrapped,
+        sigCount: sigSpans.length,
+        sigAllNowrap,
+        pageOverflowX: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    assert.ok(modalAudit.printBtns.length === 3, `Expected 3 print buttons on Row 1: ${JSON.stringify(modalAudit.printBtns)}`);
+    assert.ok(
+      modalAudit.printBtns.every((b) => Math.abs(b.y - modalAudit.printBtns[0].y) <= 4),
+      `Print buttons must share Row 1: ${JSON.stringify(modalAudit.printBtns)}`,
+    );
+    assert.ok(modalAudit.wfBtns.length >= 2, `Expected >=2 workflow buttons on Row 2: ${JSON.stringify(modalAudit.wfBtns)}`);
+    assert.ok(
+      Math.abs(modalAudit.wfBtns[0].y - modalAudit.wfBtns[1].y) <= 4,
+      `New sale & Return must share Row 2: ${JSON.stringify(modalAudit.wfBtns)}`,
+    );
+    assert.ok(modalAudit.previewOverflowX <= 2, `Scaled A4 preview must not overflow horizontally: ${modalAudit.previewOverflowX}px`);
+    assert.ok(modalAudit.pageOverflowX <= 1, `Phone modal overflow: ${modalAudit.pageOverflowX}px`);
+    assert.ok(modalAudit.hasPaperA4, 'Default invoice preview should be A4');
+    assert.ok(modalAudit.dateText.length > 0, 'A4 invoice Date must be populated (not blank)');
+    assert.equal(modalAudit.numericWrapped, 0, 'A4 Rate and Amount cells must use white-space: nowrap');
+    assert.ok(modalAudit.sigCount >= 2 && modalAudit.sigAllNowrap, `Signatures must be nowrap: ${JSON.stringify(modalAudit)}`);
+    assert.deepEqual(phone.errors, []);
+  } finally {
+    await phone.context.close();
+  }
+
+  // 2. Desktop 1440px: unified useSmoothCartDrag grip drag activates data-dragging="true" and reorders rows
+  const desktop = await openPos({ width: 1440, height: 900 }, { hasTouch: false, category: 'tiles' });
+  try {
+    await desktop.page.locator('.pos-quick-grid button').nth(0).click();
+    await desktop.page.locator('.pos-quick-grid button').nth(1).click();
+    await desktop.page.waitForFunction(() => document.querySelectorAll('[data-testid="pos-cart-row"]').length >= 2);
+    const firstKeyBefore = await desktop.page.locator('[data-testid="pos-cart-row"]').first().getAttribute('data-line-key');
+    const secondRect = await desktop.page.locator('[data-testid="pos-cart-row"]').nth(1).boundingBox();
+    const gripRect = await desktop.page.locator('[data-testid="pos-cart-row"] [data-testid="pos-drag-handle"]').first().boundingBox();
+    assert.ok(secondRect && gripRect);
+
+    await desktop.page.mouse.move(gripRect.x + gripRect.width / 2, gripRect.y + gripRect.height / 2);
+    await desktop.page.mouse.down();
+    await desktop.page.mouse.move(gripRect.x + gripRect.width / 2, secondRect.y + secondRect.height * 0.75, { steps: 6 });
+    await desktop.page.waitForTimeout(80);
+    const draggingAttr = await desktop.page.locator('[data-testid="pos-cart-row"]').first().getAttribute('data-dragging');
+    assert.equal(draggingAttr, 'true', 'Desktop drag handle must activate unified data-dragging="true" card');
+    await desktop.page.mouse.up();
+    await desktop.page.waitForTimeout(80);
+    const firstKeyAfter = await desktop.page.locator('[data-testid="pos-cart-row"]').first().getAttribute('data-line-key');
+    assert.notEqual(firstKeyBefore, firstKeyAfter, 'Desktop unified drag must reorder cart rows');
+    assert.deepEqual(desktop.errors, []);
+  } finally {
+    await desktop.context.close();
+  }
+});
+

@@ -129,3 +129,37 @@ All motion is **compositor-only** (`transform`, `opacity`, or background-tint hi
 - `390-phone-checkout-tab-light.png` & `390-phone-checkout-tab-dark.png` (2-tab checkout, untouched Payment UI, zero false warning)
 - `768-tablet-light.png`, `1024-split-light.png`, `1440-desktop-light.png`, `1440-desktop-dark.png`
 
+---
+
+## Round 2 Refinement — 2-Line Info-Rich Mobile Cart, Unified Hold & Rearrange, HisabIQ Underline Tabs, Compact 2-Row Sale Complete Modal & A4 Print Fix (`feat/m01-pos-cart-rich-drag-tabs-a4-print`)
+
+> **Owner Sign-Off Constraints:**
+> - `CheckoutPanel.tsx` Payment UI/UX stayed **100% untouched** (`git diff` empty).
+> - `documents/profile.ts` (`invoicePageCss`) stayed **100% untouched** (`git diff` empty).
+> - **UI Refinement Note:** Verified via real headless Chromium Playwright screenshots across `320`, `390`, `768`, `1024`, `1440` (Light & Dark) plus isolated A4 print preview; external Impeccable plugin is not installed in this environment, so Impeccable scores are **not** claimed.
+
+### Changes Delivered
+- **2-Line Info-Rich Mobile Cart (`CartTable.tsx`)**: Removed `min-h-6` dead vertical gap and omitted Bangla product names on phone rows (`rowHeight: 68px`), displaying semantic live stock pill (`data-pos-mobile-stock=""`) + unit rate & tile/category metadata beside compact qty controls.
+- **Unified Hold & Rearrange (`useSmoothCartDrag.ts`, `CartTable.tsx`)**: Replaced desktop `<Reorder.Group>` / `SortableCartRow` with the same bounded, snappy `useSmoothCartDrag` engine (`minDy`/`maxDy` clamping, `scale(1.006)`, `0.65`/`0.35` swap threshold, sibling opacity softening `0.84`) and inset teal ring highlight (`ring-2 ring-inset ring-teal-500`) across mobile, tablet, and desktop.
+- **HisabIQ 2px Sliding Underline Tabs (`Pos.tsx`, `PosLineEditSheet.tsx`)**: Switched BOTH the main handheld `Cart` / `Customer & Pay` bar and `PosLineEditSheet` tabs to `MotionTabList` + `MotionTabIndicator` (`2px` teal underline measured in Playwright).
+- **Compact 2-Row Sale Complete Modal + Scaled A4 Preview (`Pos.tsx`, `ScaledDocumentPreview.tsx`)**: Added `ResizeObserver`-based proportional `ScaledDocumentPreview` (zero horizontal clipping on phone) and rearranged footer into Row 1 `[Print (A4)] [80mm] [58mm]` + Row 2 `[+ New sale] [↩ Return] [SMS]`.
+- **A4 Invoice Print PDF Fixes (`ReceiptPreview.tsx`, `documents/InvoiceDocument.tsx`, `settings/magic/invoice/InvoiceDocument.tsx`, `printReceipt.tsx`)**: Populated `dateTime` fallback (`currentReceiptDateTime`), full `100%` width in `printMode`, crisp brand header divider, `<colgroup>` + `data-invoice-col` `whitespace-nowrap` numeric columns, `break-inside-avoid` rows/totals/signatures, single-line `min-w-[200px] whitespace-nowrap` signatures, and removed `overflow-wrap:anywhere` from shared A4/Pad print CSS (kept inside `buildThermalInkCss` for 58mm/80mm only).
+- **ProductCombobox Narrow-Phone Safety (`ProductCombobox.tsx`)**: Added `max-w-[46%] shrink-0` and `truncate` on right price/stock column.
+
+### Visual Inspection Findings & Fixes (Real Playwright Screenshots)
+| Shot | Finding | Fix Applied | Re-verified |
+|---|---|---|---|
+| `r2-08-phone-320-light-cart.png` | Long stock pill (`Stock: 80 Box · 1280.00 Sqft`) collided slightly with `1 Box` button at `320px` | Changed `data-pos-mobile-row-meta` to `flex-col items-start overflow-hidden` + `max-w-full truncate` on stock pill and detail line | Clean truncation with zero overlap in `r2-08-phone-320-light-cart.png` |
+| `r2-04-phone-390-light-sale-complete-modal.png` | `Paid · Cash (Cash counter)` split `৳` across 2 lines in `595px` A4 preview totals | Added `min-w-0` to label and `shrink-0 whitespace-nowrap` to value inside `InvoiceDocument.tsx` `Row()` | Single-line `৳ 13,724.00` / `৳ 2,224.00` verified |
+| `r2-04` / `r2-07` (`390px` Sale Complete) | `Payment Receipt SMS` wrapped onto an orphan 3rd footer row | Shortened visible label to `SMS` (preserving full `aria-label` & `title`) and tightened `min-w-[90px] flex-1 px-2.5` on `New sale` / `Return` | Strictly 2 crisp footer rows in Light & Dark |
+
+### Build & Test Verification
+- **Unit/Contract:** `69/69` passing across 10 suites (including `m01-pos-handheld-tablet-ux`, `m01-thermal-print-css`, `m03-hisabiq-branded-print-engine`, `m01-sms-alerts-reminders-ui`, `hisabiq-design-system`).
+- **Builds & Guards:** `build:hisabiq-ui` (`e13938b6031e`, 108 assets), `build:hisabiq-demo` (`8fb1fcfad323`, 114 assets), `verify:source` (`84/84`), `docs:check` OK.
+- **Playwright E2E:** `6/6` passing (`qa/m01-pos-handheld-tablet-ux.spec.mjs`).
+
+### Attached Round 2 Screenshots (`docs/reviews/m01-pos-handheld-tablet-ux-refine/`)
+- `r2-01-phone-390-light-cart-tabs.png`, `r2-06-phone-390-dark-cart-tabs.png`, `r2-08-phone-320-light-cart.png`
+- `r2-02-phone-390-light-edit-sheet-tabs.png`, `r2-03-phone-390-light-drag-active.png`
+- `r2-04-phone-390-light-sale-complete-modal.png`, `r2-05-a4-invoice-print-preview.png`
+- `r2-11-desktop-1440-light-drag-active.png`

@@ -4,7 +4,7 @@ import {AppSelect} from '../AppSelect';
 import {AnimatedSegmentedSwitch} from '../layout/AnimatedSegmentedSwitch';
 import {productUnitFactor} from '../../utils/unitChain';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, Reorder, useDragControls, useReducedMotion } from 'framer-motion';
+import { useReducedMotion } from 'framer-motion';
 import { AlertTriangle, Eye, GripVertical, Minus, Plus, ScanLine, SlidersHorizontal, X } from 'lucide-react';
 import { ProductCombobox } from './ProductCombobox';
 import { TileQuantityControl } from './TileQuantityControl';
@@ -18,7 +18,7 @@ import { PosLineEditSheet, type BundleComponentRowInfo } from './PosLineEditShee
 import { useSmoothCartDrag } from '../../hooks/useSmoothCartDrag';
 import type { CartLine } from '../../hooks/usePosCart';
 import type { Product } from '../../types/erp';
-import { formatStock, unitsFor } from '../../utils/units';
+import { formatStock, stockStatus, unitsFor } from '../../utils/units';
 import { formatNumber, taka } from '../../utils/currency';
 import { normalizeCompoundQuantity } from '../../utils/posQuantity';
 import { stockLots } from '../../data/productInventory';
@@ -35,7 +35,6 @@ import { priceBundleComponents } from '../../bundles/bundlePricing';
 import { expandCartStockDemand } from '../../bundles/bundleCart';
 import {planComponentFulfillment,maxAffordableBundleSets,componentSourceKey} from '../../bundles/bundleFulfillment';
 import {resolveLotSalePrice} from '../../utils/lotSellingPrice';
-import { sababDuration } from '../../motion/sababMotion';
 import type { PosEditTab } from '../../utils/posCheckoutValidation';
 
 type CartTableProps = {
@@ -61,63 +60,7 @@ const tileGrid = 'grid min-w-0 grid-cols-[40px_minmax(180px,1fr)_224px_92px_142p
 const cellInput =
 'h-9 w-full rounded-md border border-transparent bg-transparent px-2 text-right text-sm text-ink hover:border-border focus:border-teal-500 focus:bg-card focus:outline-none focus:ring-2 focus:ring-teal-500/20';
 
-/** Drag only from the handle, leaving numeric inputs and product actions fully interactive. */
-function SortableCartRow({
-  line, index, count, justAdded, onMove, rowGrid, children
-}: {
-  line: CartLine;
-  index: number;
-  count: number;
-  justAdded: boolean;
-  onMove: (key: string, delta: number) => void;
-  rowGrid: string;
-  children: React.ReactNode;
-}) {
-  const controls = useDragControls();
-  const reduceMotion=useReducedMotion();
-  const {text}=useUiCopy();
-  return (
-    <Reorder.Item
-      as="div"
-      value={line.key}
-      dragControls={controls}
-      dragListener={false}
-      dragMomentum={false}
-      data-testid="pos-cart-row" data-cart-row="sale" data-compound={productUnitFactor(line.product,line.unit)>1}
-      data-line-key={line.key}
-      data-pos-just-added={justAdded ? 'true' : undefined}
-      className={`${rowGrid} relative bg-card px-3.5 py-1.5`}
-      initial={reduceMotion ? false : { opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={reduceMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
-      transition={{ duration: reduceMotion ? 0 : sababDuration.normal, layout: {duration: reduceMotion ? 0 : sababDuration.normal} }}
-      data-cart-motion={reduceMotion ? 'reduced' : 'normal'}
-      whileDrag={{ zIndex: 20, boxShadow: '0 4px 16px rgb(var(--shadow-rgb) / 0.16)' }}
-    >
-      <div className="flex items-center justify-start gap-0.5">
-        <span className="min-w-[16px] text-left text-xs font-medium tabular-nums text-ink-400">{index + 1}.</span>
-        <button
-          type="button"
-          data-testid="pos-drag-handle"
-          aria-label={text(`Reorder ${line.product.name}, position ${index + 1} of ${count}`,`${line.product.name} এর ক্রম বদলান, ${count}টির মধ্যে ${index+1}`)}
-          aria-keyshortcuts="ArrowUp ArrowDown"
-          title={text('Drag to reorder · use ↑/↓ keys','টেনে ক্রম বদলান · ↑/↓ ব্যবহার করুন')}
-          onPointerDown={(event) => controls.start(event)}
-          onKeyDown={(event) => {
-            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-            event.preventDefault();
-            event.stopPropagation();
-            onMove(line.key, event.key === 'ArrowUp' ? -1 : 1);
-          }}
-          className="hisabiq-pos-pressable flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-ink-400 hover:bg-ink-50 hover:text-teal-700 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500 motion-reduce:active:scale-100"
-        >
-          <GripVertical className="size-4" aria-hidden="true" />
-        </button>
-      </div>
-      {children}
-    </Reorder.Item>
-  );
-}
+
 
 export function CartTable({
   lines,
@@ -358,6 +301,34 @@ export function CartTable({
                 ? `${l.qty} ${unitSymbol(l.unit)} + ${l.secondaryQty} ${unitSymbol(l.product.unit)}`
                 : `${l.qty} ${unitSymbol(l.unit)}`;
 
+            const recipe = l.product.kind === 'Bundle' && l.bundleRevision ? getBundleVersion(l.product.id, l.bundleRevision) : undefined;
+            const bundleAvailable = recipe ? getBundleProjection(recipe, catalog, availableStockLots()).availableSets : 0;
+            const status = stockStatus(l.product);
+            const sellableStock = l.product.expiry?.enabled ? productStockBreakdown(l.product, stockLots).sellable : l.product.stock;
+            const stockTone =
+              l.product.kind === 'Service'
+                ? 'bg-ink-100 text-ink-600'
+                : l.product.kind === 'Bundle'
+                  ? bundleAvailable <= 0
+                    ? 'bg-danger-bg text-danger'
+                    : 'bg-teal-50 text-teal-700'
+                  : (l.product.expiry?.enabled ? sellableStock <= 0 : status === 'out') || shortage > 0
+                    ? 'bg-danger-bg text-danger'
+                    : (l.product.expiry?.enabled ? sellableStock <= l.product.minStock : status === 'low')
+                      ? 'bg-warning-bg text-warning'
+                      : 'bg-success-bg text-success';
+            const stockLabel =
+              l.product.kind === 'Service'
+                ? word('service')
+                : l.product.kind === 'Bundle'
+                  ? `${bundleAvailable} Set`
+                  : l.product.expiry?.enabled
+                    ? `${word('sellable')}: ${formatStock({ ...l.product, stock: sellableStock })}`
+                    : `${word('stock')}: ${formatStock(l.product)}`;
+            const detailPart = isTile && l.tileSnapshot
+              ? `${l.tileSnapshot.displaySqft} Sqft · ${l.tileSnapshot.length}×${l.tileSnapshot.width}${l.tileSnapshot.dimensionUnit === 'in' ? '"' : ''}`
+              : l.product.category || (l.product.sku ?? '');
+
             return (
               <div
                 key={l.key}
@@ -369,9 +340,9 @@ export function CartTable({
                 data-error-line={errorLineKey === l.key ? 'true' : undefined}
                 data-pos-just-added={lastAdded === l.key ? 'true' : undefined}
                 onPointerDown={(e) => smoothDrag.startHoldDrag(l.key, e)}
-                className={`relative select-none px-2.5 py-2.5 transition-shadow ${
+                className={`relative select-none px-2.5 py-2 transition-shadow ${
                   isDragging
-                    ? 'rounded-xl bg-card ring-2 ring-teal-500 shadow-lg'
+                    ? 'rounded-xl bg-card ring-2 ring-inset ring-teal-500 shadow-[0_8px_24px_rgb(var(--shadow-rgb)/0.16)]'
                     : editingLineKey === l.key
                       ? 'bg-teal-50/50 ring-1 ring-inset ring-teal-500'
                       : errorLineKey === l.key
@@ -379,7 +350,7 @@ export function CartTable({
                         : 'bg-card active:bg-ink-50/70'
                 }`}
               >
-                <div className="flex items-start gap-2">
+                <div className="flex items-start gap-1.5">
                   {/* Row number + immediate grip drag handle */}
                   <button
                     type="button"
@@ -395,13 +366,17 @@ export function CartTable({
                       e.stopPropagation();
                       onMove(l.key, e.key === 'ArrowUp' ? -1 : 1);
                     }}
-                    className="hisabiq-pos-pressable mt-0.5 flex h-8 shrink-0 cursor-grab touch-none items-center gap-0.5 rounded-md px-1 text-ink-400 hover:bg-ink-100 hover:text-teal-700 active:cursor-grabbing motion-reduce:active:scale-100"
+                    className={`hisabiq-pos-pressable mt-0.5 flex h-8 shrink-0 cursor-grab touch-none items-center gap-0.5 rounded-md px-1 active:cursor-grabbing motion-reduce:active:scale-100 ${
+                      isDragging
+                        ? 'bg-teal-50 text-teal-700'
+                        : 'text-ink-400 hover:bg-ink-100 hover:text-teal-700'
+                    }`}
                   >
                     <span className="min-w-[14px] text-left text-[11px] font-semibold tabular-nums">{i + 1}</span>
                     <GripVertical className="size-3.5" aria-hidden="true" />
                   </button>
 
-                  {/* Product title, subtitle, and badges */}
+                  {/* Compact 2-line info-rich product identity & controls (no Bangla name on phone row) */}
                   <div className="min-w-0 flex-1">
                     <button
                       type="button"
@@ -412,14 +387,14 @@ export function CartTable({
                         if (smoothDrag.suppressClickRef.current) return;
                         setEditingLine(l.key);
                       }}
-                      className="flex min-h-6 w-full select-none items-start justify-between gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                      className="flex w-full select-none items-center justify-between gap-2 rounded-md text-left leading-tight outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
                     >
-                      <span className="line-clamp-2 text-[13px] font-semibold leading-snug text-ink">
+                      <span className="truncate text-[13px] font-semibold leading-tight text-ink">
                         {l.product.name}
                       </span>
                       <span
                         data-pos-line-total=""
-                        className="shrink-0 text-sm font-bold tabular-nums text-ink"
+                        className="shrink-0 text-[13.5px] font-bold tabular-nums text-ink"
                       >
                         ৳{formatNumber(lineTotal, lineTotal % 1 ? 2 : 0)}
                       </span>
@@ -429,14 +404,23 @@ export function CartTable({
                       <button
                         type="button"
                         data-hold-drag-ok=""
+                        data-pos-mobile-row-meta=""
                         onClick={() => {
                           if (smoothDrag.suppressClickRef.current) return;
                           setEditingLine(l.key);
                         }}
-                        className="min-h-6 min-w-0 flex-1 select-none truncate rounded text-left text-[11px] text-ink-500 outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                        className="flex min-w-0 flex-1 select-none flex-col items-start gap-0.5 overflow-hidden rounded text-left text-[11px] leading-tight text-ink-500 outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
                       >
-                        ৳{formatNumber(Number(l.price) || 0, Number(l.price) % 1 ? 2 : 0)}/{unitSymbol(l.unit)}
-                        {isTile && l.tileSnapshot ? ` · ${l.tileSnapshot.displaySqft} Sqft` : ''}
+                        <span
+                          data-pos-mobile-stock=""
+                          className={`inline-block max-w-full truncate rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-none ${stockTone}`}
+                        >
+                          {stockLabel}
+                        </span>
+                        <span className="block max-w-full truncate tabular-nums">
+                          ৳{formatNumber(Number(l.price) || 0, Number(l.price) % 1 ? 2 : 0)}/{unitSymbol(l.unit)}
+                          {detailPart ? ` · ${detailPart}` : ''}
+                        </span>
                       </button>
 
                       {/* Inline compact stepper for standard products; tap-to-edit pill for tiles/multi-unit */}
@@ -588,13 +572,12 @@ export function CartTable({
       </div>
 
       <div data-testid="pos-cart">
-        <Reorder.Group as="div" axis="y" values={lines.map((line) => line.key)} onReorder={onReorder}
-          className="divide-y divide-border">
-          <AnimatePresence initial={false}>
+        <div className="divide-y divide-border">
           {lines.map((l, i) => {
             const factor = productUnitFactor(l.product,l.unit)||1;
             const baseQty = saleLineBaseQty(l);
             const lineTotal = saleLineTotal(l);
+            const isDragging = smoothDrag.draggingKey === l.key;
             const lotPrice = l.product.kind !== 'Service' && l.product.kind !== 'Bundle'
               ? resolveLotSalePrice(l.product, l.unit, saleLineBaseQty(l), availableStockLots())
               : null;
@@ -608,8 +591,46 @@ export function CartTable({
             const invalidSets=l.product.kind==='Bundle'&&(!/^[1-9]\d*$/.test(l.qty.trim())||l.unit!=='Set'||Boolean(l.secondaryQty.trim()));
             const staleRecipe=l.product.kind==='Bundle'&&(!recipe||getBundleVersion(l.product.id)?.revision!==l.bundleRevision);
             return (
-              <SortableCartRow key={l.key} line={l} index={i} count={lines.length} justAdded={lastAdded === l.key} onMove={onMove} rowGrid={activeGrid}>
-                <div className="flex min-w-0 items-center gap-2">
+              <div
+                key={l.key}
+                ref={(node) => smoothDrag.registerRow(l.key, node)}
+                data-testid="pos-cart-row"
+                data-cart-row="sale"
+                data-compound={factor > 1}
+                data-line-key={l.key}
+                data-dragging={isDragging ? 'true' : 'false'}
+                data-pos-just-added={lastAdded === l.key ? 'true' : undefined}
+                data-cart-motion={reduceMotion ? 'reduced' : 'normal'}
+                onPointerDown={(e) => smoothDrag.startHoldDrag(l.key, e)}
+                className={`${activeGrid} relative px-3.5 py-1.5 transition-shadow ${
+                  isDragging
+                    ? 'rounded-xl bg-card ring-2 ring-inset ring-teal-500 shadow-[0_8px_24px_rgb(var(--shadow-rgb)/0.16)]'
+                    : 'bg-card'
+                }`}
+              >
+                <div className={`flex items-center justify-start gap-0.5 ${isDragging ? 'rounded-md bg-teal-50 px-0.5 text-teal-700' : ''}`}>
+                  <span className="min-w-[16px] text-left text-xs font-medium tabular-nums text-ink-400">{i + 1}.</span>
+                  <button
+                    type="button"
+                    data-testid="pos-drag-handle"
+                    aria-label={text(`Reorder ${l.product.name}, position ${i + 1} of ${lines.length}`,`${l.product.name} এর ক্রম বদলান, ${lines.length}টির মধ্যে ${i+1}`)}
+                    aria-keyshortcuts="ArrowUp ArrowDown"
+                    title={text('Drag to reorder · use ↑/↓ keys','টেনে ক্রম বদলান · ↑/↓ ব্যবহার করুন')}
+                    onPointerDown={(e) => smoothDrag.startImmediateGripDrag(l.key, e)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onMove(l.key, event.key === 'ArrowUp' ? -1 : 1);
+                    }}
+                    className={`hisabiq-pos-pressable flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded-md active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500 motion-reduce:active:scale-100 ${
+                      isDragging ? 'text-teal-700' : 'text-ink-400 hover:bg-ink-50 hover:text-teal-700'
+                    }`}
+                  >
+                    <GripVertical className="size-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <div data-hold-drag-ok="" className="flex min-w-0 items-center gap-2">
                   <ProductThumb src={l.product.image} size={28} />
                   <div className="min-w-0">
                     <p className="truncate text-[13px] font-medium leading-tight text-ink">{l.product.name}</p>
@@ -816,11 +837,10 @@ export function CartTable({
                   
                   <X className="size-4" />
                 </button>
-              </SortableCartRow>);
+              </div>);
 
           })}
-          </AnimatePresence>
-        </Reorder.Group>
+        </div>
         <div data-testid="pos-add-row" data-cart-add className={`${activeGrid} border-t border-border bg-teal-50/35 px-3.5 py-2`}>
           <span className="text-left text-xs font-medium tabular-nums text-teal-600">{lines.length + 1}.</span>
           <ProductCombobox localizeMetadata posKeyboardSafety ref={searchRef} products={catalog} onSelect={onAdd} onCreate={onCreateProduct} />

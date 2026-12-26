@@ -1,5 +1,5 @@
 import { bundleContentsForReceipt } from "../bundles/bundleDocuments";
-import type { ReceiptPreviewProps } from "../components/brand/ReceiptPreview";
+import { currentReceiptDateTime, type ReceiptPreviewProps } from "../components/brand/ReceiptPreview";
 import { invoiceDesignDefaults, type InvoiceDesign } from "./profile";
 import { sanitizePrintLogoUri } from "./previewSettings";
 import { formatPrintQuantity } from "../utils/printUnitQuantity";
@@ -65,7 +65,7 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
 
   const invoice: RichInvoiceData = {
     number: p.invoice,
-    date: p.dateTime || "",
+    date: p.dateTime?.trim() || currentReceiptDateTime(),
     dateFormatted: true,
     logoUrl: safeLogo || undefined,
     documentTitle: p.documentTitle,
