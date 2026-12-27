@@ -146,5 +146,5 @@ test('SB-LOT-03 RED/GREEN: usePosCart.ts and CartTable.tsx read tenant lotSellin
   const cart = readUi('components/pos/CartTable.tsx');
   assert.match(cart, /useTenantSettings/, 'CartTable must read tenant settings for lotSellingPriceMode');
   assert.match(cart, /normalizeLotSellingPriceMode/, 'CartTable must normalize lotSellingPriceMode');
-  assert.match(cart, /resolveLotSalePrice\([^\n]*\{\s*mode:\s*lotPricingMode\s*\}/, 'CartTable must pass { mode: lotPricingMode } to resolveLotSalePrice');
+  assert.match(cart, /resolveLotSalePrice\([^\n]*\{\s*mode:\s*lotPricingMode\b/, 'CartTable must pass { mode: lotPricingMode } to resolveLotSalePrice');
 });

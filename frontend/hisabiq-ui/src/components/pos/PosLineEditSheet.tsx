@@ -53,6 +53,13 @@ export type BundleComponentRowInfo = {
   sourceLabel?: string;
 };
 
+export type PosLotOption = {
+  id: string;
+  label: string;
+  available: number;
+  unitPrice: number;
+};
+
 type PosLineEditSheetProps = {
   line: CartLine | null;
   index: number;
@@ -60,6 +67,7 @@ type PosLineEditSheetProps = {
   purchasePrice: number;
   shortageBaseQty: number;
   lotPriceMixed: boolean;
+  lotOptions?: PosLotOption[];
   bundleComponents?: BundleComponentRowInfo[];
   initialTab?: PosEditTab;
   onClose: () => void;
@@ -73,6 +81,7 @@ type PosLineEditSheetProps = {
         | 'unitQuantities'
         | 'unit'
         | 'price'
+        | 'lotId'
         | 'serials'
         | 'stockSource'
         | 'bundleSources'
@@ -82,6 +91,7 @@ type PosLineEditSheetProps = {
       >
     >,
   ) => void;
+  onSplitByLots?: (key: string) => void;
   onMove: (key: string, delta: number) => void;
   onRemove: (key: string) => void;
   onOpenSerial: (line: CartLine) => void;
@@ -97,10 +107,12 @@ export function PosLineEditSheet({
   purchasePrice,
   shortageBaseQty,
   lotPriceMixed,
+  lotOptions,
   bundleComponents,
   initialTab,
   onClose,
   onUpdate,
+  onSplitByLots,
   onMove,
   onRemove,
   onOpenSerial,
@@ -500,9 +512,41 @@ export function PosLineEditSheet({
 
               {renderPriceInput(l)}
 
+              {lotOptions && lotOptions.length > 1 && (
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-medium text-ink-600">
+                    {text('Stock lot (Mode 2)', 'স্টক লট (মোড ২)')}
+                  </label>
+                  <select
+                    data-pos-sheet-lot-picker={l.key}
+                    aria-label={text(`Select stock lot for ${product.name}`, `${product.name}-এর স্টক লট বাছুন`)}
+                    value={l.lotId ?? ''}
+                    onChange={(e) => onUpdate(l.key, { lotId: e.target.value || undefined })}
+                    className="h-9 w-full rounded-lg border border-border bg-card px-2.5 text-xs text-ink focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  >
+                    <option value="">{text('Auto FIFO lot', 'অটো FIFO লট')}</option>
+                    {lotOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label} · {taka(opt.unitPrice)}/{l.unit} ({opt.available} {product.unit})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {lotPriceMixed && (
-                <div className="rounded-lg bg-warning-bg px-3 py-1.5 text-xs text-warning">
-                  {text('Different lot prices — review or split line', 'লটের দাম আলাদা — যাচাই করুন বা আলাদা লাইনে দিন')}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-bg px-3 py-1.5 text-xs text-warning">
+                  <span>{text('Different lot prices — review or split line', 'লটের দাম আলাদা — যাচাই করুন বা আলাদা লাইনে দিন')}</span>
+                  {onSplitByLots && (
+                    <button
+                      type="button"
+                      data-pos-sheet-split-lot={l.key}
+                      onClick={() => onSplitByLots(l.key)}
+                      className="rounded border border-warning/30 bg-card px-2 py-0.5 text-[11px] font-medium text-ink hover:bg-ink-50"
+                    >
+                      {text('Split by lot', 'লট আলাদা করুন')}
+                    </button>
+                  )}
                 </div>
               )}
 
