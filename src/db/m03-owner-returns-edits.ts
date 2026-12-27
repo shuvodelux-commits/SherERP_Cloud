@@ -13,6 +13,11 @@ import {
 } from './m03-owner-sql-auth.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { updateOwnerPurchaseV2 } from './m03-owner-full-transactions-v2.ts';
+import {
+  planExactReturnLotRestorations,
+  readSaleLotDrawsForInvoiceProduct,
+  type AvailableLotCandidate,
+} from './m05-lot-pricing-and-draws.ts';
 
 interface ReturnsEditsRow {
   readonly [key: string]: unknown;
@@ -1376,6 +1381,8 @@ export async function completeOwnerReturnBatch(
   const hasSingleReturns = await hasTable(auth.db, 'owner_mvp_sale_return_receipts');
   const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
   const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
+  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
+  const hasReturnRestorations = await hasTable(auth.db, 'owner_return_lot_restorations');
 
   // Resolve each invoice (V1 or V2) and collect freedom-mode cautions (full due, partial due, split payment)
   const resolvedGroups = [];
@@ -1512,58 +1519,116 @@ export async function completeOwnerReturnBatch(
           SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
       `).bind(productId, qtyMicro, ...auth.bindings, batchId)
     );
-    // Restore consumed FIFO stock lots (reverse-FIFO across V2 + V1 lots) so Stock Report stays mismatch-free
-    if (hasV2Lots || hasV1Lots) {
-      const candidates: (ReturnsEditsRow & { readonly origin: 'v1' | 'v2' })[] = [];
-      if (hasV2Lots) {
-        const v2Res = await auth.db.prepare(`
-          SELECT sequence, received_micro, qty_micro, purchased_on
-          FROM owner_v2_stock_lots
-          WHERE product_id=? AND status='Active' AND qty_micro < received_micro
-          ORDER BY purchased_on DESC, sequence DESC LIMIT 50
-        `).bind(productId).all();
-        for (const r of v2Res?.results || []) candidates.push({ ...r, origin: 'v2' });
-      }
-      if (hasV1Lots) {
-        const v1Res = await auth.db.prepare(`
-          SELECT sequence, received_micro, qty_micro, purchased_on
-          FROM owner_mvp_stock_lots
-          WHERE product_id=? AND qty_micro < received_micro
-          ORDER BY purchased_on DESC, sequence DESC LIMIT 50
-        `).bind(productId).all();
-        for (const r of v1Res?.results || []) candidates.push({ ...r, origin: 'v1' });
-      }
-      candidates.sort((a, b) => {
-        const d = String(b.purchased_on || '').localeCompare(String(a.purchased_on || ''));
-        if (d !== 0) return d;
-        if (a.origin !== b.origin) return a.origin === 'v2' ? -1 : 1;
-        return Number(b.sequence || 0) - Number(a.sequence || 0);
-      });
-      let remaining = qtyMicro;
-      for (const lot of candidates) {
-        if (remaining <= 0) break;
-        const capacity = Math.max(0, Number(lot.received_micro || 0) - Number(lot.qty_micro || 0));
-        const addMicro = Math.min(remaining, capacity);
-        if (addMicro <= 0) continue;
-        remaining -= addMicro;
-        if (lot.origin === 'v2') {
-          stmts.push(
-            auth.db.prepare(`
-              UPDATE owner_v2_stock_lots
-              SET qty_micro = MIN(received_micro, qty_micro + ?)
-              WHERE sequence=? AND status='Active' AND ${auth.sql}
-                AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-            `).bind(addMicro, lot.sequence, ...auth.bindings, batchId)
-          );
-        } else {
-          stmts.push(
-            auth.db.prepare(`
-              UPDATE owner_mvp_stock_lots
-              SET qty_micro = MIN(received_micro, qty_micro + ?)
-              WHERE sequence=? AND ${auth.sql}
-                AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-            `).bind(addMicro, lot.sequence, ...auth.bindings, batchId)
-          );
+  }
+
+  // Restore FIFO stock lots per (invoiceId, productId):
+  // Prefer exact lot pinning from `owner_v2_sale_lot_draws` so returned stock (e.g. LOT-101 @ 550)
+  // always returns to its exact original lot and cost, falling back to reverse-FIFO only for legacy pre-0039 sales.
+  if (hasV2Lots || hasV1Lots) {
+    const fallbackUsedByLotKey = new Map<string, number>();
+    for (const grp of resolvedGroups) {
+      for (const it of grp.items) {
+        const saleDraws = hasSaleLotDraws && grp.kind === 'v2'
+          ? await readSaleLotDrawsForInvoiceProduct(auth.db, grp.invoiceId, it.productId)
+          : [];
+        const fallbackCandidates: AvailableLotCandidate[] = [];
+        if (saleDraws.length === 0) {
+          if (hasV2Lots) {
+            const v2Res = await auth.db.prepare(`
+              SELECT sequence, received_micro, qty_micro, unit_cost_paisa, purchased_on
+              FROM owner_v2_stock_lots
+              WHERE product_id=? AND status='Active' AND qty_micro < received_micro
+              ORDER BY purchased_on DESC, sequence DESC LIMIT 50
+            `).bind(it.productId).all();
+            for (const r of v2Res?.results || []) {
+              const key = `v2:${Number(r.sequence)}`;
+              const alreadyAdded = fallbackUsedByLotKey.get(key) || 0;
+              fallbackCandidates.push({
+                origin: 'v2',
+                sequence: Number(r.sequence),
+                productId: it.productId,
+                purchasedOn: String(r.purchased_on || ''),
+                receivedMicro: Number(r.received_micro || 0),
+                qtyMicro: Math.min(Number(r.received_micro || 0), Number(r.qty_micro || 0) + alreadyAdded),
+                unitCostPaisa: Number(r.unit_cost_paisa || 0),
+                unitSellPaisa: 0,
+              });
+            }
+          }
+          if (hasV1Lots) {
+            const v1Res = await auth.db.prepare(`
+              SELECT sequence, received_micro, qty_micro, unit_cost_paisa, purchased_on
+              FROM owner_mvp_stock_lots
+              WHERE product_id=? AND qty_micro < received_micro
+              ORDER BY purchased_on DESC, sequence DESC LIMIT 50
+            `).bind(it.productId).all();
+            for (const r of v1Res?.results || []) {
+              const key = `v1:${Number(r.sequence)}`;
+              const alreadyAdded = fallbackUsedByLotKey.get(key) || 0;
+              fallbackCandidates.push({
+                origin: 'v1',
+                sequence: Number(r.sequence),
+                productId: it.productId,
+                purchasedOn: String(r.purchased_on || ''),
+                receivedMicro: Number(r.received_micro || 0),
+                qtyMicro: Math.min(Number(r.received_micro || 0), Number(r.qty_micro || 0) + alreadyAdded),
+                unitCostPaisa: Number(r.unit_cost_paisa || 0),
+                unitSellPaisa: 0,
+              });
+            }
+          }
+        }
+        const plan = planExactReturnLotRestorations(saleDraws, it.qtyMicro, fallbackCandidates);
+        for (const step of plan) {
+          const lotKey = `${step.lotOrigin}:${step.lotSequence}`;
+          if (!step.exactPinned) {
+            fallbackUsedByLotKey.set(lotKey, (fallbackUsedByLotKey.get(lotKey) || 0) + step.restoreMicro);
+          }
+          if (step.lotOrigin === 'v2' && hasV2Lots) {
+            stmts.push(
+              auth.db.prepare(`
+                UPDATE owner_v2_stock_lots
+                SET qty_micro = MIN(received_micro, qty_micro + ?)
+                WHERE sequence=? AND status='Active' AND ${auth.sql}
+                  AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+              `).bind(step.restoreMicro, step.lotSequence, ...auth.bindings, batchId)
+            );
+          } else if (step.lotOrigin === 'v1' && hasV1Lots) {
+            stmts.push(
+              auth.db.prepare(`
+                UPDATE owner_mvp_stock_lots
+                SET qty_micro = MIN(received_micro, qty_micro + ?)
+                WHERE sequence=? AND ${auth.sql}
+                  AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+              `).bind(step.restoreMicro, step.lotSequence, ...auth.bindings, batchId)
+            );
+          }
+          if (hasSaleLotDraws && step.saleDrawSequence > 0) {
+            stmts.push(
+              auth.db.prepare(`
+                UPDATE owner_v2_sale_lot_draws
+                SET returned_micro = MIN(qty_micro, returned_micro + ?)
+                WHERE sequence=? AND ${auth.sql}
+                  AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+              `).bind(step.restoreMicro, step.saleDrawSequence, ...auth.bindings, batchId)
+            );
+          }
+          if (hasReturnRestorations) {
+            stmts.push(
+              auth.db.prepare(`
+                INSERT INTO owner_return_lot_restorations(
+                  batch_id, invoice_id, product_id, sale_draw_sequence,
+                  lot_origin, lot_sequence, qty_micro, unit_cost_paisa, status, created_at_ms
+                )
+                SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?
+                WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
+              `).bind(
+                batchId, grp.invoiceId, it.productId, step.saleDrawSequence,
+                step.lotOrigin, step.lotSequence, step.restoreMicro, step.unitCostPaisa,
+                now, ...auth.bindings, batchId
+              )
+            );
+          }
         }
       }
     }
@@ -1889,6 +1954,16 @@ export async function deleteOwnerSalesReturn(
     : null;
   const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
   const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
+  const hasReturnRestorations = await hasTable(auth.db, 'owner_return_lot_restorations');
+  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
+  const exactRestorations = hasReturnRestorations
+    ? (await auth.db.prepare(`
+        SELECT sequence, sale_draw_sequence, lot_origin, lot_sequence, qty_micro
+        FROM owner_return_lot_restorations
+        WHERE batch_id=? AND status='Active'
+        ORDER BY sequence ASC
+      `).bind(returnId).all())?.results || []
+    : [];
 
   const stockByProduct = new Map();
   for (const it of parsedItems) {
@@ -1932,8 +2007,50 @@ export async function deleteOwnerSalesReturn(
         WHERE product_id=? AND quantity_micro >= ? AND ${auth.sql} AND ${logGuard}
       `).bind(qtyMicro, productId, qtyMicro, ...auth.bindings, logId)
     );
-    // Deduct restored FIFO stock lots symmetrically on sales return delete
-    if (hasV2Lots || hasV1Lots) {
+  }
+
+  // Deduct restored FIFO stock lots symmetrically on sales return delete:
+  // Prefer exact `owner_return_lot_restorations` rows when present, else FIFO fallback for legacy pre-0039 batches.
+  if (exactRestorations.length > 0) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_return_lot_restorations
+        SET status='Deleted'
+        WHERE batch_id=? AND status='Active' AND ${auth.sql} AND ${logGuard}
+      `).bind(returnId, ...auth.bindings, logId)
+    );
+    for (const r of exactRestorations) {
+      const deductMicro = Number(r.qty_micro || 0);
+      if (deductMicro <= 0) continue;
+      if (r.lot_origin === 'v2' && hasV2Lots) {
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE owner_v2_stock_lots
+            SET qty_micro = MAX(0, qty_micro - ?)
+            WHERE sequence=? AND status='Active' AND ${auth.sql} AND ${logGuard}
+          `).bind(deductMicro, r.lot_sequence, ...auth.bindings, logId)
+        );
+      } else if (r.lot_origin === 'v1' && hasV1Lots) {
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE owner_mvp_stock_lots
+            SET qty_micro = MAX(0, qty_micro - ?)
+            WHERE sequence=? AND ${auth.sql} AND ${logGuard}
+          `).bind(deductMicro, r.lot_sequence, ...auth.bindings, logId)
+        );
+      }
+      if (hasSaleLotDraws && Number(r.sale_draw_sequence || 0) > 0) {
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE owner_v2_sale_lot_draws
+            SET returned_micro = MAX(0, returned_micro - ?)
+            WHERE sequence=? AND ${auth.sql} AND ${logGuard}
+          `).bind(deductMicro, r.sale_draw_sequence, ...auth.bindings, logId)
+        );
+      }
+    }
+  } else if (hasV2Lots || hasV1Lots) {
+    for (const [productId, qtyMicro] of stockByProduct.entries()) {
       const lots: (ReturnsEditsRow & { readonly origin: 'v1' | 'v2' })[] = [];
       if (hasV1Lots) {
         const v1Res = await auth.db.prepare(`

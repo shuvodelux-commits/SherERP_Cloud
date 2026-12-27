@@ -61,6 +61,7 @@ export interface ProductSettings {
   expiry: boolean;
   expiryDays: number;
   tileByDefault?: boolean;
+  lotSellingPriceMode?: "master_price" | "per_lot_price" | "latest_lot_price";
 }
 export interface PurchaseSettings {
   memo: boolean;
@@ -232,6 +233,7 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
         expiry: false,
         expiryDays: 30,
         tileByDefault: false,
+        lotSellingPriceMode: "latest_lot_price",
       },
       purchases: {
         memo: true,
@@ -462,6 +464,7 @@ export function validateSection<K extends BusinessSection>(
     openingUnit: ["Stock view unit", "Base unit"],
     minimumUnit: ["Stock view unit", "Base unit"],
     allocation: ["FIFO", "FEFO"],
+    lotSellingPriceMode: ["master_price", "per_lot_price", "latest_lot_price"],
     serial: ["Off", "Optional", "Required"],
     costAllocation: ["By value", "By quantity"],
     adjustment: ["Owner only", "Authorized employee"],

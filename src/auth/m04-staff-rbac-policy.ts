@@ -221,7 +221,7 @@ export function resolveStaffRouteRequirement(
       return { ownerOnly: false, module: 'products', action: 'view' };
     }
     if (path.endsWith('/delete')) return { ownerOnly: false, module: 'products', action: 'delete' };
-    if (path.endsWith('/update') || path.endsWith('/adjust-stock') || path.endsWith('/status')) {
+    if (path.endsWith('/update') || path.endsWith('/update-price') || path.endsWith('/adjust-stock') || path.endsWith('/status')) {
       return { ownerOnly: false, module: 'products', action: 'edit' };
     }
     return { ownerOnly: false, module: 'products', action: isRead ? 'view' : 'add' };

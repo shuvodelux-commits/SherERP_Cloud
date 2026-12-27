@@ -27,6 +27,7 @@ import {
   readOwnerUnpricedStockLots,
   correctOwnerStockLotCosts,
 } from '../db/m03-owner-products-master.ts';
+import { upsertOwnerLotSellingPrice } from '../db/m05-lot-pricing-and-draws.ts';
 
 interface ProductsMasterWriteResult {
   readonly status?: string;
@@ -473,6 +474,29 @@ export function registerOwnerProductsMasterRoutes(
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Product stock lots unavailable.');
+    }
+  });
+
+  app.post('/api/owner/products/lots/update-price', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await upsertOwnerLotSellingPrice(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        lotId: body.lotId,
+        newSellingPrice: body.newSellingPrice ?? body.unitSell ?? body.sellingPrice,
+        reason: body.reason ?? '',
+      });
+      if (res.status === 'updated') {
+        return c.json({ success: true, data: { lotId: res.lotId, unitSell: res.unitSell } }, 200);
+      }
+      return mapWriteResult(c, res as ProductsMasterWriteResult, {}, 'Lot selling price update unavailable.');
+    } catch {
+      return unavailable(c, 'Lot selling price update unavailable.');
     }
   });
 

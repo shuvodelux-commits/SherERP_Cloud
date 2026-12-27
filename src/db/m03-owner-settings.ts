@@ -18,6 +18,10 @@ import {
   normalizeHisabiqBusinessProfileV1,
   type BusinessProfileV1,
 } from '../modules/business-type-presets.ts';
+import {
+  LOT_SELLING_PRICE_SETTING_KEY,
+  validateLotSellingPriceMode,
+} from './m05-lot-pricing-and-draws.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
 
@@ -189,6 +193,16 @@ export async function updateOwnerSettings(
       return { status: 'invalid', message: '"Require Cash Session" must be a boolean.' };
     }
     writes.push({ key: 'Require Cash Session', value: norm ? 'true' : 'false' });
+  }
+  if (payload && typeof payload === 'object' && Object.hasOwn(payload, LOT_SELLING_PRICE_SETTING_KEY)) {
+    const mode = validateLotSellingPriceMode((payload as Record<string, unknown>)[LOT_SELLING_PRICE_SETTING_KEY]);
+    if (!mode) {
+      return {
+        status: 'invalid',
+        message: `"${LOT_SELLING_PRICE_SETTING_KEY}" must be one of master_price, per_lot_price, or latest_lot_price.`,
+      };
+    }
+    writes.push({ key: LOT_SELLING_PRICE_SETTING_KEY, value: mode });
   }
   if (writes.length === 0) return { status: 'saved' };
   return applySettingsWrites(scope, token, writes);
