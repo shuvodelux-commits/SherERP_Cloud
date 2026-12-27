@@ -239,7 +239,7 @@ export function Pos() {
   const {templates,drafts}=useSyncExternalStore(subscribeSalesPreview,getSalesPreviewSnapshot,getSalesPreviewSnapshot);
   const sourceDraft=drafts.find(draft=>draft.id===sourceDraftId)??null;
   const sourceTemplate = templates.find((template) => template.id === sourceTemplateId) ?? null;
-  const editing = sourceMode === 'edit' && !!sourceInvoice;
+  const editing = sourceMode === 'edit' && (!!sourceInvoice || (isSherErpLiveModeActive() && Boolean(sourceInvoiceNo)));
   const duplicating = sourceMode === 'duplicate' && !!sourceInvoice;
   const continuingDraft = sourceMode === 'continue-draft' && !!sourceDraft;
   const editingDraft = sourceMode === 'edit-draft' && !!sourceDraft;
@@ -398,7 +398,8 @@ export function Pos() {
     trackUxEvent('pos_checkout_started', { itemCount: cart.lines.length });
     openSaleReview();
   };
-  const invoice = editing && sourceInvoice ? sourceInvoice.invoice : `INV-${String(invoiceNo).padStart(6, '0')}`;
+  const activeEditInvoiceNo = sourceInvoice?.invoice ?? (editing && sourceInvoiceNo ? sourceInvoiceNo : '');
+  const invoice = editing && activeEditInvoiceNo ? activeEditInvoiceNo : `INV-${String(invoiceNo).padStart(6, '0')}`;
   const pageTitle = handoffOrder?'Online order · POS preview':editing
     ? 'Edit sale'
     : duplicating
@@ -834,8 +835,8 @@ export function Pos() {
         tendered: t.paidNum,
         requireCustomerForDue: true,
       };
-      const res = editing && sourceInvoice
-        ? await persistSherErpSaleUpdate(sourceInvoice.invoice, livePayload)
+      const res = editing && activeEditInvoiceNo
+        ? await persistSherErpSaleUpdate(activeEditInvoiceNo, livePayload)
         : await persistSherErpPosSale(livePayload);
       if (!res.ok) {
         if (res.code === 'duplicate-phone' && res.data?.match) {

@@ -8,6 +8,7 @@ on:
       - 'frontend/hisabiq-ui/**'
       - 'scripts/build-hisabiq-react.mjs'
       - 'qa/m03-hisabiq-react-*.spec.mjs'
+      - 'qa/m06-pos-full-workflows.spec.mjs'
       - 'qa/m12-opfs-sahpool-browser.spec.mjs'
       - 'tests/m03-hisabiq-react-*.test.mjs'
       - 'tests/m12-phase2-*.test.mjs'
@@ -57,7 +58,7 @@ jobs:
         env:
           TZ: UTC
           HISABIQ_SCREENSHOT_DIR: test-results/hisabiq-react-ui
-        run: node --test qa/m03-hisabiq-react-phase1-browser.spec.mjs qa/m12-opfs-sahpool-browser.spec.mjs
+        run: node --test qa/m03-hisabiq-react-phase1-browser.spec.mjs qa/m06-pos-full-workflows.spec.mjs qa/m12-opfs-sahpool-browser.spec.mjs
 
       - name: Upload 1440px & 390px Playwright UI screenshots
         if: always()
