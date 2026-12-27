@@ -262,6 +262,19 @@ export function updateProductInventoryPreview(product:Product,lots:readonly Stoc
  productWriteHook?.('inventory', product);
 }
 
+/** Sync an authoritative lot price/cost edit back into the shared store so Products & POS stay consistent immediately. */
+export function updateStockLotInStore(
+ lotId: string,
+ patch: Partial<Pick<StockLot, 'sellingPrice' | 'unitCost'>>,
+): void {
+ if (!lotId || !snapshot.lots.some((l) => l.id === lotId)) return;
+ publish({
+  ...snapshot,
+  revision: snapshot.revision + 1,
+  lots: snapshot.lots.map((l) => (l.id === lotId ? { ...l, ...patch } : l)),
+ });
+}
+
 /** Rename current product classification only; inventory and historical documents stay intact. */
 export function renameProductClassificationPreview(field:'category'|'brand',previous:string,next:string):void {
  const products=snapshot.products.map(product=>product[field]===previous?{...product,[field]:next}:product);

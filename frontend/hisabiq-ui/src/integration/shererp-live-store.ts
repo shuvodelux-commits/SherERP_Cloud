@@ -79,6 +79,7 @@ import type { PartySourceRecord } from '../types/partyLedger.ts';
 import type { CashSession } from '../finance/cashSession.ts';
 import {
   hydrateProductImportStore,
+  updateStockLotInStore,
   replaceProductPreviewId,
   setProductImportWriteHook,
   setProductWriteHook,
@@ -3730,12 +3731,31 @@ export function deleteSherErpProductUnit(
   return sendOwnerJsonRequest('/api/owner/products/units/delete', { unitId });
 }
 
-export function updateSherErpLotSellingPrice(payload: {
+export async function updateSherErpLotSellingPrice(payload: {
   lotId: string;
   newSellingPrice: number | string;
   reason?: string;
 }): Promise<SherErpApiResult<{ lotId: string; unitSell: number }>> {
-  return sendOwnerJsonRequest('/api/owner/products/lots/update-price', payload);
+  const res = await sendOwnerJsonRequest<{ lotId: string; unitSell: number }>(
+    '/api/owner/products/lots/update-price',
+    payload,
+  );
+  if (res.ok) {
+    const fallbackSell = Number(payload.newSellingPrice);
+    const syncedSell =
+      typeof res.data?.unitSell === 'number' && res.data.unitSell > 0
+        ? res.data.unitSell
+        : Number.isFinite(fallbackSell) && fallbackSell > 0
+          ? fallbackSell
+          : undefined;
+    if (syncedSell !== undefined) {
+      for (const lot of stockLots) {
+        if (lot.id === payload.lotId) lot.sellingPrice = syncedSell;
+      }
+      updateStockLotInStore(payload.lotId, { sellingPrice: syncedSell });
+    }
+  }
+  return res;
 }
 
 export async function correctSherErpLotCost(payload: {
@@ -3749,6 +3769,10 @@ export async function correctSherErpLotCost(payload: {
   );
   if (res.ok) {
     hydratedUnpricedLots = hydratedUnpricedLots.filter(l => l.lotId !== payload.lotId);
+    for (const lot of stockLots) {
+      if (lot.id === payload.lotId) lot.unitCost = payload.unitCost;
+    }
+    updateStockLotInStore(payload.lotId, { unitCost: payload.unitCost });
   }
   return res;
 }
@@ -3763,6 +3787,12 @@ export async function correctSherErpLotCosts(
   if (res.ok) {
     const ids = new Set(entries.map(e => e.lotId));
     hydratedUnpricedLots = hydratedUnpricedLots.filter(l => !ids.has(l.lotId));
+    for (const entry of entries) {
+      for (const lot of stockLots) {
+        if (lot.id === entry.lotId) lot.unitCost = entry.unitCost;
+      }
+      updateStockLotInStore(entry.lotId, { unitCost: entry.unitCost });
+    }
   }
   return res;
 }

@@ -330,7 +330,11 @@ export function Products() {
   const [bundleEditorProduct,setBundleEditorProduct] = useState<Product|null>(null);
   const [deleteBundleTarget,setDeleteBundleTarget] = useState<Product|null>(null);
   const previewSnapshot=useSyncExternalStore(subscribeProductImportPreview,getProductImportPreviewSnapshot);
-  useEffect(()=>{setList(availableProducts());},[previewSnapshot]);
+  useEffect(() => {
+    setList(availableProducts());
+    setLots(availableStockLots());
+    setMovements(availableStockMovements());
+  }, [previewSnapshot]);
   const [detailsProduct, setDetailsProduct] = useState<Product | null>(null);
   const [adjustProduct, setAdjustProduct] = useState<Product | null>(null);
   const [lotProduct, setLotProduct] = useState<Product | null>(null);
