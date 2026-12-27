@@ -22,6 +22,7 @@ import {
   LOT_SELLING_PRICE_SETTING_KEY,
   validateLotSellingPriceMode,
 } from './m05-lot-pricing-and-draws.ts';
+import { AUTO_SAVE_CUSTOMERS_SETTING_KEY } from './m06-owner-sale-edit-and-customer-rules.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
 
@@ -203,6 +204,20 @@ export async function updateOwnerSettings(
       };
     }
     writes.push({ key: LOT_SELLING_PRICE_SETTING_KEY, value: mode });
+  }
+  if (payload && typeof payload === 'object' && Object.hasOwn(payload, AUTO_SAVE_CUSTOMERS_SETTING_KEY)) {
+    const raw = (payload as Record<string, unknown>)[AUTO_SAVE_CUSTOMERS_SETTING_KEY];
+    const norm =
+      typeof raw === 'boolean'
+        ? raw
+        : String(raw ?? '').trim().toLowerCase() === 'true' || String(raw ?? '').trim() === '1';
+    if (
+      typeof raw !== 'boolean' &&
+      !['true', 'false', '1', '0', ''].includes(String(raw ?? '').trim().toLowerCase())
+    ) {
+      return { status: 'invalid', message: `"${AUTO_SAVE_CUSTOMERS_SETTING_KEY}" must be a boolean.` };
+    }
+    writes.push({ key: AUTO_SAVE_CUSTOMERS_SETTING_KEY, value: norm ? 'true' : 'false' });
   }
   if (writes.length === 0) return { status: 'saved' };
   return applySettingsWrites(scope, token, writes);
