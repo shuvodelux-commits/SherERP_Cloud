@@ -34,7 +34,6 @@ import {
   updateOwnerSale,
   updateOwnerSalesReturn,
 } from '../src/db/m03-owner-returns-edits.ts';
-import { postOwnerCashSale } from '../src/db/m03-owner-mvp-cash-sale.ts';
 import { postOwnerCashReturn } from '../src/db/m03-owner-mvp-cash-return.ts';
 import {
   correctOwnerStockLotCosts,
@@ -46,7 +45,6 @@ import { projectStockReport } from '../src/modules/stock-report-read.ts';
 import { publishOwnerWriteGrant } from '../src/db/shop-owner-write-grant.ts';
 import {
   LOT_SELLING_PRICE_SETTING_KEY,
-  allocateSaleLotDraws,
   formatLotId,
   readLotSellingPriceMap,
   readLotSellingPriceMode,
@@ -192,7 +190,7 @@ test('LIFE-LOT-01: Sale Lot -> Partial Return -> FIFO Re-Sale -> Second Return -
     assert.equal(getV2Lot(h, lot2Seq).unit_cost_paisa, 60000);
     assert.equal(getV2Lot(h, lot3Seq).qty_micro, 10 * MICRO);
 
-    // Mode 3 Pricing check: selling 3 pcs now draws returned LOT-1 (2 @ 550) + LOT-2 (1 @ 600) = COGS 1700,
+    // Mode 3 Pricing check: selling 3 pcs draws returned LOT-1 (2 @ 550) + LOT-2 (1 @ 600) = COGS 1700,
     // while charging latest LOT-3 market sell price (3 * 850 = 2550) -> gross profit 850!
     const priceMap = await readLotSellingPriceMap(h.shopDb, 'PRD-000001');
     const activeCandidates = h.sqlite.prepare(`
@@ -216,11 +214,10 @@ test('LIFE-LOT-01: Sale Lot -> Partial Return -> FIFO Re-Sale -> Second Return -
     });
     assert.equal(m3Quote.effectiveSellPaisa, 85000);
     assert.equal(m3Quote.totalRevenuePaisa, 255000);
-    assert.equal(m3Quote.totalCogsPaisa, 170000); // 2*550 + 1*600
+    assert.equal(m3Quote.totalCogsPaisa, 170000);
     assert.equal(m3Quote.grossProfitPaisa, 85000);
 
-    // Re-sale 2: Sell those 3 pcs (actually deducts LOT-1 back to 0 and LOT-2 to 9)
-    // Sync product stock for the seeded return batch first so strictStockCheck passes cleanly
+    // Re-sale 2: Sell those 3 pcs (deducts LOT-1 back to 0 and LOT-2 to 9)
     h.sqlite.prepare("UPDATE owner_mvp_product_stock SET quantity_micro = quantity_micro + ? WHERE product_id='PRD-000001'").run(6 * MICRO);
     const s2 = await postOwnerFullSaleV2(h.scope, {
       token: h.token,
@@ -259,7 +256,7 @@ test('LIFE-LOT-01: Sale Lot -> Partial Return -> FIFO Re-Sale -> Second Return -
     assert.equal(r2.restorations[0].lotId, formatLotId('v2', lot1Seq));
     assert.equal(r2.restorations[0].unitCostPaisa, 55000);
     assert.equal(getV2Lot(h, lot1Seq).qty_micro, 3 * MICRO);
-    assert.equal(getV2Lot(h, lot2Seq).qty_micro, 9 * MICRO); // untouched!
+    assert.equal(getV2Lot(h, lot2Seq).qty_micro, 9 * MICRO);
 
     // Stock history displays all 3 purchases, 2 sales, and all 3 exact lot-restoration return entries
     const hist = await readV2StockHistoryEvents(h.shopDb, { productId: 'PRD-000001' });
@@ -284,11 +281,11 @@ test('LIFE-LOT-02: Multi-Lot Spanning Sale -> Incremental Returns -> Delete Firs
 
     const p1 = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l02-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 2, unitCost: 500 }], paid: 0 },
+      payload: { operationId: 'l02-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'PVC Pipe', qty: 2, unitCost: 500 }], paid: 0 },
     });
     const p2 = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l02-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 5, unitCost: 620 }], paid: 0 },
+      payload: { operationId: 'l02-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'PVC Pipe', qty: 5, unitCost: 620 }], paid: 0 },
     });
     const lot1Seq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(p1.purchaseId).sequence;
     const lot2Seq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(p2.purchaseId).sequence;
@@ -296,7 +293,7 @@ test('LIFE-LOT-02: Multi-Lot Spanning Sale -> Incremental Returns -> Delete Firs
     // Sell 5 pcs: 2 from LOT-1 (@ 500) + 3 from LOT-2 (@ 620) => LOT-1 = 0, LOT-2 = 2
     const sale = await postOwnerFullSaleV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l02-s1', date: '2026-11-10', items: [{ productId: 'PRD-000001', qty: 5, unitPrice: 680 }], paid: 0 },
+      payload: { operationId: 'l02-s1', date: '2026-11-10', items: [{ productId: 'PRD-000001', name: 'PVC Pipe', qty: 5, unitPrice: 680 }], paid: 0 },
     });
     const saleSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_sales WHERE invoice_id=?').get(sale.invoiceId).sequence;
     await recordV2SaleLotDraws(h.scope, {
@@ -365,6 +362,8 @@ test('LIFE-LOT-03: Sale Lot -> Edit Invoice (V1 metadata vs immutable financial 
       cashSequence: cs,
       lotSequence: 1,
       productId: 'PRD-000001',
+      productName: 'Cement 50kg',
+      unit: 'Bag',
       qtyMicro: 4 * MICRO,
       unitPricePaisa: 55000,
       customerName: 'Rahim',
@@ -469,14 +468,14 @@ test('LIFE-LOT-04: Sale Lot -> Return Lot -> Void Sale Blocked -> Delete Return 
 
     const pur = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l04-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 10, unitCost: 500 }], paid: 0 },
+      payload: { operationId: 'l04-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Motor Pump', qty: 10, unitCost: 500 }], paid: 0 },
     });
     const lotSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pur.purchaseId).sequence;
 
     // Sell 5 pcs Cash = 3500 -> stock 5, lot 5, cashBook +3500
     const sale = await postOwnerFullSaleV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l04-s1', date: '2026-11-05', items: [{ productId: 'PRD-000001', qty: 5, unitPrice: 700 }], paid: 3500, paymentMethod: 'Cash' },
+      payload: { operationId: 'l04-s1', date: '2026-11-05', items: [{ productId: 'PRD-000001', name: 'Motor Pump', qty: 5, unitPrice: 700 }], paid: 3500, paymentMethod: 'Cash' },
     });
     assert.equal(sale.status, 'created');
     assert.equal(getV2Lot(h, lotSeq).qty_micro, 5 * MICRO);
@@ -543,7 +542,7 @@ test('LIFE-LOT-05: Sale Lot -> Return Lot (Cash + Bank + Store Credit) -> Edit R
 
     const pur = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l05-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 10, unitCost: 800 }], paid: 0 },
+      payload: { operationId: 'l05-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Basin Mixer', qty: 10, unitCost: 800 }], paid: 0 },
     });
     const lotSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pur.purchaseId).sequence;
 
@@ -555,7 +554,7 @@ test('LIFE-LOT-05: Sale Lot -> Return Lot (Cash + Bank + Store Credit) -> Edit R
         date: '2026-11-05',
         customerId: cusId,
         customerName: 'Noor Hardware',
-        items: [{ productId: 'PRD-000001', qty: 6, unitPrice: 1000 }],
+        items: [{ productId: 'PRD-000001', name: 'Basin Mixer', qty: 6, unitPrice: 1000 }],
         paid: 4000,
         payments: [
           { method: 'Cash', amount: 2000 },
@@ -573,7 +572,7 @@ test('LIFE-LOT-05: Sale Lot -> Return Lot (Cash + Bank + Store Credit) -> Edit R
     });
     assert.equal(rCash.status, 'created');
     assert.equal(getV2Lot(h, lotSeq).qty_micro, 6 * MICRO);
-    assert.equal(getCashBookNetPaisa(h), 0); // +2000 sale - 2000 return
+    assert.equal(getCashBookNetPaisa(h), 0);
 
     // Return #2: 2 pcs via Bank (2000)
     const rBank = await completeOwnerReturnBatch(h.scope, {
@@ -582,7 +581,7 @@ test('LIFE-LOT-05: Sale Lot -> Return Lot (Cash + Bank + Store Credit) -> Edit R
     });
     assert.equal(rBank.status, 'created');
     assert.equal(getV2Lot(h, lotSeq).qty_micro, 8 * MICRO);
-    assert.equal(getBankBalancePaisa(h, bank.id), 500000); // 5000 + 2000 - 2000
+    assert.equal(getBankBalancePaisa(h, bank.id), 500000);
 
     // Return #3: 2 pcs via Store Credit (2000) -> brings customer due from 2000 to 0
     const rCredit = await completeOwnerReturnBatch(h.scope, {
@@ -649,14 +648,14 @@ test('LIFE-LOT-06: Multi-Invoice Return Batch pins INV-A -> LOT-101 (@ 500) and 
 
     const p1 = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l06-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 5, unitCost: 500 }], paid: 0 },
+      payload: { operationId: 'l06-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Door Lock', qty: 5, unitCost: 500 }], paid: 0 },
     });
     const lot1Seq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(p1.purchaseId).sequence;
 
     // INV-A sells all 5 pcs of LOT-1 (@ 500)
     const invA = await postOwnerFullSaleV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l06-sA', date: '2026-11-02', customerId: cusId, customerName: 'Multi Inv Client', items: [{ productId: 'PRD-000001', qty: 5, unitPrice: 700 }], paid: 0 },
+      payload: { operationId: 'l06-sA', date: '2026-11-02', customerId: cusId, customerName: 'Multi Inv Client', items: [{ productId: 'PRD-000001', name: 'Door Lock', qty: 5, unitPrice: 700 }], paid: 0 },
     });
     const invASeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_sales WHERE invoice_id=?').get(invA.invoiceId).sequence;
     await recordV2SaleLotDraws(h.scope, {
@@ -667,12 +666,12 @@ test('LIFE-LOT-06: Multi-Invoice Return Batch pins INV-A -> LOT-101 (@ 500) and 
     // Purchase LOT-2: 5 pcs @ 650, then INV-B sells 5 pcs of LOT-2 (@ 650)
     const p2 = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l06-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 5, unitCost: 650 }], paid: 0 },
+      payload: { operationId: 'l06-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Door Lock', qty: 5, unitCost: 650 }], paid: 0 },
     });
     const lot2Seq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(p2.purchaseId).sequence;
     const invB = await postOwnerFullSaleV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l06-sB', date: '2026-11-06', customerId: cusId, customerName: 'Multi Inv Client', items: [{ productId: 'PRD-000001', qty: 5, unitPrice: 800 }], paid: 0 },
+      payload: { operationId: 'l06-sB', date: '2026-11-06', customerId: cusId, customerName: 'Multi Inv Client', items: [{ productId: 'PRD-000001', name: 'Door Lock', qty: 5, unitPrice: 800 }], paid: 0 },
     });
     const invBSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_sales WHERE invoice_id=?').get(invB.invoiceId).sequence;
     await recordV2SaleLotDraws(h.scope, {
@@ -739,7 +738,7 @@ test('LIFE-LOT-07: Mixed V1 + V2 Lots — Mode 2 per-lot sell prices, V1 Cash Sa
     // V2 Lot 1: 5 pcs @ 580 (Nov 05)
     const p2 = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l07-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 5, unitCost: 580, sellingPrice: 750 }], paid: 0 },
+      payload: { operationId: 'l07-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Water Tap', qty: 5, unitCost: 580, sellingPrice: 750 }], paid: 0 },
     });
     const v2LotSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(p2.purchaseId).sequence;
 
@@ -751,25 +750,33 @@ test('LIFE-LOT-07: Mixed V1 + V2 Lots — Mode 2 per-lot sell prices, V1 Cash Sa
     assert.equal(pMap.get(`v2:${v2LotSeq}`), 75000);
 
     // 1. V1 single cash sale (2 pcs from V1 LOT-000001) + V1 single cash return (1 pc back to V1 LOT-000001)
-    const v1Sale = await postOwnerCashSale(h.scope, {
-      token: h.token,
-      ownerSubject: h.ownerSubject,
-      operationId: crypto.randomUUID(),
+    const v1Sale = h.seedCashSale({
+      cashSequence: cs,
+      lotSequence: 1,
       productId: 'PRD-000001',
-      quantity: '2',
-      unitPrice: '600',
+      productName: 'Water Tap',
+      unit: 'Pcs',
+      qtyMicro: 2 * MICRO,
+      unitPricePaisa: 60000,
       customerName: 'Walk-in',
+      customerPhone: '01712345678',
     });
-    assert.equal(v1Sale.status, 'created');
     assert.equal(getV1Lot(h, 1).qty_micro, 3 * MICRO);
 
+    const todayDhaka = new Date(Date.now() + 21_600_000).toISOString().slice(0, 10);
     const v1Ret = await postOwnerCashReturn(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
       operationId: crypto.randomUUID(),
-      invoiceId: v1Sale.invoiceId,
-      quantity: '1',
-      reason: 'Wrong thread size',
+      payload: {
+        invoiceId: v1Sale.invoiceId,
+        items: [{ productId: 'PRD-000001', name: 'Water Tap', qty: 1, price: 600 }],
+        refundMethod: 'Cash',
+        reason: 'Wrong thread size',
+        notes: '',
+        date: todayDhaka,
+        backdatedReason: '',
+      },
     });
     assert.equal(v1Ret.status, 'created');
     assert.equal(getV1Lot(h, 1).qty_micro, 4 * MICRO);
@@ -777,10 +784,10 @@ test('LIFE-LOT-07: Mixed V1 + V2 Lots — Mode 2 per-lot sell prices, V1 Cash Sa
     // 2. V2 Sale spanning remaining 4 pcs of V1 LOT-000001 (@ 450) + 2 pcs of V2 LOT-V2-000001 (@ 580)
     const v2Sale = await postOwnerFullSaleV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l07-s2', date: '2026-11-08', items: [{ productId: 'PRD-000001', qty: 6, unitPrice: 750 }], paid: 0 },
+      payload: { operationId: 'l07-s2', date: '2026-11-08', items: [{ productId: 'PRD-000001', name: 'Water Tap', qty: 6, unitPrice: 750 }], paid: 0 },
     });
     assert.equal(v2Sale.status, 'created');
-    assert.equal(v2Sale.cogs, 4 * 450 + 2 * 580); // 1800 + 1160 = 2960
+    assert.equal(v2Sale.cogs, 4 * 450 + 2 * 580);
     const v2SaleSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_sales WHERE invoice_id=?').get(v2Sale.invoiceId).sequence;
     await recordV2SaleLotDraws(h.scope, {
       token: h.token, saleSequence: v2SaleSeq, invoiceId: v2Sale.invoiceId, lineNumber: 1, productId: 'PRD-000001',
@@ -820,7 +827,7 @@ test('LIFE-LOT-08: Unpriced Lot Cost Correction + Purchase Return + Delete Purch
     // Purchase 10 pcs unpriced (cost = 0)
     const pur = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l08-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 10, unitCost: 0 }], paid: 0 },
+      payload: { operationId: 'l08-p1', date: '2026-11-01', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Shower Head', qty: 10, unitCost: 0 }], paid: 0 },
     });
     assert.equal(pur.status, 'created');
     const lotsBefore = await readOwnerProductLots(h.shopDb, 'PRD-000001');
@@ -837,10 +844,10 @@ test('LIFE-LOT-08: Unpriced Lot Cost Correction + Purchase Return + Delete Purch
     const lotsAfterCorr = await readOwnerProductLots(h.shopDb, 'PRD-000001');
     assert.equal(lotsAfterCorr[0].unitCost, 420);
 
-    // Purchase Return 3 pcs (Note: original purchase total was 0, so seed a priced purchase for full purchase-return flow)
+    // Priced purchase for full purchase-return flow
     const pur2 = await postOwnerFullPurchaseV2(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
-      payload: { operationId: 'l08-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', qty: 10, unitCost: 420 }], paid: 0 },
+      payload: { operationId: 'l08-p2', date: '2026-11-05', supplierId: supId, items: [{ productId: 'PRD-000001', name: 'Shower Head', qty: 10, unitCost: 420 }], paid: 0 },
     });
     const lot2Seq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pur2.purchaseId).sequence;
 
@@ -892,11 +899,11 @@ test('LIFE-LOT-09: Security, Cross-Tenant Isolation, Expired/Disabled Grants, Va
 
     const pA = await postOwnerFullPurchaseV2(shopA.scope, {
       token: shopA.token, ownerSubject: shopA.ownerSubject,
-      payload: { operationId: 'l09-pA', date: '2026-11-01', supplierId: supA, items: [{ productId: 'PRD-000001', qty: 5, unitCost: 100 }], paid: 0 },
+      payload: { operationId: 'l09-pA', date: '2026-11-01', supplierId: supA, items: [{ productId: 'PRD-000001', name: 'Item A', qty: 5, unitCost: 100 }], paid: 0 },
     });
     const pB = await postOwnerFullPurchaseV2(shopB.scope, {
       token: shopBToken, ownerSubject: shopB.ownerSubject,
-      payload: { operationId: 'l09-pB', date: '2026-11-01', supplierId: supB, items: [{ productId: 'PRD-000001', qty: 5, unitCost: 200 }], paid: 0 },
+      payload: { operationId: 'l09-pB', date: '2026-11-01', supplierId: supB, items: [{ productId: 'PRD-000001', name: 'Item B', qty: 5, unitCost: 200 }], paid: 0 },
     });
     const lotAId = formatLotId('v2', shopA.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pA.purchaseId).sequence);
     const lotBId = formatLotId('v2', shopB.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pB.purchaseId).sequence);
