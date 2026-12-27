@@ -88,6 +88,11 @@ before(async () => {
         res.end();
         return;
       }
+      if (reqPath === '/vite.svg') {
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' });
+        res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"></svg>');
+        return;
+      }
       if (reqPath.startsWith('/api/') && !reqPath.startsWith('/api/owner/')) {
         return sendJson(200, { success: true, data: {} });
       }
