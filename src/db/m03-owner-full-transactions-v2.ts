@@ -31,6 +31,12 @@ import {
   shouldSyncMasterSellingPriceOnPurchase,
   type LotIdentifier,
 } from './m05-lot-pricing-and-draws.ts';
+import {
+  isAutoSaveCustomersEnabled,
+  isCustomerCreditMethod,
+  prepareSaleCustomerResolution,
+  readCustomerAdvanceBalancePaisa,
+} from './m06-owner-sale-edit-and-customer-rules.ts';
 
 interface FullTxRow {
   readonly [key: string]: unknown;
@@ -356,12 +362,13 @@ export async function postOwnerFullSaleV2(
   const customerPhone = clean(payload.customerPhone ?? payload.phone ?? '', 60);
   const customerAddress = clean(payload.customerAddress ?? payload.address ?? '', 250);
   const rawCustomerId = clean(payload.customerId ?? payload.partyId ?? '', 64);
+  const linkExistingPartyId = clean(payload.linkExistingPartyId ?? '', 64);
   const notes = clean(payload.notes ?? '', 500);
   const backdateReason = clean(payload.backdateReason ?? '', 250);
   const offlineNo = clean(payload.offlineInvoiceNumber ?? '', 48);
   const allowNegativeStock = payload.allowNegativeStockReconcile === true || payload.strictStockCheck !== true;
 
-  if (customerPhone === null || customerAddress === null || rawCustomerId === null ||
+  if (customerPhone === null || customerAddress === null || rawCustomerId === null || linkExistingPartyId === null ||
       notes === null || backdateReason === null || offlineNo === null) {
     return { status: 'invalid', message: 'Invalid text field in sale payload.' };
   }
@@ -507,11 +514,14 @@ export async function postOwnerFullSaleV2(
   );
   if (rawLegs === null) return { status: 'invalid', message: 'Invalid payment breakdown.' };
 
-  let paidPaisa = rawPaid !== null
+  const keepExcessAsAdvance = payload.keepExcessAsAdvance === true;
+  const tenderedPaisa = rawPaid !== null
     ? toPaisa(rawPaid, { allowZero: true })
     : rawLegs.reduce((sum, l) => sum + l.amountPaisa, 0);
-  if (paidPaisa === null) return { status: 'invalid', message: 'Invalid paid amount.' };
-  if (paidPaisa > totalPaisa) paidPaisa = totalPaisa; // Change returned to customer; net applied is totalPaisa
+  if (tenderedPaisa === null) return { status: 'invalid', message: 'Invalid paid amount.' };
+  const excessPaisa = Math.max(0, tenderedPaisa - totalPaisa);
+  const excessAdvancePaisa = keepExcessAsAdvance ? excessPaisa : 0;
+  const paidPaisa = Math.min(totalPaisa, tenderedPaisa);
   const duePaisa = Math.max(0, totalPaisa - paidPaisa);
 
   const paymentMethod = rawLegs.length > 1
@@ -648,18 +658,20 @@ export async function postOwnerFullSaleV2(
     totalCogsPaisa += lineCogsPaisa;
   }
 
-  const resolvedCustomerId = await resolveCustomerId(auth.db, rawCustomerId);
   const openCashSeq = await getOpenCashSessionSeq(auth.db);
 
-  // Resolve payment legs (Cash vs Bank/MFS)
+  // Resolve payment legs (Cash vs Bank/MFS vs Customer Credit)
   let cashPaidPaisa = 0;
+  let creditUsedPaisa = 0;
   const bankLegs = [];
-  let remainingApplied = paidPaisa;
+  let remainingApplied = keepExcessAsAdvance ? tenderedPaisa : paidPaisa;
   for (const leg of rawLegs) {
     if (remainingApplied <= 0) break;
     const applied = Math.min(remainingApplied, leg.amountPaisa);
     remainingApplied -= applied;
-    if (isCashMethod(leg.method)) {
+    if (isCustomerCreditMethod(leg.method)) {
+      creditUsedPaisa += applied;
+    } else if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
     } else {
       const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
@@ -669,9 +681,53 @@ export async function postOwnerFullSaleV2(
       bankLegs.push({ ...leg, bankAccountId: bankId, amountPaisa: applied });
     }
   }
+  const externalPaidAppliedPaisa = Math.max(0, paidPaisa - creditUsedPaisa);
 
   if (cashPaidPaisa > 0 && openCashSeq === null && (await isCashSessionRequired(auth.db))) {
     return { status: 'session-required', message: 'Open a Cash Session before posting cash sales.' };
+  }
+
+  // Resolve / auto-create / duplicate-phone-check Customer Party (Rules 1, 2A, 3A, 4A, 5aA, 5bB)
+  const autoSaveCustomers = await isAutoSaveCustomersEnabled(auth.db);
+  const requireCustomerAccount =
+    (payload.requireCustomerForDue === true && duePaisa > 0) ||
+    excessAdvancePaisa > 0 ||
+    creditUsedPaisa > 0;
+  const customerRes = await prepareSaleCustomerResolution(auth, {
+    rawCustomerId,
+    linkExistingPartyId,
+    customerName,
+    customerPhone,
+    customerAddress,
+    autoCreateWhenNamed:
+      autoSaveCustomers ||
+      duePaisa > 0 ||
+      excessAdvancePaisa > 0 ||
+      creditUsedPaisa > 0 ||
+      payload.autoCreateCustomer === true,
+    requireCustomerAccount,
+    allowDuplicatePhone: payload.allowDuplicatePhone === true,
+    nowMs,
+  });
+  if (customerRes.status !== 'ok') {
+    return customerRes;
+  }
+  const resolvedCustomerId = customerRes.customerId || (await resolveCustomerId(auth.db, rawCustomerId));
+  const finalCustomerName = customerRes.customerName || customerName;
+  const finalCustomerPhone = customerRes.customerPhone || customerPhone;
+  const finalCustomerAddress = customerRes.customerAddress || customerAddress;
+
+  if (creditUsedPaisa > 0) {
+    if (!resolvedCustomerId) {
+      return { status: 'customer-required', message: 'Customer Credit requires an existing Customer account.' };
+    }
+    const availCreditPaisa = await readCustomerAdvanceBalancePaisa(auth.db, resolvedCustomerId);
+    if (creditUsedPaisa > availCreditPaisa) {
+      return {
+        status: 'conflict',
+        message: `Customer Credit (৳${formatPaisaText(creditUsedPaisa)}) exceeds available advance balance (৳${formatPaisaText(availCreditPaisa)}).`,
+      };
+    }
   }
 
   const invoiceId = offlineNo || nextOwnerRecordId('INV-V2-', nowMs);
@@ -706,12 +762,15 @@ export async function postOwnerFullSaleV2(
       WHERE ${insertConds.join(' AND ')}
       RETURNING sequence, invoice_id
     `).bind(
-      invoiceId, operationId, saleDate, resolvedCustomerId, customerName, customerPhone,
-      customerAddress, subtotalPaisa, discountPaisa, totalPaisa, paidPaisa, duePaisa,
+      invoiceId, operationId, saleDate, resolvedCustomerId, finalCustomerName, finalCustomerPhone,
+      finalCustomerAddress, subtotalPaisa, discountPaisa, totalPaisa, paidPaisa, duePaisa,
       totalCogsPaisa, paymentMethod, JSON.stringify(rawLegs), notes, backdateReason,
       originMode, actorId, nowMs, nowMs, ...insertBinds,
     ),
   ];
+
+  // Atomically create / upgrade Customer Party inside the same sale batch before ledger writes
+  stmts.push(...customerRes.buildStmts(saleExistsGuard, [invoiceId]));
 
   for (const line of parsedLines) {
     stmts.push(
@@ -838,7 +897,7 @@ export async function postOwnerFullSaleV2(
 
   if (resolvedCustomerId && hasCustomerLedger) {
     const ledId = nextOwnerRecordId('CLD-S-', nowMs);
-    const ledMethod = cashPaidPaisa > 0 && bankLegs.length === 0 ? 'Cash' : (bankLegs.length > 0 ? 'Bank' : '');
+    const ledMethod = cashPaidPaisa > 0 && bankLegs.length === 0 ? 'Cash' : (bankLegs.length > 0 ? 'Bank' : (creditUsedPaisa > 0 ? 'Store Credit' : ''));
     const firstBankId = bankLegs.find(l => l.bankAccountId)?.bankAccountId || '';
     stmts.push(
       auth.db.prepare(`
@@ -850,10 +909,29 @@ export async function postOwnerFullSaleV2(
         SELECT ?, ?, ?, 'Sale', ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
         WHERE ${auth.sql} AND ${saleExistsGuard}
       `).bind(
-        ledId, resolvedCustomerId, saleDate, totalPaisa, paidPaisa, discountPaisa,
+        ledId, resolvedCustomerId, saleDate, totalPaisa, externalPaidAppliedPaisa, discountPaisa,
         ledMethod, firstBankId, invoiceId, notes, actorId, nowMs, ...auth.bindings, invoiceId,
       ),
     );
+    if (excessAdvancePaisa > 0) {
+      const advLedId = nextOwnerRecordId('CLD-SA-', nowMs + 1);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_customer_ledger(
+            entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+            status, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Payment', 0, ?, 0, ?, ?, ?, ?, 'Active', ?, ?
+          WHERE ${auth.sql} AND ${saleExistsGuard}
+        `).bind(
+          advLedId, resolvedCustomerId, saleDate, excessAdvancePaisa,
+          cashPaidPaisa > 0 ? 'Cash' : 'Bank', firstBankId, invoiceId,
+          `Overpayment kept as Customer Advance on ${invoiceId}`,
+          actorId, nowMs, ...auth.bindings, invoiceId,
+        ),
+      );
+    }
   }
 
   if (hasAudit) {
@@ -912,11 +990,16 @@ export async function postOwnerFullSaleV2(
     status: 'created',
     invoiceId,
     saleDate,
+    customerId: resolvedCustomerId,
+    createdCustomer: customerRes.createdCustomer,
+    addedCustomerRole: customerRes.addedCustomerRole,
     subtotal: paisaToTk(subtotalPaisa),
     discount: paisaToTk(discountPaisa),
     total: paisaToTk(totalPaisa),
     paid: paisaToTk(paidPaisa),
     due: paisaToTk(duePaisa),
+    excessAdvance: paisaToTk(excessAdvancePaisa),
+    customerCreditUsed: paisaToTk(creditUsedPaisa),
     cogs: paisaToTk(totalCogsPaisa),
     paymentMethod,
     lineCount: parsedLines.length,
@@ -2390,15 +2473,26 @@ export async function voidOwnerSaleV2(
   // Reverse Cash & Bank receipts from the voided sale
   let legs = [];
   try { legs = JSON.parse(String(sale.payments_json || '[]')); } catch { legs = []; }
+  let saleExcessAdvancePaisa = 0;
+  if (sale.customer_id && hasCustomerLedger) {
+    const advRow = await auth.db.prepare(`
+      SELECT COALESCE(SUM(credit_paisa), 0) AS paid_paisa
+      FROM owner_customer_ledger
+      WHERE customer_id = ? AND invoice_id = ? AND entry_id LIKE 'CLD-SA-%' AND status = 'Active'
+    `).bind(sale.customer_id, cleanId).first();
+    saleExcessAdvancePaisa = Number(advRow?.paid_paisa || 0);
+  }
   let cashPaidPaisa = 0;
   const bankReversals = [];
-  let remainingApplied = Number(sale.paid_paisa) || 0;
+  let remainingApplied = (Number(sale.paid_paisa) || 0) + saleExcessAdvancePaisa;
   for (const leg of legs) {
     if (remainingApplied <= 0) break;
     const applied = Math.min(remainingApplied, Number(leg?.amountPaisa) || 0);
     if (applied <= 0) continue;
     remainingApplied -= applied;
-    if (isCashMethod(leg.method)) {
+    if (isCustomerCreditMethod(leg.method)) {
+      continue;
+    } else if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
     } else {
       const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '');
@@ -2458,7 +2552,7 @@ export async function voidOwnerSaleV2(
       auth.db.prepare(`
         UPDATE owner_customer_ledger
         SET status = 'Cancelled'
-        WHERE customer_id = ? AND invoice_id = ? AND entry_type = 'Sale' AND status = 'Active' AND ${auth.sql} AND ${voidGuard}
+        WHERE customer_id = ? AND invoice_id = ? AND (entry_type = 'Sale' OR entry_id LIKE 'CLD-SA-%') AND status = 'Active' AND ${auth.sql} AND ${voidGuard}
       `).bind(sale.customer_id, cleanId, ...auth.bindings, ...voidGuardBinds),
     );
   }

@@ -32,11 +32,23 @@ import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface ReturnsEditsWriteResult {
   readonly status?: string;
+  readonly code?: string;
   readonly message?: string;
   readonly cautions?: unknown;
+  readonly match?: unknown;
+  readonly returnBatchIds?: unknown;
+  readonly lockedProductIds?: unknown;
   readonly purchaseId?: string;
   readonly invoiceId?: string;
   readonly logId?: string;
+  readonly customerId?: string;
+  readonly createdCustomer?: boolean;
+  readonly addedCustomerRole?: boolean;
+  readonly total?: number;
+  readonly paid?: number;
+  readonly due?: number;
+  readonly excessAdvance?: number;
+  readonly cashDelta?: number;
   readonly returnId?: string;
   readonly deleteId?: string;
   readonly batchId?: string;
@@ -92,6 +104,12 @@ export function registerOwnerReturnsEditsRoutes(
       return c.json({ success: true, data: okData }, res.status === 'created' ? 201 : 200);
     }
     if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+    if (res.status === 'customer-required') {
+      return c.json({ success: false, code: 'customer-required', message: res.message }, 400);
+    }
+    if (res.status === 'duplicate-phone') {
+      return c.json({ success: false, code: 'duplicate-phone', match: res.match, message: res.message }, 409);
+    }
     if (res.status === 'denied') return denied(c);
     if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
     if (res.status === 'caution-required') {
@@ -103,8 +121,14 @@ export function registerOwnerReturnsEditsRoutes(
         message: res.message || 'Caution confirmation required.',
       }, 409);
     }
-    if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict') {
-      return c.json({ success: false, code: res.status, message: res.message || 'Conflict.' }, 409);
+    if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict' || res.status === 'insufficient-stock') {
+      return c.json({
+        success: false,
+        code: res.code || res.status,
+        ...(res.returnBatchIds ? { returnBatchIds: res.returnBatchIds } : {}),
+        ...(res.lockedProductIds ? { lockedProductIds: res.lockedProductIds } : {}),
+        message: res.message || 'Conflict.',
+      }, 409);
     }
     return unavailable(c, errMsg);
   }
@@ -283,10 +307,23 @@ export function registerOwnerReturnsEditsRoutes(
       const res = (await updateOwnerSale(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         invoiceId: body.invoiceId,
         payload: body.payload,
       })) as ReturnsEditsWriteResult;
-      return mapRes(c, res, { invoiceId: res.invoiceId, logId: res.logId }, 'Sale update unavailable.');
+      return mapRes(
+        c,
+        res,
+        {
+          invoiceId: res.invoiceId,
+          logId: res.logId,
+          ...(res.customerId !== undefined ? { customerId: res.customerId } : {}),
+          ...(res.createdCustomer !== undefined ? { createdCustomer: res.createdCustomer } : {}),
+          ...(res.addedCustomerRole !== undefined ? { addedCustomerRole: res.addedCustomerRole } : {}),
+          ...(res.total !== undefined ? { total: res.total, paid: res.paid, due: res.due, excessAdvance: res.excessAdvance, cashDelta: res.cashDelta } : {}),
+        },
+        'Sale update unavailable.',
+      );
     } catch {
       return unavailable(c, 'Sale update unavailable.');
     }

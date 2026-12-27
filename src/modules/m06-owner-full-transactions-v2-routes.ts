@@ -96,9 +96,15 @@ export function registerOwnerFullTransactionsV2Routes(
         return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'customer-required') {
+        return c.json({ success: false, code: 'customer-required', message: res.message }, 400);
+      }
       if (res.status === 'denied') return denied(c);
+      if (res.status === 'duplicate-phone') {
+        return c.json({ success: false, code: 'duplicate-phone', match: res.match, message: res.message }, 409);
+      }
       if (res.status === 'insufficient-stock' || res.status === 'conflict' || res.status === 'session-required') {
-        return c.json({ success: false, message: res.message }, 409);
+        return c.json({ success: false, code: res.status, message: res.message }, 409);
       }
       return unavailable(c, 'Could not complete V2 sale.');
     } catch {

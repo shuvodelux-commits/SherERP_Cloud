@@ -18,6 +18,10 @@ import {
   readSaleLotDrawsForInvoiceProduct,
   type AvailableLotCandidate,
 } from './m05-lot-pricing-and-draws.ts';
+import {
+  readOwnerSaleForUpdateV2,
+  updateOwnerSaleV2,
+} from './m06-owner-sale-edit-and-customer-rules.ts';
 
 interface ReturnsEditsRow {
   readonly [key: string]: unknown;
@@ -1023,6 +1027,9 @@ export async function readOwnerPurchaseReturnDetail(db: D1DatabaseLike, returnId
 // --- Sale Edits (2) ---
 
 export async function readOwnerSaleForUpdate(db: D1DatabaseLike | null | undefined, invoiceId: unknown) {
+  if (typeof invoiceId === 'string' && /^INV-V2-[A-Za-z0-9_-]{3,40}$/.test(invoiceId)) {
+    return readOwnerSaleForUpdateV2(db, invoiceId);
+  }
   const m = typeof invoiceId === 'string' ? invoiceId.match(INV_ID) : null;
   if (!m) throw new TypeError('Invalid Invoice ID');
   const seq = Number(m[1]);
@@ -1052,8 +1059,11 @@ export async function readOwnerSaleForUpdate(db: D1DatabaseLike | null | undefin
 
 export async function updateOwnerSale(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
-  { token, ownerSubject, invoiceId, payload: rawPayload }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly invoiceId?: unknown; readonly payload?: unknown } = {},
+  { token, ownerSubject, isStaff = false, invoiceId, payload: rawPayload, nowMs }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly invoiceId?: unknown; readonly payload?: unknown; readonly nowMs?: number } = {},
 ) {
+  if (typeof invoiceId === 'string' && /^INV-V2-[A-Za-z0-9_-]{3,40}$/.test(invoiceId)) {
+    return updateOwnerSaleV2(scope, { token, ownerSubject, isStaff, invoiceId, payload: rawPayload, nowMs });
+  }
   const m = typeof invoiceId === 'string' ? invoiceId.match(INV_ID) : null;
   if (!m || !rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     return { status: 'invalid', message: 'Valid invoiceId and update payload are required.' };
