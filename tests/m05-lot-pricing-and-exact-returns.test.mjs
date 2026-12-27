@@ -15,7 +15,18 @@ import {
   postOwnerFullPurchaseV2,
   postOwnerFullSaleV2,
 } from '../src/db/m03-owner-full-transactions-v2.ts';
-import { completeOwnerReturnBatch } from '../src/db/m03-owner-returns-edits.ts';
+import {
+  completeOwnerReturnBatch,
+  deleteOwnerSalesReturn,
+} from '../src/db/m03-owner-returns-edits.ts';
+import {
+  readOwnerAllStockLots,
+  readOwnerProductLots,
+  readOwnerStockHistory,
+} from '../src/db/m03-owner-products-master.ts';
+import { updateOwnerSettings } from '../src/db/m03-owner-settings.ts';
+import { registerOwnerProductsMasterRoutes } from '../src/modules/m05-owner-products-master-routes.ts';
+import { Hono } from 'hono';
 import {
   LOT_SELLING_PRICE_SETTING_KEY,
   allocateSaleLotDraws,
@@ -197,7 +208,7 @@ test('M05-LOT-02 (Real SQLite): Exact LOT-101 (৳550) return pinning even after
     });
     assert.equal(lp1.status, 'updated');
 
-    // 2. Sale A: sell all 10 pcs from LOT 1 (LOT 1 drops to 0)
+    // 2. Sale A: sell all 10 pcs from LOT 1 (postOwnerFullSaleV2 automatically records owner_v2_sale_lot_draws)
     const saleA = await postOwnerFullSaleV2(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
@@ -212,26 +223,10 @@ test('M05-LOT-02 (Real SQLite): Exact LOT-101 (৳550) return pinning even after
       },
     });
     assert.equal(saleA.status, 'created');
-    const saleASeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_sales WHERE invoice_id=?').get(saleA.invoiceId).sequence;
-    const recA = await recordV2SaleLotDraws(h.scope, {
-      token: h.token,
-      saleSequence: saleASeq,
-      invoiceId: saleA.invoiceId,
-      lineNumber: 1,
-      productId: 'PRD-000001',
-      draws: [
-        {
-          origin: 'v2',
-          lotSequence: lot1Seq,
-          lotId: lot1Id,
-          takeMicro: 10_000_000,
-          unitCostPaisa: 55000,
-          unitSellPaisa: 70000,
-          cogsPaisa: 550000,
-        },
-      ],
-    });
-    assert.equal(recA.status, 'recorded');
+    const drawsA = await readSaleLotDrawsForInvoiceProduct(h.shopDb, saleA.invoiceId, 'PRD-000001');
+    assert.equal(drawsA.length, 1);
+    assert.equal(drawsA[0].lotSequence, lot1Seq);
+    assert.equal(drawsA[0].qtyMicro, 10_000_000);
     assert.equal(h.sqlite.prepare('SELECT qty_micro FROM owner_v2_stock_lots WHERE sequence=?').get(lot1Seq).qty_micro, 0);
 
     // 3. Purchase LOT 2 at higher cost: 10 pcs @ ৳600 cost, sell ৳780 (Nov 10)
@@ -273,33 +268,21 @@ test('M05-LOT-02 (Real SQLite): Exact LOT-101 (৳550) return pinning even after
     assert.equal(saleB.status, 'created');
     assert.equal(h.sqlite.prepare('SELECT qty_micro FROM owner_v2_stock_lots WHERE sequence=?').get(lot2Seq).qty_micro, 6_000_000);
 
-    // 5. Customer returns 3 pcs from Sale A (which came from LOT 1 @ ৳550!)
-    // Seed a return batch row and invoke exact return lot pinning directly
-    const batchId = 'SRB-EXACT-LOT-001';
-    h.sqlite.prepare(`
-      INSERT INTO owner_return_batches(
-        batch_id, invoice_id, return_date, refund_method, total_paisa,
-        items_json, reason_text, status, actor_id, created_at_ms
-      ) VALUES (?, ?, '2026-11-15', 'Store Credit', 210000, ?, 'Customer returned 3 pcs from LOT 1', 'Active', 'google:owner', ?)
-    `).run(
-      batchId,
-      saleA.invoiceId,
-      JSON.stringify([{ invoiceId: saleA.invoiceId, productId: 'PRD-000001', quantity: 3, unitRefund: 700, lineTotal: 2100 }]),
-      Date.now(),
-    );
-
-    const restored = await restoreExactReturnLots(h.scope, {
+    // 5. Customer returns 3 pcs from Sale A via real completeOwnerReturnBatch (auto-pins to LOT 1 @ ৳550!)
+    const retA = await completeOwnerReturnBatch(h.scope, {
       token: h.token,
-      batchId,
-      invoiceId: saleA.invoiceId,
-      productId: 'PRD-000001',
-      returnQtyMicro: 3_000_000,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: saleA.invoiceId,
+        customerId: cusId,
+        items: [{ productId: 'PRD-000001', qty: 3, unitRefund: 700 }],
+        refundMethod: 'Store Credit',
+        date: '2026-11-15',
+        reason: 'Customer returned 3 pcs from LOT 1',
+      },
     });
-    assert.equal(restored.status, 'restored');
-    assert.equal(restored.restorations.length, 1);
-    assert.equal(restored.restorations[0].exactPinned, true);
-    assert.equal(restored.restorations[0].lotId, lot1Id);
-    assert.equal(restored.restorations[0].unitCostPaisa, 55000);
+    assert.equal(retA.status, 'created');
+    const batchId = retA.batchId;
 
     // CRITICAL INVARIANT: LOT 1 MUST be 3 pcs @ ৳550 and LOT 2 MUST stay untouched at 6 pcs @ ৳600!
     const lot1After = h.sqlite.prepare('SELECT qty_micro, unit_cost_paisa FROM owner_v2_stock_lots WHERE sequence=?').get(lot1Seq);
@@ -339,20 +322,25 @@ test('M05-LOT-02 (Real SQLite): Exact LOT-101 (৳550) return pinning even after
     assert.equal(nextAlloc.draws[1].unitCostPaisa, 60000);
     assert.equal(nextAlloc.totalCogsPaisa, 285000); // 3*550 + 2*600 = 2850
 
-    // 7. V2 Stock History shows V2 Purchases, V2 Sales, and exact Sales Return with LOT 1 + Cost ৳550
-    const history = await readV2StockHistoryEvents(h.shopDb, { productId: 'PRD-000001' });
-    const retEv = history.find((e) => e.type === 'Return' && e.reference === batchId);
-    assert.ok(retEv, 'Sales Return must appear in V2 Stock History');
+    // 7. readOwnerStockHistory (wired live API reader) shows V2 Purchases, V2 Sales, and exact Sales Return with LOT 1 + Cost ৳550
+    const liveHist = await readOwnerStockHistory(h.shopDb, { productId: 'PRD-000001' });
+    const retEv = liveHist.movements.find((e) => e.type === 'Return' && e.reference === batchId);
+    assert.ok(retEv, 'Sales Return must appear in live readOwnerStockHistory');
     assert.equal(retEv.qtyDelta, 3);
     assert.equal(retEv.lotId, lot1Id);
     assert.equal(retEv.unitCost, 550);
     assert.match(retEv.note, /550/);
-    assert.equal(history.filter((e) => e.type === 'Purchase').length, 2);
-    assert.equal(history.filter((e) => e.type === 'Sale').length, 2);
+    assert.equal(liveHist.movements.filter((e) => e.type === 'Purchase').length, 2);
+    assert.equal(liveHist.movements.filter((e) => e.type === 'Sale').length, 2);
 
-    // 8. Reversing the return deducts strictly back from LOT 1 (3 -> 0) while leaving LOT 2 at 6
-    const rev = await reverseExactReturnLots(h.scope, { token: h.token, batchId });
-    assert.equal(rev.status, 'reversed');
+    // 8. Deleting the Sales Return via real deleteOwnerSalesReturn deducts strictly back from LOT 1 (3 -> 0) while leaving LOT 2 at 6
+    const delRet = await deleteOwnerSalesReturn(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      returnId: batchId,
+      reason: 'Undo return',
+    });
+    assert.equal(delRet.status, 'deleted');
     assert.equal(h.sqlite.prepare('SELECT qty_micro FROM owner_v2_stock_lots WHERE sequence=?').get(lot1Seq).qty_micro, 0);
     assert.equal(h.sqlite.prepare('SELECT qty_micro FROM owner_v2_stock_lots WHERE sequence=?').get(lot2Seq).qty_micro, 6_000_000);
     const drawsAfterRev = await readSaleLotDrawsForInvoiceProduct(h.shopDb, saleA.invoiceId, 'PRD-000001');
@@ -396,7 +384,13 @@ test('M05-LOT-03 (Security & Fallback): SQL auth denies wrong token, settings mo
     const lotSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pur.purchaseId).sequence;
     const lotId = formatLotId('v2', lotSeq);
 
-    // Wrong token MUST be denied with zero DB writes
+    // postOwnerFullPurchaseV2 automatically persisted initial lot selling price (150 -> 15000 paisa)
+    assert.equal(
+      h.sqlite.prepare("SELECT unit_sell_paisa FROM owner_v2_stock_lot_pricing WHERE lot_origin='v2' AND lot_sequence=?").get(lotSeq).unit_sell_paisa,
+      15000,
+    );
+
+    // Wrong token MUST be denied and leave persisted price untouched at 15000 (not 99900!)
     const denied = await upsertOwnerLotSellingPrice(h.scope, {
       token: 'x'.repeat(64),
       ownerSubject: h.ownerSubject,
@@ -404,7 +398,10 @@ test('M05-LOT-03 (Security & Fallback): SQL auth denies wrong token, settings mo
       newSellingPrice: '999',
     });
     assert.equal(denied.status, 'denied');
-    assert.equal(h.sqlite.prepare('SELECT COUNT(*) AS n FROM owner_v2_stock_lot_pricing').get().n, 0);
+    assert.equal(
+      h.sqlite.prepare("SELECT unit_sell_paisa FROM owner_v2_stock_lot_pricing WHERE lot_origin='v2' AND lot_sequence=?").get(lotSeq).unit_sell_paisa,
+      15000,
+    );
 
     // Legacy fallback planning when invoice has no pre-0039 sale_lot_draws
     const legacyPlan = planExactReturnLotRestorations([], 2_000_000, [
@@ -449,6 +446,139 @@ test('M05-LOT-03 (Security & Fallback): SQL auth denies wrong token, settings mo
     assert.equal(ret.status, 'created');
     const hist = await readV2StockHistoryEvents(h.shopDb, { productId: 'PRD-000001' });
     assert.ok(hist.some((e) => e.type === 'Return' && e.reference === ret.batchId && e.qtyDelta === 1));
+
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('M05-LOT-04 (End-to-End Wired): updateOwnerSettings 3 modes, purchase master-price sync, Mode 2 preferredLot sale, unitSell readers & HTTP /lots/update-price', async () => {
+  const h = await openFullShopWith0039();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Ceramic Basin', unit: 'Pcs', purchasePrice: '500', sellingPrice: '650' });
+    const supId = h.seedSupplier({ name: 'Ceramics Hub' });
+    h.seedOpenCashSession();
+
+    // 1. updateOwnerSettings rejects invalid mode and persists valid modes
+    const badMode = await updateOwnerSettings(h.scope, {
+      token: h.token,
+      payload: { [LOT_SELLING_PRICE_SETTING_KEY]: 'invalid_mode' },
+    });
+    assert.equal(badMode.status, 'invalid');
+
+    // Mode 1: master_price -> new purchase with sellingPrice=800 MUST NOT overwrite products.selling_price_text (stays 650)
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token,
+      payload: { [LOT_SELLING_PRICE_SETTING_KEY]: 'master_price' },
+    })).status, 'saved');
+    assert.equal(await readLotSellingPriceMode(h.shopDb), 'master_price');
+
+    const p1 = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'm05-e2e-pur-001',
+        date: '2026-11-01',
+        supplierId: supId,
+        items: [{ productId: 'PRD-000001', name: 'Ceramic Basin', qty: 5, unitCost: 500, sellingPrice: 800 }],
+        paid: 0,
+      },
+    });
+    assert.equal(p1.status, 'created');
+    assert.equal(h.sqlite.prepare("SELECT selling_price_text FROM products WHERE product_id='PRD-000001'").get().selling_price_text, '650');
+
+    // Mode 2: per_lot_price -> purchase stores its own unitSell=720, does NOT overwrite master 650
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token,
+      payload: { [LOT_SELLING_PRICE_SETTING_KEY]: 'per_lot_price' },
+    })).status, 'saved');
+    const p2 = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'm05-e2e-pur-002',
+        date: '2026-11-10',
+        supplierId: supId,
+        items: [{ productId: 'PRD-000001', name: 'Ceramic Basin', qty: 5, unitCost: 600, sellingPrice: 720 }],
+        paid: 0,
+      },
+    });
+    assert.equal(p2.status, 'created');
+    assert.equal(h.sqlite.prepare("SELECT selling_price_text FROM products WHERE product_id='PRD-000001'").get().selling_price_text, '650');
+
+    // readOwnerProductLots & readOwnerAllStockLots expose per-lot unitSell
+    const lots = await readOwnerProductLots(h.shopDb, 'PRD-000001');
+    assert.equal(lots.length, 2);
+    assert.equal(lots[0].unitSell, 800);
+    assert.equal(lots[1].unitSell, 720);
+    const allLots = await readOwnerAllStockLots(h.shopDb, { productId: 'PRD-000001' });
+    assert.equal(allLots.count, 2);
+    assert.equal(allLots.lots.find((l) => l.lotId === lots[1].lotId)?.unitSell, 720);
+
+    // HTTP POST /api/owner/products/lots/update-price updates LOT 2 selling price 720 -> 760
+    const app = new Hono();
+    registerOwnerProductsMasterRoutes(app, {
+      protectLogin: async (_c, next) => next(),
+      limitBody: async (_c, next) => next(),
+      currentOwnerContext: async () => ({
+        scope: h.scope,
+        token: h.token,
+        ownerSubject: h.ownerSubject,
+        isStaff: false,
+      }),
+    });
+    const env = {
+      OWNER_PRODUCTS_MASTER_ENABLED: 'true',
+      OWNER_CLEAN_PRODUCTS_ENABLED: 'true',
+      OWNER_WRITE_GRANTS_ENABLED: 'true',
+    };
+    const updRes = await app.request('https://owner.example.test/api/owner/products/lots/update-price', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lotId: lots[1].lotId, newSellingPrice: '760.00', reason: 'Market price adjustment' }),
+    }, env);
+    assert.equal(updRes.status, 200);
+    const updJson = await updRes.json();
+    assert.equal(updJson.success, true);
+    assert.equal(updJson.data.unitSell, 760);
+
+    // Mode 2 preferredLot sale: explicitly pick LOT 2 (cost 600, sell 760) instead of older LOT 1 (cost 500)
+    const pickedSale = await postOwnerFullSaleV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'm05-e2e-sale-pick',
+        date: '2026-11-12',
+        items: [{ productId: 'PRD-000001', name: 'Ceramic Basin', qty: 2, unitPrice: 760, lotId: lots[1].lotId }],
+        paid: 1520,
+        paymentMethod: 'Cash',
+      },
+    });
+    assert.equal(pickedSale.status, 'created');
+    assert.equal(pickedSale.cogs, 1200); // 2 * 600 from LOT 2!
+    const lotsAfterPick = await readOwnerProductLots(h.shopDb, 'PRD-000001');
+    assert.equal(lotsAfterPick[0].remainingQty, 5); // LOT 1 untouched
+    assert.equal(lotsAfterPick[1].remainingQty, 3); // LOT 2 deducted 5 -> 3
+
+    // Mode 3: latest_lot_price -> new purchase with sellingPrice=850 AUTO-UPDATES products.selling_price_text to 850.00!
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token,
+      payload: { [LOT_SELLING_PRICE_SETTING_KEY]: 'latest_lot_price' },
+    })).status, 'saved');
+    const p3 = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'm05-e2e-pur-003',
+        date: '2026-11-20',
+        supplierId: supId,
+        items: [{ productId: 'PRD-000001', name: 'Ceramic Basin', qty: 5, unitCost: 700, sellingPrice: 850 }],
+        paid: 0,
+      },
+    });
+    assert.equal(p3.status, 'created');
+    assert.equal(h.sqlite.prepare("SELECT selling_price_text FROM products WHERE product_id='PRD-000001'").get().selling_price_text, '850.00');
 
     h.assertIntegrity();
   } finally {

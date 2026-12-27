@@ -143,6 +143,13 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   if (typeof live.lowStockThreshold === 'number' && Number.isFinite(live.lowStockThreshold)) {
     next.sections.products.lowStock = live.lowStockThreshold > 0;
   }
+  if (
+    live.lotSellingPriceMode === 'master_price' ||
+    live.lotSellingPriceMode === 'per_lot_price' ||
+    live.lotSellingPriceMode === 'latest_lot_price'
+  ) {
+    next.sections.products.lotSellingPriceMode = live.lotSellingPriceMode;
+  }
   if (live.businessProfile?.products) {
     const bp = live.businessProfile.products;
     next.sections.products.defaultUnit = bp.defaultUnit;

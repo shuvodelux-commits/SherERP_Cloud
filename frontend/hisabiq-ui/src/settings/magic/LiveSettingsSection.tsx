@@ -9,6 +9,8 @@ import { Button, Input, SettingCard, SettingInfoTooltip, SettingsDialog } from '
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { SettingsToggle } from './SettingsToggle';
 import { SaveBar } from './SaveBar';
+import { LotPricingModeCard } from './LotPricingModeCard';
+import { normalizeLotSellingPriceMode } from '../../utils/lotPricing';
 
 export type LiveSection = 'sales' | 'products' | 'purchases' | 'money' | 'notifications' | 'invoices';
 type Draft = Record<string, unknown>;
@@ -172,6 +174,13 @@ export function LiveSettingsSection({
             ...(sales.address ? ['Address'] : [])].map(item =>
               <span key={item} className="rounded-md border border-border px-2 py-1">{item}</span>)}
         </div>
+      </div>}
+      {section === 'products' && <div className="border-t border-border pt-4">
+        <LotPricingModeCard
+          value={normalizeLotSellingPriceMode(draft.lotSellingPriceMode)}
+          disabled={!canEdit}
+          onChange={next => set('lotSellingPriceMode', next)}
+        />
       </div>}
       {section === 'products' && <div className="flex flex-wrap gap-3 border-t border-border pt-3 text-xs font-medium text-teal-700">
         <Link to="/app/products?view=settings&tab=units">Manage units</Link>

@@ -448,11 +448,19 @@ export function planExactReturnLotRestorations(
 }
 
 async function hasTable(db: D1DatabaseLike, name: string): Promise<boolean> {
-  const row = await db
-    .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1")
-    .bind(name)
-    .first<{ readonly ok?: number }>();
-  return row?.ok === 1;
+  try {
+    const res = await db
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=? LIMIT 1")
+      .bind(name)
+      .all<{ readonly name?: string }>();
+    return (
+      res?.success === true &&
+      Array.isArray(res.results) &&
+      res.results.some((r) => r?.name === name)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function readLotSellingPriceMode(db: D1DatabaseLike): Promise<LotSellingPriceMode> {

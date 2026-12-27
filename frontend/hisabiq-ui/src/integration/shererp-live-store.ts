@@ -208,6 +208,7 @@ export interface SherErpHydratedSettings {
   readonly defaultDiscount?: number;
   readonly posShowPurchasePrice?: boolean;
   readonly lowStockThreshold?: number;
+  readonly lotSellingPriceMode?: 'master_price' | 'per_lot_price' | 'latest_lot_price';
   readonly defaultBankAccount?: string;
   readonly dayBookEditableDays?: number;
   readonly requireCashSession?: boolean;
@@ -1910,6 +1911,10 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     defaultDiscount: num(sMap['Default Discount'], 0),
     posShowPurchasePrice: parseBool(sMap['POS Show Purchase Price'], false),
     lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
+    lotSellingPriceMode:
+      sMap['Lot Selling Price Mode'] === 'master_price' || sMap['Lot Selling Price Mode'] === 'per_lot_price'
+        ? sMap['Lot Selling Price Mode']
+        : 'latest_lot_price',
     defaultBankAccount: asString(sMap['Default Bank Account']) || '',
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
     requireCashSession: parseBool(sMap['Require Cash Session'], false),
@@ -3539,13 +3544,20 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       }
     }
   } else if (section === 'products') {
-    const productsPatch: Record<string, number> = {};
+    const productsPatch: Record<string, number | string> = {};
     if (typeof value.lowStockThreshold === 'number' && Number.isFinite(value.lowStockThreshold)) {
       productsPatch['Low Stock Threshold'] = Math.max(0, Math.round(value.lowStockThreshold));
     } else if (typeof value.lowStock === 'boolean') {
       productsPatch['Low Stock Threshold'] = value.lowStock
         ? Math.max(1, hydratedSettings?.lowStockThreshold || 5)
         : 0;
+    }
+    if (
+      value.lotSellingPriceMode === 'master_price' ||
+      value.lotSellingPriceMode === 'per_lot_price' ||
+      value.lotSellingPriceMode === 'latest_lot_price'
+    ) {
+      productsPatch['Lot Selling Price Mode'] = value.lotSellingPriceMode;
     }
     if (Object.keys(productsPatch).length > 0) {
       sendOwnerWrite('/api/owner/settings', productsPatch);
@@ -3575,9 +3587,15 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     if (hydratedSettings) {
       hydratedSettings = {
         ...hydratedSettings,
-        lowStockThreshold: Object.keys(productsPatch).length > 0
+        lowStockThreshold: typeof productsPatch['Low Stock Threshold'] === 'number'
           ? productsPatch['Low Stock Threshold']
           : hydratedSettings.lowStockThreshold,
+        lotSellingPriceMode:
+          productsPatch['Lot Selling Price Mode'] === 'master_price' ||
+          productsPatch['Lot Selling Price Mode'] === 'per_lot_price' ||
+          productsPatch['Lot Selling Price Mode'] === 'latest_lot_price'
+            ? productsPatch['Lot Selling Price Mode']
+            : hydratedSettings.lotSellingPriceMode,
         businessCategory: nextProfile.businessCategory,
         businessProfile: nextProfile,
       };
@@ -3697,6 +3715,14 @@ export function deleteSherErpProductUnit(
   unitId: string,
 ): Promise<SherErpApiResult<{ id: string; deleted: boolean }>> {
   return sendOwnerJsonRequest('/api/owner/products/units/delete', { unitId });
+}
+
+export function updateSherErpLotSellingPrice(payload: {
+  lotId: string;
+  newSellingPrice: number | string;
+  reason?: string;
+}): Promise<SherErpApiResult<{ lotId: string; unitSell: number }>> {
+  return sendOwnerJsonRequest('/api/owner/products/lots/update-price', payload);
 }
 
 export async function correctSherErpLotCost(payload: {

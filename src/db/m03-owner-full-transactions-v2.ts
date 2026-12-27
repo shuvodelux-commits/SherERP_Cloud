@@ -25,6 +25,12 @@ import { hashOpaqueSessionToken } from '../auth/session-token.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 import { formatTileSpecRow, computeOwnerTileLine } from '../modules/m05-owner-tile-calculator.ts';
+import {
+  parseLotId,
+  readLotSellingPriceMode,
+  shouldSyncMasterSellingPriceOnPurchase,
+  type LotIdentifier,
+} from './m05-lot-pricing-and-draws.ts';
 
 interface FullTxRow {
   readonly [key: string]: unknown;
@@ -373,6 +379,7 @@ export async function postOwnerFullSaleV2(
     unitCostPaisa: number;
     lineTotalPaisa: number;
     serialNumber: string;
+    preferredLot: LotIdentifier | null;
     tileRequest: Record<string, unknown> | null;
     fallbackRate: number | null;
     tileSnapshot: object | null;
@@ -385,6 +392,7 @@ export async function postOwnerFullSaleV2(
     const productName = clean(String(it.name ?? it.productName ?? ''), 180) || productId;
     const unitName = clean(String(it.unit ?? it.unitName ?? 'pcs'), 32) || 'pcs';
     const serialNumber = clean(String(it.serialNumber ?? it.serial ?? ''), 120);
+    const preferredLot = parseLotId(it.lotId ?? it.lot_id ?? null);
     const tileRequest = it.tileRequest && typeof it.tileRequest === 'object' && !Array.isArray(it.tileRequest)
       ? it.tileRequest
       : null;
@@ -417,6 +425,7 @@ export async function postOwnerFullSaleV2(
         unitCostPaisa: 0,
         lineTotalPaisa: 0,
         serialNumber,
+        preferredLot,
         tileRequest,
         fallbackRate,
         tileSnapshot: null,
@@ -440,6 +449,7 @@ export async function postOwnerFullSaleV2(
         unitCostPaisa: 0,
         lineTotalPaisa,
         serialNumber,
+        preferredLot,
         tileRequest: null,
         fallbackRate: null,
         tileSnapshot,
@@ -527,6 +537,7 @@ export async function postOwnerFullSaleV2(
   const hasProducts = await hasTable(auth.db, 'products');
   const hasLots = await hasTable(auth.db, 'owner_mvp_stock_lots');
   const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
   const hasStock = await hasTable(auth.db, 'owner_mvp_product_stock');
   const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
   const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
@@ -592,6 +603,11 @@ export async function postOwnerFullSaleV2(
           for (const l of v2LotsRes?.results || []) combinedLots.push({ ...l, origin: 'v2' });
         }
         combinedLots.sort((a, b) => {
+          if (line.preferredLot) {
+            const aPref = a.origin === line.preferredLot.origin && Number(a.sequence) === line.preferredLot.sequence;
+            const bPref = b.origin === line.preferredLot.origin && Number(b.sequence) === line.preferredLot.sequence;
+            if (aPref !== bPref) return aPref ? -1 : 1;
+          }
           const d = String(a.purchased_on || '').localeCompare(String(b.purchased_on || ''));
           if (d !== 0) return d;
           if (a.origin !== b.origin) return a.origin === 'v1' ? -1 : 1;
@@ -606,8 +622,17 @@ export async function postOwnerFullSaleV2(
           const take = Math.min(remainingMicro, avail);
           if (take <= 0) continue;
           remainingLotMicro.set(lotKey, avail - take);
-          lotDraws.push({ origin: lot.origin, lotSequence: lot.sequence, takeMicro: take });
-          lineCogsPaisa += Math.round((take / 1_000_000) * Number(lot.unit_cost_paisa || 0));
+          const lotUnitCostPaisa = Number(lot.unit_cost_paisa || 0);
+          lotDraws.push({
+            lineNumber: line.lineNumber,
+            productId: String(prod.product_id),
+            origin: lot.origin,
+            lotSequence: Number(lot.sequence),
+            takeMicro: take,
+            unitCostPaisa: lotUnitCostPaisa,
+            unitSellPaisa: line.unitPricePaisa,
+          });
+          lineCogsPaisa += Math.round((take / 1_000_000) * lotUnitCostPaisa);
           remainingMicro -= take;
         }
         if (remainingMicro > 0) {
@@ -735,6 +760,24 @@ export async function postOwnerFullSaleV2(
         WHERE sequence = ? AND ${auth.sql} AND ${saleExistsGuard}
       `).bind(draw.takeMicro, draw.lotSequence, ...auth.bindings, invoiceId),
     );
+    if (hasSaleLotDraws) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_v2_sale_lot_draws(
+            sale_sequence, invoice_id, line_number, product_id,
+            lot_origin, lot_sequence, qty_micro, returned_micro,
+            unit_cost_paisa, unit_sell_paisa, created_at_ms
+          )
+          SELECT s.sequence, s.invoice_id, ?, ?, ?, ?, ?, 0, ?, ?, ?
+          FROM owner_v2_sales s
+          WHERE s.invoice_id = ? AND ${auth.sql}
+        `).bind(
+          draw.lineNumber, draw.productId, draw.origin, draw.lotSequence,
+          draw.takeMicro, draw.unitCostPaisa, draw.unitSellPaisa, nowMs,
+          invoiceId, ...auth.bindings,
+        ),
+      );
+    }
   }
 
   if (hasStock) {
@@ -1018,15 +1061,22 @@ export async function postOwnerFullPurchaseV2(
   }
 
   const hasV2Lots = await ensureV2StockLotsTable(auth.db);
+  const hasLotPricing = await hasTable(auth.db, 'owner_v2_stock_lot_pricing');
+  const lotPricingMode = await readLotSellingPriceMode(auth.db);
 
-  const validProductIds = new Set();
+  const validProductIds = new Set<string>();
+  const masterSellByProduct = new Map<string, number>();
   if (hasProducts) {
     for (const line of parsedLines) {
       if (!line.productId) continue;
       const found = await auth.db.prepare(
-        'SELECT product_id FROM products WHERE product_id = ? AND is_deleted = 0 LIMIT 1',
+        'SELECT product_id, selling_price_text FROM products WHERE product_id = ? AND is_deleted = 0 LIMIT 1',
       ).bind(line.productId).first();
-      if (found?.product_id) validProductIds.add(found.product_id);
+      if (found?.product_id) {
+        const pid = String(found.product_id);
+        validProductIds.add(pid);
+        masterSellByProduct.set(pid, toPaisa(found.selling_price_text ?? '0', { allowZero: true }) ?? 0);
+      }
     }
   }
 
@@ -1093,14 +1143,46 @@ export async function postOwnerFullPurchaseV2(
           ),
         );
       }
-      if (line.unitSellPaisa > 0) {
+      if (hasV2Lots && hasLotPricing && line.unitSellPaisa > 0) {
         stmts.push(
           auth.db.prepare(`
-            UPDATE products
-            SET purchase_price_text = ?, selling_price_text = ?
-            WHERE product_id = ? AND ${auth.sql}
-          `).bind(formatPaisaText(line.unitCostPaisa), formatPaisaText(line.unitSellPaisa), line.productId, ...auth.bindings),
+            INSERT INTO owner_v2_stock_lot_pricing(
+              lot_origin, lot_sequence, product_id, unit_sell_paisa, reason_text, actor_id, updated_at_ms
+            )
+            SELECT 'v2', l.sequence, l.product_id, ?, '', ?, ?
+            FROM owner_v2_stock_lots l
+            WHERE l.purchase_id = ? AND l.line_number = ? AND l.status = 'Active' AND ${auth.sql}
+            ON CONFLICT(lot_origin, lot_sequence) DO UPDATE SET
+              unit_sell_paisa = excluded.unit_sell_paisa,
+              actor_id = excluded.actor_id,
+              updated_at_ms = excluded.updated_at_ms
+            WHERE ${auth.sql}
+          `).bind(
+            line.unitSellPaisa, actorId, nowMs,
+            purchaseId, line.lineNumber, ...auth.bindings, ...auth.bindings,
+          ),
         );
+      }
+      if (line.unitSellPaisa > 0) {
+        const curMasterSell = masterSellByProduct.get(line.productId) ?? 0;
+        if (shouldSyncMasterSellingPriceOnPurchase(lotPricingMode, curMasterSell, line.unitSellPaisa)) {
+          masterSellByProduct.set(line.productId, line.unitSellPaisa);
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE products
+              SET purchase_price_text = ?, selling_price_text = ?
+              WHERE product_id = ? AND ${auth.sql}
+            `).bind(formatPaisaText(line.unitCostPaisa), formatPaisaText(line.unitSellPaisa), line.productId, ...auth.bindings),
+          );
+        } else {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE products
+              SET purchase_price_text = ?
+              WHERE product_id = ? AND ${auth.sql}
+            `).bind(formatPaisaText(line.unitCostPaisa), line.productId, ...auth.bindings),
+          );
+        }
       }
     }
   }
@@ -1362,6 +1444,8 @@ export async function updateOwnerPurchaseV2(
   const resolvedSupplierId = await resolveSupplierId(auth.db, rawSupplierId);
   const hasStock = await hasTable(auth.db, 'owner_mvp_product_stock');
   const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+  const hasLotPricing = await hasTable(auth.db, 'owner_v2_stock_lot_pricing');
+  const lotPricingMode = rawItems ? await readLotSellingPriceMode(auth.db) : 'latest_lot_price';
   const hasProducts = await hasTable(auth.db, 'products');
   const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
   const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
@@ -1416,15 +1500,18 @@ export async function updateOwnerPurchaseV2(
       if (!ol.product_id) continue;
       stockDeltaByProd.set(ol.product_id, (stockDeltaByProd.get(ol.product_id) || 0) - Number(ol.quantity_micro || 0));
     }
-    const validProductIds = new Set();
+    const validProductIds = new Set<string>();
+    const masterSellByProduct = new Map<string, number>();
     if (hasProducts) {
       for (const nl of parsedLines) {
         if (!nl.productId) continue;
         const found = await auth.db.prepare(
-          'SELECT product_id FROM products WHERE product_id = ? AND is_deleted = 0 LIMIT 1',
+          'SELECT product_id, selling_price_text FROM products WHERE product_id = ? AND is_deleted = 0 LIMIT 1',
         ).bind(nl.productId).first();
         if (found?.product_id) {
-          validProductIds.add(found.product_id);
+          const pid = String(found.product_id);
+          validProductIds.add(pid);
+          masterSellByProduct.set(pid, toPaisa(found.selling_price_text ?? '0', { allowZero: true }) ?? 0);
           stockDeltaByProd.set(nl.productId, (stockDeltaByProd.get(nl.productId) || 0) + nl.qtyMicro);
         }
       }
@@ -1473,15 +1560,49 @@ export async function updateOwnerPurchaseV2(
             ...auth.bindings, ...updGuardBinds,
           ),
         );
+        if (hasLotPricing && nl.unitSellPaisa > 0) {
+          stmts.push(
+            auth.db.prepare(`
+              INSERT INTO owner_v2_stock_lot_pricing(
+                lot_origin, lot_sequence, product_id, unit_sell_paisa, reason_text, actor_id, updated_at_ms
+              )
+              SELECT 'v2', l.sequence, l.product_id, ?, ?, ?, ?
+              FROM owner_v2_stock_lots l
+              WHERE l.purchase_sequence = ? AND l.line_number = ? AND l.status = 'Active' AND ${auth.sql} AND ${updGuard}
+              ON CONFLICT(lot_origin, lot_sequence) DO UPDATE SET
+                unit_sell_paisa = excluded.unit_sell_paisa,
+                reason_text = excluded.reason_text,
+                actor_id = excluded.actor_id,
+                updated_at_ms = excluded.updated_at_ms
+              WHERE ${auth.sql} AND ${updGuard}
+            `).bind(
+              nl.unitSellPaisa, reason, actorId, effectiveNowMs,
+              existing.sequence, nl.lineNumber, ...auth.bindings, ...updGuardBinds,
+              ...auth.bindings, ...updGuardBinds,
+            ),
+          );
+        }
       }
       if (hasProducts && validProductIds.has(nl.productId) && nl.unitSellPaisa > 0) {
-        stmts.push(
-          auth.db.prepare(`
-            UPDATE products
-            SET purchase_price_text = ?, selling_price_text = ?
-            WHERE product_id = ? AND ${auth.sql} AND ${updGuard}
-          `).bind(formatPaisaText(nl.unitCostPaisa), formatPaisaText(nl.unitSellPaisa), nl.productId, ...auth.bindings, ...updGuardBinds),
-        );
+        const curMasterSell = masterSellByProduct.get(nl.productId) ?? 0;
+        if (shouldSyncMasterSellingPriceOnPurchase(lotPricingMode, curMasterSell, nl.unitSellPaisa)) {
+          masterSellByProduct.set(nl.productId, nl.unitSellPaisa);
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE products
+              SET purchase_price_text = ?, selling_price_text = ?
+              WHERE product_id = ? AND ${auth.sql} AND ${updGuard}
+            `).bind(formatPaisaText(nl.unitCostPaisa), formatPaisaText(nl.unitSellPaisa), nl.productId, ...auth.bindings, ...updGuardBinds),
+          );
+        } else {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE products
+              SET purchase_price_text = ?
+              WHERE product_id = ? AND ${auth.sql} AND ${updGuard}
+            `).bind(formatPaisaText(nl.unitCostPaisa), nl.productId, ...auth.bindings, ...updGuardBinds),
+          );
+        }
       }
     }
     if (hasStock) {
@@ -2178,8 +2299,40 @@ export async function voidOwnerSaleV2(
     }
   }
 
-  // Restore FIFO stock lots (reverse-FIFO / LIFO across consumed V2 + V1 lots) so Stock Report & Balance Sheet stay reconciled
-  if ((hasV2Lots || hasV1Lots) && restoreByProd.size > 0) {
+  // Restore FIFO stock lots: prefer exact `owner_v2_sale_lot_draws` when present, else reverse-FIFO for legacy pre-0039 sales
+  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
+  const exactVoidDraws = hasSaleLotDraws
+    ? (await auth.db.prepare(`
+        SELECT lot_origin, lot_sequence, qty_micro, returned_micro
+        FROM owner_v2_sale_lot_draws
+        WHERE sale_sequence = ?
+        ORDER BY sequence DESC
+      `).bind(sale.sequence).all())?.results || []
+    : [];
+
+  if ((hasV2Lots || hasV1Lots) && exactVoidDraws.length > 0) {
+    for (const draw of exactVoidDraws) {
+      const addMicro = Math.max(0, Number(draw.qty_micro || 0) - Number(draw.returned_micro || 0));
+      if (addMicro <= 0) continue;
+      if (draw.lot_origin === 'v2' && hasV2Lots) {
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE owner_v2_stock_lots
+            SET qty_micro = MIN(received_micro, qty_micro + ?)
+            WHERE sequence = ? AND status = 'Active' AND ${auth.sql} AND ${voidGuard}
+          `).bind(addMicro, draw.lot_sequence, ...auth.bindings, ...voidGuardBinds),
+        );
+      } else if (draw.lot_origin === 'v1' && hasV1Lots) {
+        stmts.push(
+          auth.db.prepare(`
+            UPDATE owner_mvp_stock_lots
+            SET qty_micro = MIN(received_micro, qty_micro + ?)
+            WHERE sequence = ? AND ${auth.sql} AND ${voidGuard}
+          `).bind(addMicro, draw.lot_sequence, ...auth.bindings, ...voidGuardBinds),
+        );
+      }
+    }
+  } else if ((hasV2Lots || hasV1Lots) && restoreByProd.size > 0) {
     for (const [prodId, restoreMicro] of restoreByProd.entries()) {
       const candidates: (FullTxRow & { readonly origin: 'v1' | 'v2' })[] = [];
       if (hasV2Lots) {

@@ -27,6 +27,10 @@ import {
   type UnitConfigLike,
   type UnitDisplayOption,
 } from '../modules/m05-product-unit-display.ts';
+import {
+  readLotSellingPriceMap,
+  readV2StockHistoryEvents,
+} from './m05-lot-pricing-and-draws.ts';
 
 interface ProductMasterRow {
   readonly [key: string]: unknown;
@@ -1078,9 +1082,10 @@ export async function readOwnerProductLots(db: D1DatabaseLike, productId: unknow
   if (typeof productId !== 'string' || !PRODUCT_ID.test(productId)) {
     throw new TypeError('Invalid product ID');
   }
-  const [hasCorrections, extraTables] = await Promise.all([
+  const [hasCorrections, extraTables, lotSellPriceMap] = await Promise.all([
     hasLotCostCorrectionsTable(db),
     existingTables(db, ['owner_v2_stock_lots']),
+    readLotSellingPriceMap(db, productId),
   ]);
   const res = await db.prepare(hasCorrections ? `
     SELECT l.sequence, l.purchase_sequence, l.product_id, l.received_micro, l.qty_micro,
@@ -1096,18 +1101,23 @@ export async function readOwnerProductLots(db: D1DatabaseLike, productId: unknow
   `).bind(productId).all();
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Product lots unavailable');
 
-  const combined = (res.results as readonly ProductMasterRow[]).map((r) => ({
-    lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
-    purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
-    productId: String(r.product_id || ''),
-    receivedQty: Number(r.received_micro || 0) / MICRO,
-    remainingQty: Number(r.qty_micro || 0) / MICRO,
-    unitCost: Number(r.unit_cost_paisa || 0) / 100,
-    purchasedOn: String(r.purchased_on || ''),
-    isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
-    _origin: 0,
-    _seq: Number(r.sequence || 0),
-  }));
+  const combined = (res.results as readonly ProductMasterRow[]).map((r) => {
+    const seq = Number(r.sequence || 0);
+    const sellPaisa = lotSellPriceMap.get(`v1:${seq}`) ?? 0;
+    return {
+      lotId: 'LOT-' + String(r.sequence).padStart(6, '0'),
+      purchaseId: 'PUR-' + String(r.purchase_sequence).padStart(6, '0'),
+      productId: String(r.product_id || ''),
+      receivedQty: Number(r.received_micro || 0) / MICRO,
+      remainingQty: Number(r.qty_micro || 0) / MICRO,
+      unitCost: Number(r.unit_cost_paisa || 0) / 100,
+      unitSell: sellPaisa / 100,
+      purchasedOn: String(r.purchased_on || ''),
+      isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
+      _origin: 0,
+      _seq: seq,
+    };
+  });
 
   if (extraTables.has('owner_v2_stock_lots')) {
     const v2Res = await db.prepare(`
@@ -1118,6 +1128,8 @@ export async function readOwnerProductLots(db: D1DatabaseLike, productId: unknow
     `).bind(productId).all();
     if (v2Res?.success === true && Array.isArray(v2Res.results)) {
       for (const r of v2Res.results as readonly ProductMasterRow[]) {
+        const seq = Number(r.sequence || 0);
+        const sellPaisa = lotSellPriceMap.get(`v2:${seq}`) ?? 0;
         combined.push({
           lotId: 'LOT-V2-' + String(r.sequence).padStart(6, '0'),
           purchaseId: String(r.purchase_id || ''),
@@ -1125,10 +1137,11 @@ export async function readOwnerProductLots(db: D1DatabaseLike, productId: unknow
           receivedQty: Number(r.received_micro || 0) / MICRO,
           remainingQty: Number(r.qty_micro || 0) / MICRO,
           unitCost: Number(r.unit_cost_paisa || 0) / 100,
+          unitSell: sellPaisa / 100,
           purchasedOn: String(r.purchased_on || ''),
           isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
           _origin: 1,
-          _seq: Number(r.sequence || 0),
+          _seq: seq,
         });
       }
     }
@@ -1171,12 +1184,17 @@ export async function readOwnerAllStockLots(db: D1DatabaseLike, { productId = ''
     : await db.prepare(sql).all();
   if (res?.success !== true || !Array.isArray(res.results)) throw new Error('Stock lots unavailable');
 
-  const unitMetaMap = await loadUnitMetaMap(db);
+  const [unitMetaMap, lotSellPriceMap] = await Promise.all([
+    loadUnitMetaMap(db),
+    readLotSellingPriceMap(db, filterProd),
+  ]);
   const formatLotRow = (r: ProductMasterRow, isV2: boolean) => {
     const unitConfig = parseUnitConfigSafe(r.unit_config_json);
     const receivedQty = Number(r.received_micro || 0) / MICRO;
     const remainingQty = Number(r.qty_micro || 0) / MICRO;
     const unitCost = Number(r.unit_cost_paisa || 0) / 100;
+    const seq = Number(r.sequence || 0);
+    const unitSell = (lotSellPriceMap.get(`${isV2 ? 'v2' : 'v1'}:${seq}`) ?? 0) / 100;
     const baseUnit = String(r.base_unit_name || '');
     return {
       lotId: (isV2 ? 'LOT-V2-' : 'LOT-') + String(r.sequence).padStart(6, '0'),
@@ -1190,11 +1208,12 @@ export async function readOwnerAllStockLots(db: D1DatabaseLike, { productId = ''
       receivedDisplay: formatCompoundStock(receivedQty, { baseUnit, unitConfig, unitMetaMap }),
       remainingDisplay: formatCompoundStock(remainingQty, { baseUnit, unitConfig, unitMetaMap }),
       unitCost,
+      unitSell,
       totalValue: Number((remainingQty * unitCost).toFixed(2)),
       purchasedOn: String(r.purchased_on || ''),
       isUnpriced: Number(r.unit_cost_paisa || 0) === 0,
       _origin: isV2 ? 1 : 0,
-      _seq: Number(r.sequence || 0),
+      _seq: seq,
     };
   };
 
@@ -1279,6 +1298,8 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
     readonly qtyDelta: number;
     readonly balanceAfter: number | null;
     readonly reference: string;
+    readonly lotId?: string;
+    readonly unitCost?: number | null;
     readonly note: string;
     readonly createdAtMs: number;
   }[] = [];
@@ -1403,6 +1424,16 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
   }
 
   if (tables.has('owner_return_batches')) {
+    const v2HistoryEvents = await readV2StockHistoryEvents(db, { productId: filterProd });
+    const exactReturnBatchProductKeys = new Set<string>();
+    for (const ev of v2HistoryEvents) {
+      if (ev.type === 'Purchase' || ev.type === 'Sale') {
+        events.push(ev);
+      } else if (ev.type === 'Return' && ev.lotId) {
+        exactReturnBatchProductKeys.add(`${ev.reference}::${ev.productId}`);
+        events.push(ev);
+      }
+    }
     const sql = `
       SELECT batch_id, return_date, items_json, reason_text, created_at_ms
       FROM owner_return_batches
@@ -1420,6 +1451,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
         const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0);
         if (!pid || !Number.isFinite(qty) || qty <= 0) continue;
         if (filterProd && pid !== filterProd) continue;
+        if (exactReturnBatchProductKeys.has(`${String(row.batch_id)}::${pid}`)) continue;
         events.push({
           id: `SRB-${String(row.batch_id)}-${pid}`,
           productId: pid,
@@ -1431,6 +1463,13 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
           note: String(row.reason_text || 'Sales return batch'),
           createdAtMs: Number(row.created_at_ms || 0),
         });
+      }
+    }
+  } else {
+    const v2HistoryEvents = await readV2StockHistoryEvents(db, { productId: filterProd });
+    for (const ev of v2HistoryEvents) {
+      if (ev.type === 'Purchase' || ev.type === 'Sale') {
+        events.push(ev);
       }
     }
   }
