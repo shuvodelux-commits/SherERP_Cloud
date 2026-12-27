@@ -306,16 +306,17 @@ test('Clickable warning jump, KISS Draft button, + New Product dialog, and fast 
   }
 });
 
-test('Tablet (768px), Split Desktop (1024px), and Wide Desktop (1440px) share unified 2-column split with zero empty-cart error and KISS Draft beside Preview sale', async () => {
+test('Tablet (768px) stacks full-width Cart over Checkout with zero horizontal scroll, and Wide Desktop (1440px) renders 2-column split with KISS Draft beside Preview sale', async () => {
   for (const vp of [
-    { width: 768, height: 1024, hasTouch: true },
-    { width: 1024, height: 768, hasTouch: false },
-    { width: 1440, height: 900, hasTouch: false },
+    { width: 768, height: 1024, hasTouch: true, expectStacked: true },
+    { width: 1024, height: 768, hasTouch: false, expectStacked: true },
+    { width: 1440, height: 900, hasTouch: false, expectStacked: false },
   ]) {
     const { page, context, errors } = await openPos({ width: vp.width, height: vp.height }, { hasTouch: vp.hasTouch });
     try {
-      // No empty-cart error alert
+      // No empty-cart error alert & zero horizontal scroll cue banner
       assert.equal(await page.locator('[data-pos-checkout] [role="alert"]').count(), 0);
+      assert.equal(await page.locator('[data-pos-cart-scroll-cue]').count(), 0);
       assert.ok(await page.locator('[data-pos-checkout] [data-testid="pos-save-draft-btn"]').isVisible());
 
       // Add 2 items
@@ -330,6 +331,7 @@ test('Tablet (768px), Split Desktop (1024px), and Wide Desktop (1440px) share un
         const ch = checkout.getBoundingClientRect();
         return {
           cartY: Math.round(cr.y),
+          cartBottom: Math.round(cr.bottom),
           checkoutY: Math.round(ch.y),
           checkoutX: Math.round(ch.x),
           cartRight: Math.round(cr.right),
@@ -339,16 +341,21 @@ test('Tablet (768px), Split Desktop (1024px), and Wide Desktop (1440px) share un
         };
       });
 
-      assert.ok(
-        Math.abs(layout.cartY - layout.checkoutY) < 24 && layout.checkoutX >= layout.cartRight - 2,
-        `${vp.width}px must render side-by-side 2-column split: ${JSON.stringify(layout)}`,
-      );
-      if (vp.width >= 1440) {
+      if (vp.expectStacked) {
         assert.ok(
-          layout.cartScrollW <= layout.cartClientW + 2,
-          `1440px desktop CartTable should fit without horizontal scrollbar: ${JSON.stringify(layout)}`,
+          layout.checkoutY >= layout.cartBottom - 2,
+          `${vp.width}px tablet must stack Cart above Checkout: ${JSON.stringify(layout)}`,
+        );
+      } else {
+        assert.ok(
+          Math.abs(layout.cartY - layout.checkoutY) < 24 && layout.checkoutX >= layout.cartRight - 2,
+          `${vp.width}px wide desktop must render side-by-side 2-column split: ${JSON.stringify(layout)}`,
         );
       }
+      assert.ok(
+        layout.cartScrollW <= layout.cartClientW + 2,
+        `${vp.width}px CartTable must fit without horizontal scrollbar: ${JSON.stringify(layout)}`,
+      );
       assert.ok(layout.overflowX <= 1, `${vp.width}px page overflow: ${layout.overflowX}px`);
       assert.deepEqual(errors, []);
     } finally {
@@ -432,8 +439,7 @@ test('Keyboard Enter/Escape focus restore, Dark mode parity across 320/390/768/1
       const overflowX = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflowX <= 1, `Dark mode ${vp.width}px horizontal overflow: ${overflowX}px`);
       if (vp.width >= 768) {
-        const scrollRightFlag = await page.locator('[data-cart-kind="sale"]').getAttribute('data-cart-scroll-right');
-        assert.ok(scrollRightFlag === 'true' || scrollRightFlag === 'false');
+        assert.equal(await page.locator('[data-pos-cart-scroll-cue]').count(), 0);
         const toggle = page.locator('[data-pos-checkout] button').filter({ hasText: /Invoice customer details/i }).first();
         if (await toggle.count()) {
           await toggle.click();
@@ -565,7 +571,7 @@ test('2-line info-rich mobile cart (stock, zero Bangla name), HisabIQ underline 
     await desktop.page.mouse.down();
     await desktop.page.mouse.move(gripRect.x + gripRect.width / 2, secondRect.y + secondRect.height * 0.75, { steps: 6 });
     await desktop.page.waitForTimeout(80);
-    const draggingAttr = await desktop.page.locator('[data-testid="pos-cart-row"]').first().getAttribute('data-dragging');
+    const draggingAttr = await desktop.page.locator(`[data-testid="pos-cart-row"][data-line-key="${firstKeyBefore}"]`).getAttribute('data-dragging');
     assert.equal(draggingAttr, 'true', 'Desktop drag handle must activate unified data-dragging="true" card');
     await desktop.page.mouse.up();
     await desktop.page.waitForTimeout(80);

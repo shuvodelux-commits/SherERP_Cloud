@@ -1299,7 +1299,7 @@ export function Pos() {
           </div>
         )}
 
-        <div className="hidden min-w-0 md:sticky md:top-16 md:block md:self-start">
+        <div data-pos-checkout-col="" className="hidden min-w-0 md:block">
           <CheckoutPanel {...checkoutSharedProps} completeFeedbackState={completeFeedbackState} />
         </div>
       </div>

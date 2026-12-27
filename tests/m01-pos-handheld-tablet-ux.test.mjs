@@ -57,9 +57,10 @@ test('Handheld PosLineEditSheet and PosCheckoutSheet exist and reuse real POS co
   assert.doesNotMatch(checkoutSheet, /<span[^>]*>\s*<AlertTriangle[\s\S]*?Check cart/);
 });
 
-test('CartTable wires handheld compact cards + smooth drag + line edit sheet while preserving desktop/tablet table', () => {
+test('CartTable wires handheld compact cards + Framer Motion Reorder drag + line edit sheet while preserving desktop/tablet table', () => {
   const cart = readUi('components/pos/CartTable.tsx');
-  assert.match(cart, /useSmoothCartDrag/);
+  assert.match(cart, /Reorder/);
+  assert.match(cart, /useDragControls/);
   assert.match(cart, /PosLineEditSheet/);
   assert.match(cart, /data-testid="pos-mobile-cart-row"/);
   assert.match(cart, /data-testid="pos-mobile-add-row"/);
@@ -83,16 +84,18 @@ test('Pos.tsx wires 2-tab handheld workspace, PosCheckoutSheet Pay Bar, + New pr
   assert.match(pos, /pb-24 md:pb-0/);
 });
 
-test('index.css unifies Tablet (768px) and Split Desktop (1024px) with Desktop 2-column split and widens desktop inline add input', () => {
+test('index.css restores stacked Tablet (768px-1055px) Cart-over-Checkout layout, 1056px+ 2-column Desktop split, and full Desktop/Tablet add-row columns with zero scroll cue', () => {
   const css = readUi('index.css');
-  // Unified tablet + split-desktop 2-column split container rule
-  assert.match(css, /@container pos-screen \(min-width:\s*680px\)/);
-  // Preserves wide desktop 332px checkout column contract
+  // Tablet must NOT split into 2 narrow columns at 680px/900px (Cart stays full width above Checkout)
+  assert.doesNotMatch(css, /@container pos-screen \(min-width:\s*680px\)/);
+  assert.doesNotMatch(css, /@container pos-screen \(min-width:\s*900px\)/);
+  // Wide desktop keeps exact 1056px+ 332px checkout split
+  assert.match(css, /@container pos-screen \(min-width:\s*1056px\)/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
-  // Wide inline add product input on desktop/tablet
-  assert.match(css, /\[data-cart-kind="sale"\]\s*\[data-cart-add\]\s*>\s*:nth-child\(2\)\s*\{[^}]*grid-column:\s*2\s*\/\s*6/);
-  // Compact min-width so 1440px desktop has zero horizontal scrollbar inside CartTable
-  assert.match(css, /min-width:\s*calc\(608px \+ var\(--cart-quantity-width, 144px\)\)\s*!important;/);
+  // Desktop/Tablet inline add row preserves Qty | Unit | Price | Total columns (does not hide cols 3-6)
+  assert.doesNotMatch(css, /\[data-cart-kind="sale"\]\s*\[data-cart-add\]\s*>\s*:nth-child\(2\)\s*\{[^}]*grid-column:\s*2\s*\/\s*6/);
+  // Compact min-width so both 768px tablet and 1440px desktop fit with zero horizontal scrollbar
+  assert.match(css, /min-width:\s*calc\(540px \+ var\(--cart-quantity-width, 144px\)\)\s*!important;/);
 });
 
 test('GlobalSearchBox avoids overlapping ThemePicker icon on 390px phone viewports', () => {
@@ -126,15 +129,15 @@ test('buttonFeedback.css defines tactile POS button animations, Quick Item micro
   assert.match(reducedSection, /\.hisabiq-pos-badge-pop/);
 });
 
-test('index.css aligns bare .hisabiq-button transform transition, hides orphaned row-4 Total, fixes drag-handle >=24px, and boosts dark segmented thumb', () => {
+test('index.css aligns bare .hisabiq-button transform transition, keeps full row-4 placeholders, fixes drag-handle >=24px, and boosts dark segmented thumb', () => {
   const css = readUi('index.css');
   assert.match(css, /\.hisabiq-button\s*\{[^}]*transform\s+var\(--duration-fast\)\s+var\(--ease-enter\)/);
-  assert.match(css, /\[data-cart-add\]\s*>\s*:nth-child\(6\)\s*\{\s*display:\s*none;\s*\}/);
+  assert.doesNotMatch(css, /\[data-cart-add\]\s*>\s*:nth-child\(6\)\s*\{\s*display:\s*none;\s*\}/);
   assert.match(css, /\[data-testid="pos-drag-handle"\]\s*\{\s*width:\s*24px;/);
   assert.match(css, /\.dark\s+\[data-sabab-segmented-thumb\]/);
 });
 
-test('CartTable wires non-nested semantic edit buttons, semantic info tokens, tactile buttons, row-added highlight, and non-overlapping tablet scroll cue', () => {
+test('CartTable wires non-nested semantic edit buttons, semantic info tokens, tactile buttons, row-added highlight, and removes tablet scroll-right cue', () => {
   const cart = readUi('components/pos/CartTable.tsx');
   assert.match(cart, /data-hold-drag-ok=""[\s\S]*?data-pos-mobile-row-edit=""/);
   assert.doesNotMatch(cart, /data-testid="pos-mobile-cart-row"[\s\S]*?role="button"/);
@@ -146,9 +149,8 @@ test('CartTable wires non-nested semantic edit buttons, semantic info tokens, ta
   assert.match(cart, /hisabiq-pos-stepper-btn/);
   assert.match(cart, /hisabiq-pos-pressable/);
   assert.match(cart, /data-pos-just-added=/);
-  assert.match(cart, /data-cart-scroll-right=/);
-  assert.match(cart, /data-pos-cart-scroll-cue=""/);
-  assert.match(cart, /32px\]/);
+  assert.doesNotMatch(cart, /data-pos-cart-scroll-cue/);
+  assert.doesNotMatch(cart, /Scroll table right for Price & Total/);
   assert.match(cart, /data-cart-motion=/);
 });
 
@@ -369,20 +371,14 @@ test('Mobile cart uses compact 2-line info-rich cards with live stock badge, zer
   assert.doesNotMatch(mobileBlock, /l\.product\.nameBn/);
 });
 
-test('Desktop/Tablet cart unifies Hold & Rearrange via useSmoothCartDrag (no Reorder.Group) with bounded snappy drag', () => {
+test('All screen sizes (Desktop, Tablet, Mobile) restore previous Framer Motion Reorder.Group floating-shadow drag animation without teal border ring', () => {
   const cart = readUi('components/pos/CartTable.tsx');
-  assert.doesNotMatch(cart, /<Reorder\.Group/);
-  assert.doesNotMatch(cart, /SortableCartRow/);
-  assert.match(cart, /data-cart-row="sale"[\s\S]*?onPointerDown=\{\(e\)\s*=>\s*smoothDrag\.startHoldDrag/);
-  assert.match(cart, /ring-2 ring-inset ring-teal-500/);
-
-  const hook = readUi('hooks/useSmoothCartDrag.ts');
-  assert.match(hook, /minDy/);
-  assert.match(hook, /maxDy/);
-  assert.match(hook, /0\.65/);
-  assert.match(hook, /0\.35/);
-  assert.match(hook, /scale\(1\.006\)/);
-  assert.match(hook, /node\.style\.opacity\s*=\s*''/);
+  assert.match(cart, /<Reorder\.Group/);
+  assert.match(cart, /<Reorder\.Item/);
+  assert.match(cart, /SortableCartRow/);
+  assert.match(cart, /SortableMobileCartRow/);
+  assert.match(cart, /whileDrag=\{\{\s*zIndex:\s*20,\s*boxShadow:\s*'0 4px 16px rgb\(var\(--shadow-rgb\) \/ 0\.13\)'\s*\}\}/);
+  assert.doesNotMatch(cart, /ring-2 ring-inset ring-teal-500/, 'Must not render bordered teal ring during drag');
 });
 
 test('Both POS mobile tabs and PosLineEditSheet tabs use HisabIQ MotionTabList + MotionTabIndicator underline strip', () => {
