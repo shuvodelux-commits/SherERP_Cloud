@@ -577,6 +577,39 @@ const EMPTY_BUNDLE: RawBundle = {
   cheques: [],
 };
 
+function mapStockMovementRecord(entry: unknown, fallbackIndex: number): StockMovement | null {
+  const r = asRecord(entry);
+  if (!r) return null;
+  const productId = asString(r.productId ?? r.product_id);
+  if (!productId) return null;
+  const rawType = asString(r.type ?? r.movementType ?? r.movement_type).toLowerCase();
+  const type: StockMovement['type'] =
+    rawType.includes('return') ? 'Return'
+      : rawType.includes('sale') ? 'Sale'
+        : rawType.includes('purchase') ? 'Purchase'
+          : rawType.includes('open') ? 'Opening'
+            : 'Adjustment';
+  const rawMovUnitCost = r.unitCost ?? r.unit_cost;
+  const parsedMovUnitCost =
+    rawMovUnitCost !== undefined && rawMovUnitCost !== null && rawMovUnitCost !== ''
+      ? num(rawMovUnitCost, NaN)
+      : NaN;
+  const createdAtMs = num(r.createdAtMs ?? r.created_at_ms, 0) || undefined;
+  return {
+    id: asString(r.movementId ?? r.id ?? r.referenceId) || `mov-${productId}-${fallbackIndex}`,
+    productId,
+    date: toIso(r.date ?? r.createdAt ?? r.created_at),
+    type,
+    quantity: num(r.qtyDelta ?? r.qty_delta ?? r.delta ?? r.quantity ?? r.qty, 0),
+    balance: num(r.balanceAfter ?? r.balance_after ?? r.balance ?? r.afterStock ?? r.runningBalance, 0),
+    reference: asString(r.reference ?? r.referenceId) || undefined,
+    lotId: asString(r.lotId ?? r.lot_id) || undefined,
+    unitCost: Number.isFinite(parsedMovUnitCost) && parsedMovUnitCost >= 0 ? parsedMovUnitCost : undefined,
+    note: asString(r.note ?? r.reason) || undefined,
+    createdAtMs,
+  };
+}
+
 function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
   // 1. Products & Stock Lots
   const mappedProducts: Product[] = [];
@@ -640,34 +673,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
   const mappedMovements: StockMovement[] = [];
   for (const entry of bundle.stockHistory || []) {
-    const r = asRecord(entry);
-    if (!r) continue;
-    const productId = asString(r.productId ?? r.product_id);
-    if (!productId) continue;
-    const rawType = asString(r.type ?? r.movementType ?? r.movement_type).toLowerCase();
-    const type: StockMovement['type'] =
-      rawType.includes('return') ? 'Return'
-        : rawType.includes('sale') ? 'Sale'
-          : rawType.includes('purchase') ? 'Purchase'
-            : rawType.includes('open') ? 'Opening'
-              : 'Adjustment';
-    const rawMovUnitCost = r.unitCost ?? r.unit_cost;
-    const parsedMovUnitCost =
-      rawMovUnitCost !== undefined && rawMovUnitCost !== null && rawMovUnitCost !== ''
-        ? num(rawMovUnitCost, NaN)
-        : NaN;
-    mappedMovements.push({
-      id: asString(r.movementId ?? r.id ?? r.referenceId) || `mov-${productId}-${mappedMovements.length}`,
-      productId,
-      date: toIso(r.date ?? r.createdAt ?? r.created_at),
-      type,
-      quantity: num(r.qtyDelta ?? r.qty_delta ?? r.delta ?? r.quantity ?? r.qty, 0),
-      balance: num(r.balanceAfter ?? r.balance_after ?? r.balance ?? r.afterStock ?? r.runningBalance, 0),
-      reference: asString(r.reference ?? r.referenceId) || undefined,
-      lotId: asString(r.lotId ?? r.lot_id) || undefined,
-      unitCost: Number.isFinite(parsedMovUnitCost) && parsedMovUnitCost >= 0 ? parsedMovUnitCost : undefined,
-      note: asString(r.note ?? r.reason) || undefined,
-    });
+    const mapped = mapStockMovementRecord(entry, mappedMovements.length);
+    if (mapped) mappedMovements.push(mapped);
   }
 
   const mappedUnpriced: SherErpHydratedUnpricedLot[] = [];
@@ -3729,6 +3736,37 @@ export function deleteSherErpProductUnit(
   unitId: string,
 ): Promise<SherErpApiResult<{ id: string; deleted: boolean }>> {
   return sendOwnerJsonRequest('/api/owner/products/units/delete', { unitId });
+}
+
+export async function fetchSherErpProductStockHistory(
+  productId: string,
+  type = '',
+): Promise<SherErpApiResult<StockMovement[]>> {
+  const cleanProductId = String(productId || '').trim();
+  const cleanType = String(type || '').trim();
+  const res = await sendOwnerJsonRequest<{ movements?: unknown[]; history?: unknown[]; rows?: unknown[] }>(
+    '/api/owner/products/history/query',
+    {
+      ...(cleanProductId ? { productId: cleanProductId } : {}),
+      ...(cleanType ? { type: cleanType } : {}),
+    },
+  );
+  if (!res.ok) {
+    return { ok: false, status: res.status, message: res.message };
+  }
+  const rawList = Array.isArray(res.data?.movements)
+    ? res.data.movements
+    : Array.isArray(res.data?.history)
+      ? res.data.history
+      : Array.isArray(res.data?.rows)
+        ? res.data.rows
+        : [];
+  const mapped: StockMovement[] = [];
+  for (const entry of rawList) {
+    const m = mapStockMovementRecord(entry, mapped.length);
+    if (m) mapped.push(m);
+  }
+  return { ok: true, status: res.status, data: mapped };
 }
 
 export async function updateSherErpLotSellingPrice(payload: {

@@ -1,10 +1,11 @@
 import {RowActionMenu} from '../layout/RowActionMenu';
 import {SourceDeleteAction} from '../../deletion/SourceDeleteAction';
 import { AppSelect } from '../AppSelect';
+import { SearchSelect } from '../SearchSelect';
 import { FeedbackState } from '../FeedbackState';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { Button } from '../Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Input } from '../Input';
@@ -25,20 +26,42 @@ function productById(products: Product[], id: string) {
 }
 
 function ProductFilterSelect({
+  id = 'inventory-product-filter',
   products,
   value,
   onChange
 }: {
+  id?: string;
   products: Product[];
   value: string;
   onChange: (productId: string) => void;
 }) {
   const {language}=useUiCopy();
   const pl=(english:string)=>productInventoryLabel(language,english);
-  return <AppSelect label={pl('Filter inventory by product')} value={value} onChange={onChange}
-    options={[{ value: '', label: pl('All products') }, ...products.filter((product) => product.kind !== 'Service')
-      .map((product) => ({ value: product.id, label: product.name }))]} />;
-
+  const options = useMemo(
+    () => [
+      { value: '', label: pl('All products') },
+      ...products
+        .filter((product) => product.kind !== 'Service')
+        .map((product) => ({
+          value: product.id,
+          label: product.name,
+          nameBn: product.nameBn,
+          meta: [product.nameBn, product.sku].filter(Boolean).join(' · ') || undefined,
+        })),
+    ],
+    [products, language],
+  );
+  return (
+    <SearchSelect
+      id={id}
+      noun={{ en: 'product', bn: 'পণ্য' }}
+      ariaLabel={pl('Filter inventory by product')}
+      value={value}
+      onChange={onChange}
+      options={options}
+    />
+  );
 }
 
 export function StockLotsView({
@@ -310,48 +333,168 @@ export function StockHistoryView({
   products,
   movements,
   productFilter,
-  onProductFilter
+  onProductFilter,
+  loading = false
 }: {
   products: Product[];
   movements: StockMovement[];
   productFilter: string;
   onProductFilter: (productId: string) => void;
+  loading?: boolean;
 }) {
   const {language}=useUiCopy();
   const pl=(english:string)=>productInventoryLabel(language,english);
-  const filtered = useMemo(
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'' | StockMovementType>('');
+  const selectedProduct = productFilter ? productById(products, productFilter) : undefined;
+  const liveMode = isSherErpLiveModeActive();
+
+  const productScoped = useMemo(
     () => movements
       .filter((movement) => !productFilter || movement.productId === productFilter)
       .slice()
-      .sort((a, b) => b.date.localeCompare(a.date)),
-    [movements, productFilter]
+      .sort((a, b) => ((b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)) || b.date.localeCompare(a.date)),
+    [movements, productFilter],
   );
 
-  return (
-    <div className="rounded-xl border border-border bg-card shadow-card">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
-        <div className="relative flex-1 text-sm text-ink-500">
-          <Search className="absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
-          <div className="h-9 rounded-md border border-border pl-8 pr-3 leading-9">{pl('Stock movement audit trail')}</div>
-        </div>
-        <div className="w-full sm:w-64">
-          <ProductFilterSelect products={products} value={productFilter} onChange={onProductFilter} />
-        </div>
-        {productFilter && <Button variant="outline" size="sm" onClick={() => onProductFilter('')}>{pl('Clear')}</Button>}
-      </div>
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return productScoped.filter((movement) => {
+      if (typeFilter && movement.type !== typeFilter) return false;
+      if (!q) return true;
+      const product = productById(products, movement.productId);
+      const haystack = [
+        movement.date,
+        movement.type,
+        pl(movement.type),
+        movement.reference ?? '',
+        movement.lotId ?? '',
+        movement.note ?? '',
+        product?.name ?? '',
+        product?.nameBn ?? '',
+        product?.sku ?? '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [productScoped, products, search, typeFilter, language]);
 
-      <Table>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead className="h-9 text-xs">{pl("Date")}</TableHead>
-            <TableHead className="h-9 text-xs">{pl("Product")}</TableHead>
-            <TableHead className="h-9 text-xs">{pl("Movement")}</TableHead>
-            <TableHead className="h-9 text-right text-xs">{pl("Quantity")}</TableHead>
-            <TableHead className="h-9 text-right text-xs">{pl("Balance")}</TableHead>
-            <TableHead className="h-9 text-xs">{pl("Reference")}</TableHead>
-            <TableHead className="h-9 text-xs">{pl("Note")}</TableHead><TableHead>{pl("Actions")}</TableHead>
-          </TableRow>
-        </TableHeader>
+  const summary = useMemo(() => {
+    let totalIn = 0;
+    let totalOut = 0;
+    for (const m of productScoped) {
+      if (m.quantity > 0) totalIn += m.quantity;
+      else if (m.quantity < 0) totalOut += Math.abs(m.quantity);
+    }
+    return { totalIn, totalOut, count: productScoped.length };
+  }, [productScoped]);
+
+  return (
+    <div className="space-y-3">
+      {selectedProduct && (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-card">
+            <p className="text-xs text-ink-500">{pl('Selected product')}</p>
+            <p className="mt-0.5 truncate text-sm font-semibold text-ink">{selectedProduct.name}</p>
+            <p className="text-[11px] text-ink-400">
+              {pl('On hand')}: {formatStock(selectedProduct)}
+            </p>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-card">
+            <p className="text-xs text-ink-500">{pl('Total in')}</p>
+            <p className="mt-0.5 text-lg font-semibold text-success">
+              +{formatStock({ ...selectedProduct, stock: summary.totalIn })}
+            </p>
+            <p className="text-[11px] text-ink-400">{pl('Purchase')} · {pl('Return')} · {pl('Opening')}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-card">
+            <p className="text-xs text-ink-500">{pl('Total out')}</p>
+            <p className="mt-0.5 text-lg font-semibold text-danger">
+              −{formatStock({ ...selectedProduct, stock: summary.totalOut })}
+            </p>
+            <p className="text-[11px] text-ink-400">{pl('Sale')} · {pl('Adjustment')}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card px-4 py-3 shadow-card">
+            <p className="text-xs text-ink-500">{pl('Movements')}</p>
+            <p className="mt-0.5 text-lg font-semibold text-ink">{summary.count}</p>
+            <p className="text-[11px] text-ink-400">
+              {loading ? pl('Loading full history…') : pl('Stock movement audit trail')}
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-xl border border-border bg-card shadow-card">
+        <div className="flex flex-wrap items-center gap-2 border-b border-border p-3">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-ink-400" />
+            <Input
+              type="search"
+              data-stock-history-search=""
+              aria-label={pl('Stock movement audit trail')}
+              placeholder={pl('Search movements by ref, lot, note, product…')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-9 pl-8 pr-8 text-sm [&::-webkit-search-cancel-button]:hidden"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label={pl('Clear')}
+                onClick={() => setSearch('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-ink-400 hover:bg-ink-50 hover:text-ink"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="w-full sm:w-40">
+            <AppSelect
+              label={pl('Movement')}
+              value={typeFilter}
+              onChange={(v) => setTypeFilter(v as '' | StockMovementType)}
+              options={[
+                { value: '', label: pl('All types') },
+                { value: 'Opening', label: pl('Opening') },
+                { value: 'Purchase', label: pl('Purchase') },
+                { value: 'Sale', label: pl('Sale') },
+                { value: 'Return', label: pl('Return') },
+                { value: 'Adjustment', label: pl('Adjustment') },
+              ]}
+            />
+          </div>
+          <div className="w-full sm:w-64">
+            <ProductFilterSelect id="history-product-filter" products={products} value={productFilter} onChange={onProductFilter} />
+          </div>
+          {(productFilter || search || typeFilter) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                onProductFilter('');
+                setSearch('');
+                setTypeFilter('');
+              }}
+            >
+              {pl('Clear')}
+            </Button>
+          )}
+        </div>
+
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="h-9 text-xs">{pl("Date")}</TableHead>
+              <TableHead className="h-9 text-xs">{pl("Product")}</TableHead>
+              <TableHead className="h-9 text-xs">{pl("Movement")}</TableHead>
+              <TableHead className="h-9 text-right text-xs">{pl("Quantity")}</TableHead>
+              <TableHead className="h-9 text-right text-xs">{pl("Balance")}</TableHead>
+              <TableHead className="h-9 text-xs">{pl("Reference")}</TableHead>
+              <TableHead className="h-9 text-xs">{pl("Note")}</TableHead>
+              {!liveMode && <TableHead>{pl("Actions")}</TableHead>}
+            </TableRow>
+          </TableHeader>
         <TableBody>
           {filtered.map((movement) => {
             const product = productById(products, movement.productId);
@@ -402,14 +545,15 @@ export function StockHistoryView({
         </TableBody>
       </Table>
 
-      {filtered.length === 0 && (
-        <FeedbackState
-          compact
-          kind="empty"
-          title={pl('No stock movements yet')}
-          titleBn="পণ্য ক্রয়, বিক্রি বা স্টক সমন্বয় করলে ইতিহাস এখানে দেখাবে।"
-        />
-      )}
+        {filtered.length === 0 && (
+          <FeedbackState
+            compact
+            kind="empty"
+            title={loading ? pl('Loading full history…') : pl('No stock movements yet')}
+            titleBn={loading ? 'সম্পূর্ণ স্টক ইতিহাস লোড হচ্ছে…' : 'পণ্য ক্রয়, বিক্রি বা স্টক সমন্বয় করলে ইতিহাস এখানে দেখাবে।'}
+          />
+        )}
+      </div>
     </div>
   );
 }

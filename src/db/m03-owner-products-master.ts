@@ -1262,9 +1262,12 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
     throw new TypeError('Invalid product ID filter');
   }
   const filterType = typeof type === 'string' ? type.trim() : '';
+  const rowLimit = filterProd ? 2000 : 300;
+  const outputLimit = filterProd ? 2000 : 500;
 
   const tables = await existingTables(db, [
     'owner_product_metadata',
+    'owner_mvp_product_stock',
     'owner_stock_movements',
     'owner_mvp_purchase_lines',
     'owner_mvp_purchase_receipts',
@@ -1296,7 +1299,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
     readonly date: string;
     readonly type: string;
     readonly qtyDelta: number;
-    readonly balanceAfter: number | null;
+    balanceAfter: number | null;
     readonly reference: string;
     readonly lotId?: string;
     readonly unitCost?: number | null;
@@ -1311,7 +1314,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       FROM owner_mvp_purchase_lines pl
       JOIN owner_mvp_purchase_receipts pr ON pr.sequence=pl.purchase_sequence
       ${filterProd ? 'WHERE pl.product_id=?' : ''}
-      ORDER BY pr.created_at_ms DESC LIMIT 300
+      ORDER BY pr.created_at_ms DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1336,7 +1339,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       SELECT sequence, product_id, quantity_micro, customer_name, created_at_ms
       FROM owner_mvp_sale_receipts
       ${filterProd ? 'WHERE product_id=?' : ''}
-      ORDER BY created_at_ms DESC LIMIT 300
+      ORDER BY created_at_ms DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1361,7 +1364,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       SELECT sequence, product_id, quantity_micro, return_date, reason_text, notes_text, created_at_ms
       FROM owner_mvp_sale_return_receipts
       ${filterProd ? 'WHERE product_id=?' : ''}
-      ORDER BY created_at_ms DESC LIMIT 300
+      ORDER BY created_at_ms DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1395,7 +1398,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       SELECT return_id, return_date, items_json, reason_text, created_at_ms
       FROM owner_purchase_returns
       WHERE status='Active'${itemProductFilterSql}
-      ORDER BY created_at_ms DESC LIMIT 300
+      ORDER BY created_at_ms DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1424,7 +1427,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
   }
 
   if (tables.has('owner_return_batches')) {
-    const v2HistoryEvents = await readV2StockHistoryEvents(db, { productId: filterProd });
+    const v2HistoryEvents = await readV2StockHistoryEvents(db, { productId: filterProd, limit: rowLimit });
     const exactReturnBatchProductKeys = new Set<string>();
     for (const ev of v2HistoryEvents) {
       if (ev.type === 'Purchase' || ev.type === 'Sale') {
@@ -1438,7 +1441,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       SELECT batch_id, return_date, items_json, reason_text, created_at_ms
       FROM owner_return_batches
       WHERE status='Active'${itemProductFilterSql}
-      ORDER BY created_at_ms DESC LIMIT 300
+      ORDER BY created_at_ms DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1466,7 +1469,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       }
     }
   } else {
-    const v2HistoryEvents = await readV2StockHistoryEvents(db, { productId: filterProd });
+    const v2HistoryEvents = await readV2StockHistoryEvents(db, { productId: filterProd, limit: rowLimit });
     for (const ev of v2HistoryEvents) {
       if (ev.type === 'Purchase' || ev.type === 'Sale') {
         events.push(ev);
@@ -1479,7 +1482,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
       SELECT entry_id, entry_date, entry_type, items_json, notes_text, created_at_ms
       FROM owner_vendor_ledger
       WHERE status='Active' AND entry_type IN ('Vendor Return','Vendor Issue','Vendor Return Received')${itemProductFilterSql}
-      ORDER BY created_at_ms DESC LIMIT 300
+      ORDER BY created_at_ms DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1514,7 +1517,7 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
              balance_after_micro, reference_id, reason_text, notes_text, created_at_ms
       FROM owner_stock_movements
       ${filterProd ? 'WHERE product_id=?' : ''}
-      ORDER BY sequence DESC LIMIT 300
+      ORDER BY sequence DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all()
@@ -1534,13 +1537,49 @@ export async function readOwnerStockHistory(db: D1DatabaseLike, { productId = ''
     }
   }
 
-  events.sort((a, b) => (b.createdAtMs - a.createdAtMs) || b.date.localeCompare(a.date));
+  events.sort((a, b) => (b.createdAtMs - a.createdAtMs) || b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+
+  // Reconstruct missing running balanceAfter per product (newest -> oldest) anchored to live stock
+  // and authoritative owner_stock_movements balances, before applying type filters or output slicing.
+  if (tables.has('owner_mvp_product_stock') && events.some(e => e.balanceAfter === null)) {
+    const stockMapMicro = new Map<string, number>();
+    const stockSql = filterProd
+      ? 'SELECT product_id, quantity_micro FROM owner_mvp_product_stock WHERE product_id=?'
+      : 'SELECT product_id, quantity_micro FROM owner_mvp_product_stock';
+    const stockRes = filterProd
+      ? await db.prepare(stockSql).bind(filterProd).all()
+      : await db.prepare(stockSql).all();
+    for (const s of (stockRes?.results || []) as readonly ProductMasterRow[]) {
+      const pid = String(s.product_id || '');
+      if (pid) stockMapMicro.set(pid, Number(s.quantity_micro || 0));
+    }
+
+    const byProd = new Map<string, typeof events>();
+    for (const ev of events) {
+      const arr = byProd.get(ev.productId);
+      if (arr) arr.push(ev);
+      else byProd.set(ev.productId, [ev]);
+    }
+    for (const [pid, prodEvents] of byProd.entries()) {
+      if (!prodEvents.some(e => e.balanceAfter === null)) continue;
+      let runningMicro = stockMapMicro.get(pid) ?? 0;
+      for (const ev of prodEvents) {
+        const deltaMicro = Math.round(ev.qtyDelta * MICRO);
+        if (ev.balanceAfter !== null) {
+          runningMicro = Math.round(ev.balanceAfter * MICRO) - deltaMicro;
+        } else {
+          ev.balanceAfter = Number((runningMicro / MICRO).toFixed(6));
+          runningMicro -= deltaMicro;
+        }
+      }
+    }
+  }
 
   const filtered = filterType && filterType !== 'All'
     ? events.filter(e => e.type.toLowerCase() === filterType.toLowerCase())
     : events;
 
-  const movements = filtered.slice(0, 500).map(e => {
+  const movements = filtered.slice(0, outputLimit).map(e => {
     const meta = prodMetaMap.get(e.productId) || { name: e.productId, nameBn: '', baseUnit: 'pcs', unitConfig: null };
     const absFmt = formatCompoundStock(Math.abs(e.qtyDelta), {
       baseUnit: meta.baseUnit,

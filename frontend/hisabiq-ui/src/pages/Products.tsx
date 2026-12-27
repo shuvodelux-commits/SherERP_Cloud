@@ -33,6 +33,7 @@ import {planProductImport,resolveProductDecisions} from '../import/productImport
 import {commitProductImportPreview,getProductImportPreviewSnapshot,upsertProductPreview,upsertBundlePreview,getBundleVersion,deleteBundlePreview,subscribeProductImportPreview} from '../data/productImportPreviewStore.ts';
 import {
   correctSherErpLotCost,
+  fetchSherErpProductStockHistory,
   isSherErpLiveModeActive,
   persistSherErpProductCreate,
   persistSherErpProductUpdate,
@@ -343,6 +344,30 @@ export function Products() {
   const [movements, setMovements] = useState<StockMovement[]>(availableStockMovements);
   const [offers, setOffers] = useState<ProductOffer[]>(seedOffers);
   const [inventoryProductFilter, setInventoryProductFilter] = useState('');
+  const [selectedProductHistory, setSelectedProductHistory] = useState<StockMovement[] | null>(null);
+  const [loadingProductHistory, setLoadingProductHistory] = useState(false);
+
+  useEffect(() => {
+    if (view !== 'history' || !inventoryProductFilter || !isSherErpLiveModeActive()) {
+      setSelectedProductHistory(null);
+      setLoadingProductHistory(false);
+      return;
+    }
+    let active = true;
+    setLoadingProductHistory(true);
+    void fetchSherErpProductStockHistory(inventoryProductFilter).then((res) => {
+      if (!active) return;
+      setLoadingProductHistory(false);
+      if (res.ok && Array.isArray(res.data)) {
+        setSelectedProductHistory(res.data);
+      } else {
+        setSelectedProductHistory(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [view, inventoryProductFilter, previewSnapshot]);
   const soldSerials = useMemo(() => salesInvoices.flatMap((invoice) => invoice.lines.flatMap((line) => line.serials ?? [])), []);
   const knownSerials = useMemo(() => [...lots.flatMap((lot) => lot.serials ?? []), ...soldSerials], [lots, soldSerials]);
   const {columns:visibleColumns,setColumns:setVisibleColumns}=useModuleColumns('products',columnStorageKey,defaultVisibleColumns);
@@ -1001,9 +1026,10 @@ export function Products() {
       {view === 'history' && (
         <StockHistoryView
           products={list}
-          movements={movements}
+          movements={inventoryProductFilter && selectedProductHistory ? selectedProductHistory : movements}
           productFilter={inventoryProductFilter}
           onProductFilter={setInventoryProductFilter}
+          loading={loadingProductHistory}
         />
       )}
 
