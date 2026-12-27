@@ -2938,6 +2938,7 @@ export type SherErpPosSalePayload = {
     unit: string;
     price: number;
     total: number;
+    lotId?: string;
     serials?: readonly string[];
     tileRequest?: unknown;
     tileSnapshot?: unknown;
@@ -3028,6 +3029,7 @@ function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOff
       unit: l.unit,
       rate: l.price,
       lineTotal: l.total,
+      ...(l.lotId ? { lotId: l.lotId } : {}),
       ...(l.tileRequest ? { tileRequest: l.tileRequest } : {}),
       ...(l.tileSnapshot ? { tileSnapshot: l.tileSnapshot } : {}),
       ...(l.serials && l.serials.length > 0 ? { serialNumber: l.serials[0] } : {}),

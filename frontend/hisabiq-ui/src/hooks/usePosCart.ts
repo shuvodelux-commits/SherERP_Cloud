@@ -4,15 +4,19 @@ import { products } from '../data/products';
 import { productOffers } from '../data/productOffers';
 import type { Party, PaymentMethod, Product, SaleStockSource, WarrantySnapshot } from '../types/erp';
 import { resolveLotSalePrice } from '../utils/lotSellingPrice';
-import { normalizeLotSellingPriceMode, type LotSellingPriceMode } from '../utils/lotPricing';
+import {
+  normalizeLotSellingPriceMode,
+  resolveClientPosLotPricing,
+  type LotSellingPriceMode,
+} from '../utils/lotPricing';
 import { availableStockLots } from '../data/erpDemoStore';
 import { productUnitFactor } from '../utils/unitChain';
 import { useTenantSettings } from '../settings/TenantSettingsProvider';
 import { roundNewInvoice } from '../settings/model';
-import {saleLineTotal} from '../utils/posMultiUnit';
+import {saleLineBaseQty,saleLineTotal} from '../utils/posMultiUnit';
 import type {FrozenUnitProfile} from '../utils/multiUnitTransactions';
 
-import {unitsFor} from '../utils/units';
+import {priceFor,unitsFor} from '../utils/units';
 import { moveCartLine, reorderCartLines } from '../utils/reorderCartLines';
 import { getBundleVersion } from '../data/productImportPreviewStore';
 import {posMoney} from '../utils/posCheckoutValidation';
@@ -26,6 +30,8 @@ export type CartLine = {
   historicalUnitSnapshot?: FrozenUnitProfile;
   unit: string;
   price: string;
+  /** Optional explicit stock lot selected in POS Mode 2 (per_lot_price). */
+  lotId?: string;
   serials: string[];
   stockSource?: SaleStockSource;
   historicalWarranty?: WarrantySnapshot;
@@ -245,7 +251,7 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
     const preferredUnit = unitsFor(product).includes(candidate) ? candidate : product.unit;
     const currentRevision=product.kind==='Bundle'?getBundleVersion(product.id)?.revision:undefined;
     const signature=product.kind==='Bundle'?JSON.stringify(getBundleVersion(product.id)?.components??[]):undefined;
-    const existing = lines.find((l) => l.product.id === product.id && l.unit === preferredUnit &&
+    const existing = lines.find((l) => l.product.id === product.id && l.unit === preferredUnit && !l.lotId &&
       (product.kind!=='Bundle'||(l.bundleRevision===currentRevision&&l.bundleRecipeSignature===signature)));
     if (existing) {
       setLines((ls) =>
@@ -262,7 +268,7 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
     setLastAdded(l.key);
   };
 
-  const updateLine = (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials' | 'tileRequest' | 'tileSnapshot'>>) => {
+  const updateLine = (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'lotId' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials' | 'tileRequest' | 'tileSnapshot'>>) => {
     setLines((ls) =>
       ls.map((l) => {
         if (l.key !== key) return l;
@@ -291,12 +297,83 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
           next.bundleSerials=undefined;
         }
         if (patch.unit && patch.unit !== l.unit && !l.product.tileSpec?.enabled) {
-          next.price = String(resolveLotSalePrice(l.product, patch.unit, Math.max(1, Number(next.qty) || 1) * productUnitFactor(l.product, patch.unit), availableStockLots(), productOffers, { mode: lotPricingMode }).price);
+          next.price = String(resolveLotSalePrice(l.product, patch.unit, Math.max(1, Number(next.qty) || 1) * productUnitFactor(l.product, patch.unit), availableStockLots(), productOffers, { mode: lotPricingMode, preferredLotId: next.lotId ?? null }).price);
           if (!next.unitQuantities) next.secondaryQty = '';
+        } else if ('lotId' in patch && patch.lotId !== l.lotId && patch.price === undefined && !l.product.tileSpec?.enabled) {
+          next.price = String(resolveLotSalePrice(l.product, next.unit, Math.max(1, saleLineBaseQty(next)), availableStockLots(), productOffers, { mode: lotPricingMode, preferredLotId: next.lotId ?? null }).price);
         }
         return next;
       })
     );
+  };
+
+  const splitLineByLots = (key: string) => {
+    if (lotPricingMode !== 'per_lot_price') return;
+    setLines((ls) => {
+      const idx = ls.findIndex((item) => item.key === key);
+      if (idx < 0) return ls;
+      const target = ls[idx];
+      if (target.product.kind === 'Bundle' || target.product.kind === 'Service' || target.product.tileSpec?.enabled) {
+        return ls;
+      }
+      const baseQty = saleLineBaseQty(target);
+      if (!(baseQty > 0)) return ls;
+      const lots = availableStockLots();
+      const productLots = lots
+        .filter((lot) => lot.productId === target.product.id)
+        .map((lot) => {
+          const parsed = Date.parse(lot.receivedAt);
+          const purchasedOn = /^\d{4}-\d{2}-\d{2}/.test(lot.receivedAt)
+            ? lot.receivedAt.slice(0, 10)
+            : !Number.isNaN(parsed)
+              ? new Date(parsed).toISOString().slice(0, 10)
+              : lot.receivedAt;
+          return {
+            lotId: lot.id,
+            purchasedOn,
+            remainingQty: Math.max(0, lot.available),
+            unitCost: lot.unitCost,
+            unitSell: lot.source === 'Opening' || lot.sellingPrice === undefined ? 0 : lot.sellingPrice,
+          };
+        });
+      const priced = resolveClientPosLotPricing({
+        mode: 'per_lot_price',
+        masterSellPrice: priceFor(target.product, target.product.unit),
+        lots: productLots,
+        qty: baseQty,
+        preferredLotId: target.lotId ?? null,
+        fallbackUnitCost: target.product.purchasePrice,
+      });
+      if (priced.lines.length <= 1) return ls;
+      const baseUnit = target.product.unit;
+      const replacement: CartLine[] = priced.lines.map((draw, drawIdx) => {
+        const lotId = draw.lotId ?? undefined;
+        const unitPrice = resolveLotSalePrice(
+          target.product,
+          baseUnit,
+          draw.qty,
+          lots,
+          productOffers,
+          { mode: 'per_lot_price', preferredLotId: lotId ?? null },
+        ).price;
+        return {
+          ...target,
+          key: drawIdx === 0 ? target.key : nextKey(),
+          qty: String(draw.qty),
+          secondaryQty: '',
+          unitQuantities:
+            target.product.unitRelations && target.product.unitRelations.length > 1
+              ? { [baseUnit]: String(draw.qty) }
+              : undefined,
+          unit: baseUnit,
+          lotId,
+          price: String(unitPrice),
+          serials: [],
+          stockSource: undefined,
+        };
+      });
+      return [...ls.slice(0, idx), ...replacement, ...ls.slice(idx + 1)];
+    });
   };
 
   const removeLine = (key: string) => setLines((ls) => ls.filter((l) => l.key !== key));
@@ -334,6 +411,7 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
     lastAdded,
     addProduct,
     updateLine,
+    splitLineByLots,
     removeLine,
     reorderLines,
     moveLine,

@@ -14,7 +14,7 @@ import {saleLineBaseQty,saleLineTotal,saleLineQuantities} from '../../utils/posM
 import { ProductThumb } from '../ProductThumb';
 import { SerialPickerDialog } from './SerialPickerDialog';
 import { StockShortageDialog } from './StockShortageDialog';
-import { PosLineEditSheet, type BundleComponentRowInfo } from './PosLineEditSheet';
+import { PosLineEditSheet, type BundleComponentRowInfo, type PosLotOption } from './PosLineEditSheet';
 import { useSmoothCartDrag } from '../../hooks/useSmoothCartDrag';
 import type { CartLine } from '../../hooks/usePosCart';
 import type { Product } from '../../types/erp';
@@ -34,7 +34,7 @@ import { getBundleProjection } from '../../bundles/bundleProjection';
 import { priceBundleComponents } from '../../bundles/bundlePricing';
 import { expandCartStockDemand } from '../../bundles/bundleCart';
 import {planComponentFulfillment,maxAffordableBundleSets,componentSourceKey} from '../../bundles/bundleFulfillment';
-import {resolveLotSalePrice} from '../../utils/lotSellingPrice';
+import {resolveLotSalePrice, sellingPriceForStockLot} from '../../utils/lotSellingPrice';
 import { normalizeLotSellingPriceMode } from '../../utils/lotPricing';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import type { PosEditTab } from '../../utils/posCheckoutValidation';
@@ -45,7 +45,8 @@ type CartTableProps = {
   lastAddedViaKeyboard?: boolean;
   onAdd: (p: Product, meta?: { viaKeyboard?: boolean }) => void;
   onCreateProduct?: (query?: string) => void;
-  onUpdate: (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials' | 'tileRequest' | 'tileSnapshot'>>) => void;
+  onUpdate: (key: string, patch: Partial<Pick<CartLine, 'qty' | 'secondaryQty' | 'unitQuantities' | 'unit' | 'price' | 'lotId' | 'serials' | 'stockSource' | 'bundleSources' | 'bundleSerials' | 'tileRequest' | 'tileSnapshot'>>) => void;
+  onSplitByLots?: (key: string) => void;
   onRemove: (key: string) => void;
   onReorder: (orderedKeys: string[]) => void;
   onMove: (key: string, delta: number) => void;
@@ -71,6 +72,7 @@ export function CartTable({
   onAdd,
   onCreateProduct,
   onUpdate,
+  onSplitByLots,
   onRemove,
   onReorder,
   onMove,
@@ -186,10 +188,25 @@ export function CartTable({
     if (!editingLine) return null;
     const factor = productUnitFactor(editingLine.product, editingLine.unit) || 1;
     const baseQty = saleLineBaseQty(editingLine);
+    const liveLots = availableStockLots();
     const lotPrice =
       editingLine.product.kind !== 'Service' && editingLine.product.kind !== 'Bundle'
-        ? resolveLotSalePrice(editingLine.product, editingLine.unit, baseQty, availableStockLots(), undefined, { mode: lotPricingMode })
+        ? resolveLotSalePrice(editingLine.product, editingLine.unit, baseQty, liveLots, undefined, { mode: lotPricingMode, preferredLotId: editingLine.lotId ?? null })
         : null;
+    const lotOptions: PosLotOption[] | undefined =
+      lotPricingMode === 'per_lot_price' &&
+      editingLine.product.kind !== 'Service' &&
+      editingLine.product.kind !== 'Bundle' &&
+      !editingLine.product.tileSpec?.enabled
+        ? liveLots
+            .filter((lot) => lot.productId === editingLine.product.id && lot.available > 0)
+            .map((lot) => ({
+              id: lot.id,
+              label: lot.label,
+              available: lot.available,
+              unitPrice: sellingPriceForStockLot(editingLine.product, lot, editingLine.unit),
+            }))
+        : undefined;
     const recipe =
       editingLine.product.kind === 'Bundle' && editingLine.bundleRevision
         ? getBundleVersion(editingLine.product.id, editingLine.bundleRevision)
@@ -238,6 +255,7 @@ export function CartTable({
       purchasePrice,
       shortageBaseQty,
       lotPriceMixed: Boolean(lotPrice?.mixed),
+      lotOptions,
       bundleComponents,
     };
   }, [editingLine, allocations, catalog, componentPlan.rows, text, lotPricingMode]);
@@ -582,9 +600,24 @@ export function CartTable({
             const baseQty = saleLineBaseQty(l);
             const lineTotal = saleLineTotal(l);
             const isDragging = smoothDrag.draggingKey === l.key;
+            const liveLots = availableStockLots();
             const lotPrice = l.product.kind !== 'Service' && l.product.kind !== 'Bundle'
-              ? resolveLotSalePrice(l.product, l.unit, saleLineBaseQty(l), availableStockLots(), undefined, { mode: lotPricingMode })
+              ? resolveLotSalePrice(l.product, l.unit, saleLineBaseQty(l), liveLots, undefined, { mode: lotPricingMode, preferredLotId: l.lotId ?? null })
               : null;
+            const rowLotOptions: PosLotOption[] =
+              lotPricingMode === 'per_lot_price' &&
+              l.product.kind !== 'Service' &&
+              l.product.kind !== 'Bundle' &&
+              !l.product.tileSpec?.enabled
+                ? liveLots
+                    .filter((lot) => lot.productId === l.product.id && lot.available > 0)
+                    .map((lot) => ({
+                      id: lot.id,
+                      label: lot.label,
+                      available: lot.available,
+                      unitPrice: sellingPriceForStockLot(l.product, lot, l.unit),
+                    }))
+                : [];
             const recipe=l.product.kind==='Bundle'&&l.bundleRevision?getBundleVersion(l.product.id,l.bundleRevision):undefined;
             const bundleCost=recipe?priceBundleComponents(recipe.components,catalog,availableStockLots(),l.product.sellPrice):null;
             const bundleAvailable=recipe?getBundleProjection(recipe,catalog,availableStockLots()).availableSets:0;
@@ -658,7 +691,39 @@ export function CartTable({
                         </button>
                       )}
                       {l.product.kind==='Bundle'&&<span data-table-helper="" role="status" className="rounded bg-teal-50 px-1.5 py-0.5 text-[10px] text-teal-800">{text('Package','প্যাকেজ')} · {recipe?.components.length??0} {text('products','পণ্য')} · {text('Version','সংস্করণ')} {l.bundleRevision??'?'}</span>}
-                      {lotPrice?.mixed && <span data-table-helper="" role="status" className="rounded bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning">{text('Different lot prices — review or split line','লটের দাম আলাদা — যাচাই করুন বা আলাদা লাইনে দিন')}</span>}
+                      {rowLotOptions.length > 1 && (
+                        <select
+                          data-pos-lot-picker={l.key}
+                          aria-label={text(`Select stock lot for ${l.product.name}`, `${l.product.name}-এর স্টক লট বাছুন`)}
+                          value={l.lotId ?? ''}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onChange={(e) => onUpdate(l.key, { lotId: e.target.value || undefined })}
+                          className="h-6 max-w-[190px] rounded border border-border bg-card px-1.5 text-[10.5px] font-medium text-ink focus:border-teal-500 focus:outline-none"
+                        >
+                          <option value="">{text('Auto FIFO lot', 'অটো FIFO লট')}</option>
+                          {rowLotOptions.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label} · {taka(opt.unitPrice)} ({opt.available})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {lotPrice?.mixed && (
+                        <span data-table-helper="" role="status" className="inline-flex items-center gap-1 rounded bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning">
+                          <span>{text('Different lot prices — review or split line','লটের দাম আলাদা — যাচাই করুন বা আলাদা লাইনে দিন')}</span>
+                          {onSplitByLots && (
+                            <button
+                              type="button"
+                              data-pos-split-lot={l.key}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={() => onSplitByLots(l.key)}
+                              className="rounded border border-warning/30 bg-card px-1 py-0.5 text-[10px] font-semibold text-ink hover:bg-ink-50"
+                            >
+                              {text('Split by lot', 'লট আলাদা করুন')}
+                            </button>
+                          )}
+                        </span>
+                      )}
                       {invalidSets&&<span data-table-helper="" role="alert" className="rounded bg-danger-bg px-1.5 py-0.5 text-[10px] text-danger">{text('Whole Sets only','শুধু পূর্ণ সেট')}</span>}
                       {staleRecipe&&<span data-table-helper="" role="alert" className="rounded bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning">{text('Bundle recipe changed — add again','প্যাকেজের পণ্য বদলেছে — আবার যোগ করুন')}</span>}
                       {relatedShortages.length>0&&<span data-table-helper="" role="alert" className="rounded bg-danger-bg px-1.5 py-0.5 text-[10px] text-danger">{text('Shared component shortage','প্যাকেজের পণ্য কম')} · {relatedShortages.map(s=>`${catalog.find(p=>p.id===s.componentProductId)?.name??s.componentProductId}: ${s.shortageBaseQty}`).join(', ')}</span>}
@@ -873,10 +938,12 @@ export function CartTable({
           purchasePrice={editingLineMeta?.purchasePrice ?? 0}
           shortageBaseQty={editingLineMeta?.shortageBaseQty ?? 0}
           lotPriceMixed={editingLineMeta?.lotPriceMixed ?? false}
+          lotOptions={editingLineMeta?.lotOptions}
           bundleComponents={editingLineMeta?.bundleComponents}
           initialTab={activeEditingTab}
           onClose={handleCloseEditSheet}
           onUpdate={onUpdate}
+          onSplitByLots={onSplitByLots}
           onMove={onMove}
           onRemove={onRemove}
           onOpenSerial={(target) => setSerialLine(target)}

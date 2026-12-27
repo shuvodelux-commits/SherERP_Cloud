@@ -92,7 +92,7 @@ type CompletedSale = {
   customerPhone?: string;
   guardianName?: string;
   customerAddress?: string;
-  lines: Array<ReceiptLine & Pick<SaleLine, 'productId' | 'unit' | 'returnableQuantity' | 'soldBaseQuantity' | 'unitCost' | 'serials' | 'warranty' | 'lotAllocations' | 'stockSource' | 'bundleSnapshot' | 'unitSnapshot' | 'unitQuantities'>>;
+  lines: Array<ReceiptLine & Pick<SaleLine, 'productId' | 'unit' | 'returnableQuantity' | 'soldBaseQuantity' | 'unitCost' | 'serials' | 'warranty' | 'lotAllocations' | 'stockSource' | 'bundleSnapshot' | 'unitSnapshot' | 'unitQuantities'> & { lotId?: string }>;
   subtotal: number;
   discount: number;
   rounding: number;
@@ -714,6 +714,7 @@ export function Pos() {
             ?createBundleSaleSnapshot(l,getBundleVersion(l.product.id,l.bundleRevision)!,previewCatalog):undefined,
           tileRequest: l.tileRequest,
           tileSnapshot: l.tileSnapshot,
+          ...(l.lotId ? { lotId: l.lotId } : {}),
           lotAllocations: allocatedLots
         };
       }),
@@ -1238,6 +1239,7 @@ export function Pos() {
             onAdd={handleAddProduct}
             onCreateProduct={() => setCreateProductOpen(true)}
             onUpdate={cart.updateLine}
+            onSplitByLots={cart.splitLineByLots}
             onRemove={cart.removeLine}
             onReorder={cart.reorderLines}
             onMove={cart.moveLine}
