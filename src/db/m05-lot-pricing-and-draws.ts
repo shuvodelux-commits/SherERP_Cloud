@@ -1304,16 +1304,17 @@ export async function readV2StockHistoryEvents(
         WHERE status = 'Active'${itemProdFilterSql}
         ORDER BY created_at_ms DESC LIMIT ${rowLimit}
       `;
-    const rbStmt = filterProd ? db.prepare(rbSql).bind(filterProd) : db.prepare(rbSql);
-    const rbRes = await rbStmt
-      .all<{
-        readonly batch_id: string;
-        readonly invoice_id: string;
-        readonly return_date: string;
-        readonly items_json: string;
-        readonly reason_text: string;
-        readonly created_at_ms: number;
-      }>();
+    type ReturnBatchRow = {
+      readonly batch_id: string;
+      readonly invoice_id: string;
+      readonly return_date: string;
+      readonly items_json: string;
+      readonly reason_text: string;
+      readonly created_at_ms: number;
+    };
+    const rbRes = filterProd
+      ? await db.prepare(rbSql).bind(filterProd).all<ReturnBatchRow>()
+      : await db.prepare(rbSql).all<ReturnBatchRow>();
 
     for (const rb of rbRes?.results || []) {
       let items: Array<Record<string, unknown>> = [];
@@ -1356,16 +1357,17 @@ export async function readV2StockHistoryEvents(
         WHERE status = 'Active'${itemProdFilterSql}
         ORDER BY created_at_ms DESC LIMIT ${rowLimit}
       `;
-    const prStmt = filterProd ? db.prepare(prSql).bind(filterProd) : db.prepare(prSql);
-    const prRes = await prStmt
-      .all<{
-        readonly return_id: string;
-        readonly purchase_sequence: number;
-        readonly return_date: string;
-        readonly items_json: string;
-        readonly reason_text: string;
-        readonly created_at_ms: number;
-      }>();
+    type PurchaseReturnRow = {
+      readonly return_id: string;
+      readonly purchase_sequence: number;
+      readonly return_date: string;
+      readonly items_json: string;
+      readonly reason_text: string;
+      readonly created_at_ms: number;
+    };
+    const prRes = filterProd
+      ? await db.prepare(prSql).bind(filterProd).all<PurchaseReturnRow>()
+      : await db.prepare(prSql).all<PurchaseReturnRow>();
 
     for (const pr of prRes?.results || []) {
       let items: Array<Record<string, unknown>> = [];
