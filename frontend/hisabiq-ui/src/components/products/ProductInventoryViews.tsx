@@ -18,6 +18,8 @@ import { sellingPriceForStockLot } from '../../utils/lotSellingPrice';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {productInventoryLabel} from '../../i18n/productInventoryCopy';
 
+const PERSISTED_LOT_ID_RE = /^LOT-(?:V2-)?[0-9]{6,}$/;
+
 function productById(products: Product[], id: string) {
   return products.find((product) => product.id === id);
 }
@@ -129,6 +131,7 @@ export function StockLotsView({
               if (!product) return null;
               const lotValue = lot.available * lot.unitCost;
               const expiryState = lotExpiryState(lot, product.expiry?.warningDays ?? 0);
+              const canEditPersistedLot = !isSherErpLiveModeActive() || PERSISTED_LOT_ID_RE.test(lot.id);
               return (
                 <TableRow key={lot.id} className="text-[13px]">
                   <TableCell className="py-2">
@@ -144,7 +147,7 @@ export function StockLotsView({
                   <TableCell className="py-2 text-right font-medium text-ink">{formatStock({ ...product, stock: lot.available })}</TableCell>
                   <TableCell className="py-2 text-right text-ink-600">
                     <span>{taka(lot.unitCost, lot.unitCost % 1 ? 2 : 0)}/{product.unit}</span>
-                    {onCorrectLotCost && (
+                    {onCorrectLotCost && canEditPersistedLot && (
                       <button
                         type="button"
                         data-lot-correct-cost={lot.id}
@@ -157,7 +160,7 @@ export function StockLotsView({
                   </TableCell>
                   <TableCell className="py-2 text-right text-ink-600">
                     <span>{taka(sellingPriceForStockLot(product,lot,product.unit))}/{product.unit}</span>
-                    {onUpdateLotSellingPrice && (
+                    {onUpdateLotSellingPrice && canEditPersistedLot && (
                       <button
                         type="button"
                         data-lot-edit-sell-price={lot.id}

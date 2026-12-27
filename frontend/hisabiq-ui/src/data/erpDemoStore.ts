@@ -25,6 +25,7 @@ const createdCategories: string[] = [];
 const inactiveExpenseCategories = new Set<string>();
 const renamedExpenseCategories = new Map<string, string>();
 const createdPurchases: Purchase[] = [];
+const hydratedPurchaseIds = new Set<string>();
 const purchaseEvents: PurchaseSourceEvent[] = [];
 let purchasesRevision=0;
 const purchaseListeners=new Set<()=>void>();
@@ -125,7 +126,9 @@ export const availablePurchases = () => [...createdPurchases, ...seedPurchases];
 
 /** Purchase lots in the design preview; in the backend each lot will be posted atomically with its purchase. */
 export const availableStockLots = (): StockLot[] => [
-  ...createdPurchases.flatMap((purchase) => (purchase.inventoryLines ?? []).map((line, index) => ({
+  ...createdPurchases
+    .filter((purchase) => !hydratedPurchaseIds.has(purchase.id))
+    .flatMap((purchase) => (purchase.inventoryLines ?? []).map((line, index) => ({
     id: purchase.id + '-lot-' + index,
     productId: line.productId,
     label: 'Purchase lot',
@@ -146,6 +149,7 @@ export const availableStockLots = (): StockLot[] => [
 export function availableStockMovements():StockMovement[] {
  const movements:StockMovement[]=[];
  for(const purchase of createdPurchases){
+  if (hydratedPurchaseIds.has(purchase.id)) continue;
   const history=purchaseEvents.filter(event=>event.purchaseId===purchase.id);
   const original=history[0]?.before??purchase;
   for(const [index,line] of (original.inventoryLines??[]).entries())movements.push({id:purchase.id+'-movement-'+index,productId:line.productId,date:original.businessDate??original.date,type:'Purchase',quantity:line.quantity,balance:0,reference:purchase.ref});
@@ -220,12 +224,15 @@ export function setPurchaseMutateHook(hook: ((event: PurchaseSourceEvent, next: 
 }
 export function hydratePurchasesStore(livePurchases: readonly Purchase[]): void {
   createdPurchases.splice(0, createdPurchases.length, ...livePurchases.map(p => structuredClone(p)));
+  hydratedPurchaseIds.clear();
+  for (const p of livePurchases) hydratedPurchaseIds.add(p.id);
   purchaseEvents.splice(0, purchaseEvents.length);
   publishPurchases();
 }
 export function createPreviewPurchase(purchase: Purchase) {
   if (!availablePurchases().some((item) => item.id === purchase.id)) {
     if (purchase.cartSnapshot) validatePurchaseSource(purchase);
+    hydratedPurchaseIds.delete(purchase.id);
     createdPurchases.unshift(structuredClone(purchase));
     publishPurchases();
     purchaseWriteHook?.(purchase);
