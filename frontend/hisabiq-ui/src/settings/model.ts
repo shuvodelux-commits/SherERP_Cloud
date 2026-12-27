@@ -38,6 +38,7 @@ export interface BusinessSettings {
 }
 export interface SalesSettings {
   barcode: boolean;
+  autoSaveCustomers?: boolean;
   customerPhone: boolean;
   guardian: boolean;
   address: boolean;
@@ -210,6 +211,7 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
       },
       sales: {
         barcode: true,
+        autoSaveCustomers: false,
         customerPhone: true,
         guardian: true,
         address: true,

@@ -71,6 +71,8 @@ export type CheckoutPanelProps = {
   completeFeedbackState?: ActionFeedbackState;
   validationError?: string;
   availableCredit?: number;
+  keepExcessAsAdvance?: boolean;
+  onKeepExcessAsAdvance?: (next: boolean) => void;
   installment?: InstallmentTerms;
   onQuickAddCustomer?:()=>void;
   /** When embedded inside handheld PosCheckoutSheet / 2-tab checkout view, omit outer card border/shadow. */
@@ -411,6 +413,25 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             <span className={`block truncate text-xs font-semibold ${totals.due > 0 ? 'text-danger' : 'text-ink'}`}>{taka(totals.due)}</span>
           </div>
         </div>
+        {totals.change > 0 && props.onKeepExcessAsAdvance && (Boolean(customer) || (Boolean(customerDetails.name.trim()) && Boolean(customerDetails.phone.trim()))) && (
+          <label
+            data-testid="pos-keep-excess-advance"
+            className="flex cursor-pointer items-center gap-2 rounded-lg border border-teal-200/80 bg-teal-50/70 px-2.5 py-1.5 text-xs text-teal-900"
+          >
+            <input
+              type="checkbox"
+              className="size-3.5 rounded border-teal-400 accent-teal-700"
+              checked={Boolean(props.keepExcessAsAdvance)}
+              onChange={(event) => props.onKeepExcessAsAdvance?.(event.target.checked)}
+            />
+            <span className="min-w-0 flex-1">
+              {text(
+                `Keep ${taka(totals.change)} excess as Customer Advance`,
+                `অতিরিক্ত ${taka(totals.change)} ক্রেতার অগ্রিম জমা রাখুন`,
+              )}
+            </span>
+          </label>
+        )}
         {payments.some(row=>row.method==='Customer Credit')&&<p className="text-xs text-ink-500">
           {text('Verified customer credit available','ক্রেতার যাচাই করা অগ্রিম জমা')}: {taka(props.availableCredit??0)}.
           {!isSherErpLiveModeActive() && <>{' '}{text('Preview only; this does not spend the credit.','শুধু প্রিভিউ; এতে জমা টাকা খরচ হবে না।')}</>}
