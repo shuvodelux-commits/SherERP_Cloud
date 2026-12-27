@@ -110,6 +110,7 @@
     "src/db/m03-owner-product-create.ts",
     "src/db/m03-owner-products-master.ts",
     "src/db/m05-lot-pricing-and-draws.ts",
+    "src/db/m06-owner-sale-edit-and-customer-rules.ts",
     "src/db/m03-owner-record-id.ts",
     "src/db/m03-owner-returns-edits.ts",
     "src/db/m03-owner-settings.ts",
