@@ -4,6 +4,7 @@ import { products } from '../data/products';
 import { productOffers } from '../data/productOffers';
 import type { Party, PaymentMethod, Product, SaleStockSource, WarrantySnapshot } from '../types/erp';
 import { resolveLotSalePrice } from '../utils/lotSellingPrice';
+import { normalizeLotSellingPriceMode, type LotSellingPriceMode } from '../utils/lotPricing';
 import { availableStockLots } from '../data/erpDemoStore';
 import { productUnitFactor } from '../utils/unitChain';
 import { useTenantSettings } from '../settings/TenantSettingsProvider';
@@ -80,7 +81,7 @@ export function makePosPaymentRow(seedIndex = 0, method: PosPaymentMethod = 'Cas
   };
 }
 
-function line(product: Product, qty: number, unit?: string, secondaryQty = ''): CartLine {
+function line(product: Product, qty: number, unit?: string, secondaryQty = '', lotPricingMode: LotSellingPriceMode = 'latest_lot_price'): CartLine {
   if (product.tileSpec?.enabled) {
     const spec = product.tileSpec;
     const pricingUnit: TilePricingUnit = spec.sellingPricingUnit || 'Sqft';
@@ -122,7 +123,7 @@ function line(product: Product, qty: number, unit?: string, secondaryQty = ''): 
     secondaryQty,
     unitQuantities: product.unitRelations && product.unitRelations.length>1 ? (u===product.unit?{[u]:String(qty)}:{[u]:String(qty),[product.unit]:secondaryQty}) : undefined,
     unit: u,
-    price: String(resolveLotSalePrice(product, u, qty * productUnitFactor(product, u), availableStockLots(), productOffers).price),
+    price: String(resolveLotSalePrice(product, u, qty * productUnitFactor(product, u), availableStockLots(), productOffers, { mode: lotPricingMode }).price),
     serials: [],
     ...(product.kind==='Bundle' ? {bundleRevision:getBundleVersion(product.id)?.revision,
       bundleRecipeSignature:JSON.stringify(getBundleVersion(product.id)?.components??[])} : {})
@@ -153,6 +154,7 @@ const emptyCustomerDetails = (): PosCustomerDetails => ({
 export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
   const { state } = useTenantSettings();
   const settings = state.sections.sales;
+  const lotPricingMode = normalizeLotSellingPriceMode(state.sections.products.lotSellingPriceMode);
   const [lines, setLines] = useState<CartLine[]>(initialLines);
   const [lastAdded, setLastAdded] = useState<string | null>(null);
   const [discountMode, setDiscountMode] = useState<DiscountMode>('amount');
@@ -255,7 +257,7 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
       setLastAdded(existing.key);
       return;
     }
-    const l = line(product, 1);
+    const l = line(product, 1, undefined, '', lotPricingMode);
     setLines((ls) => [...ls, l]);
     setLastAdded(l.key);
   };
@@ -289,7 +291,7 @@ export function usePosCart(initialLines:()=>CartLine[]=demoCart) {
           next.bundleSerials=undefined;
         }
         if (patch.unit && patch.unit !== l.unit && !l.product.tileSpec?.enabled) {
-          next.price = String(resolveLotSalePrice(l.product, patch.unit, Math.max(1, Number(next.qty) || 1) * productUnitFactor(l.product, patch.unit), availableStockLots(), productOffers).price);
+          next.price = String(resolveLotSalePrice(l.product, patch.unit, Math.max(1, Number(next.qty) || 1) * productUnitFactor(l.product, patch.unit), availableStockLots(), productOffers, { mode: lotPricingMode }).price);
           if (!next.unitQuantities) next.secondaryQty = '';
         }
         return next;
