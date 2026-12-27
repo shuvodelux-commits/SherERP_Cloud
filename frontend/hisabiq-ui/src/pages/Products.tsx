@@ -39,6 +39,7 @@ import {
   persistSherErpSerialRegister,
   persistSherErpStockAdjustment,
   setSherErpProductStatus,
+  updateSherErpLotSellingPrice,
   withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import {getBundleProjection,bundleInventoryValue} from '../bundles/bundleProjection';
@@ -970,6 +971,24 @@ export function Products() {
               });
             } else {
               toast.success(pl('Lot cost updated'));
+            }
+          }}
+          onUpdateLotSellingPrice={(lot, unitSell, reason) => {
+            const prevSellingPrice = lot.sellingPrice;
+            setLots(current => current.map(item => (item.id === lot.id ? { ...item, sellingPrice: unitSell } : item)));
+            if (isSherErpLiveModeActive()) {
+              void updateSherErpLotSellingPrice({ lotId: lot.id, newSellingPrice: unitSell, reason }).then(res => {
+                if (res.ok) {
+                  const syncedSell = typeof res.data?.unitSell === 'number' && res.data.unitSell > 0 ? res.data.unitSell : unitSell;
+                  setLots(current => current.map(item => (item.id === lot.id ? { ...item, sellingPrice: syncedSell } : item)));
+                  toast.success(pl('Lot selling price updated'));
+                } else {
+                  setLots(current => current.map(item => (item.id === lot.id ? { ...item, sellingPrice: prevSellingPrice } : item)));
+                  toast.error(res.message || pl('Could not update lot selling price'));
+                }
+              });
+            } else {
+              toast.success(pl('Lot selling price updated'));
             }
           }}
         />

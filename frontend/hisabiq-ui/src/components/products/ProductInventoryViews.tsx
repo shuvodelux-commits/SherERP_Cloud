@@ -45,7 +45,8 @@ export function StockLotsView({
   productFilter,
   onProductFilter,
   onAdjust,
-  onCorrectLotCost
+  onCorrectLotCost,
+  onUpdateLotSellingPrice
 }: {
   products: Product[];
   lots: StockLot[];
@@ -53,12 +54,16 @@ export function StockLotsView({
   onProductFilter: (productId: string) => void;
   onAdjust: (product: Product) => void;
   onCorrectLotCost?: (lot: StockLot, unitCost: number, reason: string) => void;
+  onUpdateLotSellingPrice?: (lot: StockLot, unitSell: number, reason: string) => void;
 }) {
   const {language}=useUiCopy();
   const pl=(english:string)=>productInventoryLabel(language,english);
   const [costTarget, setCostTarget] = useState<StockLot | null>(null);
   const [costValue, setCostValue] = useState('');
   const [costReason, setCostReason] = useState('');
+  const [priceTarget, setPriceTarget] = useState<StockLot | null>(null);
+  const [priceValue, setPriceValue] = useState('');
+  const [priceReason, setPriceReason] = useState('');
   const filtered = useMemo(
     () => lots.filter((lot) => !productFilter || lot.productId === productFilter),
     [lots, productFilter]
@@ -152,6 +157,21 @@ export function StockLotsView({
                   </TableCell>
                   <TableCell className="py-2 text-right text-ink-600">
                     <span>{taka(sellingPriceForStockLot(product,lot,product.unit))}/{product.unit}</span>
+                    {onUpdateLotSellingPrice && (
+                      <button
+                        type="button"
+                        data-lot-edit-sell-price={lot.id}
+                        onClick={() => {
+                          const currentSell = lot.sellingPrice ?? sellingPriceForStockLot(product, lot, product.unit);
+                          setPriceTarget(lot);
+                          setPriceValue(currentSell > 0 ? String(currentSell) : '');
+                          setPriceReason('');
+                        }}
+                        className="ml-2 text-[11px] font-medium text-teal-700 hover:underline"
+                      >
+                        {lot.sellingPrice === undefined || lot.sellingPrice <= 0 ? pl('Set price') : pl('Edit')}
+                      </button>
+                    )}
                     {(product.useDefaultPriceForAllLots || lot.source === 'Opening' || lot.sellingPrice === undefined) &&
                       <span data-table-helper="" className="block text-[11px] text-ink-400">{product.useDefaultPriceForAllLots ? 'Product override' : 'Product default'}</span>}
                     {product.useDefaultPriceForAllLots && lot.sellingPrice !== undefined && <span data-table-helper="" className="block text-[11px] text-ink-400">Saved lot: {taka(lot.sellingPrice)}</span>}
@@ -222,6 +242,51 @@ export function StockLotsView({
               }}
             >
               {pl('Save cost')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(priceTarget)} onOpenChange={open => { if (!open) setPriceTarget(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{pl('Edit lot selling price')} · {priceTarget?.label}</DialogTitle>
+            <DialogDescription>{pl("Updates this stock lot's per-lot selling price for POS Mode 2 pricing.")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <label className="block text-xs font-medium text-ink-700">
+              {pl('Lot selling price (৳)')}
+              <Input
+                className="mt-1 text-right"
+                inputMode="decimal"
+                value={priceValue}
+                onChange={e => setPriceValue(e.target.value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1'))}
+                placeholder="0.00"
+              />
+            </label>
+            <label className="block text-xs font-medium text-ink-700">
+              {pl('Reason (optional)')}
+              <Input
+                className="mt-1"
+                value={priceReason}
+                onChange={e => setPriceReason(e.target.value)}
+                placeholder={pl('Market price adjustment')}
+              />
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPriceTarget(null)}>{pl('Cancel')}</Button>
+            <Button
+              disabled={!(Number(priceValue) > 0)}
+              onClick={() => {
+                if (!priceTarget || !onUpdateLotSellingPrice) return;
+                const parsed = Number(priceValue);
+                if (!(parsed > 0)) return;
+                onUpdateLotSellingPrice(priceTarget, parsed, priceReason.trim());
+                setPriceTarget(null);
+              }}
+            >
+              {pl('Save price')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -301,7 +366,29 @@ export function StockHistoryView({
                   {movement.quantity > 0 ? '+' : movement.quantity < 0 ? '−' : ''}{formatStock({ ...product, stock: absolute })}
                 </TableCell>
                 <TableCell className="py-2 text-right font-medium text-ink">{formatStock({ ...product, stock: movement.balance })}</TableCell>
-                <TableCell className="py-2 text-ink-600">{movement.reference ?? '—'}</TableCell>
+                <TableCell className="py-2 text-ink-600">
+                  <span className="block">{movement.reference ?? '—'}</span>
+                  {(movement.lotId || movement.unitCost !== undefined) && (
+                    <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                      {movement.lotId && (
+                        <span
+                          data-movement-lot-id={movement.lotId}
+                          className="inline-flex items-center rounded border border-teal-200 bg-teal-50/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-teal-800"
+                        >
+                          {movement.lotId}
+                        </span>
+                      )}
+                      {movement.unitCost !== undefined && (
+                        <span
+                          data-movement-unit-cost={movement.unitCost}
+                          className="inline-flex items-center rounded border border-border bg-ink-50/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-ink-700"
+                        >
+                          {pl('Cost')} {taka(movement.unitCost, movement.unitCost % 1 ? 2 : 0)}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell className="max-w-[260px] py-2 text-ink-500">{movement.note ?? '—'}</TableCell>
                 {!isSherErpLiveModeActive() && (
                   <TableCell><RowActionMenu label={'Actions for '+movement.id}>{()=> <SourceDeleteAction kind="projection" reason="Stock movement is derived history. Original stock source reversal is not connected; never delete a movement row." reasonBn="স্টক চলাচল মূল তথ্য থেকে তৈরি ইতিহাস। মূল স্টক উল্টো করার নির্দেশ নেই; ইতিহাসের সারি মুছবেন না।"/>}</RowActionMenu></TableCell>

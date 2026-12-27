@@ -161,6 +161,18 @@ const bangla:Record<string,string>={
  "Fixed": "নির্দিষ্ট টাকা",
  "Scheduled": "পরে চালু হবে",
  "Disabled": "বন্ধ",
+ "Edit lot selling price": "লটের বিক্রির দাম বদলান",
+ "Updates this stock lot's per-lot selling price for POS Mode 2 pricing.": "POS মোড ২-এর জন্য এই লটের আলাদা বিক্রির দাম সংরক্ষণ করবে।",
+ "Lot selling price (৳)": "লটের বিক্রির দাম (৳)",
+ "Save price": "দাম রাখুন",
+ "Lot selling price updated": "লটের বিক্রির দাম হালনাগাদ হয়েছে",
+ "Could not update lot selling price": "লটের বিক্রির দাম হালনাগাদ করা যায়নি",
+ "Set price": "দাম দিন",
+ "Set cost": "কেনা দাম দিন",
+ "Edit": "বদলান",
+ "Cost": "কেনা",
+ "Lot": "লট",
+ "Market price adjustment": "বাজারদর অনুযায়ী দাম বদল",
 };
 export function productInventoryLabel(language:UiLanguage,english:string):string {
  return uiText(language,english,bangla[english]??english);
