@@ -35,6 +35,8 @@ import { priceBundleComponents } from '../../bundles/bundlePricing';
 import { expandCartStockDemand } from '../../bundles/bundleCart';
 import {planComponentFulfillment,maxAffordableBundleSets,componentSourceKey} from '../../bundles/bundleFulfillment';
 import {resolveLotSalePrice} from '../../utils/lotSellingPrice';
+import { normalizeLotSellingPriceMode } from '../../utils/lotPricing';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import type { PosEditTab } from '../../utils/posCheckoutValidation';
 
 type CartTableProps = {
@@ -122,6 +124,8 @@ export function CartTable({
     return () => mq.removeEventListener('change', sync);
   }, []);
   const reduceMotion = useReducedMotion();
+  const { state: tenantSettings } = useTenantSettings();
+  const lotPricingMode = normalizeLotSellingPriceMode(tenantSettings.sections.products.lotSellingPriceMode);
   const [internalEditingKey, setInternalEditingKey] = useState<string | null>(null);
   const [internalEditingTab, setInternalEditingTab] = useState<PosEditTab | undefined>(undefined);
   const editingLineKey = controlledEditingKey !== undefined ? controlledEditingKey : internalEditingKey;
@@ -184,7 +188,7 @@ export function CartTable({
     const baseQty = saleLineBaseQty(editingLine);
     const lotPrice =
       editingLine.product.kind !== 'Service' && editingLine.product.kind !== 'Bundle'
-        ? resolveLotSalePrice(editingLine.product, editingLine.unit, baseQty, availableStockLots())
+        ? resolveLotSalePrice(editingLine.product, editingLine.unit, baseQty, availableStockLots(), undefined, { mode: lotPricingMode })
         : null;
     const recipe =
       editingLine.product.kind === 'Bundle' && editingLine.bundleRevision
@@ -236,7 +240,7 @@ export function CartTable({
       lotPriceMixed: Boolean(lotPrice?.mixed),
       bundleComponents,
     };
-  }, [editingLine, allocations, catalog, componentPlan.rows, text]);
+  }, [editingLine, allocations, catalog, componentPlan.rows, text, lotPricingMode]);
 
   const stepMobileLineQty = (line: CartLine, delta: number) => {
     const current = parseFloat(line.qty) || 0;
@@ -579,7 +583,7 @@ export function CartTable({
             const lineTotal = saleLineTotal(l);
             const isDragging = smoothDrag.draggingKey === l.key;
             const lotPrice = l.product.kind !== 'Service' && l.product.kind !== 'Bundle'
-              ? resolveLotSalePrice(l.product, l.unit, saleLineBaseQty(l), availableStockLots())
+              ? resolveLotSalePrice(l.product, l.unit, saleLineBaseQty(l), availableStockLots(), undefined, { mode: lotPricingMode })
               : null;
             const recipe=l.product.kind==='Bundle'&&l.bundleRevision?getBundleVersion(l.product.id,l.bundleRevision):undefined;
             const bundleCost=recipe?priceBundleComponents(recipe.components,catalog,availableStockLots(),l.product.sellPrice):null;

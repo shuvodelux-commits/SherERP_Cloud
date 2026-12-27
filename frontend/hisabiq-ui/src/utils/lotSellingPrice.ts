@@ -2,6 +2,25 @@ import type { Product, ProductOffer, StockLot } from '../types/erp.ts';
 import { productUnitFactor } from './unitChain.ts';
 import { priceFor } from './units.ts';
 import { activeOfferFor, allocateLotQuantity, effectivePriceForUnit } from './productFeatures.ts';
+import {
+  normalizeLotSellingPriceMode,
+  resolveClientPosLotPricing,
+  type ClientStockLot,
+  type LotSellingPriceMode,
+} from './lotPricing.ts';
+
+export type ResolveLotSalePriceOptions = {
+  readonly mode?: LotSellingPriceMode;
+  readonly preferredLotId?: string | null;
+};
+
+function lotSortDateKey(raw: string): string {
+  const s = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const parsed = Date.parse(s);
+  if (!Number.isNaN(parsed)) return new Date(parsed).toISOString().slice(0, 10);
+  return s;
+}
 
 /** Product default is always used for opening stock and when no lot price was explicitly entered. */
 export function sellingPriceForStockLot(product: Product, lot: StockLot, unit: string): number {
@@ -19,15 +38,80 @@ function offeredPrice(product: Product, unit: string, base: number, offers: Prod
   return Math.max(0, base - offer.value * factor / offerFactor);
 }
 
-/** POS preview's selected unit price, derived from the lots that FIFO/FEFO would allocate.
- * When a line spans differently priced lots it must be reviewed/split; we never silently average prices.
+/** POS preview's selected unit price, honoring the shop's 3-mode Lot Selling Price setting
+ * (`master_price`, `per_lot_price`, `latest_lot_price`) with backend parity via `resolveClientPosLotPricing`.
  */
 export function resolveLotSalePrice(
-  product: Product, unit: string, requestedBaseQty: number, lots: StockLot[], offers: ProductOffer[] = []
+  product: Product,
+  unit: string,
+  requestedBaseQty: number,
+  lots: StockLot[],
+  offers: ProductOffer[] = [],
+  options?: ResolveLotSalePriceOptions,
 ): { price: number; mixed: boolean; source: 'product' | 'lot' } {
   const defaultPrice = effectivePriceForUnit(product, activeOfferFor(product.id, offers), unit);
   if (product.kind === 'Bundle' || product.kind === 'Service' || product.useDefaultPriceForAllLots)
     return { price: defaultPrice, mixed: false, source: 'product' };
+
+  const mode: LotSellingPriceMode =
+    options?.mode !== undefined ? normalizeLotSellingPriceMode(options.mode) : 'per_lot_price';
+
+  if (mode === 'master_price') {
+    return { price: defaultPrice, mixed: false, source: 'product' };
+  }
+
+  const factor = productUnitFactor(product, unit) || 1;
+  const baseMaster = priceFor(product, product.unit);
+  const productLots = lots.filter((lot) => lot.productId === product.id);
+  const clientLots: ClientStockLot[] = productLots.map((lot) => ({
+    lotId: lot.id,
+    purchasedOn: lotSortDateKey(lot.receivedAt),
+    remainingQty: Math.max(0, lot.available),
+    unitCost: lot.unitCost,
+    unitSell: lot.source === 'Opening' || lot.sellingPrice === undefined ? 0 : lot.sellingPrice,
+  }));
+
+  if (mode === 'latest_lot_price') {
+    const priced = resolveClientPosLotPricing({
+      mode: 'latest_lot_price',
+      masterSellPrice: baseMaster,
+      lots: clientLots,
+      qty: Math.max(requestedBaseQty, 1),
+      fallbackUnitCost: product.purchasePrice,
+    });
+    const hasExplicitLotSell = clientLots.some((l) => l.unitSell > 0);
+    const unitSell = Number((priced.effectiveSellPrice * factor).toFixed(6));
+    return {
+      price: offeredPrice(product, unit, unitSell, offers),
+      mixed: false,
+      source: hasExplicitLotSell ? 'lot' : 'product',
+    };
+  }
+
+  // Mode 2: per_lot_price
+  if (!product.expiry?.enabled || options?.preferredLotId) {
+    const priced = resolveClientPosLotPricing({
+      mode: 'per_lot_price',
+      masterSellPrice: baseMaster,
+      lots: clientLots,
+      qty: Math.max(requestedBaseQty, 1),
+      preferredLotId: options?.preferredLotId ?? null,
+      fallbackUnitCost: product.purchasePrice,
+    });
+    if (!priced.lines.length) return { price: defaultPrice, mixed: false, source: 'product' };
+    const prices = priced.lines.map((ln) =>
+      offeredPrice(product, unit, Number((ln.unitSell * factor).toFixed(6)), offers),
+    );
+    const mixed = prices.length > 1 && prices.some((p) => Math.abs(p - prices[0]) > 0.000001);
+    const firstLot = priced.lines[0].lotId
+      ? productLots.find((l) => l.id === priced.lines[0].lotId)
+      : undefined;
+    const isLotSource = Boolean(
+      firstLot && firstLot.source !== 'Opening' && firstLot.sellingPrice !== undefined && firstLot.sellingPrice > 0,
+    );
+    return { price: prices[0], mixed, source: isLotSource ? 'lot' : 'product' };
+  }
+
   const allocation = allocateLotQuantity(product, lots, requestedBaseQty);
   const sources = allocation.allocations.map(({ lotId }) => lots.find(lot => lot.id === lotId)).filter((lot): lot is StockLot => !!lot);
   if (!sources.length) return { price: defaultPrice, mixed: false, source: 'product' };
