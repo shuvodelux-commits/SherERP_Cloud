@@ -67,7 +67,21 @@ import {planComponentFulfillment,componentSourceKey} from '../bundles/bundleFulf
 import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
 import {prepareVendorSalePreview} from '../vendor/vendorSalePreview';
 import {dispatchVendorPreview} from '../vendor/vendorPreviewStore';
-import { isSherErpLiveModeActive, notifySherErpSaleCompleted, persistSherErpPosSale, persistSherErpProductCreate } from '../integration/shererp-live-store';
+import {
+  fetchSherErpSaleForUpdate,
+  isSherErpLiveModeActive,
+  notifySherErpSaleCompleted,
+  persistSherErpPosSale,
+  persistSherErpProductCreate,
+  persistSherErpSaleUpdate,
+  type SherErpDuplicatePhoneMatch,
+} from '../integration/shererp-live-store';
+import {
+  buildPosAutoDraftKey,
+  clearPosAutoDraft,
+  readPosAutoDraft,
+  writePosAutoDraft,
+} from '../utils/posAutoDraft';
 import { AddProductDialog, type ProductOpeningMeta } from '../components/products/AddProductDialog';
 import { useSession } from '../integration/SessionProvider.tsx';
 import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
@@ -276,6 +290,15 @@ export function Pos() {
   const [installmentCustomerQuickAddOpen,setInstallmentCustomerQuickAddOpen]=useState(false);
   const [templateEditorOpen,setTemplateEditorOpen]=useState(false);
   const [pendingTemplate,setPendingTemplate]=useState<SaleTemplate|null>(null);
+  const [keepExcessAsAdvance, setKeepExcessAsAdvance] = useState(false);
+  const [duplicatePhoneMatch, setDuplicatePhoneMatch] = useState<SherErpDuplicatePhoneMatch | null>(null);
+  const [editServerMeta, setEditServerMeta] = useState<{
+    invoiceId: string;
+    activeReturnBatchIds: string[];
+    originalSessionClosed: boolean;
+  } | null>(null);
+  const [autoDraftRestored, setAutoDraftRestored] = useState(false);
+  const autoDraftInitRef = useRef(false);
   const installmentTotalPaisa=Math.round(cart.totals.total*100);
   const installmentDownPaisa=Math.round(cart.totals.paidNum*100);
   const installmentRemainingPaisa=Math.max(0,installmentTotalPaisa-installmentDownPaisa);
@@ -423,7 +446,69 @@ export function Pos() {
     cart.setDiscount(sourceInvoice.discount ? String(sourceInvoice.discount) : '');
     cart.setDiscountMode('amount');
     cart.setPayments(editing ? paymentsFromInvoice(sourceInvoice) : [makePosPaymentRow()]);
+    setKeepExcessAsAdvance(false);
   }, [cart.setCustomer, cart.setCustomerDetails, cart.setDiscount, cart.setDiscountMode, cart.setLines, cart.setPayments, draftContext, duplicating, editing, partyContext, sourceDraft, sourceInvoice, sourceMode, sourceTemplate, templateContext]);
+
+  // Rule 7A + 10A + 11a: Hydrate authoritative server snapshot when editing a live V2 invoice
+  useEffect(() => {
+    if (!isSherErpLiveModeActive() || sourceMode !== 'edit' || !sourceInvoiceNo) {
+      setEditServerMeta(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchSherErpSaleForUpdate(sourceInvoiceNo).then((res) => {
+      if (cancelled || !res.ok || !res.data) return;
+      const snap = res.data;
+      setEditServerMeta({
+        invoiceId: snap.invoiceId,
+        activeReturnBatchIds: snap.activeReturnBatchIds ?? [],
+        originalSessionClosed: snap.originalSessionClosed === true,
+      });
+      if (Array.isArray(snap.items) && snap.items.length > 0) {
+        const catalog = getProductImportPreviewSnapshot().products;
+        const hydratedLines: CartLine[] = snap.items.flatMap((item, idx) => {
+          const prod = catalog.find((p) => p.id === item.productId);
+          if (!prod) return [];
+          return [{
+            key: `edit-srv-${snap.invoiceId}-${item.lineNumber ?? idx + 1}`,
+            product: prod,
+            qty: String(item.quantity),
+            secondaryQty: '',
+            unit: item.unit || prod.unit,
+            price: String(item.unitPrice),
+            lotId: item.lotId || undefined,
+            alreadyReturnedQty: typeof item.alreadyReturnedQty === 'number' ? item.alreadyReturnedQty : 0,
+            serials: item.serialNumber ? [item.serialNumber] : [],
+            historicalUnitCost: item.unitCost,
+          }];
+        });
+        if (hydratedLines.length > 0) cart.setLines(hydratedLines);
+      }
+      if (snap.customerId) {
+        const matchedParty = availableParties().find((p) => p.id === snap.customerId) ?? null;
+        if (matchedParty) cart.setCustomer(matchedParty);
+      }
+      cart.setCustomerDetails({
+        name: snap.customerName === 'Walk-in Customer' || snap.customerName === 'Walk-in customer' ? '' : snap.customerName,
+        phone: snap.customerPhone || '',
+        guardianName: '',
+        address: snap.customerAddress || '',
+      });
+      if (typeof snap.discount === 'number') {
+        cart.setDiscount(snap.discount > 0 ? String(snap.discount) : '');
+        cart.setDiscountMode('amount');
+      }
+      if (Array.isArray(snap.payments) && snap.payments.length > 0) {
+        cart.setPayments(snap.payments.map((p, idx) => ({
+          id: `edit-pay-${idx + 1}`,
+          method: (p.method as PosPaymentRow['method']) || 'Cash',
+          account: p.account || p.method || 'Cash counter',
+          amount: String(p.amount),
+        })));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [sourceMode, sourceInvoiceNo]);
 
   useEffect(() => {
     if (!sourceDraft || !draftContext) return;
@@ -559,7 +644,7 @@ export function Pos() {
     setReviewSaleOpen(true);
   };
 
-  const complete = async () => {
+  const complete = async (overrideOpts?: { readonly linkExistingPartyId?: string; readonly allowDuplicatePhone?: boolean }) => {
     const latest=getPartyPreviewSnapshot();
     const selected=latest.parties.find(p=>p.id===cart.customer?.id&&p.roles.includes('Customer')&&p.status!=='Inactive');
     const credit=selected?customerSettlementAsOf(latest.sources,selected.id,businessToday()).refundableCredit:0;
@@ -739,18 +824,38 @@ export function Pos() {
       itemCount: cart.lines.length,
       paymentMethod: completedPayload.method,
     };
-    if (isSherErpLiveModeActive() && !editing) {
-      const res = await persistSherErpPosSale({ ...completedPayload, customerId: cart.customer?.id });
+    if (isSherErpLiveModeActive()) {
+      const livePayload = {
+        ...completedPayload,
+        customerId: cart.customer?.id,
+        linkExistingPartyId: overrideOpts?.linkExistingPartyId,
+        allowDuplicatePhone: overrideOpts?.allowDuplicatePhone,
+        keepExcessAsAdvance: keepExcessAsAdvance && t.change > 0,
+        tendered: t.paidNum,
+        requireCustomerForDue: true,
+      };
+      const res = editing && sourceInvoice
+        ? await persistSherErpSaleUpdate(sourceInvoice.invoice, livePayload)
+        : await persistSherErpPosSale(livePayload);
       if (!res.ok) {
+        if (res.code === 'duplicate-phone' && res.data?.match) {
+          setDuplicatePhoneMatch(res.data.match);
+          return;
+        }
         const msg = res.message || text('Could not save sale on server.', 'সার্ভারে বিক্রি সংরক্ষণ করা যায়নি।');
         toast.error(msg);
         throw new Error(msg);
+      }
+      setDuplicatePhoneMatch(null);
+      if (typeof window !== 'undefined' && !editing) {
+        clearPosAutoDraft(window.localStorage, autoDraftKey);
+        setAutoDraftRestored(false);
       }
       const authoritativeInvoice = res.data?.invoiceId || completedPayload.invoice;
       checkoutStartedAtRef.current = null;
       trackUxEvent('pos_checkout_completed', checkoutUxPayload);
       triggerCompleteSuccess();
-      setCompletedCustomerId(cart.customer?.id);
+      setCompletedCustomerId(res.data?.customerId || cart.customer?.id);
       setReceiptSmsOpen(false);
       setCompleted({ ...completedPayload, invoice: authoritativeInvoice });
       return;
@@ -766,6 +871,81 @@ export function Pos() {
 
   const liveMode = isSherErpLiveModeActive();
   const { mode: sessionMode, snapshot: sessionSnapshot } = useSession();
+  const autoDraftShopId = sessionSnapshot.status === 'authenticated' ? sessionSnapshot.shopId : 'preview';
+  const autoDraftUserId = sessionSnapshot.status === 'authenticated' ? sessionSnapshot.userId : 'guest';
+  const autoDraftKey = buildPosAutoDraftKey(autoDraftShopId, autoDraftUserId);
+  const canAutoDraft = !editing && !duplicating && !draftContext && !templateContext && !incomingOrderId && !partyContext;
+
+  // Rule 15A: Restore crash-safe localStorage auto-draft once on fresh POS load
+  useEffect(() => {
+    if (autoDraftInitRef.current || !canAutoDraft || typeof window === 'undefined') return;
+    autoDraftInitRef.current = true;
+    const saved = readPosAutoDraft(window.localStorage, autoDraftKey);
+    if (!saved) return;
+    const catalog = getProductImportPreviewSnapshot().products;
+    const restoredLines: CartLine[] = saved.lines.flatMap((item, idx) => {
+      const prod = catalog.find((p) => p.id === item.productId);
+      if (!prod) return [];
+      return [{
+        key: `autodraft-${idx + 1}-${item.productId}`,
+        product: prod,
+        qty: item.qty,
+        secondaryQty: item.secondaryQty,
+        unitQuantities: item.unitQuantities,
+        unit: item.unit || prod.unit,
+        price: item.price,
+        lotId: item.lotId,
+        serials: item.serials || [],
+      }];
+    });
+    if (restoredLines.length === 0) return;
+    cart.setLines(restoredLines);
+    cart.setDiscount(saved.discount);
+    cart.setDiscountMode(saved.discountMode);
+    if (saved.payments.length > 0) {
+      cart.setPayments(saved.payments.map((p) => ({
+        id: p.id,
+        method: (p.method as PosPaymentRow['method']) || 'Cash',
+        account: p.account,
+        amount: p.amount,
+      })));
+    }
+    if (saved.customerId) {
+      const matched = availableParties().find((p) => p.id === saved.customerId) ?? null;
+      if (matched) cart.setCustomer(matched);
+    }
+    cart.setCustomerDetails(saved.customerDetails);
+    setKeepExcessAsAdvance(Boolean(saved.keepExcessAsAdvance));
+    setAutoDraftRestored(true);
+  }, [autoDraftKey, canAutoDraft]);
+
+  // Rule 15A: Auto-save active cart edits locally per (shopId, userId)
+  useEffect(() => {
+    if (!autoDraftInitRef.current || !canAutoDraft || typeof window === 'undefined') return;
+    if (cart.lines.length === 0) {
+      clearPosAutoDraft(window.localStorage, autoDraftKey);
+      return;
+    }
+    writePosAutoDraft(window.localStorage, autoDraftKey, {
+      savedAtMs: Date.now(),
+      lines: cart.lines.map((l) => ({
+        productId: l.product.id,
+        qty: l.qty,
+        secondaryQty: l.secondaryQty,
+        unitQuantities: l.unitQuantities,
+        unit: l.unit,
+        price: l.price,
+        lotId: l.lotId,
+        serials: l.serials,
+      })),
+      discount: cart.discount,
+      discountMode: cart.discountMode,
+      payments: cart.payments.map((p) => ({ id: p.id, method: p.method, account: p.account, amount: p.amount })),
+      customerId: cart.customer?.id,
+      customerDetails: cart.customerDetails,
+      keepExcessAsAdvance,
+    });
+  }, [autoDraftKey, canAutoDraft, cart.customer?.id, cart.customerDetails, cart.discount, cart.discountMode, cart.lines, cart.payments, keepExcessAsAdvance]);
   const isStaffSession =
     sessionMode === 'shererp' &&
     sessionSnapshot.status === 'authenticated' &&
@@ -1036,10 +1216,15 @@ export function Pos() {
       : text('Fix →', 'ঠিক করুন →'),
     validationError,
     availableCredit,
+    keepExcessAsAdvance,
+    onKeepExcessAsAdvance: setKeepExcessAsAdvance,
     previousCustomerBalance: customerSettlement?.netBalance ?? null,
     onQuickAddCustomer: () => setInstallmentCustomerQuickAddOpen(true),
     onClear: () => {
       cart.reset();
+      setKeepExcessAsAdvance(false);
+      setAutoDraftRestored(false);
+      if (typeof window !== 'undefined') clearPosAutoDraft(window.localStorage, autoDraftKey);
       setInstallmentMode('Regular');
       setInstallmentRows([]);
       setMobileTab('cart');
@@ -1139,9 +1324,54 @@ export function Pos() {
               </p>
             </div>
           </div>
-          <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
-            <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {editing && editServerMeta && editServerMeta.activeReturnBatchIds.length > 0 && (
+              <Button type="button" variant="outline" size="sm" className="border-amber-300 bg-amber-50 text-amber-900" onClick={() => navigate('/app/sales?tab=returns')}>
+                {text('View Sales Return', 'রিটার্ন দেখুন')}
+              </Button>
+            )}
+            <Button type="button" variant="outline" size="sm" className="bg-card" onClick={() => navigate('/app/sales')}>
+              <ArrowLeft className="size-4" /> {text('Back to sales','বিক্রিতে ফিরুন')}
+            </Button>
+          </div>
+        </div>
+      )}
+      {editing && editServerMeta && (editServerMeta.originalSessionClosed || editServerMeta.activeReturnBatchIds.length > 0) && (
+        <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          {editServerMeta.originalSessionClosed && (
+            <p>{text('Original cash session is closed — any cash change will post into today’s open Cash Session.', 'আগের ক্যাশ সেশন বন্ধ — নগদ টাকার পরিবর্তন আজকের খোলা ক্যাশ সেশনে যোগ হবে।')}</p>
+          )}
+          {editServerMeta.activeReturnBatchIds.length > 0 && (
+            <p>{text('This invoice has an active Sales Return. Already-returned lines are locked against price edits or reductions; non-returned lines can still be edited.', 'এই বিলে সক্রিয় সেলস রিটার্ন আছে। ফেরত দেওয়া পণ্যের দাম বা সংখ্যা কমানো যাবে না; বাকি পণ্য সম্পাদনা করা যাবে।')}</p>
+          )}
+        </div>
+      )}
+      {autoDraftRestored && canAutoDraft && (
+        <div
+          data-testid="pos-autodraft-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-900"
+        >
+          <span>{text('Restored your unsaved POS cart from this device.', 'এই ডিভাইস থেকে আগের অসংরক্ষিত কার্ট ফিরিয়ে আনা হয়েছে।')}</span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="pos-autodraft-discard"
+              className="h-7 bg-card px-2.5 text-xs"
+              onClick={() => {
+                cart.reset();
+                setKeepExcessAsAdvance(false);
+                setAutoDraftRestored(false);
+                if (typeof window !== 'undefined') clearPosAutoDraft(window.localStorage, autoDraftKey);
+              }}
+            >
+              {text('Discard', 'বাতিল করুন')}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setAutoDraftRestored(false)}>
+              {text('Keep', 'রাখুন')}
+            </Button>
+          </div>
         </div>
       )}
 
@@ -1589,6 +1819,36 @@ export function Pos() {
           receipts={activeInstallmentReceipts} events={activeInstallmentEvents}
           onClose={()=>setReverseReceiptId(null)}
           onRecorded={reloadLifecycle}/>}
+      <Dialog open={Boolean(duplicatePhoneMatch)} onOpenChange={(open) => !open && setDuplicatePhoneMatch(null)}>
+        <DialogContent data-testid="pos-duplicate-phone-dialog" closeLabel={text('Close', 'বন্ধ করুন')} className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Existing party found', 'একই নম্বরে পার্টি পাওয়া গেছে')}</DialogTitle>
+            <DialogDescription>
+              {duplicatePhoneMatch && text(
+                `${duplicatePhoneMatch.displayName} (${duplicatePhoneMatch.phone}) already exists in Parties.${duplicatePhoneMatch.willAddCustomerRole ? ' Linking will automatically add the Customer role to this party.' : ''}`,
+                `${duplicatePhoneMatch.displayName} (${duplicatePhoneMatch.phone}) আগেই পার্টি তালিকায় আছে।${duplicatePhoneMatch.willAddCustomerRole ? ' লিংক করলে স্বয়ংক্রিয়ভাবে ক্রেতা রোল যুক্ত হবে।' : ''}`,
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setDuplicatePhoneMatch(null)}>
+              {text('Cancel', 'বাতিল')}
+            </Button>
+            <Button
+              type="button"
+              data-testid="pos-duplicate-phone-link-btn"
+              onClick={() => {
+                const match = duplicatePhoneMatch;
+                if (!match) return;
+                setDuplicatePhoneMatch(null);
+                void complete({ linkExistingPartyId: match.partyId });
+              }}
+            >
+              {text('Link & save sale', 'লিংক করে বিক্রি সংরক্ষণ করুন')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {(installmentHistoryOpen&&historySelected||completedInstallment) && <InstallmentReceivePaymentDialog open={receiveInstallmentOpen}
         agreement={(installmentHistoryOpen&&historySelected||completedInstallment)!}
         receipts={installmentHistoryOpen&&historySelected?historyReceipts:completedReceipts}

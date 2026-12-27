@@ -183,6 +183,14 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
     ],
     sales: [
       f(
+        "autoSaveCustomers",
+        "Auto-save customers from all sales",
+        "সব বিক্রির ক্রেতা সংরক্ষণ",
+        "Automatically save customers with name and phone into Parties on paid sales too. Due sales always create a customer account.",
+        "switch",
+        { live: true, hintBn: "চালু থাকলে নগদ বিক্রিতেও নাম ও ফোন দিলে ক্রেতা স্বয়ংক্রিয়ভাবে পার্টি তালিকায় সংরক্ষিত হবে।" },
+      ),
+      f(
         "barcode",
         "Barcode scanning",
         "বারকোড স্ক্যান",

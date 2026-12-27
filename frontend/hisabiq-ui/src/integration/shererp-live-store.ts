@@ -208,6 +208,7 @@ export interface SherErpHydratedSettings {
   readonly taxPercent?: number;
   readonly defaultDiscount?: number;
   readonly posShowPurchasePrice?: boolean;
+  readonly autoSaveCustomers?: boolean;
   readonly lowStockThreshold?: number;
   readonly lotSellingPriceMode?: 'master_price' | 'per_lot_price' | 'latest_lot_price';
   readonly defaultBankAccount?: string;
@@ -1929,6 +1930,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     taxPercent: num(sMap['Tax Percent'], 0),
     defaultDiscount: num(sMap['Default Discount'], 0),
     posShowPurchasePrice: parseBool(sMap['POS Show Purchase Price'], false),
+    autoSaveCustomers: parseBool(sMap['Auto-Save Customers From All Sales'], false),
     lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
     lotSellingPriceMode:
       sMap['Lot Selling Price Mode'] === 'master_price' || sMap['Lot Selling Price Mode'] === 'per_lot_price'
@@ -2926,9 +2928,52 @@ export function persistSherErpAlertAcknowledge(alertKey: string, snoozeMinutes =
   });
 }
 
+export type SherErpDuplicatePhoneMatch = {
+  readonly partyId: string;
+  readonly customerId: string;
+  readonly displayName: string;
+  readonly phone: string;
+  readonly address: string;
+  readonly roles: readonly string[];
+  readonly willAddCustomerRole: boolean;
+};
+
+export type SherErpSaleForUpdateSnapshot = {
+  readonly invoiceId: string;
+  readonly date: string;
+  readonly customerId?: string;
+  readonly customerName: string;
+  readonly customerPhone: string;
+  readonly customerAddress?: string;
+  readonly notes?: string;
+  readonly subtotal?: number;
+  readonly discount?: number;
+  readonly grandTotal: number;
+  readonly paid?: number;
+  readonly due?: number;
+  readonly paymentMethod?: string;
+  readonly payments?: Array<{ method: string; bankAccountId?: string; account?: string; amount: number }>;
+  readonly activeReturnBatchIds?: string[];
+  readonly originalSessionClosed?: boolean;
+  readonly items: Array<{
+    readonly lineNumber?: number;
+    readonly productId: string;
+    readonly productName: string;
+    readonly unit: string;
+    readonly quantity: number;
+    readonly unitPrice: number;
+    readonly unitCost?: number;
+    readonly lineTotal: number;
+    readonly serialNumber?: string;
+    readonly lotId?: string;
+    readonly alreadyReturnedQty?: number;
+  }>;
+};
+
 export type SherErpPosSalePayload = {
   invoice: string;
   customerId?: string;
+  linkExistingPartyId?: string;
   customer?: string;
   customerPhone?: string;
   customerAddress?: string;
@@ -2936,8 +2981,13 @@ export type SherErpPosSalePayload = {
   discount: number;
   total: number;
   paid: number;
+  tendered?: number;
   due: number;
   method: string;
+  keepExcessAsAdvance?: boolean;
+  requireCustomerForDue?: boolean;
+  allowDuplicatePhone?: boolean;
+  reason?: string;
   payments?: Array<{ method: string; account?: string; amount: number }>;
   lines: Array<{
     productId: string;
@@ -3014,20 +3064,28 @@ function commitLocalPosSale(sale: SherErpPosSalePayload, authoritativeInvoice: s
 }
 
 function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOffline: boolean): Record<string, unknown> {
+  const effectivePaid =
+    sale.keepExcessAsAdvance === true && typeof sale.tendered === 'number' && Number.isFinite(sale.tendered)
+      ? sale.tendered
+      : sale.paid;
   return {
     operationId: crypto.randomUUID(),
     offlineInvoiceNumber: isOffline ? sale.invoice : undefined,
     allowNegativeStockReconcile: isOffline ? true : undefined,
     date: isoDate,
     customerId: sale.customerId || '',
+    ...(sale.linkExistingPartyId ? { linkExistingPartyId: sale.linkExistingPartyId } : {}),
     customerName: sale.customer || 'Walk-in customer',
     customerPhone: sale.customerPhone || '',
     customerAddress: sale.customerAddress || '',
     subtotal: sale.subtotal,
     discount: sale.discount,
     total: sale.total,
-    paid: sale.paid,
+    paid: effectivePaid,
     due: sale.due,
+    ...(sale.keepExcessAsAdvance === true ? { keepExcessAsAdvance: true } : {}),
+    ...(sale.requireCustomerForDue === true ? { requireCustomerForDue: true } : {}),
+    ...(sale.allowDuplicatePhone === true ? { allowDuplicatePhone: true } : {}),
     paymentMethod: sale.method,
     payments: sale.payments || [],
     items: sale.lines.map(l => ({
@@ -3052,7 +3110,15 @@ function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOff
  */
 export async function persistSherErpPosSale(
   sale: SherErpPosSalePayload,
-): Promise<SherErpApiResult<{ invoiceId?: string; queuedOffline?: boolean }>> {
+): Promise<SherErpApiResult<{
+  invoiceId?: string;
+  customerId?: string;
+  createdCustomer?: boolean;
+  addedCustomerRole?: boolean;
+  excessAdvance?: number;
+  match?: SherErpDuplicatePhoneMatch;
+  queuedOffline?: boolean;
+}>> {
   const isoDate = new Date().toISOString().slice(0, 10);
   if (!activeIsOnline()) {
     const body = buildPosSaleApiBody(sale, isoDate, true);
@@ -3063,7 +3129,15 @@ export async function persistSherErpPosSale(
     return { ok: true, status: 202, data: { invoiceId: sale.invoice, queuedOffline: true } };
   }
   const body = buildPosSaleApiBody(sale, isoDate, false);
-  const res = await sendOwnerJsonRequest<{ invoiceId?: string; id?: string }>('/api/owner/v2/sales', body);
+  const res = await sendOwnerJsonRequest<{
+    invoiceId?: string;
+    id?: string;
+    customerId?: string;
+    createdCustomer?: boolean;
+    addedCustomerRole?: boolean;
+    excessAdvance?: number;
+    match?: SherErpDuplicatePhoneMatch;
+  }>('/api/owner/v2/sales', body);
   if (!res.ok) return res;
   const authoritativeInvoice = asString(res.data?.invoiceId ?? res.data?.id) || sale.invoice;
   commitLocalPosSale(sale, authoritativeInvoice, isoDate);
@@ -3081,7 +3155,129 @@ export async function persistSherErpPosSale(
       });
     }
   }
-  return { ok: true, status: res.status, data: { invoiceId: authoritativeInvoice } };
+  return {
+    ok: true,
+    status: res.status,
+    data: {
+      invoiceId: authoritativeInvoice,
+      customerId: asString(res.data?.customerId) || sale.customerId,
+      createdCustomer: res.data?.createdCustomer === true,
+      addedCustomerRole: res.data?.addedCustomerRole === true,
+      excessAdvance: typeof res.data?.excessAdvance === 'number' ? res.data.excessAdvance : 0,
+    },
+  };
+}
+
+/** Fetches the authoritative historical V2/V1 sale snapshot for POS Edit Mode (Rule 7A). */
+export async function fetchSherErpSaleForUpdate(
+  invoiceId: string,
+): Promise<SherErpApiResult<SherErpSaleForUpdateSnapshot>> {
+  const id = String(invoiceId || '').trim();
+  if (!id) return { ok: false, status: 400, message: 'Invoice ID is required.' };
+  return sendOwnerGetJsonRequest<SherErpSaleForUpdateSnapshot>(
+    `/api/owner/sales/${encodeURIComponent(id)}/for-update`,
+  );
+}
+
+/** Atomically persists a live edited V2 Sale via POST /api/owner/sales/update (Rules 8A-12A). */
+export async function persistSherErpSaleUpdate(
+  invoiceId: string,
+  sale: SherErpPosSalePayload,
+): Promise<SherErpApiResult<{
+  invoiceId?: string;
+  logId?: string;
+  customerId?: string;
+  createdCustomer?: boolean;
+  addedCustomerRole?: boolean;
+  total?: number;
+  paid?: number;
+  due?: number;
+  excessAdvance?: number;
+  cashDelta?: number;
+  match?: SherErpDuplicatePhoneMatch;
+  returnBatchIds?: string[];
+  lockedProductIds?: string[];
+}>> {
+  const id = String(invoiceId || '').trim();
+  if (!id) return { ok: false, status: 400, message: 'Invoice ID is required.' };
+  const effectivePaid =
+    sale.keepExcessAsAdvance === true && typeof sale.tendered === 'number' && Number.isFinite(sale.tendered)
+      ? sale.tendered
+      : sale.paid;
+  const payload: Record<string, unknown> = {
+    reason: sale.reason || 'POS sale edit',
+    customerId: sale.customerId || '',
+    ...(sale.linkExistingPartyId ? { linkExistingPartyId: sale.linkExistingPartyId } : {}),
+    customerName: sale.customer || 'Walk-in customer',
+    customerPhone: sale.customerPhone || '',
+    customerAddress: sale.customerAddress || '',
+    discount: sale.discount,
+    paid: effectivePaid,
+    ...(sale.keepExcessAsAdvance === true ? { keepExcessAsAdvance: true } : {}),
+    ...(sale.allowDuplicatePhone === true ? { allowDuplicatePhone: true } : {}),
+    paymentMethod: sale.method,
+    payments: sale.payments || [],
+    items: sale.lines.map(l => ({
+      productId: l.productId,
+      name: l.name,
+      qty: l.soldBaseQuantity,
+      unit: l.unit,
+      rate: l.price,
+      lineTotal: l.total,
+      ...(l.lotId ? { lotId: l.lotId } : {}),
+      ...(l.serials && l.serials.length > 0 ? { serialNumber: l.serials[0] } : {}),
+    })),
+  };
+  const res = await sendOwnerJsonRequest<{
+    invoiceId?: string;
+    logId?: string;
+    customerId?: string;
+    createdCustomer?: boolean;
+    addedCustomerRole?: boolean;
+    total?: number;
+    paid?: number;
+    due?: number;
+    excessAdvance?: number;
+    cashDelta?: number;
+    match?: SherErpDuplicatePhoneMatch;
+    returnBatchIds?: string[];
+    lockedProductIds?: string[];
+  }>('/api/owner/sales/update', { invoiceId: id, payload });
+  if (!res.ok) return res;
+  const existing = salesInvoices.find(inv => inv.invoice === id || inv.id === id);
+  if (existing) {
+    existing.party = sale.customer || 'Walk-in customer';
+    if (res.data?.customerId || sale.customerId) {
+      existing.partyId = asString(res.data?.customerId) || sale.customerId;
+    }
+    existing.phone = sale.customerPhone;
+    existing.address = sale.customerAddress;
+    existing.subtotal = sale.subtotal;
+    existing.discount = sale.discount;
+    existing.total = sale.total;
+    existing.paid = sale.paid;
+    existing.due = sale.due;
+    existing.items = sale.lines.length;
+    existing.method = mapPaymentMethod(sale.method);
+    existing.status = sale.due <= 0 ? 'Paid' : sale.paid > 0 ? 'Partial' : 'Due';
+    existing.payments = (sale.payments || []).map((p, idx) => ({
+      id: `pay-${idx + 1}`,
+      method: mapPaymentMethod(p.method),
+      account: p.account || p.method,
+      amount: p.amount,
+    }));
+    existing.lines = sale.lines.map((l, idx) => ({
+      id: `${id}-L${idx + 1}`,
+      productId: l.productId,
+      name: l.name,
+      sku: l.productId,
+      quantity: `${l.soldBaseQuantity} ${l.unit}`,
+      returnableQuantity: l.soldBaseQuantity,
+      price: l.price,
+      total: l.total,
+    }));
+  }
+  return res;
 }
 
 export function notifySherErpSaleCompleted(sale: SherErpPosSalePayload): void {
@@ -3122,6 +3318,7 @@ export function persistSherErpReturnDelete(returnId: string, reason = ''): void 
 export interface SherErpApiResult<T = Record<string, unknown>> {
   readonly ok: boolean;
   readonly status: number;
+  readonly code?: string;
   readonly data?: T;
   readonly message?: string;
 }
@@ -3148,6 +3345,7 @@ async function sendOwnerJsonRequest<T = Record<string, unknown>>(
     return {
       ok,
       status: res.status,
+      code: asString(body.code) || undefined,
       data: (body.data ?? body) as T,
       message: asString(body.message ?? body.error) || undefined,
     };
@@ -3179,6 +3377,7 @@ async function sendOwnerGetJsonRequest<T = Record<string, unknown>>(
     return {
       ok,
       status: res.status,
+      code: asString(body.code) || undefined,
       data: (body.data ?? body) as T,
       message: asString(body.message ?? body.error) || undefined,
     };
@@ -3549,6 +3748,9 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     if (typeof value.posShowPurchasePrice === 'boolean') {
       salesPatch['POS Show Purchase Price'] = value.posShowPurchasePrice;
     }
+    if (typeof value.autoSaveCustomers === 'boolean') {
+      salesPatch['Auto-Save Customers From All Sales'] = value.autoSaveCustomers;
+    }
     if (Object.keys(salesPatch).length > 0) {
       sendOwnerWrite('/api/owner/settings', salesPatch);
       if (hydratedSettings) {
@@ -3560,6 +3762,9 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
           posShowPurchasePrice: typeof salesPatch['POS Show Purchase Price'] === 'boolean'
             ? salesPatch['POS Show Purchase Price']
             : hydratedSettings.posShowPurchasePrice,
+          autoSaveCustomers: typeof salesPatch['Auto-Save Customers From All Sales'] === 'boolean'
+            ? salesPatch['Auto-Save Customers From All Sales']
+            : hydratedSettings.autoSaveCustomers,
         };
         notifySettingsSubscribers();
       }

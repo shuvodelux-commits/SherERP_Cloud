@@ -32,6 +32,8 @@ export type CartLine = {
   price: string;
   /** Optional explicit stock lot selected in POS Mode 2 (per_lot_price). */
   lotId?: string;
+  /** Returned base quantity already recorded against this line during Edit Mode (Rule 11a). */
+  alreadyReturnedQty?: number;
   serials: string[];
   stockSource?: SaleStockSource;
   historicalWarranty?: WarrantySnapshot;

@@ -140,6 +140,9 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   if (typeof live.defaultDiscount === 'number' && Number.isFinite(live.defaultDiscount)) {
     next.sections.sales.discountLimit = live.defaultDiscount;
   }
+  if (typeof live.autoSaveCustomers === 'boolean') {
+    next.sections.sales.autoSaveCustomers = live.autoSaveCustomers;
+  }
   if (typeof live.lowStockThreshold === 'number' && Number.isFinite(live.lowStockThreshold)) {
     next.sections.products.lowStock = live.lowStockThreshold > 0;
   }
