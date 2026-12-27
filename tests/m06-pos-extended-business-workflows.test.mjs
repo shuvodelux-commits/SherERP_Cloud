@@ -1346,3 +1346,102 @@ test('POS-EXT-12: Editing a Walk-in Paid sale into due requires Customer creatio
     h.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// 13. Security Regression: Zero Pre-Auth PII / Status Oracles on Sale Create & Edit
+// ---------------------------------------------------------------------------
+
+test('POS-EXT-13 (Security): Invalid 64-hex token returns denied without leaking duplicate-phone PII or RETURNED_ITEM_LOCKED metadata', async () => {
+  const h = await openFullShop();
+  try {
+    h.seedOpenCashSession();
+    h.seedProduct({ productId: 'PRD-000001', name: 'Pipe 1"', unit: 'Pcs', purchasePrice: '200', sellingPrice: '300' });
+    const supId = h.seedSupplier({ name: 'Secret Supplier', phone: '01799887766' });
+    const cusId = h.seedCustomer({ name: 'Secret Customer', phone: '01899887766' });
+
+    await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'pos-ext-13-pur',
+        date: '2026-12-20',
+        supplierId: supId,
+        supplierName: 'Secret Supplier',
+        total: 2000,
+        paid: 0,
+        items: [{ productId: 'PRD-000001', name: 'Pipe 1"', qty: 10, unit: 'Pcs', unitCost: 200, sellingPrice: 300 }],
+      },
+      nowMs: 1_760_000_001_000,
+    });
+
+    const sale = await postOwnerFullSaleV2(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'pos-ext-13-sale',
+        date: '2026-12-21',
+        customerId: cusId,
+        customerName: 'Secret Customer',
+        subtotal: 900,
+        total: 900,
+        paid: 900,
+        payments: [{ method: 'Cash', amount: 900 }],
+        items: [{ productId: 'PRD-000001', name: 'Pipe 1"', qty: 3, unit: 'Pcs', unitPrice: 300 }],
+      },
+      nowMs: 1_760_000_002_000,
+    });
+    assert.equal(sale.status, 'created');
+
+    await completeOwnerReturnBatch(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        invoiceId: sale.invoiceId,
+        customerId: cusId,
+        date: '2026-12-22',
+        refundMethod: 'Store Credit',
+        reason: 'Partial return',
+        items: [{ productId: 'PRD-000001', qty: 1, unitRefund: 300 }],
+      },
+      nowMs: 1_760_000_003_000,
+    });
+
+    const forgedToken = 'f'.repeat(64);
+
+    // 1. Probing duplicate-phone on postOwnerFullSaleV2 with forged token MUST return denied (never duplicate-phone + PII)
+    const probeDup = await postOwnerFullSaleV2(h.scope, {
+      token: forgedToken,
+      ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'pos-ext-13-probe-1',
+        date: '2026-12-22',
+        customerName: 'Probe',
+        customerPhone: '01799887766',
+        subtotal: 300,
+        total: 300,
+        paid: 0,
+        payments: [],
+        items: [{ productId: 'PRD-000001', name: 'Pipe 1"', qty: 1, unit: 'Pcs', unitPrice: 300 }],
+      },
+    });
+    assert.equal(probeDup.status, 'denied');
+    assert.equal(probeDup.match, undefined);
+
+    // 2. Probing updateOwnerSale on returned invoice with forged token MUST return denied (never RETURNED_ITEM_LOCKED)
+    const probeEdit = await updateOwnerSale(h.scope, {
+      token: forgedToken,
+      ownerSubject: h.ownerSubject,
+      invoiceId: sale.invoiceId,
+      payload: {
+        reason: 'Unauthorized probe',
+        items: [{ productId: 'PRD-000001', name: 'Pipe 1"', qty: 1, unit: 'Pcs', unitPrice: 100 }],
+        payments: [{ method: 'Cash', amount: 100 }],
+      },
+    });
+    assert.equal(probeEdit.status, 'denied');
+    assert.equal(probeEdit.returnBatchIds, undefined);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});

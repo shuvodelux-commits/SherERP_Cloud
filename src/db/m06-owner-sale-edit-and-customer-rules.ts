@@ -125,6 +125,9 @@ export type SaleCustomerResolutionResult =
       readonly match: DuplicatePhonePartyMatch;
     }
   | {
+      readonly status: 'denied';
+    }
+  | {
       readonly status: 'invalid';
       readonly message: string;
     };
@@ -578,8 +581,10 @@ export async function prepareSaleCustomerResolution(
     };
   }
 
-  // Rule 3A: Duplicate phone check before creating a new Party
+  // Rule 3A: Duplicate phone check before creating a new Party (enforce SQL auth gate first so invalid tokens cannot enumerate Party PII)
   if (!allowDuplicatePhone) {
+    const gate = await db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<RuleDbRow>();
+    if (gate?.allowed !== 1) return { status: 'denied' };
     const dup = await findExistingPartyByPhone(db, customerPhone);
     if (dup) {
       return {
@@ -922,6 +927,10 @@ export async function updateOwnerSaleV2(
 
   const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+
+  // Pre-auth SQL gate before reading sale/return/party state (prevents status & PII oracles; final batch still enforces auth.sql)
+  const preAuthGate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<RuleDbRow>();
+  if (preAuthGate?.allowed !== 1) return { status: 'denied' };
 
   if (!(await hasTable(auth.db, 'owner_v2_sales'))) {
     return { status: 'not-found', message: 'Sales V2 table not enabled.' };
