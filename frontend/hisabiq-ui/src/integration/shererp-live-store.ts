@@ -619,6 +619,10 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     const productId = asString(r.productId ?? r.product_id);
     if (!id || !productId) continue;
     const purchaseId = asString(r.purchaseId ?? r.purchase_id) || undefined;
+    const rawLotSell = r.unitSell ?? r.unit_sell ?? r.sellPrice ?? r.sellingPrice;
+    const parsedLotSell = rawLotSell !== undefined && rawLotSell !== null && rawLotSell !== ''
+      ? num(rawLotSell, 0)
+      : 0;
     mappedLots.push({
       id,
       productId,
@@ -627,7 +631,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       quantity: num(r.receivedQty ?? r.received_qty, 0),
       available: num(r.remainingQty ?? r.remaining_qty, 0),
       unitCost: num(r.unitCost ?? r.unit_cost, 0),
-      sellingPrice: r.sellPrice !== undefined ? num(r.sellPrice, 0) : undefined,
+      sellingPrice: parsedLotSell > 0 ? parsedLotSell : undefined,
       source: purchaseId ? 'Purchase' : 'Opening',
       reference: purchaseId,
     });
@@ -641,19 +645,26 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     if (!productId) continue;
     const rawType = asString(r.type ?? r.movementType ?? r.movement_type).toLowerCase();
     const type: StockMovement['type'] =
-      rawType.includes('sale') ? 'Sale'
-        : rawType.includes('purchase') ? 'Purchase'
-          : rawType.includes('return') ? 'Return'
+      rawType.includes('return') ? 'Return'
+        : rawType.includes('sale') ? 'Sale'
+          : rawType.includes('purchase') ? 'Purchase'
             : rawType.includes('open') ? 'Opening'
               : 'Adjustment';
+    const rawMovUnitCost = r.unitCost ?? r.unit_cost;
+    const parsedMovUnitCost =
+      rawMovUnitCost !== undefined && rawMovUnitCost !== null && rawMovUnitCost !== ''
+        ? num(rawMovUnitCost, NaN)
+        : NaN;
     mappedMovements.push({
       id: asString(r.movementId ?? r.id ?? r.referenceId) || `mov-${productId}-${mappedMovements.length}`,
       productId,
       date: toIso(r.date ?? r.createdAt ?? r.created_at),
       type,
-      quantity: num(r.delta ?? r.quantity ?? r.qty, 0),
-      balance: num(r.balance ?? r.afterStock ?? r.runningBalance, 0),
+      quantity: num(r.qtyDelta ?? r.qty_delta ?? r.delta ?? r.quantity ?? r.qty, 0),
+      balance: num(r.balanceAfter ?? r.balance_after ?? r.balance ?? r.afterStock ?? r.runningBalance, 0),
       reference: asString(r.reference ?? r.referenceId) || undefined,
+      lotId: asString(r.lotId ?? r.lot_id) || undefined,
+      unitCost: Number.isFinite(parsedMovUnitCost) && parsedMovUnitCost >= 0 ? parsedMovUnitCost : undefined,
       note: asString(r.note ?? r.reason) || undefined,
     });
   }
