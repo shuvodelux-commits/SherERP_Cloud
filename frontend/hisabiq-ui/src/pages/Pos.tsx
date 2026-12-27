@@ -56,6 +56,7 @@ import {saleLineBaseQty,saleLineTotal,saleLineDescription,freezeSaleLineProfile}
 import {freezeInvoiceUnitNames} from '../utils/printUnitQuantity';
 import { activeOfferFor, allocateLotQuantity, duplicateSerials, effectivePriceForUnit, productStockBreakdown, requiredSerialCount, warrantySnapshot } from '../utils/productFeatures';
 import { blendedVendorUnitCost } from '../utils/posStock';
+import { normalizeLotSellingPriceMode } from '../utils/lotPricing';
 import {allocatePosStock} from '../vendor/vendorStock';
 import {usePreviewCatalog} from '../bundles/usePreviewCatalog';
 import {getBundleVersion,getProductImportPreviewSnapshot} from '../data/productImportPreviewStore';
@@ -186,6 +187,7 @@ function cartFromInvoice(invoice: SalesInvoice, preserveHistorical = false): Car
 export function Pos() {
   const moduleSettingsAction = useModuleSettingsAction();
   const { state: settingsState, personal } = useTenantSettings();
+  const lotPricingMode = normalizeLotSellingPriceMode(settingsState.sections.products.lotSellingPriceMode);
   const smsReminderState = useSyncExternalStore(
     subscribeSmsReminderState,
     readSmsReminderState,
@@ -714,7 +716,7 @@ export function Pos() {
             ?createBundleSaleSnapshot(l,getBundleVersion(l.product.id,l.bundleRevision)!,previewCatalog):undefined,
           tileRequest: l.tileRequest,
           tileSnapshot: l.tileSnapshot,
-          ...(l.lotId ? { lotId: l.lotId } : {}),
+          ...(lotPricingMode === 'per_lot_price' && l.lotId ? { lotId: l.lotId } : {}),
           lotAllocations: allocatedLots
         };
       }),
