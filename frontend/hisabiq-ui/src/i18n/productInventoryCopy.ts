@@ -173,6 +173,12 @@ const bangla:Record<string,string>={
  "Cost": "কেনা",
  "Lot": "লট",
  "Market price adjustment": "বাজারদর অনুযায়ী দাম বদল",
+ "Search movements by ref, lot, note, product…": "রেফারেন্স, লট, নোট বা পণ্য দিয়ে খুঁজুন…",
+ "All types": "সব ধরন",
+ "Total in": "মোট জমা",
+ "Total out": "মোট খরচ",
+ "Movements": "মোট লেনদেন",
+ "Loading full history…": "সম্পূর্ণ স্টক ইতিহাস লোড হচ্ছে…",
 };
 export function productInventoryLabel(language:UiLanguage,english:string):string {
  return uiText(language,english,bangla[english]??english);

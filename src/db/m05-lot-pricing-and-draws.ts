@@ -1049,12 +1049,13 @@ export async function reverseExactReturnLots(
  */
 export async function readV2StockHistoryEvents(
   db: D1DatabaseLike,
-  { productId = '' }: { readonly productId?: unknown } = {},
+  { productId = '', limit }: { readonly productId?: unknown; readonly limit?: number } = {},
 ): Promise<V2StockHistoryEvent[]> {
   const filterProd = typeof productId === 'string' && productId.trim() ? productId.trim() : '';
   if (filterProd && !PRODUCT_ID_RE.test(filterProd)) {
     throw new TypeError('Invalid product ID filter');
   }
+  const rowLimit = Math.max(1, Math.min(5000, Math.trunc(Number(limit) || (filterProd ? 2000 : 300))));
 
   const [
     hasV2Purchases,
@@ -1062,6 +1063,7 @@ export async function readV2StockHistoryEvents(
     hasV2Lots,
     hasV2Sales,
     hasV2SaleLines,
+    hasSaleLotDraws,
     hasReturnBatches,
     hasReturnRestorations,
     hasPurchaseReturns,
@@ -1071,6 +1073,7 @@ export async function readV2StockHistoryEvents(
     hasTable(db, 'owner_v2_stock_lots'),
     hasTable(db, 'owner_v2_sales'),
     hasTable(db, 'owner_v2_sale_lines'),
+    hasTable(db, 'owner_v2_sale_lot_draws'),
     hasTable(db, 'owner_return_batches'),
     hasTable(db, 'owner_return_lot_restorations'),
     hasTable(db, 'owner_purchase_returns'),
@@ -1091,7 +1094,7 @@ export async function readV2StockHistoryEvents(
       JOIN owner_v2_purchases p ON p.sequence = pl.purchase_sequence
       ${lotJoin}
       WHERE p.status = 'Posted' ${filterProd ? 'AND pl.product_id = ?' : ''}
-      ORDER BY p.created_at_ms DESC, pl.line_number ASC LIMIT 300
+      ORDER BY p.created_at_ms DESC, pl.line_number ASC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all<{
@@ -1135,18 +1138,51 @@ export async function readV2StockHistoryEvents(
     }
   }
 
-  // 2. V2 Sales
+  // 2. V2 Sales (with exact drawn lotId(s) from owner_v2_sale_lot_draws when present)
   if (hasV2Sales && hasV2SaleLines) {
+    const drawLotsBySaleLine = new Map<string, string[]>();
+    if (hasSaleLotDraws) {
+      const drawSql = `
+        SELECT sale_sequence, line_number, product_id, lot_origin, lot_sequence
+        FROM owner_v2_sale_lot_draws
+        ${filterProd ? 'WHERE product_id = ?' : ''}
+        ORDER BY sequence ASC LIMIT ${Math.min(10000, rowLimit * 3)}
+      `;
+      const dRes = filterProd
+        ? await db.prepare(drawSql).bind(filterProd).all<{
+            readonly sale_sequence: number;
+            readonly line_number: number;
+            readonly product_id: string;
+            readonly lot_origin: LotOrigin;
+            readonly lot_sequence: number;
+          }>()
+        : await db.prepare(drawSql).all<{
+            readonly sale_sequence: number;
+            readonly line_number: number;
+            readonly product_id: string;
+            readonly lot_origin: LotOrigin;
+            readonly lot_sequence: number;
+          }>();
+      for (const d of dRes?.results || []) {
+        const key = `${d.sale_sequence}::${d.line_number}::${d.product_id}`;
+        const formatted = formatLotId(d.lot_origin, Number(d.lot_sequence));
+        const list = drawLotsBySaleLine.get(key) ?? [];
+        if (!list.includes(formatted)) list.push(formatted);
+        drawLotsBySaleLine.set(key, list);
+      }
+    }
+
     const sql = `
-      SELECT s.invoice_id, s.sale_date, s.customer_name, s.created_at_ms,
+      SELECT s.sequence AS sale_sequence, s.invoice_id, s.sale_date, s.customer_name, s.created_at_ms,
              sl.line_number, sl.product_id, sl.quantity_micro, sl.unit_cost_paisa
       FROM owner_v2_sale_lines sl
       JOIN owner_v2_sales s ON s.sequence = sl.sale_sequence
       WHERE s.status = 'Posted' ${filterProd ? 'AND sl.product_id = ?' : ''}
-      ORDER BY s.created_at_ms DESC, sl.line_number ASC LIMIT 300
+      ORDER BY s.created_at_ms DESC, sl.line_number ASC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all<{
+          readonly sale_sequence: number;
           readonly invoice_id: string;
           readonly sale_date: string;
           readonly customer_name: string;
@@ -1157,6 +1193,7 @@ export async function readV2StockHistoryEvents(
           readonly unit_cost_paisa: number;
         }>()
       : await db.prepare(sql).all<{
+          readonly sale_sequence: number;
           readonly invoice_id: string;
           readonly sale_date: string;
           readonly customer_name: string;
@@ -1168,6 +1205,7 @@ export async function readV2StockHistoryEvents(
         }>();
     for (const row of r?.results || []) {
       const unitCost = Number(row.unit_cost_paisa || 0) / 100;
+      const drawnLots = drawLotsBySaleLine.get(`${row.sale_sequence}::${row.line_number}::${row.product_id}`) ?? [];
       events.push({
         id: `V2SAL-${row.invoice_id}-${row.line_number}`,
         productId: row.product_id,
@@ -1176,7 +1214,7 @@ export async function readV2StockHistoryEvents(
         qtyDelta: -(Number(row.quantity_micro || 0) / MICRO),
         balanceAfter: null,
         reference: row.invoice_id,
-        lotId: '',
+        lotId: drawnLots.join(', '),
         unitCost,
         note: row.customer_name || 'Walk-in Customer',
         createdAtMs: Number(row.created_at_ms || 0),
@@ -1195,7 +1233,7 @@ export async function readV2StockHistoryEvents(
       JOIN owner_return_batches rb ON rb.batch_id = rl.batch_id
       WHERE rl.status = 'Active' AND rb.status = 'Active'
         ${filterProd ? 'AND rl.product_id = ?' : ''}
-      ORDER BY rl.created_at_ms DESC, rl.sequence DESC LIMIT 300
+      ORDER BY rl.created_at_ms DESC, rl.sequence DESC LIMIT ${rowLimit}
     `;
     const r = filterProd
       ? await db.prepare(sql).bind(filterProd).all<{
@@ -1250,14 +1288,24 @@ export async function readV2StockHistoryEvents(
     }
   }
 
+  const itemProdFilterSql = filterProd
+    ? ` AND json_type(items_json)='array' AND EXISTS(
+        SELECT 1 FROM json_each(items_json) j
+        WHERE json_type(j.value)='object'
+          AND json_type(j.value, '$.productId')='text'
+          AND trim(json_extract(j.value, '$.productId'))=?
+      )`
+    : '';
+
   if (hasReturnBatches) {
-    const rbRes = await db
-      .prepare(`
+    const rbSql = `
         SELECT batch_id, invoice_id, return_date, items_json, reason_text, created_at_ms
         FROM owner_return_batches
-        WHERE status = 'Active'
-        ORDER BY created_at_ms DESC LIMIT 300
-      `)
+        WHERE status = 'Active'${itemProdFilterSql}
+        ORDER BY created_at_ms DESC LIMIT ${rowLimit}
+      `;
+    const rbStmt = filterProd ? db.prepare(rbSql).bind(filterProd) : db.prepare(rbSql);
+    const rbRes = await rbStmt
       .all<{
         readonly batch_id: string;
         readonly invoice_id: string;
@@ -1302,13 +1350,14 @@ export async function readV2StockHistoryEvents(
 
   // 4. Purchase Returns
   if (hasPurchaseReturns) {
-    const prRes = await db
-      .prepare(`
+    const prSql = `
         SELECT return_id, purchase_sequence, return_date, items_json, reason_text, created_at_ms
         FROM owner_purchase_returns
-        WHERE status = 'Active'
-        ORDER BY created_at_ms DESC LIMIT 300
-      `)
+        WHERE status = 'Active'${itemProdFilterSql}
+        ORDER BY created_at_ms DESC LIMIT ${rowLimit}
+      `;
+    const prStmt = filterProd ? db.prepare(prSql).bind(filterProd) : db.prepare(prSql);
+    const prRes = await prStmt
       .all<{
         readonly return_id: string;
         readonly purchase_sequence: number;

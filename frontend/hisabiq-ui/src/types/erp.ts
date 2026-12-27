@@ -150,6 +150,7 @@ export type StockMovement = {
   lotId?: string;
   unitCost?: number;
   note?: string;
+  createdAtMs?: number;
 };
 
 export type PartyRole =
