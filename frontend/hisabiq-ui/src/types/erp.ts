@@ -147,6 +147,8 @@ export type StockMovement = {
   quantity: number;
   balance: number;
   reference?: string;
+  lotId?: string;
+  unitCost?: number;
   note?: string;
 };
 

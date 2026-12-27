@@ -4,6 +4,24 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, resolve } from 'node:path';
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if ((specifier.startsWith('./') || specifier.startsWith('../')) && !/\.[a-z0-9]+$/i.test(specifier) && context.parentURL?.startsWith('file:')) {
+      const base = resolve(dirname(fileURLToPath(context.parentURL)), specifier);
+      for (const ext of ['.ts', '.tsx', '.js', '.mjs']) {
+        if (existsSync(base + ext)) {
+          return nextResolve(pathToFileURL(base + ext).href, context);
+        }
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
 
 const { createMemoryOfflineDb } = await import(
   '../frontend/hisabiq-ui/src/integration/shererp-offline-db.ts'
@@ -106,6 +124,18 @@ test('SB-LOT-01 RED/GREEN: hydrateSherErpLiveStores maps lot unitSell -> StockLo
                 unitCost: 550,
                 note: 'POS V2 sale',
               },
+              {
+                id: 'PR-RET-1',
+                productId: 'PRD-000001',
+                date: '2026-11-16',
+                type: 'Purchase Return',
+                qtyDelta: -2,
+                balanceAfter: 11,
+                reference: 'PRT-000001',
+                lotId: 'LOT-V2-000002',
+                unitCost: 600,
+                note: 'Supplier defective return',
+              },
             ],
           },
         }),
@@ -141,4 +171,12 @@ test('SB-LOT-01 RED/GREEN: hydrateSherErpLiveStores maps lot unitSell -> StockLo
   assert.equal(saleMov.quantity, -10, 'Negative qtyDelta must preserve sign on StockMovement.quantity');
   assert.equal(saleMov.lotId, 'LOT-V2-000001');
   assert.equal(saleMov.unitCost, 550);
+
+  const prMov = snap.movements.find((m) => m.id === 'PR-RET-1');
+  assert.ok(prMov, 'Purchase Return movement must hydrate');
+  assert.equal(prMov.type, 'Return', 'Purchase Return must classify as Return, not Purchase');
+  assert.equal(prMov.quantity, -2);
+  assert.equal(prMov.balance, 11);
+  assert.equal(prMov.lotId, 'LOT-V2-000002');
+  assert.equal(prMov.unitCost, 600);
 });
