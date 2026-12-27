@@ -519,10 +519,15 @@ export function PosLineEditSheet({
                   </label>
                   <select
                     data-pos-sheet-lot-picker={l.key}
+                    data-pos-lot-conflict={lotPriceMixed ? 'true' : 'false'}
                     aria-label={text(`Select stock lot for ${product.name}`, `${product.name}-এর স্টক লট বাছুন`)}
                     value={l.lotId ?? ''}
                     onChange={(e) => onUpdate(l.key, { lotId: e.target.value || undefined })}
-                    className="h-9 w-full rounded-lg border border-border bg-card px-2.5 text-xs text-ink focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                    className={`h-9 w-full rounded-lg border px-2.5 text-xs focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20 ${
+                      lotPriceMixed
+                        ? 'border-warning bg-warning-bg/60 font-medium text-warning'
+                        : 'border-border bg-card text-ink'
+                    }`}
                   >
                     <option value="">{text('Auto FIFO lot', 'অটো FIFO লট')}</option>
                     {lotOptions.map((opt) => (

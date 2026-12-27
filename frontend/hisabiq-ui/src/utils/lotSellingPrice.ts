@@ -120,3 +120,79 @@ export function resolveLotSalePrice(
   const first = sources[0];
   return { price: prices[0], mixed, source: first.source === 'Opening' || first.sellingPrice === undefined ? 'product' : 'lot' };
 }
+
+export type PosLotPickerOption = {
+  id: string;
+  label: string;
+  available: number;
+  unitPrice: number;
+};
+
+export type PosLotPickerState = {
+  /** Strictly true only in Mode 2 (per_lot_price) when multi-lot pricing differs or a lot is pinned. */
+  visible: boolean;
+  /** Strictly true only in Mode 2 (per_lot_price) when line quantity spans lots with conflicting prices. */
+  highlightConflict: boolean;
+  options: PosLotPickerOption[];
+  lotPrice: { price: number; mixed: boolean; source: 'product' | 'lot' };
+};
+
+/** KISS guard for POS lot picker visibility & conflict highlighting.
+ * Keeps the picker hidden in master_price and latest_lot_price modes (and for non-conflicting SKUs),
+ * highlighting ONLY when a Mode 2 line spans multiple lots with distinct selling prices.
+ */
+export function resolvePosLotPickerState(
+  product: Product,
+  unit: string,
+  requestedBaseQty: number,
+  lots: StockLot[],
+  offers: ProductOffer[] = [],
+  options?: ResolveLotSalePriceOptions,
+): PosLotPickerState {
+  const mode: LotSellingPriceMode =
+    options?.mode !== undefined ? normalizeLotSellingPriceMode(options.mode) : 'latest_lot_price';
+  const effectivePreferredLot = mode === 'per_lot_price' ? options?.preferredLotId ?? null : null;
+  const lotPrice = resolveLotSalePrice(product, unit, requestedBaseQty, lots, offers, {
+    mode,
+    preferredLotId: effectivePreferredLot,
+  });
+
+  if (
+    mode !== 'per_lot_price' ||
+    product.kind === 'Service' ||
+    product.kind === 'Bundle' ||
+    product.tileSpec?.enabled ||
+    product.useDefaultPriceForAllLots
+  ) {
+    return { visible: false, highlightConflict: false, options: [], lotPrice };
+  }
+
+  const activeOptions: PosLotPickerOption[] = lots
+    .filter((lot) => lot.productId === product.id && lot.available > 0)
+    .map((lot) => ({
+      id: lot.id,
+      label: lot.label,
+      available: lot.available,
+      unitPrice: sellingPriceForStockLot(product, lot, unit),
+    }));
+
+  if (activeOptions.length <= 1) {
+    return { visible: false, highlightConflict: false, options: [], lotPrice };
+  }
+
+  const hasDistinctPrices = activeOptions.some(
+    (opt) => Math.abs(opt.unitPrice - activeOptions[0].unitPrice) > 0.000001,
+  );
+  const hasConflict = Boolean(lotPrice.mixed);
+  const hasPinnedLot = Boolean(
+    effectivePreferredLot && activeOptions.some((opt) => opt.id === effectivePreferredLot),
+  );
+  const visible = hasDistinctPrices || hasConflict || hasPinnedLot;
+
+  return {
+    visible,
+    highlightConflict: visible && hasConflict,
+    options: visible ? activeOptions : [],
+    lotPrice,
+  };
+}
