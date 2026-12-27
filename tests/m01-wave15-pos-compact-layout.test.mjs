@@ -57,7 +57,8 @@ test('Wave 15 compact POS module layout: Title Case cart header, snug switchers,
 
   const css = readUi('index.css');
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)\s*332px;/);
-  assert.match(css, /44px minmax\(130px, 1fr\) var\(--cart-quantity-width, 144px\) 104px/);
+  assert.match(css, /44px minmax\(120px, 1fr\) var\(--cart-quantity-width, 144px\) 96px/);
+  assert.match(css, /44px minmax\(130px, 1fr\) var\(--cart-quantity-width, 150px\) 96px/);
   assert.match(css, /\[data-cart-kind="sale"\]:has\(\[data-tile-qty-control\]\)\s*\{\s*--cart-quantity-width:\s*224px;\s*\}/);
   assert.match(css, /padding-top:\s*6px;\s*padding-bottom:\s*6px;/);
 });
