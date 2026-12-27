@@ -1193,7 +1193,7 @@ export function SettingsPageContent({
                         </p>
                         <Fields
                           fields={(settingsFields.sales ?? []).filter(field =>
-                            ["barcode", "customerPhone", "guardian", "address", "rounding"].includes(field.key)
+                            ["autoSaveCustomers", "barcode", "customerPhone", "guardian", "address", "rounding"].includes(field.key)
                           )}
                           value={draft} onChange={setDraft} disabled={!editable}
                           language={personal.language} onReading={setReadingLogo}
