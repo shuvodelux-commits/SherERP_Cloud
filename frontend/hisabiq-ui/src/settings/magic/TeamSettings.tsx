@@ -1,3 +1,9 @@
+import {
+  STAFF_DAY_WINDOW_OPTIONS,
+  normalizeModuleDayWindows,
+  type DayWindowValue,
+  type NormalizedModulePermissions,
+} from '../../utils/partyLedgerRulesUi.ts';
 /** Magic Patterns TeamSettings source UI (artifact 238f01b4), adapted for preview + live connected Team/RBAC APIs. */
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Lock, Plus } from 'lucide-react';
@@ -392,8 +398,35 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
   const [inviteRole, setInviteRole] = useState(() => hydrated?.roles[0]?.name || 'Cashier');
   const [issuedCode, setIssuedCode] = useState<{ label: string; token: string; shopId: string } | null>(null);
 
+  const defaultModuleWindow = (): NormalizedModulePermissions => ({
+    view: 'unlimited',
+    add: true,
+    edit: 'same',
+    delete: 'none',
+    editOpening: false,
+    manualAdjustment: false,
+  });
+
+  const buildModuleWindows = (
+    modules: readonly string[],
+    rawPerms?: Record<string, unknown>,
+  ): Record<string, NormalizedModulePermissions> => {
+    const out: Record<string, NormalizedModulePermissions> = {};
+    for (const mod of modules) {
+      out[mod] = rawPerms && rawPerms[mod] !== undefined
+        ? normalizeModuleDayWindows(rawPerms[mod])
+        : defaultModuleWindow();
+    }
+    return out;
+  };
+
   const [editUser, setEditUser] = useState<{ id: string; name: string; mobile: string; role: string; active: boolean; newPassword: string } | null>(null);
-  const [roleEditor, setRoleEditor] = useState<{ id: string | null; name: string; modules: string[] } | null>(null);
+  const [roleEditor, setRoleEditor] = useState<{
+    id: string | null;
+    name: string;
+    modules: string[];
+    moduleWindows: Record<string, NormalizedModulePermissions>;
+  } | null>(null);
 
   const assignableRoleNames = useMemo(() => {
     const names = roles.filter(r => r.status === 'Active' && r.name !== 'Administrator').map(r => r.name);
@@ -513,9 +546,23 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
       setErrorMsg('Enter a role name.');
       return;
     }
-    const permissions: Record<string, { view: boolean; add: boolean; edit: boolean; delete: string }> = {};
+    const permissions: Record<string, {
+      view: DayWindowValue;
+      add: boolean;
+      edit: DayWindowValue;
+      delete: DayWindowValue;
+      editOpening?: boolean;
+      manualAdjustment?: boolean;
+    }> = {};
     for (const mod of roleEditor.modules) {
-      permissions[mod] = { view: true, add: true, edit: true, delete: 'disabled' };
+      const win = roleEditor.moduleWindows[mod] ?? defaultModuleWindow();
+      permissions[mod] = {
+        view: win.view,
+        add: win.add,
+        edit: win.edit,
+        delete: win.delete,
+        ...(mod === 'parties' ? { editOpening: win.editOpening, manualAdjustment: win.manualAdjustment } : {}),
+      };
     }
     setBusy(true);
     setErrorMsg('');
@@ -576,7 +623,7 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
         actions={
           ownerEditable ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Button kind="outline" disabled={busy} onClick={() => { setErrorMsg(''); setRoleEditor({ id: null, name: '', modules: ['pos', 'sales', 'products'] }); }}>
+              <Button kind="outline" disabled={busy} onClick={() => { setErrorMsg(''); const initialMods = ['pos', 'sales', 'products', 'parties']; setRoleEditor({ id: null, name: '', modules: initialMods, moduleWindows: buildModuleWindows(initialMods) }); }}>
                 <Plus className="size-4" />
                 Create role
               </Button>
@@ -655,7 +702,7 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
                 </div>
                 {ownerEditable && r.name !== 'Administrator' && (
                   <div className="flex shrink-0 items-center gap-1">
-                    <Button kind="ghost" disabled={busy} onClick={() => setRoleEditor({ id: r.id, name: r.name, modules: Object.keys(r.permissions) })}>Edit</Button>
+                    <Button kind="ghost" disabled={busy} onClick={() => { const mods = Object.keys(r.permissions); setRoleEditor({ id: r.id, name: r.name, modules: mods, moduleWindows: buildModuleWindows(mods, r.permissions) }); }}>Edit</Button>
                     <Button kind="ghost" disabled={busy} onClick={() => void handleToggleRoleStatus(r)}>{r.status === 'Active' ? 'Pause' : 'Enable'}</Button>
                     <Button kind="ghost" disabled={busy} onClick={() => void handleDeleteRole(r)}>Delete</Button>
                   </div>
@@ -733,29 +780,123 @@ function SherErpTeamManagementPanel({ canEdit }: { canEdit: boolean }) {
             </>
           }
         >
-          <div className="space-y-3">
+          <div className="max-h-[68vh] space-y-3 overflow-y-auto pr-1">
             <Field label="Role name"><Input value={roleEditor.name} onChange={name => setRoleEditor({ ...roleEditor, name })} placeholder="e.g. Cashier" /></Field>
-            <div className="space-y-1.5">
-              <p className="text-[12px] font-medium text-ink-700">Permitted modules</p>
-              <div className="grid grid-cols-2 gap-1.5">
+            <div className="space-y-2">
+              <p className="text-[12px] font-medium text-ink-700">Permitted modules &amp; View / Edit / Delete day-windows</p>
+              <div className="space-y-2">
                 {SHERERP_ROLE_MODULES.map(m => {
                   const checked = roleEditor.modules.includes(m.key);
+                  const win = roleEditor.moduleWindows[m.key] ?? defaultModuleWindow();
+                  const updateWin = (patch: Partial<NormalizedModulePermissions>) =>
+                    setRoleEditor({
+                      ...roleEditor,
+                      moduleWindows: {
+                        ...roleEditor.moduleWindows,
+                        [m.key]: { ...win, ...patch },
+                      },
+                    });
                   return (
-                    <label key={m.key} className="flex cursor-pointer items-center gap-2 rounded border border-ink-100 px-2 py-1.5 text-xs text-ink-700">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setRoleEditor({
-                            ...roleEditor,
-                            modules: checked
-                              ? roleEditor.modules.filter(x => x !== m.key)
-                              : [...roleEditor.modules, m.key],
-                          })
-                        }
-                      />
-                      <span>{m.label}</span>
-                    </label>
+                    <div key={m.key} className="rounded-md border border-ink-100 p-2 text-xs text-ink-700">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex cursor-pointer items-center gap-2 font-medium text-ink">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              const nextModules = checked
+                                ? roleEditor.modules.filter(x => x !== m.key)
+                                : [...roleEditor.modules, m.key];
+                              const nextWindows = { ...roleEditor.moduleWindows };
+                              if (!checked && !nextWindows[m.key]) {
+                                nextWindows[m.key] = defaultModuleWindow();
+                              }
+                              setRoleEditor({
+                                ...roleEditor,
+                                modules: nextModules,
+                                moduleWindows: nextWindows,
+                              });
+                            }}
+                          />
+                          <span>{m.label}</span>
+                        </label>
+                        {checked && (
+                          <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-ink-600">
+                            <input
+                              type="checkbox"
+                              checked={win.add}
+                              onChange={e => updateWin({ add: e.target.checked })}
+                            />
+                            <span>Add</span>
+                          </label>
+                        )}
+                      </div>
+                      {checked && (
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                          <label className="space-y-0.5 text-[11px] text-ink-600">
+                            <span className="block">View window</span>
+                            <select
+                              data-testid={`role-window-view-${m.key}`}
+                              value={win.view}
+                              onChange={e => updateWin({ view: e.target.value as DayWindowValue })}
+                              className="h-8 w-full rounded border border-ink-200 bg-card px-1.5 text-xs text-ink"
+                            >
+                              {STAFF_DAY_WINDOW_OPTIONS.map(opt => (
+                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="space-y-0.5 text-[11px] text-ink-600">
+                            <span className="block">Edit window</span>
+                            <select
+                              data-testid={`role-window-edit-${m.key}`}
+                              value={win.edit}
+                              onChange={e => updateWin({ edit: e.target.value as DayWindowValue })}
+                              className="h-8 w-full rounded border border-ink-200 bg-card px-1.5 text-xs text-ink"
+                            >
+                              {STAFF_DAY_WINDOW_OPTIONS.map(opt => (
+                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="space-y-0.5 text-[11px] text-ink-600">
+                            <span className="block">Delete window</span>
+                            <select
+                              data-testid={`role-window-delete-${m.key}`}
+                              value={win.delete}
+                              onChange={e => updateWin({ delete: e.target.value as DayWindowValue })}
+                              className="h-8 w-full rounded border border-ink-200 bg-card px-1.5 text-xs text-ink"
+                            >
+                              {STAFF_DAY_WINDOW_OPTIONS.map(opt => (
+                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                      )}
+                      {checked && m.key === 'parties' && (
+                        <div className="mt-2 flex flex-wrap gap-3 border-t border-ink-100 pt-2 text-[11px]">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              data-testid="role-party-edit-opening"
+                              checked={win.editOpening}
+                              onChange={e => updateWin({ editOpening: e.target.checked })}
+                            />
+                            <span>Allow edit Opening Balance (শুরুর জের)</span>
+                          </label>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              data-testid="role-party-manual-adjustment"
+                              checked={win.manualAdjustment}
+                              onChange={e => updateWin({ manualAdjustment: e.target.checked })}
+                            />
+                            <span>Allow Manual Adjustment &amp; Bad Debt</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>

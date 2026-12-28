@@ -12,6 +12,7 @@ type Props={
   query:string; onQuery:(value:string)=>void;
   pageSize:number; onPageSize:(value:number)=>void;
   onStatement:()=>void; onReset:()=>void;
+  showVoided?:boolean; onShowVoided?:(show:boolean)=>void;
 };
 const kinds=[
   {value:'All types',label:'All transactions'},
@@ -23,7 +24,7 @@ const kinds=[
   {value:'opening',label:'Opening balance'},
   {value:'note',label:'Notes'}
 ];
-export function PartyLedgerToolbar({range,onRange,kind,onKind,query,onQuery,pageSize,onPageSize,onStatement,onReset}:Props){
+export function PartyLedgerToolbar({range,onRange,kind,onKind,query,onQuery,pageSize,onPageSize,onStatement,onReset,showVoided=false,onShowVoided}:Props){
   const {text}=useUiCopy();
   const bn:Record<string,string>={'All transactions':'সব লেনদেন',Sales:'বিক্রি',Purchases:'ক্রয়','Customer payments':'ক্রেতার টাকা','Supplier payments':'সরবরাহকারীকে টাকা',Finance:'টাকার লেনদেন','Opening balance':'শুরুর জের',Notes:'মন্তব্য'};
   // The approved desktop Party Ledger workspace remains intact. Only the toolbar
@@ -46,5 +47,15 @@ export function PartyLedgerToolbar({range,onRange,kind,onKind,query,onQuery,page
       <AppSelect menuStyle="rows" label={text("Rows per page","প্রতি পাতায়")} value={String(pageSize)} options={['5','10','25','50','100']}
         onChange={value=>onPageSize(Number(value))}/>
     <Button size="sm" variant="outline" onClick={onStatement}><Printer className="size-4"/> {text('Print statement','হিসাব প্রিন্ট')}</Button>
+    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border px-2 py-1 text-xs text-ink-600 hover:bg-ink-50">
+      <input
+        type="checkbox"
+        data-testid="party-show-voided-toggle"
+        checked={showVoided}
+        onChange={event=>onShowVoided?.(event.target.checked)}
+        className="size-3.5 rounded border-border accent-teal-600"
+      />
+      <span>{text('Show voided / audit','বাতিল / অডিট দেখুন')}</span>
+    </label>
   </div>;
 }

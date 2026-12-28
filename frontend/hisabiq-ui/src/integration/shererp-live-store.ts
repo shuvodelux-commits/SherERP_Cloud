@@ -3342,11 +3342,15 @@ async function sendOwnerJsonRequest<T = Record<string, unknown>>(
     const body = asRecord(await res.json().catch(() => null)) ?? {};
     const ok = res.ok && body.success !== false;
     if (ok) invalidateOfflineSnapshot();
+    const extra: Record<string, unknown> = {};
+    if (body.excessPaisa !== undefined) extra.excessPaisa = body.excessPaisa;
+    if (body.openDuePaisa !== undefined) extra.openDuePaisa = body.openDuePaisa;
+    const mergedData = Object.keys(extra).length > 0 && body.data && typeof body.data === 'object' ? { ...(body.data as Record<string, unknown>), ...extra } : Object.keys(extra).length > 0 ? extra : (body.data ?? body);
     return {
       ok,
       status: res.status,
       code: asString(body.code) || undefined,
-      data: (body.data ?? body) as T,
+      data: mergedData as T,
       message: asString(body.message ?? body.error) || undefined,
     };
   } catch (err) {
@@ -4975,4 +4979,53 @@ export async function hydrateSherErpLiveStores(
     .catch(() => undefined);
   const settings = applyLiveBundle(bundle, fallbackBusiness, fallbackOwner);
   return { status: 'ok', source: 'live', settings };
+}
+
+export function fetchSherErpPartyCombinedLedger(partyId: string, payload: Record<string, unknown> = {}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/combined-ledger`, payload);
+}
+export function fetchSherErpPartyStatement(partyId: string, payload: Record<string, unknown> = {}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/statement`, payload);
+}
+export function postSherErpPartyContraOffset(partyId: string, payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/contra-offset`, { operationId: crypto.randomUUID(), ...payload });
+}
+export function voidSherErpPartyContraOffset(partyId: string, contraId: string, reason: string): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/contra-offset/void`, { contraId, reason });
+}
+export function postSherErpCustomerSplitPayment(payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/customer-payments/split', { operationId: crypto.randomUUID(), ...payload });
+}
+export function updateSherErpCustomerPayment(entryId: string, payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/customer-payments/update', { entryId, ...payload });
+}
+export function voidSherErpCustomerPayment(entryId: string, reason: string): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/customer-payments/void', { entryId, reason });
+}
+export function postSherErpSupplierSplitPayment(payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/supplier-payments/split', { operationId: crypto.randomUUID(), ...payload });
+}
+export function updateSherErpSupplierPayment(paymentId: string, payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/supplier-payments/update', { paymentId, ...payload });
+}
+export function voidSherErpSupplierPayment(paymentId: string, reason: string): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/supplier-payments/void', { paymentId, reason });
+}
+export function updateSherErpPartyOpeningAudited(partyId: string, payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/opening-audited`, payload);
+}
+export function archiveSherErpPartyStrict(partyId: string, reason: string): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/archive`, { reason });
+}
+export function postSherErpPartyCheque(payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/cheques', { operationId: crypto.randomUUID(), ...payload });
+}
+export function transitionSherErpPartyChequeStatus(payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest('/api/owner/parties/cheques/status', payload);
+}
+export function postSherErpPartyAdjustment(partyId: string, payload: Record<string, unknown>): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/adjustments`, { operationId: crypto.randomUUID(), ...payload });
+}
+export function voidSherErpPartyAdjustment(partyId: string, adjustmentId: string, reason: string): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/adjustments/void`, { adjustmentId, reason });
 }

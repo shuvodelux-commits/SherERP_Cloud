@@ -16,6 +16,8 @@ export interface VerifiedOfflineSession {
   readonly permissions: readonly string[];
   readonly features: readonly string[];
   readonly isStaffSession?: boolean;
+  readonly staffPermissions?: Record<string, unknown>;
+  readonly staffUserOverrides?: Record<string, unknown>;
   readonly verifiedAtMs: number;
 }
 

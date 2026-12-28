@@ -55,6 +55,8 @@ export type PartyMoneySplit = { id:string; method:'Cash'|'Bank'|'Mobile Banking'
 export type PartyPaymentPayload = {
   partyId:string; relationship:'Customer'|'Supplier'; date:string; amount:number;
   discount?:number; reason?:string; invoiceId?:string; operationId?:string;
+  keepExcessAsAdvance?:boolean;
+  allocatedInvoices?:Array<{invoiceId:string; amount:number}>;
   splits:PartyMoneySplit[];
 };
 export type PartyOpeningPayload = {

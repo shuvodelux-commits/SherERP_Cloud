@@ -10,8 +10,11 @@ import {
   type VerifiedOfflineSession,
 } from './shererp-offline-db.ts';
 import { wipeLocalSqliteOnSessionLogout } from './local-sqlite-live-bridge.ts';
+import { isDayWindowEnabled } from '../utils/partyLedgerRulesUi.ts';
 
 export interface SherErpBootSession {
+  readonly staffPermissions?: Record<string, unknown>;
+  readonly staffUserOverrides?: Record<string, unknown>;
   readonly status: 'authenticated' | 'signed-out';
   readonly shopId: string;
   readonly tenantId: string;
@@ -137,11 +140,11 @@ export function mapStaffPermissionsToConnectedCodes(
     }
     if (grant && typeof grant === 'object') {
       const g = grant as Record<string, unknown>;
-      const hasAny = g.view === true || g.add === true || g.edit === true || (g.delete !== undefined && g.delete !== false && g.delete !== 'disabled');
+      const hasAny = isDayWindowEnabled(g.view) || g.add === true || isDayWindowEnabled(g.edit) || isDayWindowEnabled(g.delete);
       if (hasAny) {
         for (const code of mapped) codes.add(code);
       }
-      if (g.edit === true && (k === 'sales' || k === 'pos')) codes.add('sale.invoice.void');
+      if (isDayWindowEnabled(g.edit) && (k === 'sales' || k === 'pos')) codes.add('sale.invoice.void');
     }
   };
   for (const [k, v] of Object.entries(permsObj)) addModule(k, v);
@@ -164,6 +167,8 @@ function toBootSession(cached: VerifiedOfflineSession, offlineMode: boolean): Sh
     permissions: [...cached.permissions],
     features: [...cached.features],
     isStaffSession: cached.isStaffSession === true,
+    ...(cached.staffPermissions ? { staffPermissions: cached.staffPermissions } : {}),
+    ...(cached.staffUserOverrides ? { staffUserOverrides: cached.staffUserOverrides } : {}),
     offlineMode,
     verifiedAtMs: cached.verifiedAtMs,
   };
@@ -228,6 +233,7 @@ export async function bootstrapSherErpSession(
           role?: string;
           user?: { id?: string; name?: string; mobile?: string; role?: string };
           permissions?: Record<string, unknown>;
+          userOverrides?: Record<string, unknown>;
           allowedModules?: string[];
         };
         if (staffBody?.authenticated === true && staffBody.user?.id) {
@@ -248,9 +254,17 @@ export async function bootstrapSherErpSession(
             // Non-fatal
           }
           const roleName = String(staffBody.role || staffBody.user.role || 'Staff');
+          const rawStaffPermissions =
+            staffBody.permissions && typeof staffBody.permissions === 'object' && !Array.isArray(staffBody.permissions)
+              ? staffBody.permissions
+              : undefined;
+          const rawStaffUserOverrides =
+            staffBody.userOverrides && typeof staffBody.userOverrides === 'object' && !Array.isArray(staffBody.userOverrides)
+              ? staffBody.userOverrides
+              : undefined;
           const mappedPermissions = mapStaffPermissionsToConnectedCodes(
             roleName,
-            staffBody.permissions,
+            rawStaffPermissions,
             Array.isArray(staffBody.allowedModules) ? staffBody.allowedModules : [],
           );
           const verifiedStaff: VerifiedOfflineSession = {
@@ -265,6 +279,8 @@ export async function bootstrapSherErpSession(
             permissions: mappedPermissions,
             features: ['offline-pwa', 'staff-rbac'],
             isStaffSession: true,
+            ...(rawStaffPermissions ? { staffPermissions: rawStaffPermissions } : {}),
+            ...(rawStaffUserOverrides ? { staffUserOverrides: rawStaffUserOverrides } : {}),
             verifiedAtMs: Date.now(),
           };
           await db.saveVerifiedSession(verifiedStaff);

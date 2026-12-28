@@ -146,6 +146,9 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
           timezone: cachedSession.timezone,
           permissions: [...cachedSession.permissions],
           features: [...cachedSession.features],
+          ...(cachedSession.staffPermissions ? { staffPermissions: cachedSession.staffPermissions } : {}),
+          ...(cachedSession.staffUserOverrides ? { staffUserOverrides: cachedSession.staffUserOverrides } : {}),
+          persistence: 'memory',
         });
         setBootstrapDone(true);
       }
@@ -169,6 +172,9 @@ export function SessionProvider({ mode, children }: { mode: IntegrationMode; chi
           timezone: boot.timezone,
           permissions: [...boot.permissions],
           features: [...boot.features],
+          ...(boot.staffPermissions ? { staffPermissions: boot.staffPermissions } : {}),
+          ...(boot.staffUserOverrides ? { staffUserOverrides: boot.staffUserOverrides } : {}),
+          persistence: 'memory',
         });
       } else {
         activeShopIdRef.current = null;
