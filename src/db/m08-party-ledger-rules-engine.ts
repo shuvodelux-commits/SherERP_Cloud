@@ -55,6 +55,9 @@ export const DEFAULT_COMBINED_PARTY_ROLES: readonly PartyRoleName[] = Object.fre
 
 export const EQUITY_OR_EXPENSE_ROLES: ReadonlySet<string> = new Set(['Owner', 'Payee']);
 const ROLE_SET: ReadonlySet<string> = new Set(PARTY_ROLES);
+function isPartyRoleName(value: string): value is PartyRoleName {
+  return ROLE_SET.has(value);
+}
 const PARTY_ID_RE = /^PTY-(?:CUS-)?[0-9]{6,}$/;
 const CUS_ID_RE = /^CUS-[0-9]{6,}$/;
 const SUP_ID_RE = /^SUP-[0-9]{6,}$/;
@@ -1086,8 +1089,8 @@ export async function postOwnerPartyContraOffset(
     return { status: 'invalid', message: 'Valid operationId, positive amount, date, and reason are required.' };
   }
   const pairCheck = validateContraOffsetPair(receivableRole, payableRole);
-  if (!pairCheck.valid) {
-    return { status: 'invalid', code: pairCheck.code, message: pairCheck.message };
+  if (!pairCheck.valid || !isPartyRoleName(receivableRole) || !isPartyRoleName(payableRole)) {
+    return { status: 'invalid', code: pairCheck.code, message: pairCheck.message || 'Valid receivableRole and payableRole are required.' };
   }
 
   const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff);
@@ -1133,7 +1136,7 @@ export async function postOwnerPartyContraOffset(
   const contraGuard = "EXISTS(SELECT 1 FROM owner_party_contra_offsets WHERE contra_id = ? AND status = 'Active')";
   const stmts: D1PreparedStatementLike[] = [];
 
-  const buildRoleLeg = (role: string, side: 'receivable' | 'payable') => {
+  const buildRoleLeg = (role: PartyRoleName, side: 'receivable' | 'payable') => {
     const srcId = party.sourceIds[role] || '';
     if (role === 'Customer' && srcId) {
       customerEntryId = nextOwnerRecordId('CLD-CO-', nowMs);
@@ -1474,10 +1477,18 @@ export async function voidOwnerPartyContraOffset(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
-  if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Contra Offset was already voided.' };
-  return { status: 'voided', contraId };
+  try {
+    const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
+    if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Contra Offset was already voided.' };
+    return { status: 'voided', contraId };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed: owner_party_void_locks/i.test(msg)) {
+      return { status: 'conflict', message: 'Contra Offset was already voided.' };
+    }
+    throw err;
+  }
 }
 
 // ============================================================================
@@ -2962,10 +2973,18 @@ export async function voidOwnerSupplierPayment(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
-  if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Supplier payment was already voided.' };
-  return { status: 'voided', paymentId };
+  try {
+    const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
+    if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Supplier payment was already voided.' };
+    return { status: 'voided', paymentId };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed: owner_party_void_locks/i.test(msg)) {
+      return { status: 'conflict', message: 'Supplier payment was already voided.' };
+    }
+    throw err;
+  }
 }
 
 // ============================================================================
@@ -3347,7 +3366,7 @@ export async function updateOwnerPartyOpeningWithReason(
   const asOfDate = cleanText(payload.date ?? '', 10) || dhakaTodayIso(nowMs);
   const reason = cleanText(payload.reason ?? '', 300);
 
-  if (!ROLE_SET.has(role) || role === 'Payee' || !side || amountPaisa === null || !DATE_RE.test(asOfDate) || !reason || reason.length < 3) {
+  if (!isPartyRoleName(role) || role === 'Payee' || !side || amountPaisa === null || !DATE_RE.test(asOfDate) || !reason || reason.length < 3) {
     return { status: 'invalid', message: 'Valid role (non-Payee), side, amount, date, and mandatory reason (3+ chars) are required.' };
   }
 
@@ -3538,7 +3557,8 @@ export async function postOwnerPartyAdjustment(
   }
   const payload = rawPayload as Record<string, unknown>;
   const operationId = cleanText(payload.operationId ?? '', 64) || crypto.randomUUID();
-  const role = cleanText(payload.role ?? 'Customer', 24) || 'Customer';
+  const rawRole = cleanText(payload.role ?? 'Customer', 24) || 'Customer';
+  const role: 'Customer' | 'Supplier' | '' = rawRole === 'Customer' || rawRole === 'Supplier' ? rawRole : '';
   const adjustmentType =
     payload.adjustmentType === 'manual_debit' ||
     payload.adjustmentType === 'manual_credit' ||
@@ -3549,7 +3569,7 @@ export async function postOwnerPartyAdjustment(
   const entryDate = cleanText(payload.date ?? '', 10) || dhakaTodayIso(nowMs);
   const reason = cleanText(payload.reason ?? '', 300);
 
-  if (!OP_RE.test(operationId) || !['Customer', 'Supplier'].includes(role) || !adjustmentType || amountPaisa === null || !DATE_RE.test(entryDate) || !reason || reason.length < 3) {
+  if (!OP_RE.test(operationId) || !role || !adjustmentType || amountPaisa === null || !DATE_RE.test(entryDate) || !reason || reason.length < 3) {
     return { status: 'invalid', message: 'Valid Customer/Supplier role, adjustmentType, positive amount, date, and mandatory reason (3+ chars) are required.' };
   }
 
@@ -3737,8 +3757,16 @@ export async function voidOwnerPartyAdjustment(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
-  if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Adjustment was already voided.' };
-  return { status: 'voided', adjustmentId };
+  try {
+    const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
+    if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (results[0]?.results?.length !== 1) return { status: 'conflict', message: 'Adjustment was already voided.' };
+    return { status: 'voided', adjustmentId };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed: owner_party_void_locks/i.test(msg)) {
+      return { status: 'conflict', message: 'Adjustment was already voided.' };
+    }
+    throw err;
+  }
 }

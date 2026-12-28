@@ -945,7 +945,7 @@ test('PARTY-TX-04 (10A, 11A): Atomic Customer Receipt Edit & Void across Closed 
     // 3. Open Session 2 -> cash delta (+300) posts strictly to Session 2, Session 1 stays immutable at 1000!
     const session2 = h.sqlite.prepare(`
       INSERT INTO owner_mvp_cash_sessions(operation_id, actor_id, status, opening_paisa, carried_opening_paisa, started_at_ms)
-      VALUES ('22222222-3333-4444-8555-666666666699', 'google:owner-test-1', 'Open', 200000, ?, ?)
+      VALUES ('22222222-3333-4444-8555-666666666699', 'google:owner-test-1', 'Open', 0, ?, ?)
       RETURNING sequence
     `).get(expected, closedAt + 1000).sequence;
 
@@ -1452,7 +1452,23 @@ test('PARTY-TX-11 (Security, HTTP Routes & Staff Day-Windows): Fail-closed 404/4
     }, onEnv);
     assert.equal(unauthRes.status, 401);
 
-    // 3. Staff with 'same' day edit/delete window -> 403 on 2024-01-01 receipt edit & void!
+    // 3a. Staff with missing staffSession fails closed (403 STAFF_SESSION_REQUIRED)
+    activeCtx = {
+      scope: h.scope,
+      token: h.token,
+      ownerSubject: 'staff:cashier-1',
+      isStaff: true,
+      staffSession: null,
+    };
+    const missingSessRead = await app.request(`https://erp.test/api/owner/parties/${partyId}/combined-ledger`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ roles: ['Customer'] }),
+    }, onEnv);
+    assert.equal(missingSessRead.status, 403);
+    assert.equal((await missingSessRead.json()).code, 'STAFF_SESSION_REQUIRED');
+
+    // 3b. Staff with 'same' day edit/delete window -> 403 on 2024-01-01 receipt edit & void, opening edit, and manual adjustment!
     activeCtx = {
       scope: h.scope,
       token: h.token,
@@ -1484,6 +1500,65 @@ test('PARTY-TX-11 (Security, HTTP Routes & Staff Day-Windows): Fail-closed 404/4
     }, onEnv);
     assert.equal(voidBlocked.status, 403);
     assert.equal((await voidBlocked.json()).code, 'STAFF_DELETE_WINDOW_DENIED');
+
+    const openBlocked = await app.request(`https://erp.test/api/owner/parties/${partyId}/opening-audited`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'Customer', side: 'receivable', amount: 500, reason: 'Unauthorized opening edit' }),
+    }, onEnv);
+    assert.equal(openBlocked.status, 403);
+    assert.equal((await openBlocked.json()).code, 'STAFF_OPENING_EDIT_DENIED');
+
+    const adjBlocked = await app.request(`https://erp.test/api/owner/parties/${partyId}/adjustments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'Customer', adjustmentType: 'bad_debt', amount: 100, reason: 'Unauthorized write-off' }),
+    }, onEnv);
+    assert.equal(adjBlocked.status, 403);
+    assert.equal((await adjBlocked.json()).code, 'STAFF_ADJUSTMENT_DENIED');
+
+    // Old adjustment posted by Owner -> Staff with 'same' delete window gets 403 on void!
+    const oldAdj = await postOwnerPartyAdjustment(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      partyId,
+      payload: {
+        operationId: 'ptx11-old-adj',
+        role: 'Customer',
+        adjustmentType: 'manual_credit',
+        amount: 50,
+        date: '2024-01-01',
+        reason: 'Old adjustment for window test',
+      },
+    });
+    assert.equal(oldAdj.status, 'created');
+    const adjVoidBlocked = await app.request(`https://erp.test/api/owner/parties/${partyId}/adjustments/void`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adjustmentId: oldAdj.adjustmentId, reason: 'Old adj void' }),
+    }, onEnv);
+    assert.equal(adjVoidBlocked.status, 403);
+    assert.equal((await adjVoidBlocked.json()).code, 'STAFF_DELETE_WINDOW_DENIED');
+
+    // Staff with delete:'none' gets 403 on archive
+    activeCtx = {
+      scope: h.scope,
+      token: h.token,
+      ownerSubject: 'staff:cashier-2',
+      isStaff: true,
+      staffSession: {
+        authenticated: true,
+        role: 'Cashier',
+        permissions: { parties: { view: '7', edit: 'none', delete: 'none' } },
+      },
+    };
+    const archiveBlocked = await app.request(`https://erp.test/api/owner/parties/${partyId}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'Unauthorized archive' }),
+    }, onEnv);
+    assert.equal(archiveBlocked.status, 403);
+    assert.equal((await archiveBlocked.json()).code, 'STAFF_DELETE_WINDOW_DENIED');
 
     // 4. Owner happy path -> Statement endpoint returns Customer Statement with zero "Invoice" word
     activeCtx = { scope: h.scope, token: h.token, ownerSubject: h.ownerSubject, isStaff: false };

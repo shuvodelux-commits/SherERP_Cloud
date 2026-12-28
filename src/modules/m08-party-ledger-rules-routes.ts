@@ -3,7 +3,7 @@
  *
  * Security & Worker invariants:
  * - Flag-gated fail-closed (OWNER_PARTIES_ENABLED + OWNER_WRITE_GRANTS_ENABLED -> 404 when off).
- * - Zero URL query string parsing (no `c.req.query` calls; POST JSON / path params only).
+ * - Zero URL query string parsing (POST JSON body and path params only).
  * - Enforces Staff View / Edit / Delete Day-Windows (`evaluateStaffTimeWindow`) server-side.
  */
 import type {
@@ -63,6 +63,43 @@ export function registerOwnerPartyLedgerRulesRoutes(
     c.json({ success: false, ...(code ? { code } : {}), message: msg || 'Party ledger access denied.' }, 403);
   const unavailable = (c: HonoRouteContextLike, msg: string) => c.json({ success: false, message: msg }, 503);
 
+  const isStaffSessionMissing = (ctx: PartyRouteCtxLike): boolean => ctx.isStaff === true && !ctx.staffSession;
+  const staffSessionDenied = (c: HonoRouteContextLike) =>
+    denied(c, 'STAFF_SESSION_REQUIRED', 'Staff session permissions are required for party ledger access.');
+
+  const resolveStaffPartiesWindow = (ctx: PartyRouteCtxLike, action: 'view' | 'edit' | 'delete'): string => {
+    if (ctx.isStaff !== true) return 'unlimited';
+    if (!ctx.staffSession) return 'none';
+    if (ctx.staffSession.role === 'Administrator' || ctx.staffSession.permissions?.all === true) {
+      return 'unlimited';
+    }
+    return resolveStaffActionWindow({
+      roleDefaults: ctx.staffSession.permissions,
+      userOverrides: ctx.staffSession.userOverrides,
+      moduleKey: 'parties',
+      action,
+    });
+  };
+
+  const hasStaffPartyFlag = (ctx: PartyRouteCtxLike, flagKey: string): boolean => {
+    if (ctx.isStaff !== true) return true;
+    if (!ctx.staffSession) return false;
+    if (ctx.staffSession.role === 'Administrator' || ctx.staffSession.permissions?.all === true) {
+      return true;
+    }
+    const overrideParties = ctx.staffSession.userOverrides?.parties;
+    if (overrideParties && typeof overrideParties === 'object') {
+      const ovVal = (overrideParties as Record<string, unknown>)[flagKey];
+      if (typeof ovVal === 'boolean') return ovVal;
+    }
+    const roleParties = ctx.staffSession.permissions?.parties;
+    if (roleParties && typeof roleParties === 'object') {
+      const roleVal = (roleParties as Record<string, unknown>)[flagKey];
+      if (typeof roleVal === 'boolean') return roleVal;
+    }
+    return false;
+  };
+
   async function readJson(c: HonoRouteContextLike): Promise<Record<string, unknown> | null> {
     if (c.req.header('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return null;
@@ -106,16 +143,9 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = (await readJson(c)) || {};
-    const viewWindow =
-      ctx.isStaff === true && ctx.staffSession
-        ? resolveStaffActionWindow({
-            roleDefaults: ctx.staffSession.permissions,
-            userOverrides: ctx.staffSession.userOverrides,
-            moduleKey: 'parties',
-            action: 'view',
-          })
-        : 'unlimited';
+    const viewWindow = resolveStaffPartiesWindow(ctx, 'view');
     try {
       const data = await readOwnerPartyCombinedLedger(ctx.scope.shopDb as never, c.req.param('partyId'), {
         roles: Array.isArray(body.roles) ? (body.roles as string[]) : null,
@@ -137,16 +167,9 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = (await readJson(c)) || {};
-    const viewWindow =
-      ctx.isStaff === true && ctx.staffSession
-        ? resolveStaffActionWindow({
-            roleDefaults: ctx.staffSession.permissions,
-            userOverrides: ctx.staffSession.userOverrides,
-            moduleKey: 'parties',
-            action: 'view',
-          })
-        : 'unlimited';
+    const viewWindow = resolveStaffPartiesWindow(ctx, 'view');
     try {
       const data = await readOwnerPartyCombinedLedger(ctx.scope.shopDb as never, c.req.param('partyId'), {
         roles: Array.isArray(body.roles) ? (body.roles as string[]) : null,
@@ -168,6 +191,7 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -188,9 +212,32 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (ctx.isStaff === true && ctx.staffSession) {
+        if (resolveStaffPartiesWindow(ctx, 'delete') === 'none') {
+          return denied(c, 'STAFF_DELETE_WINDOW_DENIED', 'Your role cannot void a contra offset.');
+        }
+        if (typeof body.contraId === 'string') {
+          let row: { readonly entry_date?: string } | null = null;
+          try {
+            row = await ctx.scope.shopDb
+              .prepare('SELECT entry_date FROM owner_party_contra_offsets WHERE contra_id = ? AND party_id = ? LIMIT 1')
+              .bind(body.contraId, c.req.param('partyId'))
+              .first<{ readonly entry_date?: string }>();
+          } catch {
+            row = null;
+          }
+          if (row?.entry_date) {
+            const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'delete', row.entry_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return denied(c, win.code, 'Your role cannot void a contra offset outside the configured delete window.');
+            }
+          }
+        }
+      }
       const res = await voidOwnerPartyContraOffset(ctx.scope as never, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -210,6 +257,7 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -229,18 +277,24 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      if (ctx.isStaff === true && ctx.staffSession && typeof body.entryId === 'string') {
-        const row = await ctx.scope.shopDb
-          .prepare('SELECT entry_date FROM owner_customer_ledger WHERE entry_id = ? LIMIT 1')
-          .bind(body.entryId)
-          .first<{ readonly entry_date?: string }>();
-        if (row?.entry_date) {
-          const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'edit', row.entry_date, dhakaTodayIso());
-          if (!win.allowed) {
-            return denied(c, win.code, 'Your role cannot edit a party receipt outside the configured edit window.');
+      if (ctx.isStaff === true && ctx.staffSession) {
+        if (resolveStaffPartiesWindow(ctx, 'edit') === 'none') {
+          return denied(c, 'STAFF_EDIT_WINDOW_DENIED', 'Your role cannot edit a party receipt.');
+        }
+        if (typeof body.entryId === 'string') {
+          const row = await ctx.scope.shopDb
+            .prepare('SELECT entry_date FROM owner_customer_ledger WHERE entry_id = ? LIMIT 1')
+            .bind(body.entryId)
+            .first<{ readonly entry_date?: string }>();
+          if (row?.entry_date) {
+            const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'edit', row.entry_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return denied(c, win.code, 'Your role cannot edit a party receipt outside the configured edit window.');
+            }
           }
         }
       }
@@ -261,18 +315,24 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      if (ctx.isStaff === true && ctx.staffSession && typeof body.entryId === 'string') {
-        const row = await ctx.scope.shopDb
-          .prepare('SELECT entry_date FROM owner_customer_ledger WHERE entry_id = ? LIMIT 1')
-          .bind(body.entryId)
-          .first<{ readonly entry_date?: string }>();
-        if (row?.entry_date) {
-          const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'delete', row.entry_date, dhakaTodayIso());
-          if (!win.allowed) {
-            return denied(c, win.code, 'Your role cannot void a party receipt outside the configured delete window.');
+      if (ctx.isStaff === true && ctx.staffSession) {
+        if (resolveStaffPartiesWindow(ctx, 'delete') === 'none') {
+          return denied(c, 'STAFF_DELETE_WINDOW_DENIED', 'Your role cannot void a party receipt.');
+        }
+        if (typeof body.entryId === 'string') {
+          const row = await ctx.scope.shopDb
+            .prepare('SELECT entry_date FROM owner_customer_ledger WHERE entry_id = ? LIMIT 1')
+            .bind(body.entryId)
+            .first<{ readonly entry_date?: string }>();
+          if (row?.entry_date) {
+            const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'delete', row.entry_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return denied(c, win.code, 'Your role cannot void a party receipt outside the configured delete window.');
+            }
           }
         }
       }
@@ -294,6 +354,7 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -313,18 +374,24 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      if (ctx.isStaff === true && ctx.staffSession && typeof body.paymentId === 'string') {
-        const row = await ctx.scope.shopDb
-          .prepare('SELECT paid_date FROM owner_v2_supplier_payments WHERE payment_id = ? LIMIT 1')
-          .bind(body.paymentId)
-          .first<{ readonly paid_date?: string }>();
-        if (row?.paid_date) {
-          const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'edit', row.paid_date, dhakaTodayIso());
-          if (!win.allowed) {
-            return denied(c, win.code, 'Your role cannot edit a supplier payment outside the configured edit window.');
+      if (ctx.isStaff === true && ctx.staffSession) {
+        if (resolveStaffPartiesWindow(ctx, 'edit') === 'none') {
+          return denied(c, 'STAFF_EDIT_WINDOW_DENIED', 'Your role cannot edit a supplier payment.');
+        }
+        if (typeof body.paymentId === 'string') {
+          const row = await ctx.scope.shopDb
+            .prepare('SELECT paid_date FROM owner_v2_supplier_payments WHERE payment_id = ? LIMIT 1')
+            .bind(body.paymentId)
+            .first<{ readonly paid_date?: string }>();
+          if (row?.paid_date) {
+            const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'edit', row.paid_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return denied(c, win.code, 'Your role cannot edit a supplier payment outside the configured edit window.');
+            }
           }
         }
       }
@@ -345,18 +412,24 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      if (ctx.isStaff === true && ctx.staffSession && typeof body.paymentId === 'string') {
-        const row = await ctx.scope.shopDb
-          .prepare('SELECT paid_date FROM owner_v2_supplier_payments WHERE payment_id = ? LIMIT 1')
-          .bind(body.paymentId)
-          .first<{ readonly paid_date?: string }>();
-        if (row?.paid_date) {
-          const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'delete', row.paid_date, dhakaTodayIso());
-          if (!win.allowed) {
-            return denied(c, win.code, 'Your role cannot void a supplier payment outside the configured delete window.');
+      if (ctx.isStaff === true && ctx.staffSession) {
+        if (resolveStaffPartiesWindow(ctx, 'delete') === 'none') {
+          return denied(c, 'STAFF_DELETE_WINDOW_DENIED', 'Your role cannot void a supplier payment.');
+        }
+        if (typeof body.paymentId === 'string') {
+          const row = await ctx.scope.shopDb
+            .prepare('SELECT paid_date FROM owner_v2_supplier_payments WHERE payment_id = ? LIMIT 1')
+            .bind(body.paymentId)
+            .first<{ readonly paid_date?: string }>();
+          if (row?.paid_date) {
+            const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'delete', row.paid_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return denied(c, win.code, 'Your role cannot void a supplier payment outside the configured delete window.');
+            }
           }
         }
       }
@@ -378,6 +451,10 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
+    if (!hasStaffPartyFlag(ctx, 'editOpening')) {
+      return denied(c, 'STAFF_OPENING_EDIT_DENIED', 'Only Owner or explicitly permitted staff can edit party opening balances.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -398,6 +475,10 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
+    if (ctx.isStaff === true && resolveStaffPartiesWindow(ctx, 'delete') === 'none') {
+      return denied(c, 'STAFF_DELETE_WINDOW_DENIED', 'Your role cannot archive a party.');
+    }
     const body = (await readJson(c)) || {};
     try {
       const res = await archiveOwnerPartyStrict(ctx.scope as never, {
@@ -418,6 +499,7 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -437,6 +519,7 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -461,6 +544,10 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
+    if (!hasStaffPartyFlag(ctx, 'manualAdjustment')) {
+      return denied(c, 'STAFF_ADJUSTMENT_DENIED', 'Only Owner or explicitly permitted staff can post manual adjustments or bad debt write-offs.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -481,9 +568,32 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (ctx.isStaff === true && ctx.staffSession) {
+        if (resolveStaffPartiesWindow(ctx, 'delete') === 'none') {
+          return denied(c, 'STAFF_DELETE_WINDOW_DENIED', 'Your role cannot void a party adjustment.');
+        }
+        if (typeof body.adjustmentId === 'string') {
+          let row: { readonly entry_date?: string } | null = null;
+          try {
+            row = await ctx.scope.shopDb
+              .prepare('SELECT entry_date FROM owner_party_adjustments WHERE adjustment_id = ? AND party_id = ? LIMIT 1')
+              .bind(body.adjustmentId, c.req.param('partyId'))
+              .first<{ readonly entry_date?: string }>();
+          } catch {
+            row = null;
+          }
+          if (row?.entry_date) {
+            const win = evaluateStaffTimeWindow(ctx.staffSession, 'parties', 'delete', row.entry_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return denied(c, win.code, 'Your role cannot void a party adjustment outside the configured delete window.');
+            }
+          }
+        }
+      }
       const res = await voidOwnerPartyAdjustment(ctx.scope as never, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
