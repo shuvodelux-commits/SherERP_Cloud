@@ -23,6 +23,7 @@ import {
   setOwnerPartyOpening,
   deleteOwnerParty,
 } from '../db/m03-owner-parties-write.ts';
+import { registerOwnerPartyLedgerRulesRoutes } from './m08-party-ledger-rules-routes.ts';
 
 interface PartyWriteResult {
   readonly status?: string;
@@ -49,6 +50,10 @@ export function registerOwnerPartiesRoutes(
   ) {
     throw new TypeError('Trusted M03 Owner Parties route integration required');
   }
+
+  // Register SB-PARTY-02 Party Ledger Rules routes BEFORE parameterized `:partyId/update`
+  // so static `/customer-payments/update` and `/supplier-payments/update` are never shadowed.
+  registerOwnerPartyLedgerRulesRoutes(app, { protectLogin, limitBody, currentOwnerContext });
 
   const enabled = (c: HonoRouteContextLike): boolean =>
     c.env?.OWNER_PARTIES_ENABLED === 'true' &&
@@ -190,7 +195,7 @@ export function registerOwnerPartiesRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         partyId: c.req.param('partyId'),
-        role: (body.role || '') as string,
+        role: body.role || '',
         text: body.text,
         date: body.date,
       })) as PartyWriteResult;
