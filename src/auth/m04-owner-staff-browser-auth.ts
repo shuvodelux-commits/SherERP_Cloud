@@ -237,6 +237,16 @@ function parseRolePermissions(raw: string | null | undefined): Record<string, un
   }
 }
 
+const ENABLED_TIME_WINDOWS = new Set(['same', '1', '3', '7', '15', '30', 'unlimited']);
+
+function isPermissionGrantEnabled(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === 'string') {
+    return ENABLED_TIME_WINDOWS.has(value.trim().toLowerCase());
+  }
+  return false;
+}
+
 export function extractAllowedModules(permissions: unknown): string[] {
   if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) return [];
   const map = permissions as Record<string, unknown>;
@@ -246,10 +256,10 @@ export function extractAllowedModules(permissions: unknown): string[] {
     if (!p || typeof p !== 'object') return false;
     const entry = p as Record<string, unknown>;
     return Boolean(
-      entry.view === true ||
+      isPermissionGrantEnabled(entry.view) ||
         entry.add === true ||
-        entry.edit === true ||
-        (entry.delete !== undefined && entry.delete !== false && entry.delete !== 'disabled'),
+        isPermissionGrantEnabled(entry.edit) ||
+        isPermissionGrantEnabled(entry.delete),
     );
   });
 }
@@ -269,8 +279,8 @@ export function hasStaffModulePermission(
   if (mod === true) return true;
   if (!mod || typeof mod !== 'object') return false;
   const entry = mod as Record<string, unknown>;
-  if (action === 'delete') {
-    return entry.delete !== undefined && entry.delete !== false && entry.delete !== 'disabled';
+  if (action === 'view' || action === 'edit' || action === 'delete') {
+    return isPermissionGrantEnabled(entry[action]);
   }
   return entry[action] === true;
 }

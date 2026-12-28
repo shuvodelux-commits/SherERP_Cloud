@@ -89,6 +89,15 @@ const OWNER_ONLY_PREFIXES = Object.freeze([
 ] as const);
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ENABLED_TIME_WINDOWS = new Set(['same', '1', '3', '7', '15', '30', 'unlimited']);
+
+function isActionGrantValueEnabled(value: unknown): boolean {
+  if (value === true) return true;
+  if (typeof value === 'string') {
+    return ENABLED_TIME_WINDOWS.has(value.trim().toLowerCase());
+  }
+  return false;
+}
 
 function asPermissionMap(perms: unknown): StaffPermissionMap | null {
   return perms && typeof perms === 'object' && !Array.isArray(perms)
@@ -257,8 +266,18 @@ export function resolveStaffRouteRequirement(
   }
   if (path === '/api/owner/parties' || path.startsWith('/api/owner/parties/')) {
     if (path.endsWith('/opening')) return { ownerOnly: true, module: null, action: null };
-    if (path.endsWith('/delete')) return { ownerOnly: false, module: 'parties', action: 'delete' };
-    if (path.endsWith('/update') || path.endsWith('/status')) {
+    if (path.endsWith('/combined-ledger') || path.endsWith('/statement')) {
+      return { ownerOnly: false, module: 'parties', action: 'view' };
+    }
+    if (path.endsWith('/delete') || path.endsWith('/void') || path.endsWith('/archive')) {
+      return { ownerOnly: false, module: 'parties', action: 'delete' };
+    }
+    if (
+      path.endsWith('/update') ||
+      path.endsWith('/status') ||
+      path.endsWith('/opening-audited') ||
+      path.endsWith('/adjustments')
+    ) {
       return { ownerOnly: false, module: 'parties', action: 'edit' };
     }
     return { ownerOnly: false, module: 'parties', action: isRead ? 'view' : 'add' };
@@ -365,14 +384,17 @@ function moduleGrantsAction(entry: unknown, action: string): boolean {
   const rec = entry as StaffModulePermissionEntry;
   if (action === 'view') {
     return Boolean(
-      rec.view === true ||
+      isActionGrantValueEnabled(rec.view) ||
       rec.add === true ||
-      rec.edit === true ||
-      (rec.delete !== undefined && rec.delete !== false && rec.delete !== 'disabled'),
+      isActionGrantValueEnabled(rec.edit) ||
+      isActionGrantValueEnabled(rec.delete),
     );
   }
+  if (action === 'edit') {
+    return isActionGrantValueEnabled(rec.edit);
+  }
   if (action === 'delete') {
-    return Boolean(rec.delete && rec.delete !== 'disabled');
+    return isActionGrantValueEnabled(rec.delete);
   }
   return rec[action] === true;
 }
@@ -440,7 +462,7 @@ export function evaluateStaffRouteAccess(
 
 /**
  * Enforces Owner-configured per-module Staff Delete Windows from Settings -> Roles:
- * `'disabled'` (denied), `'same'` (0 days), `'1'`, `'3'`, `'7'`, `'15'`, `'30'`, `'unlimited'`.
+ * `'disabled'`/`'none'` (denied), `'same'` (0 days), `'1'`, `'3'`, `'7'`, `'15'`, `'30'`, `'unlimited'`.
  * Owners/Administrators (or `permissions.all === true`) always operate in full freedom mode.
  */
 export function evaluateStaffDeleteWindow(
@@ -478,7 +500,7 @@ export function evaluateStaffDeleteWindow(
   if (win === true || win === 'unlimited') {
     return { allowed: true, reason: 'permitted', window: 'unlimited' };
   }
-  if (!win || win === 'disabled') {
+  if (!win || win === 'disabled' || win === 'none') {
     return { allowed: false, reason: 'delete-disabled', window: 'disabled' };
   }
   if (
