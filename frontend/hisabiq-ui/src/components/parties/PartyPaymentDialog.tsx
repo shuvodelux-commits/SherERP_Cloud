@@ -29,6 +29,10 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
   const [discount,setDiscount]=useState('');
   const [reason,setReason]=useState('');
   const [invoiceId,setInvoiceId]=useState('');
+  const [allocationOpen,setAllocationOpen]=useState(false);
+  const [selectedBills,setSelectedBills]=useState<Record<string,string>>({});
+  const [keepExcessAsAdvance,setKeepExcessAsAdvance]=useState(false);
+  const [serverExcessAmount,setServerExcessAmount]=useState<number|null>(null);
   const [splits,setSplits]=useState<FinancePaymentDraft[]>(initial);
   const [review,setReview]=useState(false);
   const {error,setError,inputErrorProps,errorSummaryProps}=usePartyDialogError();
@@ -40,7 +44,8 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
     triggerError: triggerSubmitError,
   } = useActionFeedback();
   useEffect(()=>{if(open){setDate(businessToday());setAmount('');setDiscount('');setReason('');
-    setInvoiceId('');setSplits(initial());setReview(false);setError('');resetSubmitFeedback();}},[open,party.id,relationship,setError,resetSubmitFeedback]);
+    setInvoiceId('');setAllocationOpen(false);setSelectedBills({});setKeepExcessAsAdvance(false);setServerExcessAmount(null);
+    setSplits(initial());setReview(false);setError('');resetSubmitFeedback();}},[open,party.id,relationship,setError,resetSubmitFeedback]);
   let due=0,credit=0;
   try {
     const result=relationship==='Customer'
@@ -49,16 +54,25 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
     due=result.invoiceDue;credit=result.refundableCredit;
   }catch { /* Business date is checked again when confirming. */ }
   const net=Number(amount)||0,rebate=Number(discount)||0;
+  const computedExcess=Math.max(0,Math.round((net+rebate-due)*100)/100);
+  const excessAmount=serverExcessAmount!==null?serverExcessAmount:computedExcess;
   const invoiceKind=relationship==='Customer'?'sale':'purchase';
-  const invoiceOptions=[{value:'',label:text('Auto-allocate (oldest outstanding)','পুরোনো বাকি আগে মেটান')},
-    ...sources.filter(x=>x.partyId===party.id&&x.relationship===relationship&&x.kind===invoiceKind
-      &&x.status==='Active'&&x.date<=date).map(x=>({value:x.reference||x.id,label:(x.reference||x.id)+' · '+taka(relationship==='Customer'?x.debit:x.credit)}))];
+  const unpaidBills=sources.filter(x=>x.partyId===party.id&&x.relationship===relationship&&x.kind===invoiceKind
+    &&x.status==='Active'&&x.date<=date);
+  const invoiceOptions=[{value:'',label:text('Auto-allocate FIFO (oldest outstanding)','স্বয়ংক্রিয় FIFO (পুরোনো বাকি আগে)')},
+    ...unpaidBills.map(x=>({value:x.reference||x.id,label:(x.reference||x.id)+' · '+taka(relationship==='Customer'?x.debit:x.credit)}))];
+  const allocatedInvoices=Object.entries(selectedBills)
+    .map(([id,val])=>({invoiceId:id,amount:Number(val)||0}))
+    .filter(item=>item.amount>0);
   const submit=()=>{
     setError('');
     const paymentSplits=splits.map(row=>({id:row.id,method:row.method,accountId:row.accountId,
       amount:row.amount.trim()===''&&splits.length===1?net:Number(row.amount)}));
     const payload:PartyPaymentPayload={partyId:party.id,relationship,date,amount:net,discount:rebate,
-      reason:reason.trim(),invoiceId:invoiceId||undefined,splits:paymentSplits};
+      reason:reason.trim(),invoiceId:invoiceId||undefined,
+      ...(keepExcessAsAdvance?{keepExcessAsAdvance:true}:{}),
+      ...(allocatedInvoices.length>0?{allocatedInvoices}:{}),
+      splits:paymentSplits};
     if(!review){
       if(net<=0||!Number.isFinite(net)){setError(text('Enter a payment amount.','কত টাকা দিচ্ছেন লিখুন।'),'amount');return;}
       if(rebate&&(!reason.trim()||rebate>due)){setError(text('Discount requires a reason and cannot exceed due.','ছাড়ের কারণ লিখুন। ছাড় বাকি টাকার বেশি হতে পারবে না।'),!reason.trim()?'reason':'discount');return;}
@@ -68,21 +82,31 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
       }
       setReview(true);return;
     }
+    const handleFailure=(e:unknown)=>{
+      const errObj=e as {code?:string;excessPaisa?:number;message?:string}|null;
+      if(errObj&&errObj.code==='overpayment-confirmation-required'){
+        if(typeof errObj.excessPaisa==='number'&&errObj.excessPaisa>0){
+          setServerExcessAmount(Math.round(errObj.excessPaisa)/100);
+        }
+        setError(text('Payment exceeds open due. Tick "Keep excess as Party Advance" to confirm.','পেমেন্ট বকেয়ার চেয়ে বেশি। অতিরিক্ত টাকা পার্টি অগ্রিম রাখতে টিক দিন।'));
+        setReview(false);
+        return;
+      }
+      setError(e instanceof Error?partyFinancialErrorText(language,e.message):text('Cannot record payment.','পেমেন্ট লেখা যায়নি।'));
+      setReview(false);
+    };
     try{
       const result = onSubmit(payload);
       if (result && typeof (result as Promise<unknown>).then === 'function') {
         void runSubmitFeedback(async () => {
           await result;
           onClose();
-        }).catch((e) => {
-          setError(e instanceof Error?partyFinancialErrorText(language,e.message):text('Cannot record payment.','পেমেন্ট লেখা যায়নি।'));
-          setReview(false);
-        });
+        }).catch(handleFailure);
         return;
       }
       triggerSubmitSuccess();
       onClose();
-    }catch(e){triggerSubmitError();setError(e instanceof Error?partyFinancialErrorText(language,e.message):text('Cannot record payment.','পেমেন্ট লেখা যায়নি।'));setReview(false);}
+    }catch(e){triggerSubmitError();handleFailure(e);}
   };
   const action=relationship==='Customer'?'Receive payment':'Pay supplier';
   return <Dialog open={open} onOpenChange={value=>!value&&onClose()}>
@@ -94,7 +118,7 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
         <div className="flex flex-wrap justify-between gap-2 rounded-lg bg-ink-50 p-3">
           <div><p className="text-xs text-ink-500">{text(relationship,relationship==='Customer'?'ক্রেতা':'সরবরাহকারী')} · {party.phone}</p><p className="font-semibold">{party.name}</p></div>
           <div className="text-right"><p className="text-xs text-ink-500">{relationship==='Customer'?text('Outstanding customer due','ক্রেতার কাছে বাকি পাওনা'):text('Outstanding supplier due','সরবরাহকারীকে বাকি দেনা')}</p><p className="font-semibold">{taka(due)}</p>
-            {credit>0&&<p className="text-xs text-teal-700">{text('Refundable credit','ফেরতযোগ্য অগ্রিম')} {taka(credit)}</p>}</div>
+            {credit>0&&<p className="text-xs text-teal-700">{text('Available Party Advance','উপলব্ধ অগ্রিম')} {taka(credit)}</p>}</div>
         </div>
         <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
           <label className="space-y-1 text-xs font-medium text-ink-700" >{text('Payment date','পেমেন্টের তারিখ')}
@@ -102,19 +126,86 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
           </label>
           <label className="space-y-1 text-xs font-medium text-ink-700" >{text('Amount received/paid','টাকার পরিমাণ')}
             <div className="flex gap-1"><Input {...inputErrorProps('amount')} aria-label={text("Payment amount","পেমেন্টের টাকা")} inputMode="decimal" value={amount} onChange={event=>{
-              const next=event.target.value;setAmount(next);setReview(false);
+              const next=event.target.value;setAmount(next);setServerExcessAmount(null);setReview(false);
               if(splits.length===1)setSplits(previous=>previous.map(item=>({...item,amount:next})));
             }} placeholder="0.00"/>
-              <Button size="sm" variant="outline" onClick={()=>{const n=String(Math.max(0,due-rebate));setAmount(n);if(splits.length===1)setSplits(previous=>previous.map(item=>({...item,amount:n})));setReview(false);}}>{text('Full','পুরো বাকি')}</Button>
+              <Button size="sm" variant="outline" onClick={()=>{const n=String(Math.max(0,due-rebate));setAmount(n);setServerExcessAmount(null);if(splits.length===1)setSplits(previous=>previous.map(item=>({...item,amount:n})));setReview(false);}}>{text('Full','পুরো বাকি')}</Button>
             </div>
           </label>
-          <label className="space-y-1 text-xs font-medium text-ink-700" >{text('Discount / adjustment','ছাড় / সমন্বয়')}
-            <Input {...inputErrorProps('discount')} aria-label={text("Payment discount","পেমেন্টে ছাড়")} value={discount} inputMode="decimal" onChange={event=>{setDiscount(event.target.value);setReview(false);}} placeholder="0"/>
-          </label>
-          <label className="space-y-1 text-xs font-medium text-ink-700" >{text('Invoice / bill allocation','কোন বিলের টাকা')}
-            <AppSelect label={text("Invoice selection","বিল বাছুন")} value={invoiceId} options={invoiceOptions} onChange={value=>{setInvoiceId(value);setReview(false);}}/>
+          <label className="space-y-1 text-xs font-medium text-ink-700 sm:col-span-2" >{text('Settlement discount / waiver (ছাড়)','নিষ্পত্তি ছাড় / মওকুফ')}
+            <Input {...inputErrorProps('discount')} data-testid="party-settlement-discount-input" aria-label={text("Payment discount","পেমেন্টে ছাড়")} value={discount} inputMode="decimal" onChange={event=>{setDiscount(event.target.value);setServerExcessAmount(null);setReview(false);}} placeholder="0"/>
+            {rebate>0&&<span className="block text-[11px] font-medium text-teal-700">
+              {text(`Settlement Discount -${taka(rebate)} · Total Cleared ${taka(net+rebate)}`,`নিষ্পত্তি ছাড় -${taka(rebate)} · মোট নিষ্পত্তি ${taka(net+rebate)}`)}
+            </span>}
           </label>
         </div>
+        <details
+          data-testid="party-bill-allocation-panel"
+          open={allocationOpen}
+          onToggle={event=>setAllocationOpen((event.currentTarget as HTMLDetailsElement).open)}
+          className="rounded-lg border border-border bg-ink-50/50 px-3 py-2 text-xs"
+        >
+          <summary className="cursor-pointer select-none font-medium text-ink-700">
+            {text('Allocate to specific invoices / bills (default: FIFO oldest first)','নির্দিষ্ট বিলে বরাদ্দ করুন (ডিফল্ট: পুরোনো বাকি আগে)')}
+            {allocatedInvoices.length>0&&<span className="ml-2 rounded bg-teal-50 px-1.5 py-0.5 text-[11px] text-teal-800">{allocatedInvoices.length} {text('selected','নির্বাচিত')}</span>}
+          </summary>
+          <div className="mt-2.5 space-y-2.5">
+            <label className="block space-y-1 text-xs font-medium text-ink-700">
+              {text('Quick single invoice / bill','দ্রুত একক বিল বাছুন')}
+              <AppSelect label={text("Invoice selection","বিল বাছুন")} value={invoiceId} options={invoiceOptions} onChange={value=>{setInvoiceId(value);setReview(false);}}/>
+            </label>
+            {unpaidBills.length>0&&<div className="space-y-1.5">
+              <p className="text-[11px] text-ink-500">{text('Or allocate across multiple bills:','অথবা একাধিক বিলে ভাগ করুন:')}</p>
+              <div className="max-h-36 space-y-1 overflow-y-auto rounded border border-border bg-card p-2">
+                {unpaidBills.map(bill=>{
+                  const billKey=bill.reference||bill.id;
+                  const billAmount=relationship==='Customer'?bill.debit:bill.credit;
+                  const checked=selectedBills[billKey]!==undefined;
+                  return <div key={bill.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={e=>{
+                          setReview(false);
+                          setSelectedBills(prev=>{
+                            const next={...prev};
+                            if(e.target.checked){next[billKey]=String(billAmount);}
+                            else{delete next[billKey];}
+                            return next;
+                          });
+                        }}
+                        className="size-3.5 accent-teal-600"
+                      />
+                      <span className="font-medium text-ink">{billKey}</span>
+                      <span className="text-ink-500">· {bill.date} · {taka(billAmount)}</span>
+                    </label>
+                    {checked&&<Input
+                      aria-label={`${text('Allocate to','বরাদ্দ')} ${billKey}`}
+                      inputMode="decimal"
+                      value={selectedBills[billKey]??''}
+                      onChange={e=>{setReview(false);setSelectedBills(prev=>({...prev,[billKey]:e.target.value}));}}
+                      className="h-7 w-24 text-right text-xs"
+                    />}
+                  </div>;
+                })}
+              </div>
+            </div>}
+          </div>
+        </details>
+        {excessAmount>0&&<label className="flex cursor-pointer items-start gap-2 rounded-lg border border-amber-300 bg-amber-50/80 p-2.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100">
+          <input
+            type="checkbox"
+            data-testid="party-keep-excess-advance"
+            checked={keepExcessAsAdvance}
+            onChange={event=>{setKeepExcessAsAdvance(event.target.checked);setReview(false);}}
+            className="mt-0.5 size-4 shrink-0 accent-teal-600"
+          />
+          <span>
+            <strong className="block">{text(`Keep ${taka(excessAmount)} excess as Party Advance`,`অতিরিক্ত ${taka(excessAmount)} পার্টি অগ্রিম হিসেবে রাখুন`)}</strong>
+            <span className="text-[11px] opacity-85">{text('Payment exceeds current open due. Tick to store the excess as refundable Party Advance.','পেমেন্ট বর্তমান বকেয়ার চেয়ে বেশি। অতিরিক্ত টাকা ফেরতযোগ্য অগ্রিম হিসেবে রাখতে টিক দিন।')}</span>
+          </span>
+        </label>}
         {(rebate>0||reason)&&<label className="block space-y-1 text-xs font-medium text-ink-700" >{text('Reason / note','কারণ / মন্তব্য')}
           <Input {...inputErrorProps('reason')} aria-label={text("Payment reason","পেমেন্টের কারণ")} value={reason} onChange={event=>{setReason(event.target.value);setReview(false);}} placeholder={text("Required when discount is applied","ছাড় দিলে কারণ আবশ্যক")}/>
         </label>}
@@ -124,7 +215,8 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
         {review&&<div className="rounded-lg border border-teal-300 bg-teal-50 p-3 text-xs text-teal-800" role="status">
           <p className="font-semibold">{text('Review before recording','লেখার আগে হিসাব যাচাই করুন')}</p>
           <p>{text(action,relationship==='Customer'?'ক্রেতার টাকা নিন':'সরবরাহকারীকে টাকা দিন')} · {party.name} · {date}</p>
-          <p>{text('Cash movement','টাকা আসা/যাওয়া')} {taka(net)} · {text('Discount','ছাড়')} {taka(rebate)} · {text('Due after','পরের বাকি')} {taka(Math.max(0,due-net-rebate))}</p>
+          <p>{text('Cash movement','টাকা আসা/যাওয়া')} {taka(net)} · {text('Settlement Discount','নিষ্পত্তি ছাড়')} {taka(rebate)} · {text('Due after','পরের বাকি')} {taka(Math.max(0,due-net-rebate))}</p>
+          {excessAmount>0&&keepExcessAsAdvance&&<p className="font-medium text-teal-900">{text('Party Advance credited:','পার্টি অগ্রিম জমা:')} {taka(excessAmount)}</p>}
           <AmountInWordsDisplay amount={net} />
           <p className="mt-1">{text('Confirm records one auditable preview source. No banking transaction will occur.','নিশ্চিত করলে নমুনা খাতায় একটি লেনদেন যোগ হবে। আসল ব্যাংকে টাকা সরবে না।')}</p>
         </div>}

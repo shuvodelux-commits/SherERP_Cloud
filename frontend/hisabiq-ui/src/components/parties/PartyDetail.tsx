@@ -7,7 +7,7 @@ import { FloatingPanel } from '../layout/FloatingPanel';
 import { ActionMenuList, ActionMenuItem, ActionMenuDivider } from '../layout/ActionMenu';
 import {matchesSearch as fuzzyMatch} from '../../utils/fuzzySearch';
 import { useState, useSyncExternalStore } from 'react';
-import { FilePlus2, FileText, HandCoins, Banknote, MoreHorizontal, MapPin, MessageSquare, Paperclip, Phone, Receipt, Send, StickyNote, Pencil, Trash2, BookOpen } from 'lucide-react';
+import { Archive, ArrowLeftRight, FilePlus2, FileText, HandCoins, Banknote, MoreHorizontal, MapPin, MessageSquare, Paperclip, Phone, Receipt, Send, SlidersHorizontal, StickyNote, Pencil, Trash2, BookOpen } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../Button';
 import { Input } from '../Input';
@@ -33,6 +33,18 @@ import { PartyCreditRefundDialog } from './PartyCreditRefundDialog';
 import { PartyTransactionDialog } from './PartyTransactionDialog';
 import { PartyFinanceDialog } from './PartyFinanceDialog';
 import { PartyOpeningDialog } from './PartyOpeningDialog';
+import {
+  PartyAdjustmentDialog,
+  PartyArchiveDialog,
+  PartyContraOffsetDialog,
+  type PartyAdjustmentInput,
+  type PartyContraOffsetInput,
+} from './PartyLedgerRulesDialogs';
+import {
+  DEFAULT_COMBINED_ROLES,
+  computeCombinedRoleSummary,
+  type RoleBalanceInput,
+} from '../../utils/partyLedgerRulesUi.ts';
 import { activePartyOpening } from '../../utils/partyOpening';
 import type { FinanceRole } from '../../utils/partyFinance';
 import type { LedgerEntry, Party, PartyRole } from '../../types/erp';
@@ -77,6 +89,12 @@ type PartyDetailProps = {
   onReverseSource: (sourceId:string,reason:string) => void;
   onRecordFinance: (payload:PartyFinancePayload) => void;
   onSetOpening: (payload:PartyOpeningPayload) => void;
+  roleBalances?: readonly RoleBalanceInput[];
+  showVoided?: boolean;
+  onShowVoided?: (show: boolean) => void;
+  onContraOffset?: (payload: PartyContraOffsetInput) => Promise<void> | void;
+  onPartyAdjustment?: (payload: PartyAdjustmentInput) => Promise<void> | void;
+  onArchiveParty?: (reason: string) => Promise<void> | void;
 };
 
 export function PartyDetail({
@@ -85,6 +103,7 @@ export function PartyDetail({
   pageSize, onPageSize, onResetLedger, onStatement, page, pages, onPage, actionsForRow,
   onLedgerAction, statementOpen, onCloseStatement, sources, onRecordPayment, onRefundCredit,
   onEditSourcePayment, onReverseSource, onRecordFinance, onSetOpening,
+  roleBalances, showVoided = false, onShowVoided, onContraOffset, onPartyAdjustment, onArchiveParty,
   vendorProfile,onOpenVendorWork
 }: PartyDetailProps) {
   const {text,language}=useUiCopy();
@@ -112,6 +131,14 @@ export function PartyDetail({
   const [smsOpen,setSmsOpen]=useState(false);
   const [smsDialogMode, setSmsDialogMode] = useState<'reminder' | 'payment_received'>('reminder');
   const [receiptSmsAmount, setReceiptSmsAmount] = useState<number | null>(null);
+  const [combinedView, setCombinedView] = useState(false);
+  const [selectedCombinedRoles, setSelectedCombinedRoles] = useState<string[]>(() => {
+    const trading = party.roles.filter((r) => (DEFAULT_COMBINED_ROLES as readonly string[]).includes(r));
+    return trading.length > 0 ? trading : [...party.roles];
+  });
+  const [contraOpen, setContraOpen] = useState(false);
+  const [adjustmentOpen, setAdjustmentOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const existingOpening=activePartyOpening(sources,party.id,relationship);
   const [editorRow,setEditorRow]=useState<PartyLedgerRow|null>(null);
   const [editorMode,setEditorMode]=useState<'edit'|'reverse'>('edit');
@@ -193,6 +220,22 @@ export function PartyDetail({
   const smsAmount = vendorProfile
     ? (vendorSide === 'payable' ? vendorProfile.summary.takenDuePaisa / 100 : vendorProfile.summary.givenDuePaisa / 100)
     : currentBalance;
+  const effectiveRoleBalances: readonly RoleBalanceInput[] =
+    roleBalances && roleBalances.length > 0
+      ? roleBalances
+      : [{
+          role: relationship,
+          receivablePaisa: currentBalance > 0 ? Math.round(currentBalance * 100) : 0,
+          payablePaisa: currentBalance < 0 ? Math.round(-currentBalance * 100) : 0,
+        }];
+  const combinedSummary = computeCombinedRoleSummary(effectiveRoleBalances, selectedCombinedRoles);
+  const toggleCombinedRole = (roleKey: string) => {
+    setSelectedCombinedRoles((prev) =>
+      prev.includes(roleKey)
+        ? (prev.length > 1 ? prev.filter((r) => r !== roleKey) : prev)
+        : [...prev, roleKey],
+    );
+  };
 
   return (
     <div style={{fontFeatureSettings:'normal',fontVariantNumeric:'proportional-nums'}} className="min-w-0 rounded-xl border border-border bg-card shadow-card">
@@ -203,9 +246,20 @@ export function PartyDetail({
             <h2 className="text-lg font-semibold tracking-tight text-ink">{party.name}</h2>
             {party.nameBn && <span className="font-bn text-sm text-ink-500">{party.nameBn}</span>}
           </div>
-          {party.roles.length>1 && <div className="mt-1 flex flex-wrap items-center gap-2">
-            <div className="min-w-32"><FormSelect title={text("Relationship","সম্পর্কের ধরন")} value={relationship} options={party.roles} onChange={event=>onRoleChange(event.target.value as PartyRole)}/></div>
-          </div>}
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            {party.roles.length>1 && <div className="min-w-32"><FormSelect title={text("Relationship","সম্পর্কের ধরন")} value={relationship} options={party.roles} onChange={event=>onRoleChange(event.target.value as PartyRole)}/></div>}
+            <Button
+              size="sm"
+              variant={combinedView ? 'default' : 'outline'}
+              data-testid="party-combined-view-toggle"
+              aria-pressed={combinedView}
+              onClick={() => setCombinedView((v) => !v)}
+              className="h-7 px-2.5 text-xs"
+            >
+              <ArrowLeftRight className="size-3.5" />
+              {text('Combined View', 'সম্মিলিত হিসাব')}
+            </Button>
+          </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-500">
             <span className="flex gap-1">{party.roles.map((r) => <RoleBadge key={r} role={r} />)}</span>
             <span className="flex items-center gap-1"><Phone className="size-3" /> {party.phone}</span>
@@ -229,6 +283,57 @@ export function PartyDetail({
           : <PartyBalanceCard compact relationship={relationship} amount={currentBalance}/>}
       </div>
 
+      {combinedView && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-ink-50/60 px-4 py-2.5 text-xs">
+          <div data-testid="party-combined-role-chips" className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-ink-600">{text('Roles included:', 'অন্তর্ভুক্ত ভূমিকা:')}</span>
+            {party.roles.map((roleKey) => {
+              const active = selectedCombinedRoles.includes(roleKey);
+              return (
+                <label
+                  key={roleKey}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    active
+                      ? 'border-teal-500 bg-teal-50 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200'
+                      : 'border-border bg-card text-ink-500'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={active}
+                    onChange={() => toggleCombinedRole(roleKey)}
+                    className="size-3 accent-teal-600"
+                  />
+                  <span>{roleKey}</span>
+                </label>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="party-combined-direction-badge"
+              className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                combinedSummary.direction === 'receivable'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : combinedSummary.direction === 'payable'
+                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                    : 'bg-ink-100 text-ink-700'
+              }`}
+            >
+              {language === 'Bangla' ? combinedSummary.labelBn : combinedSummary.labelEn}
+            </span>
+            <span className="text-[11px] text-ink-500">
+              {text('Rec', 'পাওনা')} {taka(combinedSummary.totalReceivablePaisa / 100)} − {text('Pay', 'দেনা')} {taka(combinedSummary.totalPayablePaisa / 100)}
+            </span>
+            {combinedSummary.includesEquityOrExpenseRole && (
+              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-900">
+                {text('Includes Owner/Payee', 'মালিক/পেয়ি যুক্ত')}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {vendorProfile?<div className="flex flex-wrap items-center gap-2 border-b border-border px-4 py-2.5">
         <Button size="sm" onClick={()=>setVendorSettlementMode('pay')}><Banknote className="size-4"/>{text('Pay Vendor','ভেন্ডরকে টাকা দিন')}</Button>
         <Button size="sm" variant="outline" onClick={()=>setVendorSettlementMode('receive-money')}><HandCoins className="size-4"/>{text('Receive Money','টাকা নিন')}</Button>
@@ -251,6 +356,15 @@ export function PartyDetail({
             </ActionMenuItem>
             <ActionMenuItem role="menuitem" icon={Send} onClick={()=>{close();openDueSms();}}>
               {text('SMS Reminder','SMS রিমাইন্ডার')}
+            </ActionMenuItem>
+            <ActionMenuItem role="menuitem" icon={ArrowLeftRight} onClick={()=>{close();setContraOpen(true);}}>
+              {text('Contra / Offset','কন্ট্রা সমন্বয়')}
+            </ActionMenuItem>
+            <ActionMenuItem role="menuitem" icon={SlidersHorizontal} onClick={()=>{close();setAdjustmentOpen(true);}}>
+              {text('Adjustment / Bad Debt','সমন্বয় / অনাদায়ী ঋণ')}
+            </ActionMenuItem>
+            <ActionMenuItem role="menuitem" icon={Archive} onClick={()=>{close();setArchiveOpen(true);}}>
+              {text('Archive party','পার্টি আর্কাইভ')}
             </ActionMenuItem>
           <ActionMenuDivider/><ActionMenuItem icon={Trash2} tone="destructive" disabled={!!recoveryRestriction(partyDeleteReason(party.id),text)} onClick={()=>{close();recoveryDelete.request({kind:'party',id:party.id,label:party.name,revision:JSON.stringify(party)});}}>{text('Delete party','পার্টি মুছুন')}</ActionMenuItem>{recoveryRestriction(partyDeleteReason(party.id),text)&&<p className="px-3 py-2 text-xs text-helper">{recoveryRestriction(partyDeleteReason(party.id),text)}</p>}</ActionMenuList>}
         </FloatingPanel>
@@ -280,6 +394,13 @@ export function PartyDetail({
         <Button size="sm" variant="outline" data-testid="party-detail-sms-btn" onClick={openDueSms}>
           <Send className="size-4" />{text('SMS Reminder','SMS রিমাইন্ডার')}
         </Button>
+        {party.roles.length>1&&
+          <Button size="sm" variant="outline" data-testid="party-contra-offset-btn" onClick={()=>setContraOpen(true)}>
+            <ArrowLeftRight className="size-4" />{text('Contra Offset','কন্ট্রা সমন্বয়')}
+          </Button>}
+        <Button size="sm" variant="outline" data-testid="party-adjustment-btn" onClick={()=>setAdjustmentOpen(true)}>
+          <SlidersHorizontal className="size-4" />{text('Adjustment','সমন্বয়')}
+        </Button>
         <Button size="sm" variant="ghost" onClick={() => setTab('notes')}>
           <StickyNote className="size-4" /> {text('Add note','নোট যোগ করুন')}
         </Button>
@@ -297,6 +418,9 @@ export function PartyDetail({
             </ActionMenuItem>
             <ActionMenuItem role="menuitem" icon={Send} onClick={()=>{close();openDueSms();}}>
               {text('SMS Reminder','SMS রিমাইন্ডার')}
+            </ActionMenuItem>
+            <ActionMenuItem role="menuitem" icon={Archive} data-testid="party-archive-btn" onClick={()=>{close();setArchiveOpen(true);}}>
+              {text('Archive party','পার্টি আর্কাইভ')}
             </ActionMenuItem>
           <ActionMenuDivider/><ActionMenuItem icon={Trash2} tone="destructive" disabled={!!recoveryRestriction(partyDeleteReason(party.id),text)} onClick={()=>{close();recoveryDelete.request({kind:'party',id:party.id,label:party.name,revision:JSON.stringify(party)});}}>{text('Delete party','পার্টি মুছুন')}</ActionMenuItem>{recoveryRestriction(partyDeleteReason(party.id),text)&&<p className="px-3 py-2 text-xs text-helper">{recoveryRestriction(partyDeleteReason(party.id),text)}</p>}</ActionMenuList>}
         </FloatingPanel>
@@ -368,6 +492,7 @@ export function PartyDetail({
              </div>}
             <PartyLedgerToolbar range={range} onRange={onRange} kind={kind} onKind={onKind}
               query={ledgerQuery} onQuery={onLedgerQuery} pageSize={pageSize} onPageSize={onPageSize}
+              showVoided={showVoided} onShowVoided={onShowVoided}
               onStatement={onStatement} onReset={onResetLedger}/>
             <LedgerTable statement={shownStatement} visibleRows={shownRows} flashedRowId={flashedRowId} actionsForRow={shownActions}
               onAction={doRowAction} onOpenAttachment={openLedgerAttachment}/>
@@ -481,7 +606,33 @@ export function PartyDetail({
         open partyId={party.id} partyName={party.name} mode={vendorSettlementMode}
         onClose={()=>setVendorSettlementMode(null)}/>}
       {recoveryDelete.dialog}
-      <PartyStatementDialog open={statementOpen} onClose={onCloseStatement} party={party} statement={shownStatement}/>
+      <PartyStatementDialog
+        open={statementOpen}
+        onClose={onCloseStatement}
+        party={party}
+        statement={shownStatement}
+        selectedRoles={combinedView && selectedCombinedRoles.length > 0 ? selectedCombinedRoles : [relationship]}
+      />
+      <PartyContraOffsetDialog
+        open={contraOpen}
+        onClose={() => setContraOpen(false)}
+        party={party}
+        onSubmit={onContraOffset}
+      />
+      <PartyAdjustmentDialog
+        open={adjustmentOpen}
+        onClose={() => setAdjustmentOpen(false)}
+        party={party}
+        relationship={relationship}
+        onSubmit={onPartyAdjustment}
+      />
+      <PartyArchiveDialog
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        party={party}
+        roleBalances={effectiveRoleBalances}
+        onSubmit={onArchiveParty}
+      />
       <SmsReminderDialog
         open={smsOpen}
         onClose={() => setSmsOpen(false)}

@@ -1,3 +1,6 @@
+import { canStaffActOnDate } from '../../utils/partyLedgerRulesUi.ts';
+import { useSession } from '../../integration/SessionProvider.tsx';
+import { businessToday } from '../../utils/dateRange';
 import {useTenantSettings} from '../../settings/TenantSettingsProvider';
 import {canManage} from '../../settings/model';
 import React, {useId, useState} from 'react';
@@ -24,12 +27,70 @@ export function PartyLedgerRowActions({row,actions,onAction}:Props){
   const [sheetOpen,setSheetOpen]=useState(false);
   const liveMode=isSherErpLiveModeActive();
   const {state,actorId}=useTenantSettings();
+  const {snapshot:sessionSnapshot}=useSession();
+  const isStaff = sessionSnapshot.status === 'authenticated' && sessionSnapshot.features.includes('staff-rbac');
+  const staffRole = sessionSnapshot.status === 'authenticated' ? sessionSnapshot.roleName : '';
+  const staffPerms = sessionSnapshot.status === 'authenticated' ? sessionSnapshot.staffPermissions : undefined;
+  const staffOverrides = sessionSnapshot.status === 'authenticated' ? sessionSnapshot.staffUserOverrides : undefined;
+  const dayWindowModule =
+    ['purchase','purchase-return'].includes(row.source) ? 'purchases'
+    : ['sale','sale-return'].includes(row.source) ? 'sales'
+    : 'parties';
+  const todayIso = businessToday();
+  const editWindow = canStaffActOnDate({
+    isStaff,
+    role: staffRole,
+    permissions: staffPerms,
+    userOverrides: staffOverrides,
+    moduleKey: dayWindowModule,
+    action: 'edit',
+    entryDate: row.date,
+    todayIso,
+  });
+  const deleteWindow = canStaffActOnDate({
+    isStaff,
+    role: staffRole,
+    permissions: staffPerms,
+    userOverrides: staffOverrides,
+    moduleKey: dayWindowModule,
+    action: 'delete',
+    entryDate: row.date,
+    todayIso,
+  });
   const permitted=canManage(state,actorId,['purchase','purchase-return','supplier-payment','supplier-credit-refund'].includes(row.source)?'purchases':['sale','sale-return','customer-payment','customer-credit-refund','customer-credit-apply'].includes(row.source)?'sales':'money');
+  const applyGate = (a: Availability): Availability => {
+    if (a.action === 'edit' && !editWindow.allowed) {
+      return {
+        ...a,
+        enabled: false,
+        reason: text(
+          `Blocked by role edit window (${editWindow.window}).`,
+          `আপনার ভূমিকার সম্পাদনার সময়সীমা (${editWindow.window}) অতিক্রম করেছে।`,
+        ),
+      };
+    }
+    if (['delete', 'reverse'].includes(a.action)) {
+      if (!permitted) {
+        return { ...a, enabled: false, reason: 'Current actor lacks permission for this module.' };
+      }
+      if (!deleteWindow.allowed) {
+        return {
+          ...a,
+          enabled: false,
+          reason: text(
+            `Blocked by role delete window (${deleteWindow.window}).`,
+            `আপনার ভূমিকার মুছে ফেলার সময়সীমা (${deleteWindow.window}) অতিক্রম করেছে।`,
+          ),
+        };
+      }
+    }
+    return a;
+  };
   const shown = actions.some(a=>a.action==='delete') ? actions : [...actions,{action:'delete' as const,enabled:!!actions.find(a=>a.action==='reverse'&&a.enabled),reason:actions.find(a=>a.action==='reverse')?.reason??'No verified original source delete command is connected.'}];
   const ordered = shown
-    .map(a=>['delete','reverse'].includes(a.action)&&!permitted?{...a,enabled:false,reason:'Current actor lacks permission for this module.'}:a)
+    .map(applyGate)
     .filter(a=>a.action!=='delete')
-    .concat(shown.filter(a=>a.action==='delete').map(a=>!permitted?{...a,enabled:false,reason:'Current actor lacks permission for this module.'}:a));
+    .concat(shown.filter(a=>a.action==='delete').map(applyGate));
 
   if (isMobile) {
     const amount = row.debit > 0 ? row.debit : row.credit;

@@ -13,6 +13,7 @@ type Props={
   query:string; onQuery:(value:string)=>void;
   pageSize:number; onPageSize:(value:number)=>void;
   onStatement:()=>void; onReset:()=>void;
+  showVoided?:boolean; onShowVoided?:(show:boolean)=>void;
 };
 const kinds=[
   {value:'All types',label:'All transactions'},
@@ -24,10 +25,10 @@ const kinds=[
   {value:'opening',label:'Opening balance'},
   {value:'note',label:'Notes'}
 ];
-export function PartyLedgerToolbarResponsive({range,onRange,kind,onKind,query,onQuery,pageSize,onPageSize,onStatement,onReset}:Props){
+export function PartyLedgerToolbarResponsive({range,onRange,kind,onKind,query,onQuery,pageSize,onPageSize,onStatement,onReset,showVoided=false,onShowVoided}:Props){
   const {text}=useUiCopy();
   const [filtersOpen,setFiltersOpen]=useState(false);
-  const activeAdvancedCount=Number(kind!=='All types')+Number(pageSize!==25);
+  const activeAdvancedCount=Number(kind!=='All types')+Number(pageSize!==25)+Number(showVoided);
   const bn:Record<string,string>={'All transactions':'সব লেনদেন',Sales:'বিক্রি',Purchases:'ক্রয়','Customer payments':'ক্রেতার টাকা','Supplier payments':'সরবরাহকারীকে টাকা',Finance:'টাকার লেনদেন','Opening balance':'শুরুর জের',Notes:'মন্তব্য'};
   // Same source-backed responsive filter hierarchy as the owner's Daybook.
   // Separate visible toggles preserve DOM Tab order: phone Search→Filter→Date,
@@ -76,6 +77,16 @@ export function PartyLedgerToolbarResponsive({range,onRange,kind,onKind,query,on
         className="justify-self-end">
         <Printer className="size-4" aria-hidden="true"/>{text('Print statement','হিসাব প্রিন্ট')}
       </Button>
+      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-600 min-[360px]:col-span-2 md:col-span-3">
+        <input
+          type="checkbox"
+          data-testid="party-show-voided-toggle"
+          checked={showVoided}
+          onChange={event=>onShowVoided?.(event.target.checked)}
+          className="size-3.5 rounded border-border accent-teal-600"
+        />
+        <span>{text('Show voided / audit','বাতিল / অডিট দেখুন')}</span>
+      </label>
     </div>
   </div>;
 }

@@ -46,6 +46,8 @@ type AuthenticatedSession = SessionIdentity & {
   accessToken: string;
   permissions: string[];
   features: string[];
+  staffPermissions?: Record<string, unknown>;
+  staffUserOverrides?: Record<string, unknown>;
   persistence: SessionPersistence;
 };
 // After a network failure during reload, identity has not been verified yet.

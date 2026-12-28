@@ -32,11 +32,21 @@ import { ledgerActionAvailability, partySourceRoute } from '../utils/partyAction
 import { resolveGrantedPermissions } from '../utils/permissions';
 import { useSession } from '../integration/SessionProvider.tsx';
 import {
+  archiveSherErpPartyStrict,
   isSherErpLiveModeActive,
   persistSherErpPartyCreate,
   persistSherErpPartyOpening,
   persistSherErpPartyPayment,
   persistSherErpPartyUpdate,
+  postSherErpCustomerSplitPayment,
+  postSherErpPartyAdjustment,
+  postSherErpPartyContraOffset,
+  postSherErpSupplierSplitPayment,
+  updateSherErpCustomerPayment,
+  updateSherErpPartyOpeningAudited,
+  updateSherErpSupplierPayment,
+  voidSherErpCustomerPayment,
+  voidSherErpSupplierPayment,
   withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import { businessToday, type IsoRange } from '../utils/dateRange';
@@ -72,6 +82,7 @@ export function Parties() {
   const [ledgerQuery,setLedgerQuery]=useState(restored?.ledgerQuery??'');
   const [page,setPage]=useState(restored?.page??1);
   const [pageSize,setPageSize]=useState(restored?.pageSize??25);
+  const [showVoided,setShowVoided]=useState(false);
   const [statementOpen,setStatementOpen]=useState(false);
   const [role,setRole]=useState<PartyRole|'All'>(restored?.role??'All');
   const routeRole=params.get('role'),routeGroup=params.get('group'),routeId=params.get('id');
@@ -143,8 +154,22 @@ export function Parties() {
     : null;
   const summary=party&&relationship
     ? computePartyBalanceSummary(state,party.id,relationship) : null;
+  const roleBalances=party
+    ? party.roles.map(r=>{
+        const net=computePartyBalanceSummary(state,party.id,r).netBalance;
+        const p=Math.round(net*100);
+        return {role:r,receivablePaisa:p>0?p:0,payablePaisa:p<0?-p:0};
+      })
+    : [];
+  const voidedAuditRows=showVoided&&party&&relationship
+    ? normalizedRows
+        .filter(row=>row.partyId===party.id&&row.relationship===relationship&&row.status!=='Active'
+          &&(!range.from||row.date>=range.from)&&(!range.to||row.date<=range.to))
+        .map(row=>({...row,runningBalance:statement?.closingBalance??0}))
+    : [];
+  const statementRows=statement?[...statement.rows,...voidedAuditRows]:[];
   const searched=statement
-    ? statement.rows.filter(row=>(kind==='All types'||row.source===kind)
+    ? statementRows.filter(row=>(kind==='All types'||row.source===kind)
       &&fuzzyMatch(ledgerQuery,[row.reference,row.description,row.source]))
     : [];
   const filteredStatement=statement?{...statement,rows:searched}:null;
@@ -158,7 +183,7 @@ export function Parties() {
       :row.sourceId?.startsWith('party-refund:')?['view','delete']
       :row.sourceId?.startsWith('party-finance:')?['view','reverse']:['view']
   ));
-  const resetLedger=()=>{setRange({from:'',to:''});setKind('All types');setLedgerQuery('');setPage(1);};
+  const resetLedger=()=>{setRange({from:'',to:''});setKind('All types');setLedgerQuery('');setShowVoided(false);setPage(1);};
   const handleLedgerAction=(action:PartyAction,row:PartyLedgerRow)=>{
     if((action==='edit'||action==='source')&&partySourceRoute(row)){
       navigate(partySourceRoute(row)!);
@@ -316,10 +341,116 @@ export function Parties() {
         actionsForRow={actionsForRow} onLedgerAction={handleLedgerAction}
         statementOpen={statementOpen} onCloseStatement={()=>setStatementOpen(false)}
         sources={state.sources}
+        roleBalances={roleBalances}
+        showVoided={showVoided}
+        onShowVoided={next=>{setShowVoided(next);setPage(1);}}
+        onContraOffset={async payload=>{
+          if (liveMode) {
+            const res = await postSherErpPartyContraOffset(party.id, {
+              receivableRole: payload.receivableRole,
+              payableRole: payload.payableRole,
+              amount: payload.amount,
+              date: payload.date,
+              reason: payload.reason,
+            });
+            if (!res.ok) {
+              const msg = res.message || uiText('Could not post contra offset on server.','সার্ভারে কন্ট্রা সমন্বয় করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            toast.success(uiText('Contra / offset voucher posted (৳0 Cash/Bank impact)','কন্ট্রা সমন্বয় সংরক্ষিত হয়েছে (ক্যাশ/ব্যাংকে ৳০ প্রভাব)'));
+            return;
+          }
+          toast.success(uiText('Contra / offset recorded in preview','প্রিভিউতে কন্ট্রা সমন্বয় রাখা হয়েছে'));
+        }}
+        onPartyAdjustment={async payload=>{
+          if (liveMode) {
+            const res = await postSherErpPartyAdjustment(party.id, {
+              role: payload.role,
+              adjustmentType: payload.adjustmentType,
+              direction: payload.direction,
+              amount: payload.amount,
+              date: payload.date,
+              reason: payload.reason,
+            });
+            if (!res.ok) {
+              const msg = res.message || uiText('Could not post party adjustment on server.','সার্ভারে সমন্বয় সংরক্ষণ করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            toast.success(
+              payload.adjustmentType === 'bad_debt'
+                ? uiText('Bad debt write-off recorded','অনাদায়ী ঋণ সংরক্ষিত হয়েছে')
+                : uiText('Manual party adjustment recorded','ম্যানুয়াল সমন্বয় সংরক্ষিত হয়েছে'),
+            );
+            return;
+          }
+          toast.success(uiText('Party adjustment recorded in preview','প্রিভিউতে সমন্বয় রাখা হয়েছে'));
+        }}
+        onArchiveParty={async reason=>{
+          if (liveMode) {
+            const res = await archiveSherErpPartyStrict(party.id, reason);
+            if (!res.ok) {
+              const msg = res.message || uiText('Could not archive party on server.','সার্ভারে পার্টি আর্কাইভ করা যায়নি।');
+              toast.error(msg);
+              throw new Error(msg);
+            }
+            withSuppressedLiveWriteHooks(() =>
+              dispatchPartyPreview({ type: 'update-party', id: party.id, patch: { status: 'Inactive' }, openings: [] }),
+            );
+            toast.success(uiText('Party archived','পার্টি আর্কাইভ হয়েছে'));
+            return;
+          }
+          dispatchPartyPreview({ type: 'update-party', id: party.id, patch: { status: 'Inactive' }, openings: [] });
+          toast.success(uiText('Party archived in preview','প্রিভিউতে পার্টি আর্কাইভ হয়েছে'));
+        }}
         onRecordPayment={async payload=>{
           if (liveMode) {
-            const res = await persistSherErpPartyPayment(payload);
+            const splitPayments = payload.splits.map(s => ({
+              method: s.method,
+              accountId: s.accountId,
+              amount: s.amount,
+            }));
+            const splitRes =
+              payload.relationship === 'Supplier'
+                ? await postSherErpSupplierSplitPayment({
+                    supplierId: payload.partyId,
+                    date: payload.date,
+                    discount: payload.discount || 0,
+                    reason: payload.reason || '',
+                    invoiceId: payload.invoiceId,
+                    allocatedBills: payload.allocatedInvoices,
+                    keepExcessAsAdvance: payload.keepExcessAsAdvance === true,
+                    payments: splitPayments,
+                  })
+                : await postSherErpCustomerSplitPayment({
+                    customerId: payload.partyId,
+                    date: payload.date,
+                    discount: payload.discount || 0,
+                    reason: payload.reason || '',
+                    invoiceId: payload.invoiceId,
+                    allocatedInvoices: payload.allocatedInvoices,
+                    keepExcessAsAdvance: payload.keepExcessAsAdvance === true,
+                    payments: splitPayments,
+                  });
+            const res =
+              splitRes.status === 404 && payload.relationship === 'Customer'
+                ? await persistSherErpPartyPayment({
+                    partyId: payload.partyId,
+                    amount: payload.amount,
+                    date: payload.date,
+                    payments: splitPayments,
+                    note: payload.reason || '',
+                  })
+                : splitRes;
             if (!res.ok) {
+              if (res.status === 409 && res.code === 'overpayment-confirmation-required') {
+                const err = Object.assign(
+                  new Error(res.message || uiText('Payment exceeds open due.','পেমেন্ট বকেয়ার চেয়ে বেশি।')),
+                  { code: res.code, excessPaisa: res.data?.excessPaisa },
+                );
+                throw err;
+              }
               const msg = res.message || uiText('Could not record payment on server.','সার্ভারে পেমেন্ট সংরক্ষণ করা যায়নি।');
               toast.error(msg);
               throw new Error(msg);
@@ -336,7 +467,14 @@ export function Parties() {
         onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Capital / loan transaction saved','মূলধন / ধার লেনদেন সংরক্ষিত হয়েছে'):uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
         onSetOpening={async payload=>{
           if (liveMode) {
-            const res = await persistSherErpPartyOpening(payload);
+            const auditedRes = await updateSherErpPartyOpeningAudited(payload.partyId, {
+              role: payload.relationship,
+              side: payload.side === 'debit' ? 'receivable' : 'payable',
+              amount: payload.amount,
+              date: payload.date,
+              reason: payload.note?.trim() || 'Opening balance update',
+            });
+            const res = auditedRes.status === 404 ? await persistSherErpPartyOpening(payload) : auditedRes;
             if (!res.ok) {
               const msg = res.message || uiText('Could not update opening balance on server.','সার্ভারে শুরুর জের হালনাগাদ করা যায়নি।');
               toast.error(msg);
@@ -351,15 +489,58 @@ export function Parties() {
           const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'set-opening',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Opening balance updated in preview; previous amount retained in audit','প্রিভিউতে শুরুর জের বদলেছে। আগের টাকার হিসাব ইতিহাসে আছে।'));
         }}
         onEditSourcePayment={(sourceId,payload,reason)=>{
+          const applyLocal=()=>{
+            const previousIds=new Set(state.sources.map(s=>s.id));
+            const next=withSuppressedLiveWriteHooks(()=>dispatchPartyPreview({type:'edit-source-payment',sourceId,payload,reason}));
+            flashNewLedgerSource(previousIds,next.sources);
+          };
+          if (liveMode) {
+            const editPayload = {
+              date: payload.date,
+              discount: payload.discount || 0,
+              reason,
+              payments: payload.splits.map(s => ({ method: s.method, accountId: s.accountId, amount: s.amount })),
+            };
+            const req =
+              payload.relationship === 'Supplier'
+                ? updateSherErpSupplierPayment(sourceId, editPayload)
+                : updateSherErpCustomerPayment(sourceId, editPayload);
+            void req.then(res => {
+              if (!res.ok) {
+                toast.error(res.message || uiText('Could not update payment on server.','সার্ভারে পেমেন্ট সংশোধন করা যায়নি।'));
+                return;
+              }
+              applyLocal();
+              toast.success(uiText('Payment corrected; dependent balances recalculated','জমার তথ্য সংশোধন হয়েছে; সংশ্লিষ্ট জের পুনরায় হিসাব করা হয়েছে।'));
+            });
+            return;
+          }
           const previousIds=new Set(state.sources.map(s=>s.id));
           const next=dispatchPartyPreview({type:'edit-source-payment',sourceId,payload,reason});
           flashNewLedgerSource(previousIds,next.sources);
-          toast.success(liveMode?uiText('Payment corrected; dependent balances recalculated','জমার তথ্য সংশোধন হয়েছে; সংশ্লিষ্ট জের পুনরায় হিসাব করা হয়েছে।'):uiText('Preview payment corrected; dependent balances recalculated','প্রিভিউতে জমার তথ্য ঠিক হয়েছে। সংশ্লিষ্ট জের আবার হিসাব করা হয়েছে।'));
+          toast.success(uiText('Preview payment corrected; dependent balances recalculated','প্রিভিউতে জমার তথ্য ঠিক হয়েছে। সংশ্লিষ্ট জের আবার হিসাব করা হয়েছে।'));
         }}
         onReverseSource={(sourceId,reason)=>{
           const audit=sourceDeleteAuthority(currentAuthority(),relationship==='Supplier'?'purchases':relationship==='Customer'?'sales':'money',sourceId,reason);
+          if (liveMode) {
+            const req =
+              relationship === 'Supplier'
+                ? voidSherErpSupplierPayment(sourceId, reason)
+                : voidSherErpCustomerPayment(sourceId, reason);
+            void req.then(res => {
+              if (!res.ok) {
+                toast.error(res.message || uiText('Could not void transaction on server.','সার্ভারে লেনদেন বাতিল করা যায়নি।'));
+                return;
+              }
+              withSuppressedLiveWriteHooks(() =>
+                dispatchPartyPreview({type:'reverse-source',sourceId,reason,actorId:audit.actorId}),
+              );
+              toast.success(uiText('Transaction reversed with an audit record','লেনদেন উল্টানো হয়েছে এবং ইতিহাসে সংরক্ষিত আছে।'));
+            });
+            return;
+          }
           dispatchPartyPreview({type:'reverse-source',sourceId,reason,actorId:audit.actorId});
-          toast.success(liveMode?uiText('Transaction reversed with an audit record','লেনদেন উল্টানো হয়েছে এবং ইতিহাসে সংরক্ষিত আছে।'):uiText('Preview transaction reversed with an audit record','প্রিভিউতে লেনদেন উল্টানো হয়েছে। ইতিহাসে তথ্য রাখা আছে।'));
+          toast.success(uiText('Preview transaction reversed with an audit record','প্রিভিউতে লেনদেন উল্টানো হয়েছে। ইতিহাসে তথ্য রাখা আছে।'));
         }}
         onAddNote={text=>noteAction('add',text)}
         onEditNote={(id,text)=>noteAction('edit',id,text)}
