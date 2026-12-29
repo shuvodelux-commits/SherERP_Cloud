@@ -110,6 +110,7 @@
     "src/db/m03-owner-product-create.ts",
     "src/db/m03-owner-products-master.ts",
     "src/db/m05-lot-pricing-and-draws.ts",
+    "src/db/m05-purchase-landed-cost-engine.ts",
     "src/db/m06-owner-sale-edit-and-customer-rules.ts",
     "src/db/m06-sales-returns-delivery-engine.ts",
     "src/db/m06-sales-guardrails.ts",

@@ -169,6 +169,9 @@ export function resolveStaffRouteRequirement(
   if (path === '/api/owner/v2/purchases') {
     return { ownerOnly: false, module: 'purchases', action: isRead ? 'view' : 'add' };
   }
+  if (path === '/api/owner/v2/purchases/delete') {
+    return { ownerOnly: false, module: 'purchases', action: 'delete' };
+  }
   if (path === '/api/owner/v2/supplier-payments') {
     return { ownerOnly: false, module: 'purchases', action: isRead ? 'view' : 'add' };
   }

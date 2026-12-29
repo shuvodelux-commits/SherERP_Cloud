@@ -1117,6 +1117,184 @@ export async function transitionOwnerChequeStatus(
     }
   }
 
+  // Rule P13: Bouncing or Returning an Issued Supplier Cheque linked to a V2 Purchase
+  // atomically restores V2 Purchase Due and Supplier Payable (idempotent via [CHQ-BOUNCE:<id>]).
+  if (
+    isDishonorTarget &&
+    cheque.direction === 'Issued' &&
+    cheque.status !== 'Bounced' &&
+    cheque.status !== 'Returned' &&
+    cheque.reference_text &&
+    (await hasTable(auth.db, 'owner_v2_purchases'))
+  ) {
+    const linkedPur = await auth.db
+      .prepare("SELECT purchase_id, supplier_id FROM owner_v2_purchases WHERE purchase_id = ? AND status = 'Posted' LIMIT 1")
+      .bind(cheque.reference_text)
+      .first<{ readonly purchase_id?: string; readonly supplier_id?: string }>();
+    if (linkedPur?.purchase_id) {
+      const supId = String(linkedPur.supplier_id || cheque.party_id || '');
+      const hasSupMaster = Boolean(supId) && (await hasTable(auth.db, 'owner_supplier_master'));
+      const noPriorPurBounceSql = hasAudit
+        ? "AND NOT EXISTS(SELECT 1 FROM owner_audit_events WHERE source_module = 'cheques' AND action = 'SUPPLIER_CHEQUE_BOUNCE' AND reference_id = ?)"
+        : '';
+      const noPriorPurBounceBinds = hasAudit ? [cheque.cheque_id] : [];
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_v2_purchases
+            SET paid_paisa = MAX(0, paid_paisa - ?), due_paisa = due_paisa + ?, updated_at_ms = ?
+            WHERE purchase_id = ? AND status = 'Posted' ${noPriorPurBounceSql} AND ${auth.sql} AND ${transitionGuard()}
+          `)
+          .bind(
+            cheque.amount_paisa,
+            cheque.amount_paisa,
+            nowMs,
+            linkedPur.purchase_id,
+            ...noPriorPurBounceBinds,
+            ...auth.bindings,
+            cheque.sequence,
+            target,
+            bankEntryId,
+          ),
+      );
+      if (hasSupMaster) {
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_supplier_master
+              SET current_due_paisa = current_due_paisa + ?
+              WHERE supplier_id = ? ${noPriorPurBounceSql} AND ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              cheque.amount_paisa,
+              supId,
+              ...noPriorPurBounceBinds,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+      }
+      if (hasAudit) {
+        const bounceAudId = nextOwnerRecordId('AUD-SCB-', nowMs);
+        stmts.push(
+          auth.db
+            .prepare(`
+              INSERT INTO owner_audit_events(
+                event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+              )
+              SELECT ?, 'cheques', 'SUPPLIER_CHEQUE_BOUNCE', ?, ?, ?, ?, ?
+              WHERE ${auth.sql} AND ${transitionGuard()} ${noPriorPurBounceSql}
+            `)
+            .bind(
+              bounceAudId,
+              cheque.cheque_id,
+              actorId,
+              `${bounceTag} Supplier cheque #${cheque.cheque_number} ${target.toLowerCase()} on ${linkedPur.purchase_id}`,
+              JSON.stringify({
+                chequeId: cheque.cheque_id,
+                purchaseId: linkedPur.purchase_id,
+                supplierId: supId,
+                amountPaisa: cheque.amount_paisa,
+              }),
+              nowMs,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+              ...noPriorPurBounceBinds,
+            ),
+        );
+      }
+    }
+  }
+
+  // Rule P13: If a previously bounced Issued Supplier Cheque is re-presented and later Cleared,
+  // re-apply its payment against V2 Purchase Due and Supplier Payable.
+  if (
+    target === 'Cleared' &&
+    cheque.direction === 'Issued' &&
+    cheque.reference_text &&
+    hasAudit &&
+    (await hasTable(auth.db, 'owner_v2_purchases'))
+  ) {
+    const priorBounceCountRow = await auth.db
+      .prepare("SELECT COUNT(*) AS n FROM owner_audit_events WHERE source_module = 'cheques' AND action = 'SUPPLIER_CHEQUE_BOUNCE' AND reference_id = ?")
+      .bind(cheque.cheque_id)
+      .first<{ readonly n?: number }>();
+    const priorReclearCountRow = await auth.db
+      .prepare("SELECT COUNT(*) AS n FROM owner_audit_events WHERE source_module = 'cheques' AND action = 'SUPPLIER_CHEQUE_RECLEAR' AND reference_id = ?")
+      .bind(cheque.cheque_id)
+      .first<{ readonly n?: number }>();
+    if (Number(priorBounceCountRow?.n || 0) > Number(priorReclearCountRow?.n || 0)) {
+      const linkedPur = await auth.db
+        .prepare("SELECT purchase_id, supplier_id FROM owner_v2_purchases WHERE purchase_id = ? AND status = 'Posted' LIMIT 1")
+        .bind(cheque.reference_text)
+        .first<{ readonly purchase_id?: string; readonly supplier_id?: string }>();
+      if (linkedPur?.purchase_id) {
+        const supId = String(linkedPur.supplier_id || cheque.party_id || '');
+        const reclearAudId = nextOwnerRecordId('AUD-SCR-', nowMs);
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_v2_purchases
+              SET paid_paisa = paid_paisa + ?, due_paisa = MAX(0, due_paisa - ?), updated_at_ms = ?
+              WHERE purchase_id = ? AND status = 'Posted' AND ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              cheque.amount_paisa,
+              cheque.amount_paisa,
+              nowMs,
+              linkedPur.purchase_id,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+        if (supId && (await hasTable(auth.db, 'owner_supplier_master'))) {
+          stmts.push(
+            auth.db
+              .prepare(`
+                UPDATE owner_supplier_master
+                SET current_due_paisa = current_due_paisa - ?
+                WHERE supplier_id = ? AND ${auth.sql} AND ${transitionGuard()}
+              `)
+              .bind(cheque.amount_paisa, supId, ...auth.bindings, cheque.sequence, target, bankEntryId),
+          );
+        }
+        stmts.push(
+          auth.db
+            .prepare(`
+              INSERT INTO owner_audit_events(
+                event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+              )
+              SELECT ?, 'cheques', 'SUPPLIER_CHEQUE_RECLEAR', ?, ?, ?, ?, ?
+              WHERE ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              reclearAudId,
+              cheque.cheque_id,
+              actorId,
+              `Supplier cheque #${cheque.cheque_number} re-cleared on ${linkedPur.purchase_id}`,
+              JSON.stringify({
+                chequeId: cheque.cheque_id,
+                purchaseId: linkedPur.purchase_id,
+                supplierId: supId,
+                amountPaisa: cheque.amount_paisa,
+              }),
+              nowMs,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+      }
+    }
+  }
+
   if (hasAudit) {
     const audId = nextOwnerRecordId('AUD-CS-', nowMs);
     stmts.push(
