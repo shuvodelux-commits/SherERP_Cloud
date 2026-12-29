@@ -2,11 +2,37 @@ import {SourceDeleteAction} from '../deletion/SourceDeleteAction';
 import {useRecoveryDelete} from '../recovery/useRecoveryDelete';
 import {useSession} from '../integration/SessionProvider.tsx';
 import {
+  applySherErpStoreCreditToInvoice,
   isSherErpLiveModeActive,
   persistSherErpReturnDelete,
+  persistSherErpSaleDeliveryNote,
   persistSherErpSaleVoidV2,
   refundSherErpCustomerAdvance,
 } from '../integration/shererp-live-store.ts';
+import {
+  buildDeliveryPrintNotes,
+  buildSalesReturnReceiptProps,
+  canViewCostAndProfit,
+  computeReturnSettlementPreview,
+  isInvoiceFullReturn,
+  matchesSalesDeliverySearch,
+  shouldShowInstallmentsTab,
+  type SaleDeliveryInfo,
+} from '../utils/salesWorkflowRules';
+import {
+  listInstallmentLifecycleEvents,
+  listInstallmentPreviews,
+  listInstallmentReceipts,
+  type PreviewInstallmentAgreement,
+} from '../data/installmentPreviewStore';
+import { projectInstallmentLifecycle } from '../installments/lifecycle';
+import type { InstallmentPaymentPreviewEvent } from '../installments/collections';
+import { useTenantSettings } from '../settings/TenantSettingsProvider';
+import { InstallmentAgreementPreview } from '../components/pos/InstallmentAgreementPreview';
+import { InstallmentReceivePaymentDialog } from '../components/pos/InstallmentReceivePaymentDialog';
+import { InstallmentRescheduleDialog } from '../components/pos/InstallmentRescheduleDialog';
+import { InstallmentAdjustmentDialog } from '../components/pos/InstallmentAdjustmentDialog';
+import { InstallmentReceiptReversalDialog } from '../components/pos/InstallmentReceiptReversalDialog';
 import {MultiUnitQuantityInput} from '../components/transactions/MultiUnitQuantityInput';
 import {unitQuantitiesBase, type UnitQuantityMap} from '../utils/multiUnitTransactions';
 import {unitSymbol} from '../data/productUnits';
@@ -70,8 +96,7 @@ import { businessToday, formatDay } from '../utils/dateRange';
 import {positiveSalesAmount, salesPaymentRemainder, salesPaymentTotal} from '../utils/salesPaymentAmounts';
 import { invoiceReceipt, invoiceQuantity, returnDocument } from '../utils/salesDocuments';
 import {planBundleReturn,type BundleReturnSelection} from '../bundles/bundleReturn';
-import { downloadReport, printReport } from '../utils/reportOutput';
-import { useTenantSettings } from '../settings/TenantSettingsProvider';
+import { downloadReport } from '../utils/reportOutput';
 import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
 const printInvoice = (
   invoice: SalesInvoice,
@@ -85,9 +110,20 @@ const printInvoice = (
     })
     .catch(() => { toast.error(salesLabel(language, 'Could not open the print document. Try again.')); });
 };
-const printReturn = (item: SalesReturn,language:UiLanguage='English + Bangla') => { if (!printReport(returnDocument(item,language))) toast.error(salesLabel(language,'Allow the print popup and try again.')); };
+const printReturn = (
+  item: SalesReturn,
+  language: UiLanguage = 'English + Bangla',
+  paperOverride?: 'A4' | '80 mm' | '58 mm',
+) => {
+  void import('../components/brand/printReceipt')
+    .then(({ printReceipt }) => {
+      const ok = printReceipt(buildSalesReturnReceiptProps(item, language), undefined, { paperOverride });
+      if (!ok) toast.error(salesLabel(language, 'Could not open the print document. Try again.'));
+    })
+    .catch(() => { toast.error(salesLabel(language, 'Could not open the print document. Try again.')); });
+};
 
-type Tab = 'sales' | 'return' | 'returns' | 'credits' | 'drafts';
+type Tab = 'sales' | 'return' | 'returns' | 'credits' | 'drafts' | 'installments';
 
 const paymentMethods: PaymentMethod[] = ['Cash', 'bKash', 'Nagad', 'Card', 'Bank'];
 
@@ -439,6 +475,16 @@ function InvoiceDialog({
             </div>
 
             <InvoicePresentationEditor key={invoice.id} invoice={invoice} onSaved={onPresentation}/>
+            <InvoiceDeliveryNoteEditor
+              key={`del-${invoice.id}`}
+              invoice={invoice}
+              onSaved={(updated) => {
+                onPresentation(updated);
+                updateSalesPreview('invoices', (items) =>
+                  items.map((item) => (item.id === updated.id ? updated : item)),
+                );
+              }}
+            />
             {invoice.note && <p className="rounded-lg bg-warning-bg px-3 py-2 text-[12.5px] text-warning">{invoice.note}</p>}
 
             <DialogFooter className="flex-wrap">
@@ -511,6 +557,105 @@ function InvoiceDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function InvoiceDeliveryNoteEditor({
+  invoice,
+  onSaved,
+}: {
+  invoice: SalesInvoice;
+  onSaved: (updated: SalesInvoice) => void;
+}) {
+  const { text, language } = useUiCopy();
+  const { state: settingsState } = useTenantSettings();
+  const courierOn = settingsState.sections.sales.enableCourierBookingMemo === true;
+  const addressNoteOn = settingsState.sections.sales.enableDeliveryAddressNote === true;
+  const existingLines = buildDeliveryPrintNotes(invoice.deliveryInfo, language);
+  const [open, setOpen] = useState(false);
+  const [courierName, setCourierName] = useState(invoice.deliveryInfo?.courierName ?? '');
+  const [bookingMemoNo, setBookingMemoNo] = useState(invoice.deliveryInfo?.bookingMemoNo ?? '');
+  const [deliveryAddress, setDeliveryAddress] = useState(invoice.deliveryInfo?.deliveryAddress ?? invoice.address ?? '');
+  const [invoiceNote, setInvoiceNote] = useState(invoice.deliveryInfo?.invoiceNote ?? invoice.note ?? '');
+  const [saving, setSaving] = useState(false);
+
+  if (!courierOn && !addressNoteOn && existingLines.length === 0) return null;
+
+  return (
+    <div data-testid="sales-invoice-delivery-note-card" className="space-y-2 rounded-xl border border-border bg-ink-50/50 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-ink">
+          {text('Delivery, Courier & Invoice Note', 'ডেলিভারি, কুরিয়ার ও ইনভয়েস নোট')}
+        </p>
+        {(courierOn || addressNoteOn) && (
+          <Button type="button" size="sm" variant="outline" data-testid="sales-edit-delivery-note-btn" onClick={() => setOpen((v) => !v)}>
+            <Pencil className="size-3.5" /> {open ? text('Close', 'বন্ধ') : text('Edit note for reprint', 'রিপ্রিন্টের জন্য নোট বদলান')}
+          </Button>
+        )}
+      </div>
+      {existingLines.length > 0 && !open && (
+        <div className="space-y-0.5 text-xs text-ink-600">
+          {existingLines.map((line, i) => <p key={i}>{line}</p>)}
+        </div>
+      )}
+      {open && (
+        <div className="space-y-2 pt-1">
+          <div className="grid gap-2 sm:grid-cols-2">
+            {(courierOn || Boolean(courierName)) && (
+              <Input value={courierName} onChange={(e) => setCourierName(e.target.value)} placeholder={text('Courier name', 'কুরিয়ারের নাম')} className="h-8 bg-card text-xs" />
+            )}
+            {(courierOn || Boolean(bookingMemoNo)) && (
+              <Input value={bookingMemoNo} onChange={(e) => setBookingMemoNo(e.target.value)} placeholder={text('Booking memo no', 'বুকিং মেমো নম্বর')} className="h-8 bg-card text-xs" />
+            )}
+            {(addressNoteOn || Boolean(deliveryAddress)) && (
+              <Input value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} placeholder={text('Delivery address', 'ডেলিভারি ঠিকানা')} className="h-8 bg-card text-xs" />
+            )}
+            {(addressNoteOn || Boolean(invoiceNote)) && (
+              <Input value={invoiceNote} onChange={(e) => setInvoiceNote(e.target.value)} placeholder={text('Invoice note', 'ইনভয়েস নোট')} className="h-8 bg-card text-xs" />
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={saving}
+              data-testid="sales-save-delivery-note-btn"
+              onClick={async () => {
+                let nextInfo: SaleDeliveryInfo = {
+                  ...(invoice.deliveryInfo ?? {}),
+                  courierName: courierName.trim() || undefined,
+                  bookingMemoNo: bookingMemoNo.trim() || undefined,
+                  deliveryAddress: deliveryAddress.trim() || undefined,
+                  invoiceNote: invoiceNote.trim() || undefined,
+                };
+                if (isSherErpLiveModeActive()) {
+                  setSaving(true);
+                  const res = await persistSherErpSaleDeliveryNote({
+                    invoiceId: invoice.invoice,
+                    expectedVersion: invoice.deliveryInfo?.version,
+                    courierName: nextInfo.courierName ?? '',
+                    bookingMemoNo: nextInfo.bookingMemoNo ?? '',
+                    deliveryAddress: nextInfo.deliveryAddress ?? '',
+                    invoiceNote: nextInfo.invoiceNote ?? '',
+                  });
+                  setSaving(false);
+                  if (!res.ok) {
+                    toast.error(res.message || text('Could not update delivery note.', 'ডেলিভারি নোট আপডেট করা যায়নি।'));
+                    return;
+                  }
+                  nextInfo = { ...nextInfo, version: res.data?.version };
+                }
+                onSaved({ ...invoice, deliveryInfo: nextInfo });
+                setOpen(false);
+                toast.success(text('Delivery/courier note updated for reprint.', 'রিপ্রিন্টের জন্য ডেলিভারি/কুরিয়ার নোট আপডেট হয়েছে।'));
+              }}
+            >
+              {saving ? text('Saving…', 'রাখা হচ্ছে…') : text('Save note', 'নোট সংরক্ষণ')}
+            </Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -838,11 +983,21 @@ function CreditActionDialog({
 
 export function Sales() {
  const recoveryDelete=useRecoveryDelete();
+  const { state: settingsState } = useTenantSettings();
   const { mode: sessionMode, snapshot: sessionSnapshot } = useSession();
   const canVoidLiveSale =
     sessionMode === 'shererp' &&
     sessionSnapshot.status === 'authenticated' &&
     (!sessionSnapshot.features.includes('staff-rbac') || sessionSnapshot.permissions.includes('sale.invoice.void'));
+  const canViewProfit = useMemo(() => {
+    if (sessionSnapshot.status !== 'authenticated') return true;
+    const isStaff = sessionSnapshot.features.includes('staff-rbac');
+    return canViewCostAndProfit({
+      isStaff,
+      role: sessionSnapshot.roleName,
+      permissions: sessionSnapshot.staffPermissions ?? sessionSnapshot.permissions,
+    });
+  }, [sessionSnapshot]);
   const [voidTarget, setVoidTarget] = useState<SalesInvoice | null>(null);
   const [voidReason, setVoidReason] = useState('');
   const [deleteReturnTarget, setDeleteReturnTarget] = useState<SalesReturn | null>(null);
@@ -860,7 +1015,7 @@ export function Sales() {
   useEffect(()=>{if(flashedSaleId)flashRow(flashedSaleId);},[flashedSaleId,flashRow]);
   const [searchParams,setSearchParams] = useSearchParams();
   const routeTab=searchParams.get('tab');
-  const allowedTabs:Tab[]=['sales','return','returns','credits','drafts'];
+  const allowedTabs:Tab[]=['sales','return','returns','credits','drafts','installments'];
   const [tab,setTab]=useState<Tab>(()=>allowedTabs.includes(routeTab as Tab)?routeTab as Tab:'sales');
   useEffect(()=>{if(routeTab&&allowedTabs.includes(routeTab as Tab))setTab(routeTab as Tab);else if(!routeTab)setTab('sales');},[routeTab]);
   const chooseTab=(id:Tab)=>{setTab(id);setSearchParams(current=>{
@@ -870,6 +1025,27 @@ export function Sales() {
   const setInvoices=(update:(items:SalesInvoice[])=>SalesInvoice[])=>updateSalesPreview('invoices',update);
   const setReturns=(update:(items:SalesReturn[])=>SalesReturn[])=>updateSalesPreview('returns',update);
   const setCredits=(update:(items:CustomerCredit[])=>CustomerCredit[])=>updateSalesPreview('credits',update);
+  const [installmentTick, setInstallmentTick] = useState(0);
+  const [installmentReceiveTarget, setInstallmentReceiveTarget] = useState<PreviewInstallmentAgreement | null>(null);
+  const [installmentRescheduleTarget, setInstallmentRescheduleTarget] = useState<PreviewInstallmentAgreement | null>(null);
+  const [installmentAdjustTarget, setInstallmentAdjustTarget] = useState<{ agreement: PreviewInstallmentAgreement; mode: 'Return' | 'Settlement' } | null>(null);
+  const [installmentReverseTarget, setInstallmentReverseTarget] = useState<{ agreement: PreviewInstallmentAgreement; receipt: InstallmentPaymentPreviewEvent } | null>(null);
+  const installmentAgreements = useMemo(() => listInstallmentPreviews(), [installmentTick, invoices]);
+  const showInstallmentsTab = useMemo(() => {
+    const summaries = installmentAgreements.map((agreement) => {
+      const proj = projectInstallmentLifecycle(
+        agreement,
+        listInstallmentReceipts(agreement.id),
+        listInstallmentLifecycleEvents(agreement.id),
+        businessToday(),
+      );
+      return {
+        status: proj.totalOutstandingPaisa > 0 ? 'Active' : 'Settled',
+        outstandingPaisa: proj.totalOutstandingPaisa,
+      };
+    });
+    return shouldShowInstallmentsTab(settingsState.sections.sales.enableInstallments, summaries);
+  }, [installmentAgreements, settingsState.sections.sales.enableInstallments]);
   const [templateEditor,setTemplateEditor]=useState<{template:SaleTemplate|null}|null>(null);
   const [returnDetail, setReturnDetail] = useState<SalesReturn | null>(null);
 
@@ -891,6 +1067,8 @@ export function Sales() {
   const [returnQty, setReturnQty] = useState<Record<string, string>>({});
   const [returnUnitQuantities, setReturnUnitQuantities] = useState<Record<string, UnitQuantityMap>>({});
   const [returnReason, setReturnReason] = useState<Record<string, string>>({});
+  const [returnDamaged, setReturnDamaged] = useState<Record<string, boolean>>({});
+  const [skipDeliveryDeduction, setSkipDeliveryDeduction] = useState(false);
   const [returnSerials, setReturnSerials] = useState<Record<string, string>>({});
   const [bundleReturnChoices,setBundleReturnChoices]=useState<Record<string,Record<string,BundleReturnSelection>>>({});
   const [bundleReturnPreviewOpen,setBundleReturnPreviewOpen]=useState(false);
@@ -912,13 +1090,16 @@ export function Sales() {
       if (status !== 'All status' && invoice.status !== status) return false;
       if (method !== 'All payments' && !invoice.payments.some((payment) => payment.method === method) && invoice.method !== method) return false;
       if (!q) return true;
-      return fuzzyMatch(q,[
-        invoice.invoice,
-        invoice.party,
-        invoice.phone ?? '',
-        invoice.address ?? '',
-        ...invoice.lines.map((line) => line.name)
-      ]);
+      return (
+        matchesSalesDeliverySearch(invoice, q) ||
+        fuzzyMatch(q,[
+          invoice.invoice,
+          invoice.party,
+          invoice.phone ?? '',
+          invoice.address ?? '',
+          ...invoice.lines.map((line) => line.name)
+        ])
+      );
     });
   }, [customerFilter, invoices, method, query, status]);
 
@@ -953,6 +1134,21 @@ export function Sales() {
     if(isBundleReturnLine(line))return sum+(selectedBundlePlans.find(p=>p.lineId===line.id)?.refundEstimate??0);
     return Math.round((sum+(ordinaryReturnPlans.find(plan=>plan.lineId===line.id)?.amount??0))*100)/100;
   },0);
+  const selectedReturnDeliveryCost = selectedReturnInvoices.reduce(
+    (sum, inv) => sum + (inv.deliveryInfo?.deliveryCostMode !== 'customer_direct' ? Number(inv.deliveryInfo?.deliveryCost || 0) : 0),
+    0,
+  );
+  const selectedReturnIsFull =
+    selectedReturnInvoices.length > 0 &&
+    selectedReturnInvoices.every((inv) => isInvoiceFullReturn(inv, returnQty));
+  const returnSettlementPreview = computeReturnSettlementPreview({
+    grossReturnAmount: returnAmount,
+    invoiceDue: selectedReturnDue,
+    deliveryCost: selectedReturnDeliveryCost,
+    deliveryCostMode: selectedReturnInvoices.find((inv) => (inv.deliveryInfo?.deliveryCost ?? 0) > 0)?.deliveryInfo?.deliveryCostMode ?? 'shop_owner',
+    isFullReturn: selectedReturnIsFull,
+    skipDeliveryDeduction,
+  });
   const returnIssues=ordinaryReturnPlans.flatMap(plan=>plan.quantity!==0||returnQty[plan.lineId]?plan.issues:[]);
 
   const openReturn = (invoice: SalesInvoice) => {
@@ -960,6 +1156,8 @@ export function Sales() {
     setReturnInvoiceIds([invoice.id]);
     setReturnQty({}); setReturnUnitQuantities({});
     setReturnReason({});
+    setReturnDamaged({});
+    setSkipDeliveryDeduction(false);
     setReturnSerials({});
     setBundleReturnChoices({});
     setDetail(null);
@@ -1113,6 +1311,15 @@ export function Sales() {
       };
     }));
     setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Applied to invoice`, updatedAt: formatDay(businessToday()) } : item));
+    if (sessionMode === 'shererp' && credit.customerId) {
+      void applySherErpStoreCreditToInvoice({
+        customerId: credit.customerId,
+        invoiceId,
+        amount,
+        payDate: new Date().toISOString().slice(0, 10),
+        note: `Store credit applied to ${invoiceId}`,
+      });
+    }
     flashRow(invoiceId);
     toast.success(sl('Customer credit applied'), { description: `${credit.customer} · ${taka(amount)}` });
   };
@@ -1148,6 +1355,7 @@ export function Sales() {
       return;
     }
     if(returnAmount<=0||!Number.isFinite(returnAmount)){toast.error(sl('Select invoice items and enter return quantity'));return;}
+    const effectiveReturnAmount = returnSettlementPreview.netReturnAmount;
     const selected = selectedReturnInvoices;
     if (!confirmed) {
       const cautions: string[] = [];
@@ -1188,11 +1396,12 @@ export function Sales() {
         .filter(({ line }) => (parseFloat(returnQty[line.id] ?? '') || 0) > 0)
         .map(({ line }) => {
           const reason = returnReason[line.id] ?? 'Customer return';
+          const damagedTag = returnDamaged[line.id] ? ' · Damaged/No-restock' : '';
           const serial = (returnSerials[line.id] ?? '').trim();
-          return `${line.name} · ${returnQty[line.id]} ${line.unit} · ${reason}${serial ? ` · SN ${serial}` : ''}`;
+          return `${line.name} · ${returnQty[line.id]} ${line.unit} · ${reason}${damagedTag}${serial ? ` · SN ${serial}` : ''}`;
         })
         .join(', '),
-      amount: returnAmount,
+      amount: effectiveReturnAmount,
       settlement: returnSettlement,
       ...(returnSettlement === 'Cash refund' ? {
         refundMethod: returnRefundMethod,
@@ -1202,7 +1411,7 @@ export function Sales() {
     setReturns((items) => [newReturn, ...items]);
 
     const dueAdjustments = new Map<string, number>();
-    let remainingAdjustment = returnSettlement === 'Adjust due' ? returnAmount : 0;
+    let remainingAdjustment = returnSettlement === 'Adjust due' ? effectiveReturnAmount : 0;
     if (returnSettlement === 'Adjust due') {
       for (const invoice of selectedReturnInvoices) {
         if (remainingAdjustment <= 0) break;
@@ -1213,9 +1422,9 @@ export function Sales() {
     }
 
     const creditFromReturn = returnSettlement === 'Customer credit'
-      ? returnAmount
+      ? effectiveReturnAmount
       : returnSettlement === 'Adjust due'
-        ? Math.max(returnAmount - selectedReturnDue, 0)
+        ? Math.max(effectiveReturnAmount - selectedReturnDue, 0)
         : 0;
 
     if (creditFromReturn > 0) {
@@ -1238,11 +1447,13 @@ export function Sales() {
     setReturnInvoiceIds([]);
     setReturnQty({}); setReturnUnitQuantities({});
     setReturnReason({});
+    setReturnDamaged({});
+    setSkipDeliveryDeduction(false);
     setReturnSerials({});
     setReturnRefundMethod('Cash');
     setReturnRefundAccount('');
     chooseTab('returns');
-    toast.success(liveMode ? text('Return saved','ফেরত সংরক্ষিত হয়েছে') : text('Return recorded','ফেরত রাখা হয়েছে'), { description: `${taka(returnAmount)} · ${returnSettlement}` });
+    toast.success(liveMode ? text('Return saved','ফেরত সংরক্ষিত হয়েছে') : text('Return recorded','ফেরত রাখা হয়েছে'), { description: `${taka(effectiveReturnAmount)} · ${returnSettlement}` });
   };
 
   const renderReturnActions = (item: SalesReturn) => (
@@ -1267,7 +1478,7 @@ export function Sales() {
                             onClick={() => { close(); const id=salesReturnCustomerId(item,invoices,availableParties()); if(id)navigate(`/app/parties?id=${encodeURIComponent(id)}&role=Customer`); }}>{sl('Customer ledger')}</ActionMenuItem>
                           <ActionMenuItem icon={CornerUpLeft} onClick={() => {
                             close();setReturnCustomer(item.customer);setReturnInvoiceIds([]);
-                            setReturnQty({});setReturnUnitQuantities({});setReturnReason({});setReturnSerials({});
+                            setReturnQty({});setReturnUnitQuantities({});setReturnReason({});setReturnDamaged({});setSkipDeliveryDeduction(false);setReturnSerials({});
                             chooseTab('return');
                           }}>{sl('Start another return')}</ActionMenuItem>
                           <ActionMenuDivider />
@@ -1311,7 +1522,7 @@ export function Sales() {
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                   className="pl-8"
-                  placeholder={text("Search invoice, customer, phone or product","বিল, ক্রেতা, ফোন বা পণ্য খুঁজুন")}
+                  placeholder={text("Search invoice, customer, phone, product, courier or memo","বিল, ক্রেতা, ফোন, পণ্য, কুরিয়ার বা মেমো খুঁজুন")}
                   aria-label={sl("Search sales")}
                 />
               </div>);
@@ -1356,6 +1567,9 @@ export function Sales() {
     ['return', text('Sales return','বিক্রি ফেরত'), text('Batch return across customer invoices','একসঙ্গে একাধিক বিলের পণ্য ফেরত')],
     ['returns', text('Return history','ফেরতের ইতিহাস'), text('Completed sales returns','আগের ফেরতগুলো')],
     ['credits', text('Customer credit','ক্রেতার অগ্রিম'), text('Payments, settlements and refunds','জমা, হিসাব মেলানো ও ফেরত')],
+    ...(showInstallmentsTab
+      ? ([['installments', text('Installments','কিস্তি'), text('Installment agreements & collections','কিস্তির চুক্তি ও আদায়')]] as Array<[Tab, string, string]>)
+      : []),
     ['drafts', text('Drafts & templates','খসড়া ও নমুনা'), text('Continue or reuse sales','আগের খসড়া থেকে বিক্রি করুন')]
   ];
 
@@ -1402,6 +1616,7 @@ export function Sales() {
               {id === 'sales' && <span className="rounded bg-ink-50 px-1.5 text-[10.5px] text-ink-500">{invoices.length}</span>}
               {id === 'returns' && <span className="rounded bg-ink-50 px-1.5 text-[10.5px] text-ink-500">{returns.length}</span>}
               {id === 'credits' && <span className="rounded bg-ink-50 px-1.5 text-[10.5px] text-ink-500">{credits.filter((credit) => credit.balance > 0).length}</span>}
+              {id === 'installments' && <span className="rounded bg-ink-50 px-1.5 text-[10.5px] text-ink-500">{installmentAgreements.length}</span>}
               {id === 'drafts' && <span className="rounded bg-ink-50 px-1.5 text-[10.5px] text-ink-500">{drafts.length + templates.length}</span>}
             <MotionTabIndicator active={tab === id} /></button>
           ))}
@@ -1430,7 +1645,7 @@ export function Sales() {
                 details={<>
                   {visibleSalesColumns.customer && <p>{sl('Customer')}: {invoice.party} · {invoice.phone ?? text('No phone','ফোন নেই')}</p>}
                   {visibleSalesColumns.items && <p>{sl('Items')}: {invoice.lines.map(line => line.name).join(', ')} · {invoice.items}</p>}
-                  {visibleSalesColumns.profit && <p>{text('Profit','লাভ')}: {!invoiceCostKnown(invoice) ? text('Cost pending','কেনা দাম বাকি') : <>{invoiceProfit(invoice)<0?'−':''}{taka(Math.abs(invoiceProfit(invoice)),Math.abs(invoiceProfit(invoice))%1?2:0)}</>}</p>}
+                  {canViewProfit && visibleSalesColumns.profit && <p>{text('Profit','লাভ')}: {!invoiceCostKnown(invoice) ? text('Cost pending','কেনা দাম বাকি') : <>{invoiceProfit(invoice)<0?'−':''}{taka(Math.abs(invoiceProfit(invoice)),Math.abs(invoiceProfit(invoice))%1?2:0)}</>}</p>}
                   {visibleSalesColumns.paid && <p>{text('Paid','জমা')}: {taka(invoice.paid)}</p>}
                   {visibleSalesColumns.payment && <p>{text('Payment','মাধ্যম')}: {invoice.payments.length > 1 ? text('Multiple','একাধিক মাধ্যম') : text(invoice.method,invoice.method==='Cash'?'ক্যাশ':invoice.method==='Bank'?'ব্যাংক':invoice.method)}</p>}
                   {visibleSalesColumns.invoice && <p>{text('Date','তারিখ')}: {invoice.date} · {invoice.time}</p>}
@@ -1443,7 +1658,7 @@ export function Sales() {
                   {visibleSalesColumns.customer && <TableHead className="h-9 text-xs">{sl('Customer')}</TableHead>}
                   {visibleSalesColumns.items && <TableHead className="h-9 text-xs">{sl('Items')}</TableHead>}
                   {visibleSalesColumns.total && <TableHead className="h-9 text-right text-xs">{text('Total','মোট')}</TableHead>}
-                  {visibleSalesColumns.profit && <TableHead className="h-9 text-right text-xs" title={sl("Invoice total minus cost of goods sold")}>{text('Profit','লাভ')}</TableHead>}
+                  {canViewProfit && visibleSalesColumns.profit && <TableHead className="h-9 text-right text-xs" title={sl("Invoice total minus cost of goods sold")}>{text('Profit','লাভ')}</TableHead>}
                   {visibleSalesColumns.paid && <TableHead className="h-9 text-right text-xs">{text('Paid','জমা')}</TableHead>}
                   {visibleSalesColumns.due && <TableHead className="h-9 text-right text-xs">{text('Due','বাকি')}</TableHead>}
                   {visibleSalesColumns.payment && <TableHead className="h-9 text-xs">{text('Payment','মাধ্যম')}</TableHead>}
@@ -1475,7 +1690,7 @@ export function Sales() {
                       <span data-table-helper="" className="text-[11px] text-ink-400">{text(`${invoice.items} line${invoice.items === 1 ? '' : 's'}`,`${invoice.items}টি পণ্য`)}</span>
                     </TableCell>}
                     {visibleSalesColumns.total && <TableCell className="py-2 text-right font-medium">{taka(invoice.total)}</TableCell>}
-                    {visibleSalesColumns.profit && <TableCell className={`py-2 text-right font-medium ${!invoiceCostKnown(invoice)?'text-warning':invoiceProfit(invoice)<0?'text-danger':'text-success'}`}>
+                    {canViewProfit && visibleSalesColumns.profit && <TableCell className={`py-2 text-right font-medium ${!invoiceCostKnown(invoice)?'text-warning':invoiceProfit(invoice)<0?'text-danger':'text-success'}`}>
                       {!invoiceCostKnown(invoice)?text('Cost pending','কেনা দাম বাকি'):
                         <>{invoiceProfit(invoice)<0?'−':''}{taka(Math.abs(invoiceProfit(invoice)),Math.abs(invoiceProfit(invoice))%1?2:0)}</>}
                     </TableCell>}
@@ -1537,6 +1752,8 @@ export function Sales() {
                     setReturnInvoiceIds([]);
                     setReturnQty({}); setReturnUnitQuantities({});
                     setReturnReason({});
+                    setReturnDamaged({});
+                    setSkipDeliveryDeduction(false);
                     setReturnSerials({});
                   }}
                   options={customerNames}
@@ -1558,6 +1775,8 @@ export function Sales() {
                           setReturnInvoiceIds((ids) => event.target.checked ? [...ids, invoice.id] : ids.filter((id) => id !== invoice.id));
                           setReturnQty({}); setReturnUnitQuantities({});
                           setReturnReason({});
+                          setReturnDamaged({});
+                          setSkipDeliveryDeduction(false);
                           setReturnSerials({});
                         }}
                         className="size-4 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
@@ -1606,9 +1825,29 @@ export function Sales() {
                                   <FormSelect
                                     aria-label={`${text('Return reason','ফেরতের কারণ')} · ${line.name}`}
                                     value={returnReason[line.id] ?? 'Customer return'}
-                                    onChange={(event) => setReturnReason((value) => ({ ...value, [line.id]: event.target.value }))}
+                                    onChange={(event) => {
+                                      const nextReason = event.target.value;
+                                      setReturnReason((value) => ({ ...value, [line.id]: nextReason }));
+                                      if (nextReason === 'Damaged') setReturnDamaged((prev) => ({ ...prev, [line.id]: true }));
+                                    }}
                                     options={salesOptions(language,['Customer return', 'Damaged', 'Wrong item', 'Warranty claim'])}
                                   />
+                                  {!isBundleReturnLine(line) && (
+                                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-600">
+                                      <input
+                                        type="checkbox"
+                                        data-testid="sales-return-damaged-checkbox"
+                                        checked={Boolean(returnDamaged[line.id])}
+                                        onChange={(event) => {
+                                          const checked = event.target.checked;
+                                          setReturnDamaged((prev) => ({ ...prev, [line.id]: checked }));
+                                          if (checked) setReturnReason((prev) => ({ ...prev, [line.id]: 'Damaged' }));
+                                        }}
+                                        className="size-3.5 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
+                                      />
+                                      <span>{text('Damaged / do not restock', 'নষ্ট পণ্য / স্টকে ফেরত নয়')}</span>
+                                    </label>
+                                  )}
                                   {line.bundleSnapshot&&<div className="space-y-2 rounded-lg border border-border p-2" data-testid="bundle-return-components">
                                     <p data-table-helper="" className="text-[11px] font-semibold">{text('Original included products · choose condition','আগের প্যাকেজের পণ্য · অবস্থা বাছুন')}</p>
                                     {line.bundleSnapshot.components.map(part=>{
@@ -1720,7 +1959,7 @@ export function Sales() {
                     </TableBody>
                   </Table>
 
-                  <div className="grid gap-3 border-t border-border bg-ink-50/40 p-3 sm:grid-cols-[minmax(0,1fr)_180px_160px] sm:items-end">
+                  <div className="grid gap-3 border-t border-border bg-ink-50/40 p-3 sm:grid-cols-[minmax(0,1fr)_168px_auto] sm:items-end">
                     <label className="text-[12px] font-medium text-ink">
                       {sl('Settlement')}
                       <FormSelect
@@ -1741,10 +1980,56 @@ export function Sales() {
                     </label>
                     <div className="rounded-lg bg-ink-50 px-3 py-2">
                       <p className="text-[11px] text-ink-400">{sl('Return amount')}</p>
-                      <p className="text-base font-semibold text-ink">{includesBundleReturn&&selectedBundlePlans.some(p=>p.refundEstimate===null)?text('Pending historical price','আগের মূল্য যাচাই বাকি'):taka(returnAmount)}</p>
+                      <p className="text-base font-semibold text-ink">{includesBundleReturn&&selectedBundlePlans.some(p=>p.refundEstimate===null)?text('Pending historical price','আগের মূল্য যাচাই বাকি'):taka(returnSettlementPreview.netReturnAmount)}</p>
                     </div>
-                    <Button data-erp-workflow-action="complete" className="h-12 px-4 text-[15px] font-semibold" disabled={!includesBundleReturn&&returnIssues.length>0} onClick={() => completeReturn(false)}><CornerUpLeft className="size-4" /> {includesBundleReturn?
+                    <Button data-erp-workflow-action="complete" className="h-12 whitespace-nowrap px-4 text-[14px] font-semibold" disabled={!includesBundleReturn&&returnIssues.length>0} onClick={() => completeReturn(false)}><CornerUpLeft className="size-4 shrink-0" /> {includesBundleReturn?
                       text('Preview return only','শুধু ফেরত প্রিভিউ'):sl('Complete return')}</Button>
+                    {!includesBundleReturn && returnAmount > 0 && (
+                      <div
+                        data-testid="sales-return-settlement-preview"
+                        className="space-y-2 rounded-lg border border-border bg-card p-3 text-xs sm:col-span-3"
+                      >
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div>
+                            <p className="text-[11px] text-ink-500">{text('Gross return', 'মোট ফেরত মূল্য')}</p>
+                            <p className="font-semibold text-ink">{taka(returnAmount)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-ink-500">{text('Due reduced (first)', 'বাকি সমন্বয় (প্রথমে)')}</p>
+                            <p className="font-semibold text-teal-700">{taka(returnSettlementPreview.dueReduced)}</p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] text-ink-500">{text('Excess refund / credit', 'অবশিষ্ট ফেরত / জমা')}</p>
+                            <p className="font-semibold text-ink">{taka(returnSettlementPreview.excessRefund)}</p>
+                          </div>
+                          {selectedReturnDeliveryCost > 0 && (
+                            <div>
+                              <p className="text-[11px] text-ink-500">{text('Delivery cost deduction', 'ডেলিভারি খরচ কর্তন')}</p>
+                              <p className={`font-semibold ${returnSettlementPreview.deliveryDeduction > 0 ? 'text-warning' : 'text-ink-500'}`}>
+                                {returnSettlementPreview.deliveryDeduction > 0 ? `−${taka(returnSettlementPreview.deliveryDeduction)}` : taka(0)}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                        {selectedReturnIsFull && selectedReturnDeliveryCost > 0 && (
+                          <label className="flex cursor-pointer items-center gap-2 border-t border-border pt-2 text-[11.5px] text-ink-700">
+                            <input
+                              type="checkbox"
+                              data-testid="sales-return-skip-delivery-deduction"
+                              checked={skipDeliveryDeduction}
+                              onChange={(event) => setSkipDeliveryDeduction(event.target.checked)}
+                              className="size-3.5 rounded border-ink-300 text-teal-600 focus:ring-teal-500"
+                            />
+                            <span>
+                              {text(
+                                `Do not deduct delivery cost (${taka(selectedReturnDeliveryCost)}) — goodwill full refund`,
+                                `ডেলিভারি খরচ (${taka(selectedReturnDeliveryCost)}) বাদ দেবেন না — সম্পূর্ণ ফেরত দিন`,
+                              )}
+                            </span>
+                          </label>
+                        )}
+                      </div>
+                    )}
                     {!includesBundleReturn&&returnIssues.length>0&&<p role="alert" className="text-xs text-danger sm:col-span-3">{text('Check the remaining return quantity and original serials. A historical net refund allocation is required.','অবশিষ্ট ফেরত পরিমাণ ও আগের সিরিয়াল যাচাই করুন। আগের ফেরত মূল্যের তথ্য প্রয়োজন।')}</p>}
                     {!includesBundleReturn&&!liveMode&&<p role="note" className="text-xs text-ink-500 sm:col-span-3">{text('Historical net price only. Sample mode does not post refunds, stock or ledger entries.','শুধু আগের বিক্রির মূল্য। নমুনা মোডে টাকা ফেরত, স্টক বা খাতায় জমা হয় না।')}</p>}
                     {includesBundleReturn&&<p role="note" className="text-xs text-warning sm:col-span-3">
@@ -1926,6 +2211,83 @@ export function Sales() {
           </div>
         )}
 
+        {tab === 'installments' && (
+          <div data-testid="sales-installments-panel" className="space-y-4 p-4">
+            <div className="flex flex-col gap-2 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-[13px] font-medium text-ink">
+                  {text('Installment agreements', 'কিস্তির চুক্তিসমূহ')}
+                  {!settingsState.sections.sales.enableInstallments && (
+                    <span className="ml-2 rounded bg-warning-bg px-1.5 py-0.5 text-[10.5px] text-warning">
+                      {text('New installments OFF in Settings', 'সেটিংসে নতুন কিস্তি বন্ধ')}
+                    </span>
+                  )}
+                </p>
+                <p className="mt-0.5 text-[11px] text-ink-500">
+                  {text(
+                    'Collect installment payments, revise unpaid schedules, settle or reverse receipts, and print branded A4 / 80mm / 58mm agreements.',
+                    'কিস্তির টাকা আদায়, বাকি সময়সূচি পরিবর্তন, সমন্বয় ও ব্র্যান্ডেড A4 / 80mm / 58mm প্রিন্ট করুন।',
+                  )}
+                </p>
+              </div>
+              {settingsState.sections.sales.enableInstallments && (
+                <Button size="sm" onClick={() => navigate('/app/pos')}>
+                  <Plus className="size-4" /> {text('New installment sale', 'নতুন কিস্তি বিক্রি')}
+                </Button>
+              )}
+            </div>
+
+            {installmentAgreements.length === 0 ? (
+              <FeedbackState
+                compact
+                kind="empty"
+                title={text('No installment agreements yet', 'এখনো কোনো কিস্তি চুক্তি নেই')}
+                titleBn="পিওএস থেকে কিস্তিতে বিক্রি করলে চুক্তি ও সময়সূচি এখানে দেখাবে।"
+                action={
+                  settingsState.sections.sales.enableInstallments
+                    ? { label: text('Open POS', 'পিওএস খুলুন'), onClick: () => navigate('/app/pos') }
+                    : undefined
+                }
+              />
+            ) : (
+              <div className="grid gap-4 lg:grid-cols-2">
+                {installmentAgreements.map((agreement) => {
+                  const receipts = listInstallmentReceipts(agreement.id);
+                  const events = listInstallmentLifecycleEvents(agreement.id);
+                  return (
+                    <section key={agreement.id} className="rounded-xl border border-border bg-card p-3.5 shadow-card">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-ink">{agreement.customerName}</p>
+                          <p className="text-xs text-ink-500">
+                            {agreement.invoiceReference} · {agreement.id}
+                          </p>
+                        </div>
+                        <span className="shrink-0 text-sm font-semibold text-ink">
+                          {taka(agreement.totalPaisa / 100)}
+                        </span>
+                      </div>
+                      <InstallmentAgreementPreview
+                        agreement={agreement}
+                        receipts={receipts}
+                        events={events}
+                        onReceive={() => setInstallmentReceiveTarget(agreement)}
+                        onReschedule={() => setInstallmentRescheduleTarget(agreement)}
+                        onReturn={() => setInstallmentAdjustTarget({ agreement, mode: 'Return' })}
+                        onSettle={() => setInstallmentAdjustTarget({ agreement, mode: 'Settlement' })}
+                        onReverseReceipt={(sourceReceiptId) => {
+                          const found = receipts.find((r) => r.id === sourceReceiptId);
+                          if (found) setInstallmentReverseTarget({ agreement, receipt: found });
+                        }}
+                      />
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {tab === 'drafts' && (
           <div className="sales-mobile-drafts grid gap-4 p-4 xl:grid-cols-2">
             <section className="overflow-hidden rounded-xl border border-border">
@@ -2065,11 +2427,78 @@ export function Sales() {
         onApply={applyCustomerCredit}
         onRefund={refundCustomerCredit}
       />
+
+      {installmentReceiveTarget && (
+        <InstallmentReceivePaymentDialog
+          open={!!installmentReceiveTarget}
+          agreement={installmentReceiveTarget}
+          receipts={listInstallmentReceipts(installmentReceiveTarget.id)}
+          events={listInstallmentLifecycleEvents(installmentReceiveTarget.id)}
+          onClose={() => setInstallmentReceiveTarget(null)}
+          onRecorded={() => {
+            setInstallmentTick((n) => n + 1);
+            toast.success(text('Installment payment recorded', 'কিস্তির টাকা জমা হয়েছে'));
+          }}
+        />
+      )}
+      {installmentRescheduleTarget && (
+        <InstallmentRescheduleDialog
+          open={!!installmentRescheduleTarget}
+          agreement={installmentRescheduleTarget}
+          receipts={listInstallmentReceipts(installmentRescheduleTarget.id)}
+          events={listInstallmentLifecycleEvents(installmentRescheduleTarget.id)}
+          onClose={() => setInstallmentRescheduleTarget(null)}
+          onRecorded={() => {
+            setInstallmentTick((n) => n + 1);
+            toast.success(text('Installment schedule updated', 'কিস্তির সময়সূচি আপডেট হয়েছে'));
+          }}
+        />
+      )}
+      {installmentAdjustTarget && (
+        <InstallmentAdjustmentDialog
+          open={!!installmentAdjustTarget}
+          mode={installmentAdjustTarget.mode}
+          agreement={installmentAdjustTarget.agreement}
+          receipts={listInstallmentReceipts(installmentAdjustTarget.agreement.id)}
+          events={listInstallmentLifecycleEvents(installmentAdjustTarget.agreement.id)}
+          onClose={() => setInstallmentAdjustTarget(null)}
+          onRecorded={() => {
+            setInstallmentTick((n) => n + 1);
+            toast.success(text('Installment adjustment saved', 'কিস্তির সমন্বয় সংরক্ষিত হয়েছে'));
+          }}
+        />
+      )}
+      {installmentReverseTarget && (
+        <InstallmentReceiptReversalDialog
+          open={!!installmentReverseTarget}
+          agreement={installmentReverseTarget.agreement}
+          receipt={installmentReverseTarget.receipt}
+          receipts={listInstallmentReceipts(installmentReverseTarget.agreement.id)}
+          events={listInstallmentLifecycleEvents(installmentReverseTarget.agreement.id)}
+          onClose={() => setInstallmentReverseTarget(null)}
+          onRecorded={() => {
+            setInstallmentTick((n) => n + 1);
+            toast.success(text('Installment receipt reversed', 'কিস্তির জমা বাতিল হয়েছে'));
+          }}
+        />
+      )}
+
       <Dialog open={!!returnDetail} onOpenChange={open => !open && setReturnDetail(null)}>
         <DialogContent role="dialog" aria-label={sl('Sales return details')} className="sales-mobile-dialog max-h-[92dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader><DialogTitle>{returnDetail?.id}</DialogTitle><DialogDescription>{sl('Return source preview · no new refund or stock movement.')}</DialogDescription></DialogHeader>
           {returnDetail && <dl className="space-y-2 text-sm">{returnDocument(returnDetail,language).rows.map(([label,value]) => <div key={String(label)} className="flex flex-wrap justify-between gap-2"><dt className="text-ink-500">{label}</dt><dd className="max-w-full break-words text-ink">{value}</dd></div>)}</dl>}
-          <DialogFooter><Button variant="outline" onClick={() => setReturnDetail(null)}>{sl('Close')}</Button><Button onClick={() => returnDetail && printReturn(returnDetail,language)}>{sl('Print return')}</Button></DialogFooter>
+          <DialogFooter className="flex-wrap gap-1.5">
+            <Button variant="outline" onClick={() => setReturnDetail(null)}>{sl('Close')}</Button>
+            <Button variant="outline" size="sm" data-return-print="80 mm" onClick={() => returnDetail && printReturn(returnDetail, language, '80 mm')}>
+              <Printer className="size-3.5" /> 80mm
+            </Button>
+            <Button variant="outline" size="sm" data-return-print="58 mm" onClick={() => returnDetail && printReturn(returnDetail, language, '58 mm')}>
+              <Printer className="size-3.5" /> 58mm
+            </Button>
+            <Button data-return-print="A4" onClick={() => returnDetail && printReturn(returnDetail, language, 'A4')}>
+              <Printer className="size-4" /> {sl('Print return')} (A4)
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -2120,6 +2549,12 @@ export function Sales() {
               {text('Reverses this sales return, restores stock and customer balance, and records an audit event.', 'এই বিক্রি ফেরত বাতিল করা হবে, স্টক ও ক্রেতার হিসাব সমন্বয় হবে এবং অডিট লগে সংরক্ষিত হবে।')}
             </DialogDescription>
           </DialogHeader>
+          <p className="rounded-lg border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200">
+            {text(
+              'Note: If restocked items were already resold or customer credit was already used, the system will flag a stock shortfall or credit deficit audit note.',
+              'নোট: ফেরত নেওয়া পণ্য ইতিমধ্যে পুনরায় বিক্রি হয়ে থাকলে বা ক্রেতার জমা ব্যবহৃত হয়ে থাকলে সিস্টেম স্টক ঘাটতি বা হিসাব ঘাটতি অডিট লগে নথিভুক্ত করবে।',
+            )}
+          </p>
           <div className="space-y-2">
             <label className="block text-xs font-medium text-ink-700" htmlFor="sales-delete-return-reason">
               {text('Reason (optional)', 'কারণ (ঐচ্ছিক)')}

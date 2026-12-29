@@ -39,6 +39,8 @@ export type ReceiptPreviewProps = {
   change?: number;
   dateTime?: string;
   branding?: ReceiptBranding;
+  /** Optional Delivery Man, Delivery Cost mode, Courier, Booking Memo, Delivery Address, and Invoice Note lines. */
+  deliveryNoteLines?: string[];
   /** When true, applies exact printable widths (e.g. 272px for 80mm, 181px for 58mm) for printing. */
   printMode?: boolean;
 };
@@ -122,6 +124,13 @@ export function ReceiptPreview(p: ReceiptPreviewProps) {
         {Boolean(p.change&&p.change>0)&&<div className="flex justify-between"><span>{uiText(language,'Change returned','ফেরত টাকা')}</span><span>{n(p.change??0)}</span></div>}
         {p.due > 0 && <div className="flex justify-between font-medium"><span>{label("Due")}</span><span className="">{n(p.due)}</span></div>}
       </div>
+      {Boolean(p.deliveryNoteLines?.length) && (
+        <div data-receipt-delivery-notes className="mt-2 space-y-0.5 border-t border-dashed border-ink-300 pt-2 text-[10px] text-ink-600">
+          {p.deliveryNoteLines?.map((line, i) => (
+            <p key={i} className="break-words">{line}</p>
+          ))}
+        </div>
+      )}
       <div className="my-3 border-t border-dashed border-ink-300" />
       <p className="font-bn text-center text-[11px]">{p.branding?.footer ?? 'ধন্যবাদ, আবার আসবেন'}</p>
       <p className="mt-1 text-center text-[9.5px] text-ink-400">Powered by HisabIQ · সহজ হিসাব, স্মার্ট ব্যবসা</p>

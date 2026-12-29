@@ -27,6 +27,20 @@ import { AmountInWordsDisplay } from '../AmountInWordsDisplay';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { InstallmentTermsPanel, type InstallmentTerms } from './InstallmentTermsPanel';
+import {
+  computePosDeliveryTotals,
+  shouldShowPosInstallments,
+  type DeliveryCostMode,
+} from '../../utils/salesWorkflowRules';
+
+export interface PosLocalDeliveryDraft {
+  readonly deliveryManPayeeId: string;
+  readonly deliveryManName: string;
+  readonly deliveryManPhone: string;
+  readonly deliveryCost: string;
+  readonly deliveryCostMode: DeliveryCostMode;
+  readonly saveDeliveryManAsPayee: boolean;
+}
 
 type Totals = {
   subtotal: number;
@@ -74,6 +88,9 @@ export type CheckoutPanelProps = {
   keepExcessAsAdvance?: boolean;
   onKeepExcessAsAdvance?: (next: boolean) => void;
   installment?: InstallmentTerms;
+  localDelivery?: PosLocalDeliveryDraft;
+  onLocalDelivery?: (next: PosLocalDeliveryDraft) => void;
+  deliveryPayees?: readonly Party[];
   onQuickAddCustomer?:()=>void;
   /** When embedded inside handheld PosCheckoutSheet / 2-tab checkout view, omit outer card border/shadow. */
   sheetMode?: boolean;
@@ -96,6 +113,14 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   const reducedMotion = useReducedMotion();
   const { state: businessSettings } = useTenantSettings();
   const salesFields = businessSettings.sections.sales;
+  const showInstallmentUi = shouldShowPosInstallments(salesFields.enableInstallments);
+  const showLocalDeliveryUi = salesFields.enableLocalDelivery === true && Boolean(props.localDelivery && props.onLocalDelivery);
+  const deliveryCostNum = parseFloat(props.localDelivery?.deliveryCost ?? '') || 0;
+  const deliveryCalc = computePosDeliveryTotals({
+    basePayable: totals.total,
+    deliveryCost: showLocalDeliveryUi ? deliveryCostNum : 0,
+    deliveryCostMode: props.localDelivery?.deliveryCostMode ?? 'shop_owner',
+  });
   // A new credit customer still needs a phone for the existing due-sale checks.
   const showCustomerPhone = salesFields.customerPhone || (totals.due > 0 && !customer);
   const showGuardian = salesFields.guardian;
@@ -108,7 +133,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   const dueWithoutCustomer = totals.due > 0 && !hasCreditCustomer && totals.total > 0;
   const quick = [500, 1000, 2000, 5000].filter((n) => n >= totals.total * 0.2);
   const [customerDetailsOpen,setCustomerDetailsOpen] = React.useState(false);
+  const [localDeliveryOpen, setLocalDeliveryOpen] = React.useState(false);
   const customerDetailsId=React.useId();
+  const localDeliveryId=React.useId();
 
   const updatePayment = (id: string, patch: Partial<PosPaymentRow>) => {
     props.onPayments((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
@@ -191,7 +218,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
           )}
         </div>
 
-        {props.installment && <AnimatedSegmentedSwitch
+        {showInstallmentUi && props.installment && <AnimatedSegmentedSwitch
           label={text('Sale type','বিক্রির ধরন')}
           value={props.installment.mode}
           onChange={(mode) => props.installment?.onModeChange(mode)}
@@ -275,6 +302,160 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
             )}
           </AnimatePresence>
         </section>
+
+        {showLocalDeliveryUi && props.localDelivery && props.onLocalDelivery && (
+          <section data-testid="pos-local-delivery-section" className="rounded-lg border border-border bg-ink-50/50">
+            <button
+              type="button"
+              data-testid="pos-local-delivery-toggle"
+              aria-expanded={localDeliveryOpen}
+              aria-controls={localDeliveryId}
+              onClick={() => setLocalDeliveryOpen((open) => !open)}
+              className="hisabiq-pos-pressable flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-baseline gap-x-1.5 text-[12px] font-semibold leading-tight text-ink">
+                  <span>{text('Local delivery', 'লোকাল ডেলিভারি')}</span>
+                  {showHelper && <span className="font-bn text-[11px] font-normal text-ink-500">ডেলিভারি ম্যান ও খরচ</span>}
+                </span>
+                {!localDeliveryOpen && (
+                  <span className="mt-0.5 block truncate text-[11px] text-ink-500">
+                    {props.localDelivery.deliveryManName.trim() || deliveryCostNum > 0
+                      ? [
+                          props.localDelivery.deliveryManName.trim(),
+                          deliveryCostNum > 0 ? taka(deliveryCostNum) : '',
+                        ].filter(Boolean).join(' · ')
+                      : text('Delivery man & cost (optional)', 'ডেলিভারি ম্যান ও খরচ (ঐচ্ছিক)')}
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                aria-hidden="true"
+                className={'size-4 shrink-0 text-ink-500 transition-transform duration-200 motion-reduce:transition-none ' + (localDeliveryOpen ? 'rotate-180' : '')}
+              />
+            </button>
+            <AnimatePresence initial={false}>
+              {localDeliveryOpen && (
+                <motion.div
+                  id={localDeliveryId}
+                  key="local-delivery-fields"
+                  initial={reducedMotion ? false : { opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={reducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                  transition={{ duration: reducedMotion ? 0 : sababDuration.normal, ease: sababEase.out }}
+                  className="overflow-hidden border-t border-border"
+                >
+                  <div className="space-y-2 px-2.5 pb-2.5 pt-2">
+                    <FormSelect
+                      aria-label={text('Saved delivery man (Payee)', 'সংরক্ষিত ডেলিভারি ম্যান (পেয়ি)')}
+                      value={props.localDelivery.deliveryManPayeeId}
+                      onChange={(event) => {
+                        const payeeId = event.target.value;
+                        const found = (props.deliveryPayees ?? []).find((p) => p.id === payeeId);
+                        props.onLocalDelivery?.({
+                          ...props.localDelivery!,
+                          deliveryManPayeeId: payeeId,
+                          deliveryManName: found ? found.name : props.localDelivery!.deliveryManName,
+                          deliveryManPhone: found ? found.phone : props.localDelivery!.deliveryManPhone,
+                          saveDeliveryManAsPayee: false,
+                        });
+                      }}
+                      options={[
+                        { value: '', label: text('Walk-in delivery man (enter below)', 'ওয়াক-ইন ডেলিভারি ম্যান (নিচে লিখুন)') },
+                        ...(props.deliveryPayees ?? []).map((p) => ({
+                          value: p.id,
+                          label: p.phone ? `${p.name} · ${p.phone}` : p.name,
+                        })),
+                      ]}
+                    />
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <Input
+                        value={props.localDelivery.deliveryManName}
+                        onChange={(event) =>
+                          props.onLocalDelivery?.({
+                            ...props.localDelivery!,
+                            deliveryManPayeeId: '',
+                            deliveryManName: event.target.value,
+                          })
+                        }
+                        placeholder={text('Delivery man name', 'ডেলিভারি ম্যানের নাম')}
+                        aria-label={text('Delivery man name', 'ডেলিভারি ম্যানের নাম')}
+                        className="h-9"
+                      />
+                      <Input
+                        value={props.localDelivery.deliveryManPhone}
+                        onChange={(event) =>
+                          props.onLocalDelivery?.({
+                            ...props.localDelivery!,
+                            deliveryManPhone: event.target.value,
+                          })
+                        }
+                        placeholder={text('Delivery man phone', 'ডেলিভারি ম্যানের ফোন')}
+                        aria-label={text('Delivery man phone', 'ডেলিভারি ম্যানের ফোন')}
+                        className="h-9"
+                      />
+                    </div>
+                    {!props.localDelivery.deliveryManPayeeId && props.localDelivery.deliveryManName.trim() && (
+                      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-600">
+                        <input
+                          type="checkbox"
+                          className="size-3.5 rounded border-ink-300 accent-teal-700"
+                          checked={props.localDelivery.saveDeliveryManAsPayee}
+                          onChange={(event) =>
+                            props.onLocalDelivery?.({
+                              ...props.localDelivery!,
+                              saveDeliveryManAsPayee: event.target.checked,
+                            })
+                          }
+                        />
+                        <span>{text('+ Save as Payee (creates no payable)', '+ পেয়ি হিসেবে সংরক্ষণ করুন (বাকি তৈরি হবে না)')}</span>
+                      </label>
+                    )}
+                    <div className="grid gap-2 sm:grid-cols-[96px_minmax(0,1fr)]">
+                      <NumericInput
+                        aria-label={text('Delivery cost', 'ডেলিভারি খরচ')}
+                        value={props.localDelivery.deliveryCost}
+                        onChange={(event) =>
+                          props.onLocalDelivery?.({
+                            ...props.localDelivery!,
+                            deliveryCost: event.target.value,
+                          })
+                        }
+                        placeholder="৳ 0"
+                        inputMode="decimal"
+                        className="h-9 rounded-md border border-border px-2 text-right text-sm focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                      />
+                      <FormSelect
+                        aria-label={text('Delivery cost mode', 'ডেলিভারি খরচের ধরন')}
+                        value={props.localDelivery.deliveryCostMode}
+                        onChange={(event) =>
+                          props.onLocalDelivery?.({
+                            ...props.localDelivery!,
+                            deliveryCostMode: event.target.value as DeliveryCostMode,
+                          })
+                        }
+                        options={[
+                          { value: 'shop_owner', label: text('Shop Owner (Expense)', 'দোকান বহন (খরচ)') },
+                          { value: 'customer_add', label: text('Customer (+Invoice)', 'ক্রেতা (+বিলে যুক্ত)') },
+                          { value: 'customer_direct', label: text('Customer (Direct)', 'ক্রেতা (সরাসরি)') },
+                        ]}
+                      />
+                    </div>
+                    {deliveryCostNum > 0 && (
+                      <p className="text-[11px] text-ink-500">
+                        {props.localDelivery.deliveryCostMode === 'shop_owner'
+                          ? text(`Auto-posts ${taka(deliveryCalc.shopCashExpense)} Cash Expense; Customer invoice unchanged.`, `স্বয়ংক্রিয়ভাবে ${taka(deliveryCalc.shopCashExpense)} নগদ খরচ হবে; ক্রেতার বিল অপরিবর্তিত।`)
+                          : props.localDelivery.deliveryCostMode === 'customer_add'
+                            ? text(`Adds ${taka(deliveryCalc.addedToInvoice)} to Customer Invoice (separate from product COGS).`, `ক্রেতার বিলে ${taka(deliveryCalc.addedToInvoice)} যোগ হবে (পণ্যের খরচ থেকে আলাদা)।`)
+                            : text(`Prints "${taka(deliveryCalc.directMemoAmount)} (Customer Collect — Direct)" memo only; zero Cash/Due impact.`, `বিলে শুধু "${taka(deliveryCalc.directMemoAmount)} (ক্রেতা সরাসরি)" লেখা থাকবে; ক্যাশ/বাকিতে প্রভাব নেই।`)}
+                      </p>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </section>
+        )}
       </div>
 
       <div className="space-y-1 px-2.5 py-1.5">
@@ -304,6 +485,9 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         </div>
         {totals.discountAmt > 0 && <Row muted label={word("discountApplied")} value={`−${taka(totals.discountAmt, totals.discountAmt % 1 ? 2 : 0)}`} />}
         <Row muted label={language === "Bangla" ? (totals.roundingLabel ? "রাউন্ডিং" : word("rounding")) : (totals.roundingLabel || word("rounding"))} value={`${totals.rounding >= 0 ? '+' : '−'}৳${formatNumber(Math.abs(totals.rounding), totals.rounding % 1 ? 2 : 0)}`} />
+        {showLocalDeliveryUi && deliveryCalc.addedToInvoice > 0 && (
+          <Row muted label={text('Delivery charge', 'ডেলিভারি চার্জ')} value={`+${taka(deliveryCalc.addedToInvoice)}`} />
+        )}
       </div>
 
       <div data-pos-payable className="border-y border-primary/20 bg-primary/[0.08] px-3 py-2.5 text-ink">
@@ -316,7 +500,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         <AmountInWordsDisplay amount={totals.total} variant="plain" language={language} label={text('In words','কথায়')} />
       </div>
 
-      {props.installment?.mode==='Installment' && <div className="px-2.5 pt-2">
+      {showInstallmentUi && props.installment?.mode==='Installment' && <div className="px-2.5 pt-2">
         <InstallmentTermsPanel terms={props.installment}
           invoiceTotalPaisa={Math.round(totals.total*100)}
           paidPaisa={Math.round(totals.paidNum*100)}/>

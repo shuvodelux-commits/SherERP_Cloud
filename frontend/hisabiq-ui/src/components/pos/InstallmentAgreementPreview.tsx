@@ -10,11 +10,10 @@ import {useUiCopy} from '../../i18n/useUiCopy';
 import type {InstallmentPaymentPreviewEvent} from '../../installments/collections';
 import {projectInstallmentLifecycle,type InstallmentLifecycleEvent} from '../../installments/lifecycle';
 import {returnEligibility} from '../../installments/historicalLines';
-import {renderInstallmentLifecyclePrint} from '../../installments/printLifecycle';
-import {printHtmlDocument} from '../../printing/printDocument';
-import type {PreviewInstallmentAgreement} from '../../data/installmentPreviewStore';
+import { buildInstallmentReceiptProps } from '../../utils/salesWorkflowRules';
+import type { PreviewInstallmentAgreement } from '../../data/installmentPreviewStore';
 
-/** Source-derived read-only preview; receipt allocations never write to real ledger. */
+/** Source-derived installment schedule card with branded A4 / 80mm / 58mm print parity. */
 export function InstallmentAgreementPreview({agreement,receipts=[],events=[],onReceive,onReschedule,onReturn,onSettle,onReverseReceipt}:{
  agreement:PreviewInstallmentAgreement;receipts?:readonly InstallmentPaymentPreviewEvent[];
  events?:readonly InstallmentLifecycleEvent[];
@@ -26,11 +25,19 @@ export function InstallmentAgreementPreview({agreement,receipts=[],events=[],onR
  const eligibility=returnEligibility(agreement);
  const reversedIds=new Set(events.filter(e=>e.type==='receipt-reversal')
   .map(e=>(e as Extract<InstallmentLifecycleEvent,{type:'receipt-reversal'}>).sourceReceiptId));
- const printPreview=()=>{
-  const html=renderInstallmentLifecyclePrint(agreement,receipts,events,businessToday());
-  void printHtmlDocument(html,{paper:'A4',lang:'en'}).then(ok=>{
-   if(!ok)toast.error(text('Could not open the print dialog. Try again.','প্রিন্ট ডায়ালগ খোলা যায়নি। আবার চেষ্টা করুন।'));
-  });
+ const printAgreement=(paperOverride?: 'A4' | '80 mm' | '58 mm')=>{
+  void import('../brand/printReceipt')
+   .then(({ printReceipt }) => {
+    const ok = printReceipt(
+     buildInstallmentReceiptProps(agreement, receipts, events, language),
+     undefined,
+     { paperOverride },
+    );
+    if (!ok) toast.error(text('Could not open the print dialog. Try again.','প্রিন্ট ডায়ালগ খোলা যায়নি। আবার চেষ্টা করুন।'));
+   })
+   .catch(() => {
+    toast.error(text('Could not open the print dialog. Try again.','প্রিন্ট ডায়ালগ খোলা যায়নি। আবার চেষ্টা করুন।'));
+   });
  };
  return <div className="mt-3 space-y-2">
    <details className="overflow-hidden rounded-xl border border-border bg-card">
@@ -122,8 +129,14 @@ export function InstallmentAgreementPreview({agreement,receipts=[],events=[],onR
        <Button size="sm" variant="outline" onClick={onSettle} className="flex-1">
          {text('Settlement','সমন্বয়')}
        </Button>}
-     <Button size="sm" variant="outline" onClick={printPreview} className="flex-1">
-       <Printer className="size-3.5"/>{text('Print preview','প্রিভিউ প্রিন্ট')}
+     <Button size="sm" variant="outline" data-installment-print="A4" onClick={()=>printAgreement('A4')} className="flex-1">
+       <Printer className="size-3.5"/>{text('Print A4','প্রিন্ট A4')}
+     </Button>
+     <Button size="sm" variant="outline" data-installment-print="80 mm" onClick={()=>printAgreement('80 mm')}>
+       80mm
+     </Button>
+     <Button size="sm" variant="outline" data-installment-print="58 mm" onClick={()=>printAgreement('58 mm')}>
+       58mm
      </Button>
    </div>
    {onReturn&&!eligibility.eligible&&<p className="text-[11px] text-ink-500">

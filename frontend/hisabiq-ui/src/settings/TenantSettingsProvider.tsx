@@ -143,6 +143,18 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   if (typeof live.autoSaveCustomers === 'boolean') {
     next.sections.sales.autoSaveCustomers = live.autoSaveCustomers;
   }
+  if (typeof live.enableInstallments === 'boolean') {
+    next.sections.sales.enableInstallments = live.enableInstallments;
+  }
+  if (typeof live.enableLocalDelivery === 'boolean') {
+    next.sections.sales.enableLocalDelivery = live.enableLocalDelivery;
+  }
+  if (typeof live.enableCourierBookingMemo === 'boolean') {
+    next.sections.sales.enableCourierBookingMemo = live.enableCourierBookingMemo;
+  }
+  if (typeof live.enableDeliveryAddressNote === 'boolean') {
+    next.sections.sales.enableDeliveryAddressNote = live.enableDeliveryAddressNote;
+  }
   if (typeof live.lowStockThreshold === 'number' && Number.isFinite(live.lowStockThreshold)) {
     next.sections.products.lowStock = live.lowStockThreshold > 0;
   }

@@ -1,0 +1,154 @@
+{
+  "generatedAt": "2026-12-29T06:29:17.820Z",
+  "assertions": [
+    {
+      "name": "Settings -> Sales renders all 4 feature toggles",
+      "ok": true,
+      "detail": "found=4"
+    },
+    {
+      "name": "All 4 Settings -> Sales toggles default OFF",
+      "ok": true,
+      "detail": "checked=0"
+    },
+    {
+      "name": "POS hides Local Delivery panel when toggle OFF",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "POS hides Installment checkout switch when toggle OFF",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Enabled & saved all 4 Settings -> Sales toggles",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "POS shows Local Delivery section when toggle ON",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "POS shows Installment toggle when enabled",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "POS Total Payable includes +৳150 delivery charge in customer_add mode",
+      "ok": true,
+      "detail": "Total payable · মোট ৳510 In words Five hundred ten taka only পাঁচশত দশ টাকা মাত্র"
+    },
+    {
+      "name": "Completed Sale dialog shows Pre-Print Courier/Delivery Note panel",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Completed Sale receipt preview live-updates with Courier, Booking Memo & Total ৳510.00",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Sales page shows Installments tab when enabled",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Sales Installments tab panel renders cleanly",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Invoice Detail dialog renders Delivery/Courier Note card",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Return Builder renders live Due-first settlement preview",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Return Builder renders per-line Damaged/Do-not-restock checkbox",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "Zero runtime pageerror exceptions",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "overflowChecks": [
+    {
+      "label": "settings-sales-1440-light",
+      "scrollWidth": 1425,
+      "innerWidth": 1440,
+      "overflow": -15
+    },
+    {
+      "label": "pos-defaults-off-1440-light",
+      "scrollWidth": 1425,
+      "innerWidth": 1440,
+      "overflow": -15
+    },
+    {
+      "label": "pos-delivery-on-1440-light",
+      "scrollWidth": 1425,
+      "innerWidth": 1440,
+      "overflow": -15
+    },
+    {
+      "label": "pos-delivery-on-1024-light",
+      "scrollWidth": 1009,
+      "innerWidth": 1024,
+      "overflow": -15
+    },
+    {
+      "label": "pos-delivery-on-768-light",
+      "scrollWidth": 753,
+      "innerWidth": 768,
+      "overflow": -15
+    },
+    {
+      "label": "pos-delivery-on-390-light",
+      "scrollWidth": 375,
+      "innerWidth": 390,
+      "overflow": -15
+    },
+    {
+      "label": "pos-delivery-on-320-light",
+      "scrollWidth": 305,
+      "innerWidth": 320,
+      "overflow": -15
+    },
+    {
+      "label": "pos-delivery-on-390-dark",
+      "scrollWidth": 375,
+      "innerWidth": 390,
+      "overflow": -15
+    },
+    {
+      "label": "sales-installments-1440-light",
+      "scrollWidth": 1425,
+      "innerWidth": 1440,
+      "overflow": -15
+    },
+    {
+      "label": "sales-return-builder-1440-light",
+      "scrollWidth": 1425,
+      "innerWidth": 1440,
+      "overflow": -15
+    },
+    {
+      "label": "sales-return-builder-390-light",
+      "scrollWidth": 375,
+      "innerWidth": 390,
+      "overflow": -15
+    }
+  ],
+  "pageErrors": []
+}

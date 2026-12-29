@@ -1186,6 +1186,19 @@ export function SettingsPageContent({
                           </span>
                         </label>
                       </div>
+                      <div data-settings-sales-features className="border-t border-ink-100 pt-4">
+                        <p className="mb-3 text-xs font-medium text-ink-600">
+                          Optional sales &amp; delivery features
+                          <span lang="bn" className="ml-2 font-bn font-normal text-ink-400">ঐচ্ছিক বিক্রি ও ডেলিভারি সুবিধা</span>
+                        </p>
+                        <Fields
+                          fields={(settingsFields.sales ?? []).filter(field =>
+                            ["enableInstallments", "enableLocalDelivery", "enableCourierBookingMemo", "enableDeliveryAddressNote"].includes(field.key)
+                          )}
+                          value={draft} onChange={setDraft} disabled={!editable}
+                          language={personal.language} onReading={setReadingLogo}
+                        />
+                      </div>
                       <div className="border-t border-ink-100 pt-4">
                         <p className="mb-3 text-xs font-medium text-ink-600">
                           Checkout fields & rounding

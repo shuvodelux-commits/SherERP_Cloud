@@ -90,11 +90,16 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
     payments: p.payments,
     discount: p.discount || 0,
     rounding: p.rounding || 0,
+    deliveryCharge: Math.max(
+      0,
+      Math.round(((p.total || 0) - (p.lines.reduce((s, l) => s + (Number(l.total) || 0), 0) - (p.discount || 0) + (p.rounding || 0))) * 100) / 100,
+    ),
     paid: p.paid || 0,
     change: p.change || 0,
     termsText: d.terms || "",
     noteText: d.note || "",
     messageText: d.message || "",
+    deliveryNoteLines: p.deliveryNoteLines,
     lines: p.lines.map((l, idx) => {
       const warrantyText = l.warranty
         ? `${l.warranty.duration} ${l.warranty.durationUnit} · ${l.warranty.type}${l.warranty.terms ? ` · ${l.warranty.terms}` : ""}`

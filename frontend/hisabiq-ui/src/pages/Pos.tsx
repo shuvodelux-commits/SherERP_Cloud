@@ -9,10 +9,11 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Ban, CheckCircle2, Copy, CornerUpLeft, FileClock, FileText, Keyboard, MessageSquare, Pencil, Printer, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { Input } from '../components/Input';
 import { useActionFeedback } from '../hooks/useActionFeedback';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '../components/Dialog';
 import { CartTable } from '../components/pos/CartTable';
-import { CheckoutPanel } from '../components/pos/CheckoutPanel';
+import { CheckoutPanel, type PosLocalDeliveryDraft } from '../components/pos/CheckoutPanel';
 import { PosCheckoutSheet } from '../components/pos/PosCheckoutSheet';
 import { TransactionReviewDialog } from '../components/TransactionReviewDialog';
 import { DraftsMenu } from '../components/pos/DraftsMenu';
@@ -73,9 +74,16 @@ import {
   notifySherErpSaleCompleted,
   persistSherErpPosSale,
   persistSherErpProductCreate,
+  persistSherErpSaleDeliveryNote,
   persistSherErpSaleUpdate,
   type SherErpDuplicatePhoneMatch,
 } from '../integration/shererp-live-store';
+import {
+  buildDeliveryPrintNotes,
+  computePosDeliveryTotals,
+  shouldShowPosInstallments,
+  type SaleDeliveryInfo,
+} from '../utils/salesWorkflowRules';
 import {
   buildPosAutoDraftKey,
   clearPosAutoDraft,
@@ -101,8 +109,18 @@ import type { PartyWorkspaceContext } from '../utils/partyNavigation';
 let previewInvoiceCounter = 241;
 const reservePreviewInvoiceNumber = () => ++previewInvoiceCounter;
 
+const emptyLocalDeliveryDraft = (): PosLocalDeliveryDraft => ({
+  deliveryManPayeeId: '',
+  deliveryManName: '',
+  deliveryManPhone: '',
+  deliveryCost: '',
+  deliveryCostMode: 'shop_owner',
+  saveDeliveryManAsPayee: false,
+});
+
 type CompletedSale = {
   invoice: string;
+  dateTime?: string;
   customer?: string;
   customerPhone?: string;
   guardianName?: string;
@@ -118,6 +136,8 @@ type CompletedSale = {
   method: string;
   payments:ReceiptPayment[];
   change:number;
+  deliveryInfo?: SaleDeliveryInfo;
+  deliveryNoteLines?: string[];
 };
 
 const getQuickItems = (catalog: readonly import('../types/erp').Product[]) =>
@@ -299,8 +319,41 @@ export function Pos() {
   } | null>(null);
   const [autoDraftRestored, setAutoDraftRestored] = useState(false);
   const autoDraftInitRef = useRef(false);
-  const installmentTotalPaisa=Math.round(cart.totals.total*100);
-  const installmentDownPaisa=Math.round(cart.totals.paidNum*100);
+  const [localDelivery, setLocalDelivery] = useState<PosLocalDeliveryDraft>(emptyLocalDeliveryDraft);
+  const [prePrintCourierName, setPrePrintCourierName] = useState('');
+  const [prePrintBookingMemoNo, setPrePrintBookingMemoNo] = useState('');
+  const [prePrintDeliveryAddress, setPrePrintDeliveryAddress] = useState('');
+  const [prePrintInvoiceNote, setPrePrintInvoiceNote] = useState('');
+  const [prePrintSaving, setPrePrintSaving] = useState(false);
+
+  const salesFeatureFlags = settingsState.sections.sales;
+  const installmentsAllowedInPos = shouldShowPosInstallments(salesFeatureFlags.enableInstallments);
+  const localDeliveryEnabled = salesFeatureFlags.enableLocalDelivery === true;
+  const prePrintCourierEnabled = salesFeatureFlags.enableCourierBookingMemo === true;
+  const prePrintAddressNoteEnabled = salesFeatureFlags.enableDeliveryAddressNote === true;
+  const deliveryCostNum = localDeliveryEnabled ? (parseFloat(localDelivery.deliveryCost) || 0) : 0;
+  const deliveryTotals = computePosDeliveryTotals({
+    basePayable: cart.totals.total,
+    deliveryCost: deliveryCostNum,
+    deliveryCostMode: localDelivery.deliveryCostMode,
+  });
+  const effectivePosTotals = deliveryTotals.addedToInvoice > 0
+    ? {
+        ...cart.totals,
+        total: deliveryTotals.invoiceTotal,
+        due: Math.max(0, Math.round((deliveryTotals.invoiceTotal - cart.totals.paidNum) * 100) / 100),
+        change: Math.max(0, Math.round((cart.totals.paidNum - deliveryTotals.invoiceTotal) * 100) / 100),
+      }
+    : cart.totals;
+
+  useEffect(() => {
+    if (!installmentsAllowedInPos && installmentMode === 'Installment') {
+      setInstallmentMode('Regular');
+    }
+  }, [installmentsAllowedInPos, installmentMode]);
+
+  const installmentTotalPaisa=Math.round(effectivePosTotals.total*100);
+  const installmentDownPaisa=Math.round(effectivePosTotals.paidNum*100);
   const installmentRemainingPaisa=Math.max(0,installmentTotalPaisa-installmentDownPaisa);
   const scheduleHasManualEdits=installmentRows.some(row=>row.editedAmount||row.editedDate);
   useEffect(()=>{
@@ -810,12 +863,32 @@ export function Pos() {
       discount: t.discountAmt,
       rounding: t.rounding,
       branding: { ...settingsState.sections.business, showLogo: settingsState.sections.invoices.showLogo, footer: settingsState.sections.invoices.footer, design:structuredClone(settingsState.sections.invoices.design) },
-      total: t.total,
-      paid: Math.min(t.paidNum, t.total),
-      due: t.due,
+      total: effectivePosTotals.total,
+      paid: Math.min(effectivePosTotals.paidNum, effectivePosTotals.total),
+      due: effectivePosTotals.due,
       method: activePayments.length > 1 ? 'Multiple' : activePayments[0]?.method ?? 'Cash',
       payments:activePayments.map(row=>({id:row.id,method:row.method,account:row.account,amount:Number(row.amount)})),
-      change:t.change
+      change:effectivePosTotals.change,
+      ...(localDeliveryEnabled && (localDelivery.deliveryManName.trim() || localDelivery.deliveryManPhone.trim() || deliveryCostNum > 0)
+        ? {
+            deliveryInfo: {
+              deliveryManPayeeId: localDelivery.deliveryManPayeeId || undefined,
+              deliveryManName: localDelivery.deliveryManName.trim() || undefined,
+              deliveryManPhone: localDelivery.deliveryManPhone.trim() || undefined,
+              deliveryCost: deliveryCostNum > 0 ? deliveryCostNum : undefined,
+              deliveryCostMode: localDelivery.deliveryCostMode,
+            },
+            deliveryNoteLines: buildDeliveryPrintNotes(
+              {
+                deliveryManName: localDelivery.deliveryManName.trim() || undefined,
+                deliveryManPhone: localDelivery.deliveryManPhone.trim() || undefined,
+                deliveryCost: deliveryCostNum > 0 ? deliveryCostNum : undefined,
+                deliveryCostMode: localDelivery.deliveryCostMode,
+              },
+              personal.language,
+            ),
+          }
+        : {}),
     };
     const checkoutDurationMs = checkoutStartedAtRef.current !== null
       ? Math.max(0, Date.now() - checkoutStartedAtRef.current)
@@ -831,9 +904,21 @@ export function Pos() {
         customerId: cart.customer?.id,
         linkExistingPartyId: overrideOpts?.linkExistingPartyId,
         allowDuplicatePhone: overrideOpts?.allowDuplicatePhone,
-        keepExcessAsAdvance: keepExcessAsAdvance && t.change > 0,
-        tendered: t.paidNum,
+        keepExcessAsAdvance: keepExcessAsAdvance && effectivePosTotals.change > 0,
+        tendered: effectivePosTotals.paidNum,
         requireCustomerForDue: true,
+        ...(localDeliveryEnabled && (localDelivery.deliveryManName.trim() || localDelivery.deliveryManPhone.trim() || deliveryCostNum > 0)
+          ? {
+              delivery: {
+                deliveryManPayeeId: localDelivery.deliveryManPayeeId || undefined,
+                deliveryManName: localDelivery.deliveryManName.trim() || undefined,
+                deliveryManPhone: localDelivery.deliveryManPhone.trim() || undefined,
+                deliveryCost: deliveryCostNum > 0 ? deliveryCostNum : 0,
+                deliveryCostMode: localDelivery.deliveryCostMode,
+                saveDeliveryManAsPayee: localDelivery.saveDeliveryManAsPayee,
+              },
+            }
+          : {}),
       };
       const res = editing && activeEditInvoiceNo
         ? await persistSherErpSaleUpdate(activeEditInvoiceNo, livePayload)
@@ -857,6 +942,10 @@ export function Pos() {
       trackUxEvent('pos_checkout_completed', checkoutUxPayload);
       triggerCompleteSuccess();
       setCompletedCustomerId(res.data?.customerId || cart.customer?.id);
+      setPrePrintCourierName('');
+      setPrePrintBookingMemoNo('');
+      setPrePrintDeliveryAddress(completedPayload.customerAddress || '');
+      setPrePrintInvoiceNote('');
       setReceiptSmsOpen(false);
       setCompleted({ ...completedPayload, invoice: authoritativeInvoice });
       return;
@@ -866,6 +955,10 @@ export function Pos() {
     notifySherErpSaleCompleted({ ...completedPayload, customerId: cart.customer?.id });
     triggerCompleteSuccess();
     setCompletedCustomerId(cart.customer?.id);
+    setPrePrintCourierName('');
+    setPrePrintBookingMemoNo('');
+    setPrePrintDeliveryAddress(completedPayload.customerAddress || '');
+    setPrePrintInvoiceNote('');
     setReceiptSmsOpen(false);
     setCompleted(completedPayload);
   };
@@ -1192,12 +1285,13 @@ export function Pos() {
     if(installmentHistoryOpen&&historySelected)setHistoryLifecycle(source);
     else setCompletedLifecycle(source);
   };
+  const deliveryPayees = availableParties().filter((p) => p.roles.includes('Payee') && p.status !== 'Inactive');
   const checkoutSharedProps = {
     invoice,
     dateLabel: editing && sourceInvoice
       ? (expenseDateIso(sourceInvoice.date) ? datePickerDayLabel(personal.language, expenseDateIso(sourceInvoice.date)) : sourceInvoice.date)
       : datePickerDayLabel(personal.language, businessToday()),
-    totals: cart.totals,
+    totals: effectivePosTotals,
     customer: cart.customer,
     onCustomer: cart.setCustomer,
     customerDetails: cart.customerDetails,
@@ -1208,6 +1302,27 @@ export function Pos() {
     onDiscountMode: cart.setDiscountMode,
     payments: cart.payments,
     onPayments: cart.setPayments,
+    installment: installmentsAllowedInPos
+      ? {
+          mode: installmentMode,
+          onModeChange: setInstallmentMode,
+          count: installmentCount,
+          onCountChange: (nextCount: number) => {
+            setInstallmentCount(nextCount);
+            setInstallmentRows([]);
+          },
+          firstDueDate: firstInstallmentDue,
+          onFirstDueDateChange: (nextDate: string) => {
+            setFirstInstallmentDue(nextDate);
+            setInstallmentRows([]);
+          },
+          schedule: installmentRows,
+          onEditSchedule: () => setInstallmentBreakdownOpen(true),
+        }
+      : undefined,
+    localDelivery,
+    onLocalDelivery: setLocalDelivery,
+    deliveryPayees,
     onComplete: beginReview,
     onSaveDraft: holdCurrent,
     draftFeedbackState,
@@ -1224,6 +1339,7 @@ export function Pos() {
     onClear: () => {
       cart.reset();
       setKeepExcessAsAdvance(false);
+      setLocalDelivery(emptyLocalDeliveryDraft());
       setAutoDraftRestored(false);
       if (typeof window !== 'undefined') clearPosAutoDraft(window.localStorage, autoDraftKey);
       setInstallmentMode('Regular');
@@ -1630,6 +1746,96 @@ export function Pos() {
               </ScaledDocumentPreview>
             )}
           </div>
+          {completed && (prePrintCourierEnabled || prePrintAddressNoteEnabled) && (
+            <div data-testid="pos-preprint-delivery-note" className="space-y-2 rounded-lg border border-border bg-ink-50/60 p-3">
+              <p className="text-xs font-semibold text-ink">
+                {text('Courier / Delivery Note (before print)', 'কুরিয়ার / ডেলিভারি নোট (প্রিন্টের আগে)')}
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {prePrintCourierEnabled && (
+                  <>
+                    <Input
+                      value={prePrintCourierName}
+                      onChange={(e) => setPrePrintCourierName(e.target.value)}
+                      placeholder={text('Courier name', 'কুরিয়ারের নাম')}
+                      aria-label={text('Courier name', 'কুরিয়ারের নাম')}
+                      className="h-8 bg-card text-xs"
+                    />
+                    <Input
+                      value={prePrintBookingMemoNo}
+                      onChange={(e) => setPrePrintBookingMemoNo(e.target.value)}
+                      placeholder={text('Booking memo no', 'বুকিং মেমো নম্বর')}
+                      aria-label={text('Booking memo no', 'বুকিং মেমো নম্বর')}
+                      className="h-8 bg-card text-xs"
+                    />
+                  </>
+                )}
+                {prePrintAddressNoteEnabled && (
+                  <>
+                    <Input
+                      value={prePrintDeliveryAddress}
+                      onChange={(e) => setPrePrintDeliveryAddress(e.target.value)}
+                      placeholder={text('Delivery address', 'ডেলিভারি ঠিকানা')}
+                      aria-label={text('Delivery address', 'ডেলিভারি ঠিকানা')}
+                      className="h-8 bg-card text-xs"
+                    />
+                    <Input
+                      value={prePrintInvoiceNote}
+                      onChange={(e) => setPrePrintInvoiceNote(e.target.value)}
+                      placeholder={text('Invoice note', 'ইনভয়েস নোট')}
+                      aria-label={text('Invoice note', 'ইনভয়েস নোট')}
+                      className="h-8 bg-card text-xs"
+                    />
+                  </>
+                )}
+              </div>
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="pos-preprint-save-btn"
+                  disabled={prePrintSaving}
+                  onClick={async () => {
+                    if (!completed) return;
+                    let nextDelivery: SaleDeliveryInfo = {
+                      ...(completed.deliveryInfo ?? {}),
+                      courierName: prePrintCourierName.trim() || undefined,
+                      bookingMemoNo: prePrintBookingMemoNo.trim() || undefined,
+                      deliveryAddress: prePrintDeliveryAddress.trim() || undefined,
+                      invoiceNote: prePrintInvoiceNote.trim() || undefined,
+                    };
+                    if (isSherErpLiveModeActive()) {
+                      setPrePrintSaving(true);
+                      const res = await persistSherErpSaleDeliveryNote({
+                        invoiceId: completed.invoice,
+                        expectedVersion: completed.deliveryInfo?.version,
+                        courierName: nextDelivery.courierName ?? '',
+                        bookingMemoNo: nextDelivery.bookingMemoNo ?? '',
+                        deliveryAddress: nextDelivery.deliveryAddress ?? '',
+                        invoiceNote: nextDelivery.invoiceNote ?? '',
+                      });
+                      setPrePrintSaving(false);
+                      if (!res.ok) {
+                        toast.error(res.message || text('Could not save courier/delivery note.', 'কুরিয়ার/ডেলিভারি নোট সংরক্ষণ করা যায়নি।'));
+                        return;
+                      }
+                      nextDelivery = { ...nextDelivery, version: res.data?.version };
+                    }
+                    const nextLines = buildDeliveryPrintNotes(nextDelivery, personal.language);
+                    setCompleted({
+                      ...completed,
+                      deliveryInfo: nextDelivery,
+                      deliveryNoteLines: nextLines,
+                    });
+                    toast.success(text('Delivery/courier note saved onto invoice.', 'ডেলিভারি/কুরিয়ার নোট বিলে যুক্ত হয়েছে।'));
+                  }}
+                >
+                  {prePrintSaving ? text('Saving…', 'রাখা হচ্ছে…') : text('Save note & update preview', 'নোট সংরক্ষণ ও প্রিভিউ আপডেট')}
+                </Button>
+              </div>
+            </div>
+          )}
           {completedInstallment && <InstallmentAgreementPreview agreement={completedInstallment}
              receipts={completedReceipts} events={completedLifecycle}
              onReceive={()=>setReceiveInstallmentOpen(true)}
