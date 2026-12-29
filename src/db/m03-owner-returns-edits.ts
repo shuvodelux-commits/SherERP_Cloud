@@ -1777,6 +1777,10 @@ export async function completeOwnerReturnBatch(
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preAuthRet] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthRet?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   const hasBatchExt = await hasTable(auth.db, 'owner_return_batch_extensions');
   const hasLineExt = await hasTable(auth.db, 'owner_return_line_extensions');
@@ -1935,13 +1939,27 @@ export async function completeOwnerReturnBatch(
       const soldGrossPaisa = matchingLines.reduce((s, l) => s + Number(l.line_total_paisa || 0), 0);
 
       if (kind === 'v2' && soldMicro > 0 && v2Sale) {
+        // F-06: Query prior active returns for this (invoiceId, productId) so sequential returns absorb rounding delta in D1
+        const priorRow = await auth.db
+          .prepare(`
+            SELECT
+              COALESCE(SUM(${ITEM_QTY_MICRO_SQL}), 0) AS prior_qty_micro,
+              COALESCE(SUM(CAST(ROUND(CAST(COALESCE(json_extract(j.value, '$.lineTotal'), 0) AS REAL) * 100) AS INTEGER)), 0) AS prior_net_paisa
+            FROM owner_return_batches rb, json_each(rb.items_json) j
+            WHERE rb.status = 'Active'
+              AND json_type(rb.items_json) = 'array' AND json_type(j.value) = 'object'
+              AND COALESCE(json_extract(j.value, '$.invoiceId'), rb.invoice_id) = ?
+              AND json_extract(j.value, '$.productId') = ?
+          `)
+          .bind(grp.invoiceId, it.productId)
+          .first<ReturnsEditsRow>();
         const prorated = calculateProratedReturnLinePaisa({
           invoiceSubtotalPaisa: Number(v2Sale.subtotal_paisa || soldGrossPaisa),
           invoiceDiscountPaisa: Number(v2Sale.discount_paisa || 0),
           soldQtyMicro: soldMicro,
           lineTotalPaisa: soldGrossPaisa,
-          priorReturnedQtyMicro: 0,
-          priorReturnedNetPaisa: 0,
+          priorReturnedQtyMicro: Number(priorRow?.prior_qty_micro || 0),
+          priorReturnedNetPaisa: Number(priorRow?.prior_net_paisa || 0),
           returnQtyMicro: it.qtyMicro,
         });
         if (it.overridePricePaisa !== null) {
@@ -2179,6 +2197,17 @@ export async function completeOwnerReturnBatch(
   } else if (refundMethod === 'Store Credit') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')`);
     extraBinds.push(rawCustomerId);
+  }
+  // F-07: Enforce due_paisa and vendor payable_paisa atomically inside SQL WHERE
+  if (dueReducedPaisa > 0 && singleV2) {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_v2_sales s2 WHERE s2.invoice_id=? AND s2.status='Posted' AND s2.due_paisa >= ?)`);
+    extraBinds.push(String(singleV2.invoice_id), dueReducedPaisa);
+  }
+  for (const [vId, reqPayablePaisa] of vendorDueTotals.entries()) {
+    if (reqPayablePaisa > 0) {
+      extraConds.push(`EXISTS(SELECT 1 FROM owner_vendors v WHERE v.vendor_id=? AND v.status='Active' AND v.payable_paisa >= ?)`);
+      extraBinds.push(vId, reqPayablePaisa);
+    }
   }
 
   const batchGuard = `EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)`;
@@ -2635,6 +2664,30 @@ export async function completeOwnerReturnBatch(
     results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg) && operationId && hasBatchExt) {
+      const winner = await auth.db
+        .prepare(`
+          SELECT e.batch_id, e.due_reduced_paisa, e.excess_refund_paisa, e.delivery_deduction_paisa,
+                 b.total_paisa, b.invoice_id
+          FROM owner_return_batch_extensions e
+          JOIN owner_return_batches b ON b.batch_id = e.batch_id
+          WHERE e.operation_id = ? LIMIT 1
+        `)
+        .bind(operationId)
+        .first<ReturnsEditsRow>();
+      if (winner?.batch_id) {
+        return {
+          status: 'replayed',
+          batchId: String(winner.batch_id),
+          totalAmount: Number(winner.total_paisa || 0) / 100,
+          invoiceIds: [String(winner.invoice_id || '')],
+          dueReduced: Number(winner.due_reduced_paisa || 0) / 100,
+          excessRefund: Number(winner.excess_refund_paisa || 0) / 100,
+          deliveryDeduction: Number(winner.delivery_deduction_paisa || 0) / 100,
+          cautions: [],
+        };
+      }
+    }
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
       return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for return refund.' };
     }
@@ -2826,6 +2879,10 @@ export async function updateOwnerSalesReturn(
   if (reason === null) return { status: 'invalid', message: 'Invalid reason.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preAuthUpd] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthUpd?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   // S16: Full atomic Return Edit on active SRB- batch when items array is provided (with expectedVersion CAS + operationId)
   const isFullAtomicEdit = returnId.startsWith('SRB-') && Array.isArray(payload.items);
@@ -3066,33 +3123,78 @@ export async function updateOwnerSalesReturn(
   const needsCashSession =
     (oldRefundMethod === 'Cash' || newRefundMethod === 'Cash') && (await isCashSessionRequired(auth.db));
 
-  const versionGuardSql =
-    hasBatchExt && batchExt
-      ? `AND EXISTS(SELECT 1 FROM owner_return_batch_extensions e WHERE e.batch_id=? AND e.version=?)`
-      : '';
-  const versionGuardBinds = hasBatchExt && batchExt ? [returnId, currentVersion] : [];
-  const cashSessGuard = needsCashSession ? "AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')" : '';
+  // F-01: Build SQL-time returnable-qty ceiling, active bank/customer, and cash session guards
+  const editConds: string[] = [];
+  const editBinds: unknown[] = [];
+  if (needsCashSession) {
+    editConds.push("EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')");
+  }
+  if (newRefundMethod === 'Bank') {
+    editConds.push("EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')");
+    editBinds.push(newBankAccountId);
+  } else if (newRefundMethod === 'Store Credit') {
+    editConds.push("EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')");
+    editBinds.push(newCustomerId);
+  }
 
-  const stmts: ReturnType<D1DatabaseLike['prepare']>[] = [
-    auth.db
-      .prepare(`
-        UPDATE owner_return_batches
-        SET refund_method=?, total_paisa=?, items_json=?, reason_text=?
-        WHERE batch_id=? AND status='Active' ${versionGuardSql} ${cashSessGuard} AND ${auth.sql}
-        RETURNING batch_id
-      `)
-      .bind(newRefundMethod, newTotalPaisa, JSON.stringify(newFlatItems), reason, returnId, ...versionGuardBinds, ...auth.bindings),
-    auth.db
-      .prepare(`
-        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
-        SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
-        WHERE ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active' AND total_paisa=?)
-        RETURNING log_id
-      `)
-      .bind(logId, returnId, reason, JSON.stringify({ version: nextVersion, totalPaisa: newTotalPaisa, refundMethod: newRefundMethod }), actorId, now, ...auth.bindings, returnId, newTotalPaisa),
-  ];
+  const hasV1Sales = await hasTable(auth.db, 'owner_mvp_sale_receipts');
+  const hasSingleRet = await hasTable(auth.db, 'owner_mvp_sale_return_receipts');
+  const editInvId = String(batch.invoice_id || '');
+  const v1MatchEdit = editInvId.match(INV_ID);
+  const isV1Edit = Boolean(
+    v1MatchEdit &&
+      hasV1Sales &&
+      (await auth.db
+        .prepare('SELECT 1 AS ok FROM owner_mvp_sale_receipts WHERE sequence=? LIMIT 1')
+        .bind(Number(v1MatchEdit[1]))
+        .first<ReturnsEditsRow>())?.ok === 1,
+  );
+  const otherBatchQtySql = `COALESCE((
+    SELECT SUM(${ITEM_QTY_MICRO_SQL})
+    FROM owner_return_batches rb, json_each(rb.items_json) j
+    WHERE rb.status='Active' AND rb.batch_id <> ?
+      AND json_type(rb.items_json)='array' AND json_type(j.value)='object'
+      AND COALESCE(json_extract(j.value, '$.invoiceId'), rb.invoice_id) = ?
+      AND json_extract(j.value, '$.productId') = ?
+  ), 0)`;
+  const singleRetSqlEdit = hasSingleRet
+    ? `COALESCE((SELECT SUM(sr.quantity_micro) FROM owner_mvp_sale_return_receipts sr WHERE sr.sale_sequence=? AND sr.product_id=?), 0)`
+    : '0';
 
+  const editReqByProd = new Map<string, number>();
+  for (const it of parsedNewItems) {
+    editConds.push('EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)');
+    editBinds.push(it.productId);
+    if (it.bundleComponentId) {
+      editConds.push('EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)');
+      editBinds.push(it.bundleComponentId);
+    }
+    editReqByProd.set(it.productId, (editReqByProd.get(it.productId) || 0) + it.qtyMicro);
+  }
+  if (editInvId && editInvId !== 'MULTI') {
+    for (const [prodId, reqMicro] of editReqByProd.entries()) {
+      if (isV1Edit && v1MatchEdit) {
+        const v1Seq = Number(v1MatchEdit[1]);
+        editConds.push(
+          `EXISTS(SELECT 1 FROM owner_mvp_sale_receipts r WHERE r.sequence=? AND r.product_id=? AND (r.quantity_micro - (${singleRetSqlEdit} + ${otherBatchQtySql})) >= ?)`,
+        );
+        editBinds.push(v1Seq, prodId);
+        if (hasSingleRet) editBinds.push(v1Seq, prodId);
+        editBinds.push(returnId, editInvId, prodId, reqMicro);
+      } else {
+        editConds.push(
+          `EXISTS(SELECT 1 FROM owner_v2_sales s WHERE s.invoice_id=? AND s.status='Posted' AND (COALESCE((SELECT SUM(l.quantity_micro) FROM owner_v2_sale_lines l WHERE l.sale_sequence=s.sequence AND l.product_id=?), 0) - ${otherBatchQtySql}) >= ?)`,
+        );
+        editBinds.push(editInvId, prodId, returnId, editInvId, prodId, reqMicro);
+      }
+    }
+  }
+  const extraEditGuardSql = editConds.length > 0 ? `AND ${editConds.join(' AND ')}` : '';
+  const newItemsJson = JSON.stringify(newFlatItems);
+
+  // F-01: Airtight CAS — Statement 1 atomically claims (batch_id, version -> nextVersion, last_edit_operation_id = operationId)
+  // before Statement 2 (owner_return_batches) and Statement 3 (owner_transaction_edit_log), so a failed CAS NEVER flips logGuard!
+  const stmts: ReturnType<D1DatabaseLike['prepare']>[] = [];
   if (hasBatchExt) {
     if (batchExt) {
       stmts.push(
@@ -3100,9 +3202,12 @@ export async function updateOwnerSalesReturn(
           .prepare(`
             UPDATE owner_return_batch_extensions
             SET version = version + 1, last_edit_operation_id=?, customer_id=?, bank_account_id=?, updated_at_ms=?
-            WHERE batch_id=? AND version=? AND ${auth.sql} AND ${logGuard}
+            WHERE batch_id=? AND version=?
+              AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
+              ${extraEditGuardSql} AND ${auth.sql}
+            RETURNING batch_id, version
           `)
-          .bind(operationId, newCustomerId, newBankAccountId, now, returnId, currentVersion, ...auth.bindings, logId),
+          .bind(operationId, newCustomerId, newBankAccountId, now, returnId, currentVersion, returnId, ...editBinds, ...auth.bindings),
       );
     } else {
       stmts.push(
@@ -3114,11 +3219,53 @@ export async function updateOwnerSalesReturn(
               skip_delivery_deduction, is_full_return, updated_at_ms
             )
             SELECT ?, NULL, ?, ?, ?, ?, 'standard', 0, ?, 0, 0, 0, ?
-            WHERE ${auth.sql} AND ${logGuard}
+            WHERE NOT EXISTS(SELECT 1 FROM owner_return_batch_extensions WHERE batch_id=?)
+              AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
+              ${extraEditGuardSql} AND ${auth.sql}
+            RETURNING batch_id, version
           `)
-          .bind(returnId, operationId, nextVersion, newCustomerId, newBankAccountId, newTotalPaisa, now, ...auth.bindings, logId),
+          .bind(returnId, operationId, nextVersion, newCustomerId, newBankAccountId, newTotalPaisa, now, returnId, returnId, ...editBinds, ...auth.bindings),
       );
     }
+    const casGuard = `EXISTS(SELECT 1 FROM owner_return_batch_extensions e WHERE e.batch_id=? AND e.last_edit_operation_id=? AND e.version=?)`;
+    stmts.push(
+      auth.db
+        .prepare(`
+          UPDATE owner_return_batches
+          SET refund_method=?, total_paisa=?, items_json=?, reason_text=?
+          WHERE batch_id=? AND status='Active' AND ${casGuard} AND ${auth.sql}
+          RETURNING batch_id
+        `)
+        .bind(newRefundMethod, newTotalPaisa, newItemsJson, reason, returnId, returnId, operationId, nextVersion, ...auth.bindings),
+      auth.db
+        .prepare(`
+          INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+          SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${casGuard}
+          RETURNING log_id
+        `)
+        .bind(logId, returnId, reason, JSON.stringify({ version: nextVersion, totalPaisa: newTotalPaisa, refundMethod: newRefundMethod }), actorId, now, ...auth.bindings, returnId, operationId, nextVersion),
+    );
+  } else {
+    stmts.push(
+      auth.db
+        .prepare(`
+          UPDATE owner_return_batches
+          SET refund_method=?, total_paisa=?, items_json=?, reason_text=?
+          WHERE batch_id=? AND status='Active' ${extraEditGuardSql} AND ${auth.sql}
+          RETURNING batch_id
+        `)
+        .bind(newRefundMethod, newTotalPaisa, newItemsJson, reason, returnId, ...editBinds, ...auth.bindings),
+      auth.db
+        .prepare(`
+          INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+          SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+          WHERE ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active' AND refund_method=? AND total_paisa=? AND items_json=? AND reason_text=?)
+          RETURNING log_id
+        `)
+        .bind(logId, returnId, reason, JSON.stringify({ version: nextVersion, totalPaisa: newTotalPaisa, refundMethod: newRefundMethod }), actorId, now, ...auth.bindings, returnId, newRefundMethod, newTotalPaisa, newItemsJson, reason),
+    );
   }
 
   // Stock/lot net deductions using S15 FIFO spillover -> OVERSOLD engine
@@ -3399,11 +3546,23 @@ export async function updateOwnerSalesReturn(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
+  let results;
+  try {
+    results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+      return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for return edit.' };
+    }
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+      return { status: 'session-required', message: 'Start Day before editing a Cash sales return.' };
+    }
+    throw err;
+  }
   if (results.some((r) => r?.success !== true)) throw new Error('Sales return update unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    return { status: 'conflict', message: 'Return batch version changed or cash session closed.' };
+    return { status: 'conflict', message: 'Return batch version changed, exceeds returnable quantity, invalid bank/customer, or cash session closed.' };
   }
   return {
     status: 'updated',
@@ -3425,6 +3584,10 @@ export async function deleteOwnerSalesReturn(
   if (!cleanReason) return { status: 'invalid', message: 'Deletion reason is required.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preAuthDel] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthDel?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   const now = Date.now();
   const logId = nextOwnerRecordId('LOG-DEL-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');

@@ -471,6 +471,10 @@ export async function postOwnerFullSaleV2(
 
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preAuthSale] = await auth.db.batch<D1QueryResultLike<FullTxRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthSale?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   if (hasAnyTileRequest) {
     const hasTileSpecs = await hasTable(auth.db, 'owner_product_tile_specs');
@@ -2494,6 +2498,10 @@ export async function voidOwnerSaleV2(
   if (!cleanId || cleanReason === null) return { status: 'invalid', message: 'Valid invoiceId is required.' };
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preAuthVoid] = await auth.db.batch<D1QueryResultLike<FullTxRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthVoid?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   const sale = await auth.db.prepare(
     "SELECT sequence, invoice_id, sale_date, customer_id, customer_name, total_paisa, paid_paisa, due_paisa, payments_json, status FROM owner_v2_sales WHERE invoice_id = ? LIMIT 1",

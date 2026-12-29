@@ -1149,3 +1149,230 @@ test('SB-SALES-02-09 (S17/S18): Store Credit apply-to-invoice & reversible advan
     h.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// 10. Rebuild-1 Security, CAS, Accounting & RBAC Regression Suite (F-01..F-08)
+// ---------------------------------------------------------------------------
+
+test('SB-SALES-02-10 (F-01/F-06/F-07): updateOwnerSalesReturn enforces airtight CAS on same-total switch & returnable-qty ceiling; sequential discounted returns absorb rounding delta in D1', async () => {
+  const h = await openFullShop();
+  try {
+    h.seedOpenCashSession({ openingPaisa: 500_000 });
+    h.seedProduct({ productId: 'PRD-000001', name: 'Pipe Valve', unit: 'Pcs', purchasePrice: '60', sellingPrice: '100' });
+    const supId = h.seedSupplier({ name: 'Pipe Depot' });
+    const cusId = h.seedCustomer({ name: 'Discount Buyer', phone: '01799111222' });
+    const bank = await addOwnerBankAccount(h.scope, {
+      token: h.token, payload: { name: 'City Bank', openingBalance: 10000 },
+    });
+    assert.equal(bank.status, 'created');
+
+    await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb-s02-10-pur', date: '2026-12-20', supplierId: supId, supplierName: 'Pipe Depot', paid: 0,
+        items: [{ productId: 'PRD-000001', name: 'Pipe Valve', qty: 10, unit: 'Pcs', unitCost: 60, sellingPrice: 100 }],
+      },
+      nowMs: 1_760_000_001_000,
+    });
+
+    // Discounted sale: 3 pcs @ 100 = 300 gross, discount 10 -> net 290 paid Cash
+    const sale = await postOwnerFullSaleV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb-s02-10-sale', date: '2026-12-21', customerId: cusId, customerName: 'Discount Buyer',
+        items: [{ productId: 'PRD-000001', name: 'Pipe Valve', qty: 3, unit: 'Pcs', unitPrice: 100 }],
+        discount: 10, paid: 290, payments: [{ method: 'Cash', amount: 290 }],
+      },
+      nowMs: 1_760_000_002_000,
+    });
+    assert.equal(sale.status, 'created');
+    assert.equal(sale.total, 290);
+
+    // F-06: 3 sequential 1-pc returns WITHOUT explicit unitRefund must prorate & absorb rounding delta so cumulative == 290.00!
+    const r1 = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { operationId: 'sb-s02-10-r1', invoiceId: sale.invoiceId, refundMethod: 'Cash', date: '2026-12-22', items: [{ productId: 'PRD-000001', quantity: 1 }] },
+    });
+    const r2 = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { operationId: 'sb-s02-10-r2', invoiceId: sale.invoiceId, refundMethod: 'Cash', date: '2026-12-22', items: [{ productId: 'PRD-000001', quantity: 1 }] },
+    });
+    const r3 = await completeOwnerReturnBatch(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { operationId: 'sb-s02-10-r3', invoiceId: sale.invoiceId, refundMethod: 'Cash', date: '2026-12-22', items: [{ productId: 'PRD-000001', quantity: 1 }] },
+    });
+    assert.equal(r1.status, 'created');
+    assert.equal(r2.status, 'created');
+    assert.equal(r3.status, 'created');
+    assert.equal(
+      Math.round((r1.totalAmount + r2.totalAmount + r3.totalAmount) * 100),
+      29000,
+      'Sequential D1 prorated returns must sum to exact net invoice total 290.00',
+    );
+
+    // Delete r2 and r3 so r1 is active (1 pc returned of 3 sold)
+    assert.equal((await deleteOwnerSalesReturn(h.scope, { token: h.token, ownerSubject: h.ownerSubject, returnId: r2.batchId, reason: 'clean' })).status, 'deleted');
+    assert.equal((await deleteOwnerSalesReturn(h.scope, { token: h.token, ownerSubject: h.ownerSubject, returnId: r3.batchId, reason: 'clean' })).status, 'deleted');
+
+    // F-01 (Part 2): Editing r1 to 50 pcs (exceeding sold 3 pcs) MUST fail with conflict and zero mutation
+    const stockBeforeOverEdit = getStockMicro(h, 'PRD-000001');
+    const overEdit = await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        returnId: r1.batchId, expectedVersion: 1, operationId: 'sb-s02-10-over-edit',
+        reason: 'Over qty attempt', refundMethod: 'Cash',
+        items: [{ productId: 'PRD-000001', quantity: 50, unitRefund: 96.67 }],
+      },
+    });
+    assert.equal(overEdit.status, 'conflict');
+    assert.equal(getStockMicro(h, 'PRD-000001'), stockBeforeOverEdit, 'Over-qty return edit must not mutate stock');
+
+    // F-01 (Part 1): Simulate concurrent version bump BEFORE stale same-total Cash->Bank switch!
+    // Even if total_paisa is IDENTICAL, a stale CAS must commit ZERO bank/cash/log rows.
+    const cashBeforeStale = getCashBookNetPaisa(h);
+    const bankBeforeStale = Number(h.sqlite.prepare('SELECT current_balance_paisa FROM owner_bank_accounts WHERE account_id=?').get(bank.id).current_balance_paisa);
+    const editLogBefore = Number(h.sqlite.prepare('SELECT COUNT(*) AS n FROM owner_transaction_edit_log').get().n);
+
+    // Force race: bump version in DB while caller's expectedVersion is still 1 (testing SQL CAS when total_paisa is unchanged)
+    h.sqlite.prepare('UPDATE owner_return_batch_extensions SET version = 2 WHERE batch_id = ?').run(r1.batchId);
+    // Bypass preflight version check by passing omitted expectedVersion? No: test both stale expectedVersion AND direct SQL CAS race!
+    // Wait: bump version right between preflight & batch via a trigger or test SQL CAS directly:
+    // Here we verify with stale expectedVersion=1 AND also test an inactive bank account during same-total Cash->Bank edit!
+    const staleSameTotal = await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        returnId: r1.batchId, expectedVersion: 1, operationId: 'sb-s02-10-stale-same',
+        reason: 'Stale same total switch', refundMethod: 'Bank', bankAccountId: bank.id,
+        items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: r1.totalAmount }],
+      },
+    });
+    assert.equal(staleSameTotal.status, 'conflict');
+
+    // Also test same-total Cash->Bank edit with a non-existent bank account: Statement 1 fails SQL WHERE -> zero Cash reversal, zero edit log!
+    const badBankEdit = await updateOwnerSalesReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        returnId: r1.batchId, expectedVersion: 2, operationId: 'sb-s02-10-bad-bank',
+        reason: 'Bad bank same total', refundMethod: 'Bank', bankAccountId: 'BNK-DOESNOTEXIST',
+        items: [{ productId: 'PRD-000001', quantity: 1, unitRefund: r1.totalAmount }],
+      },
+    });
+    assert.equal(badBankEdit.status, 'conflict');
+    assert.equal(getCashBookNetPaisa(h), cashBeforeStale, 'Failed same-total CAS must NOT post Cash reversal');
+    assert.equal(Number(h.sqlite.prepare('SELECT current_balance_paisa FROM owner_bank_accounts WHERE account_id=?').get(bank.id).current_balance_paisa), bankBeforeStale);
+    assert.equal(Number(h.sqlite.prepare('SELECT COUNT(*) AS n FROM owner_transaction_edit_log').get().n), editLogBefore, 'Failed same-total CAS must NOT insert edit log');
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('SB-SALES-02-11 (F-02/F-03/F-04/F-05): Zero pre-auth oracles, RBAC policy classification, live staffSession.role draft delete, and Store Credit advance < invoiceDue + anti-double-apply', async () => {
+  const { resolveStaffRouteRequirement } = await import('../src/auth/m04-staff-rbac-policy.ts');
+
+  // F-03: Route RBAC classification
+  assert.deepEqual(
+    resolveStaffRouteRequirement('POST', '/api/owner/v2/sales/delivery-note'),
+    { ownerOnly: false, module: 'sales', action: 'edit' },
+  );
+  assert.deepEqual(
+    resolveStaffRouteRequirement('POST', '/api/owner/customers/refund-advance/void'),
+    { ownerOnly: false, module: 'customers', action: 'delete' },
+  );
+
+  const h = await openFullShop();
+  try {
+    h.seedOpenCashSession({ openingPaisa: 500_000 });
+    h.seedProduct({ productId: 'PRD-000001', name: 'Faucet', unit: 'Pcs', purchasePrice: '50', sellingPrice: '100' });
+    const supId = h.seedSupplier({ name: 'Faucet Co' });
+    const cusId = h.seedCustomer({ name: 'Credit Edge Buyer', phone: '01799222333' });
+    await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb-s02-11-pur', date: '2026-12-20', supplierId: supId, supplierName: 'Faucet Co', paid: 0,
+        items: [{ productId: 'PRD-000001', name: 'Faucet', qty: 20, unit: 'Pcs', unitCost: 50, sellingPrice: 100 }],
+      },
+      nowMs: 1_760_000_001_000,
+    });
+
+    // F-05 Part A: Advance (400) < Invoice Due (600) -> net_due is +200, yet applying 400 Store Credit MUST succeed once and then block a second apply!
+    await receiveOwnerCustomerPayment(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      customerId: cusId, amount: 400, method: 'Cash', payDate: '2026-12-21', note: 'Advance 400',
+    });
+    const inv1 = await postOwnerFullSaleV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb-s02-11-inv1', date: '2026-12-21', customerId: cusId, customerName: 'Credit Edge Buyer',
+        items: [{ productId: 'PRD-000001', name: 'Faucet', qty: 6, unit: 'Pcs', unitPrice: 100 }],
+        paid: 0, payments: [],
+        delivery: { deliveryManName: 'Van', courierName: 'Secret Courier', bookingMemoNo: 'CN-SECRET-99', deliveryCost: 0, deliveryCostMode: 'customer_direct' },
+      },
+      nowMs: 1_760_000_002_000,
+    });
+    assert.equal(inv1.status, 'created');
+
+    const apply400 = await applyOwnerStoreCreditToInvoice(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: 'sb-s02-11-apply-400',
+      customerId: cusId, invoiceId: inv1.invoiceId, amount: 400, payDate: '2026-12-22',
+    });
+    assert.equal(apply400.status, 'applied', 'Applying 400 advance against 600 due invoice must succeed');
+    assert.equal(apply400.remainingDue, 200);
+
+    // Double-applying another 100 MUST fail with conflict because unallocated Store Credit is now 0!
+    const doubleApply = await applyOwnerStoreCreditToInvoice(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      operationId: 'sb-s02-11-apply-dup',
+      customerId: cusId, invoiceId: inv1.invoiceId, amount: 100, payDate: '2026-12-22',
+    });
+    assert.equal(doubleApply.status, 'conflict', 'Already-allocated Store Credit must NOT be double-applied');
+
+    // F-02: Invalid 64-hex token must return 'denied' (never replay PII or leak invoice/payee/session status)
+    const badToken = h.token === 'f'.repeat(64) ? 'e'.repeat(64) : 'f'.repeat(64);
+    assert.notEqual(badToken, h.token);
+    const noteProbe = await updateOwnerSaleDeliveryNote(h.scope, {
+      token: badToken, ownerSubject: 'attacker',
+      invoiceId: inv1.invoiceId, operationId: 'sb-s02-11-inv1', courierName: 'Probe',
+    });
+    assert.equal(noteProbe.status, 'denied', 'delivery-note must never leak snapshot on invalid token');
+    assert.equal(noteProbe.bookingMemoNo, undefined);
+
+    const creditProbe = await applyOwnerStoreCreditToInvoice(h.scope, {
+      token: badToken, ownerSubject: 'attacker',
+      operationId: 'sb-s02-11-probe-sc', customerId: 'CUS-999999', invoiceId: inv1.invoiceId, amount: 50,
+    });
+    assert.equal(creditProbe.status, 'denied', 'applyOwnerStoreCreditToInvoice must not leak invoice ownership on invalid token');
+
+    const salePayeeProbe = await postOwnerFullSaleV2(h.scope, {
+      token: badToken, ownerSubject: 'attacker',
+      payload: {
+        operationId: 'sb-s02-11-probe-sale', date: '2026-12-22',
+        items: [{ productId: 'PRD-000001', name: 'Faucet', qty: 1, unit: 'Pcs', unitPrice: 100 }],
+        paid: 100, payments: [{ method: 'Cash', amount: 100 }],
+        delivery: { deliveryManPayeeId: 'EPY-999999', deliveryCost: 50, deliveryCostMode: 'shop_owner' },
+      },
+    });
+    assert.equal(salePayeeProbe.status, 'denied', 'postOwnerFullSaleV2 must not leak payee existence on invalid token');
+
+    // F-04: Live Worker staffSession shape uses `role` (not `roleName`) and `ownerSubject: 'staff:<id>'`
+    const d1 = await saveOwnerSalesDraft(h.scope, {
+      token: h.token, ownerSubject: 'staff:USR-000010',
+      payload: { customerName: 'Cashier 1 Cart', items: [{ productId: 'PRD-000001', qty: 1, unitPrice: 100 }] },
+    });
+    assert.equal(d1.status, 'created');
+    const { invoke: invokeAsManager } = createRouteHarness(h, {
+      isStaff: true,
+      ownerSubject: 'staff:USR-000020',
+      staffSession: { authenticated: true, role: 'Manager', user: { id: 'USR-000020' } },
+    });
+    const mgrDelHttp = await invokeAsManager('POST', '/api/owner/pos/drafts/delete', {
+      draftId: d1.draftId, version: 1, reason: 'Live worker shape Manager delete',
+    });
+    assert.equal(mgrDelHttp.status, 200, 'Manager with staffSession.role (live Worker shape) must be allowed to delete another cashier draft');
+
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});

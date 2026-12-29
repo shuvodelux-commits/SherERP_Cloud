@@ -374,6 +374,10 @@ export async function updateOwnerSaleDeliveryNote(
 
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike<{ readonly allowed?: number }>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preGate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   if (!(await hasTable(auth.db, 'owner_v2_sale_delivery_info'))) {
     return { status: 'conflict', message: 'Migration 0040 delivery info table is not enabled.' };
@@ -665,6 +669,10 @@ export async function collectOwnerVendorReplacement(
   }
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike<{ readonly allowed?: number }>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preGate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   if (!(await hasTable(auth.db, 'owner_vendor_replacements'))) {
     return { status: 'conflict', message: 'Vendor replacements table is not enabled.' };
@@ -999,6 +1007,10 @@ export async function applyOwnerStoreCreditToInvoice(
 
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike<{ readonly allowed?: number }>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preGate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   const hasOps = await hasTable(auth.db, 'owner_store_credit_operations');
   if (hasOps) {
@@ -1007,11 +1019,6 @@ export async function applyOwnerStoreCreditToInvoice(
       .bind(cleanOp)
       .first<{ readonly payload_json?: string }>();
     if (prev?.payload_json) {
-      const gate = await auth.db
-        .prepare(`SELECT ${auth.sql} AS allowed`)
-        .bind(...auth.bindings)
-        .first<{ readonly allowed?: number }>();
-      if (gate?.allowed !== 1) return { status: 'denied' };
       try {
         return { status: 'replayed', ...(JSON.parse(prev.payload_json) as Record<string, unknown>) };
       } catch {
@@ -1025,13 +1032,7 @@ export async function applyOwnerStoreCreditToInvoice(
     .bind(cleanInv)
     .first<GenericRow>();
   if (!sale || sale.status !== 'Posted') {
-    const gate = await auth.db
-      .prepare(`SELECT ${auth.sql} AS allowed`)
-      .bind(...auth.bindings)
-      .first<{ readonly allowed?: number }>();
-    return gate?.allowed === 1
-      ? { status: 'not-found', message: 'Posted invoice not found.' }
-      : { status: 'denied' };
+    return { status: 'not-found', message: 'Posted invoice not found.' };
   }
   if (String(sale.customer_id || '') !== customerId) {
     return { status: 'conflict', message: 'Invoice does not belong to the selected customer.' };
@@ -1046,7 +1047,28 @@ export async function applyOwnerStoreCreditToInvoice(
     ? 'COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id=c.customer_id), c.opening_paisa)'
     : 'c.opening_paisa';
   const netExpr = `(${openExpr}) + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=c.customer_id AND l.status='Active'), 0)`;
-  const creditGuard = `-(${netExpr}) >= ?`;
+  const openSalesDueExpr = `COALESCE((SELECT SUM(s2.due_paisa) FROM owner_v2_sales s2 WHERE s2.customer_id=c.customer_id AND s2.status='Posted'), 0)`;
+  const unallocatedPoolExpr = `(
+    MAX(0, -(${openExpr}))
+    + COALESCE((
+        SELECT SUM(l.credit_paisa) FROM owner_customer_ledger l
+        WHERE l.customer_id=c.customer_id AND l.status='Active'
+          AND ((l.entry_type='Return' AND l.payment_method='Store Credit')
+            OR (l.entry_type='Payment' AND (l.invoice_id='' OR l.entry_id LIKE 'CLD-SA-%')))
+      ), 0)
+    - COALESCE((
+        SELECT SUM(l.debit_paisa) FROM owner_customer_ledger l
+        WHERE l.customer_id=c.customer_id AND l.status='Active' AND l.entry_type='Advance Refund'
+      ), 0)
+    - COALESCE((
+        SELECT SUM(CAST(COALESCE(json_extract(j.value, '$.amountPaisa'), 0) AS INTEGER))
+        FROM owner_v2_sales s3, json_each(s3.payments_json) j
+        WHERE s3.customer_id=c.customer_id AND s3.status='Posted'
+          AND json_type(s3.payments_json)='array' AND json_type(j.value)='object'
+          AND lower(COALESCE(json_extract(j.value, '$.method'), '')) IN ('customer credit','store credit','advance','customer advance')
+      ), 0)
+  )`;
+  const creditGuard = `MIN(MAX(0, (${openSalesDueExpr}) - (${netExpr})), MAX(0, ${unallocatedPoolExpr})) >= ?`;
 
   let nextPayments: unknown[] = [];
   try {
@@ -1198,6 +1220,10 @@ export async function voidOwnerCustomerAdvanceRefund(
 
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike<{ readonly allowed?: number }>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preGate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   const hasOps = await hasTable(auth.db, 'owner_store_credit_operations');
   if (hasOps) {
