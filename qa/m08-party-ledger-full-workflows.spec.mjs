@@ -627,6 +627,7 @@ test('SB-PARTY-05-03 (1440×900): Statement Print matches active Invoice Studio 
     assert.match(fullStmtText, /Settlement Discount/i, 'Statement must render Settlement Discount sub-line');
 
     await assertNoHorizontalOverflow(page, 'Statement A4 1440px');
+    await page.waitForTimeout(300);
     await snap(page, 'sb-party-05-statement-a4-1440.png');
 
     // Toggle to 80mm thermal and verify attribute + 0px overflow
