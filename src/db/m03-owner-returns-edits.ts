@@ -19,6 +19,9 @@ import {
   type AvailableLotCandidate,
 } from './m05-lot-pricing-and-draws.ts';
 import {
+  computePurchaseReturnSplit,
+} from './m05-purchase-landed-cost-engine.ts';
+import {
   readOwnerSaleForUpdateV2,
   updateOwnerSaleV2,
 } from './m06-owner-sale-edit-and-customer-rules.ts';
@@ -235,10 +238,10 @@ export async function readOwnerPurchaseForUpdate(db: D1DatabaseLike | null | und
 
 export async function updateOwnerPurchase(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
-  { token, ownerSubject, purchaseId, payload: rawPayload }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly purchaseId?: unknown; readonly payload?: unknown } = {},
+  { token, ownerSubject, isStaff = false, purchaseId, expectedVersion, payload: rawPayload }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly purchaseId?: unknown; readonly expectedVersion?: unknown; readonly payload?: unknown } = {},
 ) {
   if (typeof purchaseId === 'string' && /^PUR-V2-[A-Za-z0-9_-]{3,40}$/.test(purchaseId)) {
-    return updateOwnerPurchaseV2(scope, { token, ownerSubject, purchaseId, payload: rawPayload });
+    return updateOwnerPurchaseV2(scope, { token, ownerSubject, isStaff, purchaseId, expectedVersion, payload: rawPayload });
   }
   const m = typeof purchaseId === 'string' ? purchaseId.match(PUR_ID) : null;
   if (!m || !rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
@@ -281,7 +284,7 @@ export async function updateOwnerPurchase(
 
 const V2_PUR_ID = /^PUR-V2-[A-Za-z0-9_-]{3,40}$/;
 const PRT_ID = /^PRT-[A-Za-z0-9_-]{4,28}$/;
-const ALLOWED_PURCHASE_REFUND_METHODS = new Set(['Supplier Credit', 'Cash', 'Bank', 'Mobile Banking']);
+const ALLOWED_PURCHASE_REFUND_METHODS = new Set(['Supplier Credit', 'Supplier Advance', 'Cash', 'Bank', 'Mobile Banking']);
 
 function buildPurchaseReturnCautions(purchaseId: string, totalPaisa: number, paidPaisa: number, duePaisa: number, paymentMethod: string) {
   const cautions = [];
@@ -443,7 +446,7 @@ export async function completeOwnerPurchaseReturn(
   }
   const rawMethod = payload.refundMethod;
   if (rawMethod !== undefined && rawMethod !== null && rawMethod !== '' && (typeof rawMethod !== 'string' || !ALLOWED_PURCHASE_REFUND_METHODS.has(rawMethod))) {
-    return { status: 'invalid', message: 'Invalid refundMethod. Allowed: Supplier Credit, Cash, Bank, Mobile Banking.' };
+    return { status: 'invalid', message: 'Invalid refundMethod. Allowed: Supplier Credit, Supplier Advance, Cash, Bank, Mobile Banking.' };
   }
   const refundMethod = rawMethod === 'Cash'
     ? 'Cash'
@@ -452,34 +455,62 @@ export async function completeOwnerPurchaseReturn(
   const returnDate = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : dhakaTodayIso();
   const reason = cleanText(payload.reason ?? '', 250);
   const notes = cleanText(payload.notes ?? '', 250);
-  if (reason === null || notes === null || bankAccountId === null) {
-    return { status: 'invalid', message: 'Invalid reason, notes, or bankAccountId.' };
+  const rawOpId = payload.operationId !== undefined && payload.operationId !== null && payload.operationId !== ''
+    ? cleanText(payload.operationId, 64)
+    : '';
+  if (reason === null || notes === null || bankAccountId === null || rawOpId === null) {
+    return { status: 'invalid', message: 'Invalid reason, notes, operationId, or bankAccountId.' };
+  }
+  if (rawOpId && !/^[A-Za-z0-9_.:-]{8,64}$/.test(rawOpId)) {
+    return { status: 'invalid', message: 'Invalid operationId format.' };
   }
   if (refundMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
     return { status: 'invalid', message: 'Valid active bank account is required for Bank purchase return.' };
   }
+  const supplierReimbursesLandedCost = payload.supplierReimbursesLandedCost === true;
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
-  const requireCashSession = refundMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
-  const hasCashBook = refundMethod === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (refundMethod === 'Cash' && requireCashSession && !hasCashBook) {
-    return { status: 'conflict', message: 'Cash Book table is required for Cash purchase return.' };
-  }
+  const [preAuthPr] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthPr?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+
   const now = Date.now();
   const returnId = nextOwnerRecordId('PRT-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
 
   if (isV2) {
     if (!await hasTable(auth.db, 'owner_v2_purchases')) return { status: 'not-found' };
+    const hasPrExt = await hasTable(auth.db, 'owner_purchase_return_extensions');
+    if (rawOpId && hasPrExt) {
+      const priorExt = await auth.db.prepare(`
+        SELECT e.return_id, e.purchase_id, e.due_reduced_paisa, e.excess_refund_paisa,
+               e.supplier_invoice_credit_paisa, e.landed_cost_reversed_paisa, pr.total_paisa
+        FROM owner_purchase_return_extensions e
+        JOIN owner_purchase_returns pr ON pr.return_id = e.return_id
+        WHERE e.operation_id = ? LIMIT 1
+      `).bind(rawOpId).first<ReturnsEditsRow>();
+      if (priorExt?.return_id) {
+        return {
+          status: 'replayed',
+          returnId: String(priorExt.return_id),
+          purchaseId: String(priorExt.purchase_id || rawPurId),
+          totalAmount: Number(priorExt.total_paisa || 0) / 100,
+          dueReduced: Number(priorExt.due_reduced_paisa || 0) / 100,
+          excessRefund: Number(priorExt.excess_refund_paisa || 0) / 100,
+          supplierInvoiceCredit: Number(priorExt.supplier_invoice_credit_paisa || 0) / 100,
+          landedCostReversed: Number(priorExt.landed_cost_reversed_paisa || 0) / 100,
+          cautions: [],
+        };
+      }
+    }
+
     const pur = await auth.db.prepare(`
       SELECT sequence, purchase_id, supplier_id, supplier_name, total_paisa, paid_paisa, due_paisa, payment_method, status
       FROM owner_v2_purchases WHERE purchase_id=? LIMIT 1
     `).bind(rawPurId).first();
-    if (!pur) {
-      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
-      return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
-    }
+    if (!pur) return { status: 'not-found' };
     if (pur.status !== 'Posted') return { status: 'conflict', message: 'Cannot return items on a voided purchase.' };
 
     const cautions = buildPurchaseReturnCautions(
@@ -493,6 +524,177 @@ export async function completeOwnerPurchaseReturn(
         message: cautions.map(c => c.message).join(' '),
       };
     }
+
+    // Rule P09: Cap returnable qty strictly at unsold lot.qty_micro for this purchase
+    const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+    if (hasV2Lots) {
+      for (const it of parsed.items) {
+        const lotSumRow = await auth.db.prepare(`
+          SELECT COALESCE(SUM(qty_micro), 0) AS avail_micro
+          FROM owner_v2_stock_lots
+          WHERE purchase_sequence = ? AND product_id = ? AND status = 'Active'
+        `).bind(pur.sequence, it.productId).first<{ readonly avail_micro?: number }>();
+        const availMicro = Number(lotSumRow?.avail_micro || 0);
+        if (availMicro < it.qtyMicro) {
+          return {
+            status: 'conflict',
+            code: 'EXCEEDS_UNSOLD_LOT_QTY',
+            message: `Cannot return ${it.qtyMicro / MICRO} of ${it.productId}; only ${availMicro / MICRO} unsold units remain in this purchase lot.`,
+          };
+        }
+      }
+    }
+
+    // Rule P09: Read landed cost allocations & extra cost payment channels (if 0042 tables exist)
+    const hasLineAllocTbl = await hasTable(auth.db, 'owner_v2_purchase_line_cost_allocations');
+    const hasExtraCostsTbl = await hasTable(auth.db, 'owner_v2_purchase_extra_costs');
+    const lineAllocRows = hasLineAllocTbl
+      ? (
+          (await auth.db.prepare(`
+            SELECT line_number, product_id, qty_micro, base_subtotal_paisa, bill_discount_paisa,
+                   allocated_extra_cost_paisa, landed_total_paisa, net_invoice_unit_paisa, effective_unit_cost_paisa
+            FROM owner_v2_purchase_line_cost_allocations
+            WHERE purchase_sequence = ?
+            ORDER BY line_number ASC
+          `).bind(pur.sequence).all())?.results || []
+        )
+      : [];
+    const extraCostRows = hasExtraCostsTbl
+      ? (
+          (await auth.db.prepare(`
+            SELECT category, amount_paisa, method, bank_account_id
+            FROM owner_v2_purchase_extra_costs
+            WHERE purchase_sequence = ? AND status = 'Active'
+          `).bind(pur.sequence).all())?.results || []
+        )
+      : [];
+    const totalPurchaseExtraCostPaisa = extraCostRows.reduce((s, r) => s + Number(r.amount_paisa || 0), 0);
+
+    let supplierInvoiceCreditPaisa = totalPaisa;
+    let landedCostReversedPaisa = 0;
+    const hasLandedOrDiscountAlloc = lineAllocRows.some(
+      (r) => Number(r.allocated_extra_cost_paisa || 0) > 0 || Number(r.bill_discount_paisa || 0) > 0,
+    );
+    if (hasLandedOrDiscountAlloc) {
+      let invSum = 0;
+      let extraSum = 0;
+      for (const it of parsed.items) {
+        const matchingAllocs = lineAllocRows.filter((r) => String(r.product_id) === it.productId);
+        const totalLineMicro = matchingAllocs.reduce((s, r) => s + Number(r.qty_micro || 0), 0);
+        if (totalLineMicro > 0 && it.qtyMicro <= totalLineMicro) {
+          const netInvTot = matchingAllocs.reduce(
+            (s, r) => s + Math.max(0, Number(r.base_subtotal_paisa || 0) - Number(r.bill_discount_paisa || 0)),
+            0,
+          );
+          const allocExtraTot = matchingAllocs.reduce(
+            (s, r) => s + Number(r.allocated_extra_cost_paisa || 0),
+            0,
+          );
+          const sp = computePurchaseReturnSplit({
+            returnedMicro: it.qtyMicro,
+            lineQtyMicro: totalLineMicro,
+            netInvoiceTotalPaisa: netInvTot,
+            allocatedExtraCostPaisa: allocExtraTot,
+            openSupplierDuePaisa: 0,
+            supplierReimbursesLandedCost,
+          });
+          invSum += sp.supplierInvoiceCreditPaisa;
+          extraSum += sp.landedCostReversedPaisa;
+        } else {
+          invSum += Math.round(it.lineTotal * 100);
+        }
+      }
+      supplierInvoiceCreditPaisa = invSum;
+      landedCostReversedPaisa = extraSum;
+    }
+
+    // F-04: Cap cumulative landed-cost reversal across partial returns so rounding can never exceed totalPurchaseExtraCostPaisa
+    if (hasPrExt && landedCostReversedPaisa > 0) {
+      const priorLcRow = await auth.db.prepare(`
+        SELECT COALESCE(SUM(landed_cost_reversed_paisa), 0) AS reversed_so_far
+        FROM owner_purchase_return_extensions
+        WHERE purchase_id = ? AND status = 'Active'
+      `).bind(rawPurId).first<{ readonly reversed_so_far?: number }>();
+      const remainingLcCap = Math.max(0, totalPurchaseExtraCostPaisa - Number(priorLcRow?.reversed_so_far || 0));
+      landedCostReversedPaisa = Math.min(landedCostReversedPaisa, remainingLcCap);
+    }
+
+    // Rule P09 / F-04: Supplier Due-First settlement split
+    // On pre-0042 shops without owner_purchase_return_extensions, Cash/Bank returns settle 100% on their
+    // requested channel so deleteOwnerPurchaseReturn (which has no extRow) reverses the exact same channel.
+    const supDueRow = pur.supplier_id
+      ? await auth.db
+          .prepare('SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id = ? LIMIT 1')
+          .bind(pur.supplier_id)
+          .first<{ readonly current_due_paisa?: number }>()
+      : null;
+    const openSupplierDuePaisa = pur.supplier_id
+      ? Math.min(Math.max(0, Number(pur.due_paisa || 0)), Math.max(0, Number(supDueRow?.current_due_paisa || 0)))
+      : 0;
+    const supplierPoolPaisa = supplierReimbursesLandedCost
+      ? supplierInvoiceCreditPaisa + landedCostReversedPaisa
+      : supplierInvoiceCreditPaisa;
+    const applyDueFirst = hasPrExt || refundMethod === 'Supplier Credit';
+    const dueReducedPaisa = applyDueFirst ? Math.min(openSupplierDuePaisa, supplierPoolPaisa) : 0;
+    const excessRefundPaisa = Math.max(0, supplierPoolPaisa - dueReducedPaisa);
+    const recordedReturnTotalPaisa = supplierPoolPaisa;
+    if (!Number.isSafeInteger(recordedReturnTotalPaisa) || recordedReturnTotalPaisa <= 0) {
+      return { status: 'invalid', message: 'Return amount must be positive.' };
+    }
+
+    // Resolve landed cost reversal channel (defaults to original Extra Cost Cash/Bank account)
+    let landedCostRefundMethod: '' | 'Cash' | 'Bank' | 'Mobile Banking' | 'Supplier' = '';
+    let landedCostBankAccountId = '';
+    if (landedCostReversedPaisa > 0) {
+      if (supplierReimbursesLandedCost) {
+        landedCostRefundMethod = 'Supplier';
+      } else {
+        const reqLcMethod = typeof payload.landedCostRefundMethod === 'string' ? payload.landedCostRefundMethod.trim() : '';
+        const reqLcBankId = cleanText(payload.landedCostBankAccountId ?? '', 48) || '';
+        if (reqLcMethod === 'Bank' || reqLcMethod === 'Mobile Banking') {
+          landedCostRefundMethod = reqLcMethod;
+          landedCostBankAccountId = reqLcBankId;
+        } else if (reqLcMethod === 'Cash') {
+          landedCostRefundMethod = 'Cash';
+        } else {
+          let ecCash = 0;
+          let ecBank = 0;
+          let ecPrimaryBankId = '';
+          let ecPrimaryMethod: 'Bank' | 'Mobile Banking' = 'Bank';
+          for (const ec of extraCostRows) {
+            const amt = Number(ec.amount_paisa || 0);
+            if (String(ec.method) === 'Cash') {
+              ecCash += amt;
+            } else {
+              ecBank += amt;
+              if (!ecPrimaryBankId && typeof ec.bank_account_id === 'string' && ec.bank_account_id) {
+                ecPrimaryBankId = ec.bank_account_id;
+                ecPrimaryMethod = String(ec.method) === 'Mobile Banking' ? 'Mobile Banking' : 'Bank';
+              }
+            }
+          }
+          if (ecBank > ecCash && ecPrimaryBankId) {
+            landedCostRefundMethod = ecPrimaryMethod;
+            landedCostBankAccountId = ecPrimaryBankId;
+          } else {
+            landedCostRefundMethod = 'Cash';
+          }
+        }
+        if ((landedCostRefundMethod === 'Bank' || landedCostRefundMethod === 'Mobile Banking') && !BANK_ID.test(landedCostBankAccountId)) {
+          return { status: 'invalid', message: 'Valid active bank account is required for Bank landed cost refund.' };
+        }
+      }
+    }
+
+    const totalCashRefundPaisa =
+      (refundMethod === 'Cash' ? excessRefundPaisa : 0) +
+      (!supplierReimbursesLandedCost && landedCostRefundMethod === 'Cash' ? landedCostReversedPaisa : 0);
+    const requireCashSession = totalCashRefundPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = totalCashRefundPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    if (totalCashRefundPaisa > 0 && requireCashSession && !hasCashBook) {
+      return { status: 'conflict', message: 'Cash Book table is required for Cash purchase return.' };
+    }
+    const todayIso = dhakaTodayIso(now);
 
     const itemsJson = JSON.stringify(parsed.items.map(({ productId, quantity, unitPrice, lineTotal }) => ({
       purchaseId: rawPurId, productId, quantity, unitCost: unitPrice, lineTotal,
@@ -511,25 +713,53 @@ export async function completeOwnerPurchaseReturn(
         AND json_extract(j.value, '$.productId')=?
     ), 0)`;
 
-    const extraConds = [`(r.total_paisa - ${priorV2PurPaisaSql}) >= ?`];
-    const extraBinds: unknown[] = [totalPaisa];
+    const maxReturnableBaseSql = supplierReimbursesLandedCost
+      ? `(r.total_paisa + ? - ${priorV2PurPaisaSql}) >= ?`
+      : `(r.total_paisa - ${priorV2PurPaisaSql}) >= ?`;
+    const extraConds = [maxReturnableBaseSql];
+    const extraBinds: unknown[] = supplierReimbursesLandedCost
+      ? [totalPurchaseExtraCostPaisa, recordedReturnTotalPaisa]
+      : [recordedReturnTotalPaisa];
     for (const it of parsed.items) {
       extraConds.push(
         `(COALESCE((SELECT SUM(pl.quantity_micro) FROM owner_v2_purchase_lines pl WHERE pl.purchase_sequence=r.sequence AND pl.product_id=?), 0) - ${priorV2PurQtyForProdSql}) >= ?`,
-        `EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`
+        `EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`,
       );
       extraBinds.push(it.productId, it.productId, it.qtyMicro, it.productId, it.qtyMicro);
+      if (hasV2Lots) {
+        extraConds.push(
+          `COALESCE((SELECT SUM(l.qty_micro) FROM owner_v2_stock_lots l WHERE l.purchase_sequence=r.sequence AND l.product_id=? AND l.status='Active'), 0) >= ?`,
+        );
+        extraBinds.push(it.productId, it.qtyMicro);
+      }
     }
-    if (refundMethod === 'Supplier Credit' && pur.supplier_id) {
-      extraConds.push(`EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id=r.supplier_id AND sm.current_due_paisa >= ?)`);
-      extraBinds.push(totalPaisa);
-    } else if (refundMethod === 'Cash' && requireCashSession) {
+    if (dueReducedPaisa > 0) {
+      extraConds.push(`r.due_paisa >= ?`);
+      extraBinds.push(dueReducedPaisa);
+      if (pur.supplier_id) {
+        extraConds.push(`EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id=r.supplier_id AND sm.current_due_paisa >= ?)`);
+        extraBinds.push(dueReducedPaisa);
+      }
+    }
+    if (hasPrExt && landedCostReversedPaisa > 0) {
+      extraConds.push(
+        `(COALESCE((SELECT SUM(e.landed_cost_reversed_paisa) FROM owner_purchase_return_extensions e WHERE e.purchase_id=r.purchase_id AND e.status='Active'), 0) + ?) <= ?`,
+      );
+      extraBinds.push(landedCostReversedPaisa, totalPurchaseExtraCostPaisa);
+    }
+    if (totalCashRefundPaisa > 0 && requireCashSession) {
       extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
-    } else if (refundMethod === 'Bank') {
+    }
+    if (refundMethod === 'Bank' && excessRefundPaisa > 0) {
       extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
       extraBinds.push(bankAccountId);
     }
+    if (!supplierReimbursesLandedCost && (landedCostRefundMethod === 'Bank' || landedCostRefundMethod === 'Mobile Banking') && landedCostReversedPaisa > 0) {
+      extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
+      extraBinds.push(landedCostBankAccountId);
+    }
 
+    const prGuard = 'EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)';
     const stmts = [
       auth.db.prepare(`
         INSERT INTO owner_purchase_returns(
@@ -540,20 +770,37 @@ export async function completeOwnerPurchaseReturn(
         FROM owner_v2_purchases r
         WHERE r.sequence=? AND r.status='Posted' AND ${extraConds.join(' AND ')} AND ${auth.sql}
         RETURNING return_id
-      `).bind(returnId, returnDate, refundMethod, totalPaisa, itemsJson, reason, notes, actorId, now, pur.sequence, ...extraBinds, ...auth.bindings),
+      `).bind(returnId, returnDate, refundMethod, recordedReturnTotalPaisa, itemsJson, reason, notes, actorId, now, pur.sequence, ...extraBinds, ...auth.bindings),
     ];
 
-    const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+    if (hasPrExt) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_purchase_return_extensions(
+            return_id, purchase_id, operation_id, due_reduced_paisa, excess_refund_paisa,
+            supplier_invoice_credit_paisa, landed_cost_reversed_paisa, landed_cost_refund_method,
+            landed_cost_bank_account_id, supplier_reimburses_landed_cost, status, updated_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?
+          WHERE ${auth.sql} AND ${prGuard}
+        `).bind(
+          returnId, rawPurId, rawOpId || null, dueReducedPaisa, excessRefundPaisa,
+          supplierInvoiceCreditPaisa, landedCostReversedPaisa, landedCostRefundMethod,
+          landedCostBankAccountId, supplierReimbursesLandedCost ? 1 : 0, now,
+          ...auth.bindings, returnId,
+        ),
+      );
+    }
+
     for (const it of parsed.items) {
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_mvp_product_stock
           SET quantity_micro = quantity_micro - ?
           WHERE product_id=? AND quantity_micro >= ?
-            AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
-        `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, returnId)
+            AND ${auth.sql} AND ${prGuard}
+        `).bind(it.qtyMicro, it.productId, it.qtyMicro, ...auth.bindings, returnId),
       );
-      // Allocate V2 stock lot deduction sequentially per lot row so duplicate product lines never double-deduct
       if (hasV2Lots) {
         const lotsRes = await auth.db.prepare(`
           SELECT sequence, qty_micro
@@ -571,24 +818,38 @@ export async function completeOwnerPurchaseReturn(
             auth.db.prepare(`
               UPDATE owner_v2_stock_lots
               SET qty_micro = MAX(0, qty_micro - ?)
-              WHERE sequence=? AND status='Active'
-                AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
-            `).bind(take, lot.sequence, ...auth.bindings, returnId)
+              WHERE sequence=? AND status='Active' AND qty_micro >= ?
+                AND ${auth.sql} AND ${prGuard}
+            `).bind(take, lot.sequence, take, ...auth.bindings, returnId),
           );
         }
       }
     }
 
-    if (refundMethod === 'Supplier Credit' && pur.supplier_id) {
+    // Apply Due-First reduction on purchase & supplier master (plus Supplier Advance if excessRefund via Supplier Credit)
+    const supplierDueReductionTotalPaisa =
+      dueReducedPaisa + (refundMethod === 'Supplier Credit' ? excessRefundPaisa : 0);
+    if (pur.supplier_id && supplierDueReductionTotalPaisa > 0) {
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_supplier_master
           SET current_due_paisa = current_due_paisa - ?
-          WHERE supplier_id=? AND current_due_paisa >= ? AND ${auth.sql}
-            AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
-        `).bind(totalPaisa, pur.supplier_id, totalPaisa, ...auth.bindings, returnId)
+          WHERE supplier_id=? AND ${auth.sql} AND ${prGuard}
+        `).bind(supplierDueReductionTotalPaisa, pur.supplier_id, ...auth.bindings, returnId),
       );
-    } else if (refundMethod === 'Cash' && hasCashBook) {
+    }
+    if (dueReducedPaisa > 0) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_v2_purchases
+          SET due_paisa = MAX(0, due_paisa - ?), updated_at_ms = ?
+          WHERE sequence=? AND status='Posted' AND ${auth.sql} AND ${prGuard}
+        `).bind(dueReducedPaisa, now, pur.sequence, ...auth.bindings, returnId),
+      );
+    }
+
+    // Cash refund (excess supplier refund + optional Cash landed cost reversal, booked into today's open Cash Session)
+    if (totalCashRefundPaisa > 0 && hasCashBook) {
       const cashEntryId = nextOwnerRecordId('CSH-', now);
       stmts.push(
         auth.db.prepare(`
@@ -598,12 +859,14 @@ export async function completeOwnerPurchaseReturn(
           )
           SELECT ?, NULL, s.sequence, ?, 'Purchase Return', ?, 0, ?, ?, ?, ?, ?
           FROM owner_mvp_cash_sessions s
-          WHERE s.status='Open' AND ${auth.sql}
-            AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
+          WHERE s.status='Open' AND ${auth.sql} AND ${prGuard}
           ORDER BY s.sequence DESC LIMIT 1
-        `).bind(cashEntryId, returnDate, returnId, totalPaisa, 'Purchase return ' + rawPurId, notes, actorId, now, ...auth.bindings, returnId)
+        `).bind(cashEntryId, todayIso, returnId, totalCashRefundPaisa, 'Purchase return ' + rawPurId, notes, actorId, now, ...auth.bindings, returnId),
       );
-    } else if (refundMethod === 'Bank') {
+    }
+
+    // Bank refund for excess supplier refund
+    if (refundMethod === 'Bank' && excessRefundPaisa > 0) {
       const bankEntryId = nextOwnerRecordId('BKE-', now);
       stmts.push(
         auth.db.prepare(`
@@ -612,31 +875,88 @@ export async function completeOwnerPurchaseReturn(
             reference_text, description_text, notes_text, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Purchase Return', 0, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=?)
-        `).bind(bankEntryId, bankAccountId, returnDate, totalPaisa, returnId, 'Purchase return ' + rawPurId, notes, actorId, now, ...auth.bindings, returnId),
+          WHERE ${auth.sql} AND ${prGuard}
+        `).bind(bankEntryId, bankAccountId, returnDate, excessRefundPaisa, returnId, 'Purchase return ' + rawPurId, notes, actorId, now, ...auth.bindings, returnId),
         auth.db.prepare(`
           UPDATE owner_bank_accounts
           SET current_balance_paisa = current_balance_paisa + ?
           WHERE account_id=? AND status='Active' AND ${auth.sql}
             AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-        `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
+        `).bind(excessRefundPaisa, bankAccountId, ...auth.bindings, bankEntryId),
       );
     }
+
+    // Bank refund for prorated Landed Cost reversal (separate from Supplier Ledger)
+    if (!supplierReimbursesLandedCost && (landedCostRefundMethod === 'Bank' || landedCostRefundMethod === 'Mobile Banking') && landedCostReversedPaisa > 0 && landedCostBankAccountId) {
+      const lcBankEntryId = nextOwnerRecordId('BKE-LC-', now + 1);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Purchase Return Landed Cost', 0, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${prGuard}
+        `).bind(lcBankEntryId, landedCostBankAccountId, returnDate, landedCostReversedPaisa, returnId, 'Purchase return landed cost ' + rawPurId, notes, actorId, now, ...auth.bindings, returnId),
+        auth.db.prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND status='Active' AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `).bind(landedCostReversedPaisa, landedCostBankAccountId, ...auth.bindings, lcBankEntryId),
+      );
+    }
+
+    const needExcessBankCheck = refundMethod === 'Bank' && excessRefundPaisa > 0;
+    const needLcBankCheck =
+      !supplierReimbursesLandedCost &&
+      (landedCostRefundMethod === 'Bank' || landedCostRefundMethod === 'Mobile Banking') &&
+      landedCostReversedPaisa > 0;
 
     stmts.push(
       auth.db.prepare(`
         SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
-          EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
-      `).bind(...auth.bindings, bankAccountId)
+          (? = 0 OR EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')) AS bank_ok,
+          (? = 0 OR EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')) AS lc_bank_ok
+      `).bind(
+        ...auth.bindings,
+        needExcessBankCheck ? 1 : 0,
+        bankAccountId,
+        needLcBankCheck ? 1 : 0,
+        landedCostBankAccountId,
+      ),
     );
 
     let results;
     try {
       results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
     } catch (err) {
-      if (/OWNER_CASH_SESSION_REQUIRED/.test((err instanceof Error ? err.message : String(err ?? '')))) {
+      const errMsg = err instanceof Error ? err.message : String(err ?? '');
+      if (/OWNER_CASH_SESSION_REQUIRED/.test(errMsg)) {
         return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
+      }
+      if (/UNIQUE constraint failed.*operation_id/i.test(errMsg) && rawOpId && hasPrExt) {
+        const winner = await auth.db.prepare(`
+          SELECT e.return_id, e.purchase_id, e.due_reduced_paisa, e.excess_refund_paisa,
+                 e.supplier_invoice_credit_paisa, e.landed_cost_reversed_paisa, pr.total_paisa
+          FROM owner_purchase_return_extensions e
+          JOIN owner_purchase_returns pr ON pr.return_id = e.return_id
+          WHERE e.operation_id = ? LIMIT 1
+        `).bind(rawOpId).first<ReturnsEditsRow>();
+        if (winner?.return_id) {
+          return {
+            status: 'replayed',
+            returnId: String(winner.return_id),
+            purchaseId: String(winner.purchase_id || rawPurId),
+            totalAmount: Number(winner.total_paisa || 0) / 100,
+            dueReduced: Number(winner.due_reduced_paisa || 0) / 100,
+            excessRefund: Number(winner.excess_refund_paisa || 0) / 100,
+            supplierInvoiceCredit: Number(winner.supplier_invoice_credit_paisa || 0) / 100,
+            landedCostReversed: Number(winner.landed_cost_reversed_paisa || 0) / 100,
+            cautions: [],
+          };
+        }
       }
       throw err;
     }
@@ -644,15 +964,31 @@ export async function completeOwnerPurchaseReturn(
     const gateRow = results[results.length - 1]?.results?.[0];
     if (gateRow?.allowed !== 1) return { status: 'denied' };
     if (!results[0]?.results?.length) {
-      if (refundMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
+      if (totalCashRefundPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
         return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
       }
-      if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
+      if ((needExcessBankCheck && gateRow.bank_ok === 0) || (needLcBankCheck && gateRow.lc_bank_ok === 0)) {
         return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
       }
-      return { status: 'conflict', message: 'Insufficient returnable quantity, stock, or supplier due for purchase return.' };
+      return { status: 'conflict', message: 'Insufficient returnable quantity, unsold lot stock, or supplier due for purchase return.' };
     }
-    return { status: 'created', returnId, purchaseId: rawPurId, totalAmount: totalPaisa / 100, cautions };
+    return {
+      status: 'created',
+      returnId,
+      purchaseId: rawPurId,
+      totalAmount: recordedReturnTotalPaisa / 100,
+      dueReduced: dueReducedPaisa / 100,
+      excessRefund: excessRefundPaisa / 100,
+      supplierInvoiceCredit: supplierInvoiceCreditPaisa / 100,
+      landedCostReversed: landedCostReversedPaisa / 100,
+      cautions,
+    };
+  }
+
+  const requireCashSession = refundMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
+  const hasCashBook = refundMethod === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
+  if (refundMethod === 'Cash' && requireCashSession && !hasCashBook) {
+    return { status: 'conflict', message: 'Cash Book table is required for Cash purchase return.' };
   }
 
   if (!mV1) return { status: 'invalid', message: 'Valid purchaseId is required.' };
@@ -803,6 +1139,10 @@ export async function deleteOwnerPurchaseReturn(
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preAuthDpr] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthDpr?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   if (!await hasTable(auth.db, 'owner_purchase_returns')) return { status: 'not-found' };
   const pr = await auth.db.prepare(`
@@ -810,10 +1150,7 @@ export async function deleteOwnerPurchaseReturn(
            refund_method, total_paisa, items_json, reason_text, status
     FROM owner_purchase_returns WHERE return_id=? LIMIT 1
   `).bind(cleanId).first();
-  if (!pr) {
-    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
-    return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
-  }
+  if (!pr) return { status: 'not-found' };
   if (pr.status !== 'Active') return { status: 'conflict', message: 'Purchase return is already deleted.' };
 
   let items = [];
@@ -833,12 +1170,49 @@ export async function deleteOwnerPurchaseReturn(
   const today = dhakaTodayIso(now);
   const delId = nextOwnerRecordId('DEL-PR-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
-  const requireCashSession = pr.refund_method === 'Cash' ? await isCashSessionRequired(auth.db) : false;
+  const hasPrExt = await hasTable(auth.db, 'owner_purchase_return_extensions');
+  const extRow = hasPrExt
+    ? await auth.db.prepare(`
+        SELECT return_id, purchase_id, due_reduced_paisa, excess_refund_paisa,
+               supplier_invoice_credit_paisa, landed_cost_reversed_paisa,
+               landed_cost_refund_method, landed_cost_bank_account_id,
+               supplier_reimburses_landed_cost
+        FROM owner_purchase_return_extensions
+        WHERE return_id = ? AND status = 'Active' LIMIT 1
+      `).bind(cleanId).first<{
+        readonly return_id?: string;
+        readonly purchase_id?: string;
+        readonly due_reduced_paisa?: number;
+        readonly excess_refund_paisa?: number;
+        readonly supplier_invoice_credit_paisa?: number;
+        readonly landed_cost_reversed_paisa?: number;
+        readonly landed_cost_refund_method?: string;
+        readonly landed_cost_bank_account_id?: string;
+        readonly supplier_reimburses_landed_cost?: number;
+      }>()
+    : null;
+
+  const totalPaisa = Number(pr.total_paisa || 0);
+  const extDueReduced = extRow ? Number(extRow.due_reduced_paisa || 0) : (pr.refund_method === 'Supplier Credit' ? totalPaisa : 0);
+  const extExcessRefund = extRow ? Number(extRow.excess_refund_paisa || 0) : (pr.refund_method === 'Supplier Credit' ? 0 : totalPaisa);
+  const extLcReversed = extRow && Number(extRow.supplier_reimburses_landed_cost || 0) === 0
+    ? Number(extRow.landed_cost_reversed_paisa || 0)
+    : 0;
+  const extLcMethod = extRow ? String(extRow.landed_cost_refund_method || '') : '';
+  const extLcBankId = extRow ? String(extRow.landed_cost_bank_account_id || '') : '';
+
+  const cashReversePaisa =
+    (pr.refund_method === 'Cash' ? extExcessRefund : 0) +
+    (extLcMethod === 'Cash' ? extLcReversed : 0);
+  const bankExcessReversePaisa = pr.refund_method === 'Bank' ? extExcessRefund : 0;
+  const bankLcReversePaisa = (extLcMethod === 'Bank' || extLcMethod === 'Mobile Banking') && extLcBankId ? extLcReversed : 0;
+
+  const requireCashSession = cashReversePaisa > 0 ? await isCashSessionRequired(auth.db) : false;
   const hasDeleteLog = await hasTable(auth.db, 'owner_delete_log');
-  const hasCashBook = pr.refund_method === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
-  const hasBankBook = pr.refund_method === 'Bank' ? await hasTable(auth.db, 'owner_bank_book') : false;
+  const hasCashBook = cashReversePaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+  const hasBankBook = (bankExcessReversePaisa > 0 || bankLcReversePaisa > 0) ? await hasTable(auth.db, 'owner_bank_book') : false;
   const hasV2Lots = v2PurId ? await hasTable(auth.db, 'owner_v2_stock_lots') : false;
-  const origBankRow = hasBankBook
+  const origBankRow = bankExcessReversePaisa > 0 && hasBankBook
     ? await auth.db.prepare(`SELECT bank_account_id FROM owner_bank_book WHERE reference_text=? AND entry_type='Purchase Return' LIMIT 1`).bind(cleanId).first()
     : null;
 
@@ -848,7 +1222,7 @@ export async function deleteOwnerPurchaseReturn(
   const delGuardBinds = hasDeleteLog ? [delId] : [cleanId];
 
   const extraConds = [];
-  if (pr.refund_method === 'Cash' && requireCashSession) {
+  if (cashReversePaisa > 0 && requireCashSession) {
     extraConds.push("EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')");
   }
 
@@ -872,10 +1246,20 @@ export async function deleteOwnerPurchaseReturn(
           AND EXISTS(SELECT 1 FROM owner_purchase_returns WHERE return_id=? AND status='Deleted')
           AND NOT EXISTS(SELECT 1 FROM owner_delete_log WHERE module_key='purchase-return' AND record_id=?)
       `).bind(
-        delId, cleanId, pr.return_date || today, Number(pr.total_paisa || 0),
+        delId, cleanId, pr.return_date || today, totalPaisa,
         `${cleanId} · ${v2PurId || ('PUR-' + String(pr.purchase_sequence).padStart(6, '0'))}`,
         cleanReason, JSON.stringify(pr), actorId, now, ...auth.bindings, cleanId, cleanId,
       )
+    );
+  }
+
+  if (extRow && hasPrExt) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_purchase_return_extensions
+        SET status = 'Deleted', updated_at_ms = ?
+        WHERE return_id = ? AND status = 'Active' AND ${auth.sql} AND ${delGuard}
+      `).bind(now, cleanId, ...auth.bindings, ...delGuardBinds),
     );
   }
 
@@ -912,16 +1296,29 @@ export async function deleteOwnerPurchaseReturn(
     }
   }
 
-  const totalPaisa = Number(pr.total_paisa || 0);
-  if (pr.refund_method === 'Supplier Credit' && pr.supplier_id && pr.supplier_id !== 'WALKIN-SUP') {
+  // Rule P10: Restore Supplier Due + reverse Supplier Advance (booking exact Supplier Payable shortfall if Advance was already spent)
+  const supplierDueRestoreTotalPaisa =
+    extDueReduced + (pr.refund_method === 'Supplier Credit' ? extExcessRefund : 0);
+  if (supplierDueRestoreTotalPaisa > 0 && pr.supplier_id && pr.supplier_id !== 'WALKIN-SUP') {
     stmts.push(
       auth.db.prepare(`
         UPDATE owner_supplier_master
         SET current_due_paisa = current_due_paisa + ?
         WHERE supplier_id=? AND ${auth.sql} AND ${delGuard}
-      `).bind(totalPaisa, pr.supplier_id, ...auth.bindings, ...delGuardBinds)
+      `).bind(supplierDueRestoreTotalPaisa, pr.supplier_id, ...auth.bindings, ...delGuardBinds)
     );
-  } else if (pr.refund_method === 'Cash' && hasCashBook) {
+  }
+  if (extDueReduced > 0 && v2PurId && (await hasTable(auth.db, 'owner_v2_purchases'))) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_v2_purchases
+        SET due_paisa = due_paisa + ?, updated_at_ms = ?
+        WHERE sequence=? AND status='Posted' AND ${auth.sql} AND ${delGuard}
+      `).bind(extDueReduced, now, pr.purchase_sequence, ...auth.bindings, ...delGuardBinds),
+    );
+  }
+
+  if (cashReversePaisa > 0 && hasCashBook) {
     const cashEntryId = nextOwnerRecordId('CSH-DPR-', now);
     stmts.push(
       auth.db.prepare(`
@@ -933,9 +1330,11 @@ export async function deleteOwnerPurchaseReturn(
         FROM owner_mvp_cash_sessions s
         WHERE s.status='Open' AND ${auth.sql} AND ${delGuard}
         ORDER BY s.sequence DESC LIMIT 1
-      `).bind(cashEntryId, today, cleanId, totalPaisa, 'Delete Purchase Return ' + cleanId, cleanReason, actorId, now, ...auth.bindings, ...delGuardBinds)
+      `).bind(cashEntryId, today, cleanId, cashReversePaisa, 'Delete Purchase Return ' + cleanId, cleanReason, actorId, now, ...auth.bindings, ...delGuardBinds)
     );
-  } else if (pr.refund_method === 'Bank' && hasBankBook && origBankRow?.bank_account_id) {
+  }
+
+  if (bankExcessReversePaisa > 0 && hasBankBook && origBankRow?.bank_account_id) {
     const bankEntryId = nextOwnerRecordId('BKE-DPR-', now);
     stmts.push(
       auth.db.prepare(`
@@ -945,12 +1344,31 @@ export async function deleteOwnerPurchaseReturn(
         )
         SELECT ?, ?, ?, 'Purchase Return Reversal', ?, 0, ?, ?, ?, ?, ?
         WHERE ${auth.sql} AND ${delGuard}
-      `).bind(bankEntryId, origBankRow.bank_account_id, today, totalPaisa, cleanId, 'Delete Purchase Return ' + cleanId, cleanReason, actorId, now, ...auth.bindings, ...delGuardBinds),
+      `).bind(bankEntryId, origBankRow.bank_account_id, today, bankExcessReversePaisa, cleanId, 'Delete Purchase Return ' + cleanId, cleanReason, actorId, now, ...auth.bindings, ...delGuardBinds),
       auth.db.prepare(`
         UPDATE owner_bank_accounts
         SET current_balance_paisa = current_balance_paisa - ?
         WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-      `).bind(totalPaisa, origBankRow.bank_account_id, ...auth.bindings, bankEntryId)
+      `).bind(bankExcessReversePaisa, origBankRow.bank_account_id, ...auth.bindings, bankEntryId)
+    );
+  }
+
+  if (bankLcReversePaisa > 0 && hasBankBook && extLcBankId) {
+    const lcBankEntryId = nextOwnerRecordId('BKE-DPL-', now + 1);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_bank_book(
+          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+          reference_text, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, 'Purchase Return Landed Cost Reversal', ?, 0, ?, ?, ?, ?, ?
+        WHERE ${auth.sql} AND ${delGuard}
+      `).bind(lcBankEntryId, extLcBankId, today, bankLcReversePaisa, cleanId, 'Delete Purchase Return Landed Cost ' + cleanId, cleanReason, actorId, now, ...auth.bindings, ...delGuardBinds),
+      auth.db.prepare(`
+        UPDATE owner_bank_accounts
+        SET current_balance_paisa = current_balance_paisa - ?
+        WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+      `).bind(bankLcReversePaisa, extLcBankId, ...auth.bindings, lcBankEntryId),
     );
   }
 
@@ -973,7 +1391,7 @@ export async function deleteOwnerPurchaseReturn(
   const gateRow = results[results.length - 1]?.results?.[0];
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (pr.refund_method === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
+    if (cashReversePaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before deleting a Cash purchase return.' };
     }
     return { status: 'conflict', message: 'Purchase return is already deleted.' };

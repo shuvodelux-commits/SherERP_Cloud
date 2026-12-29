@@ -8,6 +8,7 @@ import type {
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
 import {
+  deleteOwnerPurchaseV2,
   postOwnerFullPurchaseV2,
   postOwnerFullSaleV2,
   postOwnerSupplierPaymentV2,
@@ -321,13 +322,45 @@ export function registerOwnerFullTransactionsV2Routes(
         return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'disabled') {
+        return c.json({ success: false, code: res.code || 'FEATURE_DISABLED', message: res.message }, 403);
+      }
       if (res.status === 'denied') return denied(c);
       if (res.status === 'insufficient-cash' || res.status === 'conflict' || res.status === 'session-required') {
-        return c.json({ success: false, message: res.message }, 409);
+        return c.json({ success: false, code: res.code || res.status, message: res.message }, 409);
       }
       return unavailable(c, 'Could not post V2 purchase.');
     } catch {
       return unavailable(c, 'Could not post V2 purchase.');
+    }
+  });
+
+  app.post('/api/owner/v2/purchases/delete', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = (await deleteOwnerPurchaseV2(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        purchaseId: body.purchaseId ?? body.id,
+        reason: typeof body.reason === 'string' ? body.reason : '',
+      })) as TxWriteResult;
+      if (res.status === 'deleted') {
+        return c.json({ success: true, data: res }, 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      if (res.status === 'conflict' || res.status === 'session-required') {
+        return c.json({ success: false, code: res.code || res.status, message: res.message }, 409);
+      }
+      return unavailable(c, 'Could not delete V2 purchase.');
+    } catch {
+      return unavailable(c, 'Could not delete V2 purchase.');
     }
   });
 

@@ -135,6 +135,9 @@ export function registerOwnerReturnsEditsRoutes(
     if (res.status === 'duplicate-phone') {
       return c.json({ success: false, code: 'duplicate-phone', match: res.match, message: res.message }, 409);
     }
+    if (res.status === 'disabled') {
+      return c.json({ success: false, code: res.code || 'FEATURE_DISABLED', message: res.message }, 403);
+    }
     if (res.status === 'denied') return denied(c);
     if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
     if (res.status === 'caution-required') {
@@ -182,10 +185,22 @@ export function registerOwnerReturnsEditsRoutes(
       const res = (await updateOwnerPurchase(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         purchaseId: body.purchaseId,
+        expectedVersion: body.expectedVersion,
         payload: body.payload,
-      })) as ReturnsEditsWriteResult;
-      return mapRes(c, res, { purchaseId: res.purchaseId, logId: res.logId }, 'Purchase update unavailable.');
+      })) as ReturnsEditsWriteResult & { readonly extraCostTotal?: number };
+      return mapRes(
+        c,
+        res,
+        {
+          purchaseId: res.purchaseId,
+          logId: res.logId,
+          ...(res.version !== undefined ? { version: res.version } : {}),
+          ...(res.extraCostTotal !== undefined ? { extraCostTotal: res.extraCostTotal } : {}),
+        },
+        'Purchase update unavailable.',
+      );
     } catch {
       return unavailable(c, 'Purchase update unavailable.');
     }
@@ -228,7 +243,10 @@ export function registerOwnerReturnsEditsRoutes(
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         payload: body,
-      })) as ReturnsEditsWriteResult;
+      })) as ReturnsEditsWriteResult & {
+        readonly supplierInvoiceCredit?: number;
+        readonly landedCostReversed?: number;
+      };
       return mapRes(
         c,
         res,
@@ -237,6 +255,10 @@ export function registerOwnerReturnsEditsRoutes(
           purchaseId: res.purchaseId,
           totalAmount: res.totalAmount,
           cautions: res.cautions || [],
+          ...(res.dueReduced !== undefined ? { dueReduced: res.dueReduced } : {}),
+          ...(res.excessRefund !== undefined ? { excessRefund: res.excessRefund } : {}),
+          ...(res.supplierInvoiceCredit !== undefined ? { supplierInvoiceCredit: res.supplierInvoiceCredit } : {}),
+          ...(res.landedCostReversed !== undefined ? { landedCostReversed: res.landedCostReversed } : {}),
         },
         'Purchase return unavailable.',
       );
