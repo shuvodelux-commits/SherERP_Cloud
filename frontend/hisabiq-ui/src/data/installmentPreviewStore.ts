@@ -13,10 +13,19 @@ export type PreviewInstallmentAgreement={
   /** Optional for legacy preview records; required to value return previews safely. */
   historicalLines?:readonly InstallmentHistoricalLine[];
   paymentSnapshot:{method:string;account:string;amountPaisa:number}[];
+  /** Live D1 optimistic-concurrency version and status when hydrated from /api/owner/installments. */
+  serverVersion?:number;
+  serverStatus?:string;
 };
 export type InstallmentPreviewInput=Omit<PreviewInstallmentAgreement,'id'|'createdAt'>;
 let sequence=0;
 const records:PreviewInstallmentAgreement[]=[];
+const listeners=new Set<()=>void>();
+const emitInstallmentStoreChange=()=>{for(const fn of listeners){try{fn();}catch{/* ignore */}}};
+export function subscribeInstallmentStore(listener:()=>void):()=>void{
+  listeners.add(listener);
+  return()=>{listeners.delete(listener);};
+}
 const clean=(value:string,name:string)=>{
   if(typeof value!=='string'||!value.trim())throw new Error(name+' is required.');
   return value.trim();
@@ -73,6 +82,7 @@ export function recordInstallmentPreview(input:InstallmentPreviewInput):PreviewI
     throw new Error('Invoice already has an installment agreement.');
   const created:PreviewInstallmentAgreement={...structuredClone(input),id:'installment-preview-'+(++sequence),createdAt:new Date().toISOString()};
   records.push(created);
+  emitInstallmentStoreChange();
   return structuredClone(created);
 }
 export function listInstallmentPreviews():PreviewInstallmentAgreement[]{return structuredClone(records);}
@@ -105,6 +115,7 @@ export function recordInstallmentReceiptPreview(input:InstallmentReceiptPreviewI
    sourceSequence:++previewSourceSequence,createdAt:new Date().toISOString()
  };
  receipts.push(event);
+ emitInstallmentStoreChange();
  return structuredClone(event);
 }
 export function listInstallmentReceipts(agreementId:string):InstallmentPaymentPreviewEvent[]{
@@ -112,6 +123,7 @@ export function listInstallmentReceipts(agreementId:string):InstallmentPaymentPr
 }
 export function resetInstallmentPreviewsForTest():void{
  sequence=0;receiptSequence=0;previewSourceSequence=0;records.splice(0);receipts.splice(0);lifecycleEvents.splice(0);
+ emitInstallmentStoreChange();
 }
 
 /** Source-event append is isolated from Party/Finance/stock; still a volatile UI preview. */
@@ -135,5 +147,25 @@ export function appendInstallmentLifecycleEvent(event:InstallmentLifecycleEvent)
   throw new Error('Stale lifecycle source revision.');
  const copy={...structuredClone(event),sourceSequence:++previewSourceSequence};
  lifecycleEvents.push(copy);
+ emitInstallmentStoreChange();
  return structuredClone(copy);
+}
+
+/** Hydrate store from authoritative live D1 /api/owner/installments snapshot. */
+export function hydrateInstallmentStore(
+ entries:readonly {
+  readonly agreement:PreviewInstallmentAgreement;
+  readonly receipts:readonly InstallmentPaymentPreviewEvent[];
+  readonly events:readonly InstallmentLifecycleEvent[];
+ }[],
+):void{
+ records.splice(0);
+ receipts.splice(0);
+ lifecycleEvents.splice(0);
+ for(const entry of entries){
+  records.push(structuredClone(entry.agreement));
+  for(const rcpt of entry.receipts)receipts.push(structuredClone(rcpt));
+  for(const ev of entry.events)lifecycleEvents.push(structuredClone(ev));
+ }
+ emitInstallmentStoreChange();
 }

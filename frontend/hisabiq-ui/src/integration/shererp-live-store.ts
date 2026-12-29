@@ -60,6 +60,8 @@ import {
 } from '../data/finance.ts';
 import { daybookTransactions } from '../data/daybook.ts';
 import { cheques, type ChequeDirection, type ChequeRecord, type ChequeStatus } from '../data/cheques.ts';
+import { hydrateInstallmentStore } from '../data/installmentPreviewStore.ts';
+import { mapServerInstallmentAgreement } from '../utils/installmentLiveAdapter.ts';
 import {
   hydrateQuotationsStore,
   markQuotationConverted,
@@ -4296,6 +4298,19 @@ export function postSherErpInstallmentAction(
   });
 }
 
+/** S26/S31: Fetch live D1 installment agreements and hydrate UI store cleanly without breaking pre-0041 shops. */
+export async function refreshSherErpInstallments(): Promise<boolean> {
+  if (!liveModeActive) return false;
+  const res = await fetchSherErpInstallments();
+  if (!res.ok) return false;
+  const rawAgreements = Array.isArray(res.data?.agreements) ? res.data.agreements : [];
+  const hydrated = rawAgreements
+    .map((item) => mapServerInstallmentAgreement(item))
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  hydrateInstallmentStore(hydrated);
+  return true;
+}
+
 export function searchSherErpPartyMatches(payload: {
   name?: string;
   phone?: string;
@@ -5153,6 +5168,7 @@ export async function hydrateSherErpLiveStores(
     })
     .catch(() => undefined);
   const settings = applyLiveBundle(bundle, fallbackBusiness, fallbackOwner);
+  void refreshSherErpInstallments();
   return { status: 'ok', source: 'live', settings };
 }
 

@@ -76,8 +76,11 @@ import {
   persistSherErpProductCreate,
   persistSherErpSaleDeliveryNote,
   persistSherErpSaleUpdate,
+  postSherErpInstallmentAction,
+  refreshSherErpInstallments,
   type SherErpDuplicatePhoneMatch,
 } from '../integration/shererp-live-store';
+import { buildCreateInstallmentPayload } from '../utils/installmentLiveAdapter';
 import {
   buildDeliveryPrintNotes,
   computePosDeliveryTotals,
@@ -938,10 +941,40 @@ export function Pos() {
         setAutoDraftRestored(false);
       }
       const authoritativeInvoice = res.data?.invoiceId || completedPayload.invoice;
+      const authoritativeCustomerId = res.data?.customerId || cart.customer?.id;
+      if (installmentMode === 'Installment' && !editing && authoritativeCustomerId && installmentRows.length > 0) {
+        const instRes = await postSherErpInstallmentAction(
+          '/api/owner/installments',
+          buildCreateInstallmentPayload({
+            invoiceId: authoritativeInvoice,
+            customerId: authoritativeCustomerId,
+            cashTotal: effectivePosTotals.total,
+            downPayment: effectivePosTotals.paidNum,
+            firstDueDate: firstInstallmentDue || installmentRows[0]?.dueDate || businessToday(),
+            schedule: installmentRows,
+          }),
+        );
+        if (!instRes.ok) {
+          toast.error(
+            instRes.message ||
+              text(
+                'Sale saved, but installment agreement could not be created on server.',
+                'বিক্রি সংরক্ষিত হয়েছে, কিন্তু কিস্তি চুক্তি সার্ভারে তৈরি করা যায়নি।',
+              ),
+          );
+        }
+        await refreshSherErpInstallments();
+        const synced = listInstallmentPreviews().find((a) => a.invoiceReference === authoritativeInvoice);
+        if (synced) {
+          setCompletedInstallment(synced);
+          setCompletedReceipts(listInstallmentReceipts(synced.id));
+          setCompletedLifecycle(listInstallmentLifecycleEvents(synced.id));
+        }
+      }
       checkoutStartedAtRef.current = null;
       trackUxEvent('pos_checkout_completed', checkoutUxPayload);
       triggerCompleteSuccess();
-      setCompletedCustomerId(res.data?.customerId || cart.customer?.id);
+      setCompletedCustomerId(authoritativeCustomerId);
       setPrePrintCourierName('');
       setPrePrintBookingMemoNo('');
       setPrePrintDeliveryAddress(completedPayload.customerAddress || '');
