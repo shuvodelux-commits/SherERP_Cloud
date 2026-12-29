@@ -381,6 +381,14 @@ export async function createOwnerInstallmentAgreement(
   if (!sale || sale.status !== 'Posted') {
     return { status: 'not-found', message: 'Posted V2 sale invoice not found.' };
   }
+  // F-04: Enforce sale.customer_id === customerId (no cross-customer or walk-in invoice hijacking)
+  if (String(sale.customer_id || '') !== customerId) {
+    return {
+      status: 'conflict',
+      code: 'CUSTOMER_MISMATCH',
+      message: 'Installment customerId must match the named customer on the linked V2 sale invoice.',
+    };
+  }
   const cusRow = await auth.db
     .prepare(`
       SELECT c.customer_id, p.display_name
@@ -413,7 +421,7 @@ export async function createOwnerInstallmentAgreement(
         )
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, 'Active', 1, ?, ?, ?, ?, ?
         WHERE ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_v2_sales WHERE invoice_id = ? AND status = 'Posted')
+          AND EXISTS(SELECT 1 FROM owner_v2_sales WHERE invoice_id = ? AND status = 'Posted' AND customer_id = ?)
           AND EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id = ? AND status = 'Active')
           AND NOT EXISTS(SELECT 1 FROM owner_installment_agreements WHERE invoice_id = ?)
         RETURNING agreement_id
@@ -439,6 +447,7 @@ export async function createOwnerInstallmentAgreement(
         nowMs,
         ...auth.bindings,
         invoiceId,
+        customerId,
         customerId,
         invoiceId,
       ),
@@ -755,8 +764,109 @@ export async function readOwnerInstallmentAgreementDetail(
   if (typeof agreementId !== 'string' || !AGR_RE.test(agreementId)) {
     throw new TypeError('Invalid agreementId');
   }
-  const all = await readOwnerInstallmentAgreements(db, { limit: 500 });
-  return all.find((a) => a.agreementId === agreementId) || null;
+  if (!db || typeof db.prepare !== 'function') return null;
+  if (!(await hasTable(db, 'owner_installment_agreements'))) return null;
+  const r = await db
+    .prepare(`
+      SELECT agreement_id, invoice_id, customer_id, customer_name,
+             cash_total_paisa, markup_mode, markup_value_text, markup_paisa,
+             agreement_total_paisa, down_payment_paisa, settlement_discount_paisa,
+             return_adjustment_paisa, frequency, first_due_date, status, version,
+             notes_text, actor_id, created_at_ms, updated_at_ms
+      FROM owner_installment_agreements
+      WHERE agreement_id = ? LIMIT 1
+    `)
+    .bind(agreementId)
+    .first<Row>();
+  if (!r) return null;
+
+  const [schedRes, rcptRes, evtRes] = await Promise.all([
+    db
+      .prepare('SELECT schedule_id, agreement_id, seq_no, due_date, amount_paisa, paid_paisa, edited_amount, edited_date, status FROM owner_installment_schedules WHERE agreement_id = ? ORDER BY seq_no ASC LIMIT 500')
+      .bind(agreementId)
+      .all<Row>(),
+    db
+      .prepare('SELECT receipt_id, agreement_id, paid_date, method, bank_account_id, cheque_id, amount_paisa, allocations_json, status, reversal_reason, notes_text, created_at_ms FROM owner_installment_receipts WHERE agreement_id = ? ORDER BY created_at_ms DESC LIMIT 500')
+      .bind(agreementId)
+      .all<Row>(),
+    db
+      .prepare('SELECT event_id, agreement_id, event_type, payload_json, reason, actor_id, created_at_ms FROM owner_installment_events WHERE agreement_id = ? ORDER BY created_at_ms DESC LIMIT 500')
+      .bind(agreementId)
+      .all<Row>(),
+  ]);
+
+  const schedules = (schedRes?.results || []).map((s) => ({
+    scheduleId: String(s.schedule_id),
+    seqNo: Number(s.seq_no),
+    dueDate: String(s.due_date),
+    amount: paisaToTk(s.amount_paisa),
+    amountPaisa: Number(s.amount_paisa || 0),
+    paid: paisaToTk(s.paid_paisa),
+    paidPaisa: Number(s.paid_paisa || 0),
+    remaining: paisaToTk(Math.max(0, Number(s.amount_paisa || 0) - Number(s.paid_paisa || 0))),
+    editedAmount: Number(s.edited_amount || 0) === 1,
+    editedDate: Number(s.edited_date || 0) === 1,
+    status: String(s.status),
+  }));
+  const receipts = (rcptRes?.results || []).map((rc) => {
+    let allocations: unknown[] = [];
+    try { allocations = JSON.parse(String(rc.allocations_json || '[]')); } catch { allocations = []; }
+    return {
+      receiptId: String(rc.receipt_id),
+      paidDate: String(rc.paid_date),
+      method: String(rc.method),
+      bankAccountId: String(rc.bank_account_id || ''),
+      chequeId: String(rc.cheque_id || ''),
+      amount: paisaToTk(rc.amount_paisa),
+      amountPaisa: Number(rc.amount_paisa || 0),
+      allocations,
+      status: String(rc.status),
+      reversalReason: String(rc.reversal_reason || ''),
+      notes: String(rc.notes_text || ''),
+      createdAtMs: Number(rc.created_at_ms || 0),
+    };
+  });
+  const events = (evtRes?.results || []).map((e) => {
+    let payloadObj: unknown = {};
+    try { payloadObj = JSON.parse(String(e.payload_json || '{}')); } catch { payloadObj = {}; }
+    return {
+      eventId: String(e.event_id),
+      eventType: String(e.event_type),
+      payload: payloadObj,
+      reason: String(e.reason || ''),
+      actorId: String(e.actor_id || ''),
+      createdAtMs: Number(e.created_at_ms || 0),
+    };
+  });
+
+  const totalPaidOnSchedulesPaisa = schedules.reduce((s, it) => s + Number(it.paidPaisa || 0), 0);
+  const totalScheduledPaisa = schedules.reduce((s, it) => s + Number(it.amountPaisa || 0), 0);
+  const remainingPaisa = Math.max(0, totalScheduledPaisa - totalPaidOnSchedulesPaisa);
+
+  return {
+    agreementId: String(r.agreement_id),
+    invoiceId: String(r.invoice_id),
+    customerId: String(r.customer_id),
+    customerName: String(r.customer_name || ''),
+    cashTotal: paisaToTk(r.cash_total_paisa),
+    markupMode: String(r.markup_mode),
+    markupValue: String(r.markup_value_text || '0'),
+    markupAmount: paisaToTk(r.markup_paisa),
+    agreementTotal: paisaToTk(r.agreement_total_paisa),
+    downPayment: paisaToTk(r.down_payment_paisa),
+    settlementDiscount: paisaToTk(r.settlement_discount_paisa),
+    returnAdjustment: paisaToTk(r.return_adjustment_paisa),
+    paidTotal: paisaToTk(Number(r.down_payment_paisa || 0) + totalPaidOnSchedulesPaisa),
+    remainingBalance: paisaToTk(remainingPaisa),
+    frequency: String(r.frequency),
+    firstDueDate: String(r.first_due_date),
+    status: String(r.status),
+    version: Number(r.version || 1),
+    notes: String(r.notes_text || ''),
+    schedules,
+    receipts,
+    events,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1219,8 +1329,55 @@ export async function reverseOwnerInstallmentReceipt(
   }
 
   const amountPaisa = Number(rcpt.amount_paisa || 0);
+  const currentVersion = Number(rcpt.version || 1);
+  if (payload.expectedVersion !== undefined && payload.expectedVersion !== null && payload.expectedVersion !== '') {
+    const expVer = Number(payload.expectedVersion);
+    if (!Number.isSafeInteger(expVer) || expVer < 1) {
+      return { status: 'invalid', message: 'Invalid expectedVersion.' };
+    }
+    if (expVer !== currentVersion) {
+      return { status: 'conflict', message: 'Installment agreement was updated elsewhere.' };
+    }
+  }
+
+  // F-03: Check if this receipt belongs to an EARLY_SETTLEMENT event so discount & schedules reverse cleanly
+  const earlySettleEvt = await auth.db
+    .prepare("SELECT payload_json FROM owner_installment_events WHERE agreement_id = ? AND event_type = 'EARLY_SETTLEMENT' AND json_extract(payload_json, '$.receiptId') = ? LIMIT 1")
+    .bind(agreementId, receiptId)
+    .first<{ readonly payload_json?: string }>()
+    .catch(() => null);
+  let reversedSettlementDiscountPaisa = 0;
+  if (earlySettleEvt?.payload_json) {
+    try {
+      const p = JSON.parse(earlySettleEvt.payload_json) as Record<string, unknown>;
+      reversedSettlementDiscountPaisa = Math.max(0, Number(p.settlementDiscountPaisa || 0));
+    } catch {
+      reversedSettlementDiscountPaisa = 0;
+    }
+  }
+  const totalDueRestorePaisa = amountPaisa + reversedSettlementDiscountPaisa;
+
   const isCash = rcpt.method === 'Cash';
   const isBank = rcpt.method === 'Bank' || rcpt.method === 'Mobile Banking';
+  const isCheque = rcpt.method === 'Cheque';
+  const linkedChequeId = String(rcpt.cheque_id || '');
+  const hasChequesTable = isCheque && Boolean(linkedChequeId) && (await hasTable(auth.db, 'owner_cheques'));
+
+  // F-03: Block reversing a Cheque receipt whose linked cheque is already Cleared (must bounce in Cheque Register)
+  if (hasChequesTable) {
+    const chqRow = await auth.db
+      .prepare('SELECT status FROM owner_cheques WHERE cheque_id = ? LIMIT 1')
+      .bind(linkedChequeId)
+      .first<{ readonly status?: string }>();
+    if (chqRow?.status === 'Cleared') {
+      return {
+        status: 'conflict',
+        code: 'CLEARED_CHEQUE_EXISTS',
+        message: 'Linked cheque is already Cleared. Mark the cheque as Bounced in Cheque Register to reverse Bank and this receipt.',
+      };
+    }
+  }
+
   const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
   if (isCash && requireCashSession) {
     const openSess = await auth.db
@@ -1239,7 +1396,6 @@ export async function reverseOwnerInstallmentReceipt(
     allocations = [];
   }
 
-  const currentVersion = Number(rcpt.version || 1);
   const nextVersion = currentVersion + 1;
   const eventId = nextOwnerRecordId('EME-', nowMs);
   const actorId = formatActorId(ownerSubject, isStaff);
@@ -1250,51 +1406,74 @@ export async function reverseOwnerInstallmentReceipt(
   const origBank =
     isBank && hasBankBook
       ? await auth.db
-          .prepare("SELECT entry_id, bank_account_id FROM owner_bank_book WHERE reference_text = ? AND entry_type = 'Installment Receipt' AND is_reversed = 0 LIMIT 1")
+          .prepare("SELECT entry_id, bank_account_id FROM owner_bank_book WHERE reference_text = ? AND entry_type IN ('Installment Receipt','Installment Settlement') AND is_reversed = 0 LIMIT 1")
           .bind(receiptId)
           .first<Row>()
       : null;
 
-  const cashSessGuard = isCash && requireCashSession
-    ? "AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status = 'Open')"
-    : '';
-  const revGuard = "EXISTS(SELECT 1 FROM owner_installment_receipts WHERE receipt_id = ? AND status = 'Reversed' AND updated_at_ms = ?)";
-  const revBinds = [receiptId, nowMs];
+  const extraConds: string[] = [];
+  const extraBinds: unknown[] = [];
+  if (isCash && requireCashSession) {
+    extraConds.push("EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status = 'Open')");
+  }
+  if (hasChequesTable) {
+    extraConds.push("NOT EXISTS(SELECT 1 FROM owner_cheques WHERE cheque_id = ? AND status = 'Cleared')");
+    extraBinds.push(linkedChequeId);
+  }
+  const extraWhere = extraConds.length ? `AND ${extraConds.join(' AND ')}` : '';
+  // F-03: Airtight atomic Agreement version CAS first, then guard receipt/schedules/ledger/cash/bank on casGuard
+  const casGuard = 'EXISTS(SELECT 1 FROM owner_installment_agreements WHERE agreement_id = ? AND version = ? AND last_operation_id = ?)';
+  const casBinds = [agreementId, nextVersion, operationId];
 
   const stmts: D1PreparedStatementLike[] = [
     auth.db
       .prepare(`
-        UPDATE owner_installment_receipts
-        SET status = 'Reversed', reversal_reason = ?, updated_at_ms = ?
-        WHERE receipt_id = ? AND agreement_id = ? AND status = 'Active' ${cashSessGuard} AND ${auth.sql}
-        RETURNING receipt_id
+        UPDATE owner_installment_agreements
+        SET status = 'Active',
+            settlement_discount_paisa = MAX(0, settlement_discount_paisa - ?),
+            version = version + 1, last_operation_id = ?, updated_at_ms = ?
+        WHERE agreement_id = ? AND version = ?
+          AND EXISTS(SELECT 1 FROM owner_installment_receipts WHERE receipt_id = ? AND agreement_id = ? AND status = 'Active')
+          ${extraWhere} AND ${auth.sql}
+        RETURNING agreement_id, version
       `)
-      .bind(reason, nowMs, receiptId, agreementId, ...auth.bindings),
+      .bind(
+        reversedSettlementDiscountPaisa,
+        operationId,
+        nowMs,
+        agreementId,
+        currentVersion,
+        receiptId,
+        agreementId,
+        ...extraBinds,
+        ...auth.bindings,
+      ),
     auth.db
       .prepare(`
-        UPDATE owner_installment_agreements
-        SET status = 'Active', version = version + 1, last_operation_id = ?, updated_at_ms = ?
-        WHERE agreement_id = ? AND version = ? AND ${auth.sql} AND ${revGuard}
+        UPDATE owner_installment_receipts
+        SET status = 'Reversed', reversal_reason = ?, updated_at_ms = ?
+        WHERE receipt_id = ? AND agreement_id = ? AND status = 'Active' AND ${auth.sql} AND ${casGuard}
+        RETURNING receipt_id
       `)
-      .bind(operationId, nowMs, agreementId, currentVersion, ...auth.bindings, ...revBinds),
+      .bind(reason, nowMs, receiptId, agreementId, ...auth.bindings, ...casBinds),
     auth.db
       .prepare(`
         INSERT INTO owner_installment_events(
           event_id, agreement_id, operation_id, event_type, payload_json, reason, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'RECEIPT_REVERSAL', ?, ?, ?, ?
-        WHERE ${auth.sql} AND ${revGuard}
+        WHERE ${auth.sql} AND ${casGuard}
       `)
       .bind(
         eventId,
         agreementId,
         operationId,
-        JSON.stringify({ receiptId, amountPaisa, allocations }),
+        JSON.stringify({ receiptId, amountPaisa, reversedSettlementDiscountPaisa, allocations }),
         reason,
         actorId,
         nowMs,
         ...auth.bindings,
-        ...revBinds,
+        ...casBinds,
       ),
   ];
 
@@ -1306,9 +1485,9 @@ export async function reverseOwnerInstallmentReceipt(
           SET paid_paisa = MAX(0, paid_paisa - ?),
               status = CASE WHEN MAX(0, paid_paisa - ?) <= 0 THEN 'Unpaid' ELSE 'Partial' END,
               updated_at_ms = ?
-          WHERE schedule_id = ? AND agreement_id = ? AND ${auth.sql} AND ${revGuard}
+          WHERE schedule_id = ? AND agreement_id = ? AND ${auth.sql} AND ${casGuard}
         `)
-        .bind(a.appliedPaisa, a.appliedPaisa, nowMs, a.scheduleId, agreementId, ...auth.bindings, ...revBinds),
+        .bind(a.appliedPaisa, a.appliedPaisa, nowMs, a.scheduleId, agreementId, ...auth.bindings, ...casBinds),
     );
   }
 
@@ -1317,9 +1496,9 @@ export async function reverseOwnerInstallmentReceipt(
       .prepare(`
         UPDATE owner_v2_sales
         SET paid_paisa = MAX(0, paid_paisa - ?), due_paisa = due_paisa + ?, updated_at_ms = ?
-        WHERE invoice_id = ? AND status = 'Posted' AND ${auth.sql} AND ${revGuard}
+        WHERE invoice_id = ? AND status = 'Posted' AND ${auth.sql} AND ${casGuard}
       `)
-      .bind(amountPaisa, amountPaisa, nowMs, String(rcpt.invoice_id), ...auth.bindings, ...revBinds),
+      .bind(amountPaisa, totalDueRestorePaisa, nowMs, String(rcpt.invoice_id), ...auth.bindings, ...casBinds),
   );
 
   if (hasCustomerLedger) {
@@ -1329,9 +1508,21 @@ export async function reverseOwnerInstallmentReceipt(
           UPDATE owner_customer_ledger
           SET status = 'Cancelled'
           WHERE customer_id = ? AND invoice_id = ? AND notes_text LIKE ? AND status = 'Active'
-            AND ${auth.sql} AND ${revGuard}
+            AND ${auth.sql} AND ${casGuard}
         `)
-        .bind(String(rcpt.customer_id), String(rcpt.invoice_id), `[${receiptId}]%`, ...auth.bindings, ...revBinds),
+        .bind(String(rcpt.customer_id), String(rcpt.invoice_id), `[${receiptId}]%`, ...auth.bindings, ...casBinds),
+    );
+  }
+
+  if (hasChequesTable) {
+    stmts.push(
+      auth.db
+        .prepare(`
+          UPDATE owner_cheques
+          SET status = 'Cancelled', status_reason = ?, updated_at_ms = ?
+          WHERE cheque_id = ? AND status IN ('Received', 'Deposited') AND ${auth.sql} AND ${casGuard}
+        `)
+        .bind(reason, nowMs, linkedChequeId, ...auth.bindings, ...casBinds),
     );
   }
 
@@ -1346,7 +1537,7 @@ export async function reverseOwnerInstallmentReceipt(
           )
           SELECT ?, ?, s.sequence, ?, 'Customer Payment Delete', ?, ?, 0, ?, ?, ?, ?
           FROM owner_mvp_cash_sessions s
-          WHERE s.status = 'Open' AND ${auth.sql} AND ${revGuard}
+          WHERE s.status = 'Open' AND ${auth.sql} AND ${casGuard}
           ORDER BY s.sequence DESC LIMIT 1
         `)
         .bind(
@@ -1360,15 +1551,15 @@ export async function reverseOwnerInstallmentReceipt(
           actorId,
           nowMs,
           ...auth.bindings,
-          ...revBinds,
+          ...casBinds,
         ),
     );
   } else if (origBank?.entry_id && amountPaisa > 0) {
     const revBankId = nextOwnerRecordId('BKE-RR-', nowMs);
     stmts.push(
       auth.db
-        .prepare(`UPDATE owner_bank_book SET is_reversed = 1 WHERE entry_id = ? AND is_reversed = 0 AND ${auth.sql} AND ${revGuard}`)
-        .bind(origBank.entry_id, ...auth.bindings, ...revBinds),
+        .prepare(`UPDATE owner_bank_book SET is_reversed = 1 WHERE entry_id = ? AND is_reversed = 0 AND ${auth.sql} AND ${casGuard}`)
+        .bind(origBank.entry_id, ...auth.bindings, ...casBinds),
       auth.db
         .prepare(`
           INSERT INTO owner_bank_book(
@@ -1376,7 +1567,7 @@ export async function reverseOwnerInstallmentReceipt(
             reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms
           )
           SELECT ?, ?, ?, 'Installment Receipt Reversal', ?, 0, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql} AND ${revGuard}
+          WHERE ${auth.sql} AND ${casGuard}
         `)
         .bind(
           revBankId,
@@ -1390,7 +1581,7 @@ export async function reverseOwnerInstallmentReceipt(
           actorId,
           nowMs,
           ...auth.bindings,
-          ...revBinds,
+          ...casBinds,
         ),
       auth.db
         .prepare(`
@@ -1409,6 +1600,15 @@ export async function reverseOwnerInstallmentReceipt(
     results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg)) {
+      const winner = await auth.db
+        .prepare("SELECT event_id FROM owner_installment_events WHERE operation_id = ? AND event_type = 'RECEIPT_REVERSAL' LIMIT 1")
+        .bind(operationId)
+        .first<Row>();
+      if (winner?.event_id) {
+        return { status: 'replayed', eventId: String(winner.event_id), agreementId, receiptId };
+      }
+    }
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
       return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer to reverse receipt.' };
     }
@@ -1416,7 +1616,7 @@ export async function reverseOwnerInstallmentReceipt(
   }
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    return { status: 'conflict', message: 'Receipt was already reversed or cash session closed.' };
+    return { status: 'conflict', message: 'Agreement changed concurrently, receipt already reversed, cheque cleared, or cash session closed.' };
   }
   return {
     status: 'reversed',
@@ -1584,7 +1784,22 @@ export async function rescheduleOwnerInstallmentAgreement(
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   );
 
-  const results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
+  let results: readonly D1QueryResultLike<Row>[];
+  try {
+    results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg)) {
+      const winner = await auth.db
+        .prepare("SELECT event_id FROM owner_installment_events WHERE operation_id = ? AND event_type = 'SCHEDULE_REVISION' LIMIT 1")
+        .bind(operationId)
+        .first<Row>();
+      if (winner?.event_id) {
+        return { status: 'replayed', agreementId, eventId: String(winner.event_id) };
+      }
+    }
+    throw err;
+  }
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
     return { status: 'conflict', message: 'Agreement was modified concurrently.' };
@@ -1662,6 +1877,17 @@ export async function settleOwnerInstallmentEarly(
     return { status: 'conflict', message: `Installment agreement is already ${String(agr.status)}.` };
   }
 
+  const currentVersion = Number(agr.version || 1);
+  if (payload.expectedVersion !== undefined && payload.expectedVersion !== null && payload.expectedVersion !== '') {
+    const expVer = Number(payload.expectedVersion);
+    if (!Number.isSafeInteger(expVer) || expVer < 1) {
+      return { status: 'invalid', message: 'Invalid expectedVersion.' };
+    }
+    if (expVer !== currentVersion) {
+      return { status: 'conflict', message: 'Installment agreement was updated elsewhere.' };
+    }
+  }
+
   const schedRows = (
     await auth.db
       .prepare("SELECT schedule_id, seq_no, amount_paisa, paid_paisa FROM owner_installment_schedules WHERE agreement_id = ? AND status IN ('Unpaid','Partial') ORDER BY seq_no ASC")
@@ -1678,6 +1904,13 @@ export async function settleOwnerInstallmentEarly(
       message: `settlementDiscount + paidAmount (${paisaToTk(discountPaisa + paidAmountPaisa)}) must equal remaining balance (${paisaToTk(remainingUnpaidPaisa)}).`,
     };
   }
+  const settlementAllocations: InstallmentAllocationItem[] = schedRows
+    .map((r) => ({
+      scheduleId: String(r.schedule_id),
+      seqNo: Number(r.seq_no),
+      appliedPaisa: Math.max(0, Number(r.amount_paisa || 0) - Number(r.paid_paisa || 0)),
+    }))
+    .filter((a) => a.appliedPaisa > 0);
 
   const isCash = method === 'Cash';
   const isBank = method === 'Bank' || method === 'Mobile Banking';
@@ -1691,7 +1924,6 @@ export async function settleOwnerInstallmentEarly(
     }
   }
 
-  const currentVersion = Number(agr.version || 1);
   const nextVersion = currentVersion + 1;
   const eventId = nextOwnerRecordId('EME-', nowMs);
   const receiptId = paidAmountPaisa > 0 ? nextOwnerRecordId('EMR-', nowMs) : '';
@@ -1747,7 +1979,7 @@ export async function settleOwnerInstallmentEarly(
         eventId,
         agreementId,
         operationId,
-        JSON.stringify({ paidAmountPaisa, settlementDiscountPaisa: discountPaisa, method, receiptId }),
+        JSON.stringify({ paidAmountPaisa, settlementDiscountPaisa: discountPaisa, method, receiptId, allocations: settlementAllocations }),
         reason,
         actorId,
         nowMs,
@@ -1765,15 +1997,16 @@ export async function settleOwnerInstallmentEarly(
             cheque_id, amount_paisa, allocations_json, status, reversal_reason, notes_text,
             actor_id, created_at_ms, updated_at_ms
           )
-          SELECT ?, ?, ?, ?, ?, ?, '', ?, '[]', 'Active', '', ?, ?, ?, ?
+          SELECT ?, ?, ?, ?, ?, ?, '', ?, ?, 'Active', '', ?, ?, ?, ?
           WHERE ${auth.sql} AND ${casGuard}
         `)
-        .bind(receiptId, agreementId, operationId, paidDate, method, bankAccountId, paidAmountPaisa, reason, actorId, nowMs, nowMs, ...auth.bindings, ...casBinds),
+        .bind(receiptId, agreementId, operationId, paidDate, method, bankAccountId, paidAmountPaisa, JSON.stringify(settlementAllocations), reason, actorId, nowMs, nowMs, ...auth.bindings, ...casBinds),
     );
   }
 
   if (hasCustomerLedger) {
     const ledId = nextOwnerRecordId('CLD-ES-', nowMs);
+    const ledPrefix = receiptId ? `[${receiptId}] ` : `[${eventId}] `;
     stmts.push(
       auth.db
         .prepare(`
@@ -1794,7 +2027,7 @@ export async function settleOwnerInstallmentEarly(
           isCash ? 'Cash' : 'Bank',
           bankAccountId,
           String(agr.invoice_id),
-          `Early settlement ${agreementId}${discountPaisa > 0 ? ` (Discount ${paisaToTk(discountPaisa)})` : ''}`,
+          `${ledPrefix}Early settlement ${agreementId}${discountPaisa > 0 ? ` (Discount ${paisaToTk(discountPaisa)})` : ''}`,
           actorId,
           nowMs,
           ...auth.bindings,
@@ -1856,7 +2089,22 @@ export async function settleOwnerInstallmentEarly(
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
-  const results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
+  let results: readonly D1QueryResultLike<Row>[];
+  try {
+    results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg)) {
+      const winner = await auth.db
+        .prepare("SELECT event_id FROM owner_installment_events WHERE operation_id = ? AND event_type = 'EARLY_SETTLEMENT' LIMIT 1")
+        .bind(operationId)
+        .first<Row>();
+      if (winner?.event_id) {
+        return { status: 'replayed', agreementId, eventId: String(winner.event_id) };
+      }
+    }
+    throw err;
+  }
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
     return { status: 'conflict', message: 'Agreement changed concurrently or cash session closed.' };
@@ -1928,6 +2176,16 @@ export async function applyOwnerInstallmentReturnAdjustment(
   if (agr.status === 'Voided') {
     return { status: 'conflict', message: 'Cannot apply return adjustment to a voided agreement.' };
   }
+  const currentVersion = Number(agr.version || 1);
+  if (payload.expectedVersion !== undefined && payload.expectedVersion !== null && payload.expectedVersion !== '') {
+    const expVer = Number(payload.expectedVersion);
+    if (!Number.isSafeInteger(expVer) || expVer < 1) {
+      return { status: 'invalid', message: 'Invalid expectedVersion.' };
+    }
+    if (expVer !== currentVersion) {
+      return { status: 'conflict', message: 'Installment agreement was updated elsewhere.' };
+    }
+  }
 
   // Reduce remaining unpaid schedule rows first (last-to-first so near-term schedule stays predictable)
   const schedRows = (
@@ -1959,7 +2217,6 @@ export async function applyOwnerInstallmentReturnAdjustment(
   }
 
   const nextStatus = scheduleReducedPaisa >= totalUnpaidPaisa ? 'Settled' : String(agr.status);
-  const currentVersion = Number(agr.version || 1);
   const nextVersion = currentVersion + 1;
   const eventId = nextOwnerRecordId('EME-', nowMs);
   const actorId = formatActorId(ownerSubject, isStaff);
@@ -2013,7 +2270,33 @@ export async function applyOwnerInstallmentReturnAdjustment(
     auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
   );
 
-  const results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
+  let results: readonly D1QueryResultLike<Row>[];
+  try {
+    results = await auth.db.batch<D1QueryResultLike<Row>>(stmts);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg)) {
+      const winner = await auth.db
+        .prepare("SELECT event_id, payload_json FROM owner_installment_events WHERE operation_id = ? AND event_type = 'RETURN_ADJUSTMENT' LIMIT 1")
+        .bind(operationId)
+        .first<Row>();
+      if (winner?.event_id) {
+        try {
+          const p = JSON.parse(String(winner.payload_json || '{}')) as Record<string, unknown>;
+          return {
+            status: 'replayed',
+            agreementId,
+            eventId: String(winner.event_id),
+            scheduleReduced: paisaToTk(p.scheduleReducedPaisa),
+            excessRefund: paisaToTk(p.excessRefundPaisa),
+          };
+        } catch {
+          return { status: 'replayed', agreementId, eventId: String(winner.event_id) };
+        }
+      }
+    }
+    throw err;
+  }
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
     return { status: 'conflict', message: 'Agreement changed concurrently.' };
