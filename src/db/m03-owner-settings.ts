@@ -24,6 +24,14 @@ import {
 } from './m05-lot-pricing-and-draws.ts';
 import { AUTO_SAVE_CUSTOMERS_SETTING_KEY } from './m06-owner-sale-edit-and-customer-rules.ts';
 import { SALES_TOGGLE_KEYS } from './m06-sales-returns-delivery-engine.ts';
+import {
+  DISCOUNT_LIMIT_KEY,
+  POSTING_LOCK_DATE_KEY,
+  PRICE_OVERRIDE_KEY,
+  normalizeDiscountLimitValue,
+  normalizeLockDateValue,
+  normalizePriceOverrideValue,
+} from './m06-sales-guardrails.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
 
@@ -238,6 +246,39 @@ export async function updateOwnerSettings(
         return { status: 'invalid', message: `"${toggleKey}" must be a boolean.` };
       }
       writes.push({ key: toggleKey, value: norm ? 'true' : 'false' });
+    }
+    if (Object.hasOwn(payload, POSTING_LOCK_DATE_KEY) || Object.hasOwn(payload, 'lockDate')) {
+      const rec = payload as Record<string, unknown>;
+      const raw = Object.hasOwn(rec, POSTING_LOCK_DATE_KEY) ? rec[POSTING_LOCK_DATE_KEY] : rec.lockDate;
+      const norm = normalizeLockDateValue(raw);
+      if (norm === null) {
+        return { status: 'invalid', message: `"${POSTING_LOCK_DATE_KEY}" must be YYYY-MM-DD or empty.` };
+      }
+      writes.push({ key: POSTING_LOCK_DATE_KEY, value: norm });
+      if (Object.hasOwn(rec, 'lockDate')) writes.push({ key: 'lockDate', value: norm });
+    }
+    if (Object.hasOwn(payload, DISCOUNT_LIMIT_KEY) || Object.hasOwn(payload, 'discountLimit')) {
+      const rec = payload as Record<string, unknown>;
+      const raw = Object.hasOwn(rec, DISCOUNT_LIMIT_KEY) ? rec[DISCOUNT_LIMIT_KEY] : rec.discountLimit;
+      const norm = normalizeDiscountLimitValue(raw);
+      if (norm === null) {
+        return { status: 'invalid', message: `"${DISCOUNT_LIMIT_KEY}" must be a percentage between 0 and 100.` };
+      }
+      writes.push({ key: DISCOUNT_LIMIT_KEY, value: norm });
+      if (Object.hasOwn(rec, 'discountLimit')) writes.push({ key: 'discountLimit', value: norm });
+    }
+    if (Object.hasOwn(payload, PRICE_OVERRIDE_KEY) || Object.hasOwn(payload, 'priceOverride')) {
+      const rec = payload as Record<string, unknown>;
+      const raw = Object.hasOwn(rec, PRICE_OVERRIDE_KEY) ? rec[PRICE_OVERRIDE_KEY] : rec.priceOverride;
+      const norm = normalizePriceOverrideValue(raw);
+      if (norm === null) {
+        return {
+          status: 'invalid',
+          message: `"${PRICE_OVERRIDE_KEY}" must be Owner only, Authorized employee, Allow all, or empty.`,
+        };
+      }
+      writes.push({ key: PRICE_OVERRIDE_KEY, value: norm });
+      if (Object.hasOwn(rec, 'priceOverride')) writes.push({ key: 'priceOverride', value: norm });
     }
   }
   if (writes.length === 0) return { status: 'saved' };

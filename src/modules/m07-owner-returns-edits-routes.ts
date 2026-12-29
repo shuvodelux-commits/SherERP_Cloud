@@ -31,6 +31,16 @@ import {
   listOwnerVendorReplacements,
   collectOwnerVendorReplacement,
 } from '../db/m06-sales-returns-delivery-engine.ts';
+import {
+  canStaffViewCost,
+  checkPostingLockDate,
+  evaluateSalesDiscountAndPriceCaps,
+  evaluateSalesStaffTimeWindow,
+  filterRowsByStaffViewWindow,
+  isOwnerBypassContext,
+  recordLockDateOverrideAudit,
+  stripCostAndProfitFields,
+} from '../db/m06-sales-guardrails.ts';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
@@ -304,8 +314,24 @@ export function registerOwnerReturnsEditsRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      const data = await readOwnerSaleForUpdate(ctx.scope.shopDb, c.req.param('invoiceId'));
-      return data ? c.json({ success: true, data }) : c.notFound();
+      const invoiceId = c.req.param('invoiceId');
+      const data = await readOwnerSaleForUpdate(ctx.scope.shopDb, invoiceId);
+      if (!data) return c.notFound();
+      if (!isOwnerBypassContext(ctx)) {
+        const saleDate = String((data as Record<string, unknown>).date || (data as Record<string, unknown>).saleDate || '');
+        if (saleDate) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'sales', 'edit', saleDate, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+              message: 'Your role cannot edit a sale outside the configured edit window.',
+            }, 403);
+          }
+        }
+      }
+      const safeData = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safeData });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Sale edit data unavailable.');
@@ -315,10 +341,50 @@ export function registerOwnerReturnsEditsRoutes(
   app.post('/api/owner/sales/update', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      const invoiceId = typeof body.invoiceId === 'string' ? body.invoiceId.trim() : '';
+      const innerPayload =
+        body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+          ? (body.payload as Record<string, unknown>)
+          : {};
+      let lockCheck: Awaited<ReturnType<typeof checkPostingLockDate>> = { allowed: true };
+      if (invoiceId) {
+        const saleRow = await ctx.scope.shopDb
+          .prepare('SELECT sale_date FROM owner_v2_sales WHERE invoice_id = ? LIMIT 1')
+          .bind(invoiceId)
+          .first<{ readonly sale_date?: string }>()
+          .catch(() => null);
+        if (saleRow?.sale_date) {
+          if (!isOwnerBypassContext(ctx)) {
+            const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'sales', 'edit', saleRow.sale_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+                message: 'Your role cannot edit a sale outside the configured edit window.',
+              }, 403);
+            }
+          }
+          lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, saleRow.sale_date, body);
+          if (!lockCheck.allowed) {
+            return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
+          }
+        }
+      }
+      if (typeof innerPayload.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(innerPayload.date)) {
+        const newDateLock = await checkPostingLockDate(ctx.scope.shopDb, ctx, innerPayload.date, body);
+        if (!newDateLock.allowed) {
+          return c.json({ success: false, code: newDateLock.code, message: newDateLock.message }, newDateLock.status);
+        }
+        if (newDateLock.overrideAudit) lockCheck = newDateLock;
+      }
+      const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, innerPayload);
+      if (!capCheck.allowed) {
+        return c.json({ success: false, code: capCheck.code, message: capCheck.message }, capCheck.status);
+      }
       const res = (await updateOwnerSale(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -326,6 +392,13 @@ export function registerOwnerReturnsEditsRoutes(
         invoiceId: body.invoiceId,
         payload: body.payload,
       })) as ReturnsEditsWriteResult;
+      if (res.status === 'updated' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'pos_v2',
+          referenceId: String(res.invoiceId || invoiceId || 'sale-edit'),
+          override: lockCheck.overrideAudit,
+        });
+      }
       return mapRes(
         c,
         res,
@@ -375,10 +448,24 @@ export function registerOwnerReturnsEditsRoutes(
   app.post('/api/owner/returns/batch', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      const retDate =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+          ? body.date
+          : dhakaTodayIso();
+      const lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, retDate, body);
+      if (!lockCheck.allowed) {
+        return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
+      }
+      const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, body, {
+        checkReturnOverrideOnly: true,
+      });
+      if (!capCheck.allowed) {
+        return c.json({ success: false, code: capCheck.code, message: capCheck.message }, capCheck.status);
+      }
       const res = (await completeOwnerReturnBatch(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -391,6 +478,13 @@ export function registerOwnerReturnsEditsRoutes(
           cautions: res.cautions,
           message: res.message,
         }, 409);
+      }
+      if (res.status === 'created' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'returns',
+          referenceId: String(res.batchId || 'return-batch'),
+          override: lockCheck.overrideAudit,
+        });
       }
       return mapRes(
         c,
@@ -416,7 +510,23 @@ export function registerOwnerReturnsEditsRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      return c.json({ success: true, data: await readOwnerReturnHistory(ctx.scope.shopDb) });
+      const rawHistory = await readOwnerReturnHistory(ctx.scope.shopDb);
+      if (Array.isArray(rawHistory)) {
+        const visible = filterRowsByStaffViewWindow(
+          ctx,
+          'returns',
+          rawHistory,
+          (r) => {
+            const rec = r as Record<string, unknown>;
+            return String(rec.date || rec.returnDate || rec['Date'] || '');
+          },
+          dhakaTodayIso(),
+        );
+        const safe = canStaffViewCost(ctx) ? visible : stripCostAndProfitFields(visible);
+        return c.json({ success: true, data: safe });
+      }
+      const safe = canStaffViewCost(ctx) ? rawHistory : stripCostAndProfitFields(rawHistory);
+      return c.json({ success: true, data: safe });
     } catch {
       return unavailable(c, 'Return history unavailable.');
     }
@@ -428,7 +538,8 @@ export function registerOwnerReturnsEditsRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      const items = await listOwnerVendorReplacements(ctx.scope.shopDb);
+      const rawItems = await listOwnerVendorReplacements(ctx.scope.shopDb);
+      const items = canStaffViewCost(ctx) ? rawItems : stripCostAndProfitFields(rawItems);
       return c.json({ success: true, data: { replacements: items } });
     } catch {
       return unavailable(c, 'Vendor replacements unavailable.');
@@ -450,7 +561,8 @@ export function registerOwnerReturnsEditsRoutes(
         operationId: body.operationId,
         notes: body.notes,
       })) as ReturnsEditsWriteResult;
-      return mapRes(c, res, res as Record<string, unknown>, 'Vendor replacement collection unavailable.');
+      const safeRes = canStaffViewCost(ctx) ? (res as Record<string, unknown>) : stripCostAndProfitFields(res as Record<string, unknown>);
+      return mapRes(c, res, safeRes, 'Vendor replacement collection unavailable.');
     } catch {
       return unavailable(c, 'Vendor replacement collection unavailable.');
     }
@@ -462,7 +574,22 @@ export function registerOwnerReturnsEditsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
       const data = await readOwnerReturnBatchDetail(ctx.scope.shopDb, c.req.param('batchId'));
-      return data ? c.json({ success: true, data }) : c.notFound();
+      if (!data) return c.notFound();
+      if (!isOwnerBypassContext(ctx)) {
+        const retDate = String((data as Record<string, unknown>).date || (data as Record<string, unknown>).returnDate || '');
+        if (retDate) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'returns', 'view', retDate, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_VIEW_WINDOW_DENIED',
+              message: 'Your role cannot view a sales return outside the configured view window.',
+            }, 403);
+          }
+        }
+      }
+      const safe = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safe });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Return batch detail unavailable.');
@@ -475,7 +602,22 @@ export function registerOwnerReturnsEditsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
       const data = await readOwnerReturnDetail(ctx.scope.shopDb, c.req.param('returnId'));
-      return data ? c.json({ success: true, data }) : c.notFound();
+      if (!data) return c.notFound();
+      if (!isOwnerBypassContext(ctx)) {
+        const retDate = String((data as Record<string, unknown>).date || (data as Record<string, unknown>).returnDate || '');
+        if (retDate) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'returns', 'edit', retDate, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+              message: 'Your role cannot edit a sales return outside the configured edit window.',
+            }, 403);
+          }
+        }
+      }
+      const safe = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safe });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Return edit data unavailable.');
@@ -488,7 +630,22 @@ export function registerOwnerReturnsEditsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
       const data = await readOwnerReturnDetail(ctx.scope.shopDb, c.req.param('returnId'));
-      return data ? c.json({ success: true, data }) : c.notFound();
+      if (!data) return c.notFound();
+      if (!isOwnerBypassContext(ctx)) {
+        const retDate = String((data as Record<string, unknown>).date || (data as Record<string, unknown>).returnDate || '');
+        if (retDate) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'returns', 'view', retDate, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_VIEW_WINDOW_DENIED',
+              message: 'Your role cannot view a sales return outside the configured view window.',
+            }, 403);
+          }
+        }
+      }
+      const safe = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safe });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Return detail unavailable.');
@@ -498,15 +655,66 @@ export function registerOwnerReturnsEditsRoutes(
   app.post('/api/owner/returns/update', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      const retId = typeof body.returnId === 'string' ? body.returnId.trim() : (typeof body.batchId === 'string' ? body.batchId.trim() : '');
+      let lockCheck: Awaited<ReturnType<typeof checkPostingLockDate>> = { allowed: true };
+      if (retId) {
+        const rbRow = await ctx.scope.shopDb
+          .prepare('SELECT return_date FROM owner_return_batches WHERE batch_id = ? LIMIT 1')
+          .bind(retId)
+          .first<{ readonly return_date?: string }>()
+          .catch(() => null);
+        if (rbRow?.return_date) {
+          if (!isOwnerBypassContext(ctx)) {
+            const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'returns', 'edit', rbRow.return_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+                message: 'Your role cannot edit a sales return outside the configured edit window.',
+              }, 403);
+            }
+          }
+          lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, rbRow.return_date, body);
+          if (!lockCheck.allowed) {
+            return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
+          }
+        }
+      }
+      const incomingRetDate =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+          ? body.date
+          : typeof body.returnDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.returnDate)
+            ? body.returnDate
+            : '';
+      if (incomingRetDate) {
+        const newDateLock = await checkPostingLockDate(ctx.scope.shopDb, ctx, incomingRetDate, body);
+        if (!newDateLock.allowed) {
+          return c.json({ success: false, code: newDateLock.code, message: newDateLock.message }, newDateLock.status);
+        }
+        if (newDateLock.overrideAudit) lockCheck = newDateLock;
+      }
+      const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, body, {
+        checkReturnOverrideOnly: true,
+      });
+      if (!capCheck.allowed) {
+        return c.json({ success: false, code: capCheck.code, message: capCheck.message }, capCheck.status);
+      }
       const res = (await updateOwnerSalesReturn(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         payload: body,
       })) as ReturnsEditsWriteResult;
+      if (res.status === 'updated' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'returns',
+          referenceId: String(res.returnId || retId || 'return-edit'),
+          override: lockCheck.overrideAudit,
+        });
+      }
       return mapRes(
         c,
         res,
@@ -532,18 +740,26 @@ export function registerOwnerReturnsEditsRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      if (ctx.isStaff === true && ctx.staffSession && typeof body.returnId === 'string' && body.returnId.trim()) {
+      let lockCheck: Awaited<ReturnType<typeof checkPostingLockDate>> = { allowed: true };
+      const retId = typeof body.returnId === 'string' ? body.returnId.trim() : '';
+      if (retId) {
         const rbRow = await ctx.scope.shopDb.prepare(
           'SELECT return_date FROM owner_return_batches WHERE batch_id = ? LIMIT 1',
-        ).bind(body.returnId.trim()).first<{ readonly return_date?: string }>().catch(() => null);
+        ).bind(retId).first<{ readonly return_date?: string }>().catch(() => null);
         if (rbRow?.return_date) {
-          const win = evaluateStaffDeleteWindow(ctx.staffSession, 'returns', rbRow.return_date, dhakaTodayIso());
-          if (!win.allowed) {
-            return c.json({
-              success: false,
-              code: 'STAFF_DELETE_WINDOW_DENIED',
-              message: 'Your role cannot delete a sales return outside the configured delete window.',
-            }, 403);
+          if (!isOwnerBypassContext(ctx)) {
+            const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'returns', 'delete', rbRow.return_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_DELETE_WINDOW_DENIED',
+                message: 'Your role cannot delete a sales return outside the configured delete window.',
+              }, 403);
+            }
+          }
+          lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, rbRow.return_date, body);
+          if (!lockCheck.allowed) {
+            return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
           }
         }
       }
@@ -553,6 +769,13 @@ export function registerOwnerReturnsEditsRoutes(
         returnId: body.returnId,
         reason: body.reason as string | undefined,
       })) as ReturnsEditsWriteResult;
+      if (res.status === 'deleted' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'returns',
+          referenceId: String(res.returnId || retId || 'return-delete'),
+          override: lockCheck.overrideAudit,
+        });
+      }
       return mapRes(
         c,
         res,

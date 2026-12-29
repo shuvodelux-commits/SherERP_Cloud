@@ -17,7 +17,16 @@ import {
   voidOwnerSaleV2,
 } from '../db/m03-owner-full-transactions-v2.ts';
 import { updateOwnerSaleDeliveryNote } from '../db/m06-sales-returns-delivery-engine.ts';
-import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
+import {
+  canStaffViewCost,
+  checkPostingLockDate,
+  evaluateSalesDiscountAndPriceCaps,
+  evaluateSalesStaffTimeWindow,
+  filterRowsByStaffViewWindow,
+  isOwnerBypassContext,
+  recordLockDateOverrideAudit,
+  stripCostAndProfitFields,
+} from '../db/m06-sales-guardrails.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface TxWriteResult {
@@ -73,7 +82,18 @@ export function registerOwnerFullTransactionsV2Routes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      const sales = await readOwnerFullSalesV2(ctx.scope.shopDb);
+      const rawSales = await readOwnerFullSalesV2(ctx.scope.shopDb);
+      const visible = filterRowsByStaffViewWindow(
+        ctx,
+        'sales',
+        rawSales,
+        (s) => {
+          const r = s as Record<string, unknown>;
+          return String(r.date || r.saleDate || r['Date'] || '');
+        },
+        dhakaTodayIso(),
+      );
+      const sales = canStaffViewCost(ctx) ? visible : stripCostAndProfitFields(visible);
       return c.json({ success: true, data: { sales } }, 200);
     } catch {
       return unavailable(c, 'Sales V2 history unavailable.');
@@ -83,10 +103,28 @@ export function registerOwnerFullTransactionsV2Routes(
   app.post('/api/owner/v2/sales', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      const saleDate =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+          ? body.date
+          : dhakaTodayIso();
+      const lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, saleDate, body);
+      if (!lockCheck.allowed) {
+        return c.json(
+          { success: false, code: lockCheck.code, message: lockCheck.message },
+          lockCheck.status,
+        );
+      }
+      const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, body);
+      if (!capCheck.allowed) {
+        return c.json(
+          { success: false, code: capCheck.code, message: capCheck.message },
+          capCheck.status,
+        );
+      }
       const res = (await postOwnerFullSaleV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -94,7 +132,15 @@ export function registerOwnerFullTransactionsV2Routes(
         payload: body,
       })) as TxWriteResult;
       if (res.status === 'created' || res.status === 'replayed') {
-        return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
+        if (res.status === 'created' && lockCheck.overrideAudit) {
+          await recordLockDateOverrideAudit(ctx.scope, ctx, {
+            sourceModule: 'pos_v2',
+            referenceId: String(res.invoiceId || 'sale'),
+            override: lockCheck.overrideAudit,
+          });
+        }
+        const safeData = canStaffViewCost(ctx) ? res : stripCostAndProfitFields(res);
+        return c.json({ success: true, data: safeData }, res.status === 'created' ? 201 : 200);
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'customer-required') {
@@ -120,18 +166,36 @@ export function registerOwnerFullTransactionsV2Routes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      if (ctx.isStaff === true && ctx.staffSession && typeof body.invoiceId === 'string' && body.invoiceId.trim()) {
+      let lockCheck: Awaited<ReturnType<typeof checkPostingLockDate>> = { allowed: true };
+      if (typeof body.invoiceId === 'string' && body.invoiceId.trim()) {
         const saleRow = await ctx.scope.shopDb.prepare(
           'SELECT sale_date FROM owner_v2_sales WHERE invoice_id = ? LIMIT 1',
         ).bind(body.invoiceId.trim()).first<{ readonly sale_date?: string }>().catch(() => null);
         if (saleRow?.sale_date) {
-          const win = evaluateStaffDeleteWindow(ctx.staffSession, 'sales', saleRow.sale_date, dhakaTodayIso());
-          if (!win.allowed && win.reason === 'outside-delete-window') {
-            return c.json({
-              success: false,
-              code: 'STAFF_DELETE_WINDOW_DENIED',
-              message: 'Your role cannot void/delete a sale outside the configured delete window.',
-            }, 403);
+          if (!isOwnerBypassContext(ctx)) {
+            const today = dhakaTodayIso();
+            const delWin = evaluateSalesStaffTimeWindow(ctx.staffSession, 'sales', 'delete', saleRow.sale_date, today);
+            if (!delWin.allowed && delWin.window !== 'none') {
+              return c.json({
+                success: false,
+                code: delWin.code || 'STAFF_DELETE_WINDOW_DENIED',
+                message: 'Your role cannot void/delete a sale outside the configured delete window.',
+              }, 403);
+            }
+            if (!delWin.allowed) {
+              const editWin = evaluateSalesStaffTimeWindow(ctx.staffSession, 'sales', 'edit', saleRow.sale_date, today);
+              if (!editWin.allowed) {
+                return c.json({
+                  success: false,
+                  code: editWin.code || 'STAFF_DELETE_WINDOW_DENIED',
+                  message: 'Your role cannot void/delete a sale outside the configured window.',
+                }, 403);
+              }
+            }
+          }
+          lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, saleRow.sale_date, body);
+          if (!lockCheck.allowed) {
+            return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
           }
         }
       }
@@ -146,6 +210,13 @@ export function registerOwnerFullTransactionsV2Routes(
           typeof body.postSaleCollectionPolicy === 'string' ? body.postSaleCollectionPolicy : 'convert_advance',
       })) as TxWriteResult;
       if (res.status === 'voided') {
+        if (lockCheck.overrideAudit) {
+          await recordLockDateOverrideAudit(ctx.scope, ctx, {
+            sourceModule: 'pos_v2',
+            referenceId: String(res.invoiceId || body.invoiceId || 'sale-void'),
+            override: lockCheck.overrideAudit,
+          });
+        }
         return c.json(
           {
             success: true,
@@ -176,10 +247,25 @@ export function registerOwnerFullTransactionsV2Routes(
   app.post('/api/owner/v2/sales/delivery-note', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (!isOwnerBypassContext(ctx) && typeof body.invoiceId === 'string' && body.invoiceId.trim()) {
+        const saleRow = await ctx.scope.shopDb.prepare(
+          'SELECT sale_date FROM owner_v2_sales WHERE invoice_id = ? LIMIT 1',
+        ).bind(body.invoiceId.trim()).first<{ readonly sale_date?: string }>().catch(() => null);
+        if (saleRow?.sale_date) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'sales', 'edit', saleRow.sale_date, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+              message: 'Your role cannot edit a delivery note outside the configured edit window.',
+            }, 403);
+          }
+        }
+      }
       const res = (await updateOwnerSaleDeliveryNote(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
