@@ -29,8 +29,9 @@ const MIG_0042 = join(
 
 test('SB-PURCHASE-02-SMOKE-01: Migration 0042 is strictly additive, STRICT, and 100% idempotent on double-apply', async () => {
   const sql = readFileSync(MIG_0042, 'utf8');
-  assert.doesNotMatch(sql, /\bALTER\s+TABLE\b/i, '0042 must not use ALTER TABLE');
-  assert.doesNotMatch(sql, /\bDROP\s+TABLE\b/i, '0042 must not use DROP TABLE');
+  const sqlWithoutComments = sql.replace(/--[^\n]*/g, '');
+  assert.doesNotMatch(sqlWithoutComments, /\bALTER\s+TABLE\b/i, '0042 must not use ALTER TABLE');
+  assert.doesNotMatch(sqlWithoutComments, /\bDROP\s+TABLE\b/i, '0042 must not use DROP TABLE');
 
   const h = await openRealOwnerShopDb({ includeExpenseCategories: true });
   try {

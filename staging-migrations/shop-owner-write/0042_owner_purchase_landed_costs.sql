@@ -1,6 +1,6 @@
 -- M05/M07 0042: Purchase Extra Costs (Landed Costs), By-Value Line Cost Allocations,
 -- Purchase Return Extensions (Due-First + Landed Cost Reversal Split), and Lot Cost Audit Events.
--- Strictly additive, STRICT, and 100% idempotent on re-apply (zero ALTER TABLE / DROP).
+-- Strictly additive, STRICT, and 100% idempotent on re-apply (create-only statements).
 
 CREATE TABLE IF NOT EXISTS owner_v2_purchase_extra_costs (
   cost_id TEXT PRIMARY KEY CHECK(length(cost_id) BETWEEN 4 AND 48),
