@@ -22,6 +22,7 @@ import {
 import {
   canStaffViewCost,
   checkPostingLockDate,
+  evaluateSalesDiscountAndPriceCaps,
   evaluateSalesStaffTimeWindow,
   filterRowsByStaffViewWindow,
   isOwnerBypassContext,
@@ -105,27 +106,39 @@ export function registerOwnerQuotationsChequesRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
       const editId = typeof body.quoteId === 'string' ? body.quoteId.trim() : (typeof body.id === 'string' ? body.id.trim() : '');
-      if (!isOwnerBypassContext(ctx) && editId) {
+      let lockCheck: Awaited<ReturnType<typeof checkPostingLockDate>> = { allowed: true };
+      if (editId) {
         const existingQ = await ctx.scope.shopDb
           .prepare('SELECT quote_date FROM owner_quotations WHERE quote_id = ? LIMIT 1')
           .bind(editId)
           .first<{ readonly quote_date?: string }>()
           .catch(() => null);
         if (existingQ?.quote_date) {
-          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'quotations', 'edit', existingQ.quote_date, dhakaTodayIso());
-          if (!win.allowed) {
-            return c.json({
-              success: false,
-              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
-              message: 'Your role cannot edit a quotation outside the configured edit window.',
-            }, 403);
+          if (!isOwnerBypassContext(ctx)) {
+            const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'quotations', 'edit', existingQ.quote_date, dhakaTodayIso());
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+                message: 'Your role cannot edit a quotation outside the configured edit window.',
+              }, 403);
+            }
+          }
+          lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, existingQ.quote_date, body);
+          if (!lockCheck.allowed) {
+            return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
           }
         }
       }
       const targetDate = typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : dhakaTodayIso();
-      const lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, targetDate, body);
-      if (!lockCheck.allowed) {
-        return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
+      const targetLock = await checkPostingLockDate(ctx.scope.shopDb, ctx, targetDate, body);
+      if (!targetLock.allowed) {
+        return c.json({ success: false, code: targetLock.code, message: targetLock.message }, targetLock.status);
+      }
+      if (targetLock.overrideAudit) lockCheck = targetLock;
+      const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, body);
+      if (!capCheck.allowed) {
+        return c.json({ success: false, code: capCheck.code, message: capCheck.message }, capCheck.status);
       }
       const res = (await saveOwnerQuotation(ctx.scope, {
         token: ctx.token,
@@ -222,6 +235,46 @@ export function registerOwnerQuotationsChequesRoutes(
       const lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, convertDate, body);
       if (!lockCheck.allowed) {
         return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
+      }
+      // F-02: Enforce discountLimit & priceOverride caps on Staff Quotation -> Sale conversion
+      const convQuoteId = typeof body.quoteId === 'string' ? body.quoteId.trim() : (typeof body.id === 'string' ? body.id.trim() : '');
+      if (!isOwnerBypassContext(ctx) && convQuoteId) {
+        const qMeta = await ctx.scope.shopDb
+          .prepare('SELECT sequence, discount_paisa FROM owner_quotations WHERE quote_id = ? LIMIT 1')
+          .bind(convQuoteId)
+          .first<{ readonly sequence?: number; readonly discount_paisa?: number }>()
+          .catch(() => null);
+        if (qMeta && typeof qMeta.sequence === 'number') {
+          const qLinesRes = await ctx.scope.shopDb
+            .prepare('SELECT product_id, quantity_micro, unit_price_paisa, line_total_paisa FROM owner_quotation_lines WHERE quote_sequence = ? ORDER BY line_number ASC')
+            .bind(qMeta.sequence)
+            .all<{
+              readonly product_id?: string;
+              readonly quantity_micro?: number;
+              readonly unit_price_paisa?: number;
+              readonly line_total_paisa?: number;
+            }>()
+            .catch(() => null);
+          const qLines = (qLinesRes?.results || []).map((l) => ({
+            productId: String(l.product_id || ''),
+            qty: Number(l.quantity_micro || 0) / 1_000_000,
+            ...(body.refreshCurrentPrices === true
+              ? {}
+              : {
+                  unitPrice: Number(l.unit_price_paisa || 0) / 100,
+                  lineTotal: Number(l.line_total_paisa || 0) / 100,
+                }),
+          }));
+          if (qLines.length > 0) {
+            const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, {
+              discount: Number(qMeta.discount_paisa || 0) / 100,
+              items: qLines,
+            });
+            if (!capCheck.allowed) {
+              return c.json({ success: false, code: capCheck.code, message: capCheck.message }, capCheck.status);
+            }
+          }
+        }
       }
       const res = (await convertOwnerQuotationToSaleV2(ctx.scope, {
         token: ctx.token,

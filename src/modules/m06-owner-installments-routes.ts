@@ -104,7 +104,7 @@ export function registerOwnerInstallmentsRoutes(
       }
       const dateMap = new Map<string, string>();
       const dRes = await ctx.scope.shopDb
-        .prepare('SELECT agreement_id, created_at_ms FROM owner_installment_agreements LIMIT 500')
+        .prepare('SELECT agreement_id, created_at_ms FROM owner_installment_agreements ORDER BY created_at_ms DESC LIMIT 500')
         .all<{ readonly agreement_id?: string; readonly created_at_ms?: number }>()
         .catch(() => null);
       for (const r of dRes?.results || []) {
@@ -115,7 +115,7 @@ export function registerOwnerInstallmentsRoutes(
       const today = dhakaTodayIso();
       const agreements = rawAgreements.filter((a) => {
         const createdIso = dateMap.get(a.agreementId);
-        if (!createdIso) return true;
+        if (!createdIso) return false;
         return evaluateSalesStaffTimeWindow(ctx.staffSession, 'installments', 'view', createdIso, today).allowed;
       });
       return c.json({ success: true, data: { agreements } }, 200);
@@ -286,22 +286,30 @@ export function registerOwnerInstallmentsRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
       const agrId = typeof body.agreementId === 'string' ? body.agreementId.trim() : '';
-      if (!isOwnerBypassContext(ctx) && agrId) {
+      let lockDateTarget = dhakaTodayIso();
+      if (agrId) {
         const meta = await ctx.scope.shopDb
           .prepare('SELECT created_at_ms FROM owner_installment_agreements WHERE agreement_id = ? LIMIT 1')
           .bind(agrId)
           .first<{ readonly created_at_ms?: number }>()
           .catch(() => null);
         if (typeof meta?.created_at_ms === 'number') {
-          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'installments', 'edit', dhakaTodayIso(meta.created_at_ms), dhakaTodayIso());
-          if (!win.allowed) {
-            return c.json({
-              success: false,
-              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
-              message: 'Your role cannot reschedule an installment agreement outside the configured edit window.',
-            }, 403);
+          lockDateTarget = dhakaTodayIso(meta.created_at_ms);
+          if (!isOwnerBypassContext(ctx)) {
+            const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'installments', 'edit', lockDateTarget, dhakaTodayIso());
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+                message: 'Your role cannot reschedule an installment agreement outside the configured edit window.',
+              }, 403);
+            }
           }
         }
+      }
+      const lockCheck = await checkPostingLockDate(ctx.scope.shopDb, ctx, lockDateTarget, body);
+      if (!lockCheck.allowed) {
+        return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
       }
       const res = (await rescheduleOwnerInstallmentAgreement(ctx.scope, {
         token: ctx.token,
@@ -309,6 +317,13 @@ export function registerOwnerInstallmentsRoutes(
         isStaff: ctx.isStaff === true,
         payload: body,
       })) as InstallmentWriteResult;
+      if (res.status === 'updated' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'installments',
+          referenceId: String(res.agreementId || agrId || 'installment-reschedule'),
+          override: lockCheck.overrideAudit,
+        });
+      }
       return mapWriteRes(c, res, 'Could not reschedule installment agreement.');
     } catch {
       return unavailable(c, 'Could not reschedule installment agreement.');

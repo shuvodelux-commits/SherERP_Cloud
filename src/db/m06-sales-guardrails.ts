@@ -495,16 +495,20 @@ export async function evaluateSalesDiscountAndPriceCaps(
   const overrideMode = normalizePriceOverrideValue(rawOverride) || '';
   const lotMode = (settings[LOT_SELLING_PRICE_SETTING_KEY] || 'master_price').trim();
 
-  const items = Array.isArray(payload.items)
-    ? (payload.items as Record<string, unknown>[])
-    : [];
+  const rawItems = Array.isArray(payload.items)
+    ? payload.items
+    : Array.isArray(payload.lines)
+      ? payload.lines
+      : [];
+  const items = rawItems as Record<string, unknown>[];
 
-  // 1. Discount Limit (%) — applies to Sales create/edit
+  // 1. Discount Limit (%) — applies to Sales & Quotations create/edit
+  // F-01: Always derive subtotalPaisa from line items first (never trust spoofed payload.subtotal).
   if (!checkReturnOverrideOnly && limitNorm !== null && limitNorm !== '') {
     const limitPct = Number(limitNorm);
     const limitBps = BigInt(Math.round(limitPct * 100));
-    let subtotalPaisa = toSafePaisa(payload.subtotal);
-    if (subtotalPaisa <= 0 && items.length > 0) {
+    let subtotalPaisa = 0;
+    if (items.length > 0) {
       subtotalPaisa = items.reduce((sum, it) => {
         const lineTot = toSafePaisa(it?.lineTotal);
         if (lineTot > 0) return sum + lineTot;
@@ -512,6 +516,8 @@ export async function evaluateSalesDiscountAndPriceCaps(
         const unit = toSafePaisa(it?.unitPrice ?? it?.rate ?? it?.price);
         return sum + (qty > 0 ? Math.round(qty * unit) : 0);
       }, 0);
+    } else {
+      subtotalPaisa = toSafePaisa(payload.subtotal);
     }
     const rawDisc = toSafePaisa(payload.discount);
     const discType = String(payload.discountType ?? '').trim().toLowerCase();

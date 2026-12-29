@@ -588,9 +588,11 @@ export async function loadOwnerOperationalSnapshot(
     hasReturnLineExt
       ? safeAll(
           db,
-          `SELECT batch_id, line_index, invoice_id, product_id, restock_flag,
-                            unit_cost_paisa, qty_micro, status
-                     FROM owner_return_line_extensions WHERE status = 'Active' LIMIT 5000`,
+          `SELECT rl.batch_id, rl.line_index, rl.invoice_id, rl.product_id, rl.restock_flag,
+                            rl.unit_cost_paisa, rl.qty_micro, rl.status
+                     FROM owner_return_line_extensions rl
+                     JOIN owner_return_batches rb ON rb.batch_id = rl.batch_id
+                     WHERE rl.status = 'Active' AND rb.status = 'Active' LIMIT 5000`,
         )
       : [],
     hasWarrantyReplacements
@@ -976,11 +978,12 @@ export async function loadOwnerOperationalSnapshot(
     const total = toMoney(rb.total_paisa);
     const batchExt = returnBatchExtById.get(String(rb.batch_id || ''));
     const dueReducedPaisa = Number(batchExt?.due_reduced_paisa || 0);
+    const deliveryDedPaisa = Number(batchExt?.delivery_deduction_paisa || 0);
     const excessRefundPaisa = Number(batchExt?.excess_refund_paisa || 0);
-    const daybookRefundAmount =
-      batchExt && dueReducedPaisa > 0 ? toMoney(excessRefundPaisa) : total;
+    const hasNetAdjustment = Boolean(batchExt) && (dueReducedPaisa > 0 || deliveryDedPaisa > 0);
+    const daybookRefundAmount = hasNetAdjustment ? toMoney(excessRefundPaisa) : total;
     const daybookRefundMethod =
-      batchExt && dueReducedPaisa > 0 && excessRefundPaisa <= 0
+      hasNetAdjustment && excessRefundPaisa <= 0
         ? 'Store Credit'
         : rb.refund_method || 'Cash';
     const items = parseJsonArray(rb.items_json);

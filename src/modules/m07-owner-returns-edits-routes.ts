@@ -538,7 +538,8 @@ export function registerOwnerReturnsEditsRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      const items = await listOwnerVendorReplacements(ctx.scope.shopDb);
+      const rawItems = await listOwnerVendorReplacements(ctx.scope.shopDb);
+      const items = canStaffViewCost(ctx) ? rawItems : stripCostAndProfitFields(rawItems);
       return c.json({ success: true, data: { replacements: items } });
     } catch {
       return unavailable(c, 'Vendor replacements unavailable.');
@@ -560,7 +561,8 @@ export function registerOwnerReturnsEditsRoutes(
         operationId: body.operationId,
         notes: body.notes,
       })) as ReturnsEditsWriteResult;
-      return mapRes(c, res, res as Record<string, unknown>, 'Vendor replacement collection unavailable.');
+      const safeRes = canStaffViewCost(ctx) ? (res as Record<string, unknown>) : stripCostAndProfitFields(res as Record<string, unknown>);
+      return mapRes(c, res, safeRes, 'Vendor replacement collection unavailable.');
     } catch {
       return unavailable(c, 'Vendor replacement collection unavailable.');
     }
@@ -681,6 +683,19 @@ export function registerOwnerReturnsEditsRoutes(
             return c.json({ success: false, code: lockCheck.code, message: lockCheck.message }, lockCheck.status);
           }
         }
+      }
+      const incomingRetDate =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+          ? body.date
+          : typeof body.returnDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.returnDate)
+            ? body.returnDate
+            : '';
+      if (incomingRetDate) {
+        const newDateLock = await checkPostingLockDate(ctx.scope.shopDb, ctx, incomingRetDate, body);
+        if (!newDateLock.allowed) {
+          return c.json({ success: false, code: newDateLock.code, message: newDateLock.message }, newDateLock.status);
+        }
+        if (newDateLock.overrideAudit) lockCheck = newDateLock;
       }
       const capCheck = await evaluateSalesDiscountAndPriceCaps(ctx.scope.shopDb, ctx, body, {
         checkReturnOverrideOnly: true,

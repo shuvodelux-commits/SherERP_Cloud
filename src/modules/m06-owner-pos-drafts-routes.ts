@@ -19,6 +19,7 @@ import {
 import {
   canStaffViewCost,
   evaluateSalesStaffTimeWindow,
+  filterRowsByStaffViewWindow,
   isOwnerBypassContext,
   stripCostAndProfitFields,
 } from '../db/m06-sales-guardrails.ts';
@@ -201,9 +202,8 @@ export function registerOwnerPosDraftsRoutes(
       const data = await readOwnerSalesDraftPreview(ctx.scope.shopDb, c.req.param('draftId'));
       if (!data) return c.notFound();
       if (!isOwnerBypassContext(ctx)) {
-        const draftIso = typeof data.updatedAt === 'string' && data.updatedAt.length >= 10
-          ? data.updatedAt.slice(0, 10)
-          : '';
+        const updatedMs = typeof data.updatedAt === 'string' ? Date.parse(data.updatedAt) : Number.NaN;
+        const draftIso = Number.isFinite(updatedMs) ? dhakaTodayIso(updatedMs) : '';
         if (draftIso) {
           const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'pos', 'view', draftIso, dhakaTodayIso());
           if (!win.allowed) {
@@ -231,9 +231,8 @@ export function registerOwnerPosDraftsRoutes(
       const data = await readOwnerSalesDraft(ctx.scope.shopDb, c.req.param('draftId'));
       if (!data) return c.notFound();
       if (!isOwnerBypassContext(ctx)) {
-        const draftIso = typeof data.updatedAt === 'string' && data.updatedAt.length >= 10
-          ? data.updatedAt.slice(0, 10)
-          : '';
+        const updatedMs = typeof data.updatedAt === 'string' ? Date.parse(data.updatedAt) : Number.NaN;
+        const draftIso = Number.isFinite(updatedMs) ? dhakaTodayIso(updatedMs) : '';
         if (draftIso) {
           const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'pos', 'view', draftIso, dhakaTodayIso());
           if (!win.allowed) {
@@ -260,11 +259,18 @@ export function registerOwnerPosDraftsRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid phone query JSON.' }, 400);
     try {
-      const data = await findOwnerSalesByPhone(ctx.scope.shopDb, {
+      const rawData = await findOwnerSalesByPhone(ctx.scope.shopDb, {
         phone: body.phone as string | undefined,
         customerId: body.customerId as string | undefined,
       });
-      const safeData = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      const visible = filterRowsByStaffViewWindow(
+        ctx,
+        'sales',
+        rawData,
+        (r) => String(r.date || ''),
+        dhakaTodayIso(),
+      );
+      const safeData = canStaffViewCost(ctx) ? visible : stripCostAndProfitFields(visible);
       return c.json({ success: true, data: safeData });
     } catch {
       return unavailable(c, 'Phone sales history unavailable.');
