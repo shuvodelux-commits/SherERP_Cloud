@@ -124,6 +124,11 @@ export function registerOwnerPosDraftsRoutes(
         draftId: body.draftId,
         expectedVersion: body.version,
         reason: body.reason as string | undefined,
+        isStaff: ctx.isStaff === true,
+        actorSubject: ctx.staffSession?.userId
+          ? `staff:${ctx.staffSession.userId}`
+          : ctx.ownerSubject,
+        staffRoleName: ctx.staffSession?.roleName ?? '',
       })) as DraftWriteResult;
       if (res.status === 'deleted') {
         return c.json({ success: true, data: { draftId: res.draftId, deleted: true } });

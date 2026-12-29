@@ -16,6 +16,7 @@ import {
   readOwnerSupplierPaymentsV2,
   voidOwnerSaleV2,
 } from '../db/m03-owner-full-transactions-v2.ts';
+import { updateOwnerSaleDeliveryNote } from '../db/m06-sales-returns-delivery-engine.ts';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
@@ -140,17 +141,67 @@ export function registerOwnerFullTransactionsV2Routes(
         isStaff: ctx.isStaff === true,
         invoiceId: body.invoiceId,
         reason: typeof body.reason === 'string' ? body.reason : '',
+        damagedSerials: Array.isArray(body.damagedSerials) ? body.damagedSerials : [],
+        postSaleCollectionPolicy:
+          typeof body.postSaleCollectionPolicy === 'string' ? body.postSaleCollectionPolicy : 'convert_advance',
       })) as TxWriteResult;
-      if (res.status === 'voided') return c.json({ success: true, data: { invoiceId: res.invoiceId, voided: true } }, 200);
+      if (res.status === 'voided') {
+        return c.json(
+          {
+            success: true,
+            data: {
+              invoiceId: res.invoiceId,
+              voided: true,
+              ...(res.preservedAdvanceAmount !== undefined
+                ? { preservedAdvanceAmount: res.preservedAdvanceAmount }
+                : {}),
+            },
+          },
+          200,
+        );
+      }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
-      if (res.status === 'conflict' || res.status === 'insufficient-drawer') {
-        return c.json({ success: false, message: res.message }, 409);
+      if (res.status === 'conflict' || res.status === 'insufficient-drawer' || res.status === 'session-required') {
+        return c.json({ success: false, code: res.code || res.status, message: res.message }, 409);
       }
       return unavailable(c, 'Could not void V2 sale.');
     } catch {
       return unavailable(c, 'Could not void V2 sale.');
+    }
+  });
+
+  // Non-transactional pre-print Courier / Booking Memo / Delivery Address / Invoice Note update (S35)
+  app.post('/api/owner/v2/sales/delivery-note', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = (await updateOwnerSaleDeliveryNote(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        invoiceId: body.invoiceId,
+        expectedVersion: body.expectedVersion,
+        operationId: body.operationId,
+        courierName: body.courierName,
+        bookingMemoNo: body.bookingMemoNo,
+        deliveryAddress: body.deliveryAddress,
+        invoiceNote: body.invoiceNote,
+      })) as TxWriteResult;
+      if (res.status === 'updated' || res.status === 'replayed') {
+        return c.json({ success: true, data: res }, 200);
+      }
+      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'denied') return denied(c);
+      if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
+      if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      return unavailable(c, 'Could not update delivery note.');
+    } catch {
+      return unavailable(c, 'Could not update delivery note.');
     }
   });
 

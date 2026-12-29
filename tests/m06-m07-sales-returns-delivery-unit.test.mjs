@@ -34,11 +34,11 @@ import {
   listOwnerSalesDrafts,
   saveOwnerSalesDraft,
 } from '../src/db/m03-owner-pos-drafts.ts';
+import { addOwnerBankAccount } from '../src/db/m03-owner-bank-cash.ts';
 import {
-  addOwnerBankAccount,
   closeOwnerCashSession,
   openOwnerCashSession,
-} from '../src/db/m03-owner-bank-cash.ts';
+} from '../src/db/m03-owner-mvp-purchase.ts';
 import {
   addOwnerExpensePayee,
   readOwnerExpenseBootstrap,
@@ -271,7 +271,7 @@ test('SB-SALES-02-03 (S01/S32/S33/S35): Nearest-Tk1 rounding, 3-mode Local Deliv
         paid: 1001,
         payments: [{ method: 'Cash', amount: 1001 }],
         delivery: {
-          deliveryManPayeeId: payeeRes.payeeId,
+          deliveryManPayeeId: payeeRes.id,
           deliveryCost: 150,
           deliveryCostMode: 'shop_owner',
         },
@@ -280,7 +280,7 @@ test('SB-SALES-02-03 (S01/S32/S33/S35): Nearest-Tk1 rounding, 3-mode Local Deliv
     });
     assert.equal(saleOwner.status, 'created');
     assert.equal(saleOwner.total, 1001); // Nearest-Tk1 rounded; shop_owner delivery NOT added to invoice total
-    assert.equal(saleOwner.deliveryInfo.deliveryManPayeeId, payeeRes.payeeId);
+    assert.equal(saleOwner.deliveryInfo.deliveryManPayeeId, payeeRes.id);
     assert.equal(saleOwner.deliveryInfo.deliveryManName, 'Rahim Van');
     assert.equal(saleOwner.deliveryInfo.deliveryManPhone, '01811223344');
     assert.equal(saleOwner.deliveryInfo.deliveryCostMode, 'shop_owner');
@@ -292,7 +292,7 @@ test('SB-SALES-02-03 (S01/S32/S33/S35): Nearest-Tk1 rounding, 3-mode Local Deliv
     const expRow = h.sqlite.prepare('SELECT status, amount_paisa, payee_id FROM owner_expenses WHERE expense_id = ?').get(saleOwner.deliveryInfo.deliveryExpenseId);
     assert.equal(expRow.status, 'Active');
     assert.equal(Number(expRow.amount_paisa), 15000);
-    assert.equal(expRow.payee_id, payeeRes.payeeId);
+    assert.equal(expRow.payee_id, payeeRes.id);
 
     // Pre-print non-transactional delivery note update via HTTP route + stale version HTTP 409
     const { invoke } = createRouteHarness(h);
@@ -477,9 +477,9 @@ test('SB-SALES-02-04 (S03/S05/S06): Sale Void preserves post-sale collections as
     const open2 = await openOwnerCashSession(h.scope, {
       token: h.token, ownerSubject: h.ownerSubject,
       operationId: '22222222-2222-4222-8222-222222222222',
-      openingCash: '0', notes: 'Day 2',
+      openingCash: '5500', notes: 'Day 2',
     });
-    assert.equal(open2.status, 'opened');
+    assert.equal(open2.status, 'started');
     const cs2 = h.sqlite.prepare("SELECT sequence FROM owner_mvp_cash_sessions WHERE status='Open' ORDER BY sequence DESC LIMIT 1").get().sequence;
     assert.notEqual(cs2, cs1);
 
@@ -824,7 +824,7 @@ test('SB-SALES-02-07 (S14): Vendor 3-way return (own_shop, vendor_due_reduce, ve
       payload: { name: 'Shafi Vendor', phone: '01766000444' },
     });
     assert.equal(vAdd.status, 'created');
-    const vendorId = vAdd.vendorId;
+    const vendorId = vAdd.id;
     // Seed vendor payable of 500.00 (50000 paisa)
     h.sqlite.prepare('UPDATE owner_vendors SET payable_paisa = 50000 WHERE vendor_id = ?').run(vendorId);
 
