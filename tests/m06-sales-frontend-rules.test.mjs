@@ -311,3 +311,43 @@ test('SB-SALES-05-F07 (S23): Staff without cost permission cannot view Profit co
     true,
   );
 });
+
+// ===========================================================================
+// F08 (SB-SALES-06): Live Store Installments API Route Parity with SB-SALES-03
+// ===========================================================================
+
+test('SB-SALES-06-F08 (S21): shererp-live-store.ts installment routes match merged m06-owner-installments-routes.ts verbatim with zero stale placeholder paths', () => {
+  const liveStoreSrc = readFileSync(join(UI_SRC, 'integration/shererp-live-store.ts'), 'utf8');
+  const routesSrc = readFileSync(join(REPO_ROOT, 'src/modules/m06-owner-installments-routes.ts'), 'utf8');
+
+  const canonicalPaths = [
+    '/api/owner/installments',
+    '/api/owner/installments/receipts',
+    '/api/owner/installments/receipts/reverse',
+    '/api/owner/installments/reschedule',
+    '/api/owner/installments/settle',
+    '/api/owner/installments/return-adjustment',
+  ];
+
+  for (const path of canonicalPaths) {
+    assert.ok(routesSrc.includes(`'${path}'`), `Backend m06-owner-installments-routes.ts must register ${path}`);
+    assert.ok(liveStoreSrc.includes(path), `Frontend shererp-live-store.ts must target canonical route ${path}`);
+  }
+  assert.ok(
+    liveStoreSrc.includes('fetchSherErpInstallmentDetail'),
+    'Frontend shererp-live-store.ts must export fetchSherErpInstallmentDetail for GET /api/owner/installments/:agreementId',
+  );
+
+  for (const stalePath of [
+    '/api/owner/installments/collect',
+    '/api/owner/installments/return-adjust\'',
+    '/api/owner/installments/reverse-receipt',
+  ]) {
+    assert.equal(
+      liveStoreSrc.includes(stalePath),
+      false,
+      `Frontend shererp-live-store.ts must NOT contain stale placeholder path ${stalePath}`,
+    );
+  }
+});
+

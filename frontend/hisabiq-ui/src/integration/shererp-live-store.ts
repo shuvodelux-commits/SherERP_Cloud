@@ -4263,8 +4263,31 @@ export async function fetchSherErpInstallments(): Promise<SherErpApiResult<{ agr
   }
 }
 
+export async function fetchSherErpInstallmentDetail(
+  agreementId: string,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  const cleanId = encodeURIComponent(String(agreementId || '').trim());
+  if (!cleanId) return { ok: false, status: 400, message: 'Agreement ID required.' };
+  try {
+    const res = await fetch(`/api/owner/installments/${cleanId}`, { credentials: 'include' });
+    const json = await res.json().catch(() => null) as { success?: boolean; data?: Record<string, unknown>; message?: string } | null;
+    if (!res.ok || !json?.success) {
+      return { ok: false, status: res.status, message: json?.message || 'Installment detail unavailable.' };
+    }
+    return { ok: true, status: res.status, data: json.data ?? {} };
+  } catch {
+    return { ok: false, status: 0, message: 'Network unavailable.' };
+  }
+}
+
 export function postSherErpInstallmentAction(
-  path: '/api/owner/installments' | '/api/owner/installments/collect' | '/api/owner/installments/reschedule' | '/api/owner/installments/settle' | '/api/owner/installments/return-adjust' | '/api/owner/installments/reverse-receipt',
+  path:
+    | '/api/owner/installments'
+    | '/api/owner/installments/receipts'
+    | '/api/owner/installments/receipts/reverse'
+    | '/api/owner/installments/reschedule'
+    | '/api/owner/installments/settle'
+    | '/api/owner/installments/return-adjustment',
   payload: Record<string, unknown>,
 ): Promise<SherErpApiResult<Record<string, unknown>>> {
   return sendOwnerJsonRequest(path, {
