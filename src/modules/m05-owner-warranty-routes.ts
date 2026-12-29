@@ -107,7 +107,9 @@ export function registerOwnerWarrantyRoutes(
         payload: body,
       })) as WarrantyWriteResult;
       if (res.status === 'created') return c.json({ success: true, data: { caseId: res.caseId } }, 201);
-      if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+      if (res.status === 'invalid' || res.status === 'customer-required') {
+        return c.json({ success: false, code: res.status, message: res.message }, 400);
+      }
       if (res.status === 'denied') return denied(c);
       return unavailable(c, 'Could not create warranty case.');
     } catch {

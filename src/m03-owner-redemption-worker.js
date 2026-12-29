@@ -34,6 +34,7 @@ import {registerOwnerSettingsRoutes} from './modules/m09-owner-settings-routes.t
 import {registerOwnerProductsMasterRoutes} from './modules/m05-owner-products-master-routes.ts';
 import {listOwnerSalesDrafts} from './db/m03-owner-pos-drafts.ts';
 import {registerOwnerPosDraftsRoutes} from './modules/m06-owner-pos-drafts-routes.ts';
+import {registerOwnerInstallmentsRoutes} from './modules/m06-owner-installments-routes.ts';
 import {readOwnerSalesBankAccounts} from './db/m03-owner-bank-cash.ts';
 import {registerOwnerBankCashRoutes} from './modules/m08-owner-bank-cash-routes.ts';
 import {registerOwnerExpenseFinanceRoutes} from './modules/m08-owner-expense-finance-routes.ts';
@@ -521,6 +522,11 @@ registerOwnerProductsMasterRoutes(app,{
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
 });
 registerOwnerPosDraftsRoutes(app,{
+  protectLogin,
+  limitBody,
+  currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),
+});
+registerOwnerInstallmentsRoutes(app,{
   protectLogin,
   limitBody,
   currentOwnerContext:c=>verifiedOwnerPurchaseContext(c,true),

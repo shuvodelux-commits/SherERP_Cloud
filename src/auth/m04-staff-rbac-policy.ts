@@ -197,6 +197,15 @@ export function resolveStaffRouteRequirement(
     return { ownerOnly: false, module: 'sales', action: isRead ? 'view' : 'add' };
   }
 
+  // Installments / EMI
+  if (path === '/api/owner/installments' || path.startsWith('/api/owner/installments/')) {
+    if (path.endsWith('/reverse')) return { ownerOnly: false, module: 'sales', action: 'delete' };
+    if (path.endsWith('/reschedule') || path.endsWith('/settle') || path.endsWith('/return-adjustment')) {
+      return { ownerOnly: false, module: 'sales', action: 'edit' };
+    }
+    return { ownerOnly: false, module: 'sales', action: isRead ? 'view' : 'add' };
+  }
+
   // Cheque Register
   if (path === '/api/owner/cheques' || path.startsWith('/api/owner/cheques/')) {
     if (path.endsWith('/update') || path.endsWith('/status')) {

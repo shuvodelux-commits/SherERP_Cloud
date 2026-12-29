@@ -180,6 +180,7 @@ interface ExistingQuotationConvertRow {
   readonly sequence: number;
   readonly quote_id: string;
   readonly quote_number: string;
+  readonly valid_until?: string | null;
   readonly party_id?: string | null;
   readonly customer_name: string;
   readonly customer_phone?: string | null;
@@ -222,10 +223,10 @@ const MAX_PAISA = 1_000_000_000_000;
 const MAX_MICRO = 1_000_000_000_000;
 
 const ALLOWED_TRANSITIONS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
-  Draft: new Set(['Sent', 'Deleted']),
+  Draft: new Set(['Sent', 'Declined', 'Deleted']),
   Sent: new Set(['Accepted', 'Declined', 'Draft']),
   Accepted: new Set(['Draft', 'Converted']),
-  Declined: new Set([]),
+  Declined: new Set(['Draft']),
   Converted: new Set([]),
   Deleted: new Set([]),
 });
@@ -901,7 +902,7 @@ export async function convertOwnerQuotationToSaleV2(
 
   const quote = await auth.db
     .prepare(`
-    SELECT sequence, quote_id, quote_number, party_id, customer_name, customer_phone,
+    SELECT sequence, quote_id, quote_number, valid_until, party_id, customer_name, customer_phone,
            discount_paisa, total_paisa, notes_text, status, converted_invoice_id
     FROM owner_quotations
     WHERE quote_id = ? LIMIT 1
@@ -921,6 +922,23 @@ export async function convertOwnerQuotationToSaleV2(
     return {
       status: 'conflict',
       message: `Cannot convert a ${quote.status.toLowerCase()} quotation.`,
+    };
+  }
+
+  const payloadRec =
+    payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>)
+      : {};
+  const convertDate =
+    typeof payloadRec.date === 'string' && DATE_RE.test(payloadRec.date)
+      ? payloadRec.date
+      : dhakaTodayIso(nowMs);
+
+  // Rule S19: Block converting an Expired quotation unless re-opened with a new valid_until date
+  if (quote.valid_until && DATE_RE.test(quote.valid_until) && quote.valid_until < convertDate) {
+    return {
+      status: 'conflict',
+      message: `Quotation ${quote.quote_number} expired on ${quote.valid_until}. Re-open and extend validUntil before converting.`,
     };
   }
 
@@ -951,10 +969,47 @@ export async function convertOwnerQuotationToSaleV2(
     return { status: 'invalid', message: 'Quotation has no line items to convert.' };
   }
 
-  const payloadRec =
-    payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? (payload as Record<string, unknown>)
-      : {};
+  // Rule S19: Default to quoted prices; optionally refresh to current catalog selling prices
+  const refreshCurrentPrices = payloadRec.refreshCurrentPrices === true;
+  const refreshedItems: Record<string, unknown>[] = [];
+  let effectiveSubtotalPaisa = 0;
+  const hasProducts = refreshCurrentPrices && (await hasTable(auth.db, 'products'));
+
+  for (const l of lines) {
+    let tileSnapshot: unknown = null;
+    if (typeof l.tile_snapshot_json === 'string' && l.tile_snapshot_json) {
+      try {
+        tileSnapshot = JSON.parse(l.tile_snapshot_json);
+      } catch {
+        tileSnapshot = null;
+      }
+    }
+    let unitPricePaisa = Number(l.unit_price_paisa || 0);
+    let lineTotalPaisa = Number(l.line_total_paisa || 0);
+    if (refreshCurrentPrices && hasProducts && l.product_id) {
+      const pRow = await auth.db
+        .prepare('SELECT selling_price_text FROM products WHERE product_id = ? AND is_deleted = 0 LIMIT 1')
+        .bind(l.product_id)
+        .first<{ readonly selling_price_text?: string }>();
+      const catalogPaisa =
+        pRow?.selling_price_text !== undefined ? toPaisa(pRow.selling_price_text, { allowZero: true }) : null;
+      if (catalogPaisa !== null) {
+        unitPricePaisa = catalogPaisa;
+        lineTotalPaisa = Math.round((Number(l.quantity_micro || 0) / 1_000_000) * catalogPaisa);
+      }
+    }
+    effectiveSubtotalPaisa += lineTotalPaisa;
+    refreshedItems.push({
+      productId: l.product_id,
+      name: l.product_name,
+      qty: microToQty(l.quantity_micro),
+      unit: l.unit_name,
+      rate: paisaToTk(unitPricePaisa),
+      lineTotal: paisaToTk(lineTotalPaisa),
+      ...(tileSnapshot ? { tileSnapshot } : {}),
+    });
+  }
+  const effectiveTotalPaisa = Math.max(0, effectiveSubtotalPaisa - Number(quote.discount_paisa || 0));
 
   // Always derive a deterministic canonical operationId per quotation so concurrent
   // conversion requests with distinct caller UUIDs coalesce onto the single V2 sale.
@@ -966,37 +1021,16 @@ export async function convertOwnerQuotationToSaleV2(
     nowMs,
     payload: {
       operationId: canonicalOpId,
-      date:
-        typeof payloadRec.date === 'string' && DATE_RE.test(payloadRec.date)
-          ? payloadRec.date
-          : dhakaTodayIso(nowMs),
+      date: convertDate,
       customerId: quote.party_id || '',
       customerName: quote.customer_name,
       customerPhone: quote.customer_phone || '',
       discount: paisaToTk(quote.discount_paisa),
-      paid: payloadRec.paid !== undefined ? payloadRec.paid : paisaToTk(quote.total_paisa),
+      paid: payloadRec.paid !== undefined ? payloadRec.paid : paisaToTk(effectiveTotalPaisa),
       paymentMethod: payloadRec.paymentMethod || 'Cash',
       payments: Array.isArray(payloadRec.payments) ? payloadRec.payments : [],
       notes: clean(payloadRec.notes ?? '', 300) || `Converted from ${quote.quote_number}`,
-      items: lines.map((l) => {
-        let tileSnapshot: unknown = null;
-        if (typeof l.tile_snapshot_json === 'string' && l.tile_snapshot_json) {
-          try {
-            tileSnapshot = JSON.parse(l.tile_snapshot_json);
-          } catch {
-            tileSnapshot = null;
-          }
-        }
-        return {
-          productId: l.product_id,
-          name: l.product_name,
-          qty: microToQty(l.quantity_micro),
-          unit: l.unit_name,
-          rate: paisaToTk(l.unit_price_paisa),
-          lineTotal: paisaToTk(l.line_total_paisa),
-          ...(tileSnapshot ? { tileSnapshot } : {}),
-        };
-      }),
+      items: refreshedItems,
     },
   })) as SaleV2OutcomeLike;
 
