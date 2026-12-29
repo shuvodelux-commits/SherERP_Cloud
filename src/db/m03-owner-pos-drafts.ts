@@ -16,6 +16,8 @@ export interface OwnerSalesDraftSummaryItem {
   readonly draftId: string;
   readonly draftNo: string;
   readonly version: number;
+  readonly actorId: string;
+  readonly createdBy: string;
   readonly customerName: string;
   readonly customerPhone: string;
   readonly itemCount: number;
@@ -32,6 +34,8 @@ export interface OwnerSalesDraftPreview {
   readonly draftId: string;
   readonly draftNo: string;
   readonly version: number;
+  readonly actorId: string;
+  readonly createdBy: string;
   readonly customerName: string;
   readonly customerPhone: string;
   readonly items: readonly unknown[];
@@ -60,6 +64,9 @@ export interface DeleteOwnerSalesDraftOptions {
   readonly draftId?: unknown;
   readonly expectedVersion?: unknown;
   readonly reason?: unknown;
+  readonly isStaff?: boolean;
+  readonly actorSubject?: unknown;
+  readonly staffRoleName?: unknown;
 }
 
 export interface OwnerSalesDraftWriteResult {
@@ -121,6 +128,7 @@ interface DraftSummaryRow {
   readonly draft_id: string;
   readonly draft_no: string;
   readonly version: number;
+  readonly actor_id?: string | null;
   readonly customer_name?: string | null;
   readonly customer_phone?: string | null;
   readonly item_count: number;
@@ -241,34 +249,70 @@ function summarizeDraftPayload(payload: unknown): SummarizedDraftPayload | null 
   };
 }
 
+function resolveDraftActorId(subject: unknown): string {
+  const s = String(subject || 'owner').trim();
+  if (s.startsWith('staff:') || s.startsWith('google:')) return s;
+  return 'google:' + s;
+}
+
+function formatDraftCreatorLabel(actorId: string, staffNameById: Map<string, string>): string {
+  if (!actorId || actorId.startsWith('google:')) return 'Owner';
+  if (actorId.startsWith('staff:')) {
+    const uid = actorId.slice(6);
+    return staffNameById.get(uid) || uid || 'Staff';
+  }
+  return actorId;
+}
+
+async function readStaffNameMap(db: D1DatabaseLike): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  if (!(await hasTable(db, 'owner_staff_users'))) return map;
+  const res = await db
+    .prepare('SELECT user_id, full_name FROM owner_staff_users LIMIT 500')
+    .all<{ readonly user_id?: string; readonly full_name?: string }>()
+    .catch(() => null);
+  for (const r of res?.results || []) {
+    if (r.user_id && r.full_name) map.set(r.user_id, r.full_name);
+  }
+  return map;
+}
+
 export async function listOwnerSalesDrafts(
   db: D1DatabaseLike,
 ): Promise<OwnerSalesDraftSummaryItem[]> {
   if (!(await hasTable(db, 'owner_sales_drafts'))) return [];
-  const res = await db
-    .prepare(`
-    SELECT draft_id, draft_no, version, customer_name, customer_phone,
-           item_count, grand_total_paisa, created_at_ms, updated_at_ms
-    FROM owner_sales_drafts
-    WHERE status = 'Active'
-    ORDER BY updated_at_ms DESC, sequence DESC
-    LIMIT 200
-  `)
-    .all<DraftSummaryRow>();
+  const [res, staffMap] = await Promise.all([
+    db
+      .prepare(`
+      SELECT draft_id, draft_no, version, actor_id, customer_name, customer_phone,
+             item_count, grand_total_paisa, created_at_ms, updated_at_ms
+      FROM owner_sales_drafts
+      WHERE status = 'Active'
+      ORDER BY updated_at_ms DESC, sequence DESC
+      LIMIT 200
+    `)
+      .all<DraftSummaryRow>(),
+    readStaffNameMap(db),
+  ]);
   if (res?.success !== true || !Array.isArray(res.results)) {
     throw new Error('Draft list unavailable');
   }
-  return res.results.map((r) => ({
-    draftId: r.draft_id,
-    draftNo: r.draft_no,
-    version: r.version,
-    customerName: r.customer_name || 'Walk-in',
-    customerPhone: r.customer_phone || '',
-    itemCount: r.item_count,
-    grandTotal: r.grand_total_paisa / 100,
-    createdAt: new Date(r.created_at_ms).toISOString(),
-    updatedAt: new Date(r.updated_at_ms).toISOString(),
-  }));
+  return res.results.map((r) => {
+    const actorId = String(r.actor_id || '');
+    return {
+      draftId: r.draft_id,
+      draftNo: r.draft_no,
+      version: r.version,
+      actorId,
+      createdBy: formatDraftCreatorLabel(actorId, staffMap),
+      customerName: r.customer_name || 'Walk-in',
+      customerPhone: r.customer_phone || '',
+      itemCount: r.item_count,
+      grandTotal: r.grand_total_paisa / 100,
+      createdAt: new Date(r.created_at_ms).toISOString(),
+      updatedAt: new Date(r.updated_at_ms).toISOString(),
+    };
+  });
 }
 
 export async function readOwnerSalesDraft(
@@ -280,22 +324,28 @@ export async function readOwnerSalesDraft(
   }
   if (!db || typeof db.prepare !== 'function') return null;
   if (!(await hasTable(db, 'owner_sales_drafts'))) return null;
-  const row = await db
-    .prepare(`
-    SELECT draft_id, draft_no, version, customer_name, customer_phone,
-           item_count, grand_total_paisa, payload_json, created_at_ms, updated_at_ms
-    FROM owner_sales_drafts
-    WHERE draft_id = ? AND status = 'Active'
-    LIMIT 1
-  `)
-    .bind(draftId)
-    .first<DraftDetailRow>();
+  const [row, staffMap] = await Promise.all([
+    db
+      .prepare(`
+      SELECT draft_id, draft_no, version, actor_id, customer_name, customer_phone,
+             item_count, grand_total_paisa, payload_json, created_at_ms, updated_at_ms
+      FROM owner_sales_drafts
+      WHERE draft_id = ? AND status = 'Active'
+      LIMIT 1
+    `)
+      .bind(draftId)
+      .first<DraftDetailRow>(),
+    readStaffNameMap(db),
+  ]);
   if (!row) return null;
   const payload: unknown = JSON.parse(row.payload_json);
+  const actorId = String(row.actor_id || '');
   return {
     draftId: row.draft_id,
     draftNo: row.draft_no,
     version: row.version,
+    actorId,
+    createdBy: formatDraftCreatorLabel(actorId, staffMap),
     customerName: row.customer_name || 'Walk-in',
     customerPhone: row.customer_phone || '',
     itemCount: row.item_count,
@@ -317,6 +367,8 @@ export async function readOwnerSalesDraftPreview(
     draftId: draft.draftId,
     draftNo: draft.draftNo,
     version: draft.version,
+    actorId: draft.actorId,
+    createdBy: draft.createdBy,
     customerName: draft.customerName,
     customerPhone: draft.customerPhone,
     items: summary?.items || [],
@@ -340,7 +392,7 @@ export async function saveOwnerSalesDraft(
   const seqHint = nextOwnerRecordSuffix(now);
   const draftId = 'DRF-' + seqHint;
   const draftNo = 'DRAFT-' + seqHint;
-  const actorId = 'google:' + String(ownerSubject || 'owner');
+  const actorId = resolveDraftActorId(ownerSubject);
 
   const [ins, gate] = await auth.db.batch<D1QueryResultLike>([
     auth.db
@@ -438,7 +490,15 @@ export async function updateOwnerSalesDraft(
 
 export async function deleteOwnerSalesDraft(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
-  { token, draftId, expectedVersion, reason = '' }: DeleteOwnerSalesDraftOptions = {},
+  {
+    token,
+    draftId,
+    expectedVersion,
+    reason = '',
+    isStaff = false,
+    actorSubject = '',
+    staffRoleName = '',
+  }: DeleteOwnerSalesDraftOptions = {},
 ): Promise<OwnerSalesDraftWriteResult> {
   if (typeof draftId !== 'string' || !DRAFT_ID.test(draftId)) {
     return { status: 'invalid', message: 'Invalid draft ID.' };
@@ -451,6 +511,25 @@ export async function deleteOwnerSalesDraft(
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
   const now = Date.now();
+
+  // S18: Only Creator, Manager, or Owner can delete someone else's held draft
+  if (isStaff) {
+    const normRole = String(staffRoleName ?? '').trim().toLowerCase();
+    const isManagerOrAdmin = ['administrator', 'admin', 'manager', 'owner'].includes(normRole);
+    if (!isManagerOrAdmin) {
+      const existing = await auth.db
+        .prepare("SELECT actor_id FROM owner_sales_drafts WHERE draft_id = ? AND status = 'Active' LIMIT 1")
+        .bind(draftId)
+        .first<{ readonly actor_id?: string | null }>();
+      const callerActorId = resolveDraftActorId(actorSubject);
+      if (existing && String(existing.actor_id || '') !== callerActorId) {
+        return {
+          status: 'denied',
+          message: 'Only the draft creator, Manager, or Owner can delete this draft.',
+        };
+      }
+    }
+  }
 
   const [del, gate] = await auth.db.batch<D1QueryResultLike>([
     auth.db

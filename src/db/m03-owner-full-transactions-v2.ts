@@ -37,6 +37,11 @@ import {
   prepareSaleCustomerResolution,
   readCustomerAdvanceBalancePaisa,
 } from './m06-owner-sale-edit-and-customer-rules.ts';
+import {
+  readOwnerSaleDeliveryInfoMap,
+  roundNewInvoicePaisa,
+  type DeliveryCostMode,
+} from './m06-sales-returns-delivery-engine.ts';
 
 interface FullTxRow {
   readonly [key: string]: unknown;
@@ -466,6 +471,10 @@ export async function postOwnerFullSaleV2(
 
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preAuthSale] = await auth.db.batch<D1QueryResultLike<FullTxRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthSale?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   if (hasAnyTileRequest) {
     const hasTileSpecs = await hasTable(auth.db, 'owner_product_tile_specs');
@@ -503,7 +512,62 @@ export async function postOwnerFullSaleV2(
   if (discountPaisa === null || discountPaisa > subtotalPaisa) {
     return { status: 'invalid', message: 'Discount cannot exceed subtotal.' };
   }
-  const totalPaisa = subtotalPaisa - discountPaisa;
+
+  // Parse optional Local Delivery Man & 3-mode Delivery Cost (S32, S33, S35)
+  const rawDelivery = payload.delivery && typeof payload.delivery === 'object' && !Array.isArray(payload.delivery)
+    ? (payload.delivery as Record<string, unknown>)
+    : null;
+  let deliveryInfoInput: {
+    deliveryManPayeeId: string;
+    deliveryManName: string;
+    deliveryManPhone: string;
+    saveAsPayee: boolean;
+    deliveryCostPaisa: number;
+    deliveryCostMode: DeliveryCostMode;
+    courierName: string;
+    bookingMemoNo: string;
+    deliveryAddress: string;
+    invoiceNote: string;
+  } | null = null;
+  if (rawDelivery) {
+    const payeeId = clean(rawDelivery.deliveryManPayeeId ?? '', 48);
+    const manName = clean(rawDelivery.deliveryManName ?? '', 180);
+    const manPhone = clean(rawDelivery.deliveryManPhone ?? '', 60);
+    const costPaisa = toPaisa(rawDelivery.deliveryCost ?? 0, { allowZero: true });
+    const rawMode = String(rawDelivery.deliveryCostMode ?? 'customer_direct').trim();
+    const courierName = clean(rawDelivery.courierName ?? '', 180);
+    const bookingMemoNo = clean(rawDelivery.bookingMemoNo ?? '', 120);
+    const deliveryAddress = clean(rawDelivery.deliveryAddress ?? '', 300);
+    const invoiceNote = clean(rawDelivery.invoiceNote ?? '', 500);
+    if (
+      payeeId === null || manName === null || manPhone === null || costPaisa === null ||
+      courierName === null || bookingMemoNo === null || deliveryAddress === null || invoiceNote === null ||
+      !['shop_owner', 'customer_add', 'customer_direct'].includes(rawMode)
+    ) {
+      return { status: 'invalid', message: 'Invalid local delivery details.' };
+    }
+    deliveryInfoInput = {
+      deliveryManPayeeId: payeeId,
+      deliveryManName: manName,
+      deliveryManPhone: manPhone,
+      saveAsPayee: rawDelivery.saveAsPayee === true,
+      deliveryCostPaisa: costPaisa,
+      deliveryCostMode: rawMode as DeliveryCostMode,
+      courierName,
+      bookingMemoNo,
+      deliveryAddress,
+      invoiceNote,
+    };
+  }
+
+  const productNetPaisa = payload.roundNewInvoice === true
+    ? roundNewInvoicePaisa(subtotalPaisa - discountPaisa)
+    : (subtotalPaisa - discountPaisa);
+  const deliveryAddToInvoicePaisa =
+    deliveryInfoInput && deliveryInfoInput.deliveryCostMode === 'customer_add'
+      ? deliveryInfoInput.deliveryCostPaisa
+      : 0;
+  const totalPaisa = productNetPaisa + deliveryAddToInvoicePaisa;
 
   const rawPaid = payload.paid !== undefined ? payload.paid : (payload.paidAmount !== undefined ? payload.paidAmount : null);
   const rawLegs = parsePaymentLegs(
@@ -683,8 +747,48 @@ export async function postOwnerFullSaleV2(
   }
   const externalPaidAppliedPaisa = Math.max(0, paidPaisa - creditUsedPaisa);
 
-  if (cashPaidPaisa > 0 && openCashSeq === null && (await isCashSessionRequired(auth.db))) {
+  const hasCashSessionGate = await isCashSessionRequired(auth.db);
+  if (cashPaidPaisa > 0 && openCashSeq === null && hasCashSessionGate) {
     return { status: 'session-required', message: 'Open a Cash Session before posting cash sales.' };
+  }
+
+  // Resolve Local Delivery Man Payee & Shop Owner Delivery Expense requirements (S32, S33)
+  const hasDeliveryTable = await hasTable(auth.db, 'owner_v2_sale_delivery_info');
+  const hasExpensePayees = await hasTable(auth.db, 'owner_expense_payees');
+  const hasExpenses = await hasTable(auth.db, 'owner_expenses');
+  let resolvedDeliveryPayeeId = '';
+  let resolvedDeliveryManName = '';
+  let resolvedDeliveryManPhone = '';
+  let createDeliveryPayee = false;
+  let deliveryExpenseId = '';
+  let shopOwnerDeliveryCostPaisa = 0;
+
+  if (deliveryInfoInput) {
+    resolvedDeliveryPayeeId = deliveryInfoInput.deliveryManPayeeId;
+    resolvedDeliveryManName = deliveryInfoInput.deliveryManName;
+    resolvedDeliveryManPhone = deliveryInfoInput.deliveryManPhone;
+    if (resolvedDeliveryPayeeId && hasExpensePayees) {
+      const payeeRow = await auth.db.prepare(
+        "SELECT payee_id, payee_name, phone FROM owner_expense_payees WHERE payee_id = ? AND status = 'Active' LIMIT 1",
+      ).bind(resolvedDeliveryPayeeId).first();
+      if (!payeeRow) {
+        return { status: 'conflict', message: 'Selected delivery man payee is inactive or missing.' };
+      }
+      resolvedDeliveryManName = resolvedDeliveryManName || String(payeeRow.payee_name || '');
+      resolvedDeliveryManPhone = resolvedDeliveryManPhone || String(payeeRow.phone || '');
+    } else if (!resolvedDeliveryPayeeId && deliveryInfoInput.saveAsPayee && resolvedDeliveryManName && hasExpensePayees) {
+      resolvedDeliveryPayeeId = nextOwnerRecordId('EPY-', nowMs);
+      createDeliveryPayee = true;
+    }
+    if (deliveryInfoInput.deliveryCostMode === 'shop_owner' && deliveryInfoInput.deliveryCostPaisa > 0) {
+      shopOwnerDeliveryCostPaisa = deliveryInfoInput.deliveryCostPaisa;
+      if (openCashSeq === null && hasCashSessionGate) {
+        return { status: 'session-required', message: 'Open a Cash Session before posting a Shop Owner delivery Cash Expense.' };
+      }
+      if (hasExpenses) {
+        deliveryExpenseId = nextOwnerRecordId('EXP-D-', nowMs);
+      }
+    }
   }
 
   // Resolve / auto-create / duplicate-phone-check Customer Party (Rules 1, 2A, 3A, 4A, 5aA, 5bB)
@@ -869,6 +973,80 @@ export async function postOwnerFullSaleV2(
     );
   }
 
+  // Local Delivery Man Payee, Shop Owner Cash Expense, and Delivery Snapshot (S32, S33, S35)
+  if (deliveryInfoInput) {
+    if (createDeliveryPayee && resolvedDeliveryPayeeId && hasExpensePayees) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_expense_payees(payee_id, payee_name, phone, description, status, created_at_ms)
+          SELECT ?, ?, ?, 'Local Delivery Man', 'Active', ?
+          WHERE ${auth.sql} AND ${saleExistsGuard}
+        `).bind(
+          resolvedDeliveryPayeeId, resolvedDeliveryManName, resolvedDeliveryManPhone, nowMs,
+          ...auth.bindings, invoiceId,
+        ),
+      );
+    }
+    if (shopOwnerDeliveryCostPaisa > 0 && deliveryExpenseId && hasExpenses) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_expenses(
+            expense_id, expense_date, category_id, category_name, payee_id, payee_name,
+            amount_paisa, payment_method, bank_account_id, reference_text, notes_text,
+            status, actor_id, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, '', 'Local Delivery', ?, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?, ?
+          WHERE ${auth.sql} AND ${saleExistsGuard}
+        `).bind(
+          deliveryExpenseId, saleDate, resolvedDeliveryPayeeId,
+          resolvedDeliveryManName || 'Walk-in Delivery',
+          shopOwnerDeliveryCostPaisa, invoiceId,
+          `Delivery cost for ${invoiceId}${resolvedDeliveryManPhone ? ` (${resolvedDeliveryManPhone})` : ''}`,
+          actorId, nowMs, nowMs, ...auth.bindings, invoiceId,
+        ),
+      );
+      if (openCashSeq !== null && hasCashBook) {
+        const expCashId = nextOwnerRecordId('CSH-DE-', nowMs);
+        stmts.push(
+          auth.db.prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, ?, ?, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?
+            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id = ?)
+          `).bind(
+            expCashId, `del-exp:${operationId}`.slice(0, 64), openCashSeq, saleDate,
+            deliveryExpenseId, shopOwnerDeliveryCostPaisa,
+            `Local Delivery Expense ${invoiceId} (${resolvedDeliveryManName || 'Walk-in'})`,
+            notes, actorId, nowMs, ...auth.bindings, deliveryExpenseId,
+          ),
+        );
+      }
+    }
+    if (hasDeliveryTable) {
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_v2_sale_delivery_info(
+            invoice_id, sale_sequence, delivery_man_payee_id, delivery_man_name, delivery_man_phone,
+            delivery_cost_paisa, delivery_cost_mode, delivery_expense_id,
+            courier_name, booking_memo_no, delivery_address, invoice_note,
+            last_operation_id, version, updated_at_ms
+          )
+          SELECT s.invoice_id, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?
+          FROM owner_v2_sales s
+          WHERE s.invoice_id = ? AND ${auth.sql}
+        `).bind(
+          resolvedDeliveryPayeeId, resolvedDeliveryManName, resolvedDeliveryManPhone,
+          deliveryInfoInput.deliveryCostPaisa, deliveryInfoInput.deliveryCostMode, deliveryExpenseId,
+          deliveryInfoInput.courierName, deliveryInfoInput.bookingMemoNo,
+          deliveryInfoInput.deliveryAddress, deliveryInfoInput.invoiceNote,
+          operationId, nowMs, invoiceId, ...auth.bindings,
+        ),
+      );
+    }
+  }
+
   if (hasBankBook) {
     for (let idx = 0; idx < bankLegs.length; idx += 1) {
       const leg = bankLegs[idx];
@@ -958,7 +1136,11 @@ export async function postOwnerFullSaleV2(
   try {
     results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
   } catch (err) {
-    if (/UNIQUE constraint failed.*operation_id/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
+    const errMsg = err instanceof Error ? err.message : String(err ?? '');
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test(errMsg)) {
+      return { status: 'conflict', message: 'Insufficient cash in open drawer for Shop Owner delivery expense.' };
+    }
+    if (/UNIQUE constraint failed.*operation_id/i.test(errMsg)) {
       const winner = await auth.db.prepare(
         'SELECT invoice_id, total_paisa, paid_paisa, due_paisa, cogs_paisa FROM owner_v2_sales WHERE operation_id = ? LIMIT 1',
       ).bind(operationId).first();
@@ -1003,6 +1185,26 @@ export async function postOwnerFullSaleV2(
     cogs: paisaToTk(totalCogsPaisa),
     paymentMethod,
     lineCount: parsedLines.length,
+    ...(deliveryInfoInput
+      ? {
+          deliveryInfo: {
+            invoiceId,
+            deliveryManPayeeId: resolvedDeliveryPayeeId,
+            deliveryManName: resolvedDeliveryManName,
+            deliveryManPhone: resolvedDeliveryManPhone,
+            deliveryCost: paisaToTk(deliveryInfoInput.deliveryCostPaisa),
+            deliveryCostPaisa: deliveryInfoInput.deliveryCostPaisa,
+            deliveryCostMode: deliveryInfoInput.deliveryCostMode,
+            deliveryExpenseId,
+            courierName: deliveryInfoInput.courierName,
+            bookingMemoNo: deliveryInfoInput.bookingMemoNo,
+            deliveryAddress: deliveryInfoInput.deliveryAddress,
+            invoiceNote: deliveryInfoInput.invoiceNote,
+            version: 1,
+            updatedAtMs: nowMs,
+          },
+        }
+      : {}),
   };
 }
 
@@ -2268,16 +2470,38 @@ export async function postOwnerSupplierPaymentV2(
   }
 }
 
-/** Voids a posted V2 Sale and safely reverses stock, FIFO stock lots, cash, bank, serials, customer due, delete log & audit trail. */
+/** Voids a posted V2 Sale and safely reverses stock, FIFO stock lots, cash, bank, serials, customer due, delivery expense, delete log & audit trail. */
 export async function voidOwnerSaleV2(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
-  { token, ownerSubject, isStaff = false, invoiceId, reason = '', nowMs = Date.now() }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean; readonly invoiceId?: unknown; readonly reason?: unknown; readonly nowMs?: number } = {},
+  {
+    token,
+    ownerSubject,
+    isStaff = false,
+    invoiceId,
+    reason = '',
+    damagedSerials = [],
+    postSaleCollectionPolicy = 'convert_advance',
+    nowMs = Date.now(),
+  }: {
+    readonly token?: unknown;
+    readonly ownerSubject?: unknown;
+    readonly isStaff?: boolean;
+    readonly invoiceId?: unknown;
+    readonly reason?: unknown;
+    readonly damagedSerials?: readonly unknown[];
+    readonly postSaleCollectionPolicy?: unknown;
+    readonly nowMs?: number;
+  } = {},
 ) {
   const cleanId = clean(invoiceId, 48);
   const cleanReason = clean(reason, 250);
   if (!cleanId || cleanReason === null) return { status: 'invalid', message: 'Valid invoiceId is required.' };
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preAuthVoid] = await auth.db.batch<D1QueryResultLike<FullTxRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthVoid?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
   const sale = await auth.db.prepare(
     "SELECT sequence, invoice_id, sale_date, customer_id, customer_name, total_paisa, paid_paisa, due_paisa, payments_json, status FROM owner_v2_sales WHERE invoice_id = ? LIMIT 1",
@@ -2315,6 +2539,95 @@ export async function voidOwnerSaleV2(
   const hasCustomerLedger = await hasTable(auth.db, 'owner_customer_ledger');
   const hasDeleteLog = await hasTable(auth.db, 'owner_delete_log');
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+  const hasDeliveryTable = await hasTable(auth.db, 'owner_v2_sale_delivery_info');
+  const hasExpenses = await hasTable(auth.db, 'owner_expenses');
+
+  // S05: Post-sale collections allocated to this invoice (never drop collected money silently)
+  let postSaleCollectedPaisa = 0;
+  if (sale.customer_id && hasCustomerLedger) {
+    const collRow = await auth.db.prepare(`
+      SELECT COALESCE(SUM(credit_paisa), 0) AS paid_paisa
+      FROM owner_customer_ledger
+      WHERE customer_id = ? AND invoice_id = ? AND entry_type = 'Payment'
+        AND entry_id NOT LIKE 'CLD-SA-%' AND payment_method <> 'Store Credit' AND status = 'Active'
+    `).bind(sale.customer_id, cleanId).first();
+    postSaleCollectedPaisa = Number(collRow?.paid_paisa || 0);
+    if (postSaleCollectedPaisa > 0 && postSaleCollectionPolicy === 'block') {
+      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+      if (gate?.allowed !== 1) return { status: 'denied' };
+      return {
+        status: 'conflict',
+        code: 'POST_SALE_COLLECTIONS_EXIST',
+        preservedAdvanceAmount: paisaToTk(postSaleCollectedPaisa),
+        message: `৳${formatPaisaText(postSaleCollectedPaisa)} post-sale collection exists on ${cleanId}. Convert to Customer Advance or reverse collection first.`,
+      };
+    }
+  }
+
+  // S33: Check linked Shop Owner Delivery Cash Expense to reverse atomically
+  let linkedDeliveryExpense: { readonly expenseId: string; readonly amountPaisa: number } | null = null;
+  if (hasDeliveryTable && hasExpenses) {
+    const delRow = await auth.db.prepare(
+      'SELECT delivery_expense_id FROM owner_v2_sale_delivery_info WHERE invoice_id = ? LIMIT 1',
+    ).bind(cleanId).first();
+    const expId = typeof delRow?.delivery_expense_id === 'string' ? delRow.delivery_expense_id.trim() : '';
+    if (expId) {
+      const expRow = await auth.db.prepare(
+        "SELECT expense_id, amount_paisa FROM owner_expenses WHERE expense_id = ? AND status = 'Active' LIMIT 1",
+      ).bind(expId).first();
+      if (expRow?.expense_id && Number(expRow.amount_paisa || 0) > 0) {
+        linkedDeliveryExpense = {
+          expenseId: String(expRow.expense_id),
+          amountPaisa: Number(expRow.amount_paisa),
+        };
+      }
+    }
+  }
+
+  // Pre-compute Cash/Bank payment reversals so closed-session S06 gate runs cleanly before batch
+  let legs = [];
+  try { legs = JSON.parse(String(sale.payments_json || '[]')); } catch { legs = []; }
+  let saleExcessAdvancePaisa = 0;
+  if (sale.customer_id && hasCustomerLedger) {
+    const advRow = await auth.db.prepare(`
+      SELECT COALESCE(SUM(credit_paisa), 0) AS paid_paisa
+      FROM owner_customer_ledger
+      WHERE customer_id = ? AND invoice_id = ? AND entry_id LIKE 'CLD-SA-%' AND status = 'Active'
+    `).bind(sale.customer_id, cleanId).first();
+    saleExcessAdvancePaisa = Number(advRow?.paid_paisa || 0);
+  }
+  let cashPaidPaisa = 0;
+  const bankReversals = [];
+  let remainingApplied = (Number(sale.paid_paisa) || 0) + saleExcessAdvancePaisa;
+  for (const leg of legs) {
+    if (remainingApplied <= 0) break;
+    const applied = Math.min(remainingApplied, Number(leg?.amountPaisa) || 0);
+    if (applied <= 0) continue;
+    remainingApplied -= applied;
+    if (isCustomerCreditMethod(leg.method)) {
+      continue;
+    } else if (isCashMethod(leg.method)) {
+      cashPaidPaisa += applied;
+    } else {
+      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '');
+      if (bankId) bankReversals.push({ bankAccountId: bankId, amountPaisa: applied, method: leg.method });
+    }
+  }
+
+  const openCashSeq = await getOpenCashSessionSeq(auth.db);
+  const needsCashReversal = (cashPaidPaisa > 0 || Boolean(linkedDeliveryExpense)) && hasCashBook;
+  if (needsCashReversal && openCashSeq === null && (await isCashSessionRequired(auth.db))) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    if (gate?.allowed !== 1) return { status: 'denied' };
+    return { status: 'session-required', message: 'Open a Cash Session before voiding a Cash sale.' };
+  }
+
+  const damagedSerialSet = new Set(
+    Array.isArray(damagedSerials)
+      ? damagedSerials.map((s) => String(s ?? '').trim()).filter(Boolean)
+      : [],
+  );
+
   const actorId = formatActorId(ownerSubject, isStaff);
   const today = dhakaTodayIso(nowMs);
   const audId = nextOwnerRecordId('AUD-VS-', nowMs);
@@ -2350,7 +2663,7 @@ export async function voidOwnerSaleV2(
       `).bind(
         audId, cleanId, actorId,
         `Voided POS V2 Sale ${cleanId}${cleanReason ? ` — ${cleanReason}` : ''}`,
-        JSON.stringify({ invoiceId: cleanId, reason: cleanReason }), nowMs, ...auth.bindings,
+        JSON.stringify({ invoiceId: cleanId, reason: cleanReason, preservedAdvancePaisa: postSaleCollectedPaisa }), nowMs, ...auth.bindings,
         sale.sequence, cleanId,
       ),
     );
@@ -2371,13 +2684,14 @@ export async function voidOwnerSaleV2(
       );
     }
     if (hasSerials && l.serial_number) {
+      const targetSerialStatus = damagedSerialSet.has(String(l.serial_number)) ? 'Defective' : 'In Stock';
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_product_serials
-          SET status = 'In Stock', sale_invoice_id = '', customer_name = '', customer_phone = ?,
+          SET status = ?, sale_invoice_id = '', customer_name = '', customer_phone = ?,
               actor_id = ?, updated_at_ms = ?
           WHERE serial_number = ? AND sale_invoice_id = ? AND ${auth.sql} AND ${voidGuard}
-        `).bind('', actorId, nowMs, l.serial_number, cleanId, ...auth.bindings, ...voidGuardBinds),
+        `).bind(targetSerialStatus, '', actorId, nowMs, l.serial_number, cleanId, ...auth.bindings, ...voidGuardBinds),
       );
     }
   }
@@ -2470,55 +2784,52 @@ export async function voidOwnerSaleV2(
     }
   }
 
-  // Reverse Cash & Bank receipts from the voided sale
-  let legs = [];
-  try { legs = JSON.parse(String(sale.payments_json || '[]')); } catch { legs = []; }
-  let saleExcessAdvancePaisa = 0;
-  if (sale.customer_id && hasCustomerLedger) {
-    const advRow = await auth.db.prepare(`
-      SELECT COALESCE(SUM(credit_paisa), 0) AS paid_paisa
-      FROM owner_customer_ledger
-      WHERE customer_id = ? AND invoice_id = ? AND entry_id LIKE 'CLD-SA-%' AND status = 'Active'
-    `).bind(sale.customer_id, cleanId).first();
-    saleExcessAdvancePaisa = Number(advRow?.paid_paisa || 0);
-  }
-  let cashPaidPaisa = 0;
-  const bankReversals = [];
-  let remainingApplied = (Number(sale.paid_paisa) || 0) + saleExcessAdvancePaisa;
-  for (const leg of legs) {
-    if (remainingApplied <= 0) break;
-    const applied = Math.min(remainingApplied, Number(leg?.amountPaisa) || 0);
-    if (applied <= 0) continue;
-    remainingApplied -= applied;
-    if (isCustomerCreditMethod(leg.method)) {
-      continue;
-    } else if (isCashMethod(leg.method)) {
-      cashPaidPaisa += applied;
-    } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '');
-      if (bankId) bankReversals.push({ bankAccountId: bankId, amountPaisa: applied, method: leg.method });
-    }
-  }
-
-  if (cashPaidPaisa > 0 && hasCashBook) {
-    const openCashSeq = await getOpenCashSessionSeq(auth.db);
-    if (openCashSeq !== null) {
-      const cashEntryId = nextOwnerRecordId('CSH-VS-', nowMs);
+  // Reverse linked Shop Owner Delivery Cash Expense first so drawer includes returned expense cash (S33)
+  if (linkedDeliveryExpense && hasExpenses) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_expenses
+        SET status = 'Cancelled', updated_at_ms = ?
+        WHERE expense_id = ? AND status = 'Active' AND ${auth.sql} AND ${voidGuard}
+      `).bind(nowMs, linkedDeliveryExpense.expenseId, ...auth.bindings, ...voidGuardBinds),
+    );
+    if (openCashSeq !== null && hasCashBook) {
+      const expRevCashId = nextOwnerRecordId('CSH-VDE-', nowMs);
       stmts.push(
         auth.db.prepare(`
           INSERT INTO owner_cash_book(
             entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
             debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
           )
-          SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, ?, 0, ?, ?, ?, ?
+          SELECT ?, ?, ?, ?, 'Expense Delete', ?, 0, ?, ?, ?, ?, ?
           WHERE ${auth.sql} AND ${voidGuard}
         `).bind(
-          cashEntryId, `void-sale:${audId}`, openCashSeq, today, cleanId,
-          cashPaidPaisa, `Void POS V2 Sale ${cleanId} (${sale.customer_name || ''})`, cleanReason, actorId, nowMs,
+          expRevCashId, `void-del-exp:${audId}`.slice(0, 64), openCashSeq, today,
+          linkedDeliveryExpense.expenseId, linkedDeliveryExpense.amountPaisa,
+          `Reverse Local Delivery Expense on Void ${cleanId}`, cleanReason, actorId, nowMs,
           ...auth.bindings, ...voidGuardBinds,
         ),
       );
     }
+  }
+
+  // Reverse Cash & Bank receipts from the voided sale (S06: books into today's open session)
+  if (cashPaidPaisa > 0 && hasCashBook && openCashSeq !== null) {
+    const cashEntryId = nextOwnerRecordId('CSH-VS-', nowMs);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_cash_book(
+          entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+          debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, ?, 0, ?, ?, ?, ?
+        WHERE ${auth.sql} AND ${voidGuard}
+      `).bind(
+        cashEntryId, `void-sale:${audId}`, openCashSeq, today, cleanId,
+        cashPaidPaisa, `Void POS V2 Sale ${cleanId} (${sale.customer_name || ''})`, cleanReason, actorId, nowMs,
+        ...auth.bindings, ...voidGuardBinds,
+      ),
+    );
   }
 
   if (hasBankBook) {
@@ -2582,7 +2893,12 @@ export async function voidOwnerSaleV2(
     if (results[0]?.results?.length !== 1) {
       return { status: 'conflict', message: 'Invoice could not be voided (already voided or has active returns).' };
     }
-    return { status: 'voided', invoiceId: cleanId, deleteId: delId };
+    return {
+      status: 'voided',
+      invoiceId: cleanId,
+      deleteId: delId,
+      ...(postSaleCollectedPaisa > 0 ? { preservedAdvanceAmount: paisaToTk(postSaleCollectedPaisa) } : {}),
+    };
   } catch (err) {
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test((err instanceof Error ? err.message : String(err ?? '')))) {
       return { status: 'insufficient-drawer', message: 'Insufficient cash in open drawer to void this cash sale.' };
@@ -2782,7 +3098,10 @@ export async function readOwnerFullSalesV2(db: D1DatabaseLike, { limit = 200, in
   const salesRows = salesRes?.results || [];
   if (salesRows.length === 0) return [];
 
-  const hasSaleLineTiles = await hasTable(db, 'owner_v2_sale_line_tiles');
+  const [hasSaleLineTiles, deliveryInfoMap] = await Promise.all([
+    hasTable(db, 'owner_v2_sale_line_tiles'),
+    readOwnerSaleDeliveryInfoMap(db),
+  ]);
   const linesRes = hasSaleLineTiles
     ? await db.prepare(`
         SELECT l.sale_sequence, l.line_number, l.product_id, l.product_name, l.unit_name,
@@ -2824,6 +3143,7 @@ export async function readOwnerFullSalesV2(db: D1DatabaseLike, { limit = 200, in
   return (salesRows as readonly FullTxRow[]).map((r) => {
     let payments = [];
     try { payments = JSON.parse(r.payments_json || '[]'); } catch { payments = []; }
+    const deliveryInfo = deliveryInfoMap.get(String(r.invoice_id || '')) || null;
     return {
       invoiceId: r.invoice_id,
       date: r.sale_date,
@@ -2842,6 +3162,7 @@ export async function readOwnerFullSalesV2(db: D1DatabaseLike, { limit = 200, in
       notes: r.notes_text,
       originMode: r.origin_mode,
       status: r.status,
+      ...(deliveryInfo ? { deliveryInfo } : {}),
       items: linesBySale.get(r.sequence) || [],
     };
   });

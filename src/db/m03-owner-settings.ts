@@ -23,6 +23,7 @@ import {
   validateLotSellingPriceMode,
 } from './m05-lot-pricing-and-draws.ts';
 import { AUTO_SAVE_CUSTOMERS_SETTING_KEY } from './m06-owner-sale-edit-and-customer-rules.ts';
+import { SALES_TOGGLE_KEYS } from './m06-sales-returns-delivery-engine.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
 
@@ -127,6 +128,9 @@ async function readSettingsMap(db: D1DatabaseLike): Promise<Record<string, strin
 export async function readOwnerSettingsBootstrap(db: D1DatabaseLike): Promise<unknown> {
   const map = await readSettingsMap(db);
   const publicSettings: Record<string, string> = Object.create(null);
+  for (const key of SALES_TOGGLE_KEYS) {
+    publicSettings[key] = 'false';
+  }
   for (const [k, v] of Object.entries(map)) {
     if (k !== LOGO_KEY) publicSettings[k] = v;
   }
@@ -218,6 +222,23 @@ export async function updateOwnerSettings(
       return { status: 'invalid', message: `"${AUTO_SAVE_CUSTOMERS_SETTING_KEY}" must be a boolean.` };
     }
     writes.push({ key: AUTO_SAVE_CUSTOMERS_SETTING_KEY, value: norm ? 'true' : 'false' });
+  }
+  if (payload && typeof payload === 'object') {
+    for (const toggleKey of SALES_TOGGLE_KEYS) {
+      if (!Object.hasOwn(payload, toggleKey)) continue;
+      const raw = (payload as Record<string, unknown>)[toggleKey];
+      const norm =
+        typeof raw === 'boolean'
+          ? raw
+          : String(raw ?? '').trim().toLowerCase() === 'true' || String(raw ?? '').trim() === '1';
+      if (
+        typeof raw !== 'boolean' &&
+        !['true', 'false', '1', '0', ''].includes(String(raw ?? '').trim().toLowerCase())
+      ) {
+        return { status: 'invalid', message: `"${toggleKey}" must be a boolean.` };
+      }
+      writes.push({ key: toggleKey, value: norm ? 'true' : 'false' });
+    }
   }
   if (writes.length === 0) return { status: 'saved' };
   return applySettingsWrites(scope, token, writes);

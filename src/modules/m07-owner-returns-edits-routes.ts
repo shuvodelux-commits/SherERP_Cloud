@@ -27,6 +27,10 @@ import {
   updateOwnerSalesReturn,
   deleteOwnerSalesReturn,
 } from '../db/m03-owner-returns-edits.ts';
+import {
+  listOwnerVendorReplacements,
+  collectOwnerVendorReplacement,
+} from '../db/m06-sales-returns-delivery-engine.ts';
 import { evaluateStaffDeleteWindow } from '../auth/m04-staff-rbac-policy.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
@@ -54,6 +58,12 @@ interface ReturnsEditsWriteResult {
   readonly batchId?: string;
   readonly totalAmount?: number;
   readonly invoiceIds?: unknown;
+  readonly dueReduced?: number;
+  readonly excessRefund?: number;
+  readonly deliveryDeduction?: number;
+  readonly version?: number;
+  readonly oversoldShortfalls?: unknown;
+  readonly customerDueShortfall?: number;
 }
 
 export function registerOwnerReturnsEditsRoutes(
@@ -100,10 +110,15 @@ export function registerOwnerReturnsEditsRoutes(
     okData: Record<string, unknown>,
     errMsg: string,
   ): Response {
-    if (res.status && ['created', 'updated', 'deleted'].includes(res.status)) {
+    if (res.status && ['created', 'updated', 'deleted', 'replayed', 'collected'].includes(res.status)) {
       return c.json({ success: true, data: okData }, res.status === 'created' ? 201 : 200);
     }
-    if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
+    if (res.status === 'invalid') {
+      return c.json(
+        { success: false, ...(res.code ? { code: res.code } : {}), message: res.message },
+        400,
+      );
+    }
     if (res.status === 'customer-required') {
       return c.json({ success: false, code: 'customer-required', message: res.message }, 400);
     }
@@ -385,6 +400,9 @@ export function registerOwnerReturnsEditsRoutes(
           totalAmount: res.totalAmount,
           invoiceIds: res.invoiceIds,
           cautions: res.cautions,
+          ...(res.dueReduced !== undefined ? { dueReduced: res.dueReduced } : {}),
+          ...(res.excessRefund !== undefined ? { excessRefund: res.excessRefund } : {}),
+          ...(res.deliveryDeduction !== undefined ? { deliveryDeduction: res.deliveryDeduction } : {}),
         },
         'Batch return unavailable.',
       );
@@ -401,6 +419,40 @@ export function registerOwnerReturnsEditsRoutes(
       return c.json({ success: true, data: await readOwnerReturnHistory(ctx.scope.shopDb) });
     } catch {
       return unavailable(c, 'Return history unavailable.');
+    }
+  });
+
+  // Pending Vendor Replacements (S14)
+  app.get('/api/owner/returns/vendor-replacements', protectLogin, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.scope?.shopDb) return unauth(c);
+    try {
+      const items = await listOwnerVendorReplacements(ctx.scope.shopDb);
+      return c.json({ success: true, data: { replacements: items } });
+    } catch {
+      return unavailable(c, 'Vendor replacements unavailable.');
+    }
+  });
+
+  app.post('/api/owner/returns/vendor-replacements/collect', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = (await collectOwnerVendorReplacement(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        replacementId: body.replacementId,
+        operationId: body.operationId,
+        notes: body.notes,
+      })) as ReturnsEditsWriteResult;
+      return mapRes(c, res, res as Record<string, unknown>, 'Vendor replacement collection unavailable.');
+    } catch {
+      return unavailable(c, 'Vendor replacement collection unavailable.');
     }
   });
 
@@ -455,7 +507,19 @@ export function registerOwnerReturnsEditsRoutes(
         ownerSubject: ctx.ownerSubject,
         payload: body,
       })) as ReturnsEditsWriteResult;
-      return mapRes(c, res, { returnId: res.returnId, logId: res.logId }, 'Sales return update unavailable.');
+      return mapRes(
+        c,
+        res,
+        {
+          returnId: res.returnId,
+          logId: res.logId,
+          ...(res.version !== undefined ? { version: res.version } : {}),
+          ...(res.totalAmount !== undefined ? { totalAmount: res.totalAmount } : {}),
+          ...(res.oversoldShortfalls !== undefined ? { oversoldShortfalls: res.oversoldShortfalls } : {}),
+          ...(res.customerDueShortfall !== undefined ? { customerDueShortfall: res.customerDueShortfall } : {}),
+        },
+        'Sales return update unavailable.',
+      );
     } catch {
       return unavailable(c, 'Sales return update unavailable.');
     }
@@ -492,7 +556,13 @@ export function registerOwnerReturnsEditsRoutes(
       return mapRes(
         c,
         res,
-        { returnId: res.returnId, deleted: true, logId: res.logId },
+        {
+          returnId: res.returnId,
+          deleted: true,
+          logId: res.logId,
+          ...(res.oversoldShortfalls !== undefined ? { oversoldShortfalls: res.oversoldShortfalls } : {}),
+          ...(res.customerDueShortfall !== undefined ? { customerDueShortfall: res.customerDueShortfall } : {}),
+        },
         'Sales return delete unavailable.',
       );
     } catch {

@@ -163,6 +163,9 @@ export function resolveStaffRouteRequirement(
   if (path === '/api/owner/v2/sales/void') {
     return { ownerOnly: false, module: 'sales', action: 'edit' };
   }
+  if (path === '/api/owner/v2/sales/delivery-note') {
+    return { ownerOnly: false, module: 'sales', action: 'edit' };
+  }
   if (path === '/api/owner/v2/purchases') {
     return { ownerOnly: false, module: 'purchases', action: isRead ? 'view' : 'add' };
   }
@@ -251,7 +254,7 @@ export function resolveStaffRouteRequirement(
 
   // Customers, Suppliers, Parties & Counter
   if (path === '/api/owner/customers' || path.startsWith('/api/owner/customers/')) {
-    if (path.endsWith('/delete')) return { ownerOnly: false, module: 'customers', action: 'delete' };
+    if (path.endsWith('/delete') || path.endsWith('/void')) return { ownerOnly: false, module: 'customers', action: 'delete' };
     if (path.endsWith('/update')) return { ownerOnly: false, module: 'customers', action: 'edit' };
     return { ownerOnly: false, module: 'customers', action: isRead ? 'view' : 'add' };
   }

@@ -119,11 +119,26 @@ export function registerOwnerPosDraftsRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid draft delete JSON.' }, 400);
     try {
+      const staffUserObj =
+        ctx.staffSession?.user && typeof ctx.staffSession.user === 'object'
+          ? (ctx.staffSession.user as Record<string, unknown>)
+          : null;
+      const staffUid =
+        typeof staffUserObj?.id === 'string' && staffUserObj.id
+          ? staffUserObj.id
+          : typeof ctx.staffSession?.staffId === 'string' && ctx.staffSession.staffId
+            ? ctx.staffSession.staffId
+            : typeof ctx.staffSession?.userId === 'string' && ctx.staffSession.userId
+              ? ctx.staffSession.userId
+              : '';
       const res = (await deleteOwnerSalesDraft(ctx.scope, {
         token: ctx.token,
         draftId: body.draftId,
         expectedVersion: body.version,
         reason: body.reason as string | undefined,
+        isStaff: ctx.isStaff === true,
+        actorSubject: staffUid ? `staff:${staffUid}` : ctx.ownerSubject,
+        staffRoleName: ctx.staffSession?.role ?? ctx.staffSession?.roleName ?? '',
       })) as DraftWriteResult;
       if (res.status === 'deleted') {
         return c.json({ success: true, data: { draftId: res.draftId, deleted: true } });

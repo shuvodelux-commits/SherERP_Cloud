@@ -42,8 +42,8 @@ const SLUG_RE = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const DB_NAME_RE = /^[a-z](?:[a-z0-9_-]{0,61}[a-z0-9])?$/;
 const POOL_BINDING_RE = /^SHOP_POOL_0[1-9]$/;
 const NAMESPACE_RE = /^[1-9][0-9]{0,15}$/;
-const EXTRA_SHOP_MIGRATION_RE = /^(?:001[0-9]|002[0-9]|003[0-9])_[a-z0-9_]+\.sql$/;
-const ADDITIVE_UPGRADE_MIGRATION_RE = /^003[1-9]_[a-z0-9_]+\.sql$/;
+const EXTRA_SHOP_MIGRATION_RE = /^(?:001[0-9]|002[0-9]|003[0-9]|004[0-9])_[a-z0-9_]+\.sql$/;
+const ADDITIVE_UPGRADE_MIGRATION_RE = /^(?:003[1-9]|004[0-9])_[a-z0-9_]+\.sql$/;
 const FORBIDDEN_WORKER_NAMES = new Set(['hisabiq', 'shererp', 'shererp-cloud', 'shererp-cloud-staging']);
 
 function fail(code) {

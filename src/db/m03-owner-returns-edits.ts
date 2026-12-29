@@ -22,6 +22,16 @@ import {
   readOwnerSaleForUpdateV2,
   updateOwnerSaleV2,
 } from './m06-owner-sale-edit-and-customer-rules.ts';
+import {
+  formatTileSpecRow,
+  computeOwnerTileLine,
+} from '../modules/m05-owner-tile-calculator.ts';
+import {
+  calculateDeliveryReturnDeductionPaisa,
+  calculateProratedReturnLinePaisa,
+  type DeliveryCostMode,
+  type VendorReturnMode,
+} from './m06-sales-returns-delivery-engine.ts';
 
 interface ReturnsEditsRow {
   readonly [key: string]: unknown;
@@ -1313,6 +1323,397 @@ export async function readOwnerCustomerInvoicesForReturn(db: D1DatabaseLike, cus
   return out;
 }
 
+const OP_RE_RET = /^[A-Za-z0-9_:-]{8,64}$/;
+const VENDOR_RETURN_MODES: ReadonlySet<string> = new Set([
+  'own_shop',
+  'vendor_due_reduce',
+  'vendor_receivable',
+  'vendor_replacement_due',
+  'damaged',
+]);
+
+interface ParsedSalesReturnItem {
+  productId: string;
+  bundleComponentId: string;
+  qtyMicro: number;
+  quantity: number;
+  unitPricePaisa: number | null;
+  unitPrice: number;
+  lineTotalPaisa: number;
+  lineTotal: number;
+  overridePricePaisa: number | null;
+  restock: boolean;
+  vendorId: string;
+  vendorReturnMode: VendorReturnMode;
+  unitCostPaisa: number | null;
+  returnedSerials: string[];
+  tileReturn: Record<string, unknown> | null;
+  tileSnapshot: object | null;
+}
+
+function parseSalesReturnItemList(rawItems: unknown): ParsedSalesReturnItem[] | null {
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) return null;
+  const seen = new Set<string>();
+  const out: ParsedSalesReturnItem[] = [];
+  for (const rawIt of rawItems) {
+    if (!rawIt || typeof rawIt !== 'object' || Array.isArray(rawIt)) return null;
+    const it = rawIt as Record<string, unknown>;
+    const productId = typeof it.productId === 'string' ? it.productId.trim() : '';
+    if (!PRODUCT_ID.test(productId)) return null;
+    const bundleComponentId = typeof it.bundleComponentId === 'string' ? it.bundleComponentId.trim() : '';
+    if (bundleComponentId && !PRODUCT_ID.test(bundleComponentId)) return null;
+    const key = `${productId}::${bundleComponentId}`;
+    if (seen.has(key)) return null;
+    seen.add(key);
+
+    const tileReturn =
+      it.tileReturn && typeof it.tileReturn === 'object' && !Array.isArray(it.tileReturn)
+        ? (it.tileReturn as Record<string, unknown>)
+        : null;
+
+    const qtyMicro = tileReturn ? 0 : parseMicroQty(it.quantity ?? it.returnQty ?? it.qty);
+    if (!tileReturn && qtyMicro === null) return null;
+
+    let rawUnit: unknown = undefined;
+    for (const k of ['unitRefund', 'unitPrice', 'price']) {
+      if (it[k] !== undefined && it[k] !== null && it[k] !== '') {
+        rawUnit = it[k];
+        break;
+      }
+    }
+    const unitPricePaisa = rawUnit !== undefined ? parseNonNegPaisa(rawUnit) : null;
+    if (rawUnit !== undefined && unitPricePaisa === null) return null;
+
+    let overridePricePaisa: number | null = null;
+    if (it.overridePrice !== undefined && it.overridePrice !== null && it.overridePrice !== '') {
+      overridePricePaisa = parseNonNegPaisa(it.overridePrice);
+      if (overridePricePaisa === null) return null;
+    }
+
+    const rawVendorMode =
+      it.vendorReturnMode === undefined || it.vendorReturnMode === null || it.vendorReturnMode === ''
+        ? 'own_shop'
+        : String(it.vendorReturnMode).trim();
+    if (!VENDOR_RETURN_MODES.has(rawVendorMode)) return null;
+    const vendorReturnMode = rawVendorMode as VendorReturnMode;
+
+    const vendorId = cleanText(it.vendorId ?? '', 48);
+    if (vendorId === null) return null;
+    if (
+      ['vendor_due_reduce', 'vendor_receivable', 'vendor_replacement_due'].includes(vendorReturnMode) &&
+      !vendorId
+    ) {
+      return null;
+    }
+
+    let unitCostPaisa: number | null = null;
+    if (it.unitCost !== undefined && it.unitCost !== null && it.unitCost !== '') {
+      unitCostPaisa = parseNonNegPaisa(it.unitCost);
+      if (unitCostPaisa === null) return null;
+    }
+
+    const restock =
+      it.restock === false || it.damaged === true || vendorReturnMode === 'damaged' ? false : true;
+
+    const returnedSerials: string[] = [];
+    if (it.returnedSerials !== undefined && it.returnedSerials !== null) {
+      if (!Array.isArray(it.returnedSerials)) return null;
+      const seenSer = new Set<string>();
+      for (const s of it.returnedSerials) {
+        const cleanSer = cleanText(s, 120);
+        if (!cleanSer || seenSer.has(cleanSer)) return null;
+        seenSer.add(cleanSer);
+        returnedSerials.push(cleanSer);
+      }
+    }
+
+    const safeQtyMicro = qtyMicro ?? 0;
+    const lineTotalPaisa =
+      overridePricePaisa !== null
+        ? overridePricePaisa
+        : unitPricePaisa !== null && safeQtyMicro > 0
+          ? Number((BigInt(safeQtyMicro) * BigInt(unitPricePaisa) + 500_000n) / 1_000_000n)
+          : 0;
+
+    out.push({
+      productId,
+      bundleComponentId,
+      qtyMicro: safeQtyMicro,
+      quantity: safeQtyMicro / MICRO,
+      unitPricePaisa,
+      unitPrice: (unitPricePaisa ?? 0) / 100,
+      lineTotalPaisa,
+      lineTotal: lineTotalPaisa / 100,
+      overridePricePaisa,
+      restock,
+      vendorId,
+      vendorReturnMode,
+      unitCostPaisa,
+      returnedSerials,
+      tileReturn,
+      tileSnapshot: null,
+    });
+  }
+  return out;
+}
+
+async function readCustomerDerivedNetDuePaisa(db: D1DatabaseLike, customerId: string): Promise<number> {
+  if (!customerId || !(await hasTable(db, 'owner_customer_master'))) return 0;
+  const hasLedger = await hasTable(db, 'owner_customer_ledger');
+  const hasOpenings = await hasTable(db, 'owner_customer_openings');
+  const openExpr = hasOpenings
+    ? 'COALESCE((SELECT o.signed_opening_paisa FROM owner_customer_openings o WHERE o.customer_id=c.customer_id), c.opening_paisa)'
+    : 'c.opening_paisa';
+  const netExpr = hasLedger
+    ? `(${openExpr}) + COALESCE((SELECT SUM(l.debit_paisa - l.credit_paisa) FROM owner_customer_ledger l WHERE l.customer_id=c.customer_id AND l.status='Active'), 0)`
+    : openExpr;
+  const row = await db
+    .prepare(`SELECT (${netExpr}) AS net_due_paisa FROM owner_customer_master c WHERE c.customer_id=? LIMIT 1`)
+    .bind(customerId)
+    .first<ReturnsEditsRow>();
+  return Number(row?.net_due_paisa || 0);
+}
+
+interface StockReversalShortfall {
+  readonly productId: string;
+  readonly shortfallQty: number;
+  readonly shortfallMicro: number;
+  readonly status: 'OVERSOLD';
+}
+
+/**
+ * S15 Stock Reversal with FIFO Spillover -> OVERSOLD Shortfall Conservation.
+ * Deducts from original restored lots first, spills over to next FIFO lots of the same product,
+ * deducts from aggregate stock down to 0, and records OVERSOLD shortfalls only when total stock is insufficient.
+ */
+async function buildShortfallSafeStockReversalStmts(
+  auth: ResolvedOwnerOrStaffAuthContext,
+  {
+    batchId,
+    deductByProduct,
+    exactRestorations,
+    guardSql,
+    guardBinds,
+    actorId,
+    reason,
+    now,
+    markRestorationsDeleted,
+  }: {
+    readonly batchId: string;
+    readonly deductByProduct: Map<string, number>;
+    readonly exactRestorations: readonly ReturnsEditsRow[];
+    readonly guardSql: string;
+    readonly guardBinds: readonly unknown[];
+    readonly actorId: string;
+    readonly reason: string;
+    readonly now: number;
+    readonly markRestorationsDeleted: boolean;
+  },
+): Promise<{
+  readonly stmts: ReturnType<D1DatabaseLike['prepare']>[];
+  readonly oversoldShortfalls: StockReversalShortfall[];
+}> {
+  const stmts: ReturnType<D1DatabaseLike['prepare']>[] = [];
+  const oversoldShortfalls: StockReversalShortfall[] = [];
+  const hasStock = await hasTable(auth.db, 'owner_mvp_product_stock');
+  const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+  const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
+  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
+  const hasShortfalls = await hasTable(auth.db, 'owner_return_stock_shortfalls');
+
+  if (markRestorationsDeleted && exactRestorations.length > 0) {
+    stmts.push(
+      auth.db
+        .prepare(`
+          UPDATE owner_return_lot_restorations
+          SET status='Deleted'
+          WHERE batch_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
+        `)
+        .bind(batchId, ...auth.bindings, ...guardBinds),
+    );
+    if (hasSaleLotDraws) {
+      for (const r of exactRestorations) {
+        const dMicro = Number(r.qty_micro || 0);
+        if (dMicro > 0 && Number(r.sale_draw_sequence || 0) > 0) {
+          stmts.push(
+            auth.db
+              .prepare(`
+                UPDATE owner_v2_sale_lot_draws
+                SET returned_micro = MAX(0, returned_micro - ?)
+                WHERE sequence=? AND ${auth.sql} AND ${guardSql}
+              `)
+              .bind(dMicro, r.sale_draw_sequence, ...auth.bindings, ...guardBinds),
+          );
+        }
+      }
+    }
+  }
+
+  const restorationsByProd = new Map<string, ReturnsEditsRow[]>();
+  for (const r of exactRestorations) {
+    const pid = String(r.product_id || '');
+    if (!pid) continue;
+    const arr = restorationsByProd.get(pid) || [];
+    arr.push(r);
+    restorationsByProd.set(pid, arr);
+  }
+
+  const liveLotRemaining = new Map<string, number>();
+
+  for (const [productId, totalDeductMicro] of deductByProduct.entries()) {
+    if (totalDeductMicro <= 0) continue;
+
+    // Track aggregate stock shortfall
+    let currentStockMicro = 0;
+    if (hasStock) {
+      const sRow = await auth.db
+        .prepare('SELECT quantity_micro FROM owner_mvp_product_stock WHERE product_id=? LIMIT 1')
+        .bind(productId)
+        .first<ReturnsEditsRow>();
+      currentStockMicro = Math.max(0, Number(sRow?.quantity_micro || 0));
+      const actualStockDeduct = Math.min(currentStockMicro, totalDeductMicro);
+      if (actualStockDeduct > 0) {
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_mvp_product_stock
+              SET quantity_micro = MAX(0, quantity_micro - ?)
+              WHERE product_id=? AND ${auth.sql} AND ${guardSql}
+            `)
+            .bind(actualStockDeduct, productId, ...auth.bindings, ...guardBinds),
+        );
+      }
+    }
+
+    let remainingToDeduct = totalDeductMicro;
+
+    // Step 1: Deduct from original restored lot(s) first (capped by live qty_micro)
+    const prodRestorations = restorationsByProd.get(productId) || [];
+    for (const r of prodRestorations) {
+      if (remainingToDeduct <= 0) break;
+      const origin = r.lot_origin === 'v1' ? 'v1' : 'v2';
+      const lotSeq = Number(r.lot_sequence || 0);
+      if (lotSeq <= 0) continue;
+      const lotKey = `${origin}:${lotSeq}`;
+      let avail = liveLotRemaining.get(lotKey);
+      if (avail === undefined) {
+        const tbl = origin === 'v2' ? 'owner_v2_stock_lots' : 'owner_mvp_stock_lots';
+        const hasTbl = origin === 'v2' ? hasV2Lots : hasV1Lots;
+        if (!hasTbl) continue;
+        const lr = await auth.db
+          .prepare(`SELECT qty_micro FROM ${tbl} WHERE sequence=? LIMIT 1`)
+          .bind(lotSeq)
+          .first<ReturnsEditsRow>();
+        avail = Math.max(0, Number(lr?.qty_micro || 0));
+      }
+      const want = Math.min(remainingToDeduct, Number(r.qty_micro || remainingToDeduct));
+      const take = Math.min(want, avail);
+      if (take <= 0) continue;
+      liveLotRemaining.set(lotKey, avail - take);
+      remainingToDeduct -= take;
+      const tbl = origin === 'v2' ? 'owner_v2_stock_lots' : 'owner_mvp_stock_lots';
+      const statusClause = origin === 'v2' ? "AND status='Active'" : '';
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE ${tbl}
+            SET qty_micro = MAX(0, qty_micro - ?)
+            WHERE sequence=? ${statusClause} AND ${auth.sql} AND ${guardSql}
+          `)
+          .bind(take, lotSeq, ...auth.bindings, ...guardBinds),
+      );
+    }
+
+    // Step 2: Spill over to next available FIFO lots of the same product
+    if (remainingToDeduct > 0 && (hasV1Lots || hasV2Lots)) {
+      const fifoLots: (ReturnsEditsRow & { readonly origin: 'v1' | 'v2' })[] = [];
+      if (hasV1Lots) {
+        const v1Res = await auth.db
+          .prepare(`
+            SELECT sequence, qty_micro, purchased_on
+            FROM owner_mvp_stock_lots
+            WHERE product_id=? AND qty_micro > 0
+            ORDER BY purchased_on ASC, sequence ASC LIMIT 50
+          `)
+          .bind(productId)
+          .all<ReturnsEditsRow>();
+        for (const r of v1Res?.results || []) fifoLots.push({ ...r, origin: 'v1' });
+      }
+      if (hasV2Lots) {
+        const v2Res = await auth.db
+          .prepare(`
+            SELECT sequence, qty_micro, purchased_on
+            FROM owner_v2_stock_lots
+            WHERE product_id=? AND status='Active' AND qty_micro > 0
+            ORDER BY purchased_on ASC, sequence ASC LIMIT 50
+          `)
+          .bind(productId)
+          .all<ReturnsEditsRow>();
+        for (const r of v2Res?.results || []) fifoLots.push({ ...r, origin: 'v2' });
+      }
+      fifoLots.sort((a, b) => {
+        const d = String(a.purchased_on || '').localeCompare(String(b.purchased_on || ''));
+        if (d !== 0) return d;
+        if (a.origin !== b.origin) return a.origin === 'v1' ? -1 : 1;
+        return Number(a.sequence || 0) - Number(b.sequence || 0);
+      });
+      for (const lot of fifoLots) {
+        if (remainingToDeduct <= 0) break;
+        const lotSeq = Number(lot.sequence || 0);
+        const lotKey = `${lot.origin}:${lotSeq}`;
+        const avail = liveLotRemaining.has(lotKey)
+          ? Number(liveLotRemaining.get(lotKey) || 0)
+          : Math.max(0, Number(lot.qty_micro || 0));
+        const take = Math.min(remainingToDeduct, avail);
+        if (take <= 0) continue;
+        liveLotRemaining.set(lotKey, avail - take);
+        remainingToDeduct -= take;
+        const tbl = lot.origin === 'v2' ? 'owner_v2_stock_lots' : 'owner_mvp_stock_lots';
+        const statusClause = lot.origin === 'v2' ? "AND status='Active'" : '';
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE ${tbl}
+              SET qty_micro = MAX(0, qty_micro - ?)
+              WHERE sequence=? ${statusClause} AND ${auth.sql} AND ${guardSql}
+            `)
+            .bind(take, lotSeq, ...auth.bindings, ...guardBinds),
+        );
+      }
+    }
+
+    // Step 3: Record OVERSOLD shortfall only if total shop stock was insufficient
+    const shortfallMicro = hasStock
+      ? Math.max(0, totalDeductMicro - currentStockMicro)
+      : remainingToDeduct;
+    if (shortfallMicro > 0) {
+      oversoldShortfalls.push({
+        productId,
+        shortfallQty: shortfallMicro / MICRO,
+        shortfallMicro,
+        status: 'OVERSOLD',
+      });
+      if (hasShortfalls) {
+        const sfId = nextOwnerRecordId('OSF-', now);
+        stmts.push(
+          auth.db
+            .prepare(`
+              INSERT INTO owner_return_stock_shortfalls(
+                shortfall_id, return_id, product_id, shortfall_micro, unit_cost_paisa,
+                status, reason_text, actor_id, created_at_ms
+              )
+              SELECT ?, ?, ?, ?, 0, 'OVERSOLD', ?, ?, ?
+              WHERE ${auth.sql} AND ${guardSql}
+            `)
+            .bind(sfId, batchId, productId, shortfallMicro, reason, actorId, now, ...auth.bindings, ...guardBinds),
+        );
+      }
+    }
+  }
+
+  return { stmts, oversoldShortfalls };
+}
+
 export async function completeOwnerReturnBatch(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
   { token, ownerSubject, payload: rawPayload }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly payload?: unknown } = {},
@@ -1321,69 +1722,101 @@ export async function completeOwnerReturnBatch(
     return { status: 'invalid', message: 'Invalid sales return payload.' };
   }
   const payload = rawPayload as Record<string, unknown>;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { status: 'invalid', message: 'Valid return batch payload is required.' };
-  }
   const refundMethod = normalizeReturnRefundMethod(payload.refundMethod);
   if (!refundMethod) {
     return { status: 'invalid', message: 'Unsupported refundMethod. Use Cash, Bank, Mobile Banking, or Store Credit.' };
   }
+  const operationId = cleanText(payload.operationId ?? '', 64);
+  if (operationId === null || (operationId && !OP_RE_RET.test(operationId))) {
+    return { status: 'invalid', message: 'Invalid operationId.' };
+  }
 
   // Normalize single-invoice OR multi-invoice (`payload.invoices`) requests into invoice entries
-  const invoiceGroups = [];
+  const invoiceGroups: {
+    invoiceId: string;
+    items: ParsedSalesReturnItem[];
+  }[] = [];
   if (Array.isArray(payload.invoices) && payload.invoices.length > 0) {
     if (payload.invoices.length > 25) {
       return { status: 'invalid', message: 'Maximum 25 invoices per return batch.' };
     }
-    const seenInv = new Set();
+    const seenInv = new Set<string>();
     for (const grp of payload.invoices) {
       if (!grp || typeof grp !== 'object' || Array.isArray(grp)) {
         return { status: 'invalid', message: 'Invalid invoice group in return batch.' };
       }
-      const invId = typeof grp.invoiceId === 'string' ? grp.invoiceId.trim() : '';
-      const parsedGrp = parseReturnItems(grp.items, ['unitRefund', 'unitPrice', 'price']);
+      const grpRec = grp as Record<string, unknown>;
+      const invId = typeof grpRec.invoiceId === 'string' ? grpRec.invoiceId.trim() : '';
+      const parsedGrp = parseSalesReturnItemList(grpRec.items);
       if (!ANY_INV_ID.test(invId) || seenInv.has(invId) || !parsedGrp) {
-        return { status: 'invalid', message: 'Each invoice group requires a unique valid invoiceId and unique priced return items.' };
+        return { status: 'invalid', message: 'Each invoice group requires a unique valid invoiceId and valid return items.' };
       }
       seenInv.add(invId);
-      invoiceGroups.push({ invoiceId: invId, items: parsedGrp.items, totalPaisa: parsedGrp.totalPaisa });
+      invoiceGroups.push({ invoiceId: invId, items: parsedGrp });
     }
   } else {
     const invId = typeof payload.invoiceId === 'string' ? payload.invoiceId.trim() : '';
-    const parsed = parseReturnItems(payload.items, ['unitRefund', 'unitPrice', 'price']);
+    const parsed = parseSalesReturnItemList(payload.items);
     if (!ANY_INV_ID.test(invId) || !parsed) {
-      return { status: 'invalid', message: 'Valid invoiceId and unique priced return items are required.' };
+      return { status: 'invalid', message: 'Valid invoiceId and return items are required.' };
     }
-    invoiceGroups.push({ invoiceId: invId, items: parsed.items, totalPaisa: parsed.totalPaisa });
-  }
-
-  const totalPaisa = invoiceGroups.reduce((s, g) => s + g.totalPaisa, 0);
-  if (!Number.isSafeInteger(totalPaisa) || totalPaisa <= 0 || totalPaisa > 1_000_000_000_000) {
-    return { status: 'invalid', message: 'Return total must be positive.' };
+    invoiceGroups.push({ invoiceId: invId, items: parsed });
   }
 
   const bankAccountId = refundMethod === 'Bank' ? cleanText(payload?.bankAccountId ?? '', 40) : '';
-  const customerId = typeof payload?.customerId === 'string' && CUS_ID.test(payload.customerId) ? payload.customerId : '';
+  const rawCustomerId = typeof payload?.customerId === 'string' && CUS_ID.test(payload.customerId) ? payload.customerId : '';
   const returnDate = typeof payload.date === 'string' && DATE_RE.test(payload.date) ? payload.date : dhakaTodayIso();
   const reason = cleanText(payload.reason ?? '', 250);
   if (reason === null || bankAccountId === null) return { status: 'invalid', message: 'Invalid reason or bankAccountId.' };
   if (refundMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
     return { status: 'invalid', message: 'Valid active bank account is required for Bank return.' };
   }
-  if (refundMethod === 'Store Credit' && !customerId) {
-    return { status: 'invalid', message: 'Valid active customerId is required for Store Credit return.' };
+  if (refundMethod === 'Store Credit' && !rawCustomerId) {
+    return { status: 'invalid', code: 'customer-required', message: 'Valid active customerId is required for Store Credit return.' };
   }
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
-  const requireCashSession = refundMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
-  const hasCashBook = refundMethod === 'Cash' ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (refundMethod === 'Cash' && requireCashSession && !hasCashBook) {
-    return { status: 'conflict', message: 'Cash Book table is required for Cash sales return.' };
-  }
-  const hasCustomerLedger = refundMethod === 'Store Credit' ? await hasTable(auth.db, 'owner_customer_ledger') : false;
-  if (refundMethod === 'Store Credit' && !hasCustomerLedger) {
-    return { status: 'conflict', message: 'Customer Ledger table is required for Store Credit return.' };
+  const [preAuthRet] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthRet?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+
+  const hasBatchExt = await hasTable(auth.db, 'owner_return_batch_extensions');
+  const hasLineExt = await hasTable(auth.db, 'owner_return_line_extensions');
+  const hasVendorRepl = await hasTable(auth.db, 'owner_vendor_replacements');
+  const hasVendors = await hasTable(auth.db, 'owner_vendors');
+  const hasVendorLedger = await hasTable(auth.db, 'owner_vendor_ledger');
+  const hasSerials = await hasTable(auth.db, 'owner_product_serials');
+  const hasTileSpecs = await hasTable(auth.db, 'owner_product_tile_specs');
+  const hasDeliveryInfo = await hasTable(auth.db, 'owner_v2_sale_delivery_info');
+
+  // Idempotent operationId replay check
+  if (operationId && hasBatchExt) {
+    const prevExt = await auth.db
+      .prepare(`
+        SELECT e.batch_id, e.due_reduced_paisa, e.excess_refund_paisa, e.delivery_deduction_paisa,
+               b.total_paisa, b.invoice_id
+        FROM owner_return_batch_extensions e
+        JOIN owner_return_batches b ON b.batch_id = e.batch_id
+        WHERE e.operation_id = ? LIMIT 1
+      `)
+      .bind(operationId)
+      .first<ReturnsEditsRow>();
+    if (prevExt?.batch_id) {
+      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+      if (gate?.allowed !== 1) return { status: 'denied' };
+      return {
+        status: 'replayed',
+        batchId: String(prevExt.batch_id),
+        totalAmount: Number(prevExt.total_paisa || 0) / 100,
+        invoiceIds: [String(prevExt.invoice_id || '')],
+        dueReduced: Number(prevExt.due_reduced_paisa || 0) / 100,
+        excessRefund: Number(prevExt.excess_refund_paisa || 0) / 100,
+        deliveryDeduction: Number(prevExt.delivery_deduction_paisa || 0) / 100,
+        cautions: [],
+      };
+    }
   }
 
   const hasV1 = await hasTable(auth.db, 'owner_mvp_sale_receipts');
@@ -1394,48 +1827,286 @@ export async function completeOwnerReturnBatch(
   const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
   const hasReturnRestorations = await hasTable(auth.db, 'owner_return_lot_restorations');
 
-  // Resolve each invoice (V1 or V2) and collect freedom-mode cautions (full due, partial due, split payment)
-  const resolvedGroups = [];
-  const cautions = [];
+  // Resolve each invoice (V1 or V2), tileReturn math (S09), discount proration & override bounds (S07), serials (S13), vendor checks (S14)
+  const resolvedGroups: {
+    invoiceId: string;
+    items: ParsedSalesReturnItem[];
+    kind: 'v1' | 'v2';
+    v1Seq: number | null;
+    v2Sale: ReturnsEditsRow | null;
+  }[] = [];
+  const cautions: ReturnType<typeof buildInvoiceCautions> = [];
+  const vendorDueTotals = new Map<string, number>();
+
   for (const grp of invoiceGroups) {
     const v1Match = grp.invoiceId.match(INV_ID);
-    let kind = null;
-    let v1Seq = null;
+    let kind: 'v1' | 'v2' | null = null;
+    let v1Seq: number | null = null;
+    let v2Sale: ReturnsEditsRow | null = null;
+    let v2Lines: ReturnsEditsRow[] = [];
+
     if (v1Match && hasV1) {
       const seq = Number(v1Match[1]);
-      const r1 = await auth.db.prepare(
-        'SELECT sequence, subtotal_paisa FROM owner_mvp_sale_receipts WHERE sequence=? LIMIT 1',
-      ).bind(seq).first();
+      const r1 = await auth.db
+        .prepare('SELECT sequence, subtotal_paisa FROM owner_mvp_sale_receipts WHERE sequence=? LIMIT 1')
+        .bind(seq)
+        .first<ReturnsEditsRow>();
       if (r1) {
         kind = 'v1';
         v1Seq = seq;
       }
     }
     if (!kind && hasV2) {
-      const r2 = await auth.db.prepare(
-        "SELECT sequence, invoice_id, total_paisa, paid_paisa, due_paisa, payment_method FROM owner_v2_sales WHERE invoice_id=? AND status='Posted' LIMIT 1",
-      ).bind(grp.invoiceId).first();
+      const r2 = await auth.db
+        .prepare(`
+          SELECT sequence, invoice_id, customer_id, subtotal_paisa, discount_paisa,
+                 total_paisa, paid_paisa, due_paisa, payment_method
+          FROM owner_v2_sales WHERE invoice_id=? AND status='Posted' LIMIT 1
+        `)
+        .bind(grp.invoiceId)
+        .first<ReturnsEditsRow>();
       if (r2) {
         kind = 'v2';
-        cautions.push(...buildInvoiceCautions({
-          invoiceId: String(r2.invoice_id || ''),
-          totalPaisa: Number(r2.total_paisa || 0),
-          paidPaisa: Number(r2.paid_paisa || 0),
-          duePaisa: Number(r2.due_paisa || 0),
-          paymentMethod: String(r2.payment_method || 'Cash'),
-        }));
+        v2Sale = r2;
+        const lRes = await auth.db
+          .prepare(`
+            SELECT product_id, quantity_micro, unit_price_paisa, unit_cost_paisa, line_total_paisa, serial_number
+            FROM owner_v2_sale_lines WHERE sale_sequence=? ORDER BY line_number ASC
+          `)
+          .bind(r2.sequence)
+          .all<ReturnsEditsRow>();
+        v2Lines = [...(lRes?.results || [])];
+        cautions.push(
+          ...buildInvoiceCautions({
+            invoiceId: String(r2.invoice_id || ''),
+            totalPaisa: Number(r2.total_paisa || 0),
+            paidPaisa: Number(r2.paid_paisa || 0),
+            duePaisa: Number(r2.due_paisa || 0),
+            paymentMethod: String(r2.payment_method || 'Cash'),
+          }),
+        );
       }
     }
     if (!kind) {
-      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
-      return gate?.allowed === 1 ? { status: 'not-found', message: `Invoice ${grp.invoiceId} not found.` } : { status: 'denied' };
+      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+      return gate?.allowed === 1
+        ? { status: 'not-found', message: `Invoice ${grp.invoiceId} not found.` }
+        : { status: 'denied' };
     }
-    resolvedGroups.push({ ...grp, kind, v1Seq });
+
+    for (const it of grp.items) {
+      // S09: Loose / partial Tile return math via m05-owner-tile-calculator
+      if (it.tileReturn) {
+        if (!hasTileSpecs) {
+          return { status: 'invalid', message: 'Tile measurement specs table is not enabled.' };
+        }
+        const specRow = await auth.db
+          .prepare(`
+            SELECT product_id, enabled, length_text, width_text, dimension_unit,
+                   pieces_per_box, box_unit_name, coverage_policy, manufacturer_sqft_per_box_text,
+                   default_fulfillment, selling_pricing_unit, purchase_pricing_unit,
+                   selling_sqft_price_paisa, purchase_sqft_price_paisa
+            FROM owner_product_tile_specs WHERE product_id = ? AND enabled = 1 LIMIT 1
+          `)
+          .bind(it.productId)
+          .first<ReturnsEditsRow>();
+        const spec = formatTileSpecRow(specRow);
+        if (!spec) {
+          return { status: 'invalid', message: `Tile specification not found for ${it.productId}.` };
+        }
+        try {
+          const calc = computeOwnerTileLine(it.productId, spec, it.tileReturn, it.unitPricePaisa);
+          it.qtyMicro = calc.qtyMicro;
+          it.quantity = calc.qtyMicro / MICRO;
+          it.unitPricePaisa = calc.effectiveUnitPricePerPiecePaisa;
+          it.unitPrice = calc.effectiveUnitPricePerPiecePaisa / 100;
+          if (it.overridePricePaisa === null) {
+            it.lineTotalPaisa = calc.lineTotalPaisa;
+            it.lineTotal = calc.lineTotalPaisa / 100;
+          }
+          it.tileSnapshot = calc.snapshot;
+        } catch (err) {
+          return {
+            status: 'invalid',
+            message: err instanceof Error ? err.message : 'Invalid tile return parameters.',
+          };
+        }
+      }
+
+      // S07: V2 invoice proration & override bounds 0..grossLineTotal
+      const matchingLines = v2Lines.filter((l) => String(l.product_id || '') === it.productId);
+      const soldMicro = matchingLines.reduce((s, l) => s + Number(l.quantity_micro || 0), 0);
+      const soldGrossPaisa = matchingLines.reduce((s, l) => s + Number(l.line_total_paisa || 0), 0);
+
+      if (kind === 'v2' && soldMicro > 0 && v2Sale) {
+        // F-06: Query prior active returns for this (invoiceId, productId) so sequential returns absorb rounding delta in D1
+        const priorRow = await auth.db
+          .prepare(`
+            SELECT
+              COALESCE(SUM(${ITEM_QTY_MICRO_SQL}), 0) AS prior_qty_micro,
+              COALESCE(SUM(CAST(ROUND(CAST(COALESCE(json_extract(j.value, '$.lineTotal'), 0) AS REAL) * 100) AS INTEGER)), 0) AS prior_net_paisa
+            FROM owner_return_batches rb, json_each(rb.items_json) j
+            WHERE rb.status = 'Active'
+              AND json_type(rb.items_json) = 'array' AND json_type(j.value) = 'object'
+              AND COALESCE(json_extract(j.value, '$.invoiceId'), rb.invoice_id) = ?
+              AND json_extract(j.value, '$.productId') = ?
+          `)
+          .bind(grp.invoiceId, it.productId)
+          .first<ReturnsEditsRow>();
+        const prorated = calculateProratedReturnLinePaisa({
+          invoiceSubtotalPaisa: Number(v2Sale.subtotal_paisa || soldGrossPaisa),
+          invoiceDiscountPaisa: Number(v2Sale.discount_paisa || 0),
+          soldQtyMicro: soldMicro,
+          lineTotalPaisa: soldGrossPaisa,
+          priorReturnedQtyMicro: Number(priorRow?.prior_qty_micro || 0),
+          priorReturnedNetPaisa: Number(priorRow?.prior_net_paisa || 0),
+          returnQtyMicro: it.qtyMicro,
+        });
+        if (it.overridePricePaisa !== null) {
+          if (it.overridePricePaisa < prorated.minOverridePaisa || it.overridePricePaisa > prorated.maxOverridePaisa) {
+            return {
+              status: 'invalid',
+              message: `Return price override exceeds original gross line total for ${it.productId}.`,
+            };
+          }
+          it.lineTotalPaisa = it.overridePricePaisa;
+          it.lineTotal = it.overridePricePaisa / 100;
+          it.unitPricePaisa = it.qtyMicro > 0 ? Math.round((it.overridePricePaisa * MICRO) / it.qtyMicro) : 0;
+          it.unitPrice = it.unitPricePaisa / 100;
+        } else if (it.unitPricePaisa === null && !it.tileReturn) {
+          it.lineTotalPaisa = prorated.proratedNetPaisa;
+          it.lineTotal = prorated.proratedNetPaisa / 100;
+          it.unitPricePaisa = it.qtyMicro > 0 ? Math.round((prorated.proratedNetPaisa * MICRO) / it.qtyMicro) : 0;
+          it.unitPrice = it.unitPricePaisa / 100;
+        }
+      } else if (it.unitPricePaisa === null && it.overridePricePaisa === null && !it.tileReturn) {
+        return { status: 'invalid', message: `Return price is required for ${it.productId}.` };
+      }
+
+      // S13: Mandatory Serial/IMEI validation when sold lines carry serial numbers
+      if (kind === 'v2') {
+        const soldSerials = matchingLines
+          .map((l) => String(l.serial_number || '').trim())
+          .filter(Boolean);
+        if (soldSerials.length > 0) {
+          const expectedCount = Math.round(it.qtyMicro / MICRO);
+          if (it.returnedSerials.length !== expectedCount || expectedCount <= 0) {
+            return {
+              status: 'invalid',
+              message: `Must select exactly ${expectedCount} sold Serial/IMEI(s) for ${it.productId}.`,
+            };
+          }
+          const soldSet = new Set(soldSerials);
+          for (const ser of it.returnedSerials) {
+            if (!soldSet.has(ser)) {
+              return { status: 'invalid', message: `Serial/IMEI ${ser} was not sold on invoice ${grp.invoiceId}.` };
+            }
+            if (hasSerials) {
+              const serRow = await auth.db
+                .prepare('SELECT status, sale_invoice_id FROM owner_product_serials WHERE serial_number=? LIMIT 1')
+                .bind(ser)
+                .first<ReturnsEditsRow>();
+              if (serRow && (serRow.status !== 'Sold' || String(serRow.sale_invoice_id || '') !== grp.invoiceId)) {
+                return { status: 'conflict', message: `Serial/IMEI ${ser} is no longer in Sold status for ${grp.invoiceId}.` };
+              }
+            }
+          }
+        }
+      }
+
+      // S14: Vendor cost & payable pre-validation
+      if (['vendor_due_reduce', 'vendor_receivable', 'vendor_replacement_due'].includes(it.vendorReturnMode)) {
+        if (!hasVendors) {
+          return { status: 'conflict', message: 'Vendors table is not enabled.' };
+        }
+        const vRow = await auth.db
+          .prepare("SELECT vendor_id, payable_paisa, receivable_paisa FROM owner_vendors WHERE vendor_id=? AND status='Active' LIMIT 1")
+          .bind(it.vendorId)
+          .first<ReturnsEditsRow>();
+        if (!vRow) {
+          const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+          if (gate?.allowed !== 1) return { status: 'denied' };
+          return { status: 'conflict', message: `Active vendor ${it.vendorId} not found.` };
+        }
+        const fallbackUnitCost = matchingLines.length > 0 ? Number(matchingLines[0].unit_cost_paisa || 0) : (it.unitPricePaisa ?? 0);
+        const effUnitCost = it.unitCostPaisa ?? fallbackUnitCost;
+        it.unitCostPaisa = effUnitCost;
+        const vendorLineCostPaisa = Number((BigInt(it.qtyMicro) * BigInt(effUnitCost) + 500_000n) / 1_000_000n);
+        if (it.vendorReturnMode === 'vendor_due_reduce') {
+          const acc = (vendorDueTotals.get(it.vendorId) || 0) + vendorLineCostPaisa;
+          vendorDueTotals.set(it.vendorId, acc);
+          if (Number(vRow.payable_paisa || 0) < acc) {
+            const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+            if (gate?.allowed !== 1) return { status: 'denied' };
+            return {
+              status: 'conflict',
+              code: 'VENDOR_ALREADY_PAID',
+              message: 'Vendor obligation is already paid. Choose vendor_receivable or vendor_replacement_due instead.',
+            };
+          }
+        }
+      }
+    }
+
+    resolvedGroups.push({ invoiceId: grp.invoiceId, items: grp.items, kind, v1Seq, v2Sale });
   }
 
-  // Freedom-mode caution gate: if caller asked for confirmation before posting due/split invoice returns, prompt first
+  // S34: Delivery Cost deduction on full return (with goodwill skipDeliveryDeduction toggle)
+  let deliveryDeductionPaisa = 0;
+  const skipDeliveryDeduction = payload.skipDeliveryDeduction === true;
+  const isFullReturnFlag = payload.isFullReturn === true;
+  if (resolvedGroups.length === 1 && resolvedGroups[0].kind === 'v2' && hasDeliveryInfo) {
+    const dRow = await auth.db
+      .prepare('SELECT delivery_cost_paisa, delivery_cost_mode FROM owner_v2_sale_delivery_info WHERE invoice_id=? LIMIT 1')
+      .bind(resolvedGroups[0].invoiceId)
+      .first<ReturnsEditsRow>();
+    if (dRow && Number(dRow.delivery_cost_paisa || 0) > 0) {
+      const ded = calculateDeliveryReturnDeductionPaisa({
+        deliveryCostPaisa: Number(dRow.delivery_cost_paisa || 0),
+        deliveryCostMode: (String(dRow.delivery_cost_mode || 'customer_direct') as DeliveryCostMode),
+        isFullReturn: isFullReturnFlag,
+        skipDeliveryDeduction,
+      });
+      deliveryDeductionPaisa = ded.deductionPaisa;
+    }
+  }
+
+  const grossReturnPaisa = resolvedGroups.reduce(
+    (s, g) => s + g.items.reduce((ls, it) => ls + it.lineTotalPaisa, 0),
+    0,
+  );
+  const totalPaisa = Math.max(0, grossReturnPaisa - deliveryDeductionPaisa);
+  if (!Number.isSafeInteger(totalPaisa) || totalPaisa <= 0 || totalPaisa > 1_000_000_000_000) {
+    return { status: 'invalid', message: 'Return total must be positive.' };
+  }
+
+  // S10: Due-first settlement split on V2 invoice with remaining Due
+  const settlementMode = payload.settlementMode === 'due_first' ? 'due_first' : 'standard';
+  const singleV2 = resolvedGroups.length === 1 && resolvedGroups[0].kind === 'v2' ? resolvedGroups[0].v2Sale : null;
+  const effectiveCustomerId = rawCustomerId || (singleV2?.customer_id ? String(singleV2.customer_id) : '');
+  const openInvoiceDuePaisa = singleV2 ? Math.max(0, Number(singleV2.due_paisa || 0)) : 0;
+  const dueReducedPaisa =
+    settlementMode === 'due_first' && singleV2 && openInvoiceDuePaisa > 0
+      ? Math.min(openInvoiceDuePaisa, totalPaisa)
+      : 0;
+  const excessRefundPaisa = Math.max(0, totalPaisa - dueReducedPaisa);
+  const cashRefundPaisa = refundMethod === 'Cash' ? (settlementMode === 'due_first' ? excessRefundPaisa : totalPaisa) : 0;
+  const bankRefundPaisa = refundMethod === 'Bank' ? (settlementMode === 'due_first' ? excessRefundPaisa : totalPaisa) : 0;
+
+  const requireCashSession = cashRefundPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+  const hasCashBook = cashRefundPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+  if (cashRefundPaisa > 0 && requireCashSession && !hasCashBook) {
+    return { status: 'conflict', message: 'Cash Book table is required for Cash sales return.' };
+  }
+  const needsCustomerLedger = refundMethod === 'Store Credit' || dueReducedPaisa > 0;
+  const hasCustomerLedger = needsCustomerLedger ? await hasTable(auth.db, 'owner_customer_ledger') : false;
+  if (refundMethod === 'Store Credit' && !hasCustomerLedger) {
+    return { status: 'conflict', message: 'Customer Ledger table is required for Store Credit return.' };
+  }
+
+  // Freedom-mode caution gate
   if (payload.requireCautionConfirmation === true && payload.confirmCaution !== true && cautions.length > 0) {
-    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
     if (gate?.allowed !== 1) return { status: 'denied' };
     return {
       status: 'caution-required',
@@ -1447,26 +2118,35 @@ export async function completeOwnerReturnBatch(
   const now = Date.now();
   const batchId = nextOwnerRecordId('SRB-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
-  const invoiceIds = resolvedGroups.map(g => g.invoiceId);
+  const invoiceIds = resolvedGroups.map((g) => g.invoiceId);
   const batchInvoiceId = invoiceIds.length === 1 ? invoiceIds[0] : 'MULTI';
 
-  const flatItems = [];
-  const stockByProduct = new Map();
+  const flatItems: Record<string, unknown>[] = [];
+  const restockByProduct = new Map<string, number>();
   for (const grp of resolvedGroups) {
     for (const it of grp.items) {
       flatItems.push({
         invoiceId: grp.invoiceId,
         productId: it.productId,
+        ...(it.bundleComponentId ? { bundleComponentId: it.bundleComponentId } : {}),
         quantity: it.quantity,
         unitRefund: it.unitPrice,
         lineTotal: it.lineTotal,
+        restock: it.restock,
+        vendorReturnMode: it.vendorReturnMode,
+        ...(it.vendorId ? { vendorId: it.vendorId } : {}),
+        ...(it.returnedSerials.length > 0 ? { returnedSerials: it.returnedSerials } : {}),
+        ...(it.tileSnapshot ? { tileSnapshot: it.tileSnapshot } : {}),
       });
-      stockByProduct.set(it.productId, (stockByProduct.get(it.productId) || 0) + it.qtyMicro);
+      // Only sellable own_shop lines restock inventory (S12 & S14); bundle component restocks component SKU (S08)
+      if (it.restock && it.vendorReturnMode === 'own_shop') {
+        const restockTargetId = it.bundleComponentId || it.productId;
+        restockByProduct.set(restockTargetId, (restockByProduct.get(restockTargetId) || 0) + it.qtyMicro);
+      }
     }
   }
   const itemsJson = JSON.stringify(flatItems);
 
-  // SQL-time returnable quantity guard per (invoiceId, productId) across V1 & V2 and single/multi batches
   const priorBatchQtyForInvProdSql = `COALESCE((
     SELECT SUM(${ITEM_QTY_MICRO_SQL})
     FROM owner_return_batches rb, json_each(rb.items_json) j
@@ -1479,84 +2159,307 @@ export async function completeOwnerReturnBatch(
     ? `COALESCE((SELECT SUM(sr.quantity_micro) FROM owner_mvp_sale_return_receipts sr WHERE sr.sale_sequence=? AND sr.product_id=?), 0)`
     : `0`;
 
-  const extraConds = [];
+  const extraConds: string[] = [];
   const extraBinds: unknown[] = [];
   for (const grp of resolvedGroups) {
+    // Aggregate requested qty per productId on this invoice so bundle component returns respect sold qty cleanly
+    const reqByProd = new Map<string, number>();
     for (const it of grp.items) {
       extraConds.push(`EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)`);
       extraBinds.push(it.productId);
+      if (it.bundleComponentId) {
+        extraConds.push(`EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)`);
+        extraBinds.push(it.bundleComponentId);
+      }
+      reqByProd.set(it.productId, (reqByProd.get(it.productId) || 0) + it.qtyMicro);
+    }
+    for (const [prodId, reqMicro] of reqByProd.entries()) {
       if (grp.kind === 'v1') {
         extraConds.push(
-          `EXISTS(SELECT 1 FROM owner_mvp_sale_receipts r WHERE r.sequence=? AND r.product_id=? AND (r.quantity_micro - (${priorSingleQtySql} + ${priorBatchQtyForInvProdSql})) >= ?)`
+          `EXISTS(SELECT 1 FROM owner_mvp_sale_receipts r WHERE r.sequence=? AND r.product_id=? AND (r.quantity_micro - (${priorSingleQtySql} + ${priorBatchQtyForInvProdSql})) >= ?)`,
         );
-        extraBinds.push(grp.v1Seq, it.productId);
-        if (hasSingleReturns) extraBinds.push(grp.v1Seq, it.productId);
-        extraBinds.push(grp.invoiceId, it.productId, it.qtyMicro);
+        extraBinds.push(grp.v1Seq, prodId);
+        if (hasSingleReturns) extraBinds.push(grp.v1Seq, prodId);
+        extraBinds.push(grp.invoiceId, prodId, reqMicro);
       } else {
         extraConds.push(
-          `EXISTS(SELECT 1 FROM owner_v2_sales s WHERE s.invoice_id=? AND s.status='Posted' AND (COALESCE((SELECT SUM(l.quantity_micro) FROM owner_v2_sale_lines l WHERE l.sale_sequence=s.sequence AND l.product_id=?), 0) - ${priorBatchQtyForInvProdSql}) >= ?)`
+          `EXISTS(SELECT 1 FROM owner_v2_sales s WHERE s.invoice_id=? AND s.status='Posted' AND (COALESCE((SELECT SUM(l.quantity_micro) FROM owner_v2_sale_lines l WHERE l.sale_sequence=s.sequence AND l.product_id=?), 0) - ${priorBatchQtyForInvProdSql}) >= ?)`,
         );
-        extraBinds.push(grp.invoiceId, it.productId, grp.invoiceId, it.productId, it.qtyMicro);
+        extraBinds.push(grp.invoiceId, prodId, grp.invoiceId, prodId, reqMicro);
       }
     }
   }
-  if (refundMethod === 'Cash' && requireCashSession) {
+  if (cashRefundPaisa > 0 && requireCashSession) {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
-  } else if (refundMethod === 'Bank') {
+  } else if (bankRefundPaisa > 0) {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
     extraBinds.push(bankAccountId);
   } else if (refundMethod === 'Store Credit') {
     extraConds.push(`EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')`);
-    extraBinds.push(customerId);
+    extraBinds.push(rawCustomerId);
+  }
+  // F-07: Enforce due_paisa and vendor payable_paisa atomically inside SQL WHERE
+  if (dueReducedPaisa > 0 && singleV2) {
+    extraConds.push(`EXISTS(SELECT 1 FROM owner_v2_sales s2 WHERE s2.invoice_id=? AND s2.status='Posted' AND s2.due_paisa >= ?)`);
+    extraBinds.push(String(singleV2.invoice_id), dueReducedPaisa);
+  }
+  for (const [vId, reqPayablePaisa] of vendorDueTotals.entries()) {
+    if (reqPayablePaisa > 0) {
+      extraConds.push(`EXISTS(SELECT 1 FROM owner_vendors v WHERE v.vendor_id=? AND v.status='Active' AND v.payable_paisa >= ?)`);
+      extraBinds.push(vId, reqPayablePaisa);
+    }
   }
 
+  const batchGuard = `EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)`;
   const stmts = [
-    auth.db.prepare(`
-      INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
-      SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
-      WHERE ${extraConds.join(' AND ')} AND ${auth.sql}
-      RETURNING batch_id
-    `).bind(batchId, batchInvoiceId, returnDate, refundMethod, totalPaisa, itemsJson, reason, actorId, now, ...extraBinds, ...auth.bindings),
+    auth.db
+      .prepare(`
+        INSERT INTO owner_return_batches(batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, actor_id, created_at_ms)
+        SELECT ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
+        WHERE ${extraConds.join(' AND ')} AND ${auth.sql}
+        RETURNING batch_id
+      `)
+      .bind(batchId, batchInvoiceId, returnDate, refundMethod, totalPaisa, itemsJson, reason, actorId, now, ...extraBinds, ...auth.bindings),
   ];
 
-  for (const [productId, qtyMicro] of stockByProduct.entries()) {
+  // Persist 0040 batch & line extensions
+  if (hasBatchExt) {
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-        SELECT ?, ?
-        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-        ON CONFLICT(product_id) DO UPDATE
-          SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
-      `).bind(productId, qtyMicro, ...auth.bindings, batchId)
+      auth.db
+        .prepare(`
+          INSERT INTO owner_return_batch_extensions(
+            batch_id, operation_id, last_edit_operation_id, version, customer_id, bank_account_id,
+            settlement_mode, due_reduced_paisa, excess_refund_paisa,
+            delivery_deduction_paisa, skip_delivery_deduction, is_full_return, updated_at_ms
+          )
+          SELECT ?, ?, '', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${batchGuard}
+        `)
+        .bind(
+          batchId,
+          operationId || null,
+          effectiveCustomerId,
+          bankAccountId,
+          settlementMode,
+          dueReducedPaisa,
+          excessRefundPaisa,
+          deliveryDeductionPaisa,
+          skipDeliveryDeduction ? 1 : 0,
+          isFullReturnFlag ? 1 : 0,
+          now,
+          ...auth.bindings,
+          batchId,
+        ),
     );
   }
 
-  // Restore FIFO stock lots per (invoiceId, productId):
-  // Prefer exact lot pinning from `owner_v2_sale_lot_draws` so returned stock (e.g. LOT-101 @ 550)
-  // always returns to its exact original lot and cost, falling back to reverse-FIFO only for legacy pre-0039 sales.
+  let lineIdx = 0;
+  for (const grp of resolvedGroups) {
+    for (const it of grp.items) {
+      if (hasLineExt) {
+        stmts.push(
+          auth.db
+            .prepare(`
+              INSERT INTO owner_return_line_extensions(
+                batch_id, line_index, invoice_id, product_id, bundle_component_id,
+                restock_flag, vendor_id, vendor_return_mode, delivery_deduction_paisa,
+                override_price_paisa, returned_serials_json, tile_return_json,
+                unit_cost_paisa, qty_micro, status, created_at_ms
+              )
+              SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'Active', ?
+              WHERE ${auth.sql} AND ${batchGuard}
+            `)
+            .bind(
+              batchId,
+              lineIdx,
+              grp.invoiceId,
+              it.productId,
+              it.bundleComponentId,
+              it.restock ? 1 : 0,
+              it.vendorId,
+              it.vendorReturnMode,
+              it.overridePricePaisa,
+              JSON.stringify(it.returnedSerials),
+              JSON.stringify(it.tileSnapshot || {}),
+              it.unitCostPaisa ?? 0,
+              it.qtyMicro,
+              now,
+              ...auth.bindings,
+              batchId,
+            ),
+        );
+      }
+
+      // S13: Flip returned serials SOLD -> In Stock (sellable) or Defective (damaged)
+      if (hasSerials && it.returnedSerials.length > 0) {
+        const targetSerStatus = it.restock ? 'In Stock' : 'Defective';
+        for (const ser of it.returnedSerials) {
+          stmts.push(
+            auth.db
+              .prepare(`
+                UPDATE owner_product_serials
+                SET status=?, sale_invoice_id='', customer_name='', customer_phone='',
+                    actor_id=?, updated_at_ms=?
+                WHERE serial_number=? AND status='Sold' AND ${auth.sql} AND ${batchGuard}
+              `)
+              .bind(targetSerStatus, actorId, now, ser, ...auth.bindings, batchId),
+          );
+        }
+      }
+
+      // S14: Vendor 3-way return handling
+      if (['vendor_due_reduce', 'vendor_receivable', 'vendor_replacement_due'].includes(it.vendorReturnMode)) {
+        const effUnitCost = it.unitCostPaisa ?? 0;
+        const vCostPaisa = Number((BigInt(it.qtyMicro) * BigInt(effUnitCost) + 500_000n) / 1_000_000n);
+        if (it.vendorReturnMode === 'vendor_due_reduce' && hasVendors) {
+          stmts.push(
+            auth.db
+              .prepare(`
+                UPDATE owner_vendors
+                SET payable_paisa = MAX(0, payable_paisa - ?)
+                WHERE vendor_id=? AND status='Active' AND ${auth.sql} AND ${batchGuard}
+              `)
+              .bind(vCostPaisa, it.vendorId, ...auth.bindings, batchId),
+          );
+          if (hasVendorLedger) {
+            const vleId = nextOwnerRecordId('VLE-RT-', now + lineIdx);
+            stmts.push(
+              auth.db
+                .prepare(`
+                  INSERT INTO owner_vendor_ledger(
+                    entry_id, vendor_id, entry_date, entry_type, amount_paisa,
+                    payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms
+                  )
+                  SELECT ?, ?, ?, 'Vendor Return', ?, '', '', ?, ?, 'Active', ?, ?
+                  WHERE ${auth.sql} AND ${batchGuard}
+                `)
+                .bind(
+                  vleId,
+                  it.vendorId,
+                  returnDate,
+                  vCostPaisa,
+                  JSON.stringify([{ productId: it.productId, qty: it.quantity, unitCost: effUnitCost / 100 }]),
+                  `[${batchId}] Vendor due reduction`,
+                  actorId,
+                  now,
+                  ...auth.bindings,
+                  batchId,
+                ),
+            );
+          }
+        } else if (it.vendorReturnMode === 'vendor_receivable' && hasVendors) {
+          stmts.push(
+            auth.db
+              .prepare(`
+                UPDATE owner_vendors
+                SET receivable_paisa = receivable_paisa + ?
+                WHERE vendor_id=? AND status='Active' AND ${auth.sql} AND ${batchGuard}
+              `)
+              .bind(vCostPaisa, it.vendorId, ...auth.bindings, batchId),
+          );
+          if (hasVendorLedger) {
+            const vleId = nextOwnerRecordId('VLE-RR-', now + lineIdx);
+            stmts.push(
+              auth.db
+                .prepare(`
+                  INSERT INTO owner_vendor_ledger(
+                    entry_id, vendor_id, entry_date, entry_type, amount_paisa,
+                    payment_method, bank_account_id, items_json, notes_text, status, actor_id, created_at_ms
+                  )
+                  SELECT ?, ?, ?, 'Vendor Return', ?, '', '', ?, ?, 'Active', ?, ?
+                  WHERE ${auth.sql} AND ${batchGuard}
+                `)
+                .bind(
+                  vleId,
+                  it.vendorId,
+                  returnDate,
+                  vCostPaisa,
+                  JSON.stringify([{ productId: it.productId, qty: it.quantity, unitCost: effUnitCost / 100 }]),
+                  `[${batchId}] Vendor receivable credit`,
+                  actorId,
+                  now,
+                  ...auth.bindings,
+                  batchId,
+                ),
+            );
+          }
+        } else if (it.vendorReturnMode === 'vendor_replacement_due' && hasVendorRepl) {
+          const repId = nextOwnerRecordId('VRP-', now + lineIdx);
+          stmts.push(
+            auth.db
+              .prepare(`
+                INSERT INTO owner_vendor_replacements(
+                  replacement_id, vendor_id, product_id, return_id, qty_micro, unit_cost_paisa,
+                  status, collected_lot_sequence, collected_at_ms, notes_text, actor_id, created_at_ms, updated_at_ms
+                )
+                SELECT ?, ?, ?, ?, ?, ?, 'OPEN', 0, 0, ?, ?, ?, ?
+                WHERE ${auth.sql} AND ${batchGuard}
+              `)
+              .bind(
+                repId,
+                it.vendorId,
+                it.productId,
+                batchId,
+                it.qtyMicro,
+                effUnitCost,
+                reason || `Pending replacement from ${batchId}`,
+                actorId,
+                now,
+                now,
+                ...auth.bindings,
+                batchId,
+              ),
+          );
+        }
+      }
+      lineIdx += 1;
+    }
+  }
+
+  for (const [productId, qtyMicro] of restockByProduct.entries()) {
+    stmts.push(
+      auth.db
+        .prepare(`
+          INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+          SELECT ?, ?
+          WHERE ${auth.sql} AND ${batchGuard}
+          ON CONFLICT(product_id) DO UPDATE
+            SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
+        `)
+        .bind(productId, qtyMicro, ...auth.bindings, batchId),
+    );
+  }
+
+  // Restore FIFO stock lots only for restockable own_shop items (exact draw pinning + fallback)
   if (hasV2Lots || hasV1Lots) {
     const fallbackUsedByLotKey = new Map<string, number>();
     for (const grp of resolvedGroups) {
       for (const it of grp.items) {
-        const saleDraws = hasSaleLotDraws && grp.kind === 'v2'
-          ? await readSaleLotDrawsForInvoiceProduct(auth.db, grp.invoiceId, it.productId)
-          : [];
+        if (!it.restock || it.vendorReturnMode !== 'own_shop') continue;
+        const targetProductId = it.bundleComponentId || it.productId;
+        const saleDraws =
+          hasSaleLotDraws && grp.kind === 'v2'
+            ? await readSaleLotDrawsForInvoiceProduct(auth.db, grp.invoiceId, targetProductId)
+            : [];
         const fallbackCandidates: AvailableLotCandidate[] = [];
         if (saleDraws.length === 0) {
           if (hasV2Lots) {
-            const v2Res = await auth.db.prepare(`
-              SELECT sequence, received_micro, qty_micro, unit_cost_paisa, purchased_on
-              FROM owner_v2_stock_lots
-              WHERE product_id=? AND status='Active' AND qty_micro < received_micro
-              ORDER BY purchased_on DESC, sequence DESC LIMIT 50
-            `).bind(it.productId).all();
+            const v2Res = await auth.db
+              .prepare(`
+                SELECT sequence, received_micro, qty_micro, unit_cost_paisa, purchased_on
+                FROM owner_v2_stock_lots
+                WHERE product_id=? AND status='Active' AND qty_micro < received_micro
+                ORDER BY purchased_on DESC, sequence DESC LIMIT 50
+              `)
+              .bind(targetProductId)
+              .all();
             for (const r of v2Res?.results || []) {
               const key = `v2:${Number(r.sequence)}`;
               const alreadyAdded = fallbackUsedByLotKey.get(key) || 0;
               fallbackCandidates.push({
                 origin: 'v2',
                 sequence: Number(r.sequence),
-                productId: it.productId,
+                productId: targetProductId,
                 purchasedOn: String(r.purchased_on || ''),
                 receivedMicro: Number(r.received_micro || 0),
                 qtyMicro: Math.min(Number(r.received_micro || 0), Number(r.qty_micro || 0) + alreadyAdded),
@@ -1566,19 +2469,22 @@ export async function completeOwnerReturnBatch(
             }
           }
           if (hasV1Lots) {
-            const v1Res = await auth.db.prepare(`
-              SELECT sequence, received_micro, qty_micro, unit_cost_paisa, purchased_on
-              FROM owner_mvp_stock_lots
-              WHERE product_id=? AND qty_micro < received_micro
-              ORDER BY purchased_on DESC, sequence DESC LIMIT 50
-            `).bind(it.productId).all();
+            const v1Res = await auth.db
+              .prepare(`
+                SELECT sequence, received_micro, qty_micro, unit_cost_paisa, purchased_on
+                FROM owner_mvp_stock_lots
+                WHERE product_id=? AND qty_micro < received_micro
+                ORDER BY purchased_on DESC, sequence DESC LIMIT 50
+              `)
+              .bind(targetProductId)
+              .all();
             for (const r of v1Res?.results || []) {
               const key = `v1:${Number(r.sequence)}`;
               const alreadyAdded = fallbackUsedByLotKey.get(key) || 0;
               fallbackCandidates.push({
                 origin: 'v1',
                 sequence: Number(r.sequence),
-                productId: it.productId,
+                productId: targetProductId,
                 purchasedOn: String(r.purchased_on || ''),
                 receivedMicro: Number(r.received_micro || 0),
                 qtyMicro: Math.min(Number(r.received_micro || 0), Number(r.qty_micro || 0) + alreadyAdded),
@@ -1596,47 +2502,60 @@ export async function completeOwnerReturnBatch(
           }
           if (step.lotOrigin === 'v2' && hasV2Lots) {
             stmts.push(
-              auth.db.prepare(`
-                UPDATE owner_v2_stock_lots
-                SET qty_micro = MIN(received_micro, qty_micro + ?)
-                WHERE sequence=? AND status='Active' AND ${auth.sql}
-                  AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-              `).bind(step.restoreMicro, step.lotSequence, ...auth.bindings, batchId)
+              auth.db
+                .prepare(`
+                  UPDATE owner_v2_stock_lots
+                  SET qty_micro = MIN(received_micro, qty_micro + ?)
+                  WHERE sequence=? AND status='Active' AND ${auth.sql} AND ${batchGuard}
+                `)
+                .bind(step.restoreMicro, step.lotSequence, ...auth.bindings, batchId),
             );
           } else if (step.lotOrigin === 'v1' && hasV1Lots) {
             stmts.push(
-              auth.db.prepare(`
-                UPDATE owner_mvp_stock_lots
-                SET qty_micro = MIN(received_micro, qty_micro + ?)
-                WHERE sequence=? AND ${auth.sql}
-                  AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-              `).bind(step.restoreMicro, step.lotSequence, ...auth.bindings, batchId)
+              auth.db
+                .prepare(`
+                  UPDATE owner_mvp_stock_lots
+                  SET qty_micro = MIN(received_micro, qty_micro + ?)
+                  WHERE sequence=? AND ${auth.sql} AND ${batchGuard}
+                `)
+                .bind(step.restoreMicro, step.lotSequence, ...auth.bindings, batchId),
             );
           }
           if (hasSaleLotDraws && step.saleDrawSequence > 0) {
             stmts.push(
-              auth.db.prepare(`
-                UPDATE owner_v2_sale_lot_draws
-                SET returned_micro = MIN(qty_micro, returned_micro + ?)
-                WHERE sequence=? AND ${auth.sql}
-                  AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-              `).bind(step.restoreMicro, step.saleDrawSequence, ...auth.bindings, batchId)
+              auth.db
+                .prepare(`
+                  UPDATE owner_v2_sale_lot_draws
+                  SET returned_micro = MIN(qty_micro, returned_micro + ?)
+                  WHERE sequence=? AND ${auth.sql} AND ${batchGuard}
+                `)
+                .bind(step.restoreMicro, step.saleDrawSequence, ...auth.bindings, batchId),
             );
           }
           if (hasReturnRestorations) {
             stmts.push(
-              auth.db.prepare(`
-                INSERT INTO owner_return_lot_restorations(
-                  batch_id, invoice_id, product_id, sale_draw_sequence,
-                  lot_origin, lot_sequence, qty_micro, unit_cost_paisa, status, created_at_ms
-                )
-                SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?
-                WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-              `).bind(
-                batchId, grp.invoiceId, it.productId, step.saleDrawSequence,
-                step.lotOrigin, step.lotSequence, step.restoreMicro, step.unitCostPaisa,
-                now, ...auth.bindings, batchId
-              )
+              auth.db
+                .prepare(`
+                  INSERT INTO owner_return_lot_restorations(
+                    batch_id, invoice_id, product_id, sale_draw_sequence,
+                    lot_origin, lot_sequence, qty_micro, unit_cost_paisa, status, created_at_ms
+                  )
+                  SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?
+                  WHERE ${auth.sql} AND ${batchGuard}
+                `)
+                .bind(
+                  batchId,
+                  grp.invoiceId,
+                  targetProductId,
+                  step.saleDrawSequence,
+                  step.lotOrigin,
+                  step.lotSequence,
+                  step.restoreMicro,
+                  step.unitCostPaisa,
+                  now,
+                  ...auth.bindings,
+                  batchId,
+                ),
             );
           }
         }
@@ -1644,68 +2563,131 @@ export async function completeOwnerReturnBatch(
     }
   }
 
-  if (refundMethod === 'Cash' && hasCashBook) {
+  // S10: Reduce open V2 invoice due first when settlementMode === 'due_first'
+  if (dueReducedPaisa > 0 && singleV2) {
+    stmts.push(
+      auth.db
+        .prepare(`
+          UPDATE owner_v2_sales
+          SET due_paisa = MAX(0, due_paisa - ?), updated_at_ms = ?
+          WHERE invoice_id=? AND status='Posted' AND ${auth.sql} AND ${batchGuard}
+        `)
+        .bind(dueReducedPaisa, now, String(singleV2.invoice_id), ...auth.bindings, batchId),
+    );
+    if (effectiveCustomerId && hasCustomerLedger && refundMethod !== 'Store Credit') {
+      const dueLedId = nextOwnerRecordId('CRD-', now);
+      const dueNotes = reason ? `[${batchId}] Due reduction — ${reason}` : `[${batchId}] Due reduction`;
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_customer_ledger(
+              entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+              discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+              status, actor_id, created_at_ms
+            )
+            SELECT ?, ?, ?, 'Return', 0, ?, 0, '', '', ?, ?, 'Active', ?, ?
+            WHERE ${auth.sql} AND ${batchGuard}
+          `)
+          .bind(dueLedId, effectiveCustomerId, returnDate, dueReducedPaisa, batchInvoiceId, dueNotes, actorId, now, ...auth.bindings, batchId),
+      );
+    }
+  }
+
+  if (cashRefundPaisa > 0 && hasCashBook) {
     const cashEntryId = nextOwnerRecordId('CSH-', now);
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_cash_book(
-          entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
-          debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
-        )
-        SELECT ?, NULL, s.sequence, ?, 'Sales Return Batch', ?, ?, 0, ?, ?, ?, ?
-        FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-        ORDER BY s.sequence DESC LIMIT 1
-      `).bind(cashEntryId, returnDate, batchId, totalPaisa, 'Sales return ' + batchInvoiceId, reason, actorId, now, ...auth.bindings, batchId)
+      auth.db
+        .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Sales Return Batch', ?, ?, 0, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${batchGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+        .bind(cashEntryId, returnDate, batchId, cashRefundPaisa, 'Sales return ' + batchInvoiceId, reason, actorId, now, ...auth.bindings, batchId),
     );
-  } else if (refundMethod === 'Bank') {
+  } else if (bankRefundPaisa > 0) {
     const bankEntryId = nextOwnerRecordId('BKE-', now);
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_bank_book(
-          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
-          reference_text, description_text, notes_text, actor_id, created_at_ms
-        )
-        SELECT ?, ?, ?, 'Sales Return Batch', ?, 0, ?, ?, ?, ?, ?
-        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-      `).bind(bankEntryId, bankAccountId, returnDate, totalPaisa, batchId, 'Sales return ' + batchInvoiceId, reason, actorId, now, ...auth.bindings, batchId),
-      auth.db.prepare(`
-        UPDATE owner_bank_accounts
-        SET current_balance_paisa = current_balance_paisa - ?
-        WHERE account_id=? AND status='Active' AND ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-      `).bind(totalPaisa, bankAccountId, ...auth.bindings, bankEntryId)
+      auth.db
+        .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Sales Return Batch', ?, 0, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${batchGuard}
+        `)
+        .bind(bankEntryId, bankAccountId, returnDate, bankRefundPaisa, batchId, 'Sales return ' + batchInvoiceId, reason, actorId, now, ...auth.bindings, batchId),
+      auth.db
+        .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa - ?
+          WHERE account_id=? AND status='Active' AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+        .bind(bankRefundPaisa, bankAccountId, ...auth.bindings, bankEntryId),
     );
   } else if (refundMethod === 'Store Credit') {
     const cusEntryId = nextOwnerRecordId('CRT-', now);
     const scNotes = reason ? `[${batchId}] ${reason}` : `[${batchId}]`;
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_customer_ledger(
-          entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
-          discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
-          status, actor_id, created_at_ms
-        )
-        SELECT ?, ?, ?, 'Return', 0, ?, 0, 'Store Credit', '', ?, ?, 'Active', ?, ?
-        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=?)
-      `).bind(cusEntryId, customerId, returnDate, totalPaisa, batchInvoiceId, scNotes, actorId, now, ...auth.bindings, batchId)
+      auth.db
+        .prepare(`
+          INSERT INTO owner_customer_ledger(
+            entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+            status, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Return', 0, ?, 0, 'Store Credit', '', ?, ?, 'Active', ?, ?
+          WHERE ${auth.sql} AND ${batchGuard}
+        `)
+        .bind(cusEntryId, rawCustomerId, returnDate, totalPaisa, batchInvoiceId, scNotes, actorId, now, ...auth.bindings, batchId),
     );
   }
 
   stmts.push(
-    auth.db.prepare(`
-      SELECT ${auth.sql} AS allowed,
-        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
-        EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
-    `).bind(...auth.bindings, bankAccountId)
+    auth.db
+      .prepare(`
+        SELECT ${auth.sql} AS allowed,
+          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+          EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
+      `)
+      .bind(...auth.bindings, bankAccountId),
   );
 
   let results;
   try {
     results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
   } catch (err) {
-    const msg = (err instanceof Error ? err.message : String(err ?? ''));
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg) && operationId && hasBatchExt) {
+      const winner = await auth.db
+        .prepare(`
+          SELECT e.batch_id, e.due_reduced_paisa, e.excess_refund_paisa, e.delivery_deduction_paisa,
+                 b.total_paisa, b.invoice_id
+          FROM owner_return_batch_extensions e
+          JOIN owner_return_batches b ON b.batch_id = e.batch_id
+          WHERE e.operation_id = ? LIMIT 1
+        `)
+        .bind(operationId)
+        .first<ReturnsEditsRow>();
+      if (winner?.batch_id) {
+        return {
+          status: 'replayed',
+          batchId: String(winner.batch_id),
+          totalAmount: Number(winner.total_paisa || 0) / 100,
+          invoiceIds: [String(winner.invoice_id || '')],
+          dueReduced: Number(winner.due_reduced_paisa || 0) / 100,
+          excessRefund: Number(winner.excess_refund_paisa || 0) / 100,
+          deliveryDeduction: Number(winner.delivery_deduction_paisa || 0) / 100,
+          cautions: [],
+        };
+      }
+    }
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
       return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for return refund.' };
     }
@@ -1714,29 +2696,40 @@ export async function completeOwnerReturnBatch(
     }
     throw err;
   }
-  if (results.some(r => r?.success !== true)) throw new Error('Return batch unavailable');
+  if (results.some((r) => r?.success !== true)) throw new Error('Return batch unavailable');
   const gateRow = results[results.length - 1]?.results?.[0];
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (refundMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
+    if (cashRefundPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before processing a Cash sales return.' };
     }
-    if (refundMethod === 'Bank' && gateRow.bank_ok === 0) {
+    if (bankRefundPaisa > 0 && gateRow.bank_ok === 0) {
       return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
     }
     return { status: 'conflict', message: 'Return exceeds returnable quantity or references invalid product.' };
   }
-  return { status: 'created', batchId, totalAmount: totalPaisa / 100, invoiceIds, cautions };
+  return {
+    status: 'created',
+    batchId,
+    totalAmount: totalPaisa / 100,
+    invoiceIds,
+    cautions,
+    dueReduced: dueReducedPaisa / 100,
+    excessRefund: excessRefundPaisa / 100,
+    deliveryDeduction: deliveryDeductionPaisa / 100,
+  };
 }
 
 export async function readOwnerReturnHistory(db: D1DatabaseLike) {
   const rows = [];
   if (await hasTable(db, 'owner_mvp_sale_return_receipts')) {
-    const res = await db.prepare(`
-      SELECT sequence, sale_sequence, product_id, quantity_micro, total_paisa, return_date, reason_text
-      FROM owner_mvp_sale_return_receipts ORDER BY sequence DESC LIMIT 500
-    `).all();
-    for (const r of (res?.results || [])) {
+    const res = await db
+      .prepare(`
+        SELECT sequence, sale_sequence, product_id, quantity_micro, total_paisa, return_date, reason_text
+        FROM owner_mvp_sale_return_receipts ORDER BY sequence DESC LIMIT 500
+      `)
+      .all();
+    for (const r of res?.results || []) {
       rows.push({
         returnId: 'RET-' + String(r.sequence).padStart(6, '0'),
         invoiceId: 'INV-' + String(r.sale_sequence).padStart(6, '0'),
@@ -1748,11 +2741,13 @@ export async function readOwnerReturnHistory(db: D1DatabaseLike) {
     }
   }
   if (await hasTable(db, 'owner_return_batches')) {
-    const res = await db.prepare(`
-      SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, reason_text
-      FROM owner_return_batches WHERE status='Active' ORDER BY sequence DESC LIMIT 500
-    `).all();
-    for (const r of (res?.results || [])) {
+    const res = await db
+      .prepare(`
+        SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, reason_text
+        FROM owner_return_batches WHERE status='Active' ORDER BY sequence DESC LIMIT 500
+      `)
+      .all();
+    for (const r of res?.results || []) {
       rows.push({
         returnId: r.batch_id,
         batchId: r.batch_id,
@@ -1772,11 +2767,14 @@ export async function readOwnerReturnDetail(db: D1DatabaseLike, returnId: unknow
   if (typeof returnId !== 'string' || !RET_ID.test(returnId)) throw new TypeError('Invalid Return ID');
   if (returnId.startsWith('SRB-')) return readOwnerReturnBatchDetail(db, returnId);
   const seq = Number(returnId.slice(4));
-  if (!await hasTable(db, 'owner_mvp_sale_return_receipts')) return null;
-  const r = await db.prepare(`
-    SELECT sequence, sale_sequence, product_id, quantity_micro, unit_refund_paisa, total_paisa, return_date, reason_text, notes_text
-    FROM owner_mvp_sale_return_receipts WHERE sequence=? LIMIT 1
-  `).bind(seq).first();
+  if (!(await hasTable(db, 'owner_mvp_sale_return_receipts'))) return null;
+  const r = await db
+    .prepare(`
+      SELECT sequence, sale_sequence, product_id, quantity_micro, unit_refund_paisa, total_paisa, return_date, reason_text, notes_text
+      FROM owner_mvp_sale_return_receipts WHERE sequence=? LIMIT 1
+    `)
+    .bind(seq)
+    .first();
   if (!r) return null;
   return {
     returnId,
@@ -1793,12 +2791,67 @@ export async function readOwnerReturnDetail(db: D1DatabaseLike, returnId: unknow
 
 export async function readOwnerReturnBatchDetail(db: D1DatabaseLike, batchId: unknown) {
   if (typeof batchId !== 'string' || !RET_ID.test(batchId)) throw new TypeError('Invalid Return Batch ID');
-  if (!await hasTable(db, 'owner_return_batches')) return null;
-  const r = await db.prepare(`
-    SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status
-    FROM owner_return_batches WHERE batch_id=? LIMIT 1
-  `).bind(batchId).first();
+  if (!(await hasTable(db, 'owner_return_batches'))) return null;
+  const r = await db
+    .prepare(`
+      SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status
+      FROM owner_return_batches WHERE batch_id=? LIMIT 1
+    `)
+    .bind(batchId)
+    .first<ReturnsEditsRow>();
   if (!r) return null;
+
+  let extensions: Record<string, unknown> | undefined;
+  if (await hasTable(db, 'owner_return_batch_extensions')) {
+    const ext = await db
+      .prepare(`
+        SELECT version, customer_id, bank_account_id, settlement_mode, due_reduced_paisa,
+               excess_refund_paisa, delivery_deduction_paisa, skip_delivery_deduction, is_full_return
+        FROM owner_return_batch_extensions WHERE batch_id=? LIMIT 1
+      `)
+      .bind(batchId)
+      .first<ReturnsEditsRow>();
+    const lineRows = (await hasTable(db, 'owner_return_line_extensions'))
+      ? (
+          await db
+            .prepare(`
+              SELECT line_index, invoice_id, product_id, bundle_component_id, restock_flag,
+                     vendor_id, vendor_return_mode, delivery_deduction_paisa, override_price_paisa,
+                     returned_serials_json, tile_return_json, unit_cost_paisa, qty_micro
+              FROM owner_return_line_extensions WHERE batch_id=? AND status='Active'
+              ORDER BY line_index ASC
+            `)
+            .bind(batchId)
+            .all<ReturnsEditsRow>()
+        )?.results || []
+      : [];
+    if (ext || lineRows.length > 0) {
+      extensions = {
+        version: Number(ext?.version || 1),
+        customerId: String(ext?.customer_id || ''),
+        bankAccountId: String(ext?.bank_account_id || ''),
+        settlementMode: String(ext?.settlement_mode || 'standard'),
+        dueReduced: Number(ext?.due_reduced_paisa || 0) / 100,
+        excessRefund: Number(ext?.excess_refund_paisa || 0) / 100,
+        deliveryDeduction: Number(ext?.delivery_deduction_paisa || 0) / 100,
+        skipDeliveryDeduction: Number(ext?.skip_delivery_deduction || 0) === 1,
+        isFullReturn: Number(ext?.is_full_return || 0) === 1,
+        lines: lineRows.map((l) => ({
+          lineIndex: Number(l.line_index || 0),
+          invoiceId: String(l.invoice_id || ''),
+          productId: String(l.product_id || ''),
+          bundleComponentId: String(l.bundle_component_id || ''),
+          restock: Number(l.restock_flag ?? 1) === 1,
+          vendorId: String(l.vendor_id || ''),
+          vendorReturnMode: String(l.vendor_return_mode || 'own_shop'),
+          overridePrice: l.override_price_paisa !== null && l.override_price_paisa !== undefined ? Number(l.override_price_paisa) / 100 : null,
+          returnedSerials: JSON.parse(String(l.returned_serials_json || '[]')),
+          tileSnapshot: JSON.parse(String(l.tile_return_json || '{}')),
+        })),
+      };
+    }
+  }
+
   return {
     batchId: r.batch_id,
     invoiceId: r.invoice_id,
@@ -1808,6 +2861,7 @@ export async function readOwnerReturnBatchDetail(db: D1DatabaseLike, batchId: un
     items: JSON.parse(String(r.items_json || '[]')),
     reason: r.reason_text || '',
     status: r.status,
+    ...(extensions ? { version: Number(extensions.version || 1), extensions } : {}),
   };
 }
 
@@ -1825,59 +2879,700 @@ export async function updateOwnerSalesReturn(
   if (reason === null) return { status: 'invalid', message: 'Invalid reason.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
-  if (hasImmutableFinancialMutation(payload)) {
-    const [gate] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
-    if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  const [preAuthUpd] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthUpd?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+
+  // S16: Full atomic Return Edit on active SRB- batch when items array is provided (with expectedVersion CAS + operationId)
+  const isFullAtomicEdit = returnId.startsWith('SRB-') && Array.isArray(payload.items);
+
+  if (!isFullAtomicEdit) {
+    if (hasImmutableFinancialMutation(payload)) {
+      const [gate] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+        auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+      ]);
+      if (gate?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+      return {
+        status: 'conflict',
+        message: 'Sales return financial and item fields cannot be edited directly without a full return edit items payload.',
+      };
+    }
+    const now = Date.now();
+    const logId = nextOwnerRecordId('LOG-RET-', now);
+    const actorId = 'google:' + String(ownerSubject || 'owner');
+
+    const stmts = [];
+    if (returnId.startsWith('SRB-')) {
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+            SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+            WHERE ${auth.sql}
+              AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
+            RETURNING log_id
+          `)
+          .bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, returnId),
+        auth.db
+          .prepare(`
+            UPDATE owner_return_batches SET reason_text=?
+            WHERE batch_id=? AND status='Active' AND ${auth.sql}
+              AND EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)
+          `)
+          .bind(reason, returnId, ...auth.bindings, logId),
+      );
+    } else {
+      const rm = returnId.match(/^RET-([0-9]{6,})$/);
+      if (!rm) {
+        const [gate] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+          auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+        ]);
+        return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+      }
+      const seq = Number(rm[1]);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+            SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+            WHERE ${auth.sql}
+              AND EXISTS(SELECT 1 FROM owner_mvp_sale_return_receipts WHERE sequence=?)
+            RETURNING log_id
+          `)
+          .bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq),
+      );
+    }
+    stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+
+    const results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
+    if (results.some((r) => r?.success !== true)) throw new Error('Sales return update unavailable');
+    const gate = results[results.length - 1];
+    if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) return { status: 'not-found' };
+    return { status: 'updated', returnId, logId };
+  }
+
+  // --- Full Atomic Return Edit Engine (S16) ---
+  const operationId = cleanText(payload.operationId ?? '', 64) || crypto.randomUUID();
+  if (!OP_RE_RET.test(operationId)) return { status: 'invalid', message: 'Invalid operationId.' };
+  const parsedNewItems = parseSalesReturnItemList(payload.items);
+  if (!parsedNewItems) return { status: 'invalid', message: 'Valid return items are required for Return Edit.' };
+
+  const batch = await auth.db
+    .prepare(`
+      SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, reason_text, status, created_at_ms
+      FROM owner_return_batches WHERE batch_id=? LIMIT 1
+    `)
+    .bind(returnId)
+    .first<ReturnsEditsRow>();
+  if (!batch) {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+    return gate?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
+  }
+  if (batch.status !== 'Active') {
+    const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+    if (gate?.allowed !== 1) return { status: 'denied' };
+    return { status: 'conflict', message: 'Deleted return batch cannot be edited.' };
+  }
+
+  const hasBatchExt = await hasTable(auth.db, 'owner_return_batch_extensions');
+  const hasLineExt = await hasTable(auth.db, 'owner_return_line_extensions');
+  const hasReturnRestorations = await hasTable(auth.db, 'owner_return_lot_restorations');
+  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
+  const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
+  const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
+  const hasCustomerLedger = await hasTable(auth.db, 'owner_customer_ledger');
+  const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+  const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
+
+  const batchExt = hasBatchExt
+    ? await auth.db
+        .prepare(`
+          SELECT version, last_edit_operation_id, customer_id, bank_account_id,
+                 settlement_mode, due_reduced_paisa, excess_refund_paisa
+          FROM owner_return_batch_extensions WHERE batch_id=? LIMIT 1
+        `)
+        .bind(returnId)
+        .first<ReturnsEditsRow>()
+    : null;
+
+  const currentVersion = Number(batchExt?.version || 1);
+  if (batchExt && String(batchExt.last_edit_operation_id || '') === operationId) {
     return {
-      status: 'conflict',
-      message: 'Sales return financial and item fields cannot be edited directly; delete and re-record the return batch.',
+      status: 'replayed',
+      returnId,
+      version: currentVersion,
+      totalAmount: Number(batch.total_paisa || 0) / 100,
     };
   }
+  if (payload.expectedVersion !== undefined && payload.expectedVersion !== null && payload.expectedVersion !== '') {
+    const expVer = Number(payload.expectedVersion);
+    if (!Number.isSafeInteger(expVer) || expVer < 1) {
+      return { status: 'invalid', message: 'Valid expectedVersion is required.' };
+    }
+    if (expVer !== currentVersion) {
+      const gate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<ReturnsEditsRow>();
+      if (gate?.allowed !== 1) return { status: 'denied' };
+      return { status: 'conflict', message: 'Return batch was modified elsewhere. Reload and try again.' };
+    }
+  }
+
+  const newRefundMethod = normalizeReturnRefundMethod(payload.refundMethod ?? batch.refund_method);
+  if (!newRefundMethod) return { status: 'invalid', message: 'Invalid refundMethod.' };
+  const newCustomerId =
+    typeof payload.customerId === 'string' && CUS_ID.test(payload.customerId)
+      ? payload.customerId
+      : String(batchExt?.customer_id || '');
+  const newBankAccountId =
+    newRefundMethod === 'Bank'
+      ? cleanText(payload.bankAccountId ?? batchExt?.bank_account_id ?? '', 40)
+      : '';
+  if (newBankAccountId === null) return { status: 'invalid', message: 'Invalid bankAccountId.' };
+  if (newRefundMethod === 'Store Credit' && !newCustomerId) {
+    return { status: 'invalid', code: 'customer-required', message: 'Customer is required for Store Credit.' };
+  }
+  if (newRefundMethod === 'Bank' && !BANK_ID.test(newBankAccountId)) {
+    return { status: 'invalid', message: 'Valid active bankAccountId is required.' };
+  }
+
+  const newTotalPaisa = parsedNewItems.reduce((s, it) => s + it.lineTotalPaisa, 0);
+  if (!Number.isSafeInteger(newTotalPaisa) || newTotalPaisa <= 0) {
+    return { status: 'invalid', message: 'Return total must be positive.' };
+  }
+
+  // Compute old vs new restocked quantities per product so net delta uses S15 FIFO spillover -> OVERSOLD
+  const oldRestockByProd = new Map<string, number>();
+  const oldLineExts = hasLineExt
+    ? (
+        await auth.db
+          .prepare("SELECT product_id, bundle_component_id, restock_flag, vendor_return_mode, qty_micro FROM owner_return_line_extensions WHERE batch_id=? AND status='Active'")
+          .bind(returnId)
+          .all<ReturnsEditsRow>()
+      )?.results || []
+    : [];
+  if (oldLineExts.length > 0) {
+    for (const l of oldLineExts) {
+      if (Number(l.restock_flag ?? 1) === 1 && String(l.vendor_return_mode || 'own_shop') === 'own_shop') {
+        const target = String(l.bundle_component_id || '') || String(l.product_id || '');
+        if (target) oldRestockByProd.set(target, (oldRestockByProd.get(target) || 0) + Number(l.qty_micro || 0));
+      }
+    }
+  } else {
+    try {
+      const parsedOld = JSON.parse(String(batch.items_json || '[]'));
+      if (Array.isArray(parsedOld)) {
+        for (const it of parsedOld) {
+          const pid = typeof it?.productId === 'string' ? it.productId.trim() : '';
+          const q = parseMicroQty(it?.quantity ?? it?.returnQty ?? it?.qty);
+          if (pid && q !== null && it?.restock !== false) {
+            oldRestockByProd.set(pid, (oldRestockByProd.get(pid) || 0) + q);
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  const newRestockByProd = new Map<string, number>();
+  const newFlatItems: Record<string, unknown>[] = [];
+  for (const it of parsedNewItems) {
+    newFlatItems.push({
+      invoiceId: String(batch.invoice_id || ''),
+      productId: it.productId,
+      ...(it.bundleComponentId ? { bundleComponentId: it.bundleComponentId } : {}),
+      quantity: it.quantity,
+      unitRefund: it.unitPrice,
+      lineTotal: it.lineTotal,
+      restock: it.restock,
+      vendorReturnMode: it.vendorReturnMode,
+    });
+    if (it.restock && it.vendorReturnMode === 'own_shop') {
+      const target = it.bundleComponentId || it.productId;
+      newRestockByProd.set(target, (newRestockByProd.get(target) || 0) + it.qtyMicro);
+    }
+  }
+
+  const deductByProd = new Map<string, number>();
+  const addByProd = new Map<string, number>();
+  const allProds = new Set([...oldRestockByProd.keys(), ...newRestockByProd.keys()]);
+  for (const pid of allProds) {
+    const oldQ = oldRestockByProd.get(pid) || 0;
+    const newQ = newRestockByProd.get(pid) || 0;
+    if (newQ < oldQ) deductByProd.set(pid, oldQ - newQ);
+    else if (newQ > oldQ) addByProd.set(pid, newQ - oldQ);
+  }
+
+  const exactRestorations = hasReturnRestorations
+    ? (
+        await auth.db
+          .prepare("SELECT sequence, sale_draw_sequence, product_id, lot_origin, lot_sequence, qty_micro, unit_cost_paisa FROM owner_return_lot_restorations WHERE batch_id=? AND status='Active' ORDER BY sequence ASC")
+          .bind(returnId)
+          .all<ReturnsEditsRow>()
+      )?.results || []
+    : [];
+
   const now = Date.now();
+  const today = dhakaTodayIso(now);
   const logId = nextOwnerRecordId('LOG-RET-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
+  const nextVersion = currentVersion + 1;
+  const logGuard = `EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)`;
 
-  const stmts = [];
-  if (returnId.startsWith('SRB-')) {
+  const oldTotalPaisa = Number(batch.total_paisa || 0);
+  const oldRefundMethod = String(batch.refund_method || 'Cash');
+  const needsCashSession =
+    (oldRefundMethod === 'Cash' || newRefundMethod === 'Cash') && (await isCashSessionRequired(auth.db));
+
+  // F-01: Build SQL-time returnable-qty ceiling, active bank/customer, and cash session guards
+  const editConds: string[] = [];
+  const editBinds: unknown[] = [];
+  if (needsCashSession) {
+    editConds.push("EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')");
+  }
+  if (newRefundMethod === 'Bank') {
+    editConds.push("EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')");
+    editBinds.push(newBankAccountId);
+  } else if (newRefundMethod === 'Store Credit') {
+    editConds.push("EXISTS(SELECT 1 FROM owner_customer_master WHERE customer_id=? AND status='Active')");
+    editBinds.push(newCustomerId);
+  }
+
+  const hasV1Sales = await hasTable(auth.db, 'owner_mvp_sale_receipts');
+  const hasSingleRet = await hasTable(auth.db, 'owner_mvp_sale_return_receipts');
+  const editInvId = String(batch.invoice_id || '');
+  const v1MatchEdit = editInvId.match(INV_ID);
+  const isV1Edit = Boolean(
+    v1MatchEdit &&
+      hasV1Sales &&
+      (await auth.db
+        .prepare('SELECT 1 AS ok FROM owner_mvp_sale_receipts WHERE sequence=? LIMIT 1')
+        .bind(Number(v1MatchEdit[1]))
+        .first<ReturnsEditsRow>())?.ok === 1,
+  );
+  const otherBatchQtySql = `COALESCE((
+    SELECT SUM(${ITEM_QTY_MICRO_SQL})
+    FROM owner_return_batches rb, json_each(rb.items_json) j
+    WHERE rb.status='Active' AND rb.batch_id <> ?
+      AND json_type(rb.items_json)='array' AND json_type(j.value)='object'
+      AND COALESCE(json_extract(j.value, '$.invoiceId'), rb.invoice_id) = ?
+      AND json_extract(j.value, '$.productId') = ?
+  ), 0)`;
+  const singleRetSqlEdit = hasSingleRet
+    ? `COALESCE((SELECT SUM(sr.quantity_micro) FROM owner_mvp_sale_return_receipts sr WHERE sr.sale_sequence=? AND sr.product_id=?), 0)`
+    : '0';
+
+  const editReqByProd = new Map<string, number>();
+  for (const it of parsedNewItems) {
+    editConds.push('EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)');
+    editBinds.push(it.productId);
+    if (it.bundleComponentId) {
+      editConds.push('EXISTS(SELECT 1 FROM products p WHERE p.product_id=? AND p.is_deleted=0)');
+      editBinds.push(it.bundleComponentId);
+    }
+    editReqByProd.set(it.productId, (editReqByProd.get(it.productId) || 0) + it.qtyMicro);
+  }
+  if (editInvId && editInvId !== 'MULTI') {
+    for (const [prodId, reqMicro] of editReqByProd.entries()) {
+      if (isV1Edit && v1MatchEdit) {
+        const v1Seq = Number(v1MatchEdit[1]);
+        editConds.push(
+          `EXISTS(SELECT 1 FROM owner_mvp_sale_receipts r WHERE r.sequence=? AND r.product_id=? AND (r.quantity_micro - (${singleRetSqlEdit} + ${otherBatchQtySql})) >= ?)`,
+        );
+        editBinds.push(v1Seq, prodId);
+        if (hasSingleRet) editBinds.push(v1Seq, prodId);
+        editBinds.push(returnId, editInvId, prodId, reqMicro);
+      } else {
+        editConds.push(
+          `EXISTS(SELECT 1 FROM owner_v2_sales s WHERE s.invoice_id=? AND s.status='Posted' AND (COALESCE((SELECT SUM(l.quantity_micro) FROM owner_v2_sale_lines l WHERE l.sale_sequence=s.sequence AND l.product_id=?), 0) - ${otherBatchQtySql}) >= ?)`,
+        );
+        editBinds.push(editInvId, prodId, returnId, editInvId, prodId, reqMicro);
+      }
+    }
+  }
+  const extraEditGuardSql = editConds.length > 0 ? `AND ${editConds.join(' AND ')}` : '';
+  const newItemsJson = JSON.stringify(newFlatItems);
+
+  // F-01: Airtight CAS — Statement 1 atomically claims (batch_id, version -> nextVersion, last_edit_operation_id = operationId)
+  // before Statement 2 (owner_return_batches) and Statement 3 (owner_transaction_edit_log), so a failed CAS NEVER flips logGuard!
+  const stmts: ReturnType<D1DatabaseLike['prepare']>[] = [];
+  if (hasBatchExt) {
+    if (batchExt) {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_return_batch_extensions
+            SET version = version + 1, last_edit_operation_id=?, customer_id=?, bank_account_id=?, updated_at_ms=?
+            WHERE batch_id=? AND version=?
+              AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
+              ${extraEditGuardSql} AND ${auth.sql}
+            RETURNING batch_id, version
+          `)
+          .bind(operationId, newCustomerId, newBankAccountId, now, returnId, currentVersion, returnId, ...editBinds, ...auth.bindings),
+      );
+    } else {
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_return_batch_extensions(
+              batch_id, operation_id, last_edit_operation_id, version, customer_id, bank_account_id,
+              settlement_mode, due_reduced_paisa, excess_refund_paisa, delivery_deduction_paisa,
+              skip_delivery_deduction, is_full_return, updated_at_ms
+            )
+            SELECT ?, NULL, ?, ?, ?, ?, 'standard', 0, ?, 0, 0, 0, ?
+            WHERE NOT EXISTS(SELECT 1 FROM owner_return_batch_extensions WHERE batch_id=?)
+              AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
+              ${extraEditGuardSql} AND ${auth.sql}
+            RETURNING batch_id, version
+          `)
+          .bind(returnId, operationId, nextVersion, newCustomerId, newBankAccountId, newTotalPaisa, now, returnId, returnId, ...editBinds, ...auth.bindings),
+      );
+    }
+    const casGuard = `EXISTS(SELECT 1 FROM owner_return_batch_extensions e WHERE e.batch_id=? AND e.last_edit_operation_id=? AND e.version=?)`;
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
-        SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
-        WHERE ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active')
-        RETURNING log_id
-      `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, returnId),
-      auth.db.prepare(`
-        UPDATE owner_return_batches SET reason_text=?
-        WHERE batch_id=? AND status='Active' AND ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)
-      `).bind(reason, returnId, ...auth.bindings, logId)
+      auth.db
+        .prepare(`
+          UPDATE owner_return_batches
+          SET refund_method=?, total_paisa=?, items_json=?, reason_text=?
+          WHERE batch_id=? AND status='Active' AND ${casGuard} AND ${auth.sql}
+          RETURNING batch_id
+        `)
+        .bind(newRefundMethod, newTotalPaisa, newItemsJson, reason, returnId, returnId, operationId, nextVersion, ...auth.bindings),
+      auth.db
+        .prepare(`
+          INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+          SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${casGuard}
+          RETURNING log_id
+        `)
+        .bind(logId, returnId, reason, JSON.stringify({ version: nextVersion, totalPaisa: newTotalPaisa, refundMethod: newRefundMethod }), actorId, now, ...auth.bindings, returnId, operationId, nextVersion),
     );
   } else {
-    const rm = returnId.match(/^RET-([0-9]{6,})$/);
-    if (!rm) {
-      const [gate] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings)]);
-      return gate?.results?.[0]?.allowed === 1 ? { status: 'not-found' } : { status: 'denied' };
-    }
-    const seq = Number(rm[1]);
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
-        SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
-        WHERE ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_mvp_sale_return_receipts WHERE sequence=?)
-        RETURNING log_id
-      `).bind(logId, returnId, reason, JSON.stringify(payload), actorId, now, ...auth.bindings, seq)
+      auth.db
+        .prepare(`
+          UPDATE owner_return_batches
+          SET refund_method=?, total_paisa=?, items_json=?, reason_text=?
+          WHERE batch_id=? AND status='Active' ${extraEditGuardSql} AND ${auth.sql}
+          RETURNING batch_id
+        `)
+        .bind(newRefundMethod, newTotalPaisa, newItemsJson, reason, returnId, ...editBinds, ...auth.bindings),
+      auth.db
+        .prepare(`
+          INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+          SELECT ?, 'SalesReturn', ?, 'UPDATED', ?, ?, ?, ?
+          WHERE ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Active' AND refund_method=? AND total_paisa=? AND items_json=? AND reason_text=?)
+          RETURNING log_id
+        `)
+        .bind(logId, returnId, reason, JSON.stringify({ version: nextVersion, totalPaisa: newTotalPaisa, refundMethod: newRefundMethod }), actorId, now, ...auth.bindings, returnId, newRefundMethod, newTotalPaisa, newItemsJson, reason),
     );
   }
-  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
-  const results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
-  if (results.some(r => r?.success !== true)) throw new Error('Sales return update unavailable');
-  const gate = results[results.length - 1];
-  if (gate.results?.[0]?.allowed !== 1) return { status: 'denied' };
-  if (!results[0]?.results?.length) return { status: 'not-found' };
-  return { status: 'updated', returnId, logId };
+  // Stock/lot net deductions using S15 FIFO spillover -> OVERSOLD engine
+  const revPlan = await buildShortfallSafeStockReversalStmts(auth, {
+    batchId: returnId,
+    deductByProduct: deductByProd,
+    exactRestorations,
+    guardSql: logGuard,
+    guardBinds: [logId],
+    actorId,
+    reason,
+    now,
+    markRestorationsDeleted: false,
+  });
+  stmts.push(...revPlan.stmts);
+
+  // Sync owner_return_lot_restorations & sale_draw returned_micro for reduced qty
+  if (deductByProd.size > 0 && exactRestorations.length > 0) {
+    for (const [pid, dMicro] of deductByProd.entries()) {
+      let rem = dMicro;
+      for (const r of exactRestorations) {
+        if (rem <= 0 || String(r.product_id || '') !== pid) continue;
+        const take = Math.min(rem, Number(r.qty_micro || 0));
+        if (take <= 0) continue;
+        rem -= take;
+        if (take >= Number(r.qty_micro || 0)) {
+          stmts.push(
+            auth.db
+              .prepare(`UPDATE owner_return_lot_restorations SET status='Deleted' WHERE sequence=? AND ${auth.sql} AND ${logGuard}`)
+              .bind(r.sequence, ...auth.bindings, logId),
+          );
+        } else {
+          stmts.push(
+            auth.db
+              .prepare(`UPDATE owner_return_lot_restorations SET qty_micro = qty_micro - ? WHERE sequence=? AND ${auth.sql} AND ${logGuard}`)
+              .bind(take, r.sequence, ...auth.bindings, logId),
+          );
+        }
+        if (hasSaleLotDraws && Number(r.sale_draw_sequence || 0) > 0) {
+          stmts.push(
+            auth.db
+              .prepare(`UPDATE owner_v2_sale_lot_draws SET returned_micro = MAX(0, returned_micro - ?) WHERE sequence=? AND ${auth.sql} AND ${logGuard}`)
+              .bind(take, r.sale_draw_sequence, ...auth.bindings, logId),
+          );
+        }
+      }
+    }
+  }
+
+  // Stock/lot net additions when edited qty increased
+  for (const [pid, aMicro] of addByProd.entries()) {
+    stmts.push(
+      auth.db
+        .prepare(`
+          INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+          SELECT ?, ?
+          WHERE ${auth.sql} AND ${logGuard}
+          ON CONFLICT(product_id) DO UPDATE
+            SET quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
+        `)
+        .bind(pid, aMicro, ...auth.bindings, logId),
+    );
+    if (hasV2Lots || hasV1Lots) {
+      const saleDraws = hasSaleLotDraws
+        ? await readSaleLotDrawsForInvoiceProduct(auth.db, String(batch.invoice_id || ''), pid)
+        : [];
+      const plan = planExactReturnLotRestorations(saleDraws, aMicro, []);
+      for (const step of plan) {
+        const tbl = step.lotOrigin === 'v2' ? 'owner_v2_stock_lots' : 'owner_mvp_stock_lots';
+        const statusClause = step.lotOrigin === 'v2' ? "AND status='Active'" : '';
+        stmts.push(
+          auth.db
+            .prepare(`UPDATE ${tbl} SET qty_micro = MIN(received_micro, qty_micro + ?) WHERE sequence=? ${statusClause} AND ${auth.sql} AND ${logGuard}`)
+            .bind(step.restoreMicro, step.lotSequence, ...auth.bindings, logId),
+        );
+      }
+    }
+  }
+
+  // Update line extensions
+  if (hasLineExt) {
+    stmts.push(
+      auth.db
+        .prepare(`UPDATE owner_return_line_extensions SET status='Deleted' WHERE batch_id=? AND status='Active' AND ${auth.sql} AND ${logGuard}`)
+        .bind(returnId, ...auth.bindings, logId),
+    );
+    for (let idx = 0; idx < parsedNewItems.length; idx += 1) {
+      const it = parsedNewItems[idx];
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_return_line_extensions(
+              batch_id, line_index, invoice_id, product_id, bundle_component_id,
+              restock_flag, vendor_id, vendor_return_mode, delivery_deduction_paisa,
+              override_price_paisa, returned_serials_json, tile_return_json,
+              unit_cost_paisa, qty_micro, status, created_at_ms
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '{}', ?, ?, 'Active', ?
+            WHERE ${auth.sql} AND ${logGuard}
+          `)
+          .bind(
+            returnId,
+            idx,
+            String(batch.invoice_id || ''),
+            it.productId,
+            it.bundleComponentId,
+            it.restock ? 1 : 0,
+            it.vendorId,
+            it.vendorReturnMode,
+            it.overridePricePaisa,
+            JSON.stringify(it.returnedSerials),
+            it.unitCostPaisa ?? 0,
+            it.qtyMicro,
+            now,
+            ...auth.bindings,
+            logId,
+          ),
+      );
+    }
+  }
+
+  // Financial settlement delta (Cash / Bank / Store Credit + S15 Customer Due Shortfall)
+  let customerDueShortfallPaisa = 0;
+  if (oldRefundMethod === 'Store Credit' && hasCustomerLedger) {
+    const oldLed = await auth.db
+      .prepare(`
+        SELECT entry_id, customer_id, credit_paisa FROM owner_customer_ledger
+        WHERE entry_type='Return' AND payment_method='Store Credit' AND status='Active'
+          AND (notes_text LIKE ? OR (invoice_id=? AND credit_paisa=? AND created_at_ms=?))
+        ORDER BY sequence ASC LIMIT 1
+      `)
+      .bind(`[${returnId}]%`, batch.invoice_id, oldTotalPaisa, batch.created_at_ms)
+      .first<ReturnsEditsRow>();
+    if (oldLed?.entry_id) {
+      const ledCusId = String(oldLed.customer_id || newCustomerId);
+      const oldNetDue = await readCustomerDerivedNetDuePaisa(auth.db, ledCusId);
+      const newCreditDelta = newRefundMethod === 'Store Credit' && ledCusId === newCustomerId ? newTotalPaisa : 0;
+      const projectedDue = oldNetDue + Number(oldLed.credit_paisa || 0) - newCreditDelta;
+      if (projectedDue > Math.max(0, oldNetDue)) {
+        customerDueShortfallPaisa = projectedDue - Math.max(0, oldNetDue);
+      }
+      stmts.push(
+        auth.db
+          .prepare(`UPDATE owner_customer_ledger SET status='Cancelled' WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${logGuard}`)
+          .bind(oldLed.entry_id, ...auth.bindings, logId),
+      );
+    }
+  }
+
+  if (oldRefundMethod === 'Cash' && newRefundMethod === 'Cash' && hasCashBook) {
+    const cashDelta = newTotalPaisa - oldTotalPaisa;
+    if (cashDelta !== 0) {
+      const cId = nextOwnerRecordId('CSH-ED-', now);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${logGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+          .bind(
+            cId,
+            today,
+            cashDelta > 0 ? 'Sales Return Batch' : 'Return Reversal',
+            returnId,
+            cashDelta > 0 ? cashDelta : 0,
+            cashDelta < 0 ? -cashDelta : 0,
+            'Sales return edit ' + returnId,
+            reason,
+            actorId,
+            now,
+            ...auth.bindings,
+            logId,
+          ),
+      );
+    }
+  } else {
+    if (oldRefundMethod === 'Cash' && oldTotalPaisa > 0 && hasCashBook) {
+      const cRev = nextOwnerRecordId('CSH-ER-', now);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Return Reversal', ?, 0, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${logGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+          .bind(cRev, today, returnId, oldTotalPaisa, 'Sales return edit reversal ' + returnId, reason, actorId, now, ...auth.bindings, logId),
+      );
+    }
+    if (oldRefundMethod === 'Bank' && oldTotalPaisa > 0 && hasBankBook) {
+      const origBank = await auth.db
+        .prepare("SELECT entry_id, bank_account_id FROM owner_bank_book WHERE reference_text=? AND entry_type='Sales Return Batch' AND is_reversed=0 LIMIT 1")
+        .bind(returnId)
+        .first<ReturnsEditsRow>();
+      if (origBank?.entry_id) {
+        const revId = nextOwnerRecordId('BKE-ER-', now);
+        stmts.push(
+          auth.db
+            .prepare(`UPDATE owner_bank_book SET is_reversed=1 WHERE entry_id=? AND is_reversed=0 AND ${auth.sql} AND ${logGuard}`)
+            .bind(origBank.entry_id, ...auth.bindings, logId),
+          auth.db
+            .prepare(`
+              INSERT INTO owner_bank_book(
+                entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+                reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms
+              )
+              SELECT ?, ?, ?, 'Return Reversal', 0, ?, ?, ?, ?, ?, ?, ?
+              WHERE ${auth.sql} AND ${logGuard}
+            `)
+            .bind(revId, origBank.bank_account_id, today, oldTotalPaisa, returnId, 'Sales return edit reversal ' + returnId, reason, origBank.entry_id, actorId, now, ...auth.bindings, logId),
+          auth.db
+            .prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)`)
+            .bind(oldTotalPaisa, origBank.bank_account_id, ...auth.bindings, revId),
+        );
+      }
+    }
+    if (newRefundMethod === 'Cash' && newTotalPaisa > 0 && hasCashBook) {
+      const cNew = nextOwnerRecordId('CSH-EN-', now + 1);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Sales Return Batch', ?, ?, 0, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${logGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+          .bind(cNew, today, returnId, newTotalPaisa, 'Sales return edit ' + returnId, reason, actorId, now, ...auth.bindings, logId),
+      );
+    } else if (newRefundMethod === 'Bank' && newTotalPaisa > 0 && hasBankBook) {
+      const bNew = nextOwnerRecordId('BKE-EN-', now + 1);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_bank_book(
+              entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+              reference_text, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, ?, ?, 'Sales Return Batch', ?, 0, ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${logGuard}
+          `)
+          .bind(bNew, newBankAccountId, today, newTotalPaisa, returnId, 'Sales return edit ' + returnId, reason, actorId, now, ...auth.bindings, logId),
+        auth.db
+          .prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa - ? WHERE account_id=? AND status='Active' AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)`)
+          .bind(newTotalPaisa, newBankAccountId, ...auth.bindings, bNew),
+      );
+    }
+  }
+
+  if (newRefundMethod === 'Store Credit' && newCustomerId && hasCustomerLedger) {
+    const newLedId = nextOwnerRecordId('CRT-ED-', now);
+    stmts.push(
+      auth.db
+        .prepare(`
+          INSERT INTO owner_customer_ledger(
+            entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+            status, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Return', 0, ?, 0, 'Store Credit', '', ?, ?, 'Active', ?, ?
+          WHERE ${auth.sql} AND ${logGuard}
+        `)
+        .bind(newLedId, newCustomerId, today, newTotalPaisa, String(batch.invoice_id || ''), `[${returnId}] ${reason}`, actorId, now, ...auth.bindings, logId),
+    );
+  }
+
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+  let results;
+  try {
+    results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+      return { status: 'insufficient-drawer', message: 'Insufficient cash in active Cash Session drawer for return edit.' };
+    }
+    if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+      return { status: 'session-required', message: 'Start Day before editing a Cash sales return.' };
+    }
+    throw err;
+  }
+  if (results.some((r) => r?.success !== true)) throw new Error('Sales return update unavailable');
+  if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (!results[0]?.results?.length) {
+    return { status: 'conflict', message: 'Return batch version changed, exceeds returnable quantity, invalid bank/customer, or cash session closed.' };
+  }
+  return {
+    status: 'updated',
+    returnId,
+    logId,
+    version: nextVersion,
+    totalAmount: newTotalPaisa / 100,
+    oversoldShortfalls: revPlan.oversoldShortfalls,
+    customerDueShortfall: customerDueShortfallPaisa / 100,
+  };
 }
 
 export async function deleteOwnerSalesReturn(
@@ -1889,6 +3584,10 @@ export async function deleteOwnerSalesReturn(
   if (!cleanReason) return { status: 'invalid', message: 'Deletion reason is required.' };
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preAuthDel] = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if (preAuthDel?.results?.[0]?.allowed !== 1) return { status: 'denied' };
   const now = Date.now();
   const logId = nextOwnerRecordId('LOG-DEL-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
@@ -1900,10 +3599,13 @@ export async function deleteOwnerSalesReturn(
     return { status: 'conflict', message: 'Immutable MVP sales return receipts cannot be deleted.' };
   }
 
-  const batch = await auth.db.prepare(`
-    SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, status, created_at_ms
-    FROM owner_return_batches WHERE batch_id=? LIMIT 1
-  `).bind(returnId).first();
+  const batch = await auth.db
+    .prepare(`
+      SELECT batch_id, invoice_id, return_date, refund_method, total_paisa, items_json, status, created_at_ms
+      FROM owner_return_batches WHERE batch_id=? LIMIT 1
+    `)
+    .bind(returnId)
+    .first<ReturnsEditsRow>();
   if (!batch) {
     const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
@@ -1915,7 +3617,7 @@ export async function deleteOwnerSalesReturn(
     return { status: 'conflict', message: 'Sales return batch was already deleted.' };
   }
 
-  const parsedItems = [];
+  const parsedItems: { productId: string; qtyMicro: number; restock: boolean }[] = [];
   let itemsValid = true;
   try {
     const raw = JSON.parse(String(batch.items_json || '[]'));
@@ -1929,271 +3631,312 @@ export async function deleteOwnerSalesReturn(
           itemsValid = false;
           break;
         }
-        parsedItems.push({ productId, qtyMicro });
+        const restock = it?.restock !== false && (!it?.vendorReturnMode || it.vendorReturnMode === 'own_shop');
+        const targetId = typeof it?.bundleComponentId === 'string' && PRODUCT_ID.test(it.bundleComponentId)
+          ? it.bundleComponentId
+          : productId;
+        parsedItems.push({ productId: targetId, qtyMicro, restock });
       }
     }
-  } catch { itemsValid = false; }
+  } catch {
+    itemsValid = false;
+  }
   if (!itemsValid) {
     const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Corrupt or empty return batch items; stock reversal aborted.' };
   }
 
+  const hasBatchExt = await hasTable(auth.db, 'owner_return_batch_extensions');
+  const hasLineExt = await hasTable(auth.db, 'owner_return_line_extensions');
+  const hasVendorRepl = await hasTable(auth.db, 'owner_vendor_replacements');
+  const hasVendors = await hasTable(auth.db, 'owner_vendors');
+  const hasSerials = await hasTable(auth.db, 'owner_product_serials');
+  const hasReturnRestorations = await hasTable(auth.db, 'owner_return_lot_restorations');
+
+  const batchExt = hasBatchExt
+    ? await auth.db
+        .prepare('SELECT customer_id, settlement_mode, due_reduced_paisa, excess_refund_paisa FROM owner_return_batch_extensions WHERE batch_id=? LIMIT 1')
+        .bind(returnId)
+        .first<ReturnsEditsRow>()
+    : null;
+  const lineExts = hasLineExt
+    ? (
+        await auth.db
+          .prepare("SELECT product_id, bundle_component_id, restock_flag, vendor_id, vendor_return_mode, returned_serials_json, unit_cost_paisa, qty_micro, invoice_id FROM owner_return_line_extensions WHERE batch_id=? AND status='Active'")
+          .bind(returnId)
+          .all<ReturnsEditsRow>()
+      )?.results || []
+    : [];
+
   const totalPaisa = Number(batch.total_paisa || 0);
+  const dueReducedPaisa = Number(batchExt?.due_reduced_paisa || 0);
+  const isDueFirst = String(batchExt?.settlement_mode || '') === 'due_first';
   const isCash = batch.refund_method === 'Cash';
   const isBank = batch.refund_method === 'Bank';
   const isStoreCredit = batch.refund_method === 'Store Credit';
-  const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
-  const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-  if (isCash && requireCashSession && totalPaisa > 0 && !hasCashBook) {
+  const cashToReversePaisa = isCash ? (isDueFirst ? Number(batchExt?.excess_refund_paisa || 0) : totalPaisa) : 0;
+  const bankToReversePaisa = isBank ? (isDueFirst ? Number(batchExt?.excess_refund_paisa || 0) : totalPaisa) : 0;
+
+  const requireCashSession = cashToReversePaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+  const hasCashBook = cashToReversePaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+  if (cashToReversePaisa > 0 && requireCashSession && !hasCashBook) {
     const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Cash Book table is required to reverse a Cash sales return.' };
   }
-  const hasCustomerLedger = isStoreCredit ? await hasTable(auth.db, 'owner_customer_ledger') : false;
+  const hasCustomerLedger = (isStoreCredit || dueReducedPaisa > 0) ? await hasTable(auth.db, 'owner_customer_ledger') : false;
   if (isStoreCredit && totalPaisa > 0 && !hasCustomerLedger) {
     const allowedRow = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first();
     if (allowedRow?.allowed !== 1) return { status: 'denied' };
     return { status: 'conflict', message: 'Customer Ledger table is required to reverse a Store Credit return.' };
   }
-  const origBank = isBank && await hasTable(auth.db, 'owner_bank_book')
-    ? await auth.db.prepare(`
-        SELECT entry_id, bank_account_id FROM owner_bank_book
-        WHERE reference_text=? AND entry_type='Sales Return Batch' AND is_reversed=0 LIMIT 1
-      `).bind(returnId).first()
-    : null;
-  const hasV2Lots = await hasTable(auth.db, 'owner_v2_stock_lots');
-  const hasV1Lots = await hasTable(auth.db, 'owner_mvp_stock_lots');
-  const hasReturnRestorations = await hasTable(auth.db, 'owner_return_lot_restorations');
-  const hasSaleLotDraws = await hasTable(auth.db, 'owner_v2_sale_lot_draws');
+  const origBank =
+    bankToReversePaisa > 0 && (await hasTable(auth.db, 'owner_bank_book'))
+      ? await auth.db
+          .prepare("SELECT entry_id, bank_account_id FROM owner_bank_book WHERE reference_text=? AND entry_type='Sales Return Batch' AND is_reversed=0 LIMIT 1")
+          .bind(returnId)
+          .first<ReturnsEditsRow>()
+      : null;
+
   const exactRestorations = hasReturnRestorations
-    ? (await auth.db.prepare(`
-        SELECT sequence, sale_draw_sequence, lot_origin, lot_sequence, qty_micro
-        FROM owner_return_lot_restorations
-        WHERE batch_id=? AND status='Active'
-        ORDER BY sequence ASC
-      `).bind(returnId).all())?.results || []
+    ? (
+        await auth.db
+          .prepare("SELECT sequence, sale_draw_sequence, product_id, lot_origin, lot_sequence, qty_micro FROM owner_return_lot_restorations WHERE batch_id=? AND status='Active' ORDER BY sequence ASC")
+          .bind(returnId)
+          .all<ReturnsEditsRow>()
+      )?.results || []
     : [];
 
-  const stockByProduct = new Map();
+  const stockByProduct = new Map<string, number>();
   for (const it of parsedItems) {
+    if (!it.restock) continue;
     stockByProduct.set(it.productId, (stockByProduct.get(it.productId) || 0) + it.qtyMicro);
   }
 
+  // S15: Do NOT hard-block return deletion when stock was resold; FIFO spillover -> OVERSOLD shortfall preserves conservation!
   const updConds = [`batch_id=?`, `status='Active'`];
-  const updBinds = [returnId];
-  for (const [productId, qtyMicro] of stockByProduct.entries()) {
-    updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_product_stock s WHERE s.product_id=? AND s.quantity_micro >= ?)`);
-    updBinds.push(productId, qtyMicro);
-  }
-  if (isCash && requireCashSession) {
+  const updBinds: unknown[] = [returnId];
+  if (cashToReversePaisa > 0 && requireCashSession) {
     updConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   }
   updConds.push(auth.sql);
   updBinds.push(...auth.bindings);
 
+  const logGuard = `EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)`;
   const stmts = [
-    auth.db.prepare(`
-      UPDATE owner_return_batches SET status='Deleted'
-      WHERE ${updConds.join(' AND ')}
-      RETURNING batch_id
-    `).bind(...updBinds),
-    auth.db.prepare(`
-      INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
-      SELECT ?, 'SalesReturn', ?, 'DELETED', ?, '{}', ?, ?
-      WHERE ${auth.sql}
-        AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Deleted')
-        AND NOT EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE entity_type='SalesReturn' AND entity_id=? AND action='DELETED')
-      RETURNING log_id
-    `).bind(logId, returnId, cleanReason, actorId, now, ...auth.bindings, returnId, returnId),
+    auth.db
+      .prepare(`
+        UPDATE owner_return_batches SET status='Deleted'
+        WHERE ${updConds.join(' AND ')}
+        RETURNING batch_id
+      `)
+      .bind(...updBinds),
+    auth.db
+      .prepare(`
+        INSERT INTO owner_transaction_edit_log(log_id, entity_type, entity_id, action, reason_text, payload_json, actor_id, created_at_ms)
+        SELECT ?, 'SalesReturn', ?, 'DELETED', ?, '{}', ?, ?
+        WHERE ${auth.sql}
+          AND EXISTS(SELECT 1 FROM owner_return_batches WHERE batch_id=? AND status='Deleted')
+          AND NOT EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE entity_type='SalesReturn' AND entity_id=? AND action='DELETED')
+        RETURNING log_id
+      `)
+      .bind(logId, returnId, cleanReason, actorId, now, ...auth.bindings, returnId, returnId),
   ];
 
-  const logGuard = `EXISTS(SELECT 1 FROM owner_transaction_edit_log WHERE log_id=?)`;
-  for (const [productId, qtyMicro] of stockByProduct.entries()) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_mvp_product_stock
-        SET quantity_micro = quantity_micro - ?
-        WHERE product_id=? AND quantity_micro >= ? AND ${auth.sql} AND ${logGuard}
-      `).bind(qtyMicro, productId, qtyMicro, ...auth.bindings, logId)
-    );
-  }
+  // S15 Stock & FIFO Lot reversal with spillover -> OVERSOLD shortfall
+  const revPlan = await buildShortfallSafeStockReversalStmts(auth, {
+    batchId: returnId,
+    deductByProduct: stockByProduct,
+    exactRestorations,
+    guardSql: logGuard,
+    guardBinds: [logId],
+    actorId,
+    reason: cleanReason,
+    now,
+    markRestorationsDeleted: true,
+  });
+  stmts.push(...revPlan.stmts);
 
-  // Deduct restored FIFO stock lots symmetrically on sales return delete:
-  // Prefer exact `owner_return_lot_restorations` rows when present, else FIFO fallback for legacy pre-0039 batches.
-  if (exactRestorations.length > 0) {
+  // Mark line extensions deleted, reverse serials & vendor adjustments
+  if (hasLineExt && lineExts.length > 0) {
     stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_return_lot_restorations
-        SET status='Deleted'
-        WHERE batch_id=? AND status='Active' AND ${auth.sql} AND ${logGuard}
-      `).bind(returnId, ...auth.bindings, logId)
+      auth.db
+        .prepare(`UPDATE owner_return_line_extensions SET status='Deleted' WHERE batch_id=? AND status='Active' AND ${auth.sql} AND ${logGuard}`)
+        .bind(returnId, ...auth.bindings, logId),
     );
-    for (const r of exactRestorations) {
-      const deductMicro = Number(r.qty_micro || 0);
-      if (deductMicro <= 0) continue;
-      if (r.lot_origin === 'v2' && hasV2Lots) {
-        stmts.push(
-          auth.db.prepare(`
-            UPDATE owner_v2_stock_lots
-            SET qty_micro = MAX(0, qty_micro - ?)
-            WHERE sequence=? AND status='Active' AND ${auth.sql} AND ${logGuard}
-          `).bind(deductMicro, r.lot_sequence, ...auth.bindings, logId)
-        );
-      } else if (r.lot_origin === 'v1' && hasV1Lots) {
-        stmts.push(
-          auth.db.prepare(`
-            UPDATE owner_mvp_stock_lots
-            SET qty_micro = MAX(0, qty_micro - ?)
-            WHERE sequence=? AND ${auth.sql} AND ${logGuard}
-          `).bind(deductMicro, r.lot_sequence, ...auth.bindings, logId)
-        );
+    for (const l of lineExts) {
+      if (hasSerials) {
+        try {
+          const sers = JSON.parse(String(l.returned_serials_json || '[]'));
+          if (Array.isArray(sers)) {
+            for (const ser of sers) {
+              stmts.push(
+                auth.db
+                  .prepare(`
+                    UPDATE owner_product_serials
+                    SET status='Sold', sale_invoice_id=?, actor_id=?, updated_at_ms=?
+                    WHERE serial_number=? AND status IN ('In Stock','Defective') AND ${auth.sql} AND ${logGuard}
+                  `)
+                  .bind(String(l.invoice_id || batch.invoice_id || ''), actorId, now, String(ser), ...auth.bindings, logId),
+              );
+            }
+          }
+        } catch { /* ignore */ }
       }
-      if (hasSaleLotDraws && Number(r.sale_draw_sequence || 0) > 0) {
+      const mode = String(l.vendor_return_mode || 'own_shop');
+      const vId = String(l.vendor_id || '');
+      const vCostPaisa = Number((BigInt(Number(l.qty_micro || 0)) * BigInt(Number(l.unit_cost_paisa || 0)) + 500_000n) / 1_000_000n);
+      if (vId && hasVendors && mode === 'vendor_due_reduce' && vCostPaisa > 0) {
         stmts.push(
-          auth.db.prepare(`
-            UPDATE owner_v2_sale_lot_draws
-            SET returned_micro = MAX(0, returned_micro - ?)
-            WHERE sequence=? AND ${auth.sql} AND ${logGuard}
-          `).bind(deductMicro, r.sale_draw_sequence, ...auth.bindings, logId)
+          auth.db
+            .prepare(`UPDATE owner_vendors SET payable_paisa = payable_paisa + ? WHERE vendor_id=? AND ${auth.sql} AND ${logGuard}`)
+            .bind(vCostPaisa, vId, ...auth.bindings, logId),
+        );
+      } else if (vId && hasVendors && mode === 'vendor_receivable' && vCostPaisa > 0) {
+        stmts.push(
+          auth.db
+            .prepare(`UPDATE owner_vendors SET receivable_paisa = MAX(0, receivable_paisa - ?) WHERE vendor_id=? AND ${auth.sql} AND ${logGuard}`)
+            .bind(vCostPaisa, vId, ...auth.bindings, logId),
         );
       }
     }
-  } else if (hasV2Lots || hasV1Lots) {
-    for (const [productId, qtyMicro] of stockByProduct.entries()) {
-      const lots: (ReturnsEditsRow & { readonly origin: 'v1' | 'v2' })[] = [];
-      if (hasV1Lots) {
-        const v1Res = await auth.db.prepare(`
-          SELECT sequence, qty_micro, purchased_on
-          FROM owner_mvp_stock_lots
-          WHERE product_id=? AND qty_micro > 0
-          ORDER BY purchased_on ASC, sequence ASC LIMIT 50
-        `).bind(productId).all();
-        for (const r of v1Res?.results || []) lots.push({ ...r, origin: 'v1' });
-      }
-      if (hasV2Lots) {
-        const v2Res = await auth.db.prepare(`
-          SELECT sequence, qty_micro, purchased_on
-          FROM owner_v2_stock_lots
-          WHERE product_id=? AND status='Active' AND qty_micro > 0
-          ORDER BY purchased_on ASC, sequence ASC LIMIT 50
-        `).bind(productId).all();
-        for (const r of v2Res?.results || []) lots.push({ ...r, origin: 'v2' });
-      }
-      lots.sort((a, b) => {
-        const d = String(a.purchased_on || '').localeCompare(String(b.purchased_on || ''));
-        if (d !== 0) return d;
-        if (a.origin !== b.origin) return a.origin === 'v1' ? -1 : 1;
-        return Number(a.sequence || 0) - Number(b.sequence || 0);
-      });
-      let remaining = qtyMicro;
-      for (const lot of lots) {
-        if (remaining <= 0) break;
-        const take = Math.min(remaining, Number(lot.qty_micro || 0));
-        if (take <= 0) continue;
-        remaining -= take;
-        if (lot.origin === 'v2') {
-          stmts.push(
-            auth.db.prepare(`
-              UPDATE owner_v2_stock_lots
-              SET qty_micro = MAX(0, qty_micro - ?)
-              WHERE sequence=? AND status='Active' AND ${auth.sql} AND ${logGuard}
-            `).bind(take, lot.sequence, ...auth.bindings, logId)
-          );
-        } else {
-          stmts.push(
-            auth.db.prepare(`
-              UPDATE owner_mvp_stock_lots
-              SET qty_micro = MAX(0, qty_micro - ?)
-              WHERE sequence=? AND ${auth.sql} AND ${logGuard}
-            `).bind(take, lot.sequence, ...auth.bindings, logId)
-          );
-        }
-      }
-    }
+  }
+  if (hasVendorRepl) {
+    stmts.push(
+      auth.db
+        .prepare(`UPDATE owner_vendor_replacements SET status='VOIDED', updated_at_ms=? WHERE return_id=? AND status='OPEN' AND ${auth.sql} AND ${logGuard}`)
+        .bind(now, returnId, ...auth.bindings, logId),
+    );
   }
 
-  if (isCash && totalPaisa > 0 && hasCashBook) {
+  // Reverse due-first reduction on V2 sale
+  if (dueReducedPaisa > 0 && batch.invoice_id && batch.invoice_id !== 'MULTI') {
+    stmts.push(
+      auth.db
+        .prepare(`UPDATE owner_v2_sales SET due_paisa = due_paisa + ?, updated_at_ms=? WHERE invoice_id=? AND status='Posted' AND ${auth.sql} AND ${logGuard}`)
+        .bind(dueReducedPaisa, now, batch.invoice_id, ...auth.bindings, logId),
+    );
+  }
+
+  if (cashToReversePaisa > 0 && hasCashBook) {
     const cashEntryId = nextOwnerRecordId('CSH-', now);
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_cash_book(
-          entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
-          debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
-        )
-        SELECT ?, NULL, s.sequence, ?, 'Return Reversal', ?, 0, ?, ?, ?, ?, ?
-        FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${auth.sql} AND ${logGuard}
-        ORDER BY s.sequence DESC LIMIT 1
-      `).bind(cashEntryId, today, returnId, totalPaisa, 'Sales return delete ' + returnId, cleanReason, actorId, now, ...auth.bindings, logId)
+      auth.db
+        .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Return Reversal', ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${logGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+        .bind(cashEntryId, today, returnId, cashToReversePaisa, 'Sales return delete ' + returnId, cleanReason, actorId, now, ...auth.bindings, logId),
     );
-  } else if (origBank && totalPaisa > 0) {
+  } else if (origBank && bankToReversePaisa > 0) {
     const revId = nextOwnerRecordId('BKE-REV-', now);
     stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_bank_book SET is_reversed=1
-        WHERE entry_id=? AND is_reversed=0 AND ${auth.sql} AND ${logGuard}
-      `).bind(origBank.entry_id, ...auth.bindings, logId),
-      auth.db.prepare(`
-        INSERT INTO owner_bank_book(
-          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
-          reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms
-        )
-        SELECT ?, ?, ?, 'Return Reversal', 0, ?, ?, ?, ?, ?, ?, ?
-        WHERE ${auth.sql} AND ${logGuard}
-      `).bind(revId, origBank.bank_account_id, today, totalPaisa, returnId, 'Sales return delete ' + returnId, cleanReason, origBank.entry_id, actorId, now, ...auth.bindings, logId),
-      auth.db.prepare(`
-        UPDATE owner_bank_accounts
-        SET current_balance_paisa = current_balance_paisa + ?
-        WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-      `).bind(totalPaisa, origBank.bank_account_id, ...auth.bindings, revId)
+      auth.db
+        .prepare(`
+          UPDATE owner_bank_book SET is_reversed=1
+          WHERE entry_id=? AND is_reversed=0 AND ${auth.sql} AND ${logGuard}
+        `)
+        .bind(origBank.entry_id, ...auth.bindings, logId),
+      auth.db
+        .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, reversal_of, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Return Reversal', 0, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${logGuard}
+        `)
+        .bind(revId, origBank.bank_account_id, today, bankToReversePaisa, returnId, 'Sales return delete ' + returnId, cleanReason, origBank.entry_id, actorId, now, ...auth.bindings, logId),
+      auth.db
+        .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+        .bind(bankToReversePaisa, origBank.bank_account_id, ...auth.bindings, revId),
     );
-  } else if (isStoreCredit && totalPaisa > 0) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_customer_ledger
-        SET status='Cancelled'
-        WHERE entry_id = (
-          SELECT entry_id FROM owner_customer_ledger
-          WHERE entry_type='Return' AND payment_method='Store Credit'
-            AND invoice_id=? AND credit_paisa=? AND status='Active'
-            AND (notes_text LIKE ? OR created_at_ms=?)
-          ORDER BY sequence ASC LIMIT 1
-        ) AND status='Active' AND ${auth.sql} AND ${logGuard}
-      `).bind(batch.invoice_id, totalPaisa, `[${returnId}]%`, batch.created_at_ms, ...auth.bindings, logId)
-    );
+  }
+
+  // S15: Cancel Store Credit / Due-reduction Return ledger row and compute spent Store Credit -> Customer Due shortfall
+  let customerDueShortfallPaisa = 0;
+  if ((isStoreCredit || dueReducedPaisa > 0) && hasCustomerLedger) {
+    const ledRow = await auth.db
+      .prepare(`
+        SELECT entry_id, customer_id, credit_paisa
+        FROM owner_customer_ledger
+        WHERE entry_type='Return' AND status='Active'
+          AND (notes_text LIKE ? OR (payment_method='Store Credit' AND invoice_id=? AND credit_paisa=? AND created_at_ms=?))
+        ORDER BY sequence ASC LIMIT 1
+      `)
+      .bind(`[${returnId}]%`, batch.invoice_id, totalPaisa, batch.created_at_ms)
+      .first<ReturnsEditsRow>();
+    if (ledRow?.entry_id) {
+      if (isStoreCredit && ledRow.customer_id) {
+        const oldNetDue = await readCustomerDerivedNetDuePaisa(auth.db, String(ledRow.customer_id));
+        const newNetDue = oldNetDue + Number(ledRow.credit_paisa || 0);
+        if (newNetDue > Math.max(0, oldNetDue)) {
+          customerDueShortfallPaisa = newNetDue - Math.max(0, oldNetDue);
+        }
+      }
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_customer_ledger
+            SET status='Cancelled'
+            WHERE entry_id=? AND status='Active' AND ${auth.sql} AND ${logGuard}
+          `)
+          .bind(ledRow.entry_id, ...auth.bindings, logId),
+      );
+    }
   }
 
   if (await hasTable(auth.db, 'owner_delete_log')) {
     const delId = nextOwnerRecordId('DEL-', now);
     stmts.push(
-      auth.db.prepare(`
-        INSERT INTO owner_delete_log(
-          delete_id, module_key, record_id, record_date, amount_paisa, display_name,
-          reason_text, snapshot_json, actor_id, created_at_ms
-        )
-        SELECT ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE ${auth.sql} AND ${logGuard}
-      `).bind(delId, returnId, batch.return_date || today, totalPaisa, batch.invoice_id || returnId, cleanReason, JSON.stringify(batch), actorId, now, ...auth.bindings, logId)
+      auth.db
+        .prepare(`
+          INSERT INTO owner_delete_log(
+            delete_id, module_key, record_id, record_date, amount_paisa, display_name,
+            reason_text, snapshot_json, actor_id, created_at_ms
+          )
+          SELECT ?, 'sales_return', ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${logGuard}
+        `)
+        .bind(delId, returnId, batch.return_date || today, totalPaisa, batch.invoice_id || returnId, cleanReason, JSON.stringify(batch), actorId, now, ...auth.bindings, logId),
     );
   }
 
   stmts.push(
-    auth.db.prepare(`
-      SELECT ${auth.sql} AS allowed,
-        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
-    `).bind(...auth.bindings)
+    auth.db
+      .prepare(`
+        SELECT ${auth.sql} AS allowed,
+          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
+      `)
+      .bind(...auth.bindings),
   );
 
   const results = await auth.db.batch<D1QueryResultLike<ReturnsEditsRow>>(stmts);
-  if (results.some(r => r?.success !== true)) throw new Error('Sales return delete unavailable');
+  if (results.some((r) => r?.success !== true)) throw new Error('Sales return delete unavailable');
   const gateRow = results[results.length - 1]?.results?.[0];
   if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    if (isCash && requireCashSession && gateRow.session_ok === 0) {
+    if (cashToReversePaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
       return { status: 'session-required', message: 'Start Day before deleting a Cash sales return.' };
     }
-    return { status: 'conflict', message: 'Insufficient stock to reverse return or batch already deleted.' };
+    return { status: 'conflict', message: 'Sales return batch could not be deleted or was already deleted.' };
   }
-  return { status: 'deleted', returnId, logId };
+  return {
+    status: 'deleted',
+    returnId,
+    logId,
+    oversoldShortfalls: revPlan.oversoldShortfalls,
+    customerDueShortfall: customerDueShortfallPaisa / 100,
+  };
 }
