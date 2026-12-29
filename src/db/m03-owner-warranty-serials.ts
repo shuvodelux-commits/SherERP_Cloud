@@ -72,7 +72,7 @@ export interface WarrantyWriteOptions {
 }
 
 export interface WarrantyWriteOutcome {
-  readonly status: 'created' | 'updated' | 'invalid' | 'customer-required' | 'denied' | 'not-found' | 'conflict' | 'unavailable';
+  readonly status: 'created' | 'updated' | 'replayed' | 'invalid' | 'customer-required' | 'denied' | 'not-found' | 'conflict' | 'unavailable';
   readonly message?: string;
   readonly caseId?: string;
   readonly caseStatus?: string;
@@ -614,6 +614,12 @@ export async function updateOwnerWarrantyCaseStatus(
 
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
+    return { status: 'denied' };
+  }
 
   const existing = await auth.db
     .prepare(
@@ -622,13 +628,7 @@ export async function updateOwnerWarrantyCaseStatus(
     .bind(caseId)
     .first<ExistingWarrantyCaseRow>();
   if (!existing) {
-    const gate = await auth.db
-      .prepare(`SELECT ${auth.sql} AS allowed`)
-      .bind(...auth.bindings)
-      .first<AllowedGateRow>();
-    return gate?.allowed === 1
-      ? { status: 'not-found', message: 'Warranty case not found.' }
-      : { status: 'denied' };
+    return { status: 'not-found', message: 'Warranty case not found.' };
   }
 
   const operationId = clean(rec.operationId ?? '', 64);
@@ -636,6 +636,35 @@ export async function updateOwnerWarrantyCaseStatus(
     return { status: 'invalid', message: 'Invalid operationId.' };
   }
   const effectiveRoute = route ?? existing.route;
+
+  const hasTableFn = async (tbl: string): Promise<boolean> => {
+    const r = await auth.db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .bind(tbl)
+      .first<{ readonly ok?: number }>()
+      .catch(() => null);
+    return r?.ok === 1;
+  };
+  const hasWarrantyReplTable = await hasTableFn('owner_warranty_replacements');
+
+  // F-01: Idempotent operationId replay for warranty replacement deliveries
+  if (operationId && hasWarrantyReplTable) {
+    const prevRepl = await auth.db
+      .prepare('SELECT case_id, cogs_paisa FROM owner_warranty_replacements WHERE operation_id = ? LIMIT 1')
+      .bind(operationId)
+      .first<{ readonly case_id?: string; readonly cogs_paisa?: number }>();
+    if (prevRepl?.case_id) {
+      const cogs = Number(prevRepl.cogs_paisa || 0);
+      return {
+        status: 'replayed',
+        caseId: String(prevRepl.case_id),
+        caseStatus: existing.status,
+        replacementCogsPaisa: cogs,
+        cogsPaisa: cogs,
+      };
+    }
+  }
+
   const isDirectReplacementDelivery =
     nextStatus === 'Delivered' &&
     effectiveRoute === 'Direct Replacement' &&
@@ -645,19 +674,9 @@ export async function updateOwnerWarrantyCaseStatus(
   // Rule S20: Resolve 1 FIFO unit for Direct Replacement at ৳0 revenue + exact FIFO COGS
   let replacementCogsPaisa = 0;
   let chosenLot: { readonly origin: 'v1' | 'v2' | 'fallback'; readonly sequence: number; readonly unitCostPaisa: number } | null = null;
-  let hasWarrantyReplTable = false;
   let hasStockTable = false;
 
   if (isDirectReplacementDelivery && existing.product_id) {
-    const hasTableFn = async (tbl: string): Promise<boolean> => {
-      const r = await auth.db
-        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-        .bind(tbl)
-        .first<{ readonly ok?: number }>()
-        .catch(() => null);
-      return r?.ok === 1;
-    };
-    hasWarrantyReplTable = await hasTableFn('owner_warranty_replacements');
     hasStockTable = await hasTableFn('owner_mvp_product_stock');
     const hasV1Lots = await hasTableFn('owner_mvp_stock_lots');
     const hasV2Lots = await hasTableFn('owner_v2_stock_lots');
@@ -708,6 +727,29 @@ export async function updateOwnerWarrantyCaseStatus(
     'EXISTS(SELECT 1 FROM owner_warranty_cases WHERE case_id = ? AND status = ? AND updated_at_ms = ?)';
   const updGuardBinds = [caseId, nextStatus, effectiveNowMs];
 
+  // F-01: Airtight SQL CAS on Direct Replacement delivery (blocks concurrent double-delivery & lot overdraw)
+  const replCasConds: string[] = [];
+  const replCasBinds: unknown[] = [];
+  if (isDirectReplacementDelivery && chosenLot) {
+    replCasConds.push("status <> 'Delivered'");
+    if (hasWarrantyReplTable) {
+      replCasConds.push('NOT EXISTS(SELECT 1 FROM owner_warranty_replacements WHERE case_id = ?)');
+      replCasBinds.push(caseId);
+    }
+    if (chosenLot.origin === 'v2') {
+      replCasConds.push(
+        "EXISTS(SELECT 1 FROM owner_v2_stock_lots WHERE sequence = ? AND status = 'Active' AND qty_micro >= 1000000)",
+      );
+      replCasBinds.push(chosenLot.sequence);
+    } else if (chosenLot.origin === 'v1') {
+      replCasConds.push(
+        'EXISTS(SELECT 1 FROM owner_mvp_stock_lots WHERE sequence = ? AND qty_micro >= 1000000)',
+      );
+      replCasBinds.push(chosenLot.sequence);
+    }
+  }
+  const replCasWhere = replCasConds.length ? `AND ${replCasConds.join(' AND ')}` : '';
+
   const stmts: D1PreparedStatementLike[] = [
     auth.db
       .prepare(`
@@ -720,7 +762,7 @@ export async function updateOwnerWarrantyCaseStatus(
           resolution_notes = CASE WHEN ? <> '' THEN ? ELSE resolution_notes END,
           actor_id = ?,
           updated_at_ms = ?
-      WHERE case_id = ? AND ${auth.sql}
+      WHERE case_id = ? ${replCasWhere} AND ${auth.sql}
       RETURNING case_id, status
     `)
       .bind(
@@ -734,6 +776,7 @@ export async function updateOwnerWarrantyCaseStatus(
         actorId,
         effectiveNowMs,
         caseId,
+        ...replCasBinds,
         ...auth.bindings,
       ),
     auth.db
@@ -754,42 +797,15 @@ export async function updateOwnerWarrantyCaseStatus(
       ),
   ];
 
-  // Atomically deduct 1 FIFO unit & record COGS on Direct Replacement delivery
+  // Atomically claim replacement row first (when table exists) then deduct 1 FIFO unit & stock
   if (isDirectReplacementDelivery && existing.product_id && chosenLot) {
-    if (chosenLot.origin === 'v2') {
-      stmts.push(
-        auth.db
-          .prepare(`
-            UPDATE owner_v2_stock_lots
-            SET qty_micro = MAX(0, qty_micro - 1000000)
-            WHERE sequence = ? AND status = 'Active' AND ${auth.sql} AND ${updGuard}
-          `)
-          .bind(chosenLot.sequence, ...auth.bindings, ...updGuardBinds),
-      );
-    } else if (chosenLot.origin === 'v1') {
-      stmts.push(
-        auth.db
-          .prepare(`
-            UPDATE owner_mvp_stock_lots
-            SET qty_micro = MAX(0, qty_micro - 1000000)
-            WHERE sequence = ? AND ${auth.sql} AND ${updGuard}
-          `)
-          .bind(chosenLot.sequence, ...auth.bindings, ...updGuardBinds),
-      );
-    }
-    if (hasStockTable) {
-      stmts.push(
-        auth.db
-          .prepare(`
-            UPDATE owner_mvp_product_stock
-            SET quantity_micro = MAX(0, quantity_micro - 1000000)
-            WHERE product_id = ? AND ${auth.sql} AND ${updGuard}
-          `)
-          .bind(existing.product_id, ...auth.bindings, ...updGuardBinds),
-      );
-    }
+    const repId = nextOwnerRecordId('WRP-', effectiveNowMs);
+    const dedGuard = hasWarrantyReplTable
+      ? 'EXISTS(SELECT 1 FROM owner_warranty_replacements WHERE replacement_id = ?)'
+      : updGuard;
+    const dedGuardBinds = hasWarrantyReplTable ? [repId] : updGuardBinds;
+
     if (hasWarrantyReplTable) {
-      const repId = nextOwnerRecordId('WRP-', effectiveNowMs);
       stmts.push(
         auth.db
           .prepare(`
@@ -817,6 +833,38 @@ export async function updateOwnerWarrantyCaseStatus(
           ),
       );
     }
+    if (chosenLot.origin === 'v2') {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_v2_stock_lots
+            SET qty_micro = MAX(0, qty_micro - 1000000)
+            WHERE sequence = ? AND status = 'Active' AND qty_micro >= 1000000 AND ${auth.sql} AND ${dedGuard}
+          `)
+          .bind(chosenLot.sequence, ...auth.bindings, ...dedGuardBinds),
+      );
+    } else if (chosenLot.origin === 'v1') {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_mvp_stock_lots
+            SET qty_micro = MAX(0, qty_micro - 1000000)
+            WHERE sequence = ? AND qty_micro >= 1000000 AND ${auth.sql} AND ${dedGuard}
+          `)
+          .bind(chosenLot.sequence, ...auth.bindings, ...dedGuardBinds),
+      );
+    }
+    if (hasStockTable) {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_mvp_product_stock
+            SET quantity_micro = MAX(0, quantity_micro - 1000000)
+            WHERE product_id = ? AND ${auth.sql} AND ${dedGuard}
+          `)
+          .bind(existing.product_id, ...auth.bindings, ...dedGuardBinds),
+      );
+    }
   }
 
   if (existing.serial_number && (nextStatus === 'Delivered' || nextStatus === 'Rejected')) {
@@ -841,11 +889,37 @@ export async function updateOwnerWarrantyCaseStatus(
   }
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
-  const results = await auth.db.batch<D1QueryResultLike>(stmts);
+  let results: readonly D1QueryResultLike[];
+  try {
+    results = await auth.db.batch<D1QueryResultLike>(stmts);
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err ?? '');
+    if (operationId && hasWarrantyReplTable && /UNIQUE constraint failed.*operation_id/i.test(errMsg)) {
+      const winner = await auth.db
+        .prepare('SELECT case_id, cogs_paisa FROM owner_warranty_replacements WHERE operation_id = ? LIMIT 1')
+        .bind(operationId)
+        .first<{ readonly case_id?: string; readonly cogs_paisa?: number }>();
+      if (winner?.case_id) {
+        const cogs = Number(winner.cogs_paisa || 0);
+        return {
+          status: 'replayed',
+          caseId: String(winner.case_id),
+          caseStatus: 'Delivered',
+          replacementCogsPaisa: cogs,
+          cogsPaisa: cogs,
+        };
+      }
+    }
+    throw err;
+  }
   if ((results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
     return { status: 'denied' };
   }
-  if (results[0]?.results?.length !== 1) return { status: 'not-found' };
+  if (results[0]?.results?.length !== 1) {
+    return isDirectReplacementDelivery
+      ? { status: 'conflict', message: 'Warranty replacement was already delivered or stock lot depleted concurrently.' }
+      : { status: 'not-found' };
+  }
   return {
     status: 'updated',
     caseId,

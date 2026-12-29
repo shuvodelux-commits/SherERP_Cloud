@@ -899,6 +899,12 @@ export async function convertOwnerQuotationToSaleV2(
   }
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preAuthConv] = await auth.db.batch<D1QueryResultLike>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if ((preAuthConv?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
+    return { status: 'denied' };
+  }
 
   const quote = await auth.db
     .prepare(`
@@ -1009,7 +1015,8 @@ export async function convertOwnerQuotationToSaleV2(
       ...(tileSnapshot ? { tileSnapshot } : {}),
     });
   }
-  const effectiveTotalPaisa = Math.max(0, effectiveSubtotalPaisa - Number(quote.discount_paisa || 0));
+  const effectiveDiscountPaisa = Math.min(Number(quote.discount_paisa || 0), effectiveSubtotalPaisa);
+  const effectiveTotalPaisa = Math.max(0, effectiveSubtotalPaisa - effectiveDiscountPaisa);
 
   // Always derive a deterministic canonical operationId per quotation so concurrent
   // conversion requests with distinct caller UUIDs coalesce onto the single V2 sale.
@@ -1025,7 +1032,7 @@ export async function convertOwnerQuotationToSaleV2(
       customerId: quote.party_id || '',
       customerName: quote.customer_name,
       customerPhone: quote.customer_phone || '',
-      discount: paisaToTk(quote.discount_paisa),
+      discount: paisaToTk(effectiveDiscountPaisa),
       paid: payloadRec.paid !== undefined ? payloadRec.paid : paisaToTk(effectiveTotalPaisa),
       paymentMethod: payloadRec.paymentMethod || 'Cash',
       payments: Array.isArray(payloadRec.payments) ? payloadRec.payments : [],

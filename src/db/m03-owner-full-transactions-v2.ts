@@ -2586,6 +2586,7 @@ export async function voidOwnerSaleV2(
 
   // Rule S04: Block Sale Void while active (unreversed) Installment receipts exist on this invoice
   const hasInstAgreements = await hasTable(auth.db, 'owner_installment_agreements');
+  const hasInstSchedules = hasInstAgreements && (await hasTable(auth.db, 'owner_installment_schedules'));
   const hasInstReceipts = hasInstAgreements && (await hasTable(auth.db, 'owner_installment_receipts'));
   if (hasInstReceipts) {
     const activeInstRcpt = await auth.db.prepare(`
@@ -2600,6 +2601,24 @@ export async function voidOwnerSaleV2(
         status: 'conflict',
         code: 'ACTIVE_INSTALLMENT_RECEIPTS',
         message: 'Reverse active installment receipts on this invoice before voiding the sale.',
+      };
+    }
+  }
+
+  // Rule S02 (F-02): Block Sale Void if a linked cheque on this invoice is already Cleared
+  const hasChequesTable = await hasTable(auth.db, 'owner_cheques');
+  if (hasChequesTable) {
+    const clearedChq = await auth.db.prepare(`
+      SELECT 1 AS ok
+      FROM owner_cheques
+      WHERE reference_text = ? AND direction = 'Received' AND status = 'Cleared'
+      LIMIT 1
+    `).bind(cleanId).first();
+    if (clearedChq?.ok === 1) {
+      return {
+        status: 'conflict',
+        code: 'CLEARED_CHEQUE_EXISTS',
+        message: 'A linked cheque on this invoice is already Cleared. Bounce/reverse the cheque before voiding the sale.',
       };
     }
   }
@@ -2722,24 +2741,18 @@ export async function voidOwnerSaleV2(
     ? `AND NOT EXISTS(SELECT 1 FROM owner_installment_agreements a JOIN owner_installment_receipts r ON r.agreement_id = a.agreement_id WHERE a.invoice_id = ? AND r.status = 'Active')`
     : '';
   const noActiveInstRcptBinds = hasInstReceipts ? [cleanId] : [];
+  const noClearedChqSql = hasChequesTable
+    ? `AND NOT EXISTS(SELECT 1 FROM owner_cheques WHERE reference_text = ? AND direction = 'Received' AND status = 'Cleared')`
+    : '';
+  const noClearedChqBinds = hasChequesTable ? [cleanId] : [];
 
   const stmts = [
     auth.db.prepare(`
       UPDATE owner_v2_sales SET status = 'Voided', updated_at_ms = ?
-      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql} ${noActiveRetSql} ${noActiveInstRcptSql}
+      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql} ${noActiveRetSql} ${noActiveInstRcptSql} ${noClearedChqSql}
       RETURNING invoice_id
-    `).bind(nowMs, sale.sequence, ...auth.bindings, ...noActiveRetBinds, ...noActiveInstRcptBinds),
+    `).bind(nowMs, sale.sequence, ...auth.bindings, ...noActiveRetBinds, ...noActiveInstRcptBinds, ...noClearedChqBinds),
   ];
-
-  if (hasInstAgreements) {
-    stmts.push(
-      auth.db.prepare(`
-        UPDATE owner_installment_agreements
-        SET status = 'Voided', updated_at_ms = ?
-        WHERE invoice_id = ? AND status <> 'Voided' AND ${auth.sql} AND ${voidGuard}
-      `).bind(nowMs, cleanId, ...auth.bindings, ...voidGuardBinds),
-    );
-  }
 
   if (hasAudit) {
     stmts.push(
@@ -2757,6 +2770,38 @@ export async function voidOwnerSaleV2(
         JSON.stringify({ invoiceId: cleanId, reason: cleanReason, preservedAdvancePaisa: postSaleCollectedPaisa }), nowMs, ...auth.bindings,
         sale.sequence, cleanId,
       ),
+    );
+  }
+
+  if (hasInstAgreements) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_installment_agreements
+        SET status = 'Voided', updated_at_ms = ?
+        WHERE invoice_id = ? AND status <> 'Voided' AND ${auth.sql} AND ${voidGuard}
+      `).bind(nowMs, cleanId, ...auth.bindings, ...voidGuardBinds),
+    );
+    if (hasInstSchedules) {
+      stmts.push(
+        auth.db.prepare(`
+          UPDATE owner_installment_schedules
+          SET status = 'Voided', updated_at_ms = ?
+          WHERE agreement_id IN (SELECT agreement_id FROM owner_installment_agreements WHERE invoice_id = ?)
+            AND status <> 'Voided' AND ${auth.sql} AND ${voidGuard}
+        `).bind(nowMs, cleanId, ...auth.bindings, ...voidGuardBinds),
+      );
+    }
+  }
+
+  // Rule S02 (F-02): Cancel any pending linked cheques on the voided sale so they cannot clear later
+  if (hasChequesTable) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_cheques
+        SET status = 'Cancelled', status_reason = ?, updated_at_ms = ?
+        WHERE reference_text = ? AND direction = 'Received' AND status IN ('Received', 'Deposited')
+          AND ${auth.sql} AND ${voidGuard}
+      `).bind(cleanReason || `Sale ${cleanId} voided`, nowMs, cleanId, ...auth.bindings, ...voidGuardBinds),
     );
   }
 

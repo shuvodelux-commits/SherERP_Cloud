@@ -23,6 +23,8 @@ interface WarrantyWriteResult {
   readonly count?: number;
   readonly serials?: unknown;
   readonly data?: unknown;
+  readonly replacementCogsPaisa?: number;
+  readonly cogsPaisa?: number;
 }
 
 export function registerOwnerWarrantyRoutes(
@@ -129,11 +131,27 @@ export function registerOwnerWarrantyRoutes(
         ownerSubject: ctx.ownerSubject,
         payload: body,
       })) as WarrantyWriteResult;
-      if (res.status === 'updated') {
-        return c.json({ success: true, data: { caseId: res.caseId, status: res.caseStatus } }, 200);
+      if (res.status === 'updated' || res.status === 'replayed') {
+        return c.json(
+          {
+            success: true,
+            data: {
+              caseId: res.caseId,
+              status: res.caseStatus,
+              ...(res.status === 'replayed' ? { replayed: true } : {}),
+              ...(res.replacementCogsPaisa !== undefined
+                ? { replacementCogsPaisa: res.replacementCogsPaisa, cogsPaisa: res.cogsPaisa ?? res.replacementCogsPaisa }
+                : {}),
+            },
+          },
+          200,
+        );
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
+      if (res.status === 'conflict') {
+        return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      }
       if (res.status === 'not-found') {
         return c.json({ success: false, message: res.message || 'Warranty case not found.' }, 404);
       }

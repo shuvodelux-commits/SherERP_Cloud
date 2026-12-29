@@ -669,6 +669,12 @@ export async function transitionOwnerChequeStatus(
 
   const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
+    return { status: 'denied' };
+  }
 
   const cheque = await auth.db
     .prepare(`
@@ -851,10 +857,14 @@ export async function transitionOwnerChequeStatus(
       ),
   );
 
-  // Rule S02: Bouncing a Received cheque linked to an Installment Receipt or V2 Sale
-  // atomically restores the unpaid Installment Schedule / V2 Invoice Due & Customer Receivable.
+  // Rule S02: Bouncing or Returning a Received cheque linked to an Installment Receipt or V2 Sale
+  // atomically restores the unpaid Installment Schedule / V2 Invoice Due & Customer Receivable
+  // (idempotent against re-deposit -> second bounce via [CHQ-BOUNCE:<id>] marker).
+  const isDishonorTarget = target === 'Bounced' || target === 'Returned';
+  const bounceTag = `[CHQ-BOUNCE:${cheque.cheque_id}]`;
+
   if (
-    target === 'Bounced' &&
+    isDishonorTarget &&
     cheque.direction === 'Received' &&
     cheque.status !== 'Bounced' &&
     cheque.status !== 'Returned'
@@ -897,7 +907,7 @@ export async function transitionOwnerChequeStatus(
             WHERE receipt_id = ? AND status = 'Active' AND ${auth.sql} AND ${transitionGuard()}
           `)
           .bind(
-            cleanReason || `Cheque #${cheque.cheque_number} bounced`,
+            cleanReason || `Cheque #${cheque.cheque_number} ${target.toLowerCase()}`,
             nowMs,
             linkedInstRcpt.receipt_id,
             ...auth.bindings,
@@ -958,8 +968,8 @@ export async function transitionOwnerChequeStatus(
             .bind(
               evtId,
               linkedInstRcpt.agreement_id,
-              JSON.stringify({ chequeId: cheque.cheque_id, receiptId: linkedInstRcpt.receipt_id, amountPaisa: rcptAmt }),
-              cleanReason || `Cheque #${cheque.cheque_number} bounced`,
+              JSON.stringify({ chequeId: cheque.cheque_id, receiptId: linkedInstRcpt.receipt_id, amountPaisa: rcptAmt, status: target }),
+              cleanReason || `Cheque #${cheque.cheque_number} ${target.toLowerCase()}`,
               actorId,
               nowMs,
               ...auth.bindings,
@@ -1015,26 +1025,32 @@ export async function transitionOwnerChequeStatus(
         .bind(cheque.reference_text)
         .first<{ readonly invoice_id?: string; readonly customer_id?: string }>();
       if (linkedSale?.invoice_id) {
+        const cusId = String(linkedSale.customer_id || cheque.party_id || '');
+        const hasCusLedger = Boolean(cusId) && (await hasTable(auth.db, 'owner_customer_ledger'));
+        const noPriorBounceSql = hasCusLedger
+          ? "AND NOT EXISTS(SELECT 1 FROM owner_customer_ledger WHERE customer_id = ? AND invoice_id = ? AND notes_text LIKE ? AND status = 'Active')"
+          : '';
+        const noPriorBounceBinds = hasCusLedger ? [cusId, linkedSale.invoice_id, `${bounceTag}%`] : [];
         stmts.push(
           auth.db
             .prepare(`
               UPDATE owner_v2_sales
               SET paid_paisa = MAX(0, paid_paisa - ?), due_paisa = due_paisa + ?, updated_at_ms = ?
-              WHERE invoice_id = ? AND status = 'Posted' AND ${auth.sql} AND ${transitionGuard()}
+              WHERE invoice_id = ? AND status = 'Posted' ${noPriorBounceSql} AND ${auth.sql} AND ${transitionGuard()}
             `)
             .bind(
               cheque.amount_paisa,
               cheque.amount_paisa,
               nowMs,
               linkedSale.invoice_id,
+              ...noPriorBounceBinds,
               ...auth.bindings,
               cheque.sequence,
               target,
               bankEntryId,
             ),
         );
-        const cusId = String(linkedSale.customer_id || cheque.party_id || '');
-        if (cusId && (await hasTable(auth.db, 'owner_customer_ledger'))) {
+        if (hasCusLedger) {
           const bounceLedId = nextOwnerRecordId('CLD-CB-', nowMs);
           stmts.push(
             auth.db
@@ -1045,7 +1061,7 @@ export async function transitionOwnerChequeStatus(
                   status, actor_id, created_at_ms
                 )
                 SELECT ?, ?, ?, 'Sale', ?, 0, 0, '', '', ?, ?, 'Active', ?, ?
-                WHERE ${auth.sql} AND ${transitionGuard()}
+                WHERE ${auth.sql} AND ${transitionGuard()} ${noPriorBounceSql}
               `)
               .bind(
                 bounceLedId,
@@ -1053,17 +1069,51 @@ export async function transitionOwnerChequeStatus(
                 today,
                 cheque.amount_paisa,
                 linkedSale.invoice_id,
-                `Cheque #${cheque.cheque_number} bounced on ${linkedSale.invoice_id}${cleanReason ? ` — ${cleanReason}` : ''}`,
+                `${bounceTag} Cheque #${cheque.cheque_number} ${target.toLowerCase()} on ${linkedSale.invoice_id}${cleanReason ? ` — ${cleanReason}` : ''}`,
                 actorId,
                 nowMs,
                 ...auth.bindings,
                 cheque.sequence,
                 target,
                 bankEntryId,
+                ...noPriorBounceBinds,
               ),
           );
         }
       }
+    }
+  }
+
+  // Rule S02 (F-02): If a previously bounced V2 Sale cheque is re-deposited and later Cleared,
+  // cancel its prior [CHQ-BOUNCE:<id>] customer debit and restore paid/due on the V2 Sale.
+  if (
+    target === 'Cleared' &&
+    cheque.direction === 'Received' &&
+    cheque.reference_text &&
+    (await hasTable(auth.db, 'owner_v2_sales')) &&
+    (await hasTable(auth.db, 'owner_customer_ledger'))
+  ) {
+    const priorBounce = await auth.db
+      .prepare("SELECT entry_id, customer_id, invoice_id FROM owner_customer_ledger WHERE invoice_id = ? AND notes_text LIKE ? AND status = 'Active' LIMIT 1")
+      .bind(cheque.reference_text, `${bounceTag}%`)
+      .first<{ readonly entry_id?: string; readonly customer_id?: string; readonly invoice_id?: string }>();
+    if (priorBounce?.entry_id && priorBounce.invoice_id) {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_customer_ledger
+            SET status = 'Cancelled'
+            WHERE entry_id = ? AND status = 'Active' AND ${auth.sql} AND ${transitionGuard()}
+          `)
+          .bind(priorBounce.entry_id, ...auth.bindings, cheque.sequence, target, bankEntryId),
+        auth.db
+          .prepare(`
+            UPDATE owner_v2_sales
+            SET paid_paisa = paid_paisa + ?, due_paisa = MAX(0, due_paisa - ?), updated_at_ms = ?
+            WHERE invoice_id = ? AND status = 'Posted' AND ${auth.sql} AND ${transitionGuard()}
+          `)
+          .bind(cheque.amount_paisa, cheque.amount_paisa, nowMs, priorBounce.invoice_id, ...auth.bindings, cheque.sequence, target, bankEntryId),
+      );
     }
   }
 
