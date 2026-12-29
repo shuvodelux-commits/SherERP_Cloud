@@ -43,6 +43,7 @@ export interface SalesReportResult {
     readonly netSales: number;
     readonly paid: number;
     readonly due: number;
+    readonly deliveryCharges?: number;
   };
   readonly byDay: SalesReportByDayRow[];
   readonly byPaymentType: SalesReportGroupRow[];
@@ -207,7 +208,8 @@ export function projectSalesReport(
     let economic = raw;
     if (field(item, 'Pricing Basis') !== 'NetAfterInvoiceDiscount') {
       const subtotal = amount(field(parent, 'Subtotal'), 'subtotal');
-      const total = amount(field(parent, 'Grand Total'), 'grand total');
+      const deliveryCharge = amount(field(parent, 'Delivery Charge'), 'delivery charge');
+      const total = Math.max(0, amount(field(parent, 'Grand Total'), 'grand total') - deliveryCharge);
       economic = raw * (subtotal > 0 ? total / subtotal : 1);
     }
     returnedByInvoice.set(id, roundMoney((returnedByInvoice.get(id) || 0) + economic));
@@ -218,17 +220,20 @@ export function projectSalesReport(
   let returned = 0;
   let paid = 0;
   let due = 0;
+  let deliveryCharges = 0;
   const byDay: Record<string, SalesReportByDayRow> = Object.create(null);
   const byPaymentType: Record<string, SalesReportGroupRow> = Object.create(null);
   const byCustomer: Record<string, SalesReportGroupRow> = Object.create(null);
   for (const sale of selected) {
     const id = String(field(sale, 'Invoice ID'));
     const day = dateOnly(field(sale, 'Date'));
-    const gross = amount(field(sale, 'Grand Total'), 'grand total');
+    const deliveryCharge = amount(field(sale, 'Delivery Charge'), 'delivery charge');
+    const gross = Math.max(0, amount(field(sale, 'Grand Total'), 'grand total') - deliveryCharge);
     const ret = returnedByInvoice.get(id) || 0;
     const net = gross - ret;
 
     grossSales = roundMoney(grossSales + gross);
+    deliveryCharges = roundMoney(deliveryCharges + deliveryCharge);
     discount = roundMoney(discount + amount(field(sale, 'Discount'), 'discount'));
     returned = roundMoney(returned + ret);
 
@@ -278,6 +283,7 @@ export function projectSalesReport(
       netSales: roundMoney(grossSales - returned),
       paid,
       due,
+      ...(deliveryCharges > 0 ? { deliveryCharges } : {}),
     },
     byDay: Object.keys(byDay)
       .sort()

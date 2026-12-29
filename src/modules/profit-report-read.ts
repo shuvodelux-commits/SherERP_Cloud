@@ -57,6 +57,8 @@ export interface ProfitReportResult {
     readonly settlementDiscountNetImpact: number;
     readonly netProfit: number;
     readonly netMarginPercent: number;
+    readonly warrantyReplacementCogs?: number;
+    readonly deliveryCharges?: number;
   };
   readonly coverage: {
     readonly invoicesInRange: number;
@@ -234,18 +236,27 @@ export function projectProfitReport(
   const vendorSourcing = loaded(snapshot, 'vendorSourcing');
   const expensesRows = loaded(snapshot, 'expenses');
   const saleBundleComponents = loaded(snapshot, 'saleBundleComponents');
+  const rawWarrantyReplacements = own(snapshot, 'warrantyReplacements');
+  const warrantyReplacements =
+    rawWarrantyReplacements === undefined || rawWarrantyReplacements === null
+      ? []
+      : loaded(snapshot, 'warrantyReplacements');
   const discount = settlement(snapshot);
   const range = normalizeReportRange(filters, today);
 
   // All supplied source rows must be loaded, canonical and finite even if
   // some lie outside this period. No Proxy/getter/Promise is consulted.
-  moneyFields(allSales, ['Subtotal', 'Grand Total', 'Discount']);
+  moneyFields(allSales, ['Subtotal', 'Grand Total', 'Discount', 'Delivery Charge']);
   moneyFields(saleItems, ['Quantity', 'Unit Price', 'Line Total']);
   moneyFields(saleReturnItems, ['Return Quantity', 'Line Total']);
   moneyFields(lotConsumptions, ['Quantity', 'Unit Cost']);
   moneyFields(vendorSourcing, ['Quantity', 'Unit Cost', 'Total Cost']);
   moneyFields(expensesRows, ['Amount']);
   moneyFields(saleBundleComponents, ['Quantity Per Set']);
+  if (warrantyReplacements.length > 0) {
+    moneyFields(warrantyReplacements, ['COGS']);
+    for (const w of warrantyReplacements) checkedDate(own(w, 'Date'));
+  }
   for (const sale of allSales) checkedDate(own(sale, 'Date'));
   for (const expense of expensesRows) checkedDate(own(expense, 'Date'));
 
@@ -266,14 +277,17 @@ export function projectProfitReport(
   const inScope = new Set<string>();
   let grossSales = 0;
   let discountTotal = 0;
+  let deliveryChargesTotal = 0;
   for (const sale of sales) {
     const id = String(own(sale, 'Invoice ID'));
     const subtotal = checkedNumber(own(sale, 'Subtotal'), 'subtotal');
-    const grand = checkedNumber(own(sale, 'Grand Total'), 'grand total');
+    const deliveryCharge = checkedNumber(own(sale, 'Delivery Charge'), 'delivery charge');
+    const grand = Math.max(0, checkedNumber(own(sale, 'Grand Total'), 'grand total') - deliveryCharge);
     factorByInvoice.set(id, subtotal > 0 ? grand / subtotal : 1);
     saleByInvoice.set(id, sale);
     inScope.add(id);
     grossSales += grand;
+    deliveryChargesTotal += deliveryCharge;
     discountTotal += checkedNumber(own(sale, 'Discount'), 'discount');
   }
   const byProduct = new Map<string, ProfitReportProductRow>();
@@ -327,7 +341,8 @@ export function projectProfitReport(
     const parent = saleByInvoice.get(id)!;
     const raw = checkedNumber(own(item, 'Line Total'), 'return line total');
     const subtotal = checkedNumber(own(parent, 'Subtotal'), 'parent subtotal');
-    const grand = checkedNumber(own(parent, 'Grand Total'), 'parent total');
+    const parentDelivery = checkedNumber(own(parent, 'Delivery Charge'), 'parent delivery charge');
+    const grand = Math.max(0, checkedNumber(own(parent, 'Grand Total'), 'parent total') - parentDelivery);
     const scaled =
       own(item, 'Pricing Basis') === 'NetAfterInvoiceDiscount'
         ? raw
@@ -368,6 +383,17 @@ export function projectProfitReport(
     cogs += lineCost;
     bucket(own(vendor, 'Product ID'), own(vendor, 'Product Name')).cost += lineCost;
     mapIncrement(costQtyByInvoiceProduct, id, own(vendor, 'Product ID'), qty);
+  }
+  let warrantyReplacementCogs = 0;
+  for (const w of warrantyReplacements) {
+    if (isDeleted(w)) continue;
+    if (!dateInReportRange(checkedDate(own(w, 'Date')), range)) continue;
+    const wCogs = checkedNumber(own(w, 'COGS'), 'warranty replacement cogs');
+    if (wCogs <= 0) continue;
+    warrantyReplacementCogs += wCogs;
+    cogs += wCogs;
+    const pid = own(w, 'Product ID');
+    if (pid) bucket(pid, own(w, 'Product Name') || '').cost += wCogs;
   }
   for (const b of byProduct.values()) b.profit = b.revenue - b.cost;
 
@@ -442,6 +468,8 @@ export function projectProfitReport(
       settlementDiscountNetImpact: discount.netProfitImpact,
       netProfit,
       netMarginPercent: netRevenue > 0 ? (netProfit / netRevenue) * 100 : 0,
+      ...(warrantyReplacementCogs > 0 ? { warrantyReplacementCogs: round(warrantyReplacementCogs) } : {}),
+      ...(deliveryChargesTotal > 0 ? { deliveryCharges: round(deliveryChargesTotal) } : {}),
     },
     coverage: {
       invoicesInRange: sales.length,

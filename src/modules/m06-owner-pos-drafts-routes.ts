@@ -16,6 +16,13 @@ import {
   findOwnerSalesByPhone,
   previewOwnerPosProfit,
 } from '../db/m03-owner-pos-drafts.ts';
+import {
+  canStaffViewCost,
+  evaluateSalesStaffTimeWindow,
+  isOwnerBypassContext,
+  stripCostAndProfitFields,
+} from '../db/m06-sales-guardrails.ts';
+import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface DraftWriteResult {
   readonly status?: string;
@@ -90,10 +97,27 @@ export function registerOwnerPosDraftsRoutes(
   app.post('/api/owner/pos/drafts/update', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid draft update JSON.' }, 400);
     try {
+      if (!isOwnerBypassContext(ctx) && typeof body.draftId === 'string' && body.draftId.trim()) {
+        const meta = await ctx.scope.shopDb
+          .prepare('SELECT updated_at_ms FROM owner_sales_drafts WHERE draft_id = ? LIMIT 1')
+          .bind(body.draftId.trim())
+          .first<{ readonly updated_at_ms?: number }>()
+          .catch(() => null);
+        if (typeof meta?.updated_at_ms === 'number') {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'pos', 'edit', dhakaTodayIso(meta.updated_at_ms), dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+              message: 'Your role cannot edit a draft outside the configured edit window.',
+            }, 403);
+          }
+        }
+      }
       const res = (await updateOwnerSalesDraft(ctx.scope, {
         token: ctx.token,
         draftId: body.draftId,
@@ -115,10 +139,27 @@ export function registerOwnerPosDraftsRoutes(
   app.post('/api/owner/pos/drafts/delete', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid draft delete JSON.' }, 400);
     try {
+      if (!isOwnerBypassContext(ctx) && typeof body.draftId === 'string' && body.draftId.trim()) {
+        const meta = await ctx.scope.shopDb
+          .prepare('SELECT updated_at_ms FROM owner_sales_drafts WHERE draft_id = ? LIMIT 1')
+          .bind(body.draftId.trim())
+          .first<{ readonly updated_at_ms?: number }>()
+          .catch(() => null);
+        if (typeof meta?.updated_at_ms === 'number') {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'pos', 'delete', dhakaTodayIso(meta.updated_at_ms), dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_DELETE_WINDOW_DENIED',
+              message: 'Your role cannot delete a draft outside the configured delete window.',
+            }, 403);
+          }
+        }
+      }
       const staffUserObj =
         ctx.staffSession?.user && typeof ctx.staffSession.user === 'object'
           ? (ctx.staffSession.user as Record<string, unknown>)
@@ -158,7 +199,24 @@ export function registerOwnerPosDraftsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
       const data = await readOwnerSalesDraftPreview(ctx.scope.shopDb, c.req.param('draftId'));
-      return data ? c.json({ success: true, data }) : c.notFound();
+      if (!data) return c.notFound();
+      if (!isOwnerBypassContext(ctx)) {
+        const draftIso = typeof data.updatedAt === 'string' && data.updatedAt.length >= 10
+          ? data.updatedAt.slice(0, 10)
+          : '';
+        if (draftIso) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'pos', 'view', draftIso, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_VIEW_WINDOW_DENIED',
+              message: 'Your role cannot view a draft outside the configured view window.',
+            }, 403);
+          }
+        }
+      }
+      const safeData = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safeData });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Draft preview unavailable.');
@@ -171,7 +229,24 @@ export function registerOwnerPosDraftsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
       const data = await readOwnerSalesDraft(ctx.scope.shopDb, c.req.param('draftId'));
-      return data ? c.json({ success: true, data }) : c.notFound();
+      if (!data) return c.notFound();
+      if (!isOwnerBypassContext(ctx)) {
+        const draftIso = typeof data.updatedAt === 'string' && data.updatedAt.length >= 10
+          ? data.updatedAt.slice(0, 10)
+          : '';
+        if (draftIso) {
+          const win = evaluateSalesStaffTimeWindow(ctx.staffSession, 'pos', 'view', draftIso, dhakaTodayIso());
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_VIEW_WINDOW_DENIED',
+              message: 'Your role cannot view a draft outside the configured view window.',
+            }, 403);
+          }
+        }
+      }
+      const safeData = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safeData });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Draft unavailable.');
@@ -189,7 +264,8 @@ export function registerOwnerPosDraftsRoutes(
         phone: body.phone as string | undefined,
         customerId: body.customerId as string | undefined,
       });
-      return c.json({ success: true, data });
+      const safeData = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safeData });
     } catch {
       return unavailable(c, 'Phone sales history unavailable.');
     }
@@ -203,7 +279,8 @@ export function registerOwnerPosDraftsRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid profit preview JSON.' }, 400);
     try {
       const data = await previewOwnerPosProfit(ctx.scope.shopDb, body);
-      return c.json({ success: true, data });
+      const safeData = canStaffViewCost(ctx) ? data : stripCostAndProfitFields(data);
+      return c.json({ success: true, data: safeData });
     } catch {
       return unavailable(c, 'Profit preview unavailable.');
     }

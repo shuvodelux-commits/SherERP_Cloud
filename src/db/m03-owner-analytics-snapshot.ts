@@ -54,6 +54,7 @@ export interface OwnerOperationalSnapshotResult extends OwnerOperationalSnapshot
   readonly saleItems: Record<string, unknown>[];
   readonly saleBundleComponents: readonly never[];
   readonly lotConsumptions: Record<string, unknown>[];
+  readonly warrantyReplacements: Record<string, unknown>[];
   readonly vendorSourcing: readonly never[];
   readonly expenses: Record<string, unknown>[];
   readonly settlementsByInvoice: Record<string, { readonly paidLater: number; readonly dueAmount: number }>;
@@ -211,6 +212,10 @@ export async function loadOwnerOperationalSnapshot(
     hasV2SaleLines,
     hasV2SupplierPayments,
     hasV2StockLots,
+    hasV2DeliveryInfo,
+    hasReturnBatchExt,
+    hasReturnLineExt,
+    hasWarrantyReplacements,
   ] = await Promise.all([
     hasTable(db, 'products'),
     hasTable(db, 'owner_mvp_product_stock'),
@@ -241,6 +246,10 @@ export async function loadOwnerOperationalSnapshot(
     hasTable(db, 'owner_v2_sale_lines'),
     hasTable(db, 'owner_v2_supplier_payments'),
     hasTable(db, 'owner_v2_stock_lots'),
+    hasTable(db, 'owner_v2_sale_delivery_info'),
+    hasTable(db, 'owner_return_batch_extensions'),
+    hasTable(db, 'owner_return_line_extensions'),
+    hasTable(db, 'owner_warranty_replacements'),
   ]);
 
   const [hasCashVarianceCol, hasCashCarryCol] = hasCashSessions
@@ -280,6 +289,10 @@ export async function loadOwnerOperationalSnapshot(
     v2SaleLineRows,
     v2SupplierPayRows,
     v2StockLotRows,
+    v2DeliveryInfoRows,
+    returnBatchExtRows,
+    returnLineExtRows,
+    warrantyReplacementRows,
   ] = await Promise.all([
     hasProducts
       ? safeAll(
@@ -557,6 +570,36 @@ export async function loadOwnerOperationalSnapshot(
                      ORDER BY sequence ASC LIMIT 5000`,
         )
       : [],
+    hasV2DeliveryInfo
+      ? safeAll(
+          db,
+          `SELECT invoice_id, delivery_cost_paisa, delivery_cost_mode
+                     FROM owner_v2_sale_delivery_info LIMIT 2000`,
+        )
+      : [],
+    hasReturnBatchExt
+      ? safeAll(
+          db,
+          `SELECT batch_id, settlement_mode, due_reduced_paisa, excess_refund_paisa,
+                            delivery_deduction_paisa, skip_delivery_deduction
+                     FROM owner_return_batch_extensions LIMIT 2000`,
+        )
+      : [],
+    hasReturnLineExt
+      ? safeAll(
+          db,
+          `SELECT batch_id, line_index, invoice_id, product_id, restock_flag,
+                            unit_cost_paisa, qty_micro, status
+                     FROM owner_return_line_extensions WHERE status = 'Active' LIMIT 5000`,
+        )
+      : [],
+    hasWarrantyReplacements
+      ? safeAll(
+          db,
+          `SELECT replacement_id, case_id, product_id, qty_micro, cogs_paisa, created_at_ms
+                     FROM owner_warranty_replacements ORDER BY created_at_ms DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
+      : [],
   ]);
 
   const supplierNameById = new Map<string, string>(
@@ -771,6 +814,35 @@ export async function loadOwnerOperationalSnapshot(
     'Is Deleted': false,
   }));
 
+  const deliveryAddByInvoice = new Map<string, number>();
+  for (const d of v2DeliveryInfoRows) {
+    if (d.delivery_cost_mode === 'customer_add' && Number(d.delivery_cost_paisa || 0) > 0) {
+      deliveryAddByInvoice.set(String(d.invoice_id || ''), Number(d.delivery_cost_paisa || 0));
+    }
+  }
+  const returnBatchExtById = new Map<string, Record<string, unknown>>();
+  for (const e of returnBatchExtRows) {
+    if (typeof e.batch_id === 'string') returnBatchExtById.set(e.batch_id, e);
+  }
+  const restockedQtyMicroByInvProd = new Map<string, number>();
+  for (const rl of returnLineExtRows) {
+    if (Number(rl.restock_flag ?? 1) !== 1) continue;
+    const key = `${String(rl.invoice_id || '')}::${String(rl.product_id || '')}`;
+    restockedQtyMicroByInvProd.set(
+      key,
+      (restockedQtyMicroByInvProd.get(key) || 0) + Math.max(0, Number(rl.qty_micro || 0)),
+    );
+  }
+  const warrantyReplacements: Record<string, unknown>[] = warrantyReplacementRows.map((w) => ({
+    'Replacement ID': String(w.replacement_id || ''),
+    'Case ID': String(w.case_id || ''),
+    'Product ID': String(w.product_id || ''),
+    Date: isoDateFromMs(w.created_at_ms),
+    Quantity: toQty(w.qty_micro),
+    COGS: toMoney(w.cogs_paisa),
+    'Is Deleted': false,
+  }));
+
   const settlementsByInvoice: Record<string, { readonly paidLater: number; readonly dueAmount: number }> = {};
   for (const r of v2SaleRows) {
     const isDel = r.status === 'Voided' || r.status === 'Deleted';
@@ -781,6 +853,7 @@ export async function loadOwnerOperationalSnapshot(
     const due = toMoney(r.due_paisa);
     const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
     const invId = String(r.invoice_id);
+    const deliveryChargePaisa = deliveryAddByInvoice.get(invId) || 0;
     saleCustomerById.set(invId, String(r.customer_name || 'Walk-in'));
     allSales.push({
       'Invoice ID': invId,
@@ -793,6 +866,7 @@ export async function loadOwnerOperationalSnapshot(
       Subtotal: subtotal,
       Discount: discount,
       'Grand Total': total,
+      ...(deliveryChargePaisa > 0 ? { 'Delivery Charge': toMoney(deliveryChargePaisa) } : {}),
       'Paid Amount': paid,
       'Due Amount': due,
       'Payment Type': due > 0 ? (paid > 0 ? 'Partial' : 'Credit') : method,
@@ -821,6 +895,7 @@ export async function loadOwnerOperationalSnapshot(
     });
   }
 
+  const remainingRestockToDeduct = new Map(restockedQtyMicroByInvProd);
   const lotConsumptions: Record<string, unknown>[] = [
     ...fifoRows.map((r) => {
       const qty = toQty(r.quantity_micro);
@@ -839,7 +914,15 @@ export async function loadOwnerOperationalSnapshot(
     ...v2SaleLineRows
       .filter((l) => l.status !== 'Voided' && l.status !== 'Deleted')
       .map((l) => {
-        const qty = toQty(l.quantity_micro);
+        const lineMicro = Math.max(0, Number(l.quantity_micro || 0));
+        const key = `${String(l.invoice_id || '')}::${String(l.product_id || '')}`;
+        const availRestock = remainingRestockToDeduct.get(key) || 0;
+        const deductMicro = Math.min(lineMicro, availRestock);
+        if (deductMicro > 0) {
+          remainingRestockToDeduct.set(key, availRestock - deductMicro);
+        }
+        const netMicro = Math.max(0, lineMicro - deductMicro);
+        const qty = toQty(netMicro);
         const unitCost = toMoney(l.unit_cost_paisa);
         return {
           'Invoice ID': l.invoice_id,
@@ -891,6 +974,15 @@ export async function loadOwnerOperationalSnapshot(
   for (const rb of returnBatchDbRows) {
     const isDel = rb.status === 'Deleted';
     const total = toMoney(rb.total_paisa);
+    const batchExt = returnBatchExtById.get(String(rb.batch_id || ''));
+    const dueReducedPaisa = Number(batchExt?.due_reduced_paisa || 0);
+    const excessRefundPaisa = Number(batchExt?.excess_refund_paisa || 0);
+    const daybookRefundAmount =
+      batchExt && dueReducedPaisa > 0 ? toMoney(excessRefundPaisa) : total;
+    const daybookRefundMethod =
+      batchExt && dueReducedPaisa > 0 && excessRefundPaisa <= 0
+        ? 'Store Credit'
+        : rb.refund_method || 'Cash';
     const items = parseJsonArray(rb.items_json);
     const firstItemInvId = String(
       items.find((it) => typeof it?.invoiceId === 'string' && it.invoiceId)?.invoiceId || '',
@@ -905,8 +997,8 @@ export async function loadOwnerOperationalSnapshot(
       'Invoice ID': rbInvId,
       Date: rb.return_date,
       'Created At': isoStampFromMs(rb.created_at_ms),
-      'Total Return Amount': total,
-      'Refund Method': rb.refund_method || 'Cash',
+      'Total Return Amount': daybookRefundAmount,
+      'Refund Method': daybookRefundMethod,
       'Customer Name': resolvedCustomerName,
       Reason: rb.reason_text || '',
       'Processed By': rb.actor_id || '',
@@ -927,7 +1019,7 @@ export async function loadOwnerOperationalSnapshot(
           'Return Quantity': qty,
           'Line Total': roundMoney(lineTotal),
           Amount: roundMoney(lineTotal),
-          'Pricing Basis': 'Standard',
+          'Pricing Basis': batchExt ? 'NetAfterInvoiceDiscount' : 'Standard',
           Status: 'Active',
           'Is Deleted': false,
         });
@@ -1420,6 +1512,7 @@ export async function loadOwnerOperationalSnapshot(
     saleItems,
     saleBundleComponents: [],
     lotConsumptions,
+    warrantyReplacements,
     vendorSourcing: [],
     expenses: activeExpenses,
     settlementsByInvoice,
