@@ -12,6 +12,7 @@ import {projectInstallmentLifecycle,type InstallmentLifecycleEvent} from '../../
 import {returnEligibility} from '../../installments/historicalLines';
 import { buildInstallmentReceiptProps } from '../../utils/salesWorkflowRules';
 import type { PreviewInstallmentAgreement } from '../../data/installmentPreviewStore';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 
 /** Source-derived installment schedule card with branded A4 / 80mm / 58mm print parity. */
 export function InstallmentAgreementPreview({agreement,receipts=[],events=[],onReceive,onReschedule,onReturn,onSettle,onReverseReceipt}:{
@@ -108,7 +109,9 @@ export function InstallmentAgreementPreview({agreement,receipts=[],events=[],onR
          {text('Pending refund / credit decision','ফেরত টাকা / ক্রেডিট সিদ্ধান্ত বাকি')} · {taka(summary.surplusPaisa/100)}
        </p>}
        <p className="flex items-start gap-1.5 text-xs text-ink-500"><Info className="mt-0.5 size-3.5 shrink-0"/>
-         {text('Preview only; receipts are not posted to real cash, bank, stock or customer ledger.','শুধু প্রিভিউ; আসল ক্যাশ, ব্যাংক, স্টক বা ক্রেতার খাতায় জমা হয়নি।')}
+         {isSherErpLiveModeActive()
+           ? text('Synced with live shop workspace; payments and adjustments post to cash, bank and customer ledger.','লাইভ শপ ওয়ার্কস্পেসের সাথে সংযুক্ত; জমা ও সমন্বয় আসল ক্যাশ, ব্যাংক ও ক্রেতার খাতায় যুক্ত হয়।')
+           : text('Preview only; receipts are not posted to real cash, bank, stock or customer ledger.','শুধু প্রিভিউ; আসল ক্যাশ, ব্যাংক, স্টক বা ক্রেতার খাতায় জমা হয়নি।')}
        </p>
      </div>
    </details>

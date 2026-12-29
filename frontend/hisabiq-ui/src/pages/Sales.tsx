@@ -7,8 +7,17 @@ import {
   persistSherErpReturnDelete,
   persistSherErpSaleDeliveryNote,
   persistSherErpSaleVoidV2,
+  postSherErpInstallmentAction,
+  refreshSherErpInstallments,
   refundSherErpCustomerAdvance,
 } from '../integration/shererp-live-store.ts';
+import {
+  buildRecordReceiptPayload,
+  buildReschedulePayload,
+  buildReturnAdjustmentPayload,
+  buildReverseReceiptPayload,
+  buildSettlePayload,
+} from '../utils/installmentLiveAdapter';
 import {
   buildDeliveryPrintNotes,
   buildSalesReturnReceiptProps,
@@ -23,6 +32,7 @@ import {
   listInstallmentLifecycleEvents,
   listInstallmentPreviews,
   listInstallmentReceipts,
+  subscribeInstallmentStore,
   type PreviewInstallmentAgreement,
 } from '../data/installmentPreviewStore';
 import { projectInstallmentLifecycle } from '../installments/lifecycle';
@@ -1026,6 +1036,12 @@ export function Sales() {
   const setReturns=(update:(items:SalesReturn[])=>SalesReturn[])=>updateSalesPreview('returns',update);
   const setCredits=(update:(items:CustomerCredit[])=>CustomerCredit[])=>updateSalesPreview('credits',update);
   const [installmentTick, setInstallmentTick] = useState(0);
+  useEffect(() => subscribeInstallmentStore(() => setInstallmentTick((n) => n + 1)), []);
+  useEffect(() => {
+    if (liveMode) {
+      void refreshSherErpInstallments();
+    }
+  }, [liveMode, tab === 'installments']);
   const [installmentReceiveTarget, setInstallmentReceiveTarget] = useState<PreviewInstallmentAgreement | null>(null);
   const [installmentRescheduleTarget, setInstallmentRescheduleTarget] = useState<PreviewInstallmentAgreement | null>(null);
   const [installmentAdjustTarget, setInstallmentAdjustTarget] = useState<{ agreement: PreviewInstallmentAgreement; mode: 'Return' | 'Settlement' } | null>(null);
@@ -2435,7 +2451,31 @@ export function Sales() {
           receipts={listInstallmentReceipts(installmentReceiveTarget.id)}
           events={listInstallmentLifecycleEvents(installmentReceiveTarget.id)}
           onClose={() => setInstallmentReceiveTarget(null)}
-          onRecorded={() => {
+          onRecorded={(receipt) => {
+            const target = installmentReceiveTarget;
+            if (liveMode && target) {
+              const primarySplit = receipt.splits[0];
+              void postSherErpInstallmentAction(
+                '/api/owner/installments/receipts',
+                buildRecordReceiptPayload({
+                  operationId: receipt.operationId,
+                  agreementId: target.id,
+                  paidDate: receipt.date,
+                  amountPaisa: receipt.amountPaisa,
+                  method: primarySplit?.method || 'Cash',
+                  bankAccountId: primarySplit?.accountId,
+                  expectedVersion: target.serverVersion,
+                }),
+              ).then(async (res) => {
+                if (!res.ok) {
+                  toast.error(res.message || text('Could not record installment payment on server.', 'সার্ভারে কিস্তির টাকা জমা করা যায়নি।'));
+                } else {
+                  toast.success(text('Installment payment recorded', 'কিস্তির টাকা জমা হয়েছে'));
+                }
+                await refreshSherErpInstallments();
+              });
+              return;
+            }
             setInstallmentTick((n) => n + 1);
             toast.success(text('Installment payment recorded', 'কিস্তির টাকা জমা হয়েছে'));
           }}
@@ -2448,7 +2488,43 @@ export function Sales() {
           receipts={listInstallmentReceipts(installmentRescheduleTarget.id)}
           events={listInstallmentLifecycleEvents(installmentRescheduleTarget.id)}
           onClose={() => setInstallmentRescheduleTarget(null)}
-          onRecorded={() => {
+          onRecorded={(event) => {
+            const target = installmentRescheduleTarget;
+            if (liveMode && target) {
+              const projected = projectInstallmentLifecycle(
+                target,
+                listInstallmentReceipts(target.id),
+                listInstallmentLifecycleEvents(target.id),
+                businessToday(),
+              );
+              const unpaidRows = projected.rows
+                .filter((r) => r.outstandingPaisa > 0)
+                .map((r) => ({
+                  id: r.id,
+                  dueDate: r.dueDate,
+                  amountPaisa: r.outstandingPaisa,
+                  editedAmount: true,
+                  editedDate: true,
+                }));
+              void postSherErpInstallmentAction(
+                '/api/owner/installments/reschedule',
+                buildReschedulePayload({
+                  operationId: event.operationId,
+                  agreementId: target.id,
+                  reason: event.reason,
+                  rows: unpaidRows.length > 0 ? unpaidRows : event.afterRows,
+                  expectedVersion: target.serverVersion,
+                }),
+              ).then(async (res) => {
+                if (!res.ok) {
+                  toast.error(res.message || text('Could not update installment schedule on server.', 'সার্ভারে কিস্তির সময়সূচি আপডেট করা যায়নি।'));
+                } else {
+                  toast.success(text('Installment schedule updated', 'কিস্তির সময়সূচি আপডেট হয়েছে'));
+                }
+                await refreshSherErpInstallments();
+              });
+              return;
+            }
             setInstallmentTick((n) => n + 1);
             toast.success(text('Installment schedule updated', 'কিস্তির সময়সূচি আপডেট হয়েছে'));
           }}
@@ -2462,7 +2538,60 @@ export function Sales() {
           receipts={listInstallmentReceipts(installmentAdjustTarget.agreement.id)}
           events={listInstallmentLifecycleEvents(installmentAdjustTarget.agreement.id)}
           onClose={() => setInstallmentAdjustTarget(null)}
-          onRecorded={() => {
+          onRecorded={(event) => {
+            const target = installmentAdjustTarget.agreement;
+            if (liveMode && target) {
+              if (event.type === 'return-adjustment') {
+                void postSherErpInstallmentAction(
+                  '/api/owner/installments/return-adjustment',
+                  buildReturnAdjustmentPayload({
+                    operationId: event.operationId,
+                    agreementId: target.id,
+                    returnAmountPaisa: event.amountPaisa,
+                    returnId: event.lineKey,
+                    reason: event.reason,
+                    expectedVersion: target.serverVersion,
+                  }),
+                ).then(async (res) => {
+                  if (!res.ok) {
+                    toast.error(res.message || text('Could not save return adjustment on server.', 'সার্ভারে ফেরত সমন্বয় সংরক্ষণ করা যায়নি।'));
+                  } else {
+                    toast.success(text('Installment adjustment saved', 'কিস্তির সমন্বয় সংরক্ষিত হয়েছে'));
+                  }
+                  await refreshSherErpInstallments();
+                });
+              } else {
+                const priorEvents = listInstallmentLifecycleEvents(target.id).filter((e) => e.id !== event.id);
+                const remainingBeforePaisa = projectInstallmentLifecycle(
+                  target,
+                  listInstallmentReceipts(target.id),
+                  priorEvents,
+                  businessToday(),
+                ).totalOutstandingPaisa;
+                const discountPaisa = Math.min(event.amountPaisa, remainingBeforePaisa);
+                const paidAmountPaisa = Math.max(0, remainingBeforePaisa - discountPaisa);
+                void postSherErpInstallmentAction(
+                  '/api/owner/installments/settle',
+                  buildSettlePayload({
+                    operationId: event.operationId,
+                    agreementId: target.id,
+                    paidAmountPaisa,
+                    settlementDiscountPaisa: discountPaisa,
+                    paidDate: event.effectiveDate,
+                    reason: event.reason,
+                    expectedVersion: target.serverVersion,
+                  }),
+                ).then(async (res) => {
+                  if (!res.ok) {
+                    toast.error(res.message || text('Could not settle installment agreement on server.', 'সার্ভারে কিস্তি সমন্বয় সম্পন্ন করা যায়নি।'));
+                  } else {
+                    toast.success(text('Installment adjustment saved', 'কিস্তির সমন্বয় সংরক্ষিত হয়েছে'));
+                  }
+                  await refreshSherErpInstallments();
+                });
+              }
+              return;
+            }
             setInstallmentTick((n) => n + 1);
             toast.success(text('Installment adjustment saved', 'কিস্তির সমন্বয় সংরক্ষিত হয়েছে'));
           }}
@@ -2476,7 +2605,28 @@ export function Sales() {
           receipts={listInstallmentReceipts(installmentReverseTarget.agreement.id)}
           events={listInstallmentLifecycleEvents(installmentReverseTarget.agreement.id)}
           onClose={() => setInstallmentReverseTarget(null)}
-          onRecorded={() => {
+          onRecorded={(event) => {
+            const target = installmentReverseTarget.agreement;
+            if (liveMode && target) {
+              void postSherErpInstallmentAction(
+                '/api/owner/installments/receipts/reverse',
+                buildReverseReceiptPayload({
+                  operationId: event.operationId,
+                  agreementId: target.id,
+                  receiptId: event.sourceReceiptId,
+                  reason: event.reason,
+                  expectedVersion: target.serverVersion,
+                }),
+              ).then(async (res) => {
+                if (!res.ok) {
+                  toast.error(res.message || text('Could not reverse installment receipt on server.', 'সার্ভারে কিস্তির জমা বাতিল করা যায়নি।'));
+                } else {
+                  toast.success(text('Installment receipt reversed', 'কিস্তির জমা বাতিল হয়েছে'));
+                }
+                await refreshSherErpInstallments();
+              });
+              return;
+            }
             setInstallmentTick((n) => n + 1);
             toast.success(text('Installment receipt reversed', 'কিস্তির জমা বাতিল হয়েছে'));
           }}
