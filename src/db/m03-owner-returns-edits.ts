@@ -608,7 +608,20 @@ export async function completeOwnerPurchaseReturn(
       landedCostReversedPaisa = extraSum;
     }
 
-    // Rule P09: Supplier Due-First settlement split
+    // F-04: Cap cumulative landed-cost reversal across partial returns so rounding can never exceed totalPurchaseExtraCostPaisa
+    if (hasPrExt && landedCostReversedPaisa > 0) {
+      const priorLcRow = await auth.db.prepare(`
+        SELECT COALESCE(SUM(landed_cost_reversed_paisa), 0) AS reversed_so_far
+        FROM owner_purchase_return_extensions
+        WHERE purchase_id = ? AND status = 'Active'
+      `).bind(rawPurId).first<{ readonly reversed_so_far?: number }>();
+      const remainingLcCap = Math.max(0, totalPurchaseExtraCostPaisa - Number(priorLcRow?.reversed_so_far || 0));
+      landedCostReversedPaisa = Math.min(landedCostReversedPaisa, remainingLcCap);
+    }
+
+    // Rule P09 / F-04: Supplier Due-First settlement split
+    // On pre-0042 shops without owner_purchase_return_extensions, Cash/Bank returns settle 100% on their
+    // requested channel so deleteOwnerPurchaseReturn (which has no extRow) reverses the exact same channel.
     const supDueRow = pur.supplier_id
       ? await auth.db
           .prepare('SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id = ? LIMIT 1')
@@ -621,9 +634,13 @@ export async function completeOwnerPurchaseReturn(
     const supplierPoolPaisa = supplierReimbursesLandedCost
       ? supplierInvoiceCreditPaisa + landedCostReversedPaisa
       : supplierInvoiceCreditPaisa;
-    const dueReducedPaisa = Math.min(openSupplierDuePaisa, supplierPoolPaisa);
+    const applyDueFirst = hasPrExt || refundMethod === 'Supplier Credit';
+    const dueReducedPaisa = applyDueFirst ? Math.min(openSupplierDuePaisa, supplierPoolPaisa) : 0;
     const excessRefundPaisa = Math.max(0, supplierPoolPaisa - dueReducedPaisa);
     const recordedReturnTotalPaisa = supplierPoolPaisa;
+    if (!Number.isSafeInteger(recordedReturnTotalPaisa) || recordedReturnTotalPaisa <= 0) {
+      return { status: 'invalid', message: 'Return amount must be positive.' };
+    }
 
     // Resolve landed cost reversal channel (defaults to original Extra Cost Cash/Bank account)
     let landedCostRefundMethod: '' | 'Cash' | 'Bank' | 'Mobile Banking' | 'Supplier' = '';
@@ -715,6 +732,20 @@ export async function completeOwnerPurchaseReturn(
         );
         extraBinds.push(it.productId, it.qtyMicro);
       }
+    }
+    if (dueReducedPaisa > 0) {
+      extraConds.push(`r.due_paisa >= ?`);
+      extraBinds.push(dueReducedPaisa);
+      if (pur.supplier_id) {
+        extraConds.push(`EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id=r.supplier_id AND sm.current_due_paisa >= ?)`);
+        extraBinds.push(dueReducedPaisa);
+      }
+    }
+    if (hasPrExt && landedCostReversedPaisa > 0) {
+      extraConds.push(
+        `(COALESCE((SELECT SUM(e.landed_cost_reversed_paisa) FROM owner_purchase_return_extensions e WHERE e.purchase_id=r.purchase_id AND e.status='Active'), 0) + ?) <= ?`,
+      );
+      extraBinds.push(landedCostReversedPaisa, totalPurchaseExtraCostPaisa);
     }
     if (totalCashRefundPaisa > 0 && requireCashSession) {
       extraConds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
@@ -876,12 +907,25 @@ export async function completeOwnerPurchaseReturn(
       );
     }
 
+    const needExcessBankCheck = refundMethod === 'Bank' && excessRefundPaisa > 0;
+    const needLcBankCheck =
+      !supplierReimbursesLandedCost &&
+      (landedCostRefundMethod === 'Bank' || landedCostRefundMethod === 'Mobile Banking') &&
+      landedCostReversedPaisa > 0;
+
     stmts.push(
       auth.db.prepare(`
         SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
-          EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
-      `).bind(...auth.bindings, bankAccountId || landedCostBankAccountId),
+          (? = 0 OR EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')) AS bank_ok,
+          (? = 0 OR EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')) AS lc_bank_ok
+      `).bind(
+        ...auth.bindings,
+        needExcessBankCheck ? 1 : 0,
+        bankAccountId,
+        needLcBankCheck ? 1 : 0,
+        landedCostBankAccountId,
+      ),
     );
 
     let results;
@@ -923,7 +967,7 @@ export async function completeOwnerPurchaseReturn(
       if (totalCashRefundPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
         return { status: 'session-required', message: 'Start Day before recording a Cash purchase return.' };
       }
-      if ((refundMethod === 'Bank' || landedCostRefundMethod === 'Bank' || landedCostRefundMethod === 'Mobile Banking') && gateRow.bank_ok === 0) {
+      if ((needExcessBankCheck && gateRow.bank_ok === 0) || (needLcBankCheck && gateRow.lc_bank_ok === 0)) {
         return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
       }
       return { status: 'conflict', message: 'Insufficient returnable quantity, unsold lot stock, or supplier due for purchase return.' };

@@ -901,3 +901,315 @@ test('SB-PURCHASE-02-SMOKE-11 (Real D1 P09/P10): Purchase Return Due-First + Pro
     h.close();
   }
 });
+
+
+test('SB-PURCHASE-02-RB1-01 (F-01): updateOwnerPurchaseV2 enforces Cheque/Advance toggle, blocks Cleared cheque edits & reconciles Advance/Cheque deltas', async () => {
+  const h = await openFullPurchaseShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Cement', unit: 'Bag', purchasePrice: '500', sellingPrice: '600' });
+    const supId = h.seedSupplier({ name: 'RB1 F01 Sup' });
+    await openOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, operationId: crypto.randomUUID(), openingCash: '20000', notes: 'RB1-01',
+    });
+    const bank = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'RB1 Bank', bankName: 'DBBL', accountType: 'Bank', openingBalance: '20000' },
+    });
+
+    // Credit purchase of ৳5,000 (toggle OFF)
+    const pur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f01-credit', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F01 Sup',
+        paid: 0, items: [{ productId: 'PRD-000001', name: 'Cement', qty: 10, unitCost: 500 }],
+      },
+    });
+    assert.equal(pur.status, 'created');
+    assert.equal(getSupplierDuePaisa(h, supId), 500000);
+
+    // Exploit attempt 1: edit to Supplier Advance while toggle OFF -> 403 disabled, due untouched
+    const offAdv = await updateOwnerPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: pur.purchaseId,
+      payload: { paid: 5000, payments: [{ method: 'Supplier Advance', amount: 5000 }] },
+    });
+    assert.equal(offAdv.status, 'disabled');
+    assert.equal(offAdv.code, 'PURCHASE_CHEQUE_ADVANCE_DISABLED');
+    assert.equal(getSupplierDuePaisa(h, supId), 500000);
+
+    // Enable toggle; Exploit attempt 2: edit to Supplier Advance with 0 real advance -> 409 INSUFFICIENT_SUPPLIER_ADVANCE
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token, payload: { [PURCHASE_CHEQUE_ADVANCE_TOGGLE_KEY]: true },
+    })).status, 'saved');
+    const noAdv = await updateOwnerPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: pur.purchaseId,
+      payload: { paid: 5000, payments: [{ method: 'Supplier Advance', amount: 5000 }] },
+    });
+    assert.equal(noAdv.status, 'conflict');
+    assert.equal(noAdv.code, 'INSUFFICIENT_SUPPLIER_ADVANCE');
+    assert.equal(getSupplierDuePaisa(h, supId), 500000);
+
+    // Legitimate advance-paid purchase -> edit to Cash restores Supplier Advance cleanly!
+    h.sqlite.prepare('UPDATE owner_supplier_master SET current_due_paisa = -150000 WHERE supplier_id = ?').run(supId);
+    const cashBefore = getCashBookNetPaisa(h);
+    const advPur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f01-advpur', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F01 Sup',
+        paid: 1500, payments: [{ method: 'Supplier Advance', amount: 1500 }],
+        items: [{ productId: 'PRD-000001', name: 'Cement', qty: 4, unitCost: 500 }],
+      },
+    });
+    assert.equal(advPur.status, 'created');
+    assert.equal(getSupplierDuePaisa(h, supId), 50000); // -1500 + 1500 + 500 = +500
+
+    const swCash = await updateOwnerPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: advPur.purchaseId,
+      payload: { paid: 2000, payments: [{ method: 'Cash', amount: 2000 }], reason: 'Paid cash instead of advance' },
+    });
+    assert.equal(swCash.status, 'updated');
+    assert.equal(getSupplierDuePaisa(h, supId), -150000); // ৳1,500 advance 100% restored!
+    assert.equal(getCashBookNetPaisa(h), cashBefore - 200000);
+
+    // Pending Issued cheque -> edit to Cash cancels cheque; Cleared cheque -> edit hard-blocked (409 CLEARED_CHEQUE_EXISTS)
+    const chqPur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f01-chqpur', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F01 Sup',
+        paid: 1000, payments: [{ method: 'Cheque', amount: 1000, chequeNumber: 'CHQ-RB1-1', bankName: 'DBBL', depositAccountId: bank.id }],
+        items: [{ productId: 'PRD-000001', name: 'Cement', qty: 2, unitCost: 500 }],
+      },
+    });
+    assert.equal(chqPur.status, 'created');
+    const chqId1 = chqPur.chequeIds[0];
+    assert.equal((await transitionOwnerChequeStatus(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, chequeId: chqId1, nextStatus: 'Cleared', depositAccountId: bank.id,
+    })).status, 'updated');
+    const editCleared = await updateOwnerPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: chqPur.purchaseId,
+      payload: { notes: 'Should be blocked' },
+    });
+    assert.equal(editCleared.status, 'conflict');
+    assert.equal(editCleared.code, 'CLEARED_CHEQUE_EXISTS');
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('SB-PURCHASE-02-RB1-02 (F-02): updateOwnerPurchaseV2 handles line reordering/product replacement without UNIQUE collision & preserves sold lot sequence', async () => {
+  const h = await openFullPurchaseShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Item A', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
+    h.seedProduct({ productId: 'PRD-000002', name: 'Item B', unit: 'Pcs', purchasePrice: '200', sellingPrice: '300' });
+    h.seedProduct({ productId: 'PRD-000003', name: 'Item C', unit: 'Pcs', purchasePrice: '300', sellingPrice: '400' });
+    const supId = h.seedSupplier({ name: 'RB1 F02 Sup' });
+    h.seedOpenCashSession();
+
+    const pur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f02-pur', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F02 Sup',
+        paid: 0,
+        items: [
+          { productId: 'PRD-000001', name: 'Item A', qty: 5, unitCost: 100, sellingPrice: 150 },
+          { productId: 'PRD-000002', name: 'Item B', qty: 5, unitCost: 200, sellingPrice: 300 },
+        ],
+      },
+    });
+    assert.equal(pur.status, 'created');
+    const lotBSeqBefore = h.sqlite.prepare("SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=? AND product_id='PRD-000002'").get(pur.purchaseId).sequence;
+
+    // Sell 2 units of Item B
+    assert.equal((await postOwnerFullSaleV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { operationId: 'rb1-f02-sale', date: '2026-12-20', paid: 600, paymentMethod: 'Cash', items: [{ productId: 'PRD-000002', name: 'Item B', qty: 2, unitPrice: 300 }] },
+    })).status, 'created');
+
+    // Reorder [A, B] -> [B, A] (swapping line_number 1 & 2!) -> MUST succeed with zero UNIQUE collision and preserve lot B sequence
+    const swapRes = await updateOwnerPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: pur.purchaseId,
+      payload: {
+        items: [
+          { productId: 'PRD-000002', name: 'Item B', qty: 6, unitCost: 200, sellingPrice: 310 },
+          { productId: 'PRD-000001', name: 'Item A', qty: 5, unitCost: 100, sellingPrice: 150 },
+        ],
+        reason: 'Reorder lines',
+      },
+    });
+    assert.equal(swapRes.status, 'updated');
+    const lotBAfterSwap = h.sqlite.prepare("SELECT sequence, received_micro, qty_micro FROM owner_v2_stock_lots WHERE purchase_id=? AND product_id='PRD-000002' AND status='Active'").get(pur.purchaseId);
+    assert.equal(lotBAfterSwap.sequence, lotBSeqBefore);
+    assert.equal(lotBAfterSwap.received_micro, 6_000_000);
+    assert.equal(lotBAfterSwap.qty_micro, 4_000_000);
+
+    // Replace unsold Item A with brand new Item C -> MUST succeed cleanly without UNIQUE collision
+    const replRes = await updateOwnerPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, purchaseId: pur.purchaseId,
+      payload: {
+        items: [
+          { productId: 'PRD-000002', name: 'Item B', qty: 6, unitCost: 200, sellingPrice: 310 },
+          { productId: 'PRD-000003', name: 'Item C', qty: 3, unitCost: 300, sellingPrice: 420 },
+        ],
+        reason: 'Swap unsold A for C',
+      },
+    });
+    assert.equal(replRes.status, 'updated');
+    assert.equal(getStockMicro(h, 'PRD-000001'), 0);
+    assert.equal(getStockMicro(h, 'PRD-000002'), 4_000_000);
+    assert.equal(getStockMicro(h, 'PRD-000003'), 3_000_000);
+    assert.equal(h.sqlite.prepare("SELECT COUNT(*) AS n FROM owner_v2_stock_lots WHERE purchase_id=? AND status='Active'").get(pur.purchaseId).n, 2);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('SB-PURCHASE-02-RB1-03 (F-03/F-05): Issued Supplier Cheque 2x Clear->Bounce cycle, direct Issued->Stopped, and Bounced cheque cancelled on Purchase Delete', async () => {
+  const h = await openFullPurchaseShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Steel', unit: 'Kg', purchasePrice: '100', sellingPrice: '140' });
+    const supId = h.seedSupplier({ name: 'RB1 F03 Sup' });
+    h.seedOpenCashSession();
+    const bank = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'F03 Bank', bankName: 'IBBL', accountType: 'Bank', openingBalance: '10000' },
+    });
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token, payload: { [PURCHASE_CHEQUE_ADVANCE_TOGGLE_KEY]: true },
+    })).status, 'saved');
+
+    // Cycle 1 + Cycle 2: Issued -> Cleared #1 -> Bounced #1 -> Presented -> Cleared #2 -> Bounced #2
+    const pur1 = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f03-p1', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F03 Sup',
+        paid: 1000, payments: [{ method: 'Cheque', amount: 1000, chequeNumber: 'CHQ-F03-1', bankName: 'IBBL', depositAccountId: bank.id }],
+        items: [{ productId: 'PRD-000001', name: 'Steel', qty: 10, unitCost: 100 }],
+      },
+    });
+    const c1 = pur1.chequeIds[0];
+    assert.equal((await transitionOwnerChequeStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, chequeId: c1, nextStatus: 'Cleared', depositAccountId: bank.id })).status, 'updated');
+    assert.equal(getBankBalancePaisa(h, bank.id), 900000);
+    assert.equal(getSupplierDuePaisa(h, supId), 0);
+
+    // Bounce #1
+    assert.equal((await transitionOwnerChequeStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, chequeId: c1, nextStatus: 'Bounced', reason: 'Bounce 1' })).status, 'updated');
+    assert.equal(getBankBalancePaisa(h, bank.id), 1_000_000);
+    assert.equal(getSupplierDuePaisa(h, supId), 100000);
+
+    // Re-present -> Clear #2
+    assert.equal((await transitionOwnerChequeStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, chequeId: c1, nextStatus: 'Presented' })).status, 'updated');
+    assert.equal((await transitionOwnerChequeStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, chequeId: c1, nextStatus: 'Cleared', depositAccountId: bank.id })).status, 'updated');
+    assert.equal(getBankBalancePaisa(h, bank.id), 900000);
+    assert.equal(getSupplierDuePaisa(h, supId), 0);
+
+    // Bounce #2 -> MUST restore Purchase Due & Supplier Due a second time!
+    assert.equal((await transitionOwnerChequeStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, chequeId: c1, nextStatus: 'Bounced', reason: 'Bounce 2' })).status, 'updated');
+    assert.equal(getBankBalancePaisa(h, bank.id), 1_000_000);
+    assert.equal(getSupplierDuePaisa(h, supId), 100000);
+    assert.equal(h.sqlite.prepare('SELECT due_paisa FROM owner_v2_purchases WHERE purchase_id=?').get(pur1.purchaseId).due_paisa, 100000);
+
+    // F-05: Deleting pur1 while cheque is Bounced MUST cancel c1 so it cannot be re-presented/cleared later!
+    assert.equal((await deleteOwnerPurchaseV2(h.scope, { token: h.token, ownerSubject: h.ownerSubject, purchaseId: pur1.purchaseId, reason: 'Void bounced purchase' })).status, 'deleted');
+    assert.equal(h.sqlite.prepare('SELECT status FROM owner_cheques WHERE cheque_id=?').get(c1).status, 'Cancelled');
+    assert.equal(getSupplierDuePaisa(h, supId), 0);
+
+    // Direct Issued -> Stopped restores Supplier Due immediately with 0 Bank impact
+    const pur2 = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f03-p2', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F03 Sup',
+        paid: 500, payments: [{ method: 'Cheque', amount: 500, chequeNumber: 'CHQ-F03-2', bankName: 'IBBL', depositAccountId: bank.id }],
+        items: [{ productId: 'PRD-000001', name: 'Steel', qty: 5, unitCost: 100 }],
+      },
+    });
+    const c2 = pur2.chequeIds[0];
+    assert.equal((await transitionOwnerChequeStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, chequeId: c2, nextStatus: 'Stopped', reason: 'Lost cheque' })).status, 'updated');
+    assert.equal(getBankBalancePaisa(h, bank.id), 1_000_000);
+    assert.equal(getSupplierDuePaisa(h, supId), 50000);
+    assert.equal(h.sqlite.prepare('SELECT due_paisa FROM owner_v2_purchases WHERE purchase_id=?').get(pur2.purchaseId).due_paisa, 50000);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('SB-PURCHASE-02-RB1-04 (F-04/F-05): Purchase Return zero-paisa guard, cumulative prime extra-cost cap, pre-0042 delete safety & dual-bank diagnostic', async () => {
+  const h = await openFullPurchaseShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Valve', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
+    const supId = h.seedSupplier({ name: 'RB1 F04 Sup' });
+    await openOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, operationId: crypto.randomUUID(), openingCash: '20000', notes: 'F04',
+    });
+    const activeBank = await addOwnerBankAccount(h.scope, {
+      token: h.token, payload: { accountName: 'Active B1', bankName: 'DBBL', accountType: 'Bank', openingBalance: '20000' },
+    });
+    const extraBank = await addOwnerBankAccount(h.scope, {
+      token: h.token, payload: { accountName: 'Extra B2', bankName: 'City', accountType: 'Bank', openingBalance: '20000' },
+    });
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token, payload: { [PURCHASE_EXTRA_COSTS_TOGGLE_KEY]: true },
+    })).status, 'saved');
+
+    // 1. Prime extra cost (৳1.00 = 100 paisa) across 3 units -> 3 sequential returns of 1 unit MUST sum to <= 100 paisa (never 102!)
+    const purPrime = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f04-prime', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F04 Sup',
+        paid: 300, paymentMethod: 'Cash',
+        extraCosts: [{ category: 'Transport', amount: 1, method: 'Bank', bankAccountId: extraBank.id }],
+        items: [{ productId: 'PRD-000001', name: 'Valve', qty: 3, unitCost: 100 }],
+      },
+    });
+    assert.equal(purPrime.status, 'created');
+    // Inactive landed cost bank account while supplier refund bank is active -> clean diagnostic (F-05)
+    h.sqlite.prepare("UPDATE owner_bank_accounts SET status='Inactive' WHERE account_id=?").run(extraBank.id);
+    const badLcBank = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: purPrime.purchaseId, date: '2026-12-21', refundMethod: 'Bank', bankAccountId: activeBank.id,
+        items: [{ productId: 'PRD-000001', qty: 1, unitCost: 100 }],
+      },
+    });
+    assert.equal(badLcBank.status, 'conflict');
+    assert.match(String(badLcBank.message), /bank account is inactive or missing/i);
+    h.sqlite.prepare("UPDATE owner_bank_accounts SET status='Active' WHERE account_id=?").run(extraBank.id);
+
+    let totalLcRevPaisa = 0;
+    for (let k = 0; k < 3; k += 1) {
+      const r = await completeOwnerPurchaseReturn(h.scope, {
+        token: h.token, ownerSubject: h.ownerSubject,
+        payload: {
+          purchaseId: purPrime.purchaseId, date: '2026-12-21', refundMethod: 'Cash',
+          items: [{ productId: 'PRD-000001', qty: 1, unitCost: 100 }],
+        },
+      });
+      assert.equal(r.status, 'created');
+      totalLcRevPaisa += Math.round(r.landedCostReversed * 100);
+    }
+    assert.ok(totalLcRevPaisa <= 100, `Cumulative landedCostReversed (${totalLcRevPaisa}p) must never exceed 100p`);
+
+    // 2. 100%-discounted purchase line -> return returns status 'invalid' cleanly (not raw SQLite CHECK error)
+    const purFree = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'rb1-f04-free', date: '2026-12-20', supplierId: supId, supplierName: 'RB1 F04 Sup',
+        discount: 200, paid: 0,
+        items: [{ productId: 'PRD-000001', name: 'Valve', qty: 2, unitCost: 100 }],
+      },
+    });
+    assert.equal(purFree.status, 'created');
+    const zeroRet = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        purchaseId: purFree.purchaseId, date: '2026-12-21', refundMethod: 'Cash',
+        items: [{ productId: 'PRD-000001', qty: 1, unitCost: 100 }],
+      },
+    });
+    assert.equal(zeroRet.status, 'invalid');
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});

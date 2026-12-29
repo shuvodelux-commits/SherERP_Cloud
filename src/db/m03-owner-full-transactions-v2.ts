@@ -2153,7 +2153,7 @@ export async function updateOwnerPurchaseV2(
     ? 'Multiple'
     : (rawLegs[0]?.method || (duePaisa > 0 ? 'Credit' : 'Cash'));
 
-  // Resolve exact old vs new Cash & per-Bank payment channels before mutating
+  // Resolve exact old vs new Cash, Bank, Cheque & Supplier Advance channels before mutating (F-01)
   const oldChannels = await resolvePaymentChannels(auth.db, existingLegs, oldPaidPaisa, {
     fallbackMethod: String(existing.payment_method || 'Cash'),
     strictBank: false,
@@ -2166,6 +2166,69 @@ export async function updateOwnerPurchaseV2(
     return { status: 'conflict', message: newChannels.message };
   }
   if (!oldChannels.ok) return { status: 'conflict', message: oldChannels.message };
+
+  let oldAdvanceUsedPaisa = 0;
+  let oldChequeTotalPaisa = 0;
+  let oldRemCap = oldPaidPaisa;
+  for (const leg of existingLegs) {
+    if (oldRemCap <= 0) break;
+    const applied = Math.min(oldRemCap, Number(leg?.amountPaisa) || 0);
+    oldRemCap -= applied;
+    if (isSupplierAdvanceMethod(leg?.method)) oldAdvanceUsedPaisa += applied;
+    else if (isChequeMethod(leg?.method)) oldChequeTotalPaisa += applied;
+  }
+
+  let newAdvanceUsedPaisa = 0;
+  const newChequeLegs: Array<ParsedPaymentLeg & { readonly resolvedDepositId: string; readonly amountPaisa: number }> = [];
+  let newRemCap = paidPaisa;
+  for (const leg of rawLegs) {
+    if (newRemCap <= 0) break;
+    const applied = Math.min(newRemCap, leg.amountPaisa);
+    newRemCap -= applied;
+    if (isSupplierAdvanceMethod(leg.method)) {
+      newAdvanceUsedPaisa += applied;
+    } else if (isChequeMethod(leg.method)) {
+      const depId = await resolveBankAccountId(auth.db, leg.depositAccountId || leg.bankAccountId || '', leg.accountLabel || '');
+      if ((leg.depositAccountId || leg.bankAccountId) && !depId) {
+        return { status: 'conflict', message: 'Selected bank account for supplier cheque is inactive or missing.' };
+      }
+      newChequeLegs.push({ ...leg, resolvedDepositId: depId, amountPaisa: applied });
+    }
+  }
+  const newChequeTotalPaisa = newChequeLegs.reduce((s, l) => s + l.amountPaisa, 0);
+  const paymentInputChanged =
+    payload.payments !== undefined ||
+    paymentMethodChanged ||
+    paidPaisa !== oldPaidPaisa;
+
+  const hasChequesTbl = await hasTable(auth.db, 'owner_cheques');
+  if (hasChequesTbl) {
+    const clearedChq = await auth.db.prepare(`
+      SELECT 1 AS ok
+      FROM owner_cheques
+      WHERE direction = 'Issued' AND reference_text = ? AND status = 'Cleared'
+      LIMIT 1
+    `).bind(cleanId).first();
+    if (clearedChq?.ok === 1) {
+      return {
+        status: 'conflict',
+        code: 'CLEARED_CHEQUE_EXISTS',
+        message: 'Cannot edit purchase while a linked supplier cheque is Cleared. Reverse the cheque first.',
+      };
+    }
+  }
+
+  if (
+    (newChequeLegs.length > 0 || newAdvanceUsedPaisa > 0) &&
+    (paymentInputChanged || newAdvanceUsedPaisa > oldAdvanceUsedPaisa || newChequeTotalPaisa !== oldChequeTotalPaisa) &&
+    !(await isPurchaseToggleEnabled(auth.db, PURCHASE_CHEQUE_ADVANCE_TOGGLE_KEY))
+  ) {
+    return {
+      status: 'disabled',
+      code: 'PURCHASE_CHEQUE_ADVANCE_DISABLED',
+      message: 'Enable "Enable Purchase Cheque Advance" in Settings -> Purchases before using Supplier Cheque or Supplier Advance payments.',
+    };
+  }
 
   const hasExtraCostsTbl = await hasTable(auth.db, 'owner_v2_purchase_extra_costs');
   const hasLineCostAllocTbl = await hasTable(auth.db, 'owner_v2_purchase_line_cost_allocations');
@@ -2278,7 +2341,7 @@ export async function updateOwnerPurchaseV2(
   }
 
   const consumedByProd = new Map<string, number>();
-  const oldLotByProdQueue = new Map<string, Array<{ sequence: number; receivedMicro: number; qtyMicro: number; consumedMicro: number; unitCostPaisa: number }>>();
+  const oldLotByProdQueue = new Map<string, Array<{ sequence: number; lineNumber: number; receivedMicro: number; qtyMicro: number; consumedMicro: number; unitCostPaisa: number }>>();
   for (const lot of oldLots) {
     const pid = String(lot.product_id || '');
     if (!pid) continue;
@@ -2289,6 +2352,7 @@ export async function updateOwnerPurchaseV2(
     const arr = oldLotByProdQueue.get(pid) || [];
     arr.push({
       sequence: Number(lot.sequence),
+      lineNumber: Number(lot.line_number || 1),
       receivedMicro: recM,
       qtyMicro: qtyM,
       consumedMicro: consM,
@@ -2299,6 +2363,32 @@ export async function updateOwnerPurchaseV2(
   for (const [pid, retM] of returnedMicroByProd.entries()) {
     if ((consumedByProd.get(pid) || 0) < retM) {
       consumedByProd.set(pid, retM);
+    }
+  }
+
+  // F-01: Validate Supplier Advance availability (preflight + SQL CAS below)
+  const oldSupId = String(existing.supplier_id || '');
+  const oldDuePaisa = Number(existing.due_paisa) || 0;
+  const oldSupImpactPaisa = oldDuePaisa + oldAdvanceUsedPaisa;
+  const newSupImpactPaisa = duePaisa + newAdvanceUsedPaisa;
+  if (newAdvanceUsedPaisa > 0) {
+    if (!resolvedSupplierId) {
+      return { status: 'invalid', message: 'A valid active supplier is required to spend Supplier Advance.' };
+    }
+    const supBalRow = await auth.db
+      .prepare('SELECT current_due_paisa FROM owner_supplier_master WHERE supplier_id = ? LIMIT 1')
+      .bind(resolvedSupplierId)
+      .first<{ readonly current_due_paisa?: number }>();
+    const rawSupDuePaisa = Number(supBalRow?.current_due_paisa || 0);
+    const effectiveBalanceBeforePur =
+      oldSupId === resolvedSupplierId ? rawSupDuePaisa - oldSupImpactPaisa : rawSupDuePaisa;
+    const availAdvancePaisa = Math.max(0, -effectiveBalanceBeforePur);
+    if (availAdvancePaisa < newAdvanceUsedPaisa) {
+      return {
+        status: 'conflict',
+        code: 'INSUFFICIENT_SUPPLIER_ADVANCE',
+        message: `Available Supplier Advance (৳${formatPaisaText(availAdvancePaisa)}) is less than requested ৳${formatPaisaText(newAdvanceUsedPaisa)}.`,
+      };
     }
   }
 
@@ -2351,6 +2441,35 @@ export async function updateOwnerPurchaseV2(
     ? " AND (SELECT COUNT(*) FROM owner_transaction_edit_log WHERE entity_type = 'Purchase' AND entity_id = ?) = ?"
     : '';
   const versionCasBinds = hasEditLog ? [cleanId, currentVersion - 1] : [];
+  const noClearedChqUpdSql = hasChequesTbl
+    ? " AND NOT EXISTS(SELECT 1 FROM owner_cheques c WHERE c.direction = 'Issued' AND c.reference_text = owner_v2_purchases.purchase_id AND c.status = 'Cleared')"
+    : '';
+  const advanceCasUpdSql =
+    newAdvanceUsedPaisa > 0
+      ? oldSupId === resolvedSupplierId
+        ? ' AND EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id = ? AND (sm.current_due_paisa - ?) <= ?)'
+        : ' AND EXISTS(SELECT 1 FROM owner_supplier_master sm WHERE sm.supplier_id = ? AND sm.current_due_paisa <= ?)'
+      : '';
+  const advanceCasUpdBinds =
+    newAdvanceUsedPaisa > 0
+      ? oldSupId === resolvedSupplierId
+        ? [resolvedSupplierId, oldSupImpactPaisa, -newAdvanceUsedPaisa]
+        : [resolvedSupplierId, -newAdvanceUsedPaisa]
+      : [];
+
+  // F-02: SQL-time CAS guaranteeing no concurrent sale/return consumed additional units from any lot
+  const lotConsumedCasClauses: string[] = [];
+  const lotConsumedCasBinds: unknown[] = [];
+  if (rawItems && hasV2Lots) {
+    for (const lot of oldLots) {
+      const consM = Math.max(0, Number(lot.received_micro || 0) - Number(lot.qty_micro || 0));
+      lotConsumedCasClauses.push(
+        "EXISTS(SELECT 1 FROM owner_v2_stock_lots l WHERE l.sequence = ? AND l.status = 'Active' AND (l.received_micro - l.qty_micro) = ?)",
+      );
+      lotConsumedCasBinds.push(Number(lot.sequence), consM);
+    }
+  }
+  const lotConsumedCasSql = lotConsumedCasClauses.length > 0 ? ` AND ${lotConsumedCasClauses.join(' AND ')}` : '';
 
   const updGuard = "EXISTS(SELECT 1 FROM owner_v2_purchases WHERE sequence = ? AND status = 'Posted' AND updated_at_ms = ?)";
   const updGuardBinds = [existing.sequence, effectiveNowMs];
@@ -2361,13 +2480,13 @@ export async function updateOwnerPurchaseV2(
       SET purchase_date = ?, supplier_id = ?, supplier_name = ?, supplier_bill_ref = ?,
           subtotal_paisa = ?, discount_paisa = ?, total_paisa = ?, paid_paisa = ?, due_paisa = ?,
           payment_method = ?, payments_json = ?, notes_text = ?, updated_at_ms = ?
-      WHERE sequence = ? AND status = 'Posted' AND updated_at_ms = ? AND ${auth.sql}${versionCasSql}
+      WHERE sequence = ? AND status = 'Posted' AND updated_at_ms = ? AND ${auth.sql}${versionCasSql}${noClearedChqUpdSql}${advanceCasUpdSql}${lotConsumedCasSql}
       RETURNING purchase_id
     `).bind(
       purchaseDate, resolvedSupplierId, supplierName, supplierBillRef,
       subtotalPaisa, discountPaisa, totalPaisa, paidPaisa, duePaisa,
       paymentMethod, JSON.stringify(rawLegs), notes, effectiveNowMs,
-      existing.sequence, prevUpdatedAtMs, ...auth.bindings, ...versionCasBinds,
+      existing.sequence, prevUpdatedAtMs, ...auth.bindings, ...versionCasBinds, ...advanceCasUpdBinds, ...lotConsumedCasBinds,
     ),
   ];
 
@@ -2440,10 +2559,56 @@ export async function updateOwnerPurchaseV2(
       );
     }
 
-    const reusedLotSeqs = new Set<number>();
+    // F-02: Pre-assign reused lots (preserving their sequence & line_number) and delete stale/un-reused
+    // unsold lots BEFORE inserting new lots to eliminate UNIQUE(purchase_sequence, line_number) collisions.
     const lotPoolByProd = new Map(
       Array.from(oldLotByProdQueue.entries()).map(([k, arr]) => [k, [...arr]]),
     );
+    const assignedExistingLotByIdx = new Map<
+      number,
+      { sequence: number; lineNumber: number; receivedMicro: number; qtyMicro: number; consumedMicro: number; unitCostPaisa: number }
+    >();
+    const reusedLotSeqs = new Set<number>();
+    const usedLotLineNumbers = new Set<number>();
+    if (hasV2Lots) {
+      for (let i = 0; i < parsedLines.length; i += 1) {
+        const nl = parsedLines[i];
+        if (!validProductIds.has(nl.productId)) continue;
+        const pool = lotPoolByProd.get(nl.productId);
+        const existingLot = pool && pool.length > 0 ? pool.shift() : null;
+        if (existingLot) {
+          assignedExistingLotByIdx.set(i, existingLot);
+          reusedLotSeqs.add(existingLot.sequence);
+          usedLotLineNumbers.add(existingLot.lineNumber);
+        }
+      }
+      stmts.push(
+        auth.db.prepare(`
+          DELETE FROM owner_v2_stock_lots
+          WHERE purchase_sequence = ? AND status = 'Voided' AND qty_micro = 0 AND ${auth.sql} AND ${updGuard}
+        `).bind(existing.sequence, ...auth.bindings, ...updGuardBinds),
+      );
+      for (const lot of oldLots) {
+        const seqNum = Number(lot.sequence);
+        if (reusedLotSeqs.has(seqNum)) continue;
+        stmts.push(
+          auth.db.prepare(`
+            DELETE FROM owner_v2_stock_lots
+            WHERE sequence = ? AND status = 'Active' AND qty_micro = received_micro AND ${auth.sql} AND ${updGuard}
+          `).bind(seqNum, ...auth.bindings, ...updGuardBinds),
+        );
+      }
+    }
+
+    const allocFreeLotLineNumber = (): number => {
+      for (let ln = 1; ln <= 100; ln += 1) {
+        if (!usedLotLineNumbers.has(ln)) {
+          usedLotLineNumbers.add(ln);
+          return ln;
+        }
+      }
+      return 100;
+    };
 
     for (let i = 0; i < parsedLines.length; i += 1) {
       const nl = parsedLines[i];
@@ -2488,18 +2653,18 @@ export async function updateOwnerPurchaseV2(
         const preservedQtyMicro = nl.qtyMicro - consumeHere;
         remainingConsumedByProd.set(nl.productId, prevConsumed - consumeHere);
 
-        const pool = lotPoolByProd.get(nl.productId);
-        const existingLot = pool && pool.length > 0 ? pool.shift() : null;
+        const existingLot = assignedExistingLotByIdx.get(i) || null;
+        let targetLotLineNumber = nl.lineNumber;
         if (existingLot) {
-          reusedLotSeqs.add(existingLot.sequence);
+          targetLotLineNumber = existingLot.lineNumber;
           stmts.push(
             auth.db.prepare(`
               UPDATE owner_v2_stock_lots
-              SET line_number = ?, received_micro = ?, qty_micro = ?, unit_cost_paisa = ?, purchased_on = ?
-              WHERE sequence = ? AND status = 'Active' AND ${auth.sql} AND ${updGuard}
+              SET received_micro = ?, qty_micro = ?, unit_cost_paisa = ?, purchased_on = ?
+              WHERE sequence = ? AND status = 'Active' AND (received_micro - qty_micro) = ? AND ${auth.sql} AND ${updGuard}
             `).bind(
-              nl.lineNumber, nl.qtyMicro, preservedQtyMicro, effectiveUnitCostPaisa, purchaseDate,
-              existingLot.sequence, ...auth.bindings, ...updGuardBinds,
+              nl.qtyMicro, preservedQtyMicro, effectiveUnitCostPaisa, purchaseDate,
+              existingLot.sequence, existingLot.consumedMicro, ...auth.bindings, ...updGuardBinds,
             ),
           );
           pushLotCostVarianceAudit(
@@ -2512,6 +2677,7 @@ export async function updateOwnerPurchaseV2(
             i,
           );
         } else {
+          targetLotLineNumber = allocFreeLotLineNumber();
           stmts.push(
             auth.db.prepare(`
               INSERT INTO owner_v2_stock_lots(
@@ -2521,7 +2687,7 @@ export async function updateOwnerPurchaseV2(
               SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?
               WHERE ${auth.sql} AND ${updGuard}
             `).bind(
-              existing.sequence, cleanId, nl.lineNumber, nl.productId,
+              existing.sequence, cleanId, targetLotLineNumber, nl.productId,
               nl.qtyMicro, preservedQtyMicro, effectiveUnitCostPaisa, purchaseDate, effectiveNowMs,
               ...auth.bindings, ...updGuardBinds,
             ),
@@ -2550,7 +2716,7 @@ export async function updateOwnerPurchaseV2(
               WHERE ${auth.sql} AND ${updGuard}
             `).bind(
               nl.unitSellPaisa, reason, actorId, effectiveNowMs,
-              existing.sequence, nl.lineNumber, ...auth.bindings, ...updGuardBinds,
+              existing.sequence, targetLotLineNumber, ...auth.bindings, ...updGuardBinds,
               ...auth.bindings, ...updGuardBinds,
             ),
           );
@@ -2576,31 +2742,27 @@ export async function updateOwnerPurchaseV2(
         }
       }
     }
-    // Void any un-reused old lot rows (only possible if consumedMicro === 0 because of qty floor check above)
-    if (hasV2Lots) {
-      for (const lot of oldLots) {
-        const seqNum = Number(lot.sequence);
-        if (reusedLotSeqs.has(seqNum)) continue;
-        stmts.push(
-          auth.db.prepare(`
-            UPDATE owner_v2_stock_lots
-            SET status = 'Voided', qty_micro = 0
-            WHERE sequence = ? AND ${auth.sql} AND ${updGuard}
-          `).bind(seqNum, ...auth.bindings, ...updGuardBinds),
-        );
-      }
-    }
     if (hasStock) {
       for (const [pid, deltaMicro] of stockDeltaByProd.entries()) {
         if (deltaMicro === 0) continue;
-        stmts.push(
-          auth.db.prepare(`
-            INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
-            SELECT ?, ? WHERE ${auth.sql} AND ${updGuard}
-            ON CONFLICT(product_id) DO UPDATE SET
-              quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
-          `).bind(pid, deltaMicro, ...auth.bindings, ...updGuardBinds),
-        );
+        if (deltaMicro > 0) {
+          stmts.push(
+            auth.db.prepare(`
+              INSERT INTO owner_mvp_product_stock(product_id, quantity_micro)
+              SELECT ?, ? WHERE ${auth.sql} AND ${updGuard}
+              ON CONFLICT(product_id) DO UPDATE SET
+                quantity_micro = owner_mvp_product_stock.quantity_micro + excluded.quantity_micro
+            `).bind(pid, deltaMicro, ...auth.bindings, ...updGuardBinds),
+          );
+        } else {
+          stmts.push(
+            auth.db.prepare(`
+              UPDATE owner_mvp_product_stock
+              SET quantity_micro = MAX(0, quantity_micro - ?)
+              WHERE product_id = ? AND ${auth.sql} AND ${updGuard}
+            `).bind(-deltaMicro, pid, ...auth.bindings, ...updGuardBinds),
+          );
+        }
       }
     }
   } else if (shouldRecalcCosts && effectiveAllocations) {
@@ -2697,37 +2859,80 @@ export async function updateOwnerPurchaseV2(
     }
   }
 
-  // Reconcile supplier due delta
-  const oldSupId = existing.supplier_id || '';
-  const oldDuePaisa = Number(existing.due_paisa) || 0;
+  // Reconcile supplier due & Supplier Advance delta (F-01: oldSupImpactPaisa / newSupImpactPaisa)
   if (oldSupId === resolvedSupplierId) {
-    const dueDelta = duePaisa - oldDuePaisa;
-    if (resolvedSupplierId && dueDelta !== 0) {
+    const supDelta = newSupImpactPaisa - oldSupImpactPaisa;
+    if (resolvedSupplierId && supDelta !== 0) {
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_supplier_master
           SET current_due_paisa = current_due_paisa + ?
           WHERE supplier_id = ? AND ${auth.sql} AND ${updGuard}
-        `).bind(dueDelta, resolvedSupplierId, ...auth.bindings, ...updGuardBinds),
+        `).bind(supDelta, resolvedSupplierId, ...auth.bindings, ...updGuardBinds),
       );
     }
   } else {
-    if (oldSupId && oldDuePaisa !== 0) {
+    if (oldSupId && oldSupImpactPaisa !== 0) {
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_supplier_master
           SET current_due_paisa = current_due_paisa - ?
           WHERE supplier_id = ? AND ${auth.sql} AND ${updGuard}
-        `).bind(oldDuePaisa, oldSupId, ...auth.bindings, ...updGuardBinds),
+        `).bind(oldSupImpactPaisa, oldSupId, ...auth.bindings, ...updGuardBinds),
       );
     }
-    if (resolvedSupplierId && duePaisa !== 0) {
+    if (resolvedSupplierId && newSupImpactPaisa !== 0) {
       stmts.push(
         auth.db.prepare(`
           UPDATE owner_supplier_master
           SET current_due_paisa = current_due_paisa + ?
           WHERE supplier_id = ? AND ${auth.sql} AND ${updGuard}
-        `).bind(duePaisa, resolvedSupplierId, ...auth.bindings, ...updGuardBinds),
+        `).bind(newSupImpactPaisa, resolvedSupplierId, ...auth.bindings, ...updGuardBinds),
+      );
+    }
+  }
+
+  // F-01: Reconcile linked Issued Supplier Cheques whenever payments or supplier change
+  if (hasChequesTbl && (paymentInputChanged || oldSupId !== resolvedSupplierId)) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_cheques
+        SET status = 'Cancelled', status_reason = ?, updated_at_ms = ?
+        WHERE direction = 'Issued' AND reference_text = ? AND status IN ('Issued', 'Presented', 'Bounced', 'Returned')
+          AND ${auth.sql} AND ${updGuard}
+      `).bind(
+        reason || `Purchase ${cleanId} payment edited`,
+        effectiveNowMs,
+        cleanId,
+        ...auth.bindings,
+        ...updGuardBinds,
+      ),
+    );
+    for (let idx = 0; idx < newChequeLegs.length; idx += 1) {
+      const cLeg = newChequeLegs[idx];
+      if (cLeg.amountPaisa <= 0) continue;
+      const chqId = nextOwnerRecordId('CHQ-PU-', effectiveNowMs + idx);
+      const chqOpId = `upd-pur-chq:${cleanId}:${effectiveNowMs}:${idx}`.slice(0, 64);
+      const chqNum = cLeg.chequeNumber || `CHQ-${cleanId}`;
+      const chqBank = cLeg.bankName || cLeg.accountLabel || 'Shop Bank';
+      const chqDate = cLeg.chequeDate || purchaseDate;
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cheques(
+            cheque_id, operation_id, direction, cheque_number, bank_name, branch_name,
+            account_holder, amount_paisa, party_id, party_name, issue_date, cheque_date,
+            deposit_account_id, deposit_account_name, reference_text, notes_text,
+            status, bank_entry_id, status_reason, actor_id, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, 'Issued', ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Issued', '', '', ?, ?, ?
+          WHERE ${auth.sql} AND ${updGuard}
+        `).bind(
+          chqId, chqOpId, chqNum, chqBank, cLeg.amountPaisa,
+          resolvedSupplierId || '', supplierName,
+          purchaseDate, chqDate, cLeg.resolvedDepositId, cLeg.accountLabel || '',
+          cleanId, notes || `Purchase V2 ${cleanId} supplier cheque (edited)`,
+          actorId, effectiveNowMs, effectiveNowMs, ...auth.bindings, ...updGuardBinds,
+        ),
       );
     }
   }
@@ -3091,7 +3296,7 @@ export async function deleteOwnerPurchaseV2(
       auth.db.prepare(`
         UPDATE owner_cheques
         SET status = 'Cancelled', status_reason = ?, updated_at_ms = ?
-        WHERE direction = 'Issued' AND reference_text = ? AND status IN ('Issued', 'Presented')
+        WHERE direction = 'Issued' AND reference_text = ? AND status IN ('Issued', 'Presented', 'Bounced', 'Returned')
           AND ${auth.sql} AND ${voidGuard}
       `).bind(
         cleanReason || `Purchase ${cleanId} voided`,
