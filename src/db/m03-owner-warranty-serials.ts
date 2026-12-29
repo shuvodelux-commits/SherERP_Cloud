@@ -72,13 +72,15 @@ export interface WarrantyWriteOptions {
 }
 
 export interface WarrantyWriteOutcome {
-  readonly status: 'created' | 'updated' | 'invalid' | 'denied' | 'not-found' | 'conflict' | 'unavailable';
+  readonly status: 'created' | 'updated' | 'invalid' | 'customer-required' | 'denied' | 'not-found' | 'conflict' | 'unavailable';
   readonly message?: string;
   readonly caseId?: string;
   readonly caseStatus?: string;
   readonly count?: number;
   readonly serials?: unknown[];
   readonly data?: unknown;
+  readonly replacementCogsPaisa?: number;
+  readonly cogsPaisa?: number;
 }
 
 interface WarrantyCaseDbRow {
@@ -129,6 +131,7 @@ interface ExistingWarrantyCaseRow {
   readonly case_id: string;
   readonly status: string;
   readonly route: string;
+  readonly product_id?: string | null;
   readonly serial_number?: string | null;
   readonly updated_at_ms?: number | null;
 }
@@ -474,6 +477,7 @@ export async function createOwnerWarrantyCase(
   { token, ownerSubject, payload, nowMs = Date.now() }: WarrantyWriteOptions = {},
 ): Promise<WarrantyWriteOutcome> {
   const rec = asRecord(payload);
+  const customerId = clean(rec.customerId ?? '', 48);
   const customerName = clean(rec.customer ?? rec.customerName, 120);
   const customerPhone = clean(rec.phone ?? rec.customerPhone ?? '', 40);
   const invoiceId = clean(rec.invoice ?? rec.invoiceId ?? '', 64);
@@ -486,10 +490,19 @@ export async function createOwnerWarrantyCase(
   const supplierRef = clean(rec.supplierRef ?? '', 80);
   const expectedDate = clean(rec.expectedDate ?? '', 10);
 
+  // Rule S20: Reject Walk-in warranty claims without a linked Customer Party
+  if (!customerId && customerName && /^walk[\s-]*in/i.test(customerName)) {
+    return {
+      status: 'customer-required',
+      message: 'Warranty claims require a linked Customer account (Walk-in is not allowed).',
+    };
+  }
+
   if (
     !customerName ||
     !productName ||
     !issue ||
+    customerId === null ||
     customerPhone === null ||
     invoiceId === null ||
     productId === null ||
@@ -604,7 +617,7 @@ export async function updateOwnerWarrantyCaseStatus(
 
   const existing = await auth.db
     .prepare(
-      'SELECT case_id, status, route, serial_number, updated_at_ms FROM owner_warranty_cases WHERE case_id = ? LIMIT 1',
+      'SELECT case_id, status, route, product_id, serial_number, updated_at_ms FROM owner_warranty_cases WHERE case_id = ? LIMIT 1',
     )
     .bind(caseId)
     .first<ExistingWarrantyCaseRow>();
@@ -616,6 +629,77 @@ export async function updateOwnerWarrantyCaseStatus(
     return gate?.allowed === 1
       ? { status: 'not-found', message: 'Warranty case not found.' }
       : { status: 'denied' };
+  }
+
+  const operationId = clean(rec.operationId ?? '', 64);
+  if (operationId === null) {
+    return { status: 'invalid', message: 'Invalid operationId.' };
+  }
+  const effectiveRoute = route ?? existing.route;
+  const isDirectReplacementDelivery =
+    nextStatus === 'Delivered' &&
+    effectiveRoute === 'Direct Replacement' &&
+    existing.status !== 'Delivered' &&
+    Boolean(existing.product_id);
+
+  // Rule S20: Resolve 1 FIFO unit for Direct Replacement at ৳0 revenue + exact FIFO COGS
+  let replacementCogsPaisa = 0;
+  let chosenLot: { readonly origin: 'v1' | 'v2' | 'fallback'; readonly sequence: number; readonly unitCostPaisa: number } | null = null;
+  let hasWarrantyReplTable = false;
+  let hasStockTable = false;
+
+  if (isDirectReplacementDelivery && existing.product_id) {
+    const hasTableFn = async (tbl: string): Promise<boolean> => {
+      const r = await auth.db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+        .bind(tbl)
+        .first<{ readonly ok?: number }>()
+        .catch(() => null);
+      return r?.ok === 1;
+    };
+    hasWarrantyReplTable = await hasTableFn('owner_warranty_replacements');
+    hasStockTable = await hasTableFn('owner_mvp_product_stock');
+    const hasV1Lots = await hasTableFn('owner_mvp_stock_lots');
+    const hasV2Lots = await hasTableFn('owner_v2_stock_lots');
+
+    const lots: { origin: 'v1' | 'v2'; sequence: number; purchasedOn: string; unitCostPaisa: number }[] = [];
+    if (hasV1Lots) {
+      const v1 = await auth.db
+        .prepare('SELECT sequence, purchased_on, unit_cost_paisa FROM owner_mvp_stock_lots WHERE product_id = ? AND qty_micro >= 1000000 ORDER BY purchased_on ASC, sequence ASC LIMIT 5')
+        .bind(existing.product_id)
+        .all<{ readonly sequence: number; readonly purchased_on?: string; readonly unit_cost_paisa?: number }>();
+      for (const r of v1?.results || []) {
+        lots.push({ origin: 'v1', sequence: Number(r.sequence), purchasedOn: String(r.purchased_on || ''), unitCostPaisa: Number(r.unit_cost_paisa || 0) });
+      }
+    }
+    if (hasV2Lots) {
+      const v2 = await auth.db
+        .prepare("SELECT sequence, purchased_on, unit_cost_paisa FROM owner_v2_stock_lots WHERE product_id = ? AND status = 'Active' AND qty_micro >= 1000000 ORDER BY purchased_on ASC, sequence ASC LIMIT 5")
+        .bind(existing.product_id)
+        .all<{ readonly sequence: number; readonly purchased_on?: string; readonly unit_cost_paisa?: number }>();
+      for (const r of v2?.results || []) {
+        lots.push({ origin: 'v2', sequence: Number(r.sequence), purchasedOn: String(r.purchased_on || ''), unitCostPaisa: Number(r.unit_cost_paisa || 0) });
+      }
+    }
+    lots.sort((a, b) => {
+      const d = a.purchasedOn.localeCompare(b.purchasedOn);
+      if (d !== 0) return d;
+      if (a.origin !== b.origin) return a.origin === 'v1' ? -1 : 1;
+      return a.sequence - b.sequence;
+    });
+    if (lots.length > 0) {
+      chosenLot = { origin: lots[0].origin, sequence: lots[0].sequence, unitCostPaisa: lots[0].unitCostPaisa };
+      replacementCogsPaisa = lots[0].unitCostPaisa;
+    } else {
+      const prodRow = await auth.db
+        .prepare('SELECT purchase_price_text FROM products WHERE product_id = ? LIMIT 1')
+        .bind(existing.product_id)
+        .first<{ readonly purchase_price_text?: string }>()
+        .catch(() => null);
+      const fallbackCost = Math.max(0, Math.round(Number(prodRow?.purchase_price_text || 0) * 100));
+      chosenLot = { origin: 'fallback', sequence: 0, unitCostPaisa: fallbackCost };
+      replacementCogsPaisa = fallbackCost;
+    }
   }
 
   const actorId = 'google:' + String(ownerSubject || 'owner');
@@ -670,8 +754,72 @@ export async function updateOwnerWarrantyCaseStatus(
       ),
   ];
 
+  // Atomically deduct 1 FIFO unit & record COGS on Direct Replacement delivery
+  if (isDirectReplacementDelivery && existing.product_id && chosenLot) {
+    if (chosenLot.origin === 'v2') {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_v2_stock_lots
+            SET qty_micro = MAX(0, qty_micro - 1000000)
+            WHERE sequence = ? AND status = 'Active' AND ${auth.sql} AND ${updGuard}
+          `)
+          .bind(chosenLot.sequence, ...auth.bindings, ...updGuardBinds),
+      );
+    } else if (chosenLot.origin === 'v1') {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_mvp_stock_lots
+            SET qty_micro = MAX(0, qty_micro - 1000000)
+            WHERE sequence = ? AND ${auth.sql} AND ${updGuard}
+          `)
+          .bind(chosenLot.sequence, ...auth.bindings, ...updGuardBinds),
+      );
+    }
+    if (hasStockTable) {
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_mvp_product_stock
+            SET quantity_micro = MAX(0, quantity_micro - 1000000)
+            WHERE product_id = ? AND ${auth.sql} AND ${updGuard}
+          `)
+          .bind(existing.product_id, ...auth.bindings, ...updGuardBinds),
+      );
+    }
+    if (hasWarrantyReplTable) {
+      const repId = nextOwnerRecordId('WRP-', effectiveNowMs);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_warranty_replacements(
+              replacement_id, case_id, operation_id, product_id, lot_origin,
+              lot_sequence, qty_micro, cogs_paisa, actor_id, created_at_ms
+            )
+            SELECT ?, ?, ?, ?, ?, ?, 1000000, ?, ?, ?
+            WHERE ${auth.sql} AND ${updGuard}
+              AND NOT EXISTS(SELECT 1 FROM owner_warranty_replacements WHERE case_id = ?)
+          `)
+          .bind(
+            repId,
+            caseId,
+            operationId || null,
+            existing.product_id,
+            chosenLot.origin,
+            chosenLot.sequence,
+            replacementCogsPaisa,
+            actorId,
+            effectiveNowMs,
+            ...auth.bindings,
+            ...updGuardBinds,
+            caseId,
+          ),
+      );
+    }
+  }
+
   if (existing.serial_number && (nextStatus === 'Delivered' || nextStatus === 'Rejected')) {
-    const effectiveRoute = route ?? existing.route;
     const serialNext =
       nextStatus === 'Delivered' && effectiveRoute === 'Direct Replacement' ? 'Replaced' : 'Sold';
     stmts.push(
@@ -698,5 +846,10 @@ export async function updateOwnerWarrantyCaseStatus(
     return { status: 'denied' };
   }
   if (results[0]?.results?.length !== 1) return { status: 'not-found' };
-  return { status: 'updated', caseId, caseStatus: nextStatus };
+  return {
+    status: 'updated',
+    caseId,
+    caseStatus: nextStatus,
+    ...(isDirectReplacementDelivery ? { replacementCogsPaisa, cogsPaisa: replacementCogsPaisa } : {}),
+  };
 }

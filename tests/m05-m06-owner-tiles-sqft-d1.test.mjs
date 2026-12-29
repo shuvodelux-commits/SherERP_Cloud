@@ -293,7 +293,7 @@ test('D1 Tile Lifecycle: Product tileSpec CRUD, Catalog tileStock, V2 Sale Sqft 
       token: h.token,
       ownerSubject: h.ownerSubject,
       quoteId: quoteRes.quoteId,
-      payload: { paid: 5440, paymentMethod: 'Cash' },
+      payload: { date: '2026-12-10', paid: 5440, paymentMethod: 'Cash' },
     });
     assert.equal(convRes.status, 'converted');
     assert.equal(convRes.total, 5440);

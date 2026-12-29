@@ -151,7 +151,9 @@ interface ExistingChequeTransitionRow {
   readonly cheque_number: string;
   readonly bank_name: string;
   readonly amount_paisa: number;
+  readonly party_id?: string | null;
   readonly party_name: string;
+  readonly reference_text?: string | null;
   readonly deposit_account_id?: string | null;
   readonly deposit_account_name?: string | null;
   readonly status: string;
@@ -671,7 +673,8 @@ export async function transitionOwnerChequeStatus(
   const cheque = await auth.db
     .prepare(`
     SELECT sequence, cheque_id, direction, cheque_number, bank_name, amount_paisa,
-           party_name, deposit_account_id, deposit_account_name, status, bank_entry_id
+           party_id, party_name, reference_text, deposit_account_id, deposit_account_name,
+           status, bank_entry_id
     FROM owner_cheques
     WHERE cheque_id = ? LIMIT 1
   `)
@@ -847,6 +850,222 @@ export async function transitionOwnerChequeStatus(
         ...auth.bindings,
       ),
   );
+
+  // Rule S02: Bouncing a Received cheque linked to an Installment Receipt or V2 Sale
+  // atomically restores the unpaid Installment Schedule / V2 Invoice Due & Customer Receivable.
+  if (
+    target === 'Bounced' &&
+    cheque.direction === 'Received' &&
+    cheque.status !== 'Bounced' &&
+    cheque.status !== 'Returned'
+  ) {
+    const hasInstRcpts = await hasTable(auth.db, 'owner_installment_receipts');
+    const linkedInstRcpt = hasInstRcpts
+      ? await auth.db
+          .prepare(`
+            SELECT r.receipt_id, r.agreement_id, r.amount_paisa, r.allocations_json,
+                   a.invoice_id, a.customer_id
+            FROM owner_installment_receipts r
+            JOIN owner_installment_agreements a ON a.agreement_id = r.agreement_id
+            WHERE r.cheque_id = ? AND r.status = 'Active' LIMIT 1
+          `)
+          .bind(cheque.cheque_id)
+          .first<{
+            readonly receipt_id?: string;
+            readonly agreement_id?: string;
+            readonly amount_paisa?: number;
+            readonly allocations_json?: string;
+            readonly invoice_id?: string;
+            readonly customer_id?: string;
+          }>()
+      : null;
+
+    if (linkedInstRcpt?.receipt_id && linkedInstRcpt.agreement_id) {
+      const rcptAmt = Number(linkedInstRcpt.amount_paisa || cheque.amount_paisa);
+      let allocs: { scheduleId: string; appliedPaisa: number }[] = [];
+      try {
+        const parsed = JSON.parse(String(linkedInstRcpt.allocations_json || '[]'));
+        if (Array.isArray(parsed)) allocs = parsed as { scheduleId: string; appliedPaisa: number }[];
+      } catch {
+        allocs = [];
+      }
+      stmts.push(
+        auth.db
+          .prepare(`
+            UPDATE owner_installment_receipts
+            SET status = 'Reversed', reversal_reason = ?, updated_at_ms = ?
+            WHERE receipt_id = ? AND status = 'Active' AND ${auth.sql} AND ${transitionGuard()}
+          `)
+          .bind(
+            cleanReason || `Cheque #${cheque.cheque_number} bounced`,
+            nowMs,
+            linkedInstRcpt.receipt_id,
+            ...auth.bindings,
+            cheque.sequence,
+            target,
+            bankEntryId,
+          ),
+        auth.db
+          .prepare(`
+            UPDATE owner_installment_agreements
+            SET status = 'Active', version = version + 1, updated_at_ms = ?
+            WHERE agreement_id = ? AND ${auth.sql} AND ${transitionGuard()}
+          `)
+          .bind(
+            nowMs,
+            linkedInstRcpt.agreement_id,
+            ...auth.bindings,
+            cheque.sequence,
+            target,
+            bankEntryId,
+          ),
+      );
+      for (const a of allocs) {
+        if (!a?.scheduleId || !Number.isFinite(a.appliedPaisa)) continue;
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_installment_schedules
+              SET paid_paisa = MAX(0, paid_paisa - ?),
+                  status = CASE WHEN MAX(0, paid_paisa - ?) <= 0 THEN 'Unpaid' ELSE 'Partial' END,
+                  updated_at_ms = ?
+              WHERE schedule_id = ? AND agreement_id = ? AND ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              a.appliedPaisa,
+              a.appliedPaisa,
+              nowMs,
+              a.scheduleId,
+              linkedInstRcpt.agreement_id,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+      }
+      if (await hasTable(auth.db, 'owner_installment_events')) {
+        const evtId = nextOwnerRecordId('EME-CB-', nowMs);
+        stmts.push(
+          auth.db
+            .prepare(`
+              INSERT INTO owner_installment_events(
+                event_id, agreement_id, operation_id, event_type, payload_json, reason, actor_id, created_at_ms
+              )
+              SELECT ?, ?, NULL, 'CHEQUE_BOUNCE', ?, ?, ?, ?
+              WHERE ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              evtId,
+              linkedInstRcpt.agreement_id,
+              JSON.stringify({ chequeId: cheque.cheque_id, receiptId: linkedInstRcpt.receipt_id, amountPaisa: rcptAmt }),
+              cleanReason || `Cheque #${cheque.cheque_number} bounced`,
+              actorId,
+              nowMs,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+      }
+      if (linkedInstRcpt.invoice_id && (await hasTable(auth.db, 'owner_v2_sales'))) {
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_v2_sales
+              SET paid_paisa = MAX(0, paid_paisa - ?), due_paisa = due_paisa + ?, updated_at_ms = ?
+              WHERE invoice_id = ? AND status = 'Posted' AND ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              rcptAmt,
+              rcptAmt,
+              nowMs,
+              linkedInstRcpt.invoice_id,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+      }
+      if (linkedInstRcpt.customer_id && (await hasTable(auth.db, 'owner_customer_ledger'))) {
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_customer_ledger
+              SET status = 'Cancelled'
+              WHERE customer_id = ? AND invoice_id = ? AND notes_text LIKE ? AND status = 'Active'
+                AND ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              linkedInstRcpt.customer_id,
+              linkedInstRcpt.invoice_id || '',
+              `[${linkedInstRcpt.receipt_id}]%`,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+      }
+    } else if (cheque.reference_text && (await hasTable(auth.db, 'owner_v2_sales'))) {
+      const linkedSale = await auth.db
+        .prepare("SELECT invoice_id, customer_id FROM owner_v2_sales WHERE invoice_id = ? AND status = 'Posted' LIMIT 1")
+        .bind(cheque.reference_text)
+        .first<{ readonly invoice_id?: string; readonly customer_id?: string }>();
+      if (linkedSale?.invoice_id) {
+        stmts.push(
+          auth.db
+            .prepare(`
+              UPDATE owner_v2_sales
+              SET paid_paisa = MAX(0, paid_paisa - ?), due_paisa = due_paisa + ?, updated_at_ms = ?
+              WHERE invoice_id = ? AND status = 'Posted' AND ${auth.sql} AND ${transitionGuard()}
+            `)
+            .bind(
+              cheque.amount_paisa,
+              cheque.amount_paisa,
+              nowMs,
+              linkedSale.invoice_id,
+              ...auth.bindings,
+              cheque.sequence,
+              target,
+              bankEntryId,
+            ),
+        );
+        const cusId = String(linkedSale.customer_id || cheque.party_id || '');
+        if (cusId && (await hasTable(auth.db, 'owner_customer_ledger'))) {
+          const bounceLedId = nextOwnerRecordId('CLD-CB-', nowMs);
+          stmts.push(
+            auth.db
+              .prepare(`
+                INSERT INTO owner_customer_ledger(
+                  entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa,
+                  discount_paisa, payment_method, bank_account_id, invoice_id, notes_text,
+                  status, actor_id, created_at_ms
+                )
+                SELECT ?, ?, ?, 'Sale', ?, 0, 0, '', '', ?, ?, 'Active', ?, ?
+                WHERE ${auth.sql} AND ${transitionGuard()}
+              `)
+              .bind(
+                bounceLedId,
+                cusId,
+                today,
+                cheque.amount_paisa,
+                linkedSale.invoice_id,
+                `Cheque #${cheque.cheque_number} bounced on ${linkedSale.invoice_id}${cleanReason ? ` — ${cleanReason}` : ''}`,
+                actorId,
+                nowMs,
+                ...auth.bindings,
+                cheque.sequence,
+                target,
+                bankEntryId,
+              ),
+          );
+        }
+      }
+    }
+  }
 
   if (hasAudit) {
     const audId = nextOwnerRecordId('AUD-CS-', nowMs);

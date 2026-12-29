@@ -100,6 +100,10 @@ interface ParsedPaymentLeg {
   readonly bankAccountId: string;
   readonly accountLabel: string;
   readonly amountPaisa: number;
+  readonly chequeNumber?: string;
+  readonly bankName?: string;
+  readonly chequeDate?: string;
+  readonly depositAccountId?: string;
 }
 
 interface ResolvedPaymentChannelBank {
@@ -237,6 +241,11 @@ async function authContext(scope: OwnerOrStaffWriteScopeLike | null | undefined,
   };
 }
 
+function isChequeMethod(method: unknown): boolean {
+  const m = String(method || '').trim().toLowerCase();
+  return m === 'cheque' || m === 'check';
+}
+
 function parsePaymentLegs(rawPayments: unknown, fallbackMethod: unknown, fallbackBankId: unknown, paidPaisa: number): ParsedPaymentLeg[] | null {
   const legs: ParsedPaymentLeg[] = [];
   if (Array.isArray(rawPayments) && rawPayments.length > 0) {
@@ -249,7 +258,20 @@ function parsePaymentLegs(rawPayments: unknown, fallbackMethod: unknown, fallbac
       const method = clean(String(p.method ?? 'Cash'), 40) || 'Cash';
       const bankAccountId = clean(String(p.bankAccountId ?? p.accountId ?? ''), 40) || '';
       const accountLabel = clean(String(p.account ?? p.accountName ?? ''), 80) || '';
-      legs.push({ method, bankAccountId, accountLabel, amountPaisa: amt });
+      const chequeNumber = clean(String(p.chequeNumber ?? ''), 64) || '';
+      const bankName = clean(String(p.bankName ?? p.bank ?? ''), 120) || '';
+      const chequeDate = typeof p.chequeDate === 'string' && DATE_RE.test(p.chequeDate) ? p.chequeDate : '';
+      const depositAccountId = clean(String(p.depositAccountId ?? ''), 64) || '';
+      legs.push({
+        method,
+        bankAccountId,
+        accountLabel,
+        amountPaisa: amt,
+        ...(chequeNumber ? { chequeNumber } : {}),
+        ...(bankName ? { bankName } : {}),
+        ...(chequeDate ? { chequeDate } : {}),
+        ...(depositAccountId ? { depositAccountId } : {}),
+      });
     }
   }
   if (legs.length === 0 && paidPaisa > 0) {
@@ -724,10 +746,11 @@ export async function postOwnerFullSaleV2(
 
   const openCashSeq = await getOpenCashSessionSeq(auth.db);
 
-  // Resolve payment legs (Cash vs Bank/MFS vs Customer Credit)
+  // Resolve payment legs (Cash vs Bank/MFS vs Cheque vs Customer Credit)
   let cashPaidPaisa = 0;
   let creditUsedPaisa = 0;
   const bankLegs = [];
+  const chequeLegs: (ParsedPaymentLeg & { readonly resolvedDepositId: string })[] = [];
   let remainingApplied = keepExcessAsAdvance ? tenderedPaisa : paidPaisa;
   for (const leg of rawLegs) {
     if (remainingApplied <= 0) break;
@@ -737,6 +760,9 @@ export async function postOwnerFullSaleV2(
       creditUsedPaisa += applied;
     } else if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
+    } else if (isChequeMethod(leg.method)) {
+      const depId = await resolveBankAccountId(auth.db, leg.depositAccountId || leg.bankAccountId, leg.accountLabel || leg.bankName || '');
+      chequeLegs.push({ ...leg, amountPaisa: applied, resolvedDepositId: depId });
     } else {
       const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
       if (leg.bankAccountId && !bankId) {
@@ -1069,6 +1095,37 @@ export async function postOwnerFullSaleV2(
           SET current_balance_paisa = current_balance_paisa + ?
           WHERE account_id = ? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id = ?)
         `).bind(leg.amountPaisa, leg.bankAccountId, ...auth.bindings, bankEntryId),
+      );
+    }
+  }
+
+  // Rule S02: Cheque payment legs create linked PENDING ('Received') cheques with ZERO immediate Bank impact
+  if (chequeLegs.length > 0 && (await hasTable(auth.db, 'owner_cheques'))) {
+    for (let idx = 0; idx < chequeLegs.length; idx += 1) {
+      const cLeg = chequeLegs[idx];
+      if (cLeg.amountPaisa <= 0) continue;
+      const chqId = nextOwnerRecordId('CHQ-S-', nowMs + idx);
+      const chqOpId = `sale-chq:${operationId}:${idx}`.slice(0, 64);
+      const chqNum = cLeg.chequeNumber || `CHQ-${invoiceId}`;
+      const chqBank = cLeg.bankName || cLeg.accountLabel || 'Customer Bank';
+      const chqDate = cLeg.chequeDate || saleDate;
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_cheques(
+            cheque_id, operation_id, direction, cheque_number, bank_name, branch_name,
+            account_holder, amount_paisa, party_id, party_name, issue_date, cheque_date,
+            deposit_account_id, deposit_account_name, reference_text, notes_text,
+            status, bank_entry_id, status_reason, actor_id, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, 'Received', ?, ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Received', '', '', ?, ?, ?
+          WHERE ${auth.sql} AND ${saleExistsGuard}
+        `).bind(
+          chqId, chqOpId, chqNum, chqBank, cLeg.amountPaisa,
+          resolvedCustomerId || '', finalCustomerName || 'Walk-in',
+          saleDate, chqDate, cLeg.resolvedDepositId, cLeg.accountLabel || '',
+          invoiceId, notes || `POS V2 Sale ${invoiceId} cheque`,
+          actorId, nowMs, nowMs, ...auth.bindings, invoiceId,
+        ),
       );
     }
   }
@@ -2527,6 +2584,26 @@ export async function voidOwnerSaleV2(
     }
   }
 
+  // Rule S04: Block Sale Void while active (unreversed) Installment receipts exist on this invoice
+  const hasInstAgreements = await hasTable(auth.db, 'owner_installment_agreements');
+  const hasInstReceipts = hasInstAgreements && (await hasTable(auth.db, 'owner_installment_receipts'));
+  if (hasInstReceipts) {
+    const activeInstRcpt = await auth.db.prepare(`
+      SELECT 1 AS ok
+      FROM owner_installment_agreements a
+      JOIN owner_installment_receipts r ON r.agreement_id = a.agreement_id
+      WHERE a.invoice_id = ? AND r.status = 'Active'
+      LIMIT 1
+    `).bind(cleanId).first();
+    if (activeInstRcpt?.ok === 1) {
+      return {
+        status: 'conflict',
+        code: 'ACTIVE_INSTALLMENT_RECEIPTS',
+        message: 'Reverse active installment receipts on this invoice before voiding the sale.',
+      };
+    }
+  }
+
   const linesRes = await auth.db.prepare(
     'SELECT product_id, quantity_micro, serial_number FROM owner_v2_sale_lines WHERE sale_sequence = ?',
   ).bind(sale.sequence).all();
@@ -2604,7 +2681,7 @@ export async function voidOwnerSaleV2(
     const applied = Math.min(remainingApplied, Number(leg?.amountPaisa) || 0);
     if (applied <= 0) continue;
     remainingApplied -= applied;
-    if (isCustomerCreditMethod(leg.method)) {
+    if (isCustomerCreditMethod(leg.method) || isChequeMethod(leg.method)) {
       continue;
     } else if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
@@ -2641,14 +2718,28 @@ export async function voidOwnerSaleV2(
     ? `AND NOT EXISTS(SELECT 1 FROM owner_return_batches rb WHERE rb.status = 'Active' AND (rb.invoice_id = ? OR EXISTS(SELECT 1 FROM json_each(rb.items_json) j WHERE json_extract(j.value, '$.invoiceId') = ?)))`
     : '';
   const noActiveRetBinds = hasReturnBatches ? [cleanId, cleanId] : [];
+  const noActiveInstRcptSql = hasInstReceipts
+    ? `AND NOT EXISTS(SELECT 1 FROM owner_installment_agreements a JOIN owner_installment_receipts r ON r.agreement_id = a.agreement_id WHERE a.invoice_id = ? AND r.status = 'Active')`
+    : '';
+  const noActiveInstRcptBinds = hasInstReceipts ? [cleanId] : [];
 
   const stmts = [
     auth.db.prepare(`
       UPDATE owner_v2_sales SET status = 'Voided', updated_at_ms = ?
-      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql} ${noActiveRetSql}
+      WHERE sequence = ? AND status = 'Posted' AND ${auth.sql} ${noActiveRetSql} ${noActiveInstRcptSql}
       RETURNING invoice_id
-    `).bind(nowMs, sale.sequence, ...auth.bindings, ...noActiveRetBinds),
+    `).bind(nowMs, sale.sequence, ...auth.bindings, ...noActiveRetBinds, ...noActiveInstRcptBinds),
   ];
+
+  if (hasInstAgreements) {
+    stmts.push(
+      auth.db.prepare(`
+        UPDATE owner_installment_agreements
+        SET status = 'Voided', updated_at_ms = ?
+        WHERE invoice_id = ? AND status <> 'Voided' AND ${auth.sql} AND ${voidGuard}
+      `).bind(nowMs, cleanId, ...auth.bindings, ...voidGuardBinds),
+    );
+  }
 
   if (hasAudit) {
     stmts.push(
