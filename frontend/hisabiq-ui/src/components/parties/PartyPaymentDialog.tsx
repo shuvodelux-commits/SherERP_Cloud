@@ -21,7 +21,11 @@ import {partyFinancialErrorText} from '../../i18n/partyFinancialCopy';
 
 type Props = { open:boolean; party:Party; relationship:'Customer'|'Supplier'; sources:readonly PartySourceRecord[];
   onClose:()=>void; onSubmit:(payload:PartyPaymentPayload)=>void | Promise<void> };
-const initial=():FinancePaymentDraft[]=>[{id:'initial',method:'Cash',accountId:'acc-cash',amount:''}];
+const defaultCashAccountId=():string=>
+  financeAccounts.find(a=>a.status==='Active'&&(a.type==='Cash'||a.type==='Petty Cash'))?.id
+  ??financeAccounts.find(a=>a.status==='Active')?.id
+  ??'acc-cash';
+const initial=():FinancePaymentDraft[]=>[{id:'initial',method:'Cash',accountId:defaultCashAccountId(),amount:''}];
 export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSubmit}:Props) {
   const {text,language,showHelper}=useUiCopy();
   const [date,setDate]=useState(businessToday());
