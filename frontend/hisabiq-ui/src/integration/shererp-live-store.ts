@@ -209,6 +209,10 @@ export interface SherErpHydratedSettings {
   readonly defaultDiscount?: number;
   readonly posShowPurchasePrice?: boolean;
   readonly autoSaveCustomers?: boolean;
+  readonly enableInstallments?: boolean;
+  readonly enableLocalDelivery?: boolean;
+  readonly enableCourierBookingMemo?: boolean;
+  readonly enableDeliveryAddressNote?: boolean;
   readonly lowStockThreshold?: number;
   readonly lotSellingPriceMode?: 'master_price' | 'per_lot_price' | 'latest_lot_price';
   readonly defaultBankAccount?: string;
@@ -886,6 +890,25 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
+    const rawDelivery = asRecord(r.deliveryInfo ?? r.delivery) ?? {};
+    const deliveryManName = asString(rawDelivery.deliveryManName ?? r.deliveryManName ?? r.delivery_man_name);
+    const deliveryManPhone = asString(rawDelivery.deliveryManPhone ?? r.deliveryManPhone ?? r.delivery_man_phone);
+    const deliveryManPayeeId = asString(rawDelivery.deliveryManPayeeId ?? r.deliveryManPayeeId ?? r.delivery_man_payee_id);
+    const deliveryCost = num(rawDelivery.deliveryCost ?? r.deliveryCost ?? r.delivery_cost, 0);
+    const rawDeliveryMode = asString(rawDelivery.deliveryCostMode ?? r.deliveryCostMode ?? r.delivery_cost_mode);
+    const deliveryCostMode =
+      rawDeliveryMode === 'customer_add' || rawDeliveryMode === 'customer_direct' || rawDeliveryMode === 'shop_owner'
+        ? rawDeliveryMode
+        : undefined;
+    const courierName = asString(rawDelivery.courierName ?? r.courierName ?? r.courier_name);
+    const bookingMemoNo = asString(rawDelivery.bookingMemoNo ?? r.bookingMemoNo ?? r.booking_memo_no);
+    const deliveryAddress = asString(rawDelivery.deliveryAddress ?? r.deliveryAddress ?? r.delivery_address);
+    const invoiceNote = asString(rawDelivery.invoiceNote ?? r.invoiceNote ?? r.invoice_note);
+    const saleVersion = num(rawDelivery.version ?? r.version, 0) || undefined;
+    const hasDeliveryInfo = Boolean(
+      deliveryManName || deliveryManPhone || deliveryManPayeeId || deliveryCost > 0 || courierName || bookingMemoNo || deliveryAddress || invoiceNote,
+    );
+
     mappedSales.push({
       id: inv,
       invoice: inv,
@@ -908,6 +931,22 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       salesperson: fallbackOwner,
       lines,
       transactionDate: toIso(r.date ?? r.saleDate ?? r.createdAt),
+      ...(hasDeliveryInfo
+        ? {
+            deliveryInfo: {
+              ...(deliveryManPayeeId ? { deliveryManPayeeId } : {}),
+              ...(deliveryManName ? { deliveryManName } : {}),
+              ...(deliveryManPhone ? { deliveryManPhone } : {}),
+              ...(deliveryCost > 0 ? { deliveryCost } : {}),
+              ...(deliveryCostMode ? { deliveryCostMode } : {}),
+              ...(courierName ? { courierName } : {}),
+              ...(bookingMemoNo ? { bookingMemoNo } : {}),
+              ...(deliveryAddress ? { deliveryAddress } : {}),
+              ...(invoiceNote ? { invoiceNote } : {}),
+              ...(saleVersion ? { version: saleVersion } : {}),
+            },
+          }
+        : {}),
     });
   }
 
@@ -1931,6 +1970,10 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     defaultDiscount: num(sMap['Default Discount'], 0),
     posShowPurchasePrice: parseBool(sMap['POS Show Purchase Price'], false),
     autoSaveCustomers: parseBool(sMap['Auto-Save Customers From All Sales'], false),
+    enableInstallments: parseBool(sMap['Enable Installments'], false),
+    enableLocalDelivery: parseBool(sMap['Enable Local Delivery'], false),
+    enableCourierBookingMemo: parseBool(sMap['Enable Courier Booking Memo'], false),
+    enableDeliveryAddressNote: parseBool(sMap['Enable Delivery Address Note'], false),
     lowStockThreshold: num(sMap['Low Stock Threshold'], 5),
     lotSellingPriceMode:
       sMap['Lot Selling Price Mode'] === 'master_price' || sMap['Lot Selling Price Mode'] === 'per_lot_price'
@@ -2988,6 +3031,18 @@ export type SherErpPosSalePayload = {
   requireCustomerForDue?: boolean;
   allowDuplicatePhone?: boolean;
   reason?: string;
+  delivery?: {
+    deliveryManPayeeId?: string;
+    deliveryManName?: string;
+    deliveryManPhone?: string;
+    deliveryCost?: number;
+    deliveryCostMode?: 'shop_owner' | 'customer_add' | 'customer_direct';
+    saveDeliveryManAsPayee?: boolean;
+    courierName?: string;
+    bookingMemoNo?: string;
+    deliveryAddress?: string;
+    invoiceNote?: string;
+  };
   payments?: Array<{ method: string; account?: string; amount: number }>;
   lines: Array<{
     productId: string;
@@ -3086,6 +3141,7 @@ function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOff
     ...(sale.keepExcessAsAdvance === true ? { keepExcessAsAdvance: true } : {}),
     ...(sale.requireCustomerForDue === true ? { requireCustomerForDue: true } : {}),
     ...(sale.allowDuplicatePhone === true ? { allowDuplicatePhone: true } : {}),
+    ...(sale.delivery ? { delivery: sale.delivery } : {}),
     paymentMethod: sale.method,
     payments: sale.payments || [],
     items: sale.lines.map(l => ({
@@ -3755,6 +3811,18 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
     if (typeof value.autoSaveCustomers === 'boolean') {
       salesPatch['Auto-Save Customers From All Sales'] = value.autoSaveCustomers;
     }
+    if (typeof value.enableInstallments === 'boolean') {
+      salesPatch['Enable Installments'] = value.enableInstallments;
+    }
+    if (typeof value.enableLocalDelivery === 'boolean') {
+      salesPatch['Enable Local Delivery'] = value.enableLocalDelivery;
+    }
+    if (typeof value.enableCourierBookingMemo === 'boolean') {
+      salesPatch['Enable Courier Booking Memo'] = value.enableCourierBookingMemo;
+    }
+    if (typeof value.enableDeliveryAddressNote === 'boolean') {
+      salesPatch['Enable Delivery Address Note'] = value.enableDeliveryAddressNote;
+    }
     if (Object.keys(salesPatch).length > 0) {
       sendOwnerWrite('/api/owner/settings', salesPatch);
       if (hydratedSettings) {
@@ -3769,6 +3837,18 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
           autoSaveCustomers: typeof salesPatch['Auto-Save Customers From All Sales'] === 'boolean'
             ? salesPatch['Auto-Save Customers From All Sales']
             : hydratedSettings.autoSaveCustomers,
+          enableInstallments: typeof salesPatch['Enable Installments'] === 'boolean'
+            ? salesPatch['Enable Installments']
+            : hydratedSettings.enableInstallments,
+          enableLocalDelivery: typeof salesPatch['Enable Local Delivery'] === 'boolean'
+            ? salesPatch['Enable Local Delivery']
+            : hydratedSettings.enableLocalDelivery,
+          enableCourierBookingMemo: typeof salesPatch['Enable Courier Booking Memo'] === 'boolean'
+            ? salesPatch['Enable Courier Booking Memo']
+            : hydratedSettings.enableCourierBookingMemo,
+          enableDeliveryAddressNote: typeof salesPatch['Enable Delivery Address Note'] === 'boolean'
+            ? salesPatch['Enable Delivery Address Note']
+            : hydratedSettings.enableDeliveryAddressNote,
         };
         notifySettingsSubscribers();
       }
@@ -4119,6 +4199,78 @@ export function refundSherErpCustomerAdvance(payload: {
   note?: string;
 }): Promise<SherErpApiResult<{ entryId: string; amount: number }>> {
   return sendOwnerJsonRequest('/api/owner/customers/refund-advance', payload);
+}
+
+/** S35: Non-transactional pre-print Courier / Booking Memo / Delivery Address / Invoice Note update. */
+export function persistSherErpSaleDeliveryNote(payload: {
+  invoiceId: string;
+  expectedVersion?: number;
+  operationId?: string;
+  courierName?: string;
+  bookingMemoNo?: string;
+  deliveryAddress?: string;
+  invoiceNote?: string;
+}): Promise<SherErpApiResult<{
+  invoiceId: string;
+  version: number;
+  courierName: string;
+  bookingMemoNo: string;
+  deliveryAddress: string;
+  invoiceNote: string;
+}>> {
+  return sendOwnerJsonRequest('/api/owner/v2/sales/delivery-note', {
+    operationId: payload.operationId || crypto.randomUUID(),
+    ...payload,
+  });
+}
+
+/** S17: Apply Customer Store Credit / Advance to an open Due invoice. */
+export function applySherErpStoreCreditToInvoice(payload: {
+  customerId: string;
+  invoiceId: string;
+  amount: number;
+  payDate?: string;
+  note?: string;
+}): Promise<SherErpApiResult<{ entryId?: string; appliedAmount?: number }>> {
+  return sendOwnerJsonRequest('/api/owner/customers/store-credits/apply', {
+    operationId: crypto.randomUUID(),
+    ...payload,
+  });
+}
+
+/** S17: Void / reverse a Customer Advance Refund entry. */
+export function voidSherErpCustomerAdvanceRefund(payload: {
+  entryId: string;
+  reason?: string;
+}): Promise<SherErpApiResult<{ entryId?: string; voided?: boolean }>> {
+  return sendOwnerJsonRequest('/api/owner/customers/refund-advance/void', {
+    operationId: crypto.randomUUID(),
+    ...payload,
+  });
+}
+
+/** S26/S31: Live D1 Installments API helpers (gracefully return empty/404 until SB-SALES-03 lands). */
+export async function fetchSherErpInstallments(): Promise<SherErpApiResult<{ agreements?: unknown[] }>> {
+  try {
+    const res = await fetch('/api/owner/installments', { credentials: 'include' });
+    const json = await res.json().catch(() => null) as { success?: boolean; data?: { agreements?: unknown[] }; message?: string } | null;
+    if (!res.ok || !json?.success) {
+      return { ok: false, status: res.status, message: json?.message || 'Installments endpoint unavailable.' };
+    }
+    return { ok: true, status: res.status, data: json.data ?? { agreements: [] } };
+  } catch {
+    return { ok: false, status: 0, message: 'Network unavailable.' };
+  }
+}
+
+export function postSherErpInstallmentAction(
+  path: '/api/owner/installments' | '/api/owner/installments/collect' | '/api/owner/installments/reschedule' | '/api/owner/installments/settle' | '/api/owner/installments/return-adjust' | '/api/owner/installments/reverse-receipt',
+  payload: Record<string, unknown>,
+): Promise<SherErpApiResult<Record<string, unknown>>> {
+  return sendOwnerJsonRequest(path, {
+    operationId: crypto.randomUUID(),
+    ...payload,
+  });
 }
 
 export function searchSherErpPartyMatches(payload: {

@@ -32,11 +32,13 @@ export type RichInvoiceData = Omit<InvoiceData, 'lines'> & {
   documentTitle?: { en: string; bn: string };
   guardianName?: string;
   rounding?: number;
+  deliveryCharge?: number;
   change?: number;
   payments?: RichInvoicePayment[];
   termsText?: string;
   noteText?: string;
   messageText?: string;
+  deliveryNoteLines?: string[];
   /** When true, date is already formatted (e.g. "03 Dec 2026, 04:45 PM") and should not be re-parsed as ISO. */
   dateFormatted?: boolean;
 };
@@ -90,7 +92,8 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
   const subtotal = inv.lines.reduce((s, l) => s + lineTotal(l), 0);
   const discount = content.discount ? inv.discount : 0;
   const rounding = inv.rounding ?? 0;
-  const total = Math.max(0, subtotal - discount + rounding);
+  const deliveryCharge = Math.max(0, Number(inv.deliveryCharge ?? 0));
+  const total = Math.max(0, subtotal - discount + rounding + deliveryCharge);
   const due = Math.max(0, total - inv.paid);
   const biz = {
     name: bn ? (inv.business.nameBn || inv.business.name) : inv.business.name,
@@ -177,6 +180,12 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
       <Row label={L('subtotal')} value={M(subtotal)} />
       {content.discount && discount > 0 && <Row label={L('discount')} value={`- ${M(discount)}`} />}
       {rounding !== 0 && <Row label="Rounding" value={`${rounding > 0 ? '+' : '-'} ${M(Math.abs(rounding))}`} />}
+      {deliveryCharge > 0 && (
+        <Row
+          label={lang === 'bn' ? 'ডেলিভারি চার্জ' : lang === 'en' ? 'Delivery charge' : <>Delivery charge<span className="ml-1 font-bn text-[0.82em] font-normal opacity-60">ডেলিভারি চার্জ</span></>}
+          value={`+ ${M(deliveryCharge)}`}
+        />
+      )}
       <Row label={L('total')} value={M(total)} strong accent={design === 'standard' || design === 'elegant' ? accent : undefined} />
       {paymentRows}
     </>
@@ -292,6 +301,13 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
         {content.amountWords && <p className="mt-2 text-ink-600">{L('inWords')}: {docAmountWords(total, lang)}</p>}
         <Dash />
         {content.servedBy && inv.servedBy && <p className="text-center text-ink-500">{L('servedBy')}: {bn ? (inv.servedByBn || inv.servedBy) : inv.servedBy}</p>}
+        {Boolean(inv.deliveryNoteLines?.length) && (
+          <div data-invoice-delivery-notes className="mt-1 space-y-0.5 text-left text-[0.9em] text-ink-600">
+            {inv.deliveryNoteLines?.map((line, i) => (
+              <p key={i} className="break-words">{line}</p>
+            ))}
+          </div>
+        )}
         {inv.noteText && <p className="mt-1 text-center text-ink-500">{inv.noteText}</p>}
         {content.terms && <p className="mt-1 text-center text-ink-500">{termsLine}</p>}
         <p className="mt-2 text-center font-medium">{thanks}</p>
@@ -449,6 +465,13 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
         <div className="max-w-[55%] space-y-2 text-ink-600">
           {content.amountWords && <p><span className="font-medium text-ink">{L('inWords')}:</span> {docAmountWords(total, lang)}</p>}
           {content.servedBy && inv.servedBy && <p>{L('servedBy')}: {bn ? (inv.servedByBn || inv.servedBy) : inv.servedBy}</p>}
+          {Boolean(inv.deliveryNoteLines?.length) && (
+            <div data-invoice-delivery-notes className="space-y-0.5 rounded-md border border-ink-200 bg-ink-50/50 px-2.5 py-1.5 text-[10.5px] text-ink-700">
+              {inv.deliveryNoteLines?.map((line, i) => (
+                <p key={i} className="break-words">{line}</p>
+              ))}
+            </div>
+          )}
           {inv.noteText && <p className="text-[10px] text-ink-500">{inv.noteText}</p>}
           {inv.messageText && <p className="text-[10px] text-ink-500">{inv.messageText}</p>}
         </div>

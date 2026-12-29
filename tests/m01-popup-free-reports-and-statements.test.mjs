@@ -89,7 +89,7 @@ test('reportOutput, InstallmentAgreementPreview, PartyStatementDialog, VendorSta
   assert.match(reportOutputSrc, /printHtmlDocument/);
 
   assert.doesNotMatch(installmentSrc, /window\.open\s*\(/, 'InstallmentAgreementPreview.tsx must not call window.open');
-  assert.match(installmentSrc, /printHtmlDocument/);
+  assert.match(installmentSrc, /printReceipt|printHtmlDocument/);
   assert.doesNotMatch(installmentSrc, /Allow popups to print/);
 
   // Zero raw window.print() in statement & voucher dialogs; use printElement

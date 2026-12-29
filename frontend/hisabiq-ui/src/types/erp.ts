@@ -301,6 +301,7 @@ export type SalesInvoice = Sale & {
   payments: SalePayment[];
   salesperson: string;
   note?: string;
+  deliveryInfo?: import("../utils/salesWorkflowRules").SaleDeliveryInfo;
 };
 
 export type SalesReturn = TransactionAuditFields & {

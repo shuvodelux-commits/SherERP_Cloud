@@ -39,6 +39,10 @@ export interface BusinessSettings {
 export interface SalesSettings {
   barcode: boolean;
   autoSaveCustomers?: boolean;
+  enableInstallments?: boolean;
+  enableLocalDelivery?: boolean;
+  enableCourierBookingMemo?: boolean;
+  enableDeliveryAddressNote?: boolean;
   customerPhone: boolean;
   guardian: boolean;
   address: boolean;
@@ -212,6 +216,10 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
       sales: {
         barcode: true,
         autoSaveCustomers: false,
+        enableInstallments: false,
+        enableLocalDelivery: false,
+        enableCourierBookingMemo: false,
+        enableDeliveryAddressNote: false,
         customerPhone: true,
         guardian: true,
         address: true,
