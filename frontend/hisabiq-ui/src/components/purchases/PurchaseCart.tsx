@@ -19,10 +19,19 @@ import {
   baseQty, selectedConversion, lineAmount, lotBaseSellPrice,
   priceInUnit, rounded, describeQty, type PurchaseCartLine
 } from '../../utils/purchaseCart';
+import {
+  computeMarginSellPrice,
+  shouldShowUpdateMasterCheckbox,
+  type PurchaseUiLandedLineResult,
+} from '../../utils/purchaseWorkflowRules';
 import type { Product } from '../../types/erp';
 
 type Props = {
   sourceLocked?: boolean;
+  showLotSellingPrice?: boolean;
+  lotSellingPriceMode?: string;
+  landedPreviewByLineId?: Record<string, PurchaseUiLandedLineResult>;
+  hideCosts?: boolean;
   lines: PurchaseCartLine[];
   products: Product[];
   searchRef: React.RefObject<HTMLInputElement>;
@@ -37,14 +46,34 @@ type Props = {
   onCostUnitChange: (line: PurchaseCartLine, unit: string) => void;
 };
 
-// Match POS price-cell legibility: the lot price must fit amount, numeric stepper and unit symbol.
-const grid = 'grid min-w-0 grid-cols-[24px_minmax(165px,1fr)_156px_76px_100px_166px_102px_28px] items-center gap-1.5';
+// Dynamic grid: compact 7-column layout when Lot Selling Price toggle is OFF; 8-column when ON.
+const gridCompact = 'grid min-w-0 grid-cols-[24px_minmax(180px,1fr)_156px_76px_112px_108px_28px] items-center gap-1.5';
+const gridWithLotSale = 'grid min-w-0 grid-cols-[24px_minmax(165px,1fr)_156px_76px_106px_172px_104px_28px] items-center gap-1.5';
 const entryInput = 'h-9 w-full min-w-0 rounded-md border border-input bg-card px-2 text-right text-[13px] text-ink outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20';
 const unitOptions = unitsFor;
 
 export function PurchaseCart({
-  sourceLocked=false, lines, products, searchRef, qtyRefs, smallRefs, costRefs, lotPriceRefs, onAdd, onCreate, onUpdate, onRemove, onCostUnitChange
+  sourceLocked=false,
+  showLotSellingPrice=false,
+  lotSellingPriceMode='latest_lot_price',
+  landedPreviewByLineId,
+  hideCosts=false,
+  lines,
+  products,
+  searchRef,
+  qtyRefs,
+  smallRefs,
+  costRefs,
+  lotPriceRefs,
+  onAdd,
+  onCreate,
+  onUpdate,
+  onRemove,
+  onCostUnitChange,
 }: Props) {
+  const showLotSaleCol = showLotSellingPrice && !sourceLocked && !hideCosts;
+  const grid = showLotSaleCol ? gridWithLotSale : gridCompact;
+  const showMasterPriceOptIn = shouldShowUpdateMasterCheckbox(lotSellingPriceMode);
   const quickItems = products.filter((p) => p.active && p.kind !== 'Service').slice(0, 8);
   const quickRailRef = React.useRef<HTMLDivElement>(null);
   const quickRailId = React.useId();
@@ -102,9 +131,25 @@ export function PurchaseCart({
     onUpdate(line.id, { lotSellUnit: unit, lotSellPrice: line.lotSellPrice.trim() ? String(Math.round(inUnit * 10000) / 10000) : '' });
   };
 
+  const applyMarginPercent = (line: PurchaseCartLine, pctText: string) => {
+    const cleaned = pctText.replace(/[^\d.]/g, '');
+    const pct = parseFloat(cleaned);
+    const landedBase = landedPreviewByLineId?.[line.id]?.effectiveLandedUnitCost ?? (Number(line.cost) / selectedConversion(line) || 0);
+    if (!cleaned || !Number.isFinite(pct) || landedBase <= 0) {
+      onUpdate(line.id, { marginPct: cleaned });
+      return;
+    }
+    const baseSell = computeMarginSellPrice(landedBase, pct);
+    const inSellUnit = priceInUnit(baseSell, line.product, line.lotSellUnit);
+    onUpdate(line.id, {
+      marginPct: cleaned,
+      lotSellPrice: String(Math.round(inSellUnit * 100) / 100),
+    });
+  };
+
   return (
     <>
-      <section data-cart-kind="purchase" className="min-w-0 rounded-xl border border-border bg-card shadow-card">
+      <section data-cart-kind="purchase" data-purchase-lot-sale-visible={showLotSaleCol ? 'true' : 'false'} className="min-w-0 rounded-xl border border-border bg-card shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
           <div>
             <p className="text-[13px] font-semibold text-ink">Purchase cart <span data-table-helper="" className="font-bn text-[11px] font-normal text-ink-400">· ক্রয়ের পণ্য</span></p>
@@ -115,10 +160,13 @@ export function PurchaseCart({
           </Button>
         </div>
 
-        <div className="min-w-0 overflow-x-auto">
+        <div className="min-w-0 overflow-x-auto" tabIndex={0} role="region" aria-label="Purchase cart items">
           <div data-cart-header className={grid + ' border-b border-border px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-ink-400'}>
             <span className="text-right">#</span><span>Product</span><span className="text-right">Quantity</span>
-            <span>Cost in</span><span className="text-right">Unit cost</span><span className="text-right">Lot sale</span><span className="text-right">Total</span><span aria-hidden="true" />
+            <span>Cost in</span>
+            <span className="text-right">{hideCosts ? '' : 'Unit cost'}</span>
+            {showLotSaleCol && <span className="text-right">Lot sale</span>}
+            <span className="text-right">{hideCosts ? '' : 'Total'}</span><span aria-hidden="true" />
           </div>
           <div data-testid="purchase-cart" className="divide-y divide-border">
             {lines.map((line, index) => {
@@ -127,6 +175,12 @@ export function PurchaseCart({
               const required = requiredSerialCount(product, baseQty(line));
               const showSerials = product.serialTracking !== undefined && product.serialTracking !== 'Off' || Boolean(product.warranty?.enabled);
               const showExpiry = Boolean(product.expiry?.enabled);
+              const landedLine = landedPreviewByLineId?.[line.id];
+              const hasLandedShift = Boolean(
+                landedLine &&
+                !hideCosts &&
+                (landedLine.allocatedExtraCostPaisa > 0 || landedLine.allocatedDiscountPaisa > 0),
+              );
               return (
                 <div key={line.id} data-testid="purchase-cart-row" className="bg-card">
                   <div data-cart-row="purchase" data-compound={selectedConversion(line)>1} className={grid + ' px-3 py-1.5'}>
@@ -136,17 +190,32 @@ export function PurchaseCart({
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[13px] font-medium text-ink">{product.name}</p>
                         <p data-table-helper="" className="truncate text-[11px] text-ink-500"><span className="font-bn">{product.nameBn}</span>{product.nameBn ? ' · ' : ''}{product.category} · Stock {formatStock(product)}</p>
-                        <button
-                          type="button"
-                          onClick={() => onUpdate(line.id, { detailsOpen: !line.detailsOpen })}
-                          aria-expanded={line.detailsOpen}
-                          className="mt-1 inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden whitespace-nowrap rounded bg-ink-50 px-1.5 py-0.5 text-[10.5px] text-ink-600 hover:bg-teal-50 hover:text-teal-700">
-                          {showSerials ? <ScanLine className="size-3" /> : <ChevronDown className="size-3" />}
-                          {showSerials ? 'Serials ' + count + '/' + Math.max(required, Math.ceil(baseQty(line))) + ' · ' : ''}
-                          Lot sale {line.lotSellPrice.trim() ? taka(lotBaseSellPrice(line)) : 'Default ' + taka(lotBaseSellPrice(line))}/{product.unit}
-                          <span className="sr-only"> · Lot details for {product.name}</span>
-                          {line.detailsOpen ? <ChevronUp className="size-3" /> : <ChevronDown className="size-3" />}
-                        </button>
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {hasLandedShift && landedLine && (
+                            <span
+                              data-purchase-landed-chip
+                              className="inline-flex max-w-full items-center truncate rounded bg-teal-50 px-1.5 py-0.5 text-[10.5px] font-medium text-teal-800"
+                              title={`Base ${taka(landedLine.baseUnitCost)} − Disc ${taka(landedLine.proratedDiscountPerUnit)} + Extra ${taka(landedLine.allocatedExtraPerUnit)} = Landed ${taka(landedLine.effectiveLandedUnitCost)}/${product.unit}`}
+                            >
+                              Landed {taka(landedLine.effectiveLandedUnitCost)}/{unitSymbol(product.unit)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onUpdate(line.id, { detailsOpen: !line.detailsOpen })}
+                            aria-expanded={line.detailsOpen}
+                            className="inline-flex min-w-0 max-w-full items-center gap-1 rounded bg-ink-50 px-1.5 py-0.5 text-[10.5px] text-ink-600 hover:bg-teal-50 hover:text-teal-700">
+                            {showSerials ? <ScanLine className="size-3 shrink-0" /> : <ChevronDown className="size-3 shrink-0" />}
+                            <span className="truncate">
+                              {showSerials ? 'Serials ' + count + '/' + Math.max(required, Math.ceil(baseQty(line))) + ' · ' : ''}
+                              {showLotSaleCol
+                                ? (line.lotSellPrice.trim() ? 'Sale ' + taka(lotBaseSellPrice(line)) : 'Default ' + taka(lotBaseSellPrice(line))) + '/' + unitSymbol(product.unit)
+                                : 'Batch / details'}
+                            </span>
+                            <span className="sr-only"> · Lot details for {product.name}</span>
+                            {line.detailsOpen ? <ChevronUp className="size-3 shrink-0" /> : <ChevronDown className="size-3 shrink-0" />}
+                          </button>
+                        </div>
                       </div>
                     </div>
                     <div data-cart-field="Quantity · পরিমাণ">{product.unitRelations && product.unitRelations.length>1 ?
@@ -190,30 +259,86 @@ export function PurchaseCart({
                       />
                       )
                     ) : <span className="px-2 text-sm text-ink-600" title={product.unit}>{unitSymbol(product.unit)}</span>}</div>
-                    <div data-cart-field="Unit cost · ক্রয়মূল্য"><div className="relative">
-                      <span data-table-helper="" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-ink-400">৳</span>
-                      <NumericInput ref={(node) => { costRefs.current[line.id] = node; }}
-                        aria-label={'Purchase cost for ' + product.name} inputMode="decimal" value={line.cost} readOnly={sourceLocked}
-                        className={entryInput + ' pl-5'}
-                        onChange={(event) => onUpdate(line.id, { cost: event.target.value.replace(/[^\d.]/g, '') })}
-                        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); lotPriceRefs.current[line.id]?.focus(); lotPriceRefs.current[line.id]?.select(); } }} />
-                    </div></div>
-                    <div data-cart-field="Lot sale · বিক্রয়মূল্য"><div data-purchase-lot-sale className="relative min-w-0">
-                      <span data-table-helper="" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-ink-400">৳</span>
-                      <NumericInput stepperInset={48}
-                        ref={(node) => { lotPriceRefs.current[line.id] = node; }}
-                        aria-label={'Lot selling price for ' + product.name + '. Optional: leave blank to use the product default.'}
-                        inputMode="decimal"
-                        value={line.lotSellPrice} readOnly={sourceLocked}
-                        placeholder={String(Math.round(priceFor(line.product, line.lotSellUnit) * 10000) / 10000)}
-                        className={entryInput + ' pl-5'}
-
-                        onChange={(event) => onUpdate(line.id, { lotSellPrice: event.target.value.replace(/[^\d.]/g, '') })}
-                        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); searchRef.current?.focus(); } }}
-                      />
-                      <span data-table-helper="" data-purchase-lot-sale-unit aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 max-w-10 -translate-y-1/2 truncate text-[10px] text-ink-500">{unitSymbol(line.lotSellUnit)}</span>
-                    </div></div>
-                    <span data-cart-field="Total · মোট" data-purchase-line-total className="block w-full min-w-0 justify-self-end whitespace-nowrap text-right text-[13px] font-semibold text-ink">{taka(lineAmount(line))}</span>
+                    <div data-cart-field="Unit cost · ক্রয়মূল্য">
+                      {hideCosts ? (
+                        <span className="block text-right text-xs text-ink-400">—</span>
+                      ) : (
+                        <div className="relative">
+                          <span data-table-helper="" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-ink-400">৳</span>
+                          <NumericInput ref={(node) => { costRefs.current[line.id] = node; }}
+                            aria-label={'Purchase cost for ' + product.name} inputMode="decimal" value={line.cost} readOnly={sourceLocked}
+                            className={entryInput + ' pl-5'}
+                            onChange={(event) => onUpdate(line.id, { cost: event.target.value.replace(/[^\d.]/g, '') })}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                if (showLotSaleCol) {
+                                  lotPriceRefs.current[line.id]?.focus();
+                                  lotPriceRefs.current[line.id]?.select();
+                                } else {
+                                  searchRef.current?.focus();
+                                }
+                              }
+                            }} />
+                        </div>
+                      )}
+                    </div>
+                    {showLotSaleCol && (
+                      <div data-cart-field="Lot sale · বিক্রয়মূল্য">
+                        <div className="min-w-0 space-y-1">
+                          <div data-purchase-lot-sale className="relative min-w-0">
+                            <span data-table-helper="" className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[11px] text-ink-400">৳</span>
+                            <NumericInput stepperInset={48}
+                              ref={(node) => { lotPriceRefs.current[line.id] = node; }}
+                              aria-label={'Lot selling price for ' + product.name + '. Optional: leave blank to use the product default.'}
+                              inputMode="decimal"
+                              value={line.lotSellPrice} readOnly={sourceLocked}
+                              placeholder={String(Math.round(priceFor(line.product, line.lotSellUnit) * 10000) / 10000)}
+                              className={entryInput + ' pl-5'}
+                              onChange={(event) => onUpdate(line.id, { lotSellPrice: event.target.value.replace(/[^\d.]/g, ''), marginPct: '' })}
+                              onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); searchRef.current?.focus(); } }}
+                            />
+                            <span data-table-helper="" data-purchase-lot-sale-unit aria-hidden="true" className="pointer-events-none absolute right-2 top-1/2 max-w-10 -translate-y-1/2 truncate text-[10px] text-ink-500">{unitSymbol(line.lotSellUnit)}</span>
+                          </div>
+                          <div data-purchase-margin-helper className="flex flex-wrap items-center gap-1">
+                            <span className="shrink-0 text-[10px] text-ink-500">+%</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              aria-label={'Margin percent for ' + product.name}
+                              value={line.marginPct ?? ''}
+                              placeholder="15"
+                              onChange={(event) => applyMarginPercent(line, event.target.value)}
+                              className="h-6 w-11 rounded border border-input bg-card px-1 text-right text-[11px] text-ink outline-none focus:border-teal-500"
+                            />
+                            {[10, 20].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => applyMarginPercent(line, String(preset))}
+                                className="h-6 rounded border border-border bg-ink-50 px-1.5 text-[10px] font-medium text-ink-600 hover:border-teal-400 hover:bg-teal-50 hover:text-teal-700"
+                              >
+                                +{preset}%
+                              </button>
+                            ))}
+                          </div>
+                          {showMasterPriceOptIn && (
+                            <label data-purchase-update-master className="flex items-center gap-1.5 text-[10.5px] text-ink-600">
+                              <input
+                                type="checkbox"
+                                className="size-3.5 shrink-0 accent-teal-600"
+                                checked={Boolean(line.updateMasterSellingPrice)}
+                                onChange={(event) => onUpdate(line.id, { updateMasterSellingPrice: event.target.checked })}
+                              />
+                              <span className="truncate">Update master price</span>
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <span data-cart-field="Total · মোট" data-purchase-line-total className="block w-full min-w-0 justify-self-end whitespace-nowrap text-right text-[13px] font-semibold text-ink">
+                      {hideCosts ? '—' : taka(lineAmount(line))}
+                    </span>
                     <button type="button" aria-label={'Remove ' + product.name} onClick={() => onRemove(line.id)}
                       className="flex size-8 items-center justify-center rounded-md text-ink-400 hover:bg-danger-bg hover:text-danger">
                       <Trash2 className="size-4" />
@@ -223,14 +348,15 @@ export function PurchaseCart({
                     <div data-purchase-lot-details className="border-t border-border/60 bg-ink-50/50 px-3 py-3">
                       <p data-table-helper="" className="mb-2 text-[12px] font-semibold text-ink">Lot details <span className="font-bn font-normal text-ink-500">· লটের তথ্য</span></p>
                       <div className="grid max-w-[940px] gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                        <div className="min-w-0">
-                          <p data-table-helper="" className="mb-1 text-[11px] font-medium text-ink">Lot selling price unit <span className="font-bn text-ink-500">· বিক্রয় একক</span></p>
-                          <FormSelect className="w-full [&>select]:text-xs"
-                            value={line.lotSellUnit} options={unitOptions(product).map(value=>({value,label:unitSymbol(value)}))}
-                            onChange={(event) => changeLotSellUnit(line, event.target.value)} />
-                          <p data-table-helper="" className="mt-1 text-[11px] text-ink-500">Base {taka(lotBaseSellPrice(line))}/{product.unit}</p>
-
-                        </div>
+                        {showLotSaleCol && (
+                          <div className="min-w-0">
+                            <p data-table-helper="" className="mb-1 text-[11px] font-medium text-ink">Lot selling price unit <span className="font-bn text-ink-500">· বিক্রয় একক</span></p>
+                            <FormSelect className="w-full [&>select]:text-xs"
+                              value={line.lotSellUnit} options={unitOptions(product).map(value=>({value,label:unitSymbol(value)}))}
+                              onChange={(event) => changeLotSellUnit(line, event.target.value)} />
+                            <p data-table-helper="" className="mt-1 text-[11px] text-ink-500">Base {taka(lotBaseSellPrice(line))}/{product.unit}</p>
+                          </div>
+                        )}
                         <label className="block min-w-0 text-[11px] font-medium text-ink">
                           Batch / lot number <span className="font-bn font-normal text-ink-400">· ব্যাচ</span>
                           <Input className="mt-1" value={line.batchNumber} onChange={(event) => onUpdate(line.id, { batchNumber: event.target.value })}
@@ -273,16 +399,16 @@ export function PurchaseCart({
                 onCreate={onCreate} ariaLabel="Search product to add to purchase" />
               <span data-table-helper="" className="pr-2 text-right text-[12px] text-ink-400">Qty</span>
               <span data-table-helper="" className="text-[12px] text-ink-400">Unit</span>
-              <span data-table-helper="" className="text-right text-[12px] text-ink-400">Cost</span>
-              <span data-table-helper="" className="text-right text-[12px] text-ink-400">Lot sale</span>
-              <span data-table-helper="" className="text-right text-[12px] text-ink-400">Total</span><span />
+              <span data-table-helper="" className="text-right text-[12px] text-ink-400">{hideCosts ? '' : 'Cost'}</span>
+              {showLotSaleCol && <span data-table-helper="" className="text-right text-[12px] text-ink-400">Lot sale</span>}
+              <span data-table-helper="" className="text-right text-[12px] text-ink-400">{hideCosts ? '' : 'Total'}</span><span />
             </div>}
           </div>
         </div>
         {lines.length === 0 && <p data-table-helper="" className="border-t border-border p-5 text-center text-[12px] text-ink-500">Search above or tap a quick item below. <span className="font-bn">পণ্য যোগ করুন।</span></p>}
         <div className="flex items-center justify-between gap-2 border-t border-border bg-ink-50/50 px-3 py-2.5 text-xs text-ink-500">
           <span>{lines.length} product line{lines.length === 1 ? '' : 's'}</span>
-          <span className="font-medium text-ink">{lines.length ? describeQty(lines[lines.length - 1]) + ' · ' : ''}Subtotal {taka(rounded(lines.reduce((sum, line) => sum + lineAmount(line), 0)))}</span>
+          <span className="font-medium text-ink">{lines.length ? describeQty(lines[lines.length - 1]) + (hideCosts ? '' : ' · ') : ''}{hideCosts ? '' : 'Subtotal ' + taka(rounded(lines.reduce((sum, line) => sum + lineAmount(line), 0)))}</span>
         </div>
       </section>
 

@@ -176,6 +176,15 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
     next.sections.products.expiryDays = bp.expiryDays;
     next.sections.products.tileByDefault = bp.tileByDefault;
   }
+  if (typeof live.enablePurchaseExtraCosts === 'boolean') {
+    next.sections.purchases.enablePurchaseExtraCosts = live.enablePurchaseExtraCosts;
+  }
+  if (typeof live.showPurchaseLotSellingPrice === 'boolean') {
+    next.sections.purchases.showPurchaseLotSellingPrice = live.showPurchaseLotSellingPrice;
+  }
+  if (typeof live.enablePurchaseChequeAdvance === 'boolean') {
+    next.sections.purchases.enablePurchaseChequeAdvance = live.enablePurchaseChequeAdvance;
+  }
   if (live.defaultBankAccount) {
     next.sections.money.defaultBank = live.defaultBankAccount;
   }

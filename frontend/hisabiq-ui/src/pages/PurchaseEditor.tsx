@@ -2,11 +2,12 @@ import {useRecoveryDelete} from '../recovery/useRecoveryDelete';
 import {businessToday} from '../utils/dateRange';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Keyboard, Save, ArrowRight } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Keyboard, Plus, Save, ArrowRight, Trash2, Truck } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
 import { useActionFeedback } from '../hooks/useActionFeedback';
 import { Input } from '../components/Input';
+import { FormSelect } from '../components/FormSelect';
 import { PageHeader } from '../components/PageHeader';
 import { QuickAddSelect } from '../components/QuickAddSelect';
 import { PhotoUploader } from '../components/products/PhotoUploader';
@@ -27,24 +28,48 @@ import type { Party, PaymentSplit, Product, Purchase } from '../types/erp';
 import { taka } from '../utils/currency';
 import { duplicateSerials, normalizeSerials, requiredSerialCount } from '../utils/productFeatures';
 import { amountOf, rounded, baseQty, baseCost, lineAmount, describeQty, enteredLotBaseSellPrice, makePurchaseLine, switchPurchaseUnit, type PurchaseCartLine } from '../utils/purchaseCart';
-import {purchaseSupplierGuard} from '../utils/purchaseSupplierGuard';
+import { purchaseSupplierGuard } from '../utils/purchaseSupplierGuard';
+import {
+  PURCHASE_EXTRA_COST_CATEGORIES,
+  PURCHASE_EXTRA_COST_METHODS,
+  canViewPurchaseCost,
+  computePurchaseUiLandedPreview,
+  describePurchaseGuardError,
+  shouldShowLotSellingPriceColumn,
+  validatePurchasePaymentExtras,
+  type PurchaseExtraCostCategory,
+  type PurchaseExtraCostItem,
+  type PurchaseExtraCostMethod,
+  type PurchaseExtraCostRow,
+  type PurchaseUiLandedLineResult,
+} from '../utils/purchaseWorkflowRules';
 import {
   isSherErpLiveModeActive,
   persistSherErpPurchaseCreate,
   persistSherErpQuickOwnerCashIn,
   withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
+import { useSession } from '../integration/SessionProvider.tsx';
 import { financeAccounts } from '../data/financeAccounts';
 
 type Line = PurchaseCartLine;
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const todayISO = businessToday;
+const makeExtraCostRow = (): PurchaseExtraCostRow => ({
+  id: 'ec-' + uid(),
+  category: 'Transport',
+  amount: '',
+  method: 'Cash',
+  payeeName: '',
+  notes: '',
+});
 type PurchaseEditorProps={initialPurchase?:Purchase;onSaveSource?:(purchase:Purchase)=>void;initialSupplierId?:string;lockedSupplierId?:string;embedded?:boolean;active?:boolean;onCompleted?:(purchase:Purchase)=>void;onCancel?:()=>void};
 export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,lockedSupplierId,embedded=false,active=true,onCompleted,onCancel}:PurchaseEditorProps={}) {
   const navigate = useNavigate();
   const recoveryDelete=useRecoveryDelete();
   const { state: settingsState } = useTenantSettings();
+  const { snapshot: sessionSnapshot } = useSession();
   const {
     state: draftFeedbackState,
     triggerSuccess: triggerDraftSuccess,
@@ -56,6 +81,19 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
     triggerError: triggerSaveError,
   } = useActionFeedback();
   const purchaseFields = settingsState.sections.purchases;
+  const extraCostsEnabled = purchaseFields.enablePurchaseExtraCosts === true;
+  const showLotSellingPrice = shouldShowLotSellingPriceColumn(purchaseFields.showPurchaseLotSellingPrice);
+  const enableChequeAdvance = purchaseFields.enablePurchaseChequeAdvance === true;
+  const lotSellingPriceMode = settingsState.sections.products.lotSellingPriceMode ?? 'latest_lot_price';
+  const canSeeCosts = useMemo(() => {
+    if (sessionSnapshot.status !== 'authenticated') return true;
+    const isStaff = sessionSnapshot.features.includes('staff-rbac');
+    return canViewPurchaseCost({
+      isStaff,
+      role: sessionSnapshot.roleName,
+      permissions: sessionSnapshot.staffPermissions ?? sessionSnapshot.permissions,
+    });
+  }, [sessionSnapshot]);
   const [products, setProducts] = useState(() => availableProducts().filter((product) => product.kind !== 'Service'));
   const [suppliers, setSuppliers] = useState(() => availableParties().filter((party) => party.roles.includes('Supplier') || party.roles.includes('Vendor')));
   const [supplierId, setSupplierId] = useState(initialPurchase?.supplierId??initialSupplierId??'');
@@ -65,6 +103,21 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
   const [notes, setNotes] = useState(initialPurchase?.notes??'');
   const [lines, setLines] = useState<Line[]>(()=>structuredClone(initialPurchase?.cartSnapshot??[]));
   const [payments, setPayments] = useState<PurchasePaymentRow[]>(()=>initialPurchase?.payments?.length?initialPurchase.payments.map(p=>({...p,method:p.method as PurchasePaymentRow["method"],account:p.account??"",amount:String(p.amount)})):[makePurchasePaymentRow()]);
+  const [extraCostRows, setExtraCostRows] = useState<PurchaseExtraCostRow[]>(() =>
+    initialPurchase?.extraCosts?.length
+      ? initialPurchase.extraCosts.map((ec) => ({
+          id: ec.id || 'ec-' + uid(),
+          category: ec.category,
+          amount: String(ec.amount),
+          method: ec.method,
+          bankAccountId: ec.bankAccountId,
+          accountName: ec.accountName,
+          payeeName: ec.payeeName ?? '',
+          notes: ec.notes ?? '',
+        }))
+      : [],
+  );
+  const [extraCostsOpen, setExtraCostsOpen] = useState(() => Boolean(initialPurchase?.extraCosts?.length));
   const [discount, setDiscount] = useState(String(initialPurchase?.discount??''));
   const [discountMode, setDiscountMode] = useState<PurchaseDiscountMode>('amount');
   const [photos, setPhotos] = useState<string[]>(()=>initialPurchase?.receipt?[initialPurchase.receipt]:[]);
@@ -93,6 +146,43 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
   const totals = calculatePurchaseCheckout(subtotal, discount, discountMode, initialPurchase?.roundingRule??settingsState.sections.sales.rounding, payments);
   const { total, due, excess } = totals;
   const paid = totals.paidNum;
+
+  const activeExtraCosts: PurchaseExtraCostItem[] = useMemo(() => {
+    if (!extraCostsEnabled) return [];
+    return extraCostRows
+      .filter((row) => amountOf(row.amount) > 0)
+      .map((row) => ({
+        id: row.id,
+        category: row.category,
+        amount: rounded(amountOf(row.amount)),
+        method: row.method,
+        bankAccountId: row.bankAccountId || undefined,
+        accountName: row.accountName || undefined,
+        payeeName: row.payeeName?.trim() || undefined,
+        notes: row.notes?.trim() || undefined,
+      }));
+  }, [extraCostsEnabled, extraCostRows]);
+
+  const landedPreview = useMemo(
+    () =>
+      computePurchaseUiLandedPreview({
+        lines: lines.map((line) => ({
+          id: line.id,
+          baseQty: baseQty(line),
+          baseUnitCost: baseCost(line),
+          grossLineTotal: lineAmount(line),
+        })),
+        billDiscount: totals.discountAmt,
+        extraCosts: activeExtraCosts,
+      }),
+    [lines, totals.discountAmt, activeExtraCosts],
+  );
+
+  const landedPreviewByLineId = useMemo<Record<string, PurchaseUiLandedLineResult>>(() => {
+    const map: Record<string, PurchaseUiLandedLineResult> = {};
+    for (const item of landedPreview.lines) map[item.id] = item;
+    return map;
+  }, [landedPreview]);
 
   const draftValues: PurchaseDraftInput = {
     tenantId: settingsState.tenantId,
@@ -215,6 +305,8 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
     if (lines.some((line) => !Number.isFinite(Number(line.cost)) || Number(line.cost) <= 0)) return 'Enter a valid purchase cost for every product.';
     if (lines.some((line) => line.lotSellPrice.trim() && !(enteredLotBaseSellPrice(line)! > 0))) return 'Enter a valid positive lot selling price, or leave it blank to use the product price.';
     if (excess > 0) return 'Payments exceed the purchase total by ' + taka(excess) + '.';
+    const paymentExtraError = validatePurchasePaymentExtras(payments);
+    if (paymentExtraError) return paymentExtraError;
 
     const existingSerials = [
       ...availableStockLots().filter(lot=>lot.reference!==initialPurchase?.ref).flatMap((lot) => lot.serials ?? []),
@@ -241,7 +333,15 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
     if (message) { setError(message); toast.error(message); return; }
     if (!supplier) return;
     const paymentSplits: PaymentSplit[] = payments.filter((row) => amountOf(row.amount) > 0).map((row) => ({
-      id: row.id, method: row.method, account: row.account, amount: rounded(amountOf(row.amount))
+      id: row.id,
+      method: row.method,
+      account: row.account,
+      amount: rounded(amountOf(row.amount)),
+      bankAccountId: row.bankAccountId,
+      depositAccountId: row.depositAccountId,
+      bankName: row.method === 'Cheque' ? row.bankName?.trim() : undefined,
+      chequeNumber: row.method === 'Cheque' ? row.chequeNumber?.trim() : undefined,
+      chequeDate: row.method === 'Cheque' ? row.chequeDate?.trim() : undefined,
     }));
     const purchase: Purchase = {
       ...initialPurchase,
@@ -253,25 +353,35 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
       supplierId: supplier.id, supplier: supplier.name,
       items: lines.map((line) => line.product.name + ' · ' + describeQty(line)).join(', '),
       total, paid: rounded(paid), payments: paymentSplits,
+      extraCosts: activeExtraCosts.length > 0 ? activeExtraCosts : undefined,
       subtotal, discount: totals.discountAmt, rounding: totals.rounding,
       receipt: photos[0], memoNo: referenceNo.trim() || undefined,
       notes: notes.trim() || undefined,
       backdateReason: backdateReason.trim() || undefined,
-      inventoryLines: lines.map((line) => ({
-        productId: line.product.id, quantity: baseQty(line),
-        unitCost: baseCost(line),
-        lotSellingPrice: enteredLotBaseSellPrice(line),
-        serials: normalizeSerials(line.serialText).length ? normalizeSerials(line.serialText) : undefined,
-        batchNumber: line.batchNumber.trim() || undefined,
-        manufactureDate: line.manufactureDate || undefined,
-        expiryDate: line.expiryDate || undefined
-      }))
+      inventoryLines: lines.map((line) => {
+        const landed = landedPreviewByLineId[line.id];
+        return {
+          productId: line.product.id,
+          quantity: baseQty(line),
+          unitCost: baseCost(line),
+          effectiveLandedUnitCost: landed?.effectiveLandedUnitCost,
+          allocatedExtraCost: landed ? landed.allocatedExtraCostPaisa / 100 : undefined,
+          lotSellingPrice: enteredLotBaseSellPrice(line),
+          updateMasterSellingPrice: Boolean(line.updateMasterSellingPrice),
+          serials: normalizeSerials(line.serialText).length ? normalizeSerials(line.serialText) : undefined,
+          batchNumber: line.batchNumber.trim() || undefined,
+          manufactureDate: line.manufactureDate || undefined,
+          expiryDate: line.expiryDate || undefined,
+        };
+      }),
     };
     if(onSaveSource){triggerSaveSuccess();onSaveSource(purchase);return;}
     if (isSherErpLiveModeActive()) {
       const res = await persistSherErpPurchaseCreate(purchase);
       if (!res.ok) {
-        const msg = res.message || 'Could not save purchase on server.';
+        const rawMsg = res.message || 'Could not save purchase on server.';
+        const guard = describePurchaseGuardError(rawMsg);
+        const msg = guard.code !== 'GENERIC' ? `${guard.badgeEn} (${guard.badgeBn}): ${guard.en}` : rawMsg;
         triggerSaveError();
         setError(msg);
         toast.error(msg);
@@ -332,11 +442,12 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
     return () => window.removeEventListener('keydown', handlePurchaseShortcuts);
   });
 
+  const nonCashAccounts = financeAccounts.filter((a) => a.type === 'Bank' || a.type === 'Mobile Banking');
+
   return (
     <div data-purchase-workspace className="purchase-workspace mx-auto max-w-[1440px] min-w-0 space-y-3 pb-8">
       {recoveryDelete.dialog}
       {!embedded && <PageHeader
-        compact
         title="New purchase" titleBn="নতুন ক্রয়"
         actions={<>
           <div className="hidden items-center gap-2 rounded-md border border-border bg-card px-2 py-1 text-[11px] text-ink-500 lg:flex"
@@ -403,6 +514,10 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
         </section>
 
         <PurchaseCart
+          showLotSellingPrice={showLotSellingPrice}
+          lotSellingPriceMode={lotSellingPriceMode}
+          landedPreviewByLineId={landedPreviewByLineId}
+          hideCosts={!canSeeCosts}
           lines={lines}
           products={products}
           searchRef={searchRef}
@@ -417,8 +532,188 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
           onCostUnitChange={selectCostUnit}
         />
 
+        {extraCostsEnabled && canSeeCosts && (
+          <section data-purchase-extra-costs-panel className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-card">
+            <button
+              type="button"
+              data-purchase-extra-costs-toggle
+              aria-expanded={extraCostsOpen}
+              onClick={() => {
+                setExtraCostsOpen((prev) => {
+                  const next = !prev;
+                  if (next && extraCostRows.length === 0) {
+                    setExtraCostRows([makeExtraCostRow()]);
+                  }
+                  return next;
+                });
+              }}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors hover:bg-ink-50/60 md:px-4"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Truck className="size-4 shrink-0 text-teal-700" aria-hidden="true" />
+                <span className="truncate text-[13px] font-semibold text-ink">
+                  + Transport / Labour / Delivery / Other
+                  <span className="ml-1.5 font-bn text-[11px] font-normal text-ink-500">· অতিরিক্ত খরচ (ল্যান্ডেড কস্ট)</span>
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-2">
+                {landedPreview.extraCostTotal > 0 && (
+                  <span data-purchase-extra-costs-badge className="rounded-md bg-teal-50 px-2 py-0.5 text-xs font-semibold text-teal-800">
+                    +{taka(landedPreview.extraCostTotal)}
+                  </span>
+                )}
+                <ChevronDown className={'size-4 text-ink-500 transition-transform ' + (extraCostsOpen ? 'rotate-180' : '')} aria-hidden="true" />
+              </span>
+            </button>
+            {extraCostsOpen && (
+              <div className="space-y-3 border-t border-border px-3 py-3 md:px-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-ink-500">
+                  <p>
+                    Capitalized automatically <strong>By Value</strong> into each lot’s Effective Landed Cost. Paid via Cash or Bank — never added to Supplier Due.
+                    <span className="ml-1 font-bn">· পণ্যের দামের অনুপাতে লটে যোগ হবে (সরবরাহকারীর বাকিতে নয়)।</span>
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-purchase-add-extra-cost
+                    onClick={() => setExtraCostRows((rows) => [...rows, makeExtraCostRow()])}
+                  >
+                    <Plus className="size-3.5" /> Add cost
+                  </Button>
+                </div>
+
+                <div className="space-y-2">
+                  {extraCostRows.map((row, idx) => (
+                    <div
+                      key={row.id}
+                      data-purchase-extra-cost-row
+                      className="grid min-w-0 grid-cols-1 gap-2 rounded-lg border border-border bg-ink-50/40 p-2.5 sm:grid-cols-2 lg:grid-cols-[135px_120px_135px_minmax(0,1fr)_minmax(0,1fr)_32px]"
+                    >
+                      <FormSelect
+                        aria-label={`Extra cost category ${idx + 1}`}
+                        value={row.category}
+                        options={PURCHASE_EXTRA_COST_CATEGORIES.map((c) => ({ value: c, label: c }))}
+                        onChange={(e) =>
+                          setExtraCostRows((rows) =>
+                            rows.map((r) =>
+                              r.id === row.id ? { ...r, category: e.target.value as PurchaseExtraCostCategory } : r,
+                            ),
+                          )
+                        }
+                      />
+                      <div className="relative min-w-0">
+                        <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                        <Input
+                          aria-label={`Extra cost amount ${idx + 1}`}
+                          inputMode="decimal"
+                          placeholder="0"
+                          value={row.amount}
+                          onChange={(e) =>
+                            setExtraCostRows((rows) =>
+                              rows.map((r) =>
+                                r.id === row.id ? { ...r, amount: e.target.value.replace(/[^\d.]/g, '') } : r,
+                              ),
+                            )
+                          }
+                          className="h-9 pl-6 text-right font-medium"
+                        />
+                      </div>
+                      <FormSelect
+                        aria-label={`Extra cost payment method ${idx + 1}`}
+                        value={row.method}
+                        options={PURCHASE_EXTRA_COST_METHODS.map((m) => ({ value: m, label: m }))}
+                        onChange={(e) => {
+                          const nextMethod = e.target.value as PurchaseExtraCostMethod;
+                          const matchedAcc =
+                            nextMethod === 'Cash'
+                              ? undefined
+                              : nonCashAccounts.find((a) => a.type === nextMethod) ?? nonCashAccounts[0];
+                          setExtraCostRows((rows) =>
+                            rows.map((r) =>
+                              r.id === row.id
+                                ? {
+                                    ...r,
+                                    method: nextMethod,
+                                    bankAccountId: matchedAcc?.id,
+                                    accountName: matchedAcc?.name,
+                                  }
+                                : r,
+                            ),
+                          );
+                        }}
+                      />
+                      <Input
+                        aria-label={`Extra cost payee ${idx + 1}`}
+                        placeholder="Payee / driver (optional)"
+                        value={row.payeeName ?? ''}
+                        onChange={(e) =>
+                          setExtraCostRows((rows) =>
+                            rows.map((r) => (r.id === row.id ? { ...r, payeeName: e.target.value } : r)),
+                          )
+                        }
+                        className="h-9"
+                      />
+                      <Input
+                        aria-label={`Extra cost note ${idx + 1}`}
+                        placeholder="Note / challan (optional)"
+                        value={row.notes ?? ''}
+                        onChange={(e) =>
+                          setExtraCostRows((rows) =>
+                            rows.map((r) => (r.id === row.id ? { ...r, notes: e.target.value } : r)),
+                          )
+                        }
+                        className="h-9"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove extra cost ${idx + 1}`}
+                        onClick={() => setExtraCostRows((rows) => rows.filter((r) => r.id !== row.id))}
+                        className="flex size-9 items-center justify-center justify-self-end rounded-md text-ink-400 hover:bg-danger-bg hover:text-danger"
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                {landedPreview.extraCostTotal > 0 && lines.length > 0 && (
+                  <div data-purchase-landed-preview-box className="rounded-lg border border-teal-200 bg-teal-50/40 p-2.5 text-xs">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 font-semibold text-teal-900">
+                      <span>Live By-Value Landed Cost Allocation · লাইভ ল্যান্ডেড কস্ট</span>
+                      <span>
+                        Supplier Payable {taka(total)} · Extra {taka(landedPreview.extraCostTotal)} · Landed Value {taka(total + landedPreview.extraCostTotal)}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-teal-200/60">
+                      {lines.map((line) => {
+                        const lp = landedPreviewByLineId[line.id];
+                        if (!lp) return null;
+                        return (
+                          <div key={line.id} className="flex flex-wrap items-center justify-between gap-2 py-1 text-[11.5px]">
+                            <span className="font-medium text-ink">{line.product.name} ({baseQty(line)} {line.product.unit})</span>
+                            <span className="text-ink-600">
+                              Base {taka(lp.baseUnitCost)}
+                              {lp.proratedDiscountPerUnit > 0 ? ` − Disc ${taka(lp.proratedDiscountPerUnit)}` : ''}
+                              {` + Extra ${taka(lp.allocatedExtraPerUnit)}`}
+                              {' = '}
+                              <strong className="text-teal-800">{taka(lp.effectiveLandedUnitCost)}/{line.product.unit}</strong>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         <aside data-purchase-checkout className="min-w-0 space-y-2">
           <PurchasePaymentPanel
+            enableChequeAdvance={enableChequeAdvance}
+            extraCostTotal={landedPreview.extraCostTotal}
             totals={totals}
             itemCount={lines.length}
             discount={discount}
@@ -562,7 +857,8 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
           {label:'Supplier',value:supplier?.name ?? 'Select supplier'},
           {label:'Products',value:String(lines.length)+' lines'},
           {label:'Paid',value:taka(paid)},
-          {label:'Due',value:taka(due)}
+          {label:'Due',value:taka(due)},
+          ...(landedPreview.extraCostTotal > 0 ? [{ label: 'Extra Costs (Cash/Bank)', value: '+' + taka(landedPreview.extraCostTotal) }] : []),
         ]}/>
       <AddProductDialog open={productDialogOpen} onOpenChange={setProductDialogOpen} onSave={addCreatedProduct}
         existingSerials={[...stockLots.flatMap((lot) => lot.serials ?? []), ...salesInvoices.flatMap((invoice) => invoice.lines.flatMap((line) => line.serials ?? []))]} />

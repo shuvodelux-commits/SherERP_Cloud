@@ -29,7 +29,6 @@ import { FormSelect } from '../components/FormSelect';
 import { Input } from '../components/Input';
 import { PageHeader } from '../components/PageHeader';
 import {useUiCopy} from '../i18n/useUiCopy';
-import {documentLabel} from '../i18n/documentCopy';
 import {purchaseLabel,purchaseReturnMethod} from '../i18n/purchaseCopy';
 import { StatusBadge } from '../components/StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/Table';
@@ -40,7 +39,8 @@ import { taka } from '../utils/currency';
 import { FloatingPanel } from '../components/layout/FloatingPanel';
 import { ActionMenuList, ActionMenuItem, ActionMenuDivider, ActionMenuTrigger } from '../components/layout/ActionMenu';
 import { Eye, Printer, Pencil, Banknote, CornerUpLeft, History } from 'lucide-react';
-import { printReport, downloadReport } from '../utils/reportOutput';
+import { downloadReport } from '../utils/reportOutput';
+import { printReceipt } from '../components/brand/printReceipt';
 import { availableProducts } from '../data/erpDemoStore';
 import { useSession } from '../integration/SessionProvider.tsx';
 import { ApiError } from '../integration/errors.ts';
@@ -50,6 +50,13 @@ import { purchaseMoney, purchaseSettlement, purchaseVisibleState, type IdentityB
 import { readReturnablePurchase, type ReturnablePurchaseEnvelope } from '../integration/returns.ts';
 import { readPurchaseReturnHistory, type ServerPurchaseReturnHistory } from '../integration/purchase-return-history.ts';
 import { deleteSherErpPurchaseReturn, deleteSherErpRecordByModule, isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
+import {
+  buildPurchaseBillReceiptProps,
+  buildPurchaseReturnReceiptProps,
+  canViewPurchaseCost,
+  describePurchaseGuardError,
+  type PurchaseGuardDescription,
+} from '../utils/purchaseWorkflowRules';
 
 type Tab = 'purchases' | 'return' | 'return-history';
 
@@ -666,6 +673,7 @@ function ConnectedPurchasesRead() {
 
 function PreviewPurchases() {
   const {text,language}=useUiCopy();
+  const { snapshot: sessionSnapshot } = useSession();
   const pl=(s:string)=>purchaseLabel(language,s);
   const navigate = useNavigate();
   const location = useLocation();
@@ -681,10 +689,20 @@ function PreviewPurchases() {
   },{replace:true});};
   const liveMode = isSherErpLiveModeActive();
   const isMobile = useMediaQuery('(max-width: 639px)');
+  const canSeeCosts = useMemo(() => {
+    if (sessionSnapshot.status !== 'authenticated') return true;
+    const isStaff = sessionSnapshot.features.includes('staff-rbac');
+    return canViewPurchaseCost({
+      isStaff,
+      role: sessionSnapshot.roleName,
+      permissions: sessionSnapshot.staffPermissions ?? sessionSnapshot.permissions,
+    });
+  }, [sessionSnapshot]);
   const [purchases,setPurchases] = useState<Purchase[]>(availablePurchases);
   const [sourceAction,setSourceAction]=useState<{purchase:Purchase;mode:'correction'|'payment'|'return'}|null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Purchase | null>(null);
   const [deleteReason, setDeleteReason] = useState('');
+  const [deleteGuardError, setDeleteGuardError] = useState<PurchaseGuardDescription | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteReturnTarget, setDeleteReturnTarget] = useState<{ id: string; purchase: string } | null>(null);
   const [deleteReturnReason, setDeleteReturnReason] = useState('');
@@ -692,7 +710,7 @@ function PreviewPurchases() {
   const [deletedReturnIds, setDeletedReturnIds] = useState<string[]>([]);
   const [mobileMenuPurchase, setMobileMenuPurchase] = useState<Purchase | null>(null);
   const [events,setEvents]=useState(availablePurchaseEvents);
-  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit'})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)].filter(item => !deletedReturnIds.includes(item.id));
+  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit',reason:e.reason})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)].filter(item => !deletedReturnIds.includes(item.id));
   const [historySource,setHistorySource]=useState<Purchase|null>(null);
   const position=(p:Purchase)=>purchasePosition(p,events);
   const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(liveMode?text('Purchase updated','ক্রয় হালনাগাদ হয়েছে'):text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),liveMode?undefined:{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
@@ -707,9 +725,84 @@ function PreviewPurchases() {
   const [advancedFiltersOpen,setAdvancedFiltersOpen] = useState(false);
   const activeAdvancedCount = Number(supplierFilter !== 'All suppliers') + Number(statusFilter !== 'All status');
   const [returnError, setReturnError] = useState('');
-  const openBill = (p: Purchase) => setDetail({ref: p.ref, date: p.date, party: p.supplier, partyId: p.supplierId, description: p.items, total: position(p).total, paid: position(p).paid, payments: p.payments, receipt: p.receipt});
+  const buildBillLines = (p: Purchase) => {
+    const prods = availableProducts();
+    return (p.inventoryLines ?? []).map((line, idx) => {
+      const snap = p.cartSnapshot?.[idx];
+      const prod = snap?.product ?? prods.find((pr) => pr.id === line.productId);
+      const unitLabel = prod?.unit ?? 'Pcs';
+      return {
+        name: prod?.name ?? line.productId,
+        qty: `${line.quantity} ${unitLabel}`,
+        unitCost: line.unitCost ?? 0,
+        landedUnitCost: line.effectiveLandedUnitCost,
+        allocatedExtraCost: line.allocatedExtraCost,
+        total: Math.round(line.quantity * (line.unitCost ?? 0) * 100) / 100,
+      };
+    });
+  };
+  const openBill = (p: Purchase) =>
+    setDetail({
+      ref: p.ref,
+      date: p.date,
+      party: p.supplier,
+      partyId: p.supplierId,
+      description: p.items,
+      memoNo: p.memoNo,
+      notes: p.notes,
+      subtotal: p.subtotal,
+      discount: p.discount,
+      rounding: p.rounding,
+      total: position(p).total,
+      paid: position(p).paid,
+      payments: p.payments,
+      extraCosts: p.extraCosts,
+      lines: buildBillLines(p),
+      receipt: p.receipt,
+      hideCosts: !canSeeCosts,
+    });
   const resetFilters = () => { setQuery(''); setSupplierFilter('All suppliers'); setStatusFilter('All status'); };
-  const printPurchase = (p: Purchase) => { const label=(s:string)=>documentLabel(language,s); if (!printReport({title:p.ref,language,subtitle:label('Purchase bill preview'),headers:[label('Field'),label('Value')],rows:[[label('Date'),p.date],[label('Supplier'),p.supplier],[label('Items'),p.items],[label('Total'),p.total],[label('Paid'),p.paid],[text('Due','দেনা'),p.total-p.paid]]})) toast.error(text('Allow the print popup and try again.','প্রিন্টের উইন্ডো খুলতে দিন, তারপর আবার চেষ্টা করুন।')); };
+  const printPurchase = (p: Purchase) => {
+    const pos = position(p);
+    const props = buildPurchaseBillReceiptProps({
+      ref: p.ref,
+      date: p.date,
+      supplier: p.supplier,
+      memoNo: p.memoNo,
+      notes: p.notes,
+      items: p.items,
+      subtotal: canSeeCosts ? p.subtotal : 0,
+      discount: canSeeCosts ? p.discount : 0,
+      rounding: canSeeCosts ? p.rounding : 0,
+      total: canSeeCosts ? pos.total : 0,
+      paid: canSeeCosts ? pos.paid : 0,
+      payments: canSeeCosts ? p.payments : [],
+      extraCosts: canSeeCosts ? p.extraCosts : [],
+      lines: canSeeCosts
+        ? buildBillLines(p)
+        : buildBillLines(p).map((l) => ({ name: l.name, qty: l.qty, unitCost: 0, total: 0 })),
+      language,
+    });
+    if (!printReceipt(props)) {
+      toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
+    }
+  };
+  const printPurchaseReturn = (item: { id: string; date: string; purchase: string; supplier: string; items: string; amount: number; method: string; reason?: string }) => {
+    const props = buildPurchaseReturnReceiptProps({
+      returnId: item.id,
+      purchaseRef: item.purchase,
+      date: item.date,
+      supplier: item.supplier,
+      items: item.items,
+      amount: canSeeCosts ? item.amount : 0,
+      method: item.method,
+      reason: item.reason,
+      language,
+    });
+    if (!printReceipt(props)) {
+      toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
+    }
+  };
   const reviewReturn = (p: Purchase) => { setReturnPurchase(p); setReturnQuery(p.ref); setReturnError(''); chooseTab('return'); };
 
   const filteredPurchases = useMemo(() => purchases.filter(p => {
@@ -877,15 +970,15 @@ function PreviewPurchases() {
                       <TableCell className="hidden max-w-[260px] truncate py-2 text-ink-600 xl:table-cell">{p.items}</TableCell>
                       <TableCell className="hidden py-2 xl:table-cell"><ReceiptThumb src={p.receipt} onClick={open} /></TableCell>
                       <TableCell className="w-[110px] min-w-0 py-2 pl-1 pr-1 text-right font-medium md:w-auto md:px-4">
-                        <span className="whitespace-nowrap">{taka(position(p).total)}</span>
+                        <span className="whitespace-nowrap">{canSeeCosts ? taka(position(p).total) : '—'}</span>
                         <span data-table-helper="" className="block text-[11px] font-normal text-ink-500 md:hidden">
-                          {text('Due','দেনা')} {position(p).due > 0 ? taka(position(p).due) : '—'}
+                          {canSeeCosts ? `${text('Due','দেনা')} ${position(p).due > 0 ? taka(position(p).due) : '—'}` : '—'}
                         </span>
                         <span className="mt-0.5 flex justify-end md:hidden"><PayStatus total={position(p).total} paid={position(p).paid} /></span>
                       </TableCell>
-                      <TableCell className="hidden py-2 text-right text-ink-600 xl:table-cell">{taka(position(p).paid)}</TableCell>
-                      <TableCell className={`hidden py-2 text-right md:table-cell ${position(p).due > 0 ? 'font-medium text-danger' : 'text-ink-400'}`}>
-                        {position(p).due > 0 ? taka(position(p).due) : '—'}
+                      <TableCell className="hidden py-2 text-right text-ink-600 xl:table-cell">{canSeeCosts ? taka(position(p).paid) : '—'}</TableCell>
+                      <TableCell className={`hidden py-2 text-right md:table-cell ${canSeeCosts && position(p).due > 0 ? 'font-medium text-danger' : 'text-ink-400'}`}>
+                        {canSeeCosts && position(p).due > 0 ? taka(position(p).due) : '—'}
                       </TableCell>
                       <TableCell className="hidden py-2 md:table-cell"><PayStatus total={position(p).total} paid={position(p).paid} /></TableCell>
                       <TableCell className="sticky right-0 z-10 w-12 bg-card py-2 pl-0 pr-3 text-right">
@@ -909,7 +1002,7 @@ function PreviewPurchases() {
                                 <ActionMenuItem icon={CornerUpLeft} onClick={() => {close();reviewReturn(p);}}>{text('Review return','ফেরত যাচাই')}</ActionMenuItem>
                                 <ActionMenuItem icon={History} onClick={()=>{close();setHistorySource(p);}}>{text('Source history','পরিবর্তনের ইতিহাস')}</ActionMenuItem>
                                 <ActionMenuDivider />
-                                <ActionMenuItem icon={Trash2} tone="destructive" onClick={()=>{close();setDeleteReason('');setDeleteTarget(p);}}>
+                                <ActionMenuItem icon={Trash2} tone="destructive" onClick={()=>{close();setDeleteReason('');setDeleteGuardError(null);setDeleteTarget(p);}}>
                                   {text('Delete / cancel purchase','ক্রয় বাতিল / মুছুন')}
                                 </ActionMenuItem>
                               </ActionMenuList>}
@@ -1055,20 +1148,31 @@ function PreviewPurchases() {
                     <TableCell className="py-2">
                       <StatusBadge tone={item.method === 'Cash refund' ? 'success' : 'neutral'}>{purchaseReturnMethod(language,item.method)}</StatusBadge>
                     </TableCell>
-                    <TableCell className="py-2 pr-4 text-right font-medium">{taka(item.amount)}</TableCell>
+                    <TableCell className="py-2 pr-4 text-right font-medium">{canSeeCosts ? taka(item.amount) : '—'}</TableCell>
                     <TableCell>
-                      {liveMode ? (
+                      <div className="flex items-center gap-1.5">
                         <Button
+                          type="button"
                           variant="outline"
                           size="sm"
-                          data-delete-purchase-return={item.id}
-                          onClick={() => { setDeleteReturnReason(''); setDeleteReturnTarget({ id: item.id, purchase: item.purchase }); }}
+                          data-print-purchase-return={item.id}
+                          onClick={() => printPurchaseReturn(item)}
                         >
-                          <Trash2 className="size-3.5" /> {text('Delete', 'মুছুন')}
+                          <Printer className="size-3.5" /> {text('Print', 'প্রিন্ট')}
                         </Button>
-                      ) : (
-                        <RowActionMenu label={text('Actions for','কাজ')+' '+item.id}>{()=> <SourceDeleteAction reason="Purchase return reversal is not connected. Supplier credit/refund allocations and stock must be reviewed together."/>}</RowActionMenu>
-                      )}
+                        {liveMode ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            data-delete-purchase-return={item.id}
+                            onClick={() => { setDeleteReturnReason(''); setDeleteReturnTarget({ id: item.id, purchase: item.purchase }); }}
+                          >
+                            <Trash2 className="size-3.5" /> {text('Delete', 'মুছুন')}
+                          </Button>
+                        ) : (
+                          <RowActionMenu label={text('Actions for','কাজ')+' '+item.id}>{()=> <SourceDeleteAction reason="Purchase return reversal is not connected. Supplier credit/refund allocations and stock must be reviewed together."/>}</RowActionMenu>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -1102,7 +1206,7 @@ function PreviewPurchases() {
       <PartyActionSheet
         open={!!mobileMenuPurchase}
         onClose={() => setMobileMenuPurchase(null)}
-        title={mobileMenuPurchase ? `${mobileMenuPurchase.ref} · ${taka(position(mobileMenuPurchase).total)}` : ''}
+        title={mobileMenuPurchase ? `${mobileMenuPurchase.ref} · ${canSeeCosts ? taka(position(mobileMenuPurchase).total) : '—'}` : ''}
         titleBn={text('Purchase Actions', 'ক্রয় সংক্রান্ত কাজ')}
         side="bottom"
       >
@@ -1115,7 +1219,7 @@ function PreviewPurchases() {
               { key: 'pay', icon: Banknote, label: text('Pay due','বাকি দিন'), disabled: !sourceEditable(mobileMenuPurchase)||position(mobileMenuPurchase).due<=0, run: () => setSourceAction({purchase:mobileMenuPurchase,mode:'payment'}) },
               { key: 'return', icon: CornerUpLeft, label: text('Review return','ফেরত যাচাই'), run: () => reviewReturn(mobileMenuPurchase) },
               { key: 'history', icon: History, label: text('Source history','পরিবর্তনের ইতিহাস'), run: () => setHistorySource(mobileMenuPurchase) },
-              { key: 'delete', icon: Trash2, label: text('Delete / cancel purchase','ক্রয় বাতিল / মুছুন'), destructive: true, run: () => { setDeleteReason(''); setDeleteTarget(mobileMenuPurchase); } },
+              { key: 'delete', icon: Trash2, label: text('Delete / cancel purchase','ক্রয় বাতিল / মুছুন'), destructive: true, run: () => { setDeleteReason(''); setDeleteGuardError(null); setDeleteTarget(mobileMenuPurchase); } },
             ].map(({ key, icon: Icon, label, destructive, disabled, run }) => (
               <button
                 key={key}
@@ -1138,14 +1242,24 @@ function PreviewPurchases() {
           </div>
         )}
       </PartyActionSheet>
-      <Dialog open={!!deleteTarget} onOpenChange={open => { if (!open && !deleting) setDeleteTarget(null); }}>
+      <Dialog open={!!deleteTarget} onOpenChange={open => { if (!open && !deleting) { setDeleteTarget(null); setDeleteGuardError(null); } }}>
         <DialogContent role="dialog" aria-label={text('Delete purchase', 'ক্রয় বাতিল')} className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{text('Delete / cancel purchase', 'ক্রয় বাতিল করুন')} · {deleteTarget?.ref}</DialogTitle>
             <DialogDescription>
-              {text('Reverses stock lots and supplier payable for this purchase and records an audit event.', 'এই ক্রয়ের স্টক লট ও সরবরাহকারীর দেনা উল্টে দেওয়া হবে এবং অডিট লগে সংরক্ষিত হবে।')}
+              {text('Reverses stock lots, extra cost entries and supplier payable for this purchase and records an audit event. Blocked if any lot stock was sold, returned, or a cheque cleared.', 'এই ক্রয়ের স্টক লট, অতিরিক্ত খরচ ও সরবরাহকারীর দেনা উল্টে দেওয়া হবে। কোনো পণ্য বিক্রি, ফেরত বা চেক ক্লিয়ার হয়ে থাকলে মুছা যাবে না।')}
             </DialogDescription>
           </DialogHeader>
+          {deleteGuardError && (
+            <div role="alert" data-purchase-delete-guard-alert={deleteGuardError.code} className="space-y-1.5 rounded-lg border border-danger/30 bg-danger-bg p-3 text-xs text-danger">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <StatusBadge tone="danger" dot>{deleteGuardError.badgeEn}</StatusBadge>
+                <span className="font-bn font-semibold">{deleteGuardError.badgeBn}</span>
+              </div>
+              <p className="text-ink-800">{deleteGuardError.en}</p>
+              <p className="font-bn text-[11px] text-ink-700">{deleteGuardError.bn}</p>
+            </div>
+          )}
           <div className="space-y-2">
             <label className="block text-xs font-medium text-ink-700" htmlFor="purchase-delete-reason">
               {text('Reason (optional)', 'কারণ (ঐচ্ছিক)')}
@@ -1158,28 +1272,32 @@ function PreviewPurchases() {
             />
           </div>
           <DialogFooter>
-            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>{text('Cancel', 'বাতিল')}</Button>
+            <Button variant="outline" disabled={deleting} onClick={() => { setDeleteTarget(null); setDeleteGuardError(null); }}>{text('Cancel', 'বাতিল')}</Button>
             <Button
               variant="destructive"
               disabled={deleting}
               onClick={async () => {
                 if (!deleteTarget) return;
                 const target = deleteTarget;
+                setDeleteGuardError(null);
                 if (liveMode) {
                   setDeleting(true);
                   const res = await deleteSherErpRecordByModule({
                     moduleKey: 'purchase',
-                    recordId: target.id,
+                    recordId: target.ref || target.id,
                     reason: deleteReason.trim(),
                   });
                   setDeleting(false);
                   if (!res.ok) {
-                    toast.error(res.message || text('Could not delete purchase', 'ক্রয় বাতিল করা যায়নি'));
+                    const guard = describePurchaseGuardError(res.message || '');
+                    setDeleteGuardError(guard);
+                    toast.error(`${guard.badgeEn}: ${guard.en}`);
                     return;
                   }
                 }
                 setPurchases(items => items.filter(item => item.id !== target.id));
                 setDeleteTarget(null);
+                setDeleteGuardError(null);
                 setDeleteReason('');
                 toast.success(text(`Deleted ${target.ref}`, `${target.ref} বাতিল হয়েছে`));
               }}

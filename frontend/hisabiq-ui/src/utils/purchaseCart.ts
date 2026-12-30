@@ -14,6 +14,8 @@ export type PurchaseCartLine = {
   costUnit: string;
   lotSellPrice: string;
   lotSellUnit: string;
+  updateMasterSellingPrice?: boolean;
+  marginPct?: string;
   detailsOpen: boolean;
   serialText: string;
   batchNumber: string;

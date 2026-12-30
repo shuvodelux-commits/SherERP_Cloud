@@ -217,6 +217,9 @@ export interface SherErpHydratedSettings {
   readonly enableDeliveryAddressNote?: boolean;
   readonly lowStockThreshold?: number;
   readonly lotSellingPriceMode?: 'master_price' | 'per_lot_price' | 'latest_lot_price';
+  readonly enablePurchaseExtraCosts?: boolean;
+  readonly showPurchaseLotSellingPrice?: boolean;
+  readonly enablePurchaseChequeAdvance?: boolean;
   readonly defaultBankAccount?: string;
   readonly dayBookEditableDays?: number;
   readonly requireCashSession?: boolean;
@@ -1043,12 +1046,16 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       const qty = num(rec.qty ?? rec.quantity, 0);
       const unit = asString(rec.unit) || 'Pcs';
       const unitCost = num(rec.unitCost ?? rec.cost, 0);
+      const effectiveLandedUnitCost = num(rec.effectiveLandedUnitCost ?? rec.landedUnitCost, 0);
+      const allocatedExtraCost = num(rec.allocatedExtraCost, 0);
       const lotSellingPrice = num(rec.sellingPrice ?? rec.sellPrice, 0);
       if (!productId || qty <= 0) continue;
       inventoryLines.push({
         productId,
         quantity: qty,
         unitCost,
+        ...(effectiveLandedUnitCost > 0 ? { effectiveLandedUnitCost } : {}),
+        ...(allocatedExtraCost > 0 ? { allocatedExtraCost } : {}),
         ...(lotSellingPrice > 0 ? { lotSellingPrice } : {}),
       });
       const existingProd = productById.get(productId);
@@ -1087,11 +1094,45 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
         if (!pr) return null;
         const amt = num(pr.amount ?? pr.amountTk ?? (num(pr.amountPaisa, 0) / 100), 0);
         if (amt <= 0) return null;
+        const rawMethod = asString(pr.method);
+        const method =
+          rawMethod === 'Cheque' || rawMethod === 'Supplier Advance'
+            ? rawMethod
+            : mapPaymentMethod(pr.method);
         return {
           id: `${id}-pay-${idx + 1}`,
-          method: mapPaymentMethod(pr.method),
-          account: asString(pr.account ?? pr.accountLabel ?? pr.bankAccountId) || (mapPaymentMethod(pr.method) === 'Cash' ? 'Cash counter' : ''),
+          method,
+          account: asString(pr.account ?? pr.accountLabel ?? pr.bankAccountId) || (method === 'Cash' ? 'Cash counter' : ''),
           amount: amt,
+          ...(asString(pr.bankName) ? { bankName: asString(pr.bankName) } : {}),
+          ...(asString(pr.chequeNumber) ? { chequeNumber: asString(pr.chequeNumber) } : {}),
+          ...(asString(pr.chequeDate) ? { chequeDate: asString(pr.chequeDate) } : {}),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const rawExtraCosts = Array.isArray(r.extraCosts) ? r.extraCosts : [];
+    const mappedExtraCosts = rawExtraCosts
+      .map((ec, idx) => {
+        const er = asRecord(ec);
+        if (!er) return null;
+        const amt = num(er.amount ?? (num(er.amountPaisa, 0) / 100), 0);
+        if (amt <= 0) return null;
+        const cat = asString(er.category);
+        const category =
+          cat === 'Transport' || cat === 'Labour' || cat === 'Delivery' || cat === 'Other'
+            ? cat
+            : ('Other' as const);
+        const m = asString(er.method);
+        const method =
+          m === 'Bank' || m === 'Mobile Banking' ? m : ('Cash' as const);
+        return {
+          id: asString(er.id) || `${id}-ec-${idx + 1}`,
+          category,
+          amount: amt,
+          method,
+          ...(asString(er.bankAccountId) ? { bankAccountId: asString(er.bankAccountId) } : {}),
+          ...(asString(er.payeeName) ? { payeeName: asString(er.payeeName) } : {}),
+          ...(asString(er.notes) ? { notes: asString(er.notes) } : {}),
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -1109,7 +1150,9 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       total: num(r.total ?? r.grandTotal, 0),
       paid: num(r.paid ?? r.paidAmount, 0),
       ...(mappedPayments.length > 0 ? { payments: mappedPayments } : {}),
+      ...(mappedExtraCosts.length > 0 ? { extraCosts: mappedExtraCosts } : {}),
       ...(inventoryLines.length > 0 ? { inventoryLines, cartSnapshot } : {}),
+      ...(typeof r.version === 'number' ? { version: r.version } : {}),
       ...(asString(r.supplierBillRef) ? { memoNo: asString(r.supplierBillRef) } : {}),
       ...(asString(r.notes) ? { notes: asString(r.notes) } : {}),
       transactionDate: isoDate,
@@ -1981,6 +2024,9 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       sMap['Lot Selling Price Mode'] === 'master_price' || sMap['Lot Selling Price Mode'] === 'per_lot_price'
         ? sMap['Lot Selling Price Mode']
         : 'latest_lot_price',
+    enablePurchaseExtraCosts: parseBool(sMap['Enable Purchase Extra Costs'], false),
+    showPurchaseLotSellingPrice: parseBool(sMap['Show Purchase Lot Selling Price'], false),
+    enablePurchaseChequeAdvance: parseBool(sMap['Enable Purchase Cheque Advance'], false),
     defaultBankAccount: asString(sMap['Default Bank Account']) || '',
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
     requireCashSession: parseBool(sMap['Require Cash Session'], false),
@@ -2452,6 +2498,7 @@ function installWriteHooks(): void {
       total: purchase.total,
       paid: purchase.paid,
       payments: purchase.payments || [],
+      extraCosts: purchase.extraCosts || [],
       items,
     });
   });
@@ -2469,11 +2516,13 @@ function installWriteHooks(): void {
               unit: snap?.product?.unit || 'Pcs',
               unitCost: l.unitCost ?? 0,
               sellingPrice: l.lotSellingPrice ?? 0,
+              updateMasterSellingPrice: Boolean(l.updateMasterSellingPrice),
             };
           })
         : undefined;
       sendOwnerWrite('/api/owner/purchases/update', {
         purchaseId: next.ref || next.id,
+        expectedVersion: next.version,
         payload: {
           supplierId: next.supplierId,
           supplierName: next.supplier,
@@ -2481,6 +2530,7 @@ function installWriteHooks(): void {
           total: next.total,
           paid: next.paid,
           payments: next.payments || [],
+          extraCosts: next.extraCosts || [],
           supplierBillRef: next.memoNo || '',
           notes: next.notes || '',
           date: next.transactionDate || next.businessDate || toIso(next.date),
@@ -2501,12 +2551,14 @@ function installWriteHooks(): void {
       });
     } else if (event.kind === 'return') {
       sendOwnerWrite('/api/owner/purchase-returns', {
+        operationId: crypto.randomUUID(),
         purchaseId: next.ref || next.id,
         date: event.date,
         reason: event.reason,
         amount: event.amount,
         refund: event.refund,
         settlement: event.settlement,
+        supplierReimbursesLandedCost: Boolean(event.supplierReimbursesLandedCost),
         lines: event.lines || [],
       });
     }
@@ -3913,6 +3965,35 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       };
       notifySettingsSubscribers();
     }
+  } else if (section === 'purchases') {
+    const purchasesPatch: Record<string, boolean> = {};
+    if (typeof value.enablePurchaseExtraCosts === 'boolean') {
+      purchasesPatch['Enable Purchase Extra Costs'] = value.enablePurchaseExtraCosts;
+    }
+    if (typeof value.showPurchaseLotSellingPrice === 'boolean') {
+      purchasesPatch['Show Purchase Lot Selling Price'] = value.showPurchaseLotSellingPrice;
+    }
+    if (typeof value.enablePurchaseChequeAdvance === 'boolean') {
+      purchasesPatch['Enable Purchase Cheque Advance'] = value.enablePurchaseChequeAdvance;
+    }
+    if (Object.keys(purchasesPatch).length > 0) {
+      sendOwnerWrite('/api/owner/settings', purchasesPatch);
+      if (hydratedSettings) {
+        hydratedSettings = {
+          ...hydratedSettings,
+          enablePurchaseExtraCosts: typeof purchasesPatch['Enable Purchase Extra Costs'] === 'boolean'
+            ? purchasesPatch['Enable Purchase Extra Costs']
+            : hydratedSettings.enablePurchaseExtraCosts,
+          showPurchaseLotSellingPrice: typeof purchasesPatch['Show Purchase Lot Selling Price'] === 'boolean'
+            ? purchasesPatch['Show Purchase Lot Selling Price']
+            : hydratedSettings.showPurchaseLotSellingPrice,
+          enablePurchaseChequeAdvance: typeof purchasesPatch['Enable Purchase Cheque Advance'] === 'boolean'
+            ? purchasesPatch['Enable Purchase Cheque Advance']
+            : hydratedSettings.enablePurchaseChequeAdvance,
+        };
+        notifySettingsSubscribers();
+      }
+    }
   } else if (section === 'money') {
     const moneyPatch: Record<string, string | number | boolean> = {};
     const nextBank = typeof value.defaultBank === 'string' ? value.defaultBank.trim() : '';
@@ -4538,6 +4619,7 @@ export async function persistSherErpPurchaseCreate(
           unit: snap?.product?.unit || 'Pcs',
           unitCost: l.unitCost,
           sellingPrice: l.lotSellingPrice ?? 0,
+          updateMasterSellingPrice: Boolean(l.updateMasterSellingPrice),
         };
       })
     : (purchase.cartSnapshot || []).map(c => ({
@@ -4547,6 +4629,7 @@ export async function persistSherErpPurchaseCreate(
         unit: c.product.unit || 'Pcs',
         unitCost: Number(c.cost) || 0,
         sellingPrice: Number(c.lotSellPrice) || 0,
+        updateMasterSellingPrice: Boolean(c.updateMasterSellingPrice),
       }));
   const res = await sendOwnerJsonRequest<{ purchaseId?: string; total?: number; paid?: number }>(
     '/api/owner/v2/purchases',
@@ -4563,6 +4646,7 @@ export async function persistSherErpPurchaseCreate(
       total: purchase.total,
       paid: purchase.paid,
       payments: purchase.payments || [],
+      extraCosts: purchase.extraCosts || [],
       items,
     },
   );
@@ -4570,12 +4654,28 @@ export async function persistSherErpPurchaseCreate(
     const cashPaid = (purchase.payments || [])
       .filter(p => p.method === 'Cash')
       .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-    if (cashPaid > 0) {
+    const extraCash = (purchase.extraCosts || [])
+      .filter(ec => ec.method === 'Cash')
+      .reduce((sum, ec) => sum + (Number(ec.amount) || 0), 0);
+    if (cashPaid + extraCash > 0) {
       const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
-      if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance - cashPaid) * 100) / 100;
+      if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance - (cashPaid + extraCash)) * 100) / 100;
     }
   }
   return res;
+}
+
+/** Server-First Purchase V2 Delete / Void with sold-lot, active-return, cleared-cheque & lockDate guards. */
+export function deleteSherErpPurchaseV2(
+  purchaseId: string,
+  reason = '',
+  overrideLockDate = false,
+): Promise<SherErpApiResult<{ purchaseId?: string; deleted?: boolean }>> {
+  return sendOwnerJsonRequest('/api/owner/v2/purchases/delete', {
+    purchaseId,
+    reason,
+    overrideLockDate,
+  });
 }
 
 /**
@@ -4843,7 +4943,10 @@ export function deleteSherErpRecordByModule(payload: {
   recordId: string;
   reason?: string;
   clearStock?: boolean;
-}): Promise<SherErpApiResult<{ deleteId: string; recordId: string; moduleKey: string; deleted: boolean }>> {
+}): Promise<SherErpApiResult<{ deleteId?: string; recordId?: string; purchaseId?: string; moduleKey?: string; deleted?: boolean }>> {
+  if (payload.moduleKey === 'purchase') {
+    return deleteSherErpPurchaseV2(payload.recordId, payload.reason || '');
+  }
   return sendOwnerJsonRequest(`/api/owner/delete-engine/${encodeURIComponent(payload.moduleKey)}`, {
     recordId: payload.recordId,
     reason: payload.reason || '',
