@@ -69,6 +69,7 @@ import {
 } from "./model";
 import { useTenantSettings } from "./TenantSettingsProvider";
 import { sectionNames, settingsFields, type SettingField } from "./fields";
+import { TransactionSettingsCard } from "./TransactionSettingsCard";
 import {
   Button,
   Input,
@@ -1272,12 +1273,18 @@ export function SettingsPageContent({
                     </div>
                   )}
                   {section === "money" && (
-                    <Link
-                      className="inline-block text-sm text-teal-700 hover:underline"
-                      to="/app/accounts"
-                    >
-                      Open accounts management →
-                    </Link>
+                    <>
+                      <TransactionSettingsCard
+                        disabled={!editable}
+                        language={personal.language}
+                      />
+                      <Link
+                        className="inline-block text-sm text-teal-700 hover:underline"
+                        to="/app/accounts"
+                      >
+                        Open accounts management →
+                      </Link>
+                    </>
                   )}
                   {section === "invoices" && (
                     <>

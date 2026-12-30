@@ -1233,6 +1233,25 @@ async function hasCatalogDescriptionsTable(db: D1DatabaseLike): Promise<boolean>
   }
 }
 
+async function hasPlanQuotasTable(db: D1DatabaseLike): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'saas_plan_quotas' LIMIT 1")
+      .first<{ readonly ok?: number }>();
+    return Boolean(row?.ok);
+  } catch {
+    return false;
+  }
+}
+
+function parseNullableQuotaInt(value: unknown, min: number, max: number): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(String(value).trim());
+  if (!Number.isSafeInteger(n) || n < min || n > max) return undefined;
+  return n;
+}
+
 /** 5. List SaaS Plans, Addons & Offers. */
 export async function listSaasCatalog(
   db: D1DatabaseLike | null | undefined,
@@ -1244,7 +1263,31 @@ export async function listSaasCatalog(
   if (!admin) return { status: 'denied' };
 
   const showAll = includeArchived !== false;
-  const hasDesc = await hasCatalogDescriptionsTable(db);
+  const [hasDesc, hasQuotas] = await Promise.all([
+    hasCatalogDescriptionsTable(db),
+    hasPlanQuotasTable(db),
+  ]);
+  const quotaByPlan = new Map<
+    string,
+    { readonly maxBankAccounts: number | null; readonly maxStaff: number | null; readonly maxShops: number | null }
+  >();
+  if (hasQuotas) {
+    const qRes = await db
+      .prepare('SELECT plan_code, max_bank_accounts, max_staff, max_shops FROM saas_plan_quotas')
+      .all<{
+        readonly plan_code: string;
+        readonly max_bank_accounts?: number | null;
+        readonly max_staff?: number | null;
+        readonly max_shops?: number | null;
+      }>();
+    for (const q of qRes?.results || []) {
+      quotaByPlan.set(String(q.plan_code).toUpperCase(), {
+        maxBankAccounts: q.max_bank_accounts == null ? null : Number(q.max_bank_accounts),
+        maxStaff: q.max_staff == null ? null : Number(q.max_staff),
+        maxShops: q.max_shops == null ? null : Number(q.max_shops),
+      });
+    }
+  }
   const plansRes = hasDesc
     ? showAll
       ? await db
@@ -1304,6 +1347,9 @@ export async function listSaasCatalog(
       maxShops: Number(p.max_shops),
       maxUsers: Number(p.max_users),
       features: safeJsonParse<string[]>(p.features_json, []),
+      ...(hasQuotas && quotaByPlan.has(String(p.code).toUpperCase())
+        ? { quotas: quotaByPlan.get(String(p.code).toUpperCase()) }
+        : {}),
       status: p.status,
       createdAtMs: Number(p.created_at_ms),
       updatedAtMs: Number(p.updated_at_ms),
@@ -1381,7 +1427,24 @@ export async function upsertSaasCatalogItem(
       return { status: 'invalid', message: 'Invalid plan specification.' };
     }
     const id = `plan-${code.toLowerCase()}`;
-    const hasDesc = await hasCatalogDescriptionsTable(db);
+    const [hasDesc, hasQuotas] = await Promise.all([
+      hasCatalogDescriptionsTable(db),
+      hasPlanQuotasTable(db),
+    ]);
+    const hasQuotaInput =
+      input.maxBankAccounts !== undefined ||
+      input.maxStaff !== undefined ||
+      input.maxShopsQuota !== undefined;
+    const quotaBank = parseNullableQuotaInt(input.maxBankAccounts, 0, 10000);
+    const quotaStaff = parseNullableQuotaInt(input.maxStaff, 0, 10000);
+    const quotaShops = parseNullableQuotaInt(input.maxShopsQuota, 1, 1000);
+    if (
+      (input.maxBankAccounts !== undefined && quotaBank === undefined) ||
+      (input.maxStaff !== undefined && quotaStaff === undefined) ||
+      (input.maxShopsQuota !== undefined && quotaShops === undefined)
+    ) {
+      return { status: 'invalid', message: 'Invalid plan quota values.' };
+    }
     const stmts: D1PreparedStatementLike[] = [
       db
         .prepare(`
@@ -1401,6 +1464,30 @@ export async function upsertSaasCatalogItem(
         `)
         .bind(id, code, name, priceMinor, maxShops, maxUsers, JSON.stringify(features), itemStatus, ts, ts, h, h),
     ];
+    if (hasQuotas && hasQuotaInput) {
+      stmts.push(
+        db
+          .prepare(`
+            INSERT INTO saas_plan_quotas(plan_code, max_bank_accounts, max_staff, max_shops, updated_at_ms)
+            SELECT ?, ?, ?, ?, ? ${admin.fromSql}
+            ON CONFLICT(plan_code) DO UPDATE SET
+              max_bank_accounts = excluded.max_bank_accounts,
+              max_staff = excluded.max_staff,
+              max_shops = excluded.max_shops,
+              updated_at_ms = excluded.updated_at_ms
+            WHERE ${admin.existsSql}
+          `)
+          .bind(
+            code,
+            quotaBank === undefined ? null : quotaBank,
+            quotaStaff === undefined ? Math.max(0, maxUsers - 1) : quotaStaff,
+            quotaShops === undefined ? maxShops : quotaShops,
+            ts,
+            h,
+            h,
+          ),
+      );
+    }
     if (hasDesc && hasDescriptionInput) {
       stmts.push(
         db
