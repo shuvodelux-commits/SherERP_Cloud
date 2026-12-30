@@ -3,7 +3,7 @@
  * Branded Print Parity & Staff Cost-Privacy Rules.
  *
  * Keeps business rules pure and unit-testable in Node without DOM dependencies,
- * matching locked Rules S10, S17, S23, S26–S28, S30–S35.
+ * matching locked Rules S10, S17, S23, S26–S28, S30–S35 and SB-RECEIPT-02 (R01, R02, R07).
  */
 
 import type { ReceiptPreviewProps } from '../components/brand/ReceiptPreview';
@@ -12,6 +12,11 @@ import type { UiLanguage } from '../i18n/uiCopy';
 import type { InstallmentPaymentPreviewEvent } from '../installments/collections';
 import type { InstallmentLifecycleEvent } from '../installments/lifecycle';
 import type { PreviewInstallmentAgreement } from '../data/installmentPreviewStore';
+import {
+  formatMultiRoleBalanceLines,
+  formatReceiptTaka,
+} from './transactionReceiptRules.ts';
+import type { MultiRoleBalanceEntry } from './transactionReceiptRules.ts';
 
 export type DeliveryCostMode = 'shop_owner' | 'customer_add' | 'customer_direct';
 
@@ -221,9 +226,23 @@ export function matchesSalesDeliverySearch(
   return fields.some((v) => typeof v === 'string' && v.toLowerCase().includes(q));
 }
 
+export interface SalesReturnReceiptBalanceOptions {
+  readonly customerPhone?: string;
+  readonly dueReduced?: number;
+  readonly excessRefund?: number;
+  readonly deliveryDeduction?: number;
+  /** Customer's remaining receivable due AFTER this return (Rule R02.2 reminder). */
+  readonly customerDue?: number;
+  /** Customer's advance credit balance AFTER this return (when due is 0). */
+  readonly customerCredit?: number;
+  readonly showMultiRoleBalance?: boolean;
+  readonly multiRoleBalances?: readonly MultiRoleBalanceEntry[];
+}
+
 export function buildSalesReturnReceiptProps(
   item: SalesReturn,
   language: UiLanguage = 'English + Bangla',
+  options?: SalesReturnReceiptBalanceOptions,
 ): ReceiptPreviewProps {
   const rawItems = String(item.items || 'Returned items')
     .split(',')
@@ -239,17 +258,46 @@ export function buildSalesReturnReceiptProps(
     : [{ name: 'Returned items', qty: '1', price: item.amount, total: item.amount }];
 
   const method = item.refundMethod || (item.settlement === 'Customer credit' ? 'Store Credit' : item.settlement === 'Adjust due' ? 'Due Adjustment' : 'Cash');
-  const noteParts = [
-    item.invoices.length ? `Original Invoice: ${item.invoices.join(', ')}` : '',
-    `Settlement: ${item.settlement}`,
-    item.refundAccount ? `Account: ${item.refundAccount}` : '',
-  ].filter(Boolean);
+  const noteParts: string[] = [];
+  if (item.invoices.length) {
+    noteParts.push(`Original Invoice / মূল চালান: ${item.invoices.join(', ')}`);
+  }
+  noteParts.push(`Settlement / নিষ্পত্তি: ${item.settlement}`);
+  if (item.refundAccount) {
+    noteParts.push(`Account / হিসাব: ${item.refundAccount}`);
+  }
+  if (typeof options?.dueReduced === 'number' && options.dueReduced > 0) {
+    noteParts.push(`Due Reduced / দেনা সমন্বয়: ${formatReceiptTaka(options.dueReduced)}`);
+  }
+  if (typeof options?.excessRefund === 'number' && options.excessRefund > 0) {
+    noteParts.push(`Excess Refund / ফেরত (${method}): ${formatReceiptTaka(options.excessRefund)}`);
+  }
+  if (typeof options?.deliveryDeduction === 'number' && options.deliveryDeduction > 0) {
+    noteParts.push(
+      `Delivery Deduction / ডেলিভারি কর্তন: ${formatReceiptTaka(options.deliveryDeduction)}`,
+    );
+  }
+  if (typeof options?.customerDue === 'number' && options.customerDue > 0) {
+    noteParts.push(
+      `Current Customer Due / বর্তমান বাকি: ${formatReceiptTaka(options.customerDue)}`,
+    );
+  } else if (typeof options?.customerCredit === 'number' && options.customerCredit > 0) {
+    noteParts.push(
+      `Current Customer Credit / বর্তমান অগ্রিম জমা: ${formatReceiptTaka(options.customerCredit)}`,
+    );
+  }
+  noteParts.push(
+    ...formatMultiRoleBalanceLines(options?.multiRoleBalances, options?.showMultiRoleBalance),
+  );
 
   return {
     language,
     documentTitle: { en: 'Sales Return Slip', bn: 'পণ্য ফেরত রসিদ' },
+    partyLabel: { en: 'Customer', bn: 'ক্রেতা' },
+    hideDue: true,
     invoice: item.id,
     customer: item.customer || undefined,
+    customerPhone: options?.customerPhone || undefined,
     lines,
     subtotal: item.amount,
     discount: 0,
@@ -310,13 +358,14 @@ export function buildInstallmentReceiptProps(
 
   const noteLines = [
     `Agreement ID: ${agreement.id}`,
-    `Schedule: ${agreement.schedule.length} installments · Down payment ৳${downTk}`,
+    `Schedule: ${agreement.schedule.length} installments · Down payment ${formatReceiptTaka(downTk)}`,
     ...(events.length > 0 ? [`Lifecycle events: ${events.length}`] : []),
   ];
 
   return {
     language,
     documentTitle: { en: 'Installment Agreement', bn: 'কিস্তি চুক্তিপত্র' },
+    partyLabel: { en: 'Customer', bn: 'ক্রেতা' },
     invoice: agreement.invoiceReference,
     customer: agreement.customerName,
     customerPhone: agreement.customerPhone || undefined,

@@ -1,6 +1,8 @@
 import type { ReceiptLine, ReceiptPayment, ReceiptPreviewProps } from '../components/brand/ReceiptPreview';
 import type { UiLanguage } from '../i18n/uiCopy';
 import type { PaymentSplit } from '../types/erp';
+import { formatMultiRoleBalanceLines } from './transactionReceiptRules.ts';
+import type { MultiRoleBalanceEntry } from './transactionReceiptRules.ts';
 
 export type PurchaseExtraCostCategory = 'Transport' | 'Labour' | 'Delivery' | 'Other';
 export type PurchaseExtraCostMethod = 'Cash' | 'Bank' | 'Mobile Banking';
@@ -457,6 +459,9 @@ export function buildPurchaseBillReceiptProps(input: {
     landedUnitCost?: number;
     total: number;
   }[];
+  currentSupplierPayable?: number;
+  showMultiRoleBalance?: boolean;
+  multiRoleBalances?: readonly MultiRoleBalanceEntry[];
   language?: UiLanguage;
 }): ReceiptPreviewProps {
   const subtotal = input.subtotal ?? input.total + (input.discount ?? 0) - (input.rounding ?? 0);
@@ -507,9 +512,17 @@ export function buildPurchaseBillReceiptProps(input: {
       `Total Landed Inventory Value: ${formatMoneyText(input.total + extraTotal)} (Supplier Payable: ${formatMoneyText(input.total)})`,
     );
   }
+  if (typeof input.currentSupplierPayable === 'number' && input.currentSupplierPayable > 0) {
+    noteLines.push(
+      `Current Supplier Payable / বর্তমান দেনা: ${formatMoneyText(input.currentSupplierPayable)}`,
+    );
+  }
   if (input.notes) {
     noteLines.push(`Note / নোট: ${input.notes}`);
   }
+  noteLines.push(
+    ...formatMultiRoleBalanceLines(input.multiRoleBalances, input.showMultiRoleBalance),
+  );
 
   return {
     language: input.language ?? 'English + Bangla',
@@ -532,7 +545,7 @@ export function buildPurchaseBillReceiptProps(input: {
   };
 }
 
-/** Rule P16: Branded popup-free A4 / 80mm / 58mm Purchase Return Slip print payload builder. */
+/** Rule P16 & R03: Branded popup-free A4 / 80mm / 58mm Purchase Return Slip print payload builder. */
 export function buildPurchaseReturnReceiptProps(input: {
   returnId: string;
   purchaseRef: string;
@@ -543,6 +556,9 @@ export function buildPurchaseReturnReceiptProps(input: {
   dueReduction?: number;
   excessRefund?: number;
   proratedLandedCostReversal?: number;
+  currentSupplierPayable?: number;
+  showMultiRoleBalance?: boolean;
+  multiRoleBalances?: readonly MultiRoleBalanceEntry[];
   method: string;
   reason?: string;
   language?: UiLanguage;
@@ -559,9 +575,17 @@ export function buildPurchaseReturnReceiptProps(input: {
       `Prorated Landed Cost Reversal (Cash/Bank): ${formatMoneyText(input.proratedLandedCostReversal)}`,
     );
   }
+  if (typeof input.currentSupplierPayable === 'number' && input.currentSupplierPayable > 0) {
+    noteLines.push(
+      `Current Supplier Payable / বর্তমান দেনা: ${formatMoneyText(input.currentSupplierPayable)}`,
+    );
+  }
   if (input.reason) {
     noteLines.push(`Reason / কারণ: ${input.reason}`);
   }
+  noteLines.push(
+    ...formatMultiRoleBalanceLines(input.multiRoleBalances, input.showMultiRoleBalance),
+  );
 
   return {
     language: input.language ?? 'English + Bangla',
