@@ -1666,10 +1666,12 @@ export async function correctOwnerStockLotCosts(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
   { token, ownerSubject, entries }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly entries?: unknown } = {},
 ) {
+  if (scope?.isStaff === true) return { status: 'denied' };
   if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
     return { status: 'invalid', message: 'Provide 1 to 100 stock lot cost corrections.' };
   }
   const parsed: Array<{ readonly kind: 'v1' | 'v2'; readonly seq: number; readonly paisa: number; readonly reason: string }> = [];
+  const seenLotKeys = new Set<string>();
   for (const item of entries) {
     const rawLotId = typeof item?.lotId === 'string' ? item.lotId : '';
     const mV1 = rawLotId.match(LOT_ID);
@@ -1679,33 +1681,44 @@ export async function correctOwnerStockLotCosts(
     if ((!mV1 && !mV2) || paisa === null || paisa <= 0 || !reason || reason.trim().length < 3) {
       return { status: 'invalid', message: 'Each correction requires valid lotId, positive newPurchasePrice, and reason (at least 3 characters).' };
     }
-    parsed.push({ kind: mV2 ? 'v2' : 'v1', seq: Number((mV2 || mV1)[1]), paisa, reason });
+    const kind: 'v1' | 'v2' = mV2 ? 'v2' : 'v1';
+    const seq = Number((mV2 || mV1)![1]);
+    const key = `${kind}:${seq}`;
+    if (seenLotKeys.has(key)) {
+      return { status: 'invalid', message: `Duplicate lotId ${rawLotId} in bulk lot cost correction.` };
+    }
+    seenLotKeys.add(key);
+    parsed.push({ kind, seq, paisa, reason });
   }
 
-  const auth = await authContext(scope, token);
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token, false);
   if (!auth) return { status: 'denied' };
   const actorId = 'google:' + String(ownerSubject || 'owner');
   const now = Date.now();
 
-  // Rule P12: Check if 0042 owner_lot_cost_audit_events table exists (safe on mock D1 stubs without .first)
+  // Rule P12: Check if 0042 owner_lot_cost_audit_events & owner_purchase_returns exist (safe on mock D1 stubs without .first)
   let hasLotCostAuditTbl = false;
+  let hasPurchaseReturnsTbl = false;
   try {
     const tblRes = await auth.db
-      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='owner_lot_cost_audit_events' LIMIT 1")
+      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('owner_lot_cost_audit_events', 'owner_purchase_returns')")
       .all<ProductMasterRow>();
-    hasLotCostAuditTbl = tblRes?.results?.[0]?.ok === 1;
+    const names = new Set((tblRes?.results || []).map((r) => String(r?.name || '')));
+    hasLotCostAuditTbl = names.has('owner_lot_cost_audit_events');
+    hasPurchaseReturnsTbl = names.has('owner_purchase_returns');
   } catch {
     hasLotCostAuditTbl = false;
+    hasPurchaseReturnsTbl = false;
   }
 
   const stmts: unknown[] = [];
-  const primaryStmtIndices: number[] = [];
-  let historicalCogsDeltaPaisa = 0;
+  const primaryEntries: Array<{ readonly stmtIdx: number; readonly cogsVariancePaisa: number }> = [];
 
   for (let i = 0; i < parsed.length; i += 1) {
     const { kind, seq, paisa, reason } = parsed[i];
     let priorLot: {
       readonly productId: string;
+      readonly purchaseSequence: number;
       readonly purchaseId: string;
       readonly oldCostPaisa: number;
       readonly receivedMicro: number;
@@ -1717,7 +1730,7 @@ export async function correctOwnerStockLotCosts(
           kind === 'v2'
             ? await auth.db
                 .prepare(
-                  "SELECT product_id, purchase_id, unit_cost_paisa, received_micro, qty_micro FROM owner_v2_stock_lots WHERE sequence=? AND status='Active' LIMIT 1",
+                  "SELECT product_id, purchase_sequence, purchase_id, unit_cost_paisa, received_micro, qty_micro FROM owner_v2_stock_lots WHERE sequence=? AND status='Active' LIMIT 1",
                 )
                 .bind(seq)
                 .all<ProductMasterRow>()
@@ -1731,6 +1744,7 @@ export async function correctOwnerStockLotCosts(
         if (row && typeof row.product_id === 'string' && row.product_id) {
           priorLot = {
             productId: row.product_id,
+            purchaseSequence: Number(row.purchase_sequence || 0),
             purchaseId:
               kind === 'v2'
                 ? String(row.purchase_id || '')
@@ -1745,7 +1759,44 @@ export async function correctOwnerStockLotCosts(
       }
     }
 
-    primaryStmtIndices.push(stmts.length);
+    let returnedMicro = 0;
+    if (hasLotCostAuditTbl && hasPurchaseReturnsTbl && priorLot && priorLot.purchaseSequence > 0) {
+      try {
+        const prRes = await auth.db
+          .prepare("SELECT items_json FROM owner_purchase_returns WHERE purchase_sequence=? AND status='Active'")
+          .bind(priorLot.purchaseSequence)
+          .all<ProductMasterRow>();
+        for (const pr of prRes?.results || []) {
+          let prItems: Record<string, unknown>[] = [];
+          try {
+            const parsedItems = JSON.parse(String(pr?.items_json || '[]'));
+            if (Array.isArray(parsedItems)) prItems = parsedItems as Record<string, unknown>[];
+          } catch {
+            prItems = [];
+          }
+          for (const it of prItems) {
+            if (kind === 'v2' && typeof it?.purchaseId === 'string' && it.purchaseId !== priorLot.purchaseId) {
+              continue;
+            }
+            if (String(it?.productId || '') !== priorLot.productId) continue;
+            const qm = Math.round(Number(it?.quantity ?? it?.qty ?? 0) * 1_000_000);
+            if (qm > 0) returnedMicro += qm;
+          }
+        }
+      } catch {
+        returnedMicro = 0;
+      }
+    }
+
+    const soldMicro = priorLot
+      ? Math.max(0, priorLot.receivedMicro - priorLot.qtyMicro - returnedMicro)
+      : 0;
+    const cogsVariancePaisa =
+      priorLot && soldMicro > 0
+        ? Math.round((soldMicro / 1_000_000) * (paisa - priorLot.oldCostPaisa))
+        : 0;
+
+    primaryEntries.push({ stmtIdx: stmts.length, cogsVariancePaisa });
     if (kind === 'v2') {
       stmts.push(
         auth.db.prepare(`
@@ -1770,10 +1821,6 @@ export async function correctOwnerStockLotCosts(
     }
 
     if (hasLotCostAuditTbl && priorLot) {
-      const soldMicro = Math.max(0, priorLot.receivedMicro - priorLot.qtyMicro);
-      const cogsVariancePaisa =
-        soldMicro > 0 ? Math.round((soldMicro / 1_000_000) * (paisa - priorLot.oldCostPaisa)) : 0;
-      historicalCogsDeltaPaisa += cogsVariancePaisa;
       const auditId = nextOwnerRecordId('LCA-', now + i);
       const lotExistsSql =
         kind === 'v2'
@@ -1814,10 +1861,15 @@ export async function correctOwnerStockLotCosts(
   if (results.some(r => r?.success !== true)) throw new Error('Stock lot cost correction unavailable');
   if (results[results.length - 1]?.results?.[0]?.allowed !== 1) return { status: 'denied' };
 
-  const correctedCount = primaryStmtIndices.reduce(
-    (sum, idx) => sum + (results[idx]?.results?.length || 0),
-    0,
-  );
+  let correctedCount = 0;
+  let appliedCogsDeltaPaisa = 0;
+  for (const entry of primaryEntries) {
+    const matched = results[entry.stmtIdx]?.results?.length || 0;
+    if (matched > 0) {
+      correctedCount += matched;
+      appliedCogsDeltaPaisa += entry.cogsVariancePaisa;
+    }
+  }
   if (correctedCount === 0) return { status: 'not-found' };
-  return { status: 'corrected', correctedCount, historicalCogsDelta: historicalCogsDeltaPaisa / 100 };
+  return { status: 'corrected', correctedCount, historicalCogsDelta: appliedCogsDeltaPaisa / 100 };
 }

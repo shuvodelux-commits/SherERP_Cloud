@@ -36,6 +36,7 @@ import {
   completeOwnerPurchaseReturn,
   deleteOwnerPurchaseReturn,
 } from '../src/db/m03-owner-returns-edits.ts';
+import { correctOwnerStockLotCosts } from '../src/db/m03-owner-products-master.ts';
 import { saveOwnerPurchaseDraft } from '../src/db/m03-owner-import-purchase-drafts.ts';
 import { loadOwnerOperationalSnapshot } from '../src/db/m03-owner-analytics-snapshot.ts';
 import { projectPurchaseReport } from '../src/modules/purchase-report-read.ts';
@@ -669,17 +670,19 @@ test('SB-PURCHASE-03-06 (P15 Reports & Daybook Conservation): Net Purchases, Lan
     const stockRep = projectStockReport(snap);
     const cbRep = projectCashBankReport(snap, range, today);
 
-    // Purchase Report Conservation (Voided p2 excluded, Deleted prDel excluded, V2 prActive matched!)
+    // Purchase Report Conservation (F-01: Voided p2 excluded, Deleted prDel excluded, V2 prActive matched,
+    // and reversed landed cost ৳20 subtracted from Extra Cost so extraCosts=80, landedPurchases=800 === Stock 400 + COGS 400!)
     assert.equal(purRep.totals.purchases, 1);
     assert.equal(purRep.totals.grossPurchases, 900);
     assert.equal(purRep.totals.returned, 180);
     assert.equal(purRep.totals.netPurchases, 720);
     assert.equal(purRep.totals.due, 320); // 500 - 180 Due-First (not double-subtracted!)
-    assert.equal(purRep.totals.extraCosts, 100);
-    assert.equal(purRep.totals.landedPurchases, 820);
+    assert.equal(purRep.totals.extraCosts, 80);
+    assert.equal(purRep.totals.landedPurchases, 800);
 
     // Inventory Valuation reflects capitalized Landed Unit Cost (4 unsold pcs x ৳100 = ৳400)
     assert.equal(stockRep.totals.inventoryValue, 400);
+    assert.equal(purRep.totals.landedPurchases, stockRep.totals.inventoryValue + profRep.totals.cogs);
 
     // Profit Report: Landed FIFO COGS = ৳400, Gross Profit = ৳200, Operating Expenses = 0 (no double-count of Transport!)
     assert.equal(profRep.totals.netRevenue, 600);
@@ -694,6 +697,206 @@ test('SB-PURCHASE-03-06 (P15 Reports & Daybook Conservation): Net Purchases, Lan
 
     // Cash Book net balance: 5000 opening - 400 purchase paid - 100 transport + 600 sale + 20 transport return = 5120
     assert.equal(cbRep.cash.closing, 5120);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+
+test('SB-PURCHASE-03-RB1-01 (F-01): 100% full purchase return with extra costs yields 0 netPurchases, 0 extraCosts, and 0 landedPurchases', async () => {
+  const h = await openPurchaseGuardrailShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Pipe', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
+    const supId = h.seedSupplier({ name: 'RB1 F01 Sup' });
+    const today = dhakaTodayIso();
+    await openOwnerCashSession(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject, operationId: crypto.randomUUID(), openingCash: '5000', notes: 'RB1-F01',
+    });
+    assert.equal((await updateOwnerSettings(h.scope, {
+      token: h.token, payload: { [PURCHASE_EXTRA_COSTS_TOGGLE_KEY]: true },
+    })).status, 'saved');
+
+    const p = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb03-rb1-f01-p', date: today, supplierId: supId, supplierName: 'RB1 F01 Sup',
+        paid: 500, paymentMethod: 'Cash',
+        extraCosts: [{ category: 'Transport', amount: 100, method: 'Cash' }],
+        items: [{ productId: 'PRD-000001', name: 'Pipe', qty: 5, unitCost: 100 }],
+      },
+    });
+    assert.equal(p.status, 'created');
+    const pr = await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb03-rb1-f01-ret', purchaseId: p.purchaseId, date: today, refundMethod: 'Cash',
+        items: [{ productId: 'PRD-000001', qty: 5, unitCost: 100 }],
+      },
+    });
+    assert.equal(pr.status, 'created');
+    assert.equal(pr.landedCostReversed, 100);
+
+    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today });
+    const purRep = projectPurchaseReport(snap, { from: today, to: today }, today);
+    const stockRep = projectStockReport(snap);
+    assert.equal(purRep.totals.netPurchases, 0);
+    assert.equal(purRep.totals.extraCosts, undefined);
+    assert.equal(purRep.totals.landedPurchases, undefined);
+    assert.equal(stockRep.totals.inventoryValue, 0);
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('SB-PURCHASE-03-RB1-02 (F-02): Staff cannot backdate a recent purchase or draft outside their edit day-window', async () => {
+  const h = await openPurchaseGuardrailShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Valve', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
+    const supId = h.seedSupplier({ name: 'RB1 F02 Sup' });
+    h.seedOpenCashSession();
+    const today = dhakaTodayIso();
+    const backdate60 = isoDaysAgo(60, today);
+
+    const pur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb03-rb1-f02-p', date: today, supplierId: supId, supplierName: 'RB1 F02 Sup',
+        paid: 0, items: [{ productId: 'PRD-000001', name: 'Valve', qty: 3, unitCost: 100 }],
+      },
+    });
+    assert.equal(pur.status, 'created');
+    assert.equal((await saveOwnerPurchaseDraft(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: { draftId: 'PDR-RB1-F02', supplierId: supId, supplierName: 'RB1 F02 Sup', purchaseDate: today, items: [{ productId: 'PRD-000001', qty: 2, unitCost: 100 }] },
+    })).status, 'saved');
+
+    const staffCtx = {
+      scope: h.scope, token: h.token, ownerSubject: 'staff-buyer', isStaff: true,
+      staffSession: {
+        authenticated: true, userId: 'U-BUY', role: 'Buyer',
+        permissions: { purchases: { view: '7', add: true, edit: '7', delete: '3' } },
+      },
+    };
+    const app = buildApp(() => staffCtx);
+
+    const purBackdate = await app.request('https://owner.test/api/owner/purchases/update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ purchaseId: pur.purchaseId, payload: { date: backdate60, notes: 'Attempt backdate' } }),
+    }, ROUTE_ENV);
+    assert.equal(purBackdate.status, 403);
+    assert.equal((await purBackdate.json()).code, 'STAFF_EDIT_WINDOW_DENIED');
+
+    const draftBackdate = await app.request('https://owner.test/api/owner/purchase-drafts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        draftId: 'PDR-RB1-F02', supplierId: supId, supplierName: 'RB1 F02 Sup',
+        purchaseDate: backdate60, items: [{ productId: 'PRD-000001', qty: 2, unitCost: 100 }],
+      }),
+    }, ROUTE_ENV);
+    assert.equal(draftBackdate.status, 403);
+    assert.equal((await draftBackdate.json()).code, 'STAFF_EDIT_WINDOW_DENIED');
+    h.assertIntegrity();
+  } finally {
+    h.close();
+  }
+});
+
+test('SB-PURCHASE-03-RB1-03 (F-03 & F-04): correctOwnerStockLotCosts excludes returned qty from soldMicro, rejects duplicate bulk lotIds & Staff scope, and strips indirect cost keys', async () => {
+  const indirect = stripPurchaseCostsForStaff({
+    lotId: 'LOT-V2-000001',
+    qty: 5,
+    unitSell: 180,
+    totalCost: 500,
+    costPrice: 100,
+    cogs: 400,
+    cogsVariance: 50,
+    remainingValue: 500,
+    stockValue: 500,
+    profit: 200,
+    grossProfit: 200,
+  });
+  assert.equal(indirect.lotId, 'LOT-V2-000001');
+  assert.equal(indirect.unitSell, 180);
+  for (const k of ['totalCost', 'costPrice', 'cogs', 'cogsVariance', 'remainingValue', 'stockValue', 'profit', 'grossProfit']) {
+    assert.equal(k in indirect, false, `Expected ${k} to be stripped`);
+  }
+
+  const h = await openPurchaseGuardrailShop();
+  try {
+    h.seedProduct({ productId: 'PRD-000001', name: 'Switch', unit: 'Pcs', purchasePrice: '100', sellingPrice: '150' });
+    const supId = h.seedSupplier({ name: 'RB1 F03 Sup' });
+    const today = dhakaTodayIso();
+    h.seedOpenCashSession();
+
+    const pur = await postOwnerFullPurchaseV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb03-rb1-f03-p', date: today, supplierId: supId, supplierName: 'RB1 F03 Sup',
+        paid: 0, items: [{ productId: 'PRD-000001', name: 'Switch', qty: 10, unitCost: 100 }],
+      },
+    });
+    assert.equal(pur.status, 'created');
+    // Return 3 units to supplier (0 sold!)
+    assert.equal((await completeOwnerPurchaseReturn(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb03-rb1-f03-ret', purchaseId: pur.purchaseId, date: today, refundMethod: 'Supplier Credit',
+        items: [{ productId: 'PRD-000001', qty: 3, unitCost: 100 }],
+      },
+    })).status, 'created');
+
+    const lotSeq = h.sqlite.prepare('SELECT sequence FROM owner_v2_stock_lots WHERE purchase_id=?').get(pur.purchaseId).sequence;
+    const lotId = `LOT-V2-${String(lotSeq).padStart(6, '0')}`;
+
+    // F-04: DB-layer Staff scope rejected fail-closed
+    const staffDbRes = await correctOwnerStockLotCosts({ ...h.scope, isStaff: true }, {
+      token: h.token, ownerSubject: 'staff-1',
+      entries: [{ lotId, newPurchasePrice: '120', reason: 'Staff DB attempt' }],
+    });
+    assert.equal(staffDbRes.status, 'denied');
+
+    // F-03: Duplicate lotId in bulk call rejected
+    const dupRes = await correctOwnerStockLotCosts(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      entries: [
+        { lotId, newPurchasePrice: '115', reason: 'First correction' },
+        { lotId, newPurchasePrice: '120', reason: 'Duplicate correction' },
+      ],
+    });
+    assert.equal(dupRes.status, 'invalid');
+
+    // F-03: Correcting returned-only lot (3 returned, 0 sold) logs sold_micro=0 & cogs_variance_paisa=0
+    const corr1 = await correctOwnerStockLotCosts(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      entries: [{ lotId, newPurchasePrice: '120', reason: 'Freight adjustment after return' }],
+    });
+    assert.equal(corr1.status, 'corrected');
+    assert.equal(corr1.historicalCogsDelta, 0);
+    const lca1 = h.sqlite.prepare('SELECT remaining_micro, sold_micro, cogs_variance_paisa FROM owner_lot_cost_audit_events WHERE lot_origin=? AND lot_sequence=?').get('v2', lotSeq);
+    assert.equal(lca1.remaining_micro, 7_000_000);
+    assert.equal(lca1.sold_micro, 0);
+    assert.equal(lca1.cogs_variance_paisa, 0);
+
+    // Sell 2 units, then bulk-correct [existing lotId + non-existent LOT-V2-999999] -> historicalCogsDelta only counts matched lot (2 * +৳10 = +৳20)
+    assert.equal((await postOwnerFullSaleV2(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      payload: {
+        operationId: 'sb03-rb1-f03-sale', date: today, paid: 300, paymentMethod: 'Cash',
+        items: [{ productId: 'PRD-000001', name: 'Switch', qty: 2, unitPrice: 150 }],
+      },
+    })).status, 'created');
+    const corr2 = await correctOwnerStockLotCosts(h.scope, {
+      token: h.token, ownerSubject: h.ownerSubject,
+      entries: [
+        { lotId, newPurchasePrice: '130', reason: 'Revised invoice cost' },
+        { lotId: 'LOT-V2-999999', newPurchasePrice: '999', reason: 'Missing lot' },
+      ],
+    });
+    assert.equal(corr2.status, 'corrected');
+    assert.equal(corr2.correctedCount, 1);
+    assert.equal(corr2.historicalCogsDelta, 20);
     h.assertIntegrity();
   } finally {
     h.close();

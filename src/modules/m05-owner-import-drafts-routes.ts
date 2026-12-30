@@ -212,20 +212,45 @@ export function registerOwnerImportDraftsRoutes(
           .bind(body.draftId.trim())
           .first<{ readonly purchase_date?: string }>()
           .catch(() => null);
-        if (existingDraft?.purchase_date) {
-          const win = evaluatePurchaseStaffTimeWindow(
-            ctx,
-            'purchaseDrafts',
-            'edit',
-            existingDraft.purchase_date,
-            dhakaTodayIso(),
-          );
-          if (!win.allowed) {
-            return c.json({
-              success: false,
-              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
-              message: 'Your role cannot edit a purchase draft outside the configured edit window.',
-            }, 403);
+        if (existingDraft) {
+          const todayIso = dhakaTodayIso();
+          if (existingDraft.purchase_date) {
+            const win = evaluatePurchaseStaffTimeWindow(
+              ctx,
+              'purchaseDrafts',
+              'edit',
+              existingDraft.purchase_date,
+              todayIso,
+            );
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+                message: 'Your role cannot edit a purchase draft outside the configured edit window.',
+              }, 403);
+            }
+          }
+          const incomingDraftDate =
+            typeof body.purchaseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.purchaseDate)
+              ? body.purchaseDate
+              : typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+                ? body.date
+                : '';
+          if (incomingDraftDate) {
+            const newWin = evaluatePurchaseStaffTimeWindow(
+              ctx,
+              'purchaseDrafts',
+              'edit',
+              incomingDraftDate,
+              todayIso,
+            );
+            if (!newWin.allowed) {
+              return c.json({
+                success: false,
+                code: newWin.code || 'STAFF_EDIT_WINDOW_DENIED',
+                message: 'Your role cannot backdate a purchase draft outside the configured edit window.',
+              }, 403);
+            }
           }
         }
       }

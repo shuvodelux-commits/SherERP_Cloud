@@ -258,6 +258,16 @@ export function registerOwnerReturnsEditsRoutes(
             ? innerPayload.purchaseDate
             : '';
       if (incomingPurDate) {
+        if (!isOwnerBypassContext(ctx)) {
+          const newDateWin = evaluatePurchaseStaffTimeWindow(ctx, 'purchases', 'edit', incomingPurDate, dhakaTodayIso());
+          if (!newDateWin.allowed) {
+            return c.json({
+              success: false,
+              code: newDateWin.code || 'STAFF_EDIT_WINDOW_DENIED',
+              message: 'Your role cannot backdate a purchase outside the configured edit window.',
+            }, 403);
+          }
+        }
         const newDateLock = await checkPurchasePostingLockDate(ctx.scope.shopDb, ctx, incomingPurDate, body);
         if (!newDateLock.allowed) {
           return c.json(

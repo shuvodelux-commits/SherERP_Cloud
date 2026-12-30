@@ -712,8 +712,14 @@ export async function loadOwnerOperationalSnapshot(
     }
   }
   const purchaseReturnExtById = new Map<string, Record<string, unknown>>();
+  const v2ReversedExtraCostByPurId = new Map<string, number>();
   for (const e of purchaseReturnExtRows) {
     if (typeof e.return_id === 'string') purchaseReturnExtById.set(e.return_id, e);
+    const pid = typeof e.purchase_id === 'string' ? e.purchase_id : '';
+    const rev = Number(e.landed_cost_reversed_paisa || 0);
+    if (pid && rev > 0) {
+      v2ReversedExtraCostByPurId.set(pid, (v2ReversedExtraCostByPurId.get(pid) || 0) + rev);
+    }
   }
 
   const supReturnCreditByPurSeq = new Map<unknown, number>();
@@ -792,7 +798,9 @@ export async function loadOwnerOperationalSnapshot(
     const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
     const purId = String(r.purchase_id);
     const supId = String(r.supplier_id || '');
-    const extraCostPaisa = isDel ? 0 : (v2ExtraCostByPurId.get(purId) || 0);
+    const extraCostPaisa = isDel
+      ? 0
+      : Math.max(0, (v2ExtraCostByPurId.get(purId) || 0) - (v2ReversedExtraCostByPurId.get(purId) || 0));
     activePurchases.push({
       'Purchase ID': purId,
       Date: r.purchase_date || isoDateFromMs(r.created_at_ms),
