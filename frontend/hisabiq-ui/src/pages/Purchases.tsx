@@ -49,7 +49,7 @@ import { ConnectedPurchaseDraftsPanel } from '../components/purchases/ConnectedP
 import { purchaseMoney, purchaseSettlement, purchaseVisibleState, type IdentityBoundPurchaseState } from '../integration/purchases-read-model.ts';
 import { readReturnablePurchase, type ReturnablePurchaseEnvelope } from '../integration/returns.ts';
 import { readPurchaseReturnHistory, type ServerPurchaseReturnHistory } from '../integration/purchase-return-history.ts';
-import { deleteSherErpPurchaseReturn, deleteSherErpPurchaseV2, isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
+import { deleteSherErpPurchaseReturn, deleteSherErpRecordByModule, isSherErpLiveModeActive } from '../integration/shererp-live-store.ts';
 import {
   buildPurchaseBillReceiptProps,
   buildPurchaseReturnReceiptProps,
@@ -1282,10 +1282,11 @@ function PreviewPurchases() {
                 setDeleteGuardError(null);
                 if (liveMode) {
                   setDeleting(true);
-                  const res = await deleteSherErpPurchaseV2(
-                    target.ref || target.id,
-                    deleteReason.trim(),
-                  );
+                  const res = await deleteSherErpRecordByModule({
+                    moduleKey: 'purchase',
+                    recordId: target.ref || target.id,
+                    reason: deleteReason.trim(),
+                  });
                   setDeleting(false);
                   if (!res.ok) {
                     const guard = describePurchaseGuardError(res.message || '');

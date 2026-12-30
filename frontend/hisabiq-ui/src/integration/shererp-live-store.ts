@@ -4943,7 +4943,10 @@ export function deleteSherErpRecordByModule(payload: {
   recordId: string;
   reason?: string;
   clearStock?: boolean;
-}): Promise<SherErpApiResult<{ deleteId: string; recordId: string; moduleKey: string; deleted: boolean }>> {
+}): Promise<SherErpApiResult<{ deleteId?: string; recordId?: string; purchaseId?: string; moduleKey?: string; deleted?: boolean }>> {
+  if (payload.moduleKey === 'purchase') {
+    return deleteSherErpPurchaseV2(payload.recordId, payload.reason || '');
+  }
   return sendOwnerJsonRequest(`/api/owner/delete-engine/${encodeURIComponent(payload.moduleKey)}`, {
     recordId: payload.recordId,
     reason: payload.reason || '',
