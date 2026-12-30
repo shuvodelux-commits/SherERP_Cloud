@@ -2306,8 +2306,8 @@ export async function updateOwnerPurchaseV2(
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
   const actorId = formatActorId(ownerSubject, isStaff);
   const prevUpdatedAtMs = Number(existing.updated_at_ms || 0);
-  const jitter = (crypto.getRandomValues(new Uint32Array(1))[0] % 997) + 1;
-  const effectiveNowMs = Math.max(nowMs, prevUpdatedAtMs) + jitter;
+  const effectiveNowMs = Math.max(nowMs, prevUpdatedAtMs + 1);
+  const casToken = Math.max(4_000_000_000_000_000, effectiveNowMs + 1_000_000_000) + (crypto.getRandomValues(new Uint32Array(1))[0] || 1);
 
   // Read old active lots & active purchase returns to enforce P07 qty floor (sold + returned) & COGS variance audit
   const oldLotsRes = hasV2Lots
@@ -2472,7 +2472,7 @@ export async function updateOwnerPurchaseV2(
   const lotConsumedCasSql = lotConsumedCasClauses.length > 0 ? ` AND ${lotConsumedCasClauses.join(' AND ')}` : '';
 
   const updGuard = "EXISTS(SELECT 1 FROM owner_v2_purchases WHERE sequence = ? AND status = 'Posted' AND updated_at_ms = ?)";
-  const updGuardBinds = [existing.sequence, effectiveNowMs];
+  const updGuardBinds = [existing.sequence, casToken];
 
   const stmts = [
     auth.db.prepare(`
@@ -2485,7 +2485,7 @@ export async function updateOwnerPurchaseV2(
     `).bind(
       purchaseDate, resolvedSupplierId, supplierName, supplierBillRef,
       subtotalPaisa, discountPaisa, totalPaisa, paidPaisa, duePaisa,
-      paymentMethod, JSON.stringify(rawLegs), notes, effectiveNowMs,
+      paymentMethod, JSON.stringify(rawLegs), notes, casToken,
       existing.sequence, prevUpdatedAtMs, ...auth.bindings, ...versionCasBinds, ...advanceCasUpdBinds, ...lotConsumedCasBinds,
     ),
   ];
@@ -3031,6 +3031,13 @@ export async function updateOwnerPurchaseV2(
     );
   }
 
+  stmts.push(
+    auth.db.prepare(`
+      UPDATE owner_v2_purchases
+      SET updated_at_ms = ?
+      WHERE sequence = ? AND status = 'Posted' AND updated_at_ms = ? AND ${auth.sql}
+    `).bind(effectiveNowMs, existing.sequence, casToken, ...auth.bindings),
+  );
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   try {

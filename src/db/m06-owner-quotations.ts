@@ -559,11 +559,14 @@ export async function saveOwnerQuotation(
           message: `Cannot edit a ${existing.status.toLowerCase()} quotation.`,
         };
       }
-      const jitter = (crypto.getRandomValues(new Uint32Array(1))[0] % 997) + 1;
-      const effectiveNowMs = Math.max(nowMs, Number(existing.updated_at_ms || 0)) + jitter;
+      const prevUpdatedAtMs = Number(existing.updated_at_ms || 0);
+      const effectiveNowMs = Math.max(nowMs, prevUpdatedAtMs + 1);
+      const casToken =
+        Math.max(4_000_000_000_000_000, effectiveNowMs + 1_000_000_000) +
+        (crypto.getRandomValues(new Uint32Array(1))[0] || 1);
       const updGuard =
         "EXISTS(SELECT 1 FROM owner_quotations WHERE sequence = ? AND status = 'Draft' AND updated_at_ms = ?)";
-      const updGuardBinds = [existing.sequence, effectiveNowMs];
+      const updGuardBinds = [existing.sequence, casToken];
       const stmts: D1PreparedStatementLike[] = [
         auth.db
           .prepare(`
@@ -571,7 +574,7 @@ export async function saveOwnerQuotation(
           SET quote_date=?, valid_until=?, party_id=?, customer_name=?, customer_phone=?,
               subtotal_paisa=?, discount_paisa=?, total_paisa=?, notes_text=?,
               status='Draft', updated_at_ms=?
-          WHERE sequence=? AND status NOT IN ('Declined', 'Converted', 'Deleted') AND ${auth.sql}
+          WHERE sequence=? AND updated_at_ms=? AND status NOT IN ('Declined', 'Converted', 'Deleted') AND ${auth.sql}
           RETURNING quote_id
         `)
           .bind(
@@ -584,8 +587,9 @@ export async function saveOwnerQuotation(
             discountPaisa,
             totalPaisa,
             notes,
-            effectiveNowMs,
+            casToken,
             existing.sequence,
+            prevUpdatedAtMs,
             ...auth.bindings,
           ),
         auth.db
@@ -645,6 +649,15 @@ export async function saveOwnerQuotation(
           );
         }
       }
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_quotations
+          SET updated_at_ms = ?
+          WHERE sequence = ? AND status = 'Draft' AND updated_at_ms = ? AND ${auth.sql}
+        `)
+          .bind(effectiveNowMs, existing.sequence, casToken, ...auth.bindings),
+      );
       stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
       const res = await auth.db.batch<D1QueryResultLike>(stmts);
       if ((res[res.length - 1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
@@ -829,16 +842,19 @@ export async function transitionOwnerQuotationStatus(
 
   const actorId = formatActorId(ownerSubject, isStaff);
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
-  const jitter = (crypto.getRandomValues(new Uint32Array(1))[0] % 997) + 1;
-  const effectiveNowMs = Math.max(nowMs, Number(existing.updated_at_ms || 0)) + jitter;
+  const prevUpdatedAtMs = Number(existing.updated_at_ms || 0);
+  const effectiveNowMs = Math.max(nowMs, prevUpdatedAtMs + 1);
+  const casToken =
+    Math.max(4_000_000_000_000_000, effectiveNowMs + 1_000_000_000) +
+    (crypto.getRandomValues(new Uint32Array(1))[0] || 1);
   const stmts: D1PreparedStatementLike[] = [
     auth.db
       .prepare(`
       UPDATE owner_quotations SET status = ?, updated_at_ms = ?
-      WHERE sequence = ? AND status = ? AND ${auth.sql}
+      WHERE sequence = ? AND status = ? AND updated_at_ms = ? AND ${auth.sql}
       RETURNING quote_id
     `)
-      .bind(nextStatus, effectiveNowMs, existing.sequence, existing.status, ...auth.bindings),
+      .bind(nextStatus, casToken, existing.sequence, existing.status, prevUpdatedAtMs, ...auth.bindings),
   ];
   if (hasAudit) {
     const audId = nextOwnerRecordId('AUD-QS-', effectiveNowMs);
@@ -862,10 +878,18 @@ export async function transitionOwnerQuotationStatus(
           ...auth.bindings,
           existing.sequence,
           nextStatus,
-          effectiveNowMs,
+          casToken,
         ),
     );
   }
+  stmts.push(
+    auth.db
+      .prepare(`
+      UPDATE owner_quotations SET updated_at_ms = ?
+      WHERE sequence = ? AND status = ? AND updated_at_ms = ? AND ${auth.sql}
+    `)
+      .bind(effectiveNowMs, existing.sequence, nextStatus, casToken, ...auth.bindings),
+  );
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
   const res = await auth.db.batch<D1QueryResultLike>(stmts);
   if ((res[res.length - 1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {

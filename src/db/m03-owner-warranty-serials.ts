@@ -722,10 +722,14 @@ export async function updateOwnerWarrantyCaseStatus(
   }
 
   const actorId = 'google:' + String(ownerSubject || 'owner');
-  const effectiveNowMs = Math.max(nowMs, Number(existing.updated_at_ms || 0) + 1);
+  const prevUpdatedAtMs = Number(existing.updated_at_ms || 0);
+  const effectiveNowMs = Math.max(nowMs, prevUpdatedAtMs + 1);
+  const casToken =
+    Math.max(4_000_000_000_000_000, effectiveNowMs + 1_000_000_000) +
+    (crypto.getRandomValues(new Uint32Array(1))[0] || 1);
   const updGuard =
     'EXISTS(SELECT 1 FROM owner_warranty_cases WHERE case_id = ? AND status = ? AND updated_at_ms = ?)';
-  const updGuardBinds = [caseId, nextStatus, effectiveNowMs];
+  const updGuardBinds = [caseId, nextStatus, casToken];
 
   // F-01: Airtight SQL CAS on Direct Replacement delivery (blocks concurrent double-delivery & lot overdraw)
   const replCasConds: string[] = [];
@@ -762,7 +766,7 @@ export async function updateOwnerWarrantyCaseStatus(
           resolution_notes = CASE WHEN ? <> '' THEN ? ELSE resolution_notes END,
           actor_id = ?,
           updated_at_ms = ?
-      WHERE case_id = ? ${replCasWhere} AND ${auth.sql}
+      WHERE case_id = ? AND updated_at_ms = ? ${replCasWhere} AND ${auth.sql}
       RETURNING case_id, status
     `)
       .bind(
@@ -774,8 +778,9 @@ export async function updateOwnerWarrantyCaseStatus(
         resolutionNotes,
         resolutionNotes,
         actorId,
-        effectiveNowMs,
+        casToken,
         caseId,
+        prevUpdatedAtMs,
         ...replCasBinds,
         ...auth.bindings,
       ),
@@ -887,6 +892,15 @@ export async function updateOwnerWarrantyCaseStatus(
         ),
     );
   }
+  stmts.push(
+    auth.db
+      .prepare(`
+      UPDATE owner_warranty_cases
+      SET updated_at_ms = ?
+      WHERE case_id = ? AND status = ? AND updated_at_ms = ? AND ${auth.sql}
+    `)
+      .bind(effectiveNowMs, caseId, nextStatus, casToken, ...auth.bindings),
+  );
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
 
   let results: readonly D1QueryResultLike[];

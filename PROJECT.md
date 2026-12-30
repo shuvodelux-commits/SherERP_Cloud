@@ -19,9 +19,14 @@
   - Pre-`0042` Time Travel rollback bookmark: `00000064-00000000-00005151-555c998a79b210078abc71f4902fa5a5` (`wrangler d1 time-travel restore hisabiq-shop-pool-01 --bookmark=00000064-00000000-00005151-555c998a79b210078abc71f4902fa5a5`)
   - Applied `10/10` statements; verified **`4/4` tables present** (`missingTables=[]`), **`6/6` indexes present** (`missingIndexes=[]`), `PRAGMA quick_check = ok`, and `0` preset toggle rows (all 3 switches cleanly default **OFF**).
   - Post-`0042` Time Travel bookmark: `00000064-00000014-00005151-fa7c82d1dd790b9ef4d909d8ee2f034b`
-- **Untouched Pool Slots (for separate owner decision):**
-  - `hisabiq-shop-pool-02` (`c57cdeb8-a132-4ef2-8487-00c6ed0735f6`, active bound shop `14b0d3af-fa43-4018-8882-62b7efa90276`): Reachable during pre-flight (`preBookmark: 0000008d-00000000-00005151-2e112ea42c50d974a1f43060d44617d7`); currently missing `0040`, `0041`, and `0042` (skipped on `2026-12-29` due to HTTP `401` and left untouched here pending explicit owner approval to run a `0040`+`0041`+`0042` catch-up).
+- **`hisabiq-shop-pool-02` (`c57cdeb8-a132-4ef2-8487-00c6ed0735f6`, active bound shop `14b0d3af-fa43-4018-8882-62b7efa90276` — owner-approved catch-up applied `2026-12-30`):**
+  - Pre-`0040..0042` Time Travel rollback bookmark: `0000008e-00000000-00005151-a4745c8d0c528ffcad41ade6d53820b9` (`wrangler d1 time-travel restore hisabiq-shop-pool-02 --bookmark=0000008e-00000000-00005151-a4745c8d0c528ffcad41ade6d53820b9`)
+  - Applied `34/34` additive statements (`0040` + `0041` + `0042`); verified **`15/15` new tables present** (`missingTables=[]`, `111` total tables), `PRAGMA quick_check = ok`, and `0` preset toggle rows (all 7 Sales & Purchase switches cleanly default **OFF**).
+  - Post-`0040..0042` Time Travel bookmark: `0000008e-00000044-00005151-565e6c1f829d1fd07dd32782cb47b39b`
+  - **All `3/3` active bound Shop D1s (`shererp-shop-001`, `hisabiq-shop-pool-01`, `hisabiq-shop-pool-02`) are now unified on migration `0042`.**
+- **Untouched Pool Slot:**
   - `hisabiq-shop-pool-03` (`fd138f6f-295a-4ce4-af00-dadc93cc3fcd`): Released empty pool slot (`released_reason: "Test delete"`, `hasBaseV2=false`) — receives full schema on next shop provisioning.
+- **Atomic CAS Hardening Follow-Up (`fix/m05-m06-cas-jitter-collision-and-pool02-handoff`):** Replaced the 1-in-997 `jitter % 997` `updated_at_ms` CAS pattern in `updateOwnerPurchaseV2`, `saveOwnerQuotation`, `transitionOwnerQuotationStatus`, and `updateOwnerWarrantyCaseStatus` with a transient atomic-batch `casToken` + wall-clock finalize `UPDATE` (`0%` collision probability even under zero-entropy same-ms races; verified by `tests/m05-m06-cas-collision-regression.test.mjs` `4/4` RED→GREEN).
 - **Live Workers & Read-Only HTTP Smoke Probes (`2026-12-30`):**
   - `shererp` Worker (`https://pos.myhisabiq.com`) live at `100%` on deployment `e5d3ed1d-4ae2-441a-9b61-ddc4698c339b` (version `8e47ea8a-7224-4ffa-b6e1-efd7f3c330e1`, deployed `2026-12-30T03:40:11Z` via Cloudflare Workers Builds).
   - `hisabiq-demo` Worker (`https://demo.myhisabiq.com`) live at `100%` on deployment `36540f0c-fa85-4665-99d4-7d3967cdcfbd` (version `a4f999cf-38dc-4f5a-a2c6-b2d10b7fd45e`, deployed `2026-12-30T03:42:33Z`).
