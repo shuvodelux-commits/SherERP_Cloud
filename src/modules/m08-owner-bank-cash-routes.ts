@@ -25,6 +25,7 @@ import {
 
 interface BankCashResult {
   readonly status?: string;
+  readonly code?: string;
   readonly message?: string;
   readonly data?: unknown;
   readonly id?: string;
@@ -80,13 +81,47 @@ export function registerOwnerBankCashRoutes(
     okData: Record<string, unknown>,
     errMsg: string,
   ): Response {
-    if (res.status && ['created', 'updated', 'reversed', 'saved'].includes(res.status)) {
-      return c.json({ success: true, data: okData }, res.status === 'created' ? 201 : 200);
+    if (res.status && ['created', 'updated', 'reversed', 'saved', 'replayed'].includes(res.status)) {
+      return c.json(
+        { success: true, ...(res.status === 'replayed' ? { replayed: true } : {}), data: okData },
+        res.status === 'created' ? 201 : 200,
+      );
     }
-    if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
-    if (res.status === 'denied') return denied(c);
+    if (res.status === 'invalid') {
+      return c.json(
+        { success: false, ...(res.code ? { code: res.code } : {}), message: res.message },
+        400,
+      );
+    }
+    if (res.status === 'denied') {
+      return res.code || res.message
+        ? c.json(
+            {
+              success: false,
+              ...(res.code ? { code: res.code } : {}),
+              message: res.message || 'Owner Bank/Cash write access denied.',
+            },
+            403,
+          )
+        : denied(c);
+    }
     if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
-    if (res.status === 'conflict') return c.json({ success: false, message: res.message || 'Conflict.' }, 409);
+    if (res.status === 'conflict' || res.status === 'insufficient-drawer' || res.status === 'session-required') {
+      const fallbackMsg =
+        res.status === 'insufficient-drawer'
+          ? 'Insufficient cash drawer funds.'
+          : res.status === 'session-required'
+            ? 'An open Cash Session is required.'
+            : 'Conflict.';
+      return c.json(
+        {
+          success: false,
+          ...(res.code ? { code: res.code } : {}),
+          message: res.message || fallbackMsg,
+        },
+        409,
+      );
+    }
     return unavailable(c, errMsg);
   }
 
@@ -238,6 +273,9 @@ export function registerOwnerBankCashRoutes(
         ownerSubject: ctx.ownerSubject,
         entryId: body.entryId,
         reason: body.reason as string | undefined,
+        allowCashOverdraft: body.allowCashOverdraft,
+        overrideLockDate: body.overrideLockDate,
+        overrideReason: body.overrideReason,
       })) as BankCashResult;
       return mapRes(c, res, { reversalEntryId: res.reversalEntryId }, 'Bank reversal unavailable.');
     } catch {
