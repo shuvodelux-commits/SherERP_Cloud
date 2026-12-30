@@ -197,6 +197,7 @@ export async function loadOwnerOperationalSnapshot(
     hasBankAccounts,
     hasBankBook,
     hasBankTransfers,
+    hasCashBankTransfers,
     hasExpenses,
     hasFinancePersons,
     hasFinanceTx,
@@ -233,6 +234,7 @@ export async function loadOwnerOperationalSnapshot(
     hasTable(db, 'owner_bank_accounts'),
     hasTable(db, 'owner_bank_book'),
     hasTable(db, 'owner_bank_transfers'),
+    hasTable(db, 'owner_cash_bank_transfers'),
     hasTable(db, 'owner_expenses'),
     hasTable(db, 'owner_finance_persons'),
     hasTable(db, 'owner_finance_transactions'),
@@ -277,6 +279,7 @@ export async function loadOwnerOperationalSnapshot(
     bankAccountRows,
     bankBookRows,
     bankTransferRows,
+    cashBankTransferRows,
     expenseRows,
     financePersonRows,
     financeTxRows,
@@ -412,6 +415,17 @@ export async function loadOwnerOperationalSnapshot(
           `SELECT sequence, transfer_id, from_account_id, to_account_id, amount_paisa,
                             transfer_date, reference_text, notes_text, actor_id, created_at_ms
                      FROM owner_bank_transfers ORDER BY sequence DESC LIMIT 2000`,
+        ).then((r) => r.reverse())
+      : [],
+    hasCashBankTransfers
+      ? safeAll(
+          db,
+          `SELECT sequence, transfer_id, direction, from_account_id, to_account_id,
+                            bank_account_id, bank_entry_id, charge_entry_id, amount_paisa, charge_paisa,
+                            transfer_date, reference_text, notes_text, actor_id, created_at_ms
+                     FROM owner_cash_bank_transfers
+                     WHERE direction IN ('CashToBank', 'BankToCash') AND is_reversed = 0
+                     ORDER BY sequence DESC LIMIT 2000`,
         ).then((r) => r.reverse())
       : [],
     hasExpenses
@@ -1286,35 +1300,62 @@ export async function loadOwnerOperationalSnapshot(
     Status: r.status || 'Active',
   }));
 
-  const bankTransfers: Record<string, unknown>[] = bankTransferRows.map((r) => {
+  const cbtBankEntryToTransferId = new Map<string, string>();
+  const cashBankTransfersMapped: Record<string, unknown>[] = cashBankTransferRows.map((r) => {
+    const tid = String(r.transfer_id || '');
+    const bankEntryId = String(r.bank_entry_id || '');
+    if (tid && bankEntryId) cbtBankEntryToTransferId.set(bankEntryId, tid);
     const fromId = String(r.from_account_id || '');
     const toId = String(r.to_account_id || '');
     return {
-      'Transfer ID': r.transfer_id,
+      'Transfer ID': tid,
       Date: r.transfer_date,
       'Created At': isoStampFromMs(r.created_at_ms),
-      'From Account Name': bankNameById.get(fromId) || fromId,
-      'To Account Name': bankNameById.get(toId) || toId,
+      'From Account Name': fromId === 'CASH_DRAWER' ? 'Cash Counter' : (bankNameById.get(fromId) || fromId),
+      'To Account Name': toId === 'CASH_DRAWER' ? 'Cash Counter' : (bankNameById.get(toId) || toId),
       Amount: toMoney(r.amount_paisa),
       Notes: r.notes_text || '',
       'Created By': r.actor_id || '',
     };
   });
 
+  const bankTransfers: Record<string, unknown>[] = [
+    ...bankTransferRows.map((r) => {
+      const fromId = String(r.from_account_id || '');
+      const toId = String(r.to_account_id || '');
+      return {
+        'Transfer ID': r.transfer_id,
+        Date: r.transfer_date,
+        'Created At': isoStampFromMs(r.created_at_ms),
+        'From Account Name': bankNameById.get(fromId) || fromId,
+        'To Account Name': bankNameById.get(toId) || toId,
+        Amount: toMoney(r.amount_paisa),
+        Notes: r.notes_text || '',
+        'Created By': r.actor_id || '',
+      };
+    }),
+    ...cashBankTransfersMapped,
+  ];
+
   const bankRows: Record<string, unknown>[] = bankBookRows.map((r) => {
     let ref = String(r.reference_text || '');
-    if (
+    const entryIdStr = String(r.entry_id || '');
+    if (cbtBankEntryToTransferId.has(entryIdStr)) {
+      // Deduplicate the Cash<->Bank contra leg against the bankTransfers header row.
+      ref = cbtBankEntryToTransferId.get(entryIdStr) || ref;
+    } else if (r.entry_type === 'Bank Charge' && entryIdStr.startsWith('BKE-FEE-')) {
+      // Keep fee debit visible in Daybook instead of letting ownedReferences(transfer_id) suppress it.
+      ref = entryIdStr;
+    } else if (
       r.entry_type === 'Transfer Out' &&
-      typeof r.entry_id === 'string' &&
-      r.entry_id.startsWith('BKE-OUT-')
+      entryIdStr.startsWith('BKE-OUT-')
     ) {
-      ref = 'BTR-' + r.entry_id.slice(8);
+      ref = 'BTR-' + entryIdStr.slice(8);
     } else if (
       r.entry_type === 'Transfer In' &&
-      typeof r.entry_id === 'string' &&
-      r.entry_id.startsWith('BKE-IN-')
+      entryIdStr.startsWith('BKE-IN-')
     ) {
-      ref = 'BTR-' + r.entry_id.slice(7);
+      ref = 'BTR-' + entryIdStr.slice(7);
     }
     const accId = String(r.bank_account_id || '');
     return {

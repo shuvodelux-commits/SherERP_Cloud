@@ -73,8 +73,13 @@ import { cheques as seedCheques, type ChequeRecord, type ChequeStatus } from '..
 import {
   createSherErpCheque,
   isSherErpLiveModeActive,
+  persistSherErpBankAccountCreate,
+  persistSherErpBankAccountStatus,
+  persistSherErpBankAccountUpdate,
+  persistSherErpBankTransfer,
   transitionSherErpChequeStatus,
   updateSherErpCheque,
+  withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import { taka } from '../utils/currency';
 import { chequeMoneyAccount, renameChequeAccountReferences } from '../utils/chequeAccount';
@@ -440,16 +445,25 @@ function TransferDialog({
   nextId: string;
   initialFrom?: string;
   onOpenChange: (open: boolean) => void;
-  onSave: (transfer: AccountTransfer) => void;
+  onSave: (
+    transfer: AccountTransfer & { chargeAmount?: number; backdateReason?: string; allowCashOverdraft?: boolean; businessDate?: string },
+  ) => void | Promise<{ ok: boolean; needsCashOverdraftConfirm?: boolean; message?: string }>;
 }) {
   const {text}=useUiCopy();
   const active = accounts.filter((item) => item.status === 'Active');
+  const today = businessToday();
   const [from, setFrom] = useState(active[0]?.id ?? '');
   const [to, setTo] = useState(active[1]?.id ?? '');
   const [amount, setAmount] = useState('');
+  const [chargeAmount, setChargeAmount] = useState('');
+  const [transferDate, setTransferDate] = useState(today);
+  const [backdateReason, setBackdateReason] = useState('');
   const [reference, setReference] = useState('');
   const [reviewTransfer, setReviewTransfer] = useState(false);
-  React.useEffect(() => setReviewTransfer(false), [from, to, amount, reference, open]);
+  const [needsOverdraftConfirm, setNeedsOverdraftConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [transferError, setTransferError] = useState('');
+  React.useEffect(() => { setReviewTransfer(false); setNeedsOverdraftConfirm(false); setTransferError(''); }, [from, to, amount, chargeAmount, transferDate, backdateReason, reference, open]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -458,13 +472,29 @@ function TransferDialog({
     const other = active.find((item) => item.id !== preferred)?.id ?? '';
     setTo(other);
     setAmount('');
+    setChargeAmount('');
+    setTransferDate(businessToday());
+    setBackdateReason('');
     setReference('');
+    setNeedsOverdraftConfirm(false);
+    setTransferError('');
   }, [open, initialFrom]);
 
-  const save = () => {
+  const isBackdated = Boolean(transferDate && transferDate < today);
+
+  const save = async (allowCashOverdraft = false) => {
     const value = Number(amount);
     if (!Number.isFinite(value) || value <= 0) {
       toast.error(text('Enter a transfer amount','কত টাকা সরাবেন লিখুন'));
+      return;
+    }
+    const fee = chargeAmount.trim() ? Number(chargeAmount) : 0;
+    if (!Number.isFinite(fee) || fee < 0) {
+      toast.error(text('Enter a valid fee / charge amount','সঠিক চার্জ লিখুন'));
+      return;
+    }
+    if (isBackdated && !backdateReason.trim()) {
+      toast.error(text('Enter a reason for backdating this transfer','আগের তারিখে ট্রান্সফারের কারণ দিন'));
       return;
     }
     const fromAccount = active.find((item) => item.id === from);
@@ -473,19 +503,36 @@ function TransferDialog({
       toast.error(text('Choose two different accounts','দুটি আলাদা হিসাব বাছুন'));
       return;
     }
-    if (!reviewTransfer) {setReviewTransfer(true);return;}
-    onSave({
-      id: nextId,
-      date: formatDay(businessToday()),
-      from: fromAccount.name,
-      to: toAccount.name,
-      fromAccountId: fromAccount.id,
-      toAccountId: toAccount.id,
-      amount: value,
-      reference: reference || undefined,
-      status: 'Completed'
-    });
-    onOpenChange(false);
+    if (!reviewTransfer) { setReviewTransfer(true); return; }
+    setBusy(true);
+    setTransferError('');
+    try {
+      const result = await onSave({
+        id: nextId,
+        date: formatDay(transferDate || today),
+        businessDate: transferDate || today,
+        from: fromAccount.name,
+        to: toAccount.name,
+        fromAccountId: fromAccount.id,
+        toAccountId: toAccount.id,
+        amount: value,
+        ...(fee > 0 ? { chargeAmount: fee } : {}),
+        ...(backdateReason.trim() ? { backdateReason: backdateReason.trim() } : {}),
+        ...(allowCashOverdraft ? { allowCashOverdraft: true } : {}),
+        reference: reference || undefined,
+        status: 'Completed'
+      });
+      if (result && !result.ok) {
+        if (result.needsCashOverdraftConfirm) {
+          setNeedsOverdraftConfirm(true);
+        }
+        setTransferError(result.message || text('Transfer could not be completed.', 'ট্রান্সফার সম্পন্ন করা যায়নি।'));
+        return;
+      }
+      onOpenChange(false);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -496,12 +543,12 @@ function TransferDialog({
           <DialogDescription>{text('One transfer creates the matching money-out and money-in movement.','একটি ট্রান্সফারে এক হিসাব থেকে টাকা কমবে, অন্য হিসাবে যোগ হবে।')}</DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-3">
-          <label className="text-[13px] font-medium text-ink">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label className="text-[13px] font-medium text-ink sm:col-span-2">
             {text('From account','যে হিসাব থেকে')}
             <FormSelect className="mt-1.5" value={from} onChange={(event) => setFrom(event.target.value)} options={active.map((item) => ({ value: item.id, label: financeAccountIdentityLabel(item, active) }))} />
           </label>
-          <label className="text-[13px] font-medium text-ink">
+          <label className="text-[13px] font-medium text-ink sm:col-span-2">
             {text('To account','যে হিসাবে')}
             <FormSelect className="mt-1.5" value={to} onChange={(event) => setTo(event.target.value)} options={active.map((item) => ({ value: item.id, label: financeAccountIdentityLabel(item, active) }))} />
           </label>
@@ -513,19 +560,49 @@ function TransferDialog({
             </div>
           </label>
           <label className="text-[13px] font-medium text-ink">
+            {text('Fee / charge (optional)','চার্জ / ফি (ঐচ্ছিক)')}
+            <div className="relative mt-1.5">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-400">৳</span>
+              <Input value={chargeAmount} onChange={(event) => setChargeAmount(event.target.value.replace(/[^\d.]/g, ''))} className="pl-7 text-right" inputMode="decimal" placeholder="0" />
+            </div>
+          </label>
+          <label className="text-[13px] font-medium text-ink">
+            {text('Date','তারিখ')}
+            <Input type="date" max={today} className="mt-1.5" value={transferDate} onChange={(event) => setTransferDate(event.target.value)} />
+          </label>
+          <label className="text-[13px] font-medium text-ink">
             {text('Reference / note','নম্বর / মন্তব্য')}
             <Input className="mt-1.5" value={reference} onChange={(event) => setReference(event.target.value)} placeholder={text("Optional","ঐচ্ছিক")} />
           </label>
+          {isBackdated && (
+            <label className="text-[13px] font-medium text-ink sm:col-span-2">
+              {text('Backdate reason','আগের তারিখের কারণ')} <span className="text-danger">*</span>
+              <Input className="mt-1.5" value={backdateReason} onChange={(event) => setBackdateReason(event.target.value)} placeholder={text("Why is this transfer dated earlier?","কেন আগের তারিখে ট্রান্সফার করছেন?")} />
+            </label>
+          )}
         </div>
 
         <AmountInWordsDisplay amount={Number(amount)||0} />
+        {transferError && (
+          <p role="alert" className="rounded-lg border border-danger/20 bg-danger-bg px-3 py-2 text-xs text-danger">{transferError}</p>
+        )}
         {reviewTransfer&&<div role="status" className="rounded-xl border border-border bg-ink-50 p-3 text-sm">
           <p className="font-semibold">{text('Check transfer before recording','টাকা সরানোর আগে হিসাব মিলিয়ে নিন')}</p>
-          <p className="mt-1">{financeAccountIdentityLabel(active.find((item) => item.id === from) ?? active[0], active)} → {financeAccountIdentityLabel(active.find((item) => item.id === to) ?? active[1], active)}</p><p className="font-semibold">{taka(Number(amount)||0)}</p><AmountInWordsDisplay amount={Number(amount)||0} />
+          <p className="mt-1">{financeAccountIdentityLabel(active.find((item) => item.id === from) ?? active[0], active)} → {financeAccountIdentityLabel(active.find((item) => item.id === to) ?? active[1], active)}</p>
+          <p className="font-semibold">{taka(Number(amount)||0)}{Number(chargeAmount)>0 ? ` + ${text('fee','চার্জ')} ${taka(Number(chargeAmount))}` : ''}</p>
+          <AmountInWordsDisplay amount={Number(amount)||0} />
         </div>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{text('Cancel','বাতিল')}</Button>
-          <Button onClick={save}>{reviewTransfer?text('Confirm transfer','টাকা সরানো নিশ্চিত করুন'):text('Review transfer','ট্রান্সফার যাচাই করুন')}</Button>
+          {needsOverdraftConfirm ? (
+            <Button disabled={busy} onClick={() => { void save(true); }}>
+              {text('Confirm with cash overdraft','ওভারড্রাফট সহ নিশ্চিত করুন')}
+            </Button>
+          ) : (
+            <Button disabled={busy} onClick={() => { void save(false); }}>
+              {reviewTransfer?text('Confirm transfer','টাকা সরানো নিশ্চিত করুন'):text('Review transfer','ট্রান্সফার যাচাই করুন')}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -620,9 +697,26 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
     toast.success('Transaction reversed', { description: transaction.id + ' remains in the audit history' });
   };
 
-  const updateFinanceAccount = (updated: FinanceAccount) => {
+  const updateFinanceAccount = async (updated: FinanceAccount) => {
     const previous = accounts.find((item) => item.id === updated.id);
-    setAccounts((current) => current.map((item) => item.id === updated.id ? updated : item));
+    if (isSherErpLiveModeActive()) {
+      const res = await persistSherErpBankAccountUpdate({
+        bankAccountId: updated.id,
+        accountName: updated.name,
+        bankName: updated.institution || updated.name,
+        accountType: updated.type,
+        accountNumber: updated.number || '',
+      });
+      if (!res.ok) {
+        toast.error(res.message || text('Could not update account on server.', 'সার্ভারে হিসাব হালনাগাদ করা যায়নি।'));
+        return;
+      }
+      withSuppressedLiveWriteHooks(() => {
+        setAccounts((current) => current.map((item) => item.id === updated.id ? updated : item));
+      });
+    } else {
+      setAccounts((current) => current.map((item) => item.id === updated.id ? updated : item));
+    }
     if (previous && previous.name !== updated.name) {
       setTransactions((current) => current.map((item) => ({
         ...item,
@@ -636,9 +730,24 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
     toast.success('Account updated', { description: updated.name });
   };
 
-  const toggleFinanceAccount = (account: FinanceAccount) => {
-    const updated = { ...account, status: account.status === 'Active' ? 'Inactive' as const : 'Active' as const };
-    setAccounts((current) => current.map((item) => item.id === account.id ? updated : item));
+  const toggleFinanceAccount = async (account: FinanceAccount) => {
+    const nextStatus = account.status === 'Active' ? 'Inactive' as const : 'Active' as const;
+    const updated = { ...account, status: nextStatus };
+    if (isSherErpLiveModeActive()) {
+      const res = await persistSherErpBankAccountStatus({
+        bankAccountId: account.id,
+        status: nextStatus,
+      });
+      if (!res.ok) {
+        toast.error(res.message || text('Could not update account status on server.', 'সার্ভারে হিসাবের অবস্থা বদলানো যায়নি।'));
+        return;
+      }
+      withSuppressedLiveWriteHooks(() => {
+        setAccounts((current) => current.map((item) => item.id === account.id ? updated : item));
+      });
+    } else {
+      setAccounts((current) => current.map((item) => item.id === account.id ? updated : item));
+    }
     setAccountActionMode('ledger');
     setAccountAction(updated);
     toast.success(updated.status === 'Active' ? 'Account activated' : 'Account deactivated', { description: updated.name });
@@ -1085,6 +1194,32 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
           const fromAccount = accounts.find((account) => account.id === fromAccountId);
           const toAccount = accounts.find((account) => account.id === toAccountId);
           if (!fromAccount || !toAccount) return;
+          if (isSherErpLiveModeActive()) {
+            void persistSherErpBankTransfer({
+              fromAccountId,
+              toAccountId,
+              amount,
+              date,
+              reference,
+            }).then((res) => {
+              if (!res.ok) {
+                toast.error(res.message || text('Could not complete transfer on server.', 'সার্ভারে ট্রান্সফার সম্পন্ন করা যায়নি।'));
+                return;
+              }
+              setTransfers((current) => [{
+                id: res.data?.transferId || `TRF-${String(42 + current.length - seedTransfers.length).padStart(6, '0')}`,
+                date: formatDay(date),
+                from: fromAccount.name,
+                to: toAccount.name,
+                fromAccountId,
+                toAccountId,
+                amount,
+                reference,
+                status: 'Completed',
+              }, ...current]);
+            });
+            return;
+          }
           setTransfers((current) => [{
             id: `TRF-${String(42 + current.length - seedTransfers.length).padStart(6, '0')}`,
             date: formatDay(date),
@@ -1319,7 +1454,7 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
               {sessionOpen ? (
                 <>
                   <div className="mt-4 rounded-lg bg-ink-50 p-3">
-                    <p className="text-[11px] text-ink-400">{text('Current preview session · resets on reload','নমুনা ক্যাশ সেশন · পাতা রিলোড করলে রিসেট হবে')}</p>
+                    <p className="text-[11px] text-ink-400">{isSherErpLiveModeActive() ? text('Live cash session', 'লাইভ ক্যাশ সেশন') : text('Current preview session · resets on reload','নমুনা ক্যাশ সেশন · পাতা রিলোড করলে রিসেট হবে')}</p>
                     <div className="mt-2 grid grid-cols-2 gap-3">
                       <div>
                         <p className="text-[10.5px] text-ink-400">{text('Opening cash','শুরুর ক্যাশ')}</p>
@@ -1366,7 +1501,7 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
                   {cashSessions.map((session) => (
                     <TableRow key={session.id} className="text-[13px]">
                       <TableCell className="py-2 pl-4">
-                        <p className="font-medium text-ink">{session.id}</p><p className="text-[11px] text-ink-500">{session.preview?text('Current preview','বর্তমান নমুনা'):text('Sample history','নমুনা ইতিহাস')}</p>
+                        <p className="font-medium text-ink">{session.id}</p>{!isSherErpLiveModeActive() && <p className="text-[11px] text-ink-500">{session.preview?text('Current preview','বর্তমান নমুনা'):text('Sample history','নমুনা ইতিহাস')}</p>}
                         <p data-table-helper="" className="text-[10.5px] text-ink-400">{session.date}</p>
                       </TableCell>
                       <TableCell className="py-2 text-ink-500">{session.openedAt}{session.closedAt ? ` → ${session.closedAt}` : ' → now'}</TableCell>
@@ -1418,6 +1553,26 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
         open={accountOpen}
         onOpenChange={setAccountOpen}
         onSave={(account) => {
+          if (isSherErpLiveModeActive()) {
+            void persistSherErpBankAccountCreate({
+              accountName: account.name,
+              bankName: account.institution || account.name,
+              accountType: account.type,
+              accountNumber: account.number || '',
+              openingBalance: account.openingBalance,
+            }).then((res) => {
+              if (!res.ok) {
+                toast.error(res.message || text('Could not create account on server.', 'সার্ভারে হিসাব তৈরি করা যায়নি।'));
+                return;
+              }
+              const realId = res.data?.bankAccountId || res.data?.id || account.id;
+              withSuppressedLiveWriteHooks(() => {
+                setAccounts((current) => current.some((a) => a.id === realId) ? current : [...current, { ...account, id: realId }]);
+              });
+              toast.success('Account added', { description: account.name });
+            });
+            return;
+          }
           setAccounts((current) => [...current, account]);
           toast.success('Account added', { description: account.name });
         }}
@@ -1429,14 +1584,48 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
         accounts={accounts}
         nextId={`TRF-${String(42 + transfers.length - seedTransfers.length).padStart(6, '0')}`}
         onOpenChange={setTransferOpen}
-        onSave={(transfer) => {
+        onSave={async (transfer) => {
+          if (isSherErpLiveModeActive()) {
+            const res = await persistSherErpBankTransfer({
+              fromAccountId: transfer.fromAccountId || '',
+              toAccountId: transfer.toAccountId || '',
+              amount: transfer.amount,
+              chargeAmount: transfer.chargeAmount,
+              date: transfer.businessDate || businessToday(),
+              backdateReason: transfer.backdateReason,
+              reference: transfer.reference,
+              allowCashOverdraft: transfer.allowCashOverdraft,
+            });
+            if (!res.ok) {
+              const needsOverdraft =
+                res.code === 'INSUFFICIENT_CASH_DRAWER' ||
+                /insufficient cash|overdraft/i.test(res.message || '');
+              return {
+                ok: false,
+                needsCashOverdraftConfirm: needsOverdraft,
+                message: res.message || text('Transfer could not be completed on server.', 'সার্ভারে ট্রান্সফার সম্পন্ন করা যায়নি।'),
+              };
+            }
+            const realId = res.data?.transferId || transfer.id;
+            setTransfers((current) => [{ ...transfer, id: realId }, ...current]);
+            withSuppressedLiveWriteHooks(() => {
+              setAccounts((current) => current.map((account) => {
+                if (account.id === transfer.fromAccountId) return { ...account, balance: account.balance - transfer.amount - (transfer.chargeAmount || 0), lastActivity: 'Just now' };
+                if (account.id === transfer.toAccountId) return { ...account, balance: account.balance + transfer.amount, lastActivity: 'Just now' };
+                return account;
+              }));
+            });
+            toast.success('Transfer completed', { description: transferAccountLabel(transfer, 'from', accounts) + ' → ' + transferAccountLabel(transfer, 'to', accounts) + ' · ' + taka(transfer.amount) });
+            return { ok: true };
+          }
           setTransfers((current) => [transfer, ...current]);
           setAccounts((current) => current.map((account) => {
-            if (account.id === transfer.fromAccountId) return { ...account, balance: account.balance - transfer.amount, lastActivity: 'Just now' };
+            if (account.id === transfer.fromAccountId) return { ...account, balance: account.balance - transfer.amount - (transfer.chargeAmount || 0), lastActivity: 'Just now' };
             if (account.id === transfer.toAccountId) return { ...account, balance: account.balance + transfer.amount, lastActivity: 'Just now' };
             return account;
           }));
           toast.success('Transfer completed', { description: transferAccountLabel(transfer, 'from', accounts) + ' → ' + transferAccountLabel(transfer, 'to', accounts) + ' · ' + taka(transfer.amount) });
+          return { ok: true };
         }}
       />
 

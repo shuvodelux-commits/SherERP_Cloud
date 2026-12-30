@@ -57,6 +57,8 @@ export type PosPaymentRow = {
   id: string;
   method: PosPaymentMethod;
   account: string;
+  accountId?: string;
+  depositAccountId?: string;
   amount: string;
 };
 

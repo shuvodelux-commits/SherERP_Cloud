@@ -11,6 +11,13 @@ import {
   refreshSherErpInstallments,
   refundSherErpCustomerAdvance,
 } from '../integration/shererp-live-store.ts';
+import { MoneyAccountPicker, useMoneyAccounts } from '../components/common/MoneyAccountPicker';
+import {
+  CASH_DRAWER_ID,
+  filterMoneyAccountsForMethod,
+  invalidateSherErpDomains,
+  type MoneyPaymentMethod,
+} from '../data/moneyAccountsStore';
 import {
   buildRecordReceiptPayload,
   buildReschedulePayload,
@@ -699,7 +706,7 @@ function InvoiceDeliveryNoteEditor({
   );
 }
 
-type PaymentDraft = { id: string; method: PaymentMethod; amount: string; account: string };
+type PaymentDraft = { id: string; method: PaymentMethod; amount: string; account: string; accountId?: string };
 
 function PaymentDialog({
   invoice,
@@ -711,7 +718,8 @@ function PaymentDialog({
   onSave: (invoice: SalesInvoice, rows: PaymentDraft[]) => boolean;
 }) {
   const {text,showHelper}=useUiCopy();
-  const [rows, setRows] = useState<PaymentDraft[]>([{ id: 'p1', method: 'Cash', amount: '', account: '' }]);
+  const moneySnap = useMoneyAccounts();
+  const [rows, setRows] = useState<PaymentDraft[]>([{ id: 'p1', method: 'Cash', amount: '', account: '', accountId: CASH_DRAWER_ID }]);
   const nextRowId = useRef(2);
   const {
     state: saveFeedbackState,
@@ -723,7 +731,7 @@ function PaymentDialog({
   const total = salesPaymentTotal(rows);
 
   const close = () => {
-    setRows([{ id: 'p1', method: 'Cash', amount: '', account: '' }]);
+    setRows([{ id: 'p1', method: 'Cash', amount: '', account: '', accountId: CASH_DRAWER_ID }]);
     resetSaveFeedback();
     onClose();
   };
@@ -745,15 +753,20 @@ function PaymentDialog({
                     <FormSelect
                       aria-label={text(`Payment method ${index + 1}`, `পেমেন্টের মাধ্যম ${index + 1}`)}
                       value={row.method}
-                      onChange={(event) => setRows(items => items.map(item => item.id === row.id ? { ...item, method: event.target.value as PaymentMethod } : item))}
+                      onChange={(event) => {
+                        const nextMethod = event.target.value as PaymentMethod;
+                        const first = nextMethod === 'Customer Credit' ? undefined : filterMoneyAccountsForMethod(moneySnap.accounts, nextMethod as MoneyPaymentMethod)[0];
+                        setRows(items => items.map(item => item.id === row.id ? { ...item, method: nextMethod, account: first?.name ?? '', accountId: first?.id } : item));
+                      }}
                       options={paymentMethods.map(method => ({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method)}))}
                     />
-                    <Input
-                      aria-label={text(`Payment account ${index + 1}`, `পেমেন্টের হিসাব ${index + 1}`)}
-                      className="h-9 min-w-0 text-[13px]"
-                      value={row.account}
-                      onChange={(event) => setRows(items => items.map(item => item.id === row.id ? { ...item, account: event.target.value } : item))}
-                      placeholder={row.method === 'Cash' ? text('Cash counter','ক্যাশ কাউন্টার') : text('Account / wallet','হিসাব / ওয়ালেট')}
+                    <MoneyAccountPicker
+                      compact
+                      method={(row.method === 'Customer Credit' ? 'Cash' : row.method) as MoneyPaymentMethod}
+                      value={row.accountId ?? ''}
+                      onChange={(accountId, account) =>
+                        setRows(items => items.map(item => item.id === row.id ? { ...item, accountId, account: account?.name ?? '' } : item))
+                      }
                     />
                     <button
                       type="button"
@@ -833,6 +846,7 @@ type CustomerPaymentDraft = {
   method: PaymentMethod;
   account: string;
   allocation: 'Settle oldest due' | 'Keep as customer credit';
+  accountId?: string;
 };
 
 function CustomerPaymentDialog({
@@ -847,10 +861,12 @@ function CustomerPaymentDialog({
   onSave: (draft: CustomerPaymentDraft) => boolean;
 }) {
   const {text,showHelper}=useUiCopy();
+  const moneySnap = useMoneyAccounts();
   const [customer, setCustomer] = useState(customers[0] ?? '');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<PaymentMethod>('Cash');
   const [account, setAccount] = useState('');
+  const [accountId, setAccountId] = useState<string>(CASH_DRAWER_ID);
   const [allocation, setAllocation] = useState<CustomerPaymentDraft['allocation']>('Settle oldest due');
   const amountNumber = positiveSalesAmount(amount);
   const {
@@ -863,6 +879,7 @@ function CustomerPaymentDialog({
   const close = () => {
     setAmount('');
     setAccount('');
+    setAccountId(CASH_DRAWER_ID);
     setAllocation('Settle oldest due');
     resetSaveFeedback();
     onClose();
@@ -882,12 +899,28 @@ function CustomerPaymentDialog({
           </label>
           <label className="text-[12px] font-medium text-ink">
             {text('Method','মাধ্যম')}
-            <FormSelect className="mt-1" value={method} onChange={(event) => setMethod(event.target.value as PaymentMethod)} options={paymentMethods.map(method=>({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method)}))} />
+            <FormSelect className="mt-1" value={method} onChange={(event) => {
+              const next = event.target.value as PaymentMethod;
+              setMethod(next);
+              const first = next === 'Customer Credit' ? undefined : filterMoneyAccountsForMethod(moneySnap.accounts, next as MoneyPaymentMethod)[0];
+              setAccountId(first?.id ?? '');
+              setAccount(first?.name ?? '');
+            }} options={paymentMethods.map(method=>({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method)}))} />
           </label>
-          <label className="text-[12px] font-medium text-ink">
+          <div className="text-[12px] font-medium text-ink">
             {text('Account','হিসাব')}
-            <Input className="mt-1" value={account} onChange={(event) => setAccount(event.target.value)} placeholder={method === 'Cash' ? text('Cash counter','ক্যাশ কাউন্টার') : text('Account / wallet','হিসাব / ওয়ালেট')} />
-          </label>
+            <div className="mt-1">
+              <MoneyAccountPicker
+                compact
+                method={(method === 'Customer Credit' ? 'Cash' : method) as MoneyPaymentMethod}
+                value={accountId}
+                onChange={(id, acc) => {
+                  setAccountId(id);
+                  setAccount(acc?.name ?? '');
+                }}
+              />
+            </div>
+          </div>
           <label className="text-[12px] font-medium text-ink">
             {text('Amount','টাকা')}
             <Input className="mt-1 text-right" value={amount} inputMode="decimal" onChange={(event) => setAmount(event.target.value.replace(/[^\d.]/g, ''))} placeholder="0" />
@@ -912,7 +945,7 @@ function CustomerPaymentDialog({
             errorLabel={text('Retry','আবার চেষ্টা করুন')}
             className="min-w-[124px]"
             onClick={() => {
-              if (onSave({ customer, amount, method, account, allocation })) { triggerSaveSuccess(); close(); } else { triggerSaveError(); }
+              if (onSave({ customer, amount, method, account, accountId, allocation })) { triggerSaveSuccess(); close(); } else { triggerSaveError(); }
             }}
           >{text('Save payment','পেমেন্ট লিখুন')}</Button>
         </DialogFooter>
@@ -932,15 +965,17 @@ function CreditActionDialog({
   invoices: SalesInvoice[];
   onClose: () => void;
   onApply: (credit: CustomerCredit, invoiceId: string, amount: number) => void;
-  onRefund: (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string) => void;
+  onRefund: (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string, accountId?: string) => void;
 }) {
   const credit = action?.credit ?? null;
   const dueInvoices = credit ? invoices.filter((invoice) => invoice.party === credit.customer && invoice.due > 0) : [];
+  const moneySnap = useMoneyAccounts();
   const [invoiceId, setInvoiceId] = useState('');
   const [amount, setAmount] = useState('');
   const [method, setMethod] = useState<PaymentMethod>('Cash');
   const {text}=useUiCopy();
   const [account, setAccount] = useState('');
+  const [accountId, setAccountId] = useState<string>(CASH_DRAWER_ID);
   const selectedInvoice = dueInvoices.find((invoice) => invoice.invoice === invoiceId) ?? dueInvoices[0] ?? null;
   const maxAmount = credit ? Math.min(credit.balance, action?.mode === 'apply' ? selectedInvoice?.due ?? 0 : credit.balance) : 0;
   const amountNumber = positiveSalesAmount(amount);
@@ -950,6 +985,7 @@ function CreditActionDialog({
     setAmount('');
     setMethod('Cash');
     setAccount('');
+    setAccountId(CASH_DRAWER_ID);
     onClose();
   };
 
@@ -992,12 +1028,29 @@ function CreditActionDialog({
                 </label>
                 <label className="text-[12px] font-medium text-ink">
                   {text('Method','মাধ্যম')}
-                  <FormSelect className="mt-1" value={method} onChange={(event) => setMethod(event.target.value as PaymentMethod)} options={paymentMethods.map(method=>({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method)}))} />
+                  <FormSelect className="mt-1" value={method} onChange={(event) => {
+                    const next = event.target.value as PaymentMethod;
+                    setMethod(next);
+                    const first = next === 'Customer Credit' ? undefined : filterMoneyAccountsForMethod(moneySnap.accounts, next as MoneyPaymentMethod)[0];
+                    setAccountId(first?.id ?? '');
+                    setAccount(first?.name ?? '');
+                  }} options={paymentMethods.map(method=>({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method)}))} />
                 </label>
-                <label className="text-[12px] font-medium text-ink">
+                <div className="text-[12px] font-medium text-ink">
                   {text('Account','হিসাব')}
-                  <Input className="mt-1" value={account} onChange={(event) => setAccount(event.target.value)} placeholder={method === 'Cash' ? text('Cash counter','ক্যাশ কাউন্টার') : text('Account / wallet','হিসাব / ওয়ালেট')} />
-                </label>
+                  <div className="mt-1">
+                    <MoneyAccountPicker
+                      compact
+                      method={(method === 'Customer Credit' ? 'Cash' : method) as MoneyPaymentMethod}
+                      value={accountId}
+                      outflowAmount={amountNumber}
+                      onChange={(id, acc) => {
+                        setAccountId(id);
+                        setAccount(acc?.name ?? '');
+                      }}
+                    />
+                  </div>
+                </div>
               </div>
             )}
             {!selectedInvoice && action.mode === 'apply' && <p className="rounded-lg bg-warning-bg p-3 text-xs text-warning">{text('This customer has no due invoice to settle.','এই ক্রেতার কোনো বাকি বিল নেই।')}</p>}
@@ -1008,7 +1061,7 @@ function CreditActionDialog({
                 onClick={() => {
                   if (!Number.isFinite(amountNumber) || amountNumber <= 0 || Math.round(amountNumber * 100) > Math.round(maxAmount * 100)) return;
                   if (action.mode === 'apply' && selectedInvoice) onApply(credit, selectedInvoice.id, amountNumber);
-                  if (action.mode === 'refund') onRefund(credit, amountNumber, method, account);
+                  if (action.mode === 'refund') onRefund(credit, amountNumber, method, account, accountId);
                   close();
                 }}>
                 {action.mode === 'apply' ? text('Apply credit','জমা দিয়ে বাকি মেটান') : text('Refund credit','জমা ফেরত দিন')}
@@ -1119,8 +1172,10 @@ export function Sales() {
   const [bundleReturnChoices,setBundleReturnChoices]=useState<Record<string,Record<string,BundleReturnSelection>>>({});
   const [bundleReturnPreviewOpen,setBundleReturnPreviewOpen]=useState(false);
   const [returnSettlement, setReturnSettlement] = useState<SalesReturn['settlement']>('Adjust due');
+  const moneySnap = useMoneyAccounts();
   const [returnRefundMethod, setReturnRefundMethod] = useState<Exclude<PaymentMethod, 'Customer Credit'>>('Cash');
   const [returnRefundAccount, setReturnRefundAccount] = useState('');
+  const [returnRefundAccountId, setReturnRefundAccountId] = useState<string>(CASH_DRAWER_ID);
 
   const toggleSalesColumn = (column:SalesColumn)=>{const setColumns=isTablet?setTabletSalesColumns:setWideSalesColumns;setColumns(current=>({...current,[column]:!current[column]}));};
 
@@ -1254,7 +1309,8 @@ export function Sales() {
         id: `${invoice.id}-new-${Date.now()}-${index}`,
         method: row.method,
         amount: positiveSalesAmount(row.amount),
-        ...(row.account.trim() ? { account: row.account.trim() } : {})
+        ...(row.account.trim() ? { account: row.account.trim() } : {}),
+        ...(row.accountId ? { accountId: row.accountId } : {}),
       }));
     setInvoices((items) => items.map((item) => {
       if (item.id !== invoice.id) return item;
@@ -1269,6 +1325,7 @@ export function Sales() {
         payments: [...item.payments, ...payments]
       };
     }));
+    if (liveMode) void invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
     flashRow(invoice.id);
     toast.success(sl('Payment saved'), { description: `${invoice.invoice} · ${taka(amount)}` });
     return true;
@@ -1306,7 +1363,8 @@ export function Sales() {
             id: `${invoice.id}-customer-${Date.now()}`,
             method: draft.method,
             amount: applied,
-            ...(draft.account.trim() ? { account: draft.account.trim() } : {})
+            ...(draft.account.trim() ? { account: draft.account.trim() } : {}),
+            ...(draft.accountId ? { accountId: draft.accountId } : {}),
           }]
         };
       }));
@@ -1336,6 +1394,7 @@ export function Sales() {
       });
     }
 
+    if (liveMode) void invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
     toast.success(sl('Customer payment saved'), {
       description: remainder > 0 ? `${taka(amount - remainder)} settled · ${taka(remainder)} credit` : `${taka(amount)} settled against due invoices`
     });
@@ -1370,7 +1429,7 @@ export function Sales() {
     toast.success(sl('Customer credit applied'), { description: `${credit.customer} · ${taka(amount)}` });
   };
 
-  const refundCustomerCredit = (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string) => {
+  const refundCustomerCredit = (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string, accountId?: string) => {
     setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Refunded by ${method}`, updatedAt: formatDay(businessToday()) } : item));
     if (sessionMode === 'shererp' && credit.customerId) {
       void refundSherErpCustomerAdvance({
@@ -1378,8 +1437,11 @@ export function Sales() {
         amount,
         method,
         account: account.trim() || undefined,
+        ...(method !== 'Cash' && accountId ? { bankAccountId: accountId } : {}),
         date: new Date().toISOString().slice(0, 10),
         note: `Advance refund via ${method}`,
+      }).then((res) => {
+        if (res.ok) void invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
       });
     }
     toast.success(sl('Customer credit refunded'), { description: `${credit.customer} · ${taka(amount)}${account.trim() ? ` · ${account.trim()}` : ''}` });
@@ -1451,7 +1513,8 @@ export function Sales() {
       settlement: returnSettlement,
       ...(returnSettlement === 'Cash refund' ? {
         refundMethod: returnRefundMethod,
-        ...(returnRefundAccount.trim() ? { refundAccount: returnRefundAccount.trim() } : {})
+        ...(returnRefundAccount.trim() ? { refundAccount: returnRefundAccount.trim() } : {}),
+        ...(returnRefundAccountId ? { refundAccountId: returnRefundAccountId } : {}),
       } : {})
     };
     setReturns((items) => [newReturn, ...items]);
@@ -1498,6 +1561,8 @@ export function Sales() {
     setReturnSerials({});
     setReturnRefundMethod('Cash');
     setReturnRefundAccount('');
+    setReturnRefundAccountId(CASH_DRAWER_ID);
+    if (liveMode) void invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
     chooseTab('returns');
     toast.success(liveMode ? text('Return saved','ফেরত সংরক্ষিত হয়েছে') : text('Return recorded','ফেরত রাখা হয়েছে'), { description: `${taka(effectiveReturnAmount)} · ${returnSettlement}` });
   };
@@ -2091,19 +2156,31 @@ export function Sales() {
                           <FormSelect
                             className="mt-1"
                             value={returnRefundMethod}
-                            onChange={(event) => setReturnRefundMethod(event.target.value as Exclude<PaymentMethod, 'Customer Credit'>)}
+                            onChange={(event) => {
+                              const nextMethod = event.target.value as Exclude<PaymentMethod, 'Customer Credit'>;
+                              setReturnRefundMethod(nextMethod);
+                              const first = filterMoneyAccountsForMethod(moneySnap.accounts, nextMethod as MoneyPaymentMethod)[0];
+                              setReturnRefundAccountId(first?.id ?? '');
+                              setReturnRefundAccount(first?.name ?? '');
+                            }}
                             options={paymentMethods}
                           />
                         </label>
-                        <label className="text-[12px] font-medium text-ink">
+                        <div className="text-[12px] font-medium text-ink">
                           {sl('Refund account')}
-                          <Input
-                            className="mt-1"
-                            value={returnRefundAccount}
-                            onChange={(event) => setReturnRefundAccount(event.target.value)}
-                            placeholder={sl(returnRefundMethod === 'Cash' ? 'Cash counter' : 'Bank / wallet account')}
-                          />
-                        </label>
+                          <div className="mt-1">
+                            <MoneyAccountPicker
+                              compact
+                              method={returnRefundMethod as MoneyPaymentMethod}
+                              value={returnRefundAccountId}
+                              outflowAmount={returnSettlementPreview.netReturnAmount}
+                              onChange={(id, acc) => {
+                                setReturnRefundAccountId(id);
+                                setReturnRefundAccount(acc?.name ?? '');
+                              }}
+                            />
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>

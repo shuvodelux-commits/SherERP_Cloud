@@ -385,12 +385,18 @@ export function registerOwnerQuotationsChequesRoutes(
         depositAccountId: typeof body.depositAccountId === 'string' ? body.depositAccountId : '',
         depositAccountName: typeof body.depositAccount === 'string' ? body.depositAccount : '',
         reason: typeof body.reason === 'string' ? body.reason : '',
-      })) as QuotationChequeWriteResult;
+        confirmEarlyClear: body.confirmEarlyClear === true,
+      })) as QuotationChequeWriteResult & { readonly code?: string };
       if (res.status === 'updated') return c.json({ success: true, data: res }, 200);
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
-      if (res.status === 'conflict') return c.json({ success: false, message: res.message }, 409);
+      if (res.status === 'conflict') {
+        return c.json(
+          { success: false, ...(res.code ? { code: res.code } : {}), message: res.message },
+          409,
+        );
+      }
       return unavailable(c, 'Could not update cheque status.');
     } catch {
       return unavailable(c, 'Could not update cheque status.');

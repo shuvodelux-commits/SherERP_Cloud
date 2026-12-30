@@ -15,6 +15,7 @@ import { CustomizeDialog } from '../components/dashboard/CustomizeDialog';
 import { useDashboardLayout } from '../hooks/useDashboardLayout';
 import {useTenantSettings} from '../settings/TenantSettingsProvider';
 import {useUiCopy} from '../i18n/useUiCopy';
+import {isSherErpLiveModeActive} from '../integration/shererp-live-store';
 import type { DashboardWidget } from '../types/erp';
 
 const panelSpan: Record<string, string> = {
@@ -109,8 +110,8 @@ export function Dashboard() {
       <PageHeader
         title={actor? `Welcome, ${actor.name}` : 'Dashboard'}
         titleBn={actor? `স্বাগতম, ${actor.name}` : 'ড্যাশবোর্ড'}
-        description={englishDate+' · '+business+' · '+text('Sample figures','নমুনার হিসাব')}
-        descriptionBn={banglaDate+' · '+business+' · নমুনার হিসাব'}
+        description={englishDate+' · '+business+(isSherErpLiveModeActive()?'':' · '+text('Sample figures','নমুনার হিসাব'))}
+        descriptionBn={banglaDate+' · '+business+(isSherErpLiveModeActive()?'':' · নমুনার হিসাব')}
         actions={
         editing ?
         <>

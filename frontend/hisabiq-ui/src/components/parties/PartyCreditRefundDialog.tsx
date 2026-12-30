@@ -7,7 +7,10 @@ import { Button } from '../Button';
 import { Input } from '../Input';
 import { AppDatePicker } from '../AppDateRangePicker';
 import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../finance/FinancePaymentSplitEditor';
-import { financeAccounts } from '../../data/financeAccounts';
+import type { FinanceAccount } from '../../data/financeAccounts';
+import { CASH_DRAWER_ID } from '../../data/moneyAccountsStore';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import { businessToday } from '../../utils/dateRange';
 import { customerSettlementAsOf, supplierSettlementAsOf } from '../../utils/partySettlement';
 import type { PartySourceRecord, PartyRefundPayload } from '../../types/partyLedger';
@@ -21,14 +24,18 @@ type Props={open:boolean;party:Party;relationship:'Customer'|'Supplier';sources:
   onClose:()=>void;onSubmit:(payload:PartyRefundPayload)=>void};
 export function PartyCreditRefundDialog({open,party,relationship,sources,onClose,onSubmit}:Props){
   const {text,language,showHelper}=useUiCopy();
+  const moneySnap = useMoneyAccounts();
+  const liveAccounts = moneySnap.accounts as unknown as FinanceAccount[];
+  const liveMode = isSherErpLiveModeActive();
+  const defaultCashId = liveMode ? CASH_DRAWER_ID : 'acc-cash';
   const [date,setDate]=useState(businessToday());
   const [value,setValue]=useState('');
   const [reason,setReason]=useState('');
-  const [splits,setSplits]=useState<FinancePaymentDraft[]>([{id:'refund-1',method:'Cash',accountId:'acc-cash',amount:''}]);
+  const [splits,setSplits]=useState<FinancePaymentDraft[]>([{id:'refund-1',method:'Cash',accountId:defaultCashId,amount:''}]);
   const [review,setReview]=useState(false);
   const {error,setError,inputErrorProps,errorSummaryProps}=usePartyDialogError();
   useEffect(()=>{if(open){setDate(businessToday());setValue('');setReason('');setReview(false);setError('');
-    setSplits([{id:'refund-1',method:'Cash',accountId:'acc-cash',amount:''}]);}},[open,party.id,relationship,setError]);
+    setSplits([{id:'refund-1',method:'Cash',accountId:defaultCashId,amount:''}]);}},[open,party.id,relationship,setError,defaultCashId]);
   let available=0,unknown=0,advance=0,returned=0;
   try{
     const state=relationship==='Customer'?customerSettlementAsOf(sources,party.id,date):supplierSettlementAsOf(sources,party.id,date);
@@ -90,8 +97,8 @@ export function PartyCreditRefundDialog({open,party,relationship,sources,onClose
             placeholder={text("e.g. Returned unspent advance","যেমন: অব্যবহৃত অগ্রিম ফেরত")}/>
         </label>
         <FinancePaymentSplitEditor amountInputProps={(row,index)=>({...inputErrorProps('splits',index),
-          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={financeAccounts} rows={splits} onChange={v=>{setSplits(v);setReview(false);}} totalAmount={amount}/>
-        <p className="text-xs text-ink-500">{refundToCustomer?text('Cash goes out of your business.','ব্যবসা থেকে টাকা যাবে।'):text('Cash comes into your business.','ব্যবসায় টাকা আসবে।')} {text('This is a preview record only, not a real bank posting.','শুধু নমুনা রেকর্ড; ব্যাংকে আসল লেনদেন নয়।')}</p>
+          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={liveAccounts} rows={splits} onChange={v=>{setSplits(v);setReview(false);}} totalAmount={amount}/>
+        <p className="text-xs text-ink-500">{refundToCustomer?text('Cash goes out of your business.','ব্যবসা থেকে টাকা যাবে।'):text('Cash comes into your business.','ব্যবসায় টাকা আসবে।')}{!liveMode?` ${text('This is a preview record only, not a real bank posting.','শুধু নমুনা রেকর্ড; ব্যাংকে আসল লেনদেন নয়।')}`:''}</p>
         {review&&<div role="status" className="rounded-lg border border-teal-300 bg-teal-50 p-3 text-xs text-teal-800">
           <p className="font-semibold">{text('Confirm the refund','ফেরতের হিসাব নিশ্চিত করুন')}</p>
           <p>{text(title,refundToCustomer?'ক্রেতাকে অগ্রিম ফেরত':'সরবরাহকারী থেকে ফেরত')} · {date} · {taka(amount)} · {text('Credit remaining','বাকি অগ্রিম')} {taka(available-amount)}</p>

@@ -870,6 +870,7 @@ test('SB-SALES-03-T07 (S02, S21): Installment Cheque receipt stays 0 Bank while 
       nextStatus: 'Cleared',
       depositAccountId: bank.id,
       depositAccountName: 'BRAC Bank Main',
+      confirmEarlyClear: true,
       nowMs: 1_760_000_004_000,
     });
     assert.equal(cleared.status, 'updated');

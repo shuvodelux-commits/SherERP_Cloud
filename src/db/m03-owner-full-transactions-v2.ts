@@ -121,8 +121,13 @@ interface ResolvedPaymentChannelBank {
 }
 
 type ResolvePaymentChannelsResult =
-  | { readonly ok: true; readonly cashPaisa: number; readonly bankByAccount: Map<string, ResolvedPaymentChannelBank> }
-  | { readonly ok: false; readonly message: string };
+  | {
+      readonly ok: true;
+      readonly cashPaisa: number;
+      readonly bankByAccount: Map<string, ResolvedPaymentChannelBank>;
+      readonly inactiveBankIds: readonly string[];
+    }
+  | { readonly ok: false; readonly code?: string; readonly message: string };
 
 interface FullTxAuthContext {
   readonly db: BatchCapableShopD1Database;
@@ -375,31 +380,67 @@ function parsePaymentLegs(rawPayments: unknown, fallbackMethod: unknown, fallbac
   return legs;
 }
 
-async function resolveBankAccountId(db: D1DatabaseLike, candidateId: string, accountLabel: string): Promise<string> {
-  if (!(await hasTable(db, 'owner_bank_accounts'))) return '';
+async function hasCashBookColumn(db: D1DatabaseLike, columnName: string): Promise<boolean> {
+  const res = await db
+    .prepare('PRAGMA table_info(owner_cash_book)')
+    .all<{ readonly name?: string }>()
+    .catch(() => ({ results: [] }));
+  return (res?.results || []).some((r) => r?.name === columnName);
+}
+
+async function resolveBankAccountInfo(
+  db: D1DatabaseLike,
+  candidateId: string,
+  accountLabel: string,
+  { allowInactive = false }: { readonly allowInactive?: boolean } = {},
+): Promise<{ readonly id: string; readonly status: string }> {
+  if (!(await hasTable(db, 'owner_bank_accounts'))) return { id: '', status: '' };
   if (candidateId) {
-    const byId = await db.prepare(
-      "SELECT account_id FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1",
-    ).bind(candidateId).first();
-    if (byId?.account_id) return String(byId.account_id);
+    const byId = allowInactive
+      ? await db
+          .prepare('SELECT account_id, status FROM owner_bank_accounts WHERE account_id = ? LIMIT 1')
+          .bind(candidateId)
+          .first<{ readonly account_id?: string; readonly status?: string }>()
+      : await db
+          .prepare("SELECT account_id, status FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1")
+          .bind(candidateId)
+          .first<{ readonly account_id?: string; readonly status?: string }>();
+    if (byId?.account_id) {
+      return { id: String(byId.account_id), status: String(byId.status || 'Active') };
+    }
+    // Never fall back to accountLabel when an explicit bankAccountId was supplied and missing/inactive.
+    return { id: '', status: '' };
   }
   if (accountLabel) {
-    const byName = await db.prepare(
-      "SELECT account_id FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1",
-    ).bind(accountLabel).first();
-    if (byName?.account_id) return String(byName.account_id);
+    const byName = allowInactive
+      ? await db
+          .prepare('SELECT account_id, status FROM owner_bank_accounts WHERE lower(account_name) = lower(?) LIMIT 1')
+          .bind(accountLabel)
+          .first<{ readonly account_id?: string; readonly status?: string }>()
+      : await db
+          .prepare("SELECT account_id, status FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1")
+          .bind(accountLabel)
+          .first<{ readonly account_id?: string; readonly status?: string }>();
+    if (byName?.account_id) {
+      return { id: String(byName.account_id), status: String(byName.status || 'Active') };
+    }
   }
-  return '';
+  return { id: '', status: '' };
 }
 
 async function resolvePaymentChannels(
   db: D1DatabaseLike,
   legs: readonly ParsedPaymentLeg[] | null | undefined,
   capPaidPaisa: number,
-  { fallbackMethod = 'Cash', strictBank = false }: { readonly fallbackMethod?: string; readonly strictBank?: boolean } = {},
+  {
+    fallbackMethod = 'Cash',
+    strictBank = false,
+    allowInactive = false,
+  }: { readonly fallbackMethod?: string; readonly strictBank?: boolean; readonly allowInactive?: boolean } = {},
 ): Promise<ResolvePaymentChannelsResult> {
   let cashPaisa = 0;
   const bankByAccount = new Map<string, ResolvedPaymentChannelBank>();
+  const inactiveBankIds: string[] = [];
   let remaining = Math.max(0, Number(capPaidPaisa) || 0);
   const effectiveLegs = Array.isArray(legs) && legs.length > 0
     ? legs
@@ -417,18 +458,25 @@ async function resolvePaymentChannels(
       // Non-immediate Bank/Cash channel: handled separately by cheque/advance logic.
       continue;
     } else {
-      const bankId = await resolveBankAccountId(db, leg.bankAccountId || '', leg.accountLabel || leg.method || '');
-      if (strictBank && leg.bankAccountId && !bankId) {
-        return { ok: false, message: 'Selected bank account is inactive or missing.' };
+      const info = await resolveBankAccountInfo(db, leg.bankAccountId || '', leg.accountLabel || leg.method || '', { allowInactive });
+      if (strictBank && !info.id) {
+        return {
+          ok: false,
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Active bank/MFS account is required for non-cash payment legs.',
+        };
       }
-      if (bankId) {
-        const cur = bankByAccount.get(bankId) || { amountPaisa: 0, method: leg.method || 'Bank' };
+      if (info.id) {
+        const cur = bankByAccount.get(info.id) || { amountPaisa: 0, method: leg.method || 'Bank' };
         cur.amountPaisa += applied;
-        bankByAccount.set(bankId, cur);
+        bankByAccount.set(info.id, cur);
+        if (info.status === 'Inactive' && !inactiveBankIds.includes(info.id)) {
+          inactiveBankIds.push(info.id);
+        }
       }
     }
   }
-  return { ok: true, cashPaisa, bankByAccount };
+  return { ok: true, cashPaisa, bankByAccount, inactiveBankIds };
 }
 
 async function resolveCustomerId(db: D1DatabaseLike, rawId: string): Promise<string> {
@@ -490,6 +538,9 @@ export async function postOwnerFullSaleV2(
   const backdateReason = clean(payload.backdateReason ?? '', 250);
   const offlineNo = clean(payload.offlineInvoiceNumber ?? '', 48);
   const allowNegativeStock = payload.allowNegativeStockReconcile === true || payload.strictStockCheck !== true;
+  const isOfflineSync = Boolean(offlineNo) || payload.allowNegativeStockReconcile === true;
+  const returnCashChangeFromNonCash = payload.returnCashChangeFromNonCash === true;
+  const allowCashOverdraft = payload.allowCashOverdraft === true;
 
   if (customerPhone === null || customerAddress === null || rawCustomerId === null || linkExistingPartyId === null ||
       notes === null || backdateReason === null || offlineNo === null) {
@@ -843,35 +894,108 @@ export async function postOwnerFullSaleV2(
   const openCashSeq = await getOpenCashSessionSeq(auth.db);
 
   // Resolve payment legs (Cash vs Bank/MFS vs Cheque vs Customer Credit)
+  // Strict Wave 1 rules:
+  //  - Cash excess -> change (only net Cash posts to Cash Book)
+  //  - Non-Cash (+Credit) excess without keepExcessAsAdvance -> require confirm to return cash change
+  //  - Online non-Cash leg MUST resolve to an active BNK- account (zero silent ৳0 drops)
+  //  - Offline-queued sale may post to a deactivated original BNK- with audit warning
   let cashPaidPaisa = 0;
   let creditUsedPaisa = 0;
-  const bankLegs = [];
+  let nonCashCashChangeOutPaisa = 0;
+  const bankLegs: Array<ParsedPaymentLeg & { readonly bankAccountId: string; readonly amountPaisa: number }> = [];
   const chequeLegs: (ParsedPaymentLeg & { readonly resolvedDepositId: string })[] = [];
-  let remainingApplied = keepExcessAsAdvance ? tenderedPaisa : paidPaisa;
+  const offlineInactiveBankIds: string[] = [];
+
+  const cashRawLegs: ParsedPaymentLeg[] = [];
+  const nonCashRawLegs: ParsedPaymentLeg[] = [];
+  const creditRawLegs: ParsedPaymentLeg[] = [];
+  let nonCashTenderedPaisa = 0;
+  let creditTenderedPaisa = 0;
   for (const leg of rawLegs) {
-    if (remainingApplied <= 0) break;
-    const applied = Math.min(remainingApplied, leg.amountPaisa);
-    remainingApplied -= applied;
+    if (isCustomerCreditMethod(leg.method)) {
+      creditRawLegs.push(leg);
+      creditTenderedPaisa += leg.amountPaisa;
+    } else if (isCashMethod(leg.method)) {
+      cashRawLegs.push(leg);
+    } else {
+      nonCashRawLegs.push(leg);
+      nonCashTenderedPaisa += leg.amountPaisa;
+    }
+  }
+
+  if (!keepExcessAsAdvance && nonCashTenderedPaisa + creditTenderedPaisa > totalPaisa) {
+    if (!returnCashChangeFromNonCash) {
+      return {
+        status: 'conflict',
+        code: 'NON_CASH_OVERPAYMENT_CONFIRM_REQUIRED',
+        message: 'Non-cash payment exceeds bill total. Keep excess as Customer Advance or explicitly confirm returning cash change from drawer.',
+      };
+    }
+    nonCashCashChangeOutPaisa = (nonCashTenderedPaisa + creditTenderedPaisa) - totalPaisa;
+  }
+
+  // Apply Credit + Non-Cash legs in full first (never silently dropped or clipped on overpayment with cash change)
+  let remainingBillToCover = keepExcessAsAdvance
+    ? tenderedPaisa
+    : (returnCashChangeFromNonCash ? nonCashTenderedPaisa + creditTenderedPaisa : paidPaisa);
+  for (const leg of [...creditRawLegs, ...nonCashRawLegs]) {
+    if (remainingBillToCover <= 0) break;
+    const applied = Math.min(remainingBillToCover, leg.amountPaisa);
+    if (applied <= 0) continue;
+    remainingBillToCover -= applied;
     if (isCustomerCreditMethod(leg.method)) {
       creditUsedPaisa += applied;
-    } else if (isCashMethod(leg.method)) {
-      cashPaidPaisa += applied;
     } else if (isChequeMethod(leg.method)) {
-      const depId = await resolveBankAccountId(auth.db, leg.depositAccountId || leg.bankAccountId, leg.accountLabel || leg.bankName || '');
-      chequeLegs.push({ ...leg, amountPaisa: applied, resolvedDepositId: depId });
-    } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
-      if (leg.bankAccountId && !bankId) {
-        return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+      const depInfo = await resolveBankAccountInfo(
+        auth.db,
+        leg.depositAccountId || leg.bankAccountId,
+        leg.accountLabel || leg.bankName || '',
+        { allowInactive: isOfflineSync && Boolean(leg.depositAccountId || leg.bankAccountId) },
+      );
+      if ((leg.depositAccountId || leg.bankAccountId) && !depInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Active bank account is required for cheque deposit reference.',
+        };
       }
-      bankLegs.push({ ...leg, bankAccountId: bankId, amountPaisa: applied });
+      chequeLegs.push({ ...leg, amountPaisa: applied, resolvedDepositId: depInfo.id });
+    } else {
+      const bankInfo = await resolveBankAccountInfo(
+        auth.db,
+        leg.bankAccountId,
+        leg.accountLabel || leg.method,
+        { allowInactive: isOfflineSync && Boolean(leg.bankAccountId) },
+      );
+      if (!bankInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Active bank/MFS account is required for non-cash payment legs.',
+        };
+      }
+      if (bankInfo.status === 'Inactive' && !offlineInactiveBankIds.includes(bankInfo.id)) {
+        offlineInactiveBankIds.push(bankInfo.id);
+      }
+      bankLegs.push({ ...leg, bankAccountId: bankInfo.id, amountPaisa: applied });
     }
+  }
+  // Apply Cash legs up to remaining bill (Cash excess stays as customer change — net Cash posts to Cash Book)
+  let remainingForCash = keepExcessAsAdvance
+    ? remainingBillToCover
+    : Math.max(0, totalPaisa - creditUsedPaisa - nonCashTenderedPaisa);
+  for (const leg of cashRawLegs) {
+    if (remainingForCash <= 0) break;
+    const applied = Math.min(remainingForCash, leg.amountPaisa);
+    if (applied <= 0) continue;
+    remainingForCash -= applied;
+    cashPaidPaisa += applied;
   }
   const externalPaidAppliedPaisa = Math.max(0, paidPaisa - creditUsedPaisa);
 
   const hasCashSessionGate = await isCashSessionRequired(auth.db);
-  if (cashPaidPaisa > 0 && openCashSeq === null && hasCashSessionGate) {
-    return { status: 'session-required', message: 'Open a Cash Session before posting cash sales.' };
+  if ((cashPaidPaisa > 0 || nonCashCashChangeOutPaisa > 0) && openCashSeq === null && hasCashSessionGate) {
+    return { status: 'session-required', message: 'Open a Cash Session before posting cash sales or cash change.' };
   }
 
   // Resolve Local Delivery Man Payee & Shop Owner Delivery Expense requirements (S32, S33)
@@ -1094,6 +1218,38 @@ export async function postOwnerFullSaleV2(
       ),
     );
   }
+  if (nonCashCashChangeOutPaisa > 0 && openCashSeq !== null && hasCashBook) {
+    const hasOdCol = await hasCashBookColumn(auth.db, 'allow_overdraft');
+    const chgCashEntryId = nextOwnerRecordId('CSH-SC-', nowMs + 1);
+    const odFlag = !isStaff && allowCashOverdraft ? 1 : 0;
+    stmts.push(
+      hasOdCol
+        ? auth.db.prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+            )
+            SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, ?, 0, ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${saleExistsGuard}
+          `).bind(
+            chgCashEntryId, `sale-chg:${operationId}`.slice(0, 64), openCashSeq, saleDate, invoiceId,
+            nonCashCashChangeOutPaisa, `Cash change returned for non-cash overpayment on ${invoiceId}`, notes, actorId, nowMs, odFlag,
+            ...auth.bindings, invoiceId,
+          )
+        : auth.db.prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, ?, ?, ?, 'Manual Adjustment', ?, ?, 0, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${saleExistsGuard}
+          `).bind(
+            chgCashEntryId, `sale-chg:${operationId}`.slice(0, 64), openCashSeq, saleDate, invoiceId,
+            nonCashCashChangeOutPaisa, `Cash change returned for non-cash overpayment on ${invoiceId}`, notes, actorId, nowMs,
+            ...auth.bindings, invoiceId,
+          ),
+    );
+  }
 
   // Local Delivery Man Payee, Shop Owner Cash Expense, and Delivery Snapshot (S32, S33, S35)
   if (deliveryInfoInput) {
@@ -1281,6 +1437,23 @@ export async function postOwnerFullSaleV2(
         nowMs, ...auth.bindings, invoiceId,
       ),
     );
+    if (offlineInactiveBankIds.length > 0) {
+      const offAudId = nextOwnerRecordId('AUD-OIB-', nowMs + 2);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, 'pos_v2', 'OFFLINE_INACTIVE_BANK_WARNING', ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${saleExistsGuard}
+        `).bind(
+          offAudId, invoiceId, actorId,
+          `Offline-queued sale ${invoiceId} synced against deactivated bank(s): ${offlineInactiveBankIds.join(', ')}`,
+          JSON.stringify({ invoiceId, offlineInvoiceNumber: offlineNo, inactiveBankIds: offlineInactiveBankIds }),
+          nowMs, ...auth.bindings, invoiceId,
+        ),
+      );
+    }
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
@@ -1290,8 +1463,12 @@ export async function postOwnerFullSaleV2(
     results = await auth.db.batch<D1QueryResultLike<FullTxRow>>(stmts);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err ?? '');
-    if (/OWNER_CASH_INSUFFICIENT_DRAWER/i.test(errMsg)) {
-      return { status: 'conflict', message: 'Insufficient cash in open drawer for Shop Owner delivery expense.' };
+    if (/CASH_OVERDRAFT_NOT_ALLOWED|CASH_OVERDRAFT_OWNER_ONLY|OWNER_CASH_INSUFFICIENT_DRAWER/i.test(errMsg)) {
+      return {
+        status: 'conflict',
+        code: 'INSUFFICIENT_CASH_DRAWER',
+        message: 'Insufficient cash in open drawer. Staff cannot overdraw cash; Owner/Admin must explicitly confirm cash overdraft.',
+      };
     }
     if (/UNIQUE constraint failed.*operation_id/i.test(errMsg)) {
       const winner = await auth.db.prepare(
@@ -1510,19 +1687,27 @@ export async function postOwnerFullPurchaseV2(
     if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
     } else if (isChequeMethod(leg.method)) {
-      const depId = await resolveBankAccountId(auth.db, leg.depositAccountId || leg.bankAccountId || '', leg.accountLabel || '');
-      if ((leg.depositAccountId || leg.bankAccountId) && !depId) {
-        return { status: 'conflict', message: 'Selected bank account for supplier cheque is inactive or missing.' };
+      const depInfo = await resolveBankAccountInfo(auth.db, leg.depositAccountId || leg.bankAccountId || '', leg.accountLabel || '', { allowInactive: false });
+      if ((leg.depositAccountId || leg.bankAccountId) && !depInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Selected bank account for supplier cheque is inactive or missing.',
+        };
       }
-      chequeLegs.push({ ...leg, resolvedDepositId: depId, amountPaisa: applied });
+      chequeLegs.push({ ...leg, resolvedDepositId: depInfo.id, amountPaisa: applied });
     } else if (isSupplierAdvanceMethod(leg.method)) {
       supplierAdvanceUsedPaisa += applied;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
-      if (leg.bankAccountId && !bankId) {
-        return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId, leg.accountLabel || leg.method, { allowInactive: false });
+      if (!bankInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Active bank/MFS account is required for non-cash purchase payments.',
+        };
       }
-      bankLegs.push({ ...leg, bankAccountId: bankId, amountPaisa: applied });
+      bankLegs.push({ ...leg, bankAccountId: bankInfo.id, amountPaisa: applied });
     }
   }
 
@@ -1563,11 +1748,15 @@ export async function postOwnerFullPurchaseV2(
       extraCostCashPaisa += ec.amountPaisa;
       resolvedExtraCosts.push({ ...ec, resolvedBankId: '' });
     } else {
-      const bankId = await resolveBankAccountId(auth.db, ec.bankAccountId, ec.accountLabel || ec.method);
-      if (!bankId) {
-        return { status: 'conflict', message: `Active bank/MFS account is required for ${ec.category} extra cost (${ec.method}).` };
+      const bankInfo = await resolveBankAccountInfo(auth.db, ec.bankAccountId, ec.accountLabel || ec.method, { allowInactive: false });
+      if (!bankInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: `Active bank/MFS account is required for ${ec.category} extra cost (${ec.method}).`,
+        };
       }
-      resolvedExtraCosts.push({ ...ec, resolvedBankId: bankId });
+      resolvedExtraCosts.push({ ...ec, resolvedBankId: bankInfo.id });
     }
   }
 
@@ -2157,13 +2346,15 @@ export async function updateOwnerPurchaseV2(
   const oldChannels = await resolvePaymentChannels(auth.db, existingLegs, oldPaidPaisa, {
     fallbackMethod: String(existing.payment_method || 'Cash'),
     strictBank: false,
+    allowInactive: true,
   });
   const newChannels = await resolvePaymentChannels(auth.db, rawLegs, paidPaisa, {
     fallbackMethod: paymentMethod || 'Cash',
     strictBank: true,
+    allowInactive: false,
   });
   if (!newChannels.ok) {
-    return { status: 'conflict', message: newChannels.message };
+    return { status: 'conflict', code: newChannels.code || 'ACTIVE_BANK_ACCOUNT_REQUIRED', message: newChannels.message };
   }
   if (!oldChannels.ok) return { status: 'conflict', message: oldChannels.message };
 
@@ -2188,11 +2379,15 @@ export async function updateOwnerPurchaseV2(
     if (isSupplierAdvanceMethod(leg.method)) {
       newAdvanceUsedPaisa += applied;
     } else if (isChequeMethod(leg.method)) {
-      const depId = await resolveBankAccountId(auth.db, leg.depositAccountId || leg.bankAccountId || '', leg.accountLabel || '');
-      if ((leg.depositAccountId || leg.bankAccountId) && !depId) {
-        return { status: 'conflict', message: 'Selected bank account for supplier cheque is inactive or missing.' };
+      const depInfo = await resolveBankAccountInfo(auth.db, leg.depositAccountId || leg.bankAccountId || '', leg.accountLabel || '', { allowInactive: false });
+      if ((leg.depositAccountId || leg.bankAccountId) && !depInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Selected bank account for supplier cheque is inactive or missing.',
+        };
       }
-      newChequeLegs.push({ ...leg, resolvedDepositId: depId, amountPaisa: applied });
+      newChequeLegs.push({ ...leg, resolvedDepositId: depInfo.id, amountPaisa: applied });
     }
   }
   const newChequeTotalPaisa = newChequeLegs.reduce((s, l) => s + l.amountPaisa, 0);
@@ -2273,13 +2468,17 @@ export async function updateOwnerPurchaseV2(
         newExtraCashPaisa += ec.amountPaisa;
         resolvedNewExtraCosts.push({ ...ec, resolvedBankId: '' });
       } else {
-        const bankId = await resolveBankAccountId(auth.db, ec.bankAccountId, ec.accountLabel || ec.method);
-        if (!bankId) {
-          return { status: 'conflict', message: `Active bank/MFS account is required for ${ec.category} extra cost (${ec.method}).` };
+        const bankInfo = await resolveBankAccountInfo(auth.db, ec.bankAccountId, ec.accountLabel || ec.method, { allowInactive: false });
+        if (!bankInfo.id) {
+          return {
+            status: 'conflict',
+            code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+            message: `Active bank/MFS account is required for ${ec.category} extra cost (${ec.method}).`,
+          };
         }
-        resolvedNewExtraCosts.push({ ...ec, resolvedBankId: bankId });
-        const prev = newExtraBankByAccount.get(bankId);
-        newExtraBankByAccount.set(bankId, { amountPaisa: (prev?.amountPaisa || 0) + ec.amountPaisa, method: ec.method });
+        resolvedNewExtraCosts.push({ ...ec, resolvedBankId: bankInfo.id });
+        const prev = newExtraBankByAccount.get(bankInfo.id);
+        newExtraBankByAccount.set(bankInfo.id, { amountPaisa: (prev?.amountPaisa || 0) + ec.amountPaisa, method: ec.method });
       }
     }
   } else {
@@ -3029,6 +3228,23 @@ export async function updateOwnerPurchaseV2(
         effectiveNowMs, ...auth.bindings, ...updGuardBinds,
       ),
     );
+    if (oldChannels.inactiveBankIds.length > 0) {
+      const invAudId = nextOwnerRecordId('AUD-PIBR-', effectiveNowMs + 2);
+      stmts.push(
+        auth.db.prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, 'purchases_v2', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${updGuard}
+        `).bind(
+          invAudId, cleanId, actorId,
+          `Purchase edit ${cleanId} reversed leg(s) on inactive bank(s): ${oldChannels.inactiveBankIds.join(', ')}`,
+          JSON.stringify({ purchaseId: cleanId, inactiveBankIds: oldChannels.inactiveBankIds }),
+          effectiveNowMs, ...auth.bindings, ...updGuardBinds,
+        ),
+      );
+    }
   }
 
   stmts.push(
@@ -3179,6 +3395,7 @@ export async function deleteOwnerPurchaseV2(
   let cashPaidPaisa = 0;
   let supplierAdvanceUsedPaisa = 0;
   const bankRefunds: Array<{ bankAccountId: string; amountPaisa: number; method: string; label: string }> = [];
+  const inactiveBankIds: string[] = [];
   for (const leg of legs) {
     const amt = Number(leg?.amountPaisa) || 0;
     if (amt <= 0) continue;
@@ -3190,14 +3407,17 @@ export async function deleteOwnerPurchaseV2(
     } else if (isSupplierAdvanceMethod(leg.method)) {
       supplierAdvanceUsedPaisa += amt;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '');
-      if (bankId) {
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '', { allowInactive: true });
+      if (bankInfo.id) {
         bankRefunds.push({
-          bankAccountId: bankId,
+          bankAccountId: bankInfo.id,
           amountPaisa: amt,
           method: leg.method,
           label: `Void Purchase V2 ${cleanId} (${leg.method})`,
         });
+        if (bankInfo.status === 'Inactive' && !inactiveBankIds.includes(bankInfo.id)) {
+          inactiveBankIds.push(bankInfo.id);
+        }
       }
     }
   }
@@ -3209,6 +3429,10 @@ export async function deleteOwnerPurchaseV2(
     if (isCashMethod(ec.method)) {
       extraCostCashPaisa += amt;
     } else if (typeof ec.bank_account_id === 'string' && ec.bank_account_id) {
+      const ecBankInfo = await resolveBankAccountInfo(auth.db, ec.bank_account_id, '', { allowInactive: true });
+      if (ecBankInfo.status === 'Inactive' && !inactiveBankIds.includes(ecBankInfo.id)) {
+        inactiveBankIds.push(ecBankInfo.id);
+      }
       bankRefunds.push({
         bankAccountId: ec.bank_account_id,
         amountPaisa: amt,
@@ -3372,6 +3596,24 @@ export async function deleteOwnerPurchaseV2(
     }
   }
 
+  if (hasAudit && inactiveBankIds.length > 0) {
+    const invAudId = nextOwnerRecordId('AUD-VPIBR-', nowMs + 2);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'purchases_v2', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+        WHERE ${auth.sql} AND ${voidGuard}
+      `).bind(
+        invAudId, cleanId, actorId,
+        `Void Purchase V2 ${cleanId} reversed leg(s) on inactive bank(s): ${inactiveBankIds.join(', ')}`,
+        JSON.stringify({ purchaseId: cleanId, inactiveBankIds }),
+        nowMs, ...auth.bindings, ...voidGuardBinds,
+      ),
+    );
+  }
+
   if (hasDeleteLog) {
     stmts.push(
       auth.db.prepare(`
@@ -3475,11 +3717,15 @@ export async function postOwnerSupplierPaymentV2(
     if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
-      if (leg.bankAccountId && !bankId) {
-        return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId, leg.accountLabel || leg.method, { allowInactive: false });
+      if (!bankInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Active bank/MFS account is required for non-cash supplier payments.',
+        };
       }
-      bankLegs.push({ ...leg, bankAccountId: bankId, amountPaisa: applied });
+      bankLegs.push({ ...leg, bankAccountId: bankInfo.id, amountPaisa: applied });
     }
   }
 
@@ -3766,7 +4012,8 @@ export async function voidOwnerSaleV2(
     saleExcessAdvancePaisa = Number(advRow?.paid_paisa || 0);
   }
   let cashPaidPaisa = 0;
-  const bankReversals = [];
+  const bankReversals: Array<{ bankAccountId: string; amountPaisa: number; method: string }> = [];
+  const inactiveBankIds: string[] = [];
   let remainingApplied = (Number(sale.paid_paisa) || 0) + saleExcessAdvancePaisa;
   for (const leg of legs) {
     if (remainingApplied <= 0) break;
@@ -3778,8 +4025,13 @@ export async function voidOwnerSaleV2(
     } else if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '');
-      if (bankId) bankReversals.push({ bankAccountId: bankId, amountPaisa: applied, method: leg.method });
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId || '', leg.accountLabel || leg.method || '', { allowInactive: true });
+      if (bankInfo.id) {
+        bankReversals.push({ bankAccountId: bankInfo.id, amountPaisa: applied, method: leg.method });
+        if (bankInfo.status === 'Inactive' && !inactiveBankIds.includes(bankInfo.id)) {
+          inactiveBankIds.push(bankInfo.id);
+        }
+      }
     }
   }
 
@@ -4077,6 +4329,24 @@ export async function voidOwnerSaleV2(
     );
   }
 
+  if (hasAudit && inactiveBankIds.length > 0) {
+    const invAudId = nextOwnerRecordId('AUD-VSIBR-', nowMs + 2);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'pos_v2', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+        WHERE ${auth.sql} AND ${voidGuard}
+      `).bind(
+        invAudId, cleanId, actorId,
+        `Void POS V2 Sale ${cleanId} reversed leg(s) on inactive bank(s): ${inactiveBankIds.join(', ')}`,
+        JSON.stringify({ invoiceId: cleanId, inactiveBankIds }),
+        nowMs, ...auth.bindings, ...voidGuardBinds,
+      ),
+    );
+  }
+
   if (hasDeleteLog) {
     stmts.push(
       auth.db.prepare(`
@@ -4200,7 +4470,8 @@ export async function deleteOwnerSupplierPaymentV2(
   let legs = [];
   try { legs = JSON.parse(String(existing.payments_json || '[]')); } catch { legs = []; }
   let cashPaidPaisa = 0;
-  const bankRefunds = [];
+  const bankRefunds: Array<{ bankAccountId: string; amountPaisa: number; method: string }> = [];
+  const inactiveBankIds: string[] = [];
   let remainingApplied = Number(existing.amount_paisa || 0);
   for (const leg of legs) {
     if (remainingApplied <= 0) break;
@@ -4210,8 +4481,13 @@ export async function deleteOwnerSupplierPaymentV2(
     if (isCashMethod(leg.method)) {
       cashPaidPaisa += applied;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId || existing.bank_account_id || '', leg.accountLabel || leg.method || '');
-      if (bankId) bankRefunds.push({ bankAccountId: bankId, amountPaisa: applied, method: leg.method });
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId || existing.bank_account_id || '', leg.accountLabel || leg.method || '', { allowInactive: true });
+      if (bankInfo.id) {
+        bankRefunds.push({ bankAccountId: bankInfo.id, amountPaisa: applied, method: leg.method });
+        if (bankInfo.status === 'Inactive' && !inactiveBankIds.includes(bankInfo.id)) {
+          inactiveBankIds.push(bankInfo.id);
+        }
+      }
     }
   }
 
@@ -4260,6 +4536,24 @@ export async function deleteOwnerSupplierPaymentV2(
         `).bind(br.amountPaisa, br.bankAccountId, ...auth.bindings, bankEntryId),
       );
     }
+  }
+
+  if (hasAudit && inactiveBankIds.length > 0) {
+    const invAudId = nextOwnerRecordId('AUD-VSPIBR-', nowMs + 2);
+    stmts.push(
+      auth.db.prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'purchases_v2', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+        WHERE ${auth.sql} AND ${voidGuard}
+      `).bind(
+        invAudId, cleanId, actorId,
+        `Void Supplier Payment V2 ${cleanId} reversed leg(s) on inactive bank(s): ${inactiveBankIds.join(', ')}`,
+        JSON.stringify({ paymentId: cleanId, inactiveBankIds }),
+        nowMs, ...auth.bindings, ...voidGuardBinds,
+      ),
+    );
   }
 
   if (hasDeleteLog) {

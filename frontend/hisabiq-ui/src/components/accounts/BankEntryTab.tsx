@@ -19,6 +19,8 @@ import {
   type BankAccountOption, type BankLedgerEntry
 } from '../../services/bankEntryApi';
 import { useUiCopy } from '../../i18n/useUiCopy';
+import { invalidateSherErpDomains } from '../../data/moneyAccountsStore';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 const today = () => businessToday();
 
@@ -139,6 +141,7 @@ export function BankEntryTab({ variant = 'accounts', initialAccountId }: { varia
     setSaving(true);
     try {
       await recordBankEntry(toBankEntryPayload(draft));
+      void invalidateSherErpDomains(['bank', 'cash', 'dashboard']);
       toast.success(text('Bank entry recorded','ব্যাংকের এন্ট্রি সংরক্ষণ হয়েছে'), {
         description: text('Check your bank ledger for the updated balance.','ব্যাংকের খাতায় নতুন জের মিলিয়ে নিন।')
       });
@@ -213,7 +216,7 @@ export function BankEntryTab({ variant = 'accounts', initialAccountId }: { varia
                   </div>
                 ))}
               </dl>
-              {!connected && <p className="text-[11px] text-ink-500">{text('Preview only; no transaction can be posted here.','এটি শুধু নমুনা, কোনো লেনদেন জমা হবে না।')}</p>}
+              {!connected && !isSherErpLiveModeActive() && <p className="text-[11px] text-ink-500">{text('Preview only; no transaction can be posted here.','এটি শুধু নমুনা, কোনো লেনদেন জমা হবে না।')}</p>}
               <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
                 <Button variant="outline" size="sm" onClick={() => setReview(false)}>{text('Edit','সংশোধন')}</Button>
                 <Button size="sm" disabled={!connected || saving} onClick={() => { void submitEntry(); }}>
@@ -343,7 +346,7 @@ export function BankEntryTab({ variant = 'accounts', initialAccountId }: { varia
                   <div className="flex justify-between gap-2"><span className="text-ink-500">{text('Cash change','ক্যাশ পরিবর্তন')}</span><strong>{impact.cashDelta < 0 ? '−' : '+'}{taka(Math.abs(impact.cashDelta))}</strong></div>
                 )}
               </div>
-              {!connected && <p className="mt-3 text-xs text-ink-500">{text('Preview only; no real bank entry can be posted.','শুধু নমুনা; আসল ব্যাংক এন্ট্রি করা যাবে না।')}</p>}
+              {!connected && !isSherErpLiveModeActive() && <p className="mt-3 text-xs text-ink-500">{text('Preview only; no real bank entry can be posted.','শুধু নমুনা; আসল ব্যাংক এন্ট্রি করা যাবে না।')}</p>}
               <Button className="mt-4 w-full" disabled={loading || saving || amount <= 0 || bouncedCheque || !accounts.length} onClick={reviewEntry}>
                 {text('Review bank entry','ব্যাংক এন্ট্রি যাচাই করুন')}
               </Button>
@@ -364,7 +367,7 @@ export function BankEntryTab({ variant = 'accounts', initialAccountId }: { varia
                 <div className="flex justify-between gap-3 py-2 text-[12px]"><span className="text-ink-500">{text('Entry category','এন্ট্রির ধরন')}</span><strong className="text-right">{meta.label}</strong></div>
               </div>
               <p className="mt-3 text-[11px] leading-relaxed text-ink-400">
-                {connected
+                {connected || isSherErpLiveModeActive()
                   ? text('Amounts are previews until Confirm & Record. Check bank ledger after posting.','নিশ্চিত করার আগে জের বদলাবে না।')
                   : text('These are sample account balances; no real ERP transaction is created.','নমুনা হিসাব দেখানো হচ্ছে; আসল লেনদেন হবে না।')}
               </p>

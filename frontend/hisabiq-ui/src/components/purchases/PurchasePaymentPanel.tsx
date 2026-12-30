@@ -1,5 +1,6 @@
 import {NumericInput} from '../NumericInput';
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { Button } from '../Button';
 import { AnimatedSegmentedSwitch } from '../layout/AnimatedSegmentedSwitch';
@@ -11,6 +12,17 @@ import { formatNumber, taka } from '../../utils/currency';
 import { AmountInWordsDisplay } from '../AmountInWordsDisplay';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { purchasePaymentMethodsForToggle } from '../../utils/purchaseWorkflowRules';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import {
+  CASH_DRAWER_ID,
+  evaluateMoneyOutflowGuard,
+  filterMoneyAccountsForMethod,
+  formatMoneyAccountOptionLabel,
+  getPaymentMethodAvailability,
+  resolveMoneyAccountById,
+  type MoneyPaymentMethod,
+} from '../../data/moneyAccountsStore';
 
 import {makePurchasePaymentRow,purchasePaymentAccounts,type PurchasePaymentMethod,type PurchasePaymentRow} from '../../utils/purchasePaymentMethods';
 export {makePurchasePaymentRow,purchasePaymentAccounts} from '../../utils/purchasePaymentMethods';
@@ -26,6 +38,7 @@ type Props = {
   hideDiscount?: boolean;
   enableChequeAdvance?: boolean;
   extraCostTotal?: number;
+  actorRole?: string;
   totals: Totals;
   itemCount: number;
   discount: string;
@@ -51,18 +64,53 @@ function Row({ label, value, muted = false }: { label: React.ReactNode; value: R
 export function PurchasePaymentPanel(props: Props) {
   const { totals, payments, discountMode } = props;
   const {text,word,showHelper}=useUiCopy();
+  const liveMode = isSherErpLiveModeActive();
+  const moneySnap = useMoneyAccounts();
+  const availability = React.useMemo(
+    () => getPaymentMethodAvailability(moneySnap.accounts),
+    [moneySnap.accounts],
+  );
   const availableMethods = purchasePaymentMethodsForToggle(props.enableChequeAdvance) as PurchasePaymentMethod[];
   const extraCostTotal = Math.max(0, Number(props.extraCostTotal) || 0);
+
+  const accountOptionsForMethod = React.useCallback((method: PurchasePaymentMethod) => {
+    if (method === 'Supplier Advance') {
+      return [{ value: 'Supplier advance balance', label: text('Supplier advance balance', 'সরবরাহকারীর অগ্রিম জমা'), accountId: undefined as string | undefined }];
+    }
+    if (!liveMode) {
+      return (purchasePaymentAccounts[method] ?? ['Default']).map((value) => ({
+        value,
+        label: value,
+        accountId: method === 'Cash' ? CASH_DRAWER_ID : undefined,
+      }));
+    }
+    const filterMethod: MoneyPaymentMethod = method === 'Cheque' ? 'Bank' : (method as MoneyPaymentMethod);
+    const list = filterMoneyAccountsForMethod(moneySnap.accounts, filterMethod);
+    return list.map((acc) => ({
+      value: acc.name,
+      label: formatMoneyAccountOptionLabel(acc, list),
+      accountId: acc.id,
+    }));
+  }, [liveMode, moneySnap.accounts, text]);
+
+  const isMethodEnabled = React.useCallback((method: PurchasePaymentMethod) => {
+    if (!liveMode || method === 'Supplier Advance') return true;
+    const key: MoneyPaymentMethod = method === 'Cheque' ? 'Bank' : (method as MoneyPaymentMethod);
+    return availability[key]?.enabled !== false;
+  }, [liveMode, availability]);
 
   const updatePayment = (id: string, patch: Partial<PurchasePaymentRow>) => {
     props.onPayments((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
   };
   const changeMethod = (id: string, method: PurchasePaymentMethod) => {
+    const first = accountOptionsForMethod(method)[0];
     props.onPayments((rows) => rows.map((row) => row.id === id ? {
       ...row,
       method,
-      account: purchasePaymentAccounts[method]?.[0] ?? '',
-      bankName: method === 'Cheque' ? (row.bankName || 'Dutch-Bangla Bank') : undefined,
+      account: first?.value ?? '',
+      bankAccountId: method === 'Cash' || method === 'Supplier Advance' ? undefined : first?.accountId,
+      depositAccountId: method === 'Cash' || method === 'Supplier Advance' ? undefined : first?.accountId,
+      bankName: method === 'Cheque' ? (row.bankName || '') : undefined,
       chequeNumber: method === 'Cheque' ? (row.chequeNumber ?? '') : undefined,
       chequeDate: method === 'Cheque' ? (row.chequeDate ?? '') : undefined,
     } : row));
@@ -104,14 +152,49 @@ export function PurchasePaymentPanel(props: Props) {
             const rowMethods = availableMethods.includes(payment.method)
               ? availableMethods
               : [...availableMethods, payment.method];
+            const accOptions = accountOptionsForMethod(payment.method);
+            const selectedAccount = payment.method === 'Supplier Advance'
+              ? undefined
+              : resolveMoneyAccountById(
+                  payment.bankAccountId || (payment.method === 'Cash' ? CASH_DRAWER_ID : undefined),
+                  moneySnap.accounts,
+                ) ?? (liveMode ? undefined : undefined);
+            const rowAmount = parseFloat(payment.amount) || 0;
+            const guard = liveMode && payment.method !== 'Supplier Advance' && payment.method !== 'Cheque'
+              ? evaluateMoneyOutflowGuard({
+                  account: selectedAccount,
+                  amount: rowAmount,
+                  actorRole: props.actorRole ?? 'owner',
+                })
+              : null;
+            const noLiveAccount = liveMode && payment.method !== 'Cash' && payment.method !== 'Supplier Advance' && accOptions.length === 0;
             return (
             <div key={payment.id} data-purchase-payment-row={payment.method} className="rounded-lg border border-border bg-ink-50/40 p-2">
               <div className="grid grid-cols-[118px_minmax(0,1fr)_28px] gap-1.5">
                 <FormSelect aria-label={text('Payment method ' + (index + 1),'পেমেন্টের মাধ্যম ' + (index + 1))} value={payment.method}
-                  options={rowMethods.map(method => ({ value: method, label: methodLabel(method) }))}
+                  options={rowMethods.map(method => {
+                    const enabled = isMethodEnabled(method);
+                    return {
+                      value: method,
+                      label: enabled ? methodLabel(method) : `${methodLabel(method)} (${text('No account', 'হিসাব নেই')})`,
+                      disabled: !enabled && method !== payment.method,
+                    };
+                  })}
                   onChange={(event) => changeMethod(payment.id, event.target.value as PurchasePaymentMethod)} />
-                <FormSelect aria-label={text('Payment account ' + (index + 1),'পেমেন্টের হিসাব ' + (index + 1))} value={payment.account} options={purchasePaymentAccounts[payment.method] ?? ['Default']}
-                  onChange={(event) => updatePayment(payment.id, { account: event.target.value })} />
+                <FormSelect aria-label={text('Payment account ' + (index + 1),'পেমেন্টের হিসাব ' + (index + 1))}
+                  value={payment.bankAccountId && accOptions.some((o) => o.accountId === payment.bankAccountId) ? payment.bankAccountId : payment.account}
+                  disabled={noLiveAccount}
+                  options={noLiveAccount
+                    ? [{ value: '', label: text('No active account', 'কোনো সক্রিয় হিসাব নেই') }]
+                    : accOptions.map((o) => ({ value: liveMode && o.accountId ? o.accountId : o.value, label: o.label }))}
+                  onChange={(event) => {
+                    const chosen = accOptions.find((o) => o.accountId === event.target.value || o.value === event.target.value);
+                    updatePayment(payment.id, {
+                      account: chosen?.value ?? event.target.value,
+                      bankAccountId: payment.method === 'Cash' || payment.method === 'Supplier Advance' ? undefined : chosen?.accountId,
+                      depositAccountId: payment.method === 'Cash' || payment.method === 'Supplier Advance' ? undefined : chosen?.accountId,
+                    });
+                  }} />
                 <button type="button" disabled={payments.length === 1}
                   onClick={() => props.onPayments((rows) => rows.filter((row) => row.id !== payment.id))}
                   className="flex size-9 items-center justify-center rounded-md text-helper hover:bg-danger-bg hover:text-danger disabled:opacity-30"
@@ -119,6 +202,20 @@ export function PurchasePaymentPanel(props: Props) {
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
+              {noLiveAccount && (
+                <p role="status" className="mt-1.5 text-[11px] text-ink-500">
+                  {text('No active account for this method. ', 'এই মাধ্যমের কোনো সক্রিয় হিসাব নেই। ')}
+                  <Link to="/app/finance" className="font-medium text-teal-700 underline-offset-2 hover:underline">
+                    {text('Add in Finance', 'ফাইন্যান্সে যোগ করুন')}
+                  </Link>
+                </p>
+              )}
+              {guard && guard.code !== 'OK' && guard.warning && (
+                <p role="alert" data-guard-code={guard.code} className="mt-1.5 flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{guard.warning}</span>
+                </p>
+              )}
               {payment.method === 'Cheque' && (
                 <div data-purchase-cheque-fields className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-3">
                   <Input

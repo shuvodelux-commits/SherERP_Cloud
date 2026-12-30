@@ -349,6 +349,7 @@ function pushBankBookStmts(
     now,
     guardSql,
     guardBinds,
+    auditInactiveReversal = false,
   }: {
     readonly bankId: string;
     readonly date: string;
@@ -362,6 +363,7 @@ function pushBankBookStmts(
     readonly now: number;
     readonly guardSql: string;
     readonly guardBinds: readonly unknown[];
+    readonly auditInactiveReversal?: boolean;
   },
 ): void {
   const bkeId = nextOwnerRecordId('BKE-', now);
@@ -399,6 +401,30 @@ function pushBankBookStmts(
     `)
       .bind(balDelta, bankId, ...auth.bindings, bkeId),
   );
+  if (auditInactiveReversal) {
+    stmts.push(
+      auth.db
+        .prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'delete_engine', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+          AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+      `)
+        .bind(
+          nextOwnerRecordId('AUD-DIBR-', now + 2),
+          refId,
+          actorId,
+          `${entryType} ${refId} reversed into inactive bank ${bankId}`,
+          JSON.stringify({ refId, bankAccountId: bankId, entryType }),
+          now,
+          ...auth.bindings,
+          bkeId,
+          bankId,
+        ),
+    );
+  }
 }
 
 function pushEditMoneyDiff(
@@ -1570,6 +1596,7 @@ export async function deleteOwnerRecord(
     const amt = Number(row.amount_paisa);
     const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
     const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const hasAudit = !isCash && row.bank_account_id ? await hasTable(auth.db, 'owner_audit_events') : false;
     if (isCash && requireCashSession && !hasCashBook) {
       const gateRow = await auth.db
         .prepare(`SELECT ${auth.sql} AS allowed`)
@@ -1634,6 +1661,7 @@ export async function deleteOwnerRecord(
             now,
             guardSql,
             guardBinds,
+            auditInactiveReversal: hasAudit,
           });
         }
         return list;
@@ -1708,6 +1736,7 @@ export async function deleteOwnerRecord(
     const amt = Number(row.amount_paisa);
     const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
     const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const hasAudit = !isCash && row.bank_account_id ? await hasTable(auth.db, 'owner_audit_events') : false;
     if (isCash && spec.cashDirection !== 'none' && requireCashSession && !hasCashBook) {
       const gateRow = await auth.db
         .prepare(`SELECT ${auth.sql} AS allowed`)
@@ -1779,6 +1808,7 @@ export async function deleteOwnerRecord(
               now,
               guardSql,
               guardBinds,
+              auditInactiveReversal: hasAudit,
             });
           }
         }
@@ -1820,6 +1850,7 @@ export async function deleteOwnerRecord(
     const isBank = row.payment_method === 'Bank' && cashAmt > 0;
     const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
     const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const hasAudit = isBank && row.bank_account_id ? await hasTable(auth.db, 'owner_audit_events') : false;
     if (isCash && requireCashSession && !hasCashBook) {
       const gateRow = await auth.db
         .prepare(`SELECT ${auth.sql} AS allowed`)
@@ -1888,6 +1919,7 @@ export async function deleteOwnerRecord(
             now,
             guardSql,
             guardBinds,
+            auditInactiveReversal: hasAudit,
           });
         }
         return list;
@@ -2185,6 +2217,8 @@ export async function deleteOwnerRecord(
       : { status: 'denied' };
   }
 
+  const hasAudit = isBank && row.bank_account_id ? await hasTable(auth.db, 'owner_audit_events') : false;
+
   const preConds: string[] = [
     `EXISTS(SELECT 1 FROM owner_vendor_ledger WHERE entry_id=? AND status='Active')`,
   ];
@@ -2285,6 +2319,7 @@ export async function deleteOwnerRecord(
           now,
           guardSql,
           guardBinds,
+          auditInactiveReversal: hasAudit,
         });
       }
 

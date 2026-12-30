@@ -9,7 +9,10 @@ import { Input } from '../Input';
 import { AppDatePicker } from '../AppDateRangePicker';
 import { AppSelect } from '../AppSelect';
 import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../finance/FinancePaymentSplitEditor';
-import { financeAccounts } from '../../data/financeAccounts';
+import type { FinanceAccount } from '../../data/financeAccounts';
+import { CASH_DRAWER_ID, type MoneyAccount } from '../../data/moneyAccountsStore';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import { businessToday } from '../../utils/dateRange';
 import { customerSettlementAsOf, supplierSettlementAsOf } from '../../utils/partySettlement';
 import type { PartySourceRecord, PartyPaymentPayload } from '../../types/partyLedger';
@@ -21,13 +24,15 @@ import {partyFinancialErrorText} from '../../i18n/partyFinancialCopy';
 
 type Props = { open:boolean; party:Party; relationship:'Customer'|'Supplier'; sources:readonly PartySourceRecord[];
   onClose:()=>void; onSubmit:(payload:PartyPaymentPayload)=>void | Promise<void> };
-const defaultCashAccountId=():string=>
-  financeAccounts.find(a=>a.status==='Active'&&(a.type==='Cash'||a.type==='Petty Cash'))?.id
-  ??financeAccounts.find(a=>a.status==='Active')?.id
-  ??'acc-cash';
-const initial=():FinancePaymentDraft[]=>[{id:'initial',method:'Cash',accountId:defaultCashAccountId(),amount:''}];
+const defaultCashAccountId=(accounts:readonly MoneyAccount[]):string=>
+  accounts.find(a=>a.status==='Active'&&(a.type==='Cash'||a.type==='Petty Cash'))?.id
+  ??accounts.find(a=>a.status==='Active')?.id
+  ??(isSherErpLiveModeActive()?CASH_DRAWER_ID:'acc-cash');
+const initial=(accounts:readonly MoneyAccount[]):FinancePaymentDraft[]=>[{id:'initial',method:'Cash',accountId:defaultCashAccountId(accounts),amount:''}];
 export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSubmit}:Props) {
   const {text,language,showHelper}=useUiCopy();
+  const moneySnap = useMoneyAccounts();
+  const liveAccounts = moneySnap.accounts as unknown as FinanceAccount[];
   const [date,setDate]=useState(businessToday());
   const [amount,setAmount]=useState('');
   const [discount,setDiscount]=useState('');
@@ -37,7 +42,7 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
   const [selectedBills,setSelectedBills]=useState<Record<string,string>>({});
   const [keepExcessAsAdvance,setKeepExcessAsAdvance]=useState(false);
   const [serverExcessAmount,setServerExcessAmount]=useState<number|null>(null);
-  const [splits,setSplits]=useState<FinancePaymentDraft[]>(initial);
+  const [splits,setSplits]=useState<FinancePaymentDraft[]>(()=>initial(moneySnap.accounts));
   const [review,setReview]=useState(false);
   const {error,setError,inputErrorProps,errorSummaryProps}=usePartyDialogError();
   const {
@@ -49,7 +54,7 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
   } = useActionFeedback();
   useEffect(()=>{if(open){setDate(businessToday());setAmount('');setDiscount('');setReason('');
     setInvoiceId('');setAllocationOpen(false);setSelectedBills({});setKeepExcessAsAdvance(false);setServerExcessAmount(null);
-    setSplits(initial());setReview(false);setError('');resetSubmitFeedback();}},[open,party.id,relationship,setError,resetSubmitFeedback]);
+    setSplits(initial(moneySnap.accounts));setReview(false);setError('');resetSubmitFeedback();}},[open,party.id,relationship,setError,resetSubmitFeedback]);
   let due=0,credit=0;
   try {
     const result=relationship==='Customer'
@@ -214,7 +219,7 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
           <Input {...inputErrorProps('reason')} aria-label={text("Payment reason","পেমেন্টের কারণ")} value={reason} onChange={event=>{setReason(event.target.value);setReview(false);}} placeholder={text("Required when discount is applied","ছাড় দিলে কারণ আবশ্যক")}/>
         </label>}
         <FinancePaymentSplitEditor amountInputProps={(row,index)=>({...inputErrorProps('splits',index),
-          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={financeAccounts} rows={splits} onChange={value=>{setSplits(value);setReview(false);}} totalAmount={net}/>
+          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={liveAccounts} rows={splits} onChange={value=>{setSplits(value);setReview(false);}} totalAmount={net}/>
         <AmountInWordsDisplay amount={net} />
         {review&&<div className="rounded-lg border border-teal-300 bg-teal-50 p-3 text-xs text-teal-800" role="status">
           <p className="font-semibold">{text('Review before recording','লেখার আগে হিসাব যাচাই করুন')}</p>
@@ -222,7 +227,7 @@ export function PartyPaymentDialog({open,party,relationship,sources,onClose,onSu
           <p>{text('Cash movement','টাকা আসা/যাওয়া')} {taka(net)} · {text('Settlement Discount','নিষ্পত্তি ছাড়')} {taka(rebate)} · {text('Due after','পরের বাকি')} {taka(Math.max(0,due-net-rebate))}</p>
           {excessAmount>0&&keepExcessAsAdvance&&<p className="font-medium text-teal-900">{text('Party Advance credited:','পার্টি অগ্রিম জমা:')} {taka(excessAmount)}</p>}
           <AmountInWordsDisplay amount={net} />
-          <p className="mt-1">{text('Confirm records one auditable preview source. No banking transaction will occur.','নিশ্চিত করলে নমুনা খাতায় একটি লেনদেন যোগ হবে। আসল ব্যাংকে টাকা সরবে না।')}</p>
+          {!isSherErpLiveModeActive() && <p className="mt-1">{text('Confirm records one auditable preview source. No banking transaction will occur.','নিশ্চিত করলে নমুনা খাতায় একটি লেনদেন যোগ হবে। আসল ব্যাংকে টাকা সরবে না।')}</p>}
         </div>}
         {error&&<p {...errorSummaryProps} role="alert" className="rounded-md bg-danger-bg p-2 text-xs text-danger">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2 [&>button]:max-w-full [&>button]:whitespace-normal">

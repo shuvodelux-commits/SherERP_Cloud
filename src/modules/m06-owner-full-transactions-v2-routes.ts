@@ -159,7 +159,7 @@ export function registerOwnerFullTransactionsV2Routes(
         return c.json({ success: false, code: 'duplicate-phone', match: res.match, message: res.message }, 409);
       }
       if (res.status === 'insufficient-stock' || res.status === 'conflict' || res.status === 'session-required') {
-        return c.json({ success: false, code: res.status, message: res.message }, 409);
+        return c.json({ success: false, code: res.code || res.status, message: res.message }, 409);
       }
       return unavailable(c, 'Could not complete V2 sale.');
     } catch {
@@ -479,7 +479,7 @@ export function registerOwnerFullTransactionsV2Routes(
       if (res.status === 'denied') return denied(c);
       if (res.status === 'not-found') return c.json({ success: false, message: res.message }, 404);
       if (res.status === 'insufficient-cash' || res.status === 'conflict' || res.status === 'session-required') {
-        return c.json({ success: false, message: res.message }, 409);
+        return c.json({ success: false, code: res.code || res.status, message: res.message }, 409);
       }
       return unavailable(c, 'Could not post supplier payment.');
     } catch {

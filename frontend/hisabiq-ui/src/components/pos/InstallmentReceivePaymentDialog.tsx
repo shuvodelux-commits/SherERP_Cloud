@@ -7,7 +7,10 @@ import {AppDatePicker} from '../AppDateRangePicker';
 import {AmountInWordsDisplay} from '../AmountInWordsDisplay';
 import {Dialog,DialogContent,DialogDescription,DialogFooter,DialogHeader,DialogTitle} from '../Dialog';
 import {FinancePaymentSplitEditor,type FinancePaymentDraft} from '../finance/FinancePaymentSplitEditor';
-import {financeAccounts} from '../../data/financeAccounts';
+import type {FinanceAccount} from '../../data/financeAccounts';
+import {CASH_DRAWER_ID} from '../../data/moneyAccountsStore';
+import {useMoneyAccounts} from '../common/MoneyAccountPicker';
+import {isSherErpLiveModeActive} from '../../integration/shererp-live-store';
 import {normalizeFinancePaymentSplits} from '../../utils/financePaymentDrafts';
 import {businessToday} from '../../utils/dateRange';
 import {taka} from '../../utils/currency';
@@ -21,10 +24,12 @@ import {recordInstallmentReceiptPreview,type PreviewInstallmentAgreement} from '
 type Props={open:boolean;agreement:PreviewInstallmentAgreement;receipts:readonly InstallmentPaymentPreviewEvent[];
  events?:readonly InstallmentLifecycleEvent[];
  onClose:()=>void;onRecorded:(receipt:InstallmentPaymentPreviewEvent)=>void};
-const initial=():FinancePaymentDraft[]=>[{id:'cash-1',method:'Cash',accountId:'acc-cash',amount:''}];
-/** Browser-preview collection, not a second financial/Party ledger. */
+const initial=():FinancePaymentDraft[]=>[{id:'cash-1',method:'Cash',accountId:isSherErpLiveModeActive()?CASH_DRAWER_ID:'acc-cash',amount:''}];
+/** Browser-preview or live installment collection. */
 export function InstallmentReceivePaymentDialog({open,agreement,receipts,events=[],onClose,onRecorded}:Props){
  const {text,language}=useUiCopy();
+ const moneySnap = useMoneyAccounts();
+ const liveAccounts = moneySnap.accounts as unknown as FinanceAccount[];
  const [date,setDate]=useState(businessToday());
  const [amount,setAmount]=useState('');
  const [splits,setSplits]=useState<FinancePaymentDraft[]>(initial);
@@ -54,9 +59,9 @@ export function InstallmentReceivePaymentDialog({open,agreement,receipts,events=
    if(parsed<=0)return [];
    try{return allocateOldestLifecycleInstallments(agreement,receipts,events,parsed,date);}catch{return [];}
  },[agreement,allocations,manual,parsed,receipts,events,date,summary.rows]);
- const actualSplits=useMemo(()=>normalizeFinancePaymentSplits(splits,financeAccounts,parsed/100).map(row=>({
+ const actualSplits=useMemo(()=>normalizeFinancePaymentSplits(splits,liveAccounts,parsed/100).map(row=>({
    method:row.method,accountId:row.accountId,amountPaisa:Math.round(row.amount*100)
- })),[splits,parsed]);
+ })),[splits,liveAccounts,parsed]);
  const hasAllSplits=actualSplits.length===splits.length;
  const validationInput={agreement,operationId:operation.current,date,amountPaisa:parsed,
    allocations:currentAllocation,splits:actualSplits};
@@ -99,7 +104,7 @@ export function InstallmentReceivePaymentDialog({open,agreement,receipts,events=
          {text('Receive installment payment','কিস্তির টাকা নিন')}
        </DialogTitle>
        <DialogDescription>
-         {agreement.customerName} · {agreement.invoiceReference} · {text('Preview only, no cash/bank/ledger posting.','শুধু প্রিভিউ; আসল ক্যাশ বা খাতায় জমা হবে না।')}
+         {agreement.customerName} · {agreement.invoiceReference}{!isSherErpLiveModeActive()?` · ${text('Preview only, no cash/bank/ledger posting.','শুধু প্রিভিউ; আসল ক্যাশ বা খাতায় জমা হবে না।')}`:''}
        </DialogDescription>
      </DialogHeader>
      <div className="space-y-3">
@@ -128,7 +133,7 @@ export function InstallmentReceivePaymentDialog({open,agreement,receipts,events=
            </div>
          </label>
        </div>
-       <FinancePaymentSplitEditor accounts={financeAccounts} rows={splits}
+       <FinancePaymentSplitEditor accounts={liveAccounts} rows={splits}
          onChange={value=>{setSplits(value);setReview(false);setError('');}} totalAmount={parsed/100}/>
        <details className="rounded-lg border border-border px-3 py-2.5" onToggle={event=>{
           const expanded=event.currentTarget.open;

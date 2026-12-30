@@ -53,6 +53,16 @@ import {
   type FinancePerson,
 } from '../data/financeAccounts.ts';
 import {
+  CASH_DRAWER_ID,
+  getMoneyAccountsSnapshot,
+  hydrateMoneyAccounts,
+  invalidateSherErpDomains,
+  registerSherErpDomainRefresher,
+  toD1MoneyAccountType,
+  type MoneyAccount,
+  type SherErpInvalidationDomain,
+} from '../data/moneyAccountsStore.ts';
+import {
   aging,
   daybook as financeDaybook,
   expenseBreakdown,
@@ -103,10 +113,12 @@ import {
   setSalesWriteHook,
 } from '../data/salesPreviewStore.ts';
 import {
+  getFinancePreviewSnapshot,
   hydrateFinanceStore,
   replaceFinancePreviewId,
   restoreFinancePreviewKey,
   setFinanceWriteHook,
+  updateFinancePreview,
 } from '../data/financePreviewStore.ts';
 import {
   hydrateExpenseStore,
@@ -825,6 +837,26 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
     const photoDataUrl = sanitizePartyPhotoDataUrl(asString(r.photoDataUrl ?? r.photo_data_url));
     hydratedPartyPhotosById.set(id, photoDataUrl);
+    const rawSourceIds = asRecord(r.sourceIds ?? r.source_ids) ?? {};
+    const sourceIds: Partial<Record<PartyRole, string>> = {};
+    for (const [k, v] of Object.entries(rawSourceIds)) {
+      const roleCap = (k.charAt(0).toUpperCase() + k.slice(1).toLowerCase()) as PartyRole;
+      const sval = asString(v);
+      if (VALID_ROLES.has(roleCap) && sval) sourceIds[roleCap] = sval;
+    }
+    const roleBalancesMap: Partial<Record<PartyRole, number>> = {};
+    if (Array.isArray(r.roleBalances)) {
+      for (const rb of r.roleBalances) {
+        const b = asRecord(rb);
+        if (!b) continue;
+        const roleRaw = asString(b.role);
+        const roleCap = (roleRaw.charAt(0).toUpperCase() + roleRaw.slice(1).toLowerCase()) as PartyRole;
+        if (!VALID_ROLES.has(roleCap)) continue;
+        const recTk = num(b.receivablePaisa ?? b.receivable_paisa, 0) / 100;
+        const payTk = num(b.payablePaisa ?? b.payable_paisa, 0) / 100;
+        roleBalancesMap[roleCap] = Math.round((recTk - payTk) * 100) / 100;
+      }
+    }
     mappedParties.push({
       id,
       name,
@@ -837,6 +869,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       avatarColor: pickColor(id + name),
       image: photoDataUrl || undefined,
       status: asString(r.status).toUpperCase() === 'INACTIVE' ? 'Inactive' : 'Active',
+      ...(Object.keys(sourceIds).length > 0 ? { sourceIds } : {}),
+      ...(Object.keys(roleBalancesMap).length > 0 ? { roleBalances: roleBalancesMap } : {}),
     });
   }
 
@@ -1262,47 +1296,27 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   replaceArray(seedExpenses, mappedExpenses);
   hydrateExpenseStore(mappedExpenses);
 
-  // 5. Finance, Bank Accounts & Cash Sessions
+  // 5. Finance, Bank Accounts & Cash Sessions (via unified reactive moneyAccountsStore)
   const cashBal = num(bundle.dashboard.cashBalance, 0);
-  const mappedAccounts: FinanceAccount[] = [
-    {
-      id: 'CASH_DRAWER',
-      name: 'Cash counter',
-      type: 'Cash',
-      balance: cashBal,
-      openingBalance: cashBal,
-      status: 'Active',
-      lastActivity: 'Live',
-    },
-  ];
-  let totalBank = 0;
-  for (const entry of bundle.bankAccounts) {
-    const r = asRecord(entry);
-    if (!r) continue;
-    const id = asString(r.bankAccountId ?? r.id);
-    const name = asString(r.accountName ?? r.name);
-    if (!id || !name) continue;
-    const rawType = asString(r.accountType ?? r.type).toLowerCase();
-    const type: FinanceAccount['type'] =
-      rawType.includes('mfs') || rawType.includes('bkash') || rawType.includes('nagad') || rawType.includes('mobile')
-        ? 'Mobile Banking'
-        : rawType.includes('cash')
-          ? 'Cash'
-          : 'Bank';
-    const balance = num(r.balance, 0);
-    totalBank += balance;
-    mappedAccounts.push({
-      id,
-      name,
-      type,
-      institution: asString(r.bankName) || undefined,
-      number: asString(r.accountNumber) || undefined,
-      balance,
-      openingBalance: balance,
-      status: asString(r.status).toUpperCase() === 'INACTIVE' ? 'Inactive' : 'Active',
-      lastActivity: 'Live',
-    });
-  }
+  const moneySnapshot = hydrateMoneyAccounts({
+    mode: liveModeActive ? 'shererp' : 'preview',
+    rawBankAccounts: bundle.bankAccounts,
+    cashDrawerBalance: cashBal,
+  });
+  const mappedAccounts: FinanceAccount[] = moneySnapshot.accounts.map((acc) => ({
+    id: acc.id,
+    name: acc.name,
+    type: acc.type as FinanceAccount['type'],
+    institution: acc.institution,
+    number: acc.number,
+    balance: acc.balance,
+    openingBalance: acc.openingBalance,
+    status: acc.status,
+    lastActivity: acc.lastActivity || 'Live',
+  }));
+  const totalBank = moneySnapshot.accounts
+    .filter((acc) => acc.id !== CASH_DRAWER_ID && acc.status === 'Active')
+    .reduce((sum, acc) => sum + (Number(acc.balance) || 0), 0);
 
   const finSummary = asRecord(bundle.finance.summary) ?? {};
   relationshipSummary.ownerCapital = num(finSummary.ownerCapital, 0);
@@ -2457,21 +2471,56 @@ function installWriteHooks(): void {
         note: command.payload.note || '',
       });
     } else if (command.type === 'record-payment') {
-      sendOwnerWrite('/api/owner/customers/receive-payment', {
-        partyId: command.payload.partyId,
-        amount: command.payload.amount,
-        date: command.payload.date,
-        payments: command.payload.payments,
-        note: command.payload.note,
-      });
+      const rec = command.payload as unknown as {
+        partyId: string;
+        relationship?: string;
+        amount: number;
+        date: string;
+        note?: string;
+        payments?: Array<{ method?: string; account?: string; accountId?: string; bankAccountId?: string; amount?: number }>;
+      };
+      const targetParty = nextState.parties.find(p => p.id === rec.partyId);
+      const isSupplierOnly =
+        rec.relationship === 'Supplier' ||
+        (!rec.relationship && targetParty?.roles.includes('Supplier') && !targetParty?.roles.includes('Customer'));
+      const sourceId = isSupplierOnly
+        ? (targetParty?.sourceIds?.Supplier || rec.partyId)
+        : (targetParty?.sourceIds?.Customer || rec.partyId);
+      const paymentsWithBankId = (rec.payments || []).map((pm) => ({
+        ...pm,
+        ...(pm.bankAccountId || pm.accountId ? { bankAccountId: pm.bankAccountId || pm.accountId } : {}),
+      }));
+      if (isSupplierOnly) {
+        sendOwnerWrite('/api/owner/parties/supplier-payments/split', {
+          operationId: crypto.randomUUID(),
+          supplierId: sourceId,
+          partyId: rec.partyId,
+          amount: rec.amount,
+          date: rec.date,
+          payments: paymentsWithBankId,
+          note: rec.note,
+        });
+      } else {
+        sendOwnerWrite('/api/owner/customers/receive-payment', {
+          customerId: sourceId,
+          partyId: rec.partyId,
+          amount: rec.amount,
+          date: rec.date,
+          payments: paymentsWithBankId,
+          note: rec.note,
+        });
+      }
     } else if (command.type === 'refund-credit') {
-      const p = command.payload;
+      const p = command.payload as unknown as { partyId: string; relationship?: string; amount: number; method: string; account?: string; accountId?: string; bankAccountId?: string; date: string; note?: string };
+      const targetParty = nextState.parties.find(x => x.id === p.partyId);
+      const customerSourceId = targetParty?.sourceIds?.Customer || p.partyId;
       sendOwnerWrite('/api/owner/customers/refund-advance', {
-        customerId: p.partyId,
+        customerId: customerSourceId,
         partyId: p.partyId,
         amount: p.amount,
         method: p.method,
         account: p.account || '',
+        ...(p.bankAccountId || p.accountId ? { bankAccountId: p.bankAccountId || p.accountId } : {}),
         date: p.date,
         note: p.note || '',
       });
@@ -2548,6 +2597,8 @@ function installWriteHooks(): void {
     } else if (key === 'returns' && snap.returns.length > prev.returns.length) {
       const added = snap.returns.find(r => !prev.returns.some(p => p.id === r.id));
       if (added) {
+        const retRec = added as { refundAccountId?: string; bankAccountId?: string };
+        const bankAccountId = retRec.refundAccountId || retRec.bankAccountId || '';
         sendOwnerWrite('/api/owner/returns/batch', {
           returnId: added.id,
           date: added.transactionDate || toIso(added.date),
@@ -2558,6 +2609,7 @@ function installWriteHooks(): void {
           settlement: added.settlement,
           refundMethod: added.refundMethod,
           refundAccount: added.refundAccount,
+          ...(bankAccountId ? { bankAccountId } : {}),
         });
       }
     }
@@ -2705,7 +2757,7 @@ function installWriteHooks(): void {
           const payload = {
             accountName: added.name,
             bankName: added.institution || added.name,
-            accountType: added.type,
+            accountType: toD1MoneyAccountType(added.type),
             accountNumber: added.number || '',
             openingBalance: added.openingBalance,
           };
@@ -2718,6 +2770,7 @@ function installWriteHooks(): void {
               }
               const realId = asString(res.data?.id ?? res.data?.accountId);
               if (realId && realId !== added.id) replaceFinancePreviewId('accounts', added.id, realId);
+              syncMoneyStoreFromFinancePreview();
             });
           } else {
             sendOwnerWrite('/api/owner/bank/accounts', payload, false, rollback);
@@ -2732,19 +2785,51 @@ function installWriteHooks(): void {
         if (changed) {
           const old = prevById.get(changed.id);
           if (old && old.status !== changed.status) {
-            sendOwnerWrite('/api/owner/bank/accounts/status', {
-              bankAccountId: changed.id,
-              status: changed.status,
-            }, false, rollback);
+            if (liveModeActive && activeIsOnline()) {
+              void sendOwnerJsonRequest('/api/owner/bank/accounts/status', {
+                bankAccountId: changed.id,
+                status: changed.status,
+              }).then(res => {
+                if (!res.ok) {
+                  rollback();
+                  writeErrorHandler?.('/api/owner/bank/accounts/status', res.message || `Could not update account status (${res.status})`, res.status);
+                  return;
+                }
+                syncMoneyStoreFromFinancePreview();
+              });
+            } else {
+              sendOwnerWrite('/api/owner/bank/accounts/status', {
+                bankAccountId: changed.id,
+                status: changed.status,
+              }, false, rollback);
+            }
           } else {
-            sendOwnerWrite('/api/owner/bank/accounts/update', {
-              bankAccountId: changed.id,
-              payload: {
-                accountName: changed.name,
-                bankName: changed.institution || '',
-                accountNumber: changed.number || '',
-              },
-            }, false, rollback);
+            if (liveModeActive && activeIsOnline()) {
+              void sendOwnerJsonRequest('/api/owner/bank/accounts/update', {
+                bankAccountId: changed.id,
+                payload: {
+                  accountName: changed.name,
+                  bankName: changed.institution || '',
+                  accountNumber: changed.number || '',
+                },
+              }).then(res => {
+                if (!res.ok) {
+                  rollback();
+                  writeErrorHandler?.('/api/owner/bank/accounts/update', res.message || `Could not update account (${res.status})`, res.status);
+                  return;
+                }
+                syncMoneyStoreFromFinancePreview();
+              });
+            } else {
+              sendOwnerWrite('/api/owner/bank/accounts/update', {
+                bankAccountId: changed.id,
+                payload: {
+                  accountName: changed.name,
+                  bankName: changed.institution || '',
+                  accountNumber: changed.number || '',
+                },
+              }, false, rollback);
+            }
           }
         }
       }
@@ -3212,6 +3297,8 @@ export type SherErpPosSalePayload = {
   due: number;
   method: string;
   keepExcessAsAdvance?: boolean;
+  returnCashChangeFromNonCash?: boolean;
+  allowCashOverdraft?: boolean;
   requireCustomerForDue?: boolean;
   allowDuplicatePhone?: boolean;
   reason?: string;
@@ -3227,7 +3314,14 @@ export type SherErpPosSalePayload = {
     deliveryAddress?: string;
     invoiceNote?: string;
   };
-  payments?: Array<{ method: string; account?: string; amount: number }>;
+  payments?: Array<{
+    method: string;
+    account?: string;
+    accountId?: string;
+    bankAccountId?: string;
+    depositAccountId?: string;
+    amount: number;
+  }>;
   lines: Array<{
     productId: string;
     name: string;
@@ -3307,6 +3401,14 @@ function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOff
     sale.keepExcessAsAdvance === true && typeof sale.tendered === 'number' && Number.isFinite(sale.tendered)
       ? sale.tendered
       : sale.paid;
+  const normalizedPayments = (sale.payments || []).map((p) => {
+    const explicitBankId = p.bankAccountId || p.accountId || '';
+    return {
+      ...p,
+      ...(explicitBankId ? { bankAccountId: explicitBankId } : {}),
+      ...(p.depositAccountId ? { depositAccountId: p.depositAccountId } : {}),
+    };
+  });
   return {
     operationId: crypto.randomUUID(),
     offlineInvoiceNumber: isOffline ? sale.invoice : undefined,
@@ -3323,11 +3425,13 @@ function buildPosSaleApiBody(sale: SherErpPosSalePayload, isoDate: string, isOff
     paid: effectivePaid,
     due: sale.due,
     ...(sale.keepExcessAsAdvance === true ? { keepExcessAsAdvance: true } : {}),
+    ...(sale.returnCashChangeFromNonCash === true ? { returnCashChangeFromNonCash: true } : {}),
+    ...(sale.allowCashOverdraft === true ? { allowCashOverdraft: true } : {}),
     ...(sale.requireCustomerForDue === true ? { requireCustomerForDue: true } : {}),
     ...(sale.allowDuplicatePhone === true ? { allowDuplicatePhone: true } : {}),
     ...(sale.delivery ? { delivery: sale.delivery } : {}),
     paymentMethod: sale.method,
-    payments: sale.payments || [],
+    payments: normalizedPayments,
     items: sale.lines.map(l => ({
       productId: l.productId,
       name: l.name,
@@ -3565,7 +3669,8 @@ export interface SherErpApiResult<T = Record<string, unknown>> {
 
 async function sendOwnerJsonRequest<T = Record<string, unknown>>(
   endpoint: string,
-  payload: Record<string, unknown>,
+  payload: Record<string, unknown> = {},
+  method: 'POST' | 'GET' = 'POST',
 ): Promise<SherErpApiResult<T>> {
   if (!liveModeActive) return { ok: false, status: 0, message: 'Live mode is not active.' };
   const fetchImpl = activeFetchImpl ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null);
@@ -3574,10 +3679,10 @@ async function sendOwnerJsonRequest<T = Record<string, unknown>>(
   }
   try {
     const res = await fetchImpl(endpoint, {
-      method: 'POST',
+      method,
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(payload),
+      headers: method === 'GET' ? { Accept: 'application/json' } : { 'Content-Type': 'application/json', Accept: 'application/json' },
+      ...(method === 'GET' ? {} : { body: JSON.stringify(payload) }),
     });
     const body = asRecord(await res.json().catch(() => null)) ?? {};
     const ok = res.ok && body.success !== false;
@@ -4350,19 +4455,29 @@ export function fetchSherErpCashReconciliationRows(): Promise<SherErpApiResult<u
   return sendOwnerJsonRequest('/api/owner/cash-reconciliation/rows', {});
 }
 
+function normalizeCashReconPhase(phase: 'Opening' | 'Closing' | 'opening' | 'closing'): 'Opening' | 'Closing' {
+  return String(phase).toLowerCase() === 'opening' ? 'Opening' : 'Closing';
+}
+
 export function fetchSherErpCashReconciliationCandidates(payload: {
   sessionId: string;
-  phase: 'opening' | 'closing';
+  phase: 'Opening' | 'Closing' | 'opening' | 'closing';
 }): Promise<SherErpApiResult<unknown>> {
-  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/candidates', payload);
+  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/candidates', {
+    ...payload,
+    phase: normalizeCashReconPhase(payload.phase),
+  });
 }
 
 export function saveSherErpCashReconciliationExplanation(payload: {
   sessionId: string;
-  phase: 'opening' | 'closing';
+  phase: 'Opening' | 'Closing' | 'opening' | 'closing';
   entryIds: string[];
 }): Promise<SherErpApiResult<{ sessionId: string; phase: string }>> {
-  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/explain', payload);
+  return sendOwnerJsonRequest('/api/owner/cash-reconciliation/explain', {
+    ...payload,
+    phase: normalizeCashReconPhase(payload.phase),
+  });
 }
 
 // --- Tier 2: Expense Categories & Payees CRUD ---
@@ -4415,6 +4530,7 @@ export function refundSherErpCustomerAdvance(payload: {
   amount: number;
   method: string;
   account?: string;
+  bankAccountId?: string;
   date?: string;
   note?: string;
 }): Promise<SherErpApiResult<{ entryId: string; amount: number }>> {
@@ -4684,18 +4800,38 @@ export function persistSherErpStockAdjustment(payload: {
 }
 
 function buildExpenseApiBody(expense: Expense, reason = ''): Record<string, unknown> {
-  const firstPayment = expense.payments?.[0];
+  const moneySnapshot = getMoneyAccountsSnapshot();
+  const liveAccounts = moneySnapshot.accounts;
+  const rawPayments = Array.isArray(expense.payments) && expense.payments.length > 0
+    ? expense.payments
+    : [];
+  const firstPayment = rawPayments[0];
   const isCash = (firstPayment?.method ?? expense.method) === 'Cash';
+  const normalizedPayments = rawPayments.map((p) => {
+    const method = p.method || expense.method || 'Cash';
+    const isLegCash = method === 'Cash';
+    const explicitId = String((p as { accountId?: string; bankAccountId?: string }).bankAccountId || (p as { accountId?: string }).accountId || '').trim();
+    const label = String(p.account ?? '').trim();
+    if (isLegCash) {
+      return { method: 'Cash', account: CASH_DRAWER_ID, amount: p.amount };
+    }
+    const matched = liveAccounts.find(a =>
+      a.id !== 'acc-cash' && a.id !== CASH_DRAWER_ID && a.status !== 'Inactive' && (
+        (explicitId && a.id === explicitId) ||
+        (!explicitId && label && (a.id === label || a.name.toLowerCase() === label.toLowerCase()))
+      ),
+    );
+    return {
+      method,
+      account: label || matched?.name || '',
+      ...(matched ? { bankAccountId: matched.id } : (explicitId ? { bankAccountId: explicitId } : {})),
+      amount: p.amount,
+    };
+  });
   let bankAccountId = '';
   if (!isCash) {
-    const candidate = String(firstPayment?.account ?? '').trim();
-    const matched = financeAccounts.find(a =>
-      a.id !== 'acc-cash' && a.id !== 'CASH_DRAWER' && a.status !== 'Inactive' && (
-        a.id === candidate ||
-        (candidate && a.name.toLowerCase() === candidate.toLowerCase())
-      ),
-    ) ?? financeAccounts.find(a => a.id !== 'acc-cash' && a.id !== 'CASH_DRAWER' && a.status !== 'Inactive');
-    if (matched) bankAccountId = matched.id;
+    const firstNorm = normalizedPayments[0] as { bankAccountId?: string } | undefined;
+    bankAccountId = firstNorm?.bankAccountId || '';
   }
   return {
     date: expense.transactionDate || toIso(expense.date),
@@ -4705,8 +4841,9 @@ function buildExpenseApiBody(expense: Expense, reason = ''): Record<string, unkn
     payeeName: expense.payee,
     amount: expense.amount,
     paid: expense.paid,
-    paymentMethod: isCash ? 'Cash' : 'Bank',
+    paymentMethod: isCash ? 'Cash' : (firstPayment?.method ?? expense.method ?? 'Bank'),
     ...(bankAccountId ? { bankAccountId } : {}),
+    payments: normalizedPayments,
     notes: expense.note || reason,
   };
 }
@@ -5460,3 +5597,168 @@ export function postSherErpPartyAdjustment(partyId: string, payload: Record<stri
 export function voidSherErpPartyAdjustment(partyId: string, adjustmentId: string, reason: string): Promise<SherErpApiResult<Record<string, unknown>>> {
   return sendOwnerJsonRequest(`/api/owner/parties/${encodeURIComponent(partyId)}/adjustments/void`, { adjustmentId, reason });
 }
+
+// --- Wave 1: Server-First Bank/MFS Account CRUD & Unified Cash<->Bank / Bank<->Bank Transfers ---
+
+function syncFinanceAccountsFromMoneyStore(): void {
+  const snap = getMoneyAccountsSnapshot();
+  const mapped: FinanceAccount[] = snap.accounts.map((acc: MoneyAccount) => ({
+    id: acc.id,
+    name: acc.name,
+    type: acc.type as FinanceAccount['type'],
+    institution: acc.institution,
+    number: acc.number,
+    balance: acc.balance,
+    openingBalance: acc.openingBalance,
+    status: acc.status,
+    lastActivity: acc.lastActivity || 'Live',
+  }));
+  replaceArray(financeAccounts, mapped);
+  withSuppressedLiveWriteHooks(() => {
+    updateFinancePreview('accounts', () => mapped);
+  });
+}
+
+function syncMoneyStoreFromFinancePreview(): void {
+  const currentAccounts = getFinancePreviewSnapshot().accounts;
+  const cashBal = getMoneyAccountsSnapshot().accounts.find((a) => a.id === CASH_DRAWER_ID)?.balance ?? 0;
+  hydrateMoneyAccounts({
+    mode: liveModeActive ? 'shererp' : 'preview',
+    rawBankAccounts: currentAccounts
+      .filter((a) => a.id !== CASH_DRAWER_ID && a.id !== 'acc-cash')
+      .map((a) => ({
+        account_id: a.id,
+        account_name: a.name,
+        account_type: toD1MoneyAccountType(a.type),
+        bank_name: a.institution || '',
+        account_number: a.number || '',
+        opening_balance: a.openingBalance,
+        current_balance: a.balance,
+        status: a.status,
+        last_activity: a.lastActivity || 'Live',
+      })),
+    cashDrawerBalance: cashBal,
+  });
+}
+
+let bankDomainRefresherRegistered = false;
+function ensureBankDomainRefresherRegistered(): void {
+  if (bankDomainRefresherRegistered) return;
+  bankDomainRefresherRegistered = true;
+  registerSherErpDomainRefresher(async (domains: readonly SherErpInvalidationDomain[]) => {
+    const needBank = domains.includes('bank');
+    const needCash = domains.includes('cash');
+    if (needBank && activeIsOnline()) {
+      const bankRes = await sendOwnerJsonRequest<unknown[] | { accounts?: unknown[] }>('/api/owner/bank/accounts', {}, 'GET');
+      const rawList = Array.isArray(bankRes.data)
+        ? bankRes.data
+        : bankRes.data && typeof bankRes.data === 'object' && Array.isArray((bankRes.data as { accounts?: unknown[] }).accounts)
+          ? (bankRes.data as { accounts: unknown[] }).accounts
+          : null;
+      if (bankRes.ok && rawList) {
+        const currentCash = getMoneyAccountsSnapshot().accounts.find((a) => a.id === CASH_DRAWER_ID)?.balance ?? 0;
+        hydrateMoneyAccounts({
+          mode: liveModeActive ? 'shererp' : 'preview',
+          rawBankAccounts: rawList,
+          cashDrawerBalance: currentCash,
+        });
+        syncFinanceAccountsFromMoneyStore();
+      }
+    }
+    if (needCash && activeIsOnline()) {
+      await fetchSherErpCashReconciliationRows().catch(() => undefined);
+    }
+  });
+}
+ensureBankDomainRefresherRegistered();
+
+export async function persistSherErpBankAccountCreate(payload: {
+  accountName: string;
+  bankName?: string;
+  accountType: string;
+  accountNumber?: string;
+  openingBalance?: number;
+  notes?: string;
+}): Promise<SherErpApiResult<{ id?: string; bankAccountId?: string; accountName?: string }>> {
+  const res = await sendOwnerJsonRequest<{ id?: string; bankAccountId?: string; accountName?: string }>(
+    '/api/owner/bank/accounts',
+    {
+      ...payload,
+      accountType: toD1MoneyAccountType(payload.accountType),
+      openingBalance: Number(payload.openingBalance ?? 0) || 0,
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'dashboard']);
+  }
+  return res;
+}
+
+export async function persistSherErpBankAccountUpdate(payload: {
+  bankAccountId: string;
+  accountName?: string;
+  bankName?: string;
+  accountType?: string;
+  accountNumber?: string;
+  notes?: string;
+}): Promise<SherErpApiResult<{ id?: string; bankAccountId?: string }>> {
+  const res = await sendOwnerJsonRequest<{ id?: string; bankAccountId?: string }>(
+    '/api/owner/bank/accounts/update',
+    {
+      bankAccountId: payload.bankAccountId,
+      payload: {
+        ...(payload.accountName !== undefined ? { accountName: payload.accountName } : {}),
+        ...(payload.bankName !== undefined ? { bankName: payload.bankName } : {}),
+        ...(payload.accountType ? { accountType: toD1MoneyAccountType(payload.accountType) } : {}),
+        ...(payload.accountNumber !== undefined ? { accountNumber: payload.accountNumber } : {}),
+        ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
+      },
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'dashboard']);
+  }
+  return res;
+}
+
+export async function persistSherErpBankAccountStatus(payload: {
+  bankAccountId: string;
+  status: 'Active' | 'Inactive';
+}): Promise<SherErpApiResult<{ id?: string; bankAccountId?: string; status?: string }>> {
+  const res = await sendOwnerJsonRequest<{ id?: string; bankAccountId?: string; status?: string }>(
+    '/api/owner/bank/accounts/status',
+    payload,
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'dashboard']);
+  }
+  return res;
+}
+
+export async function persistSherErpBankTransfer(payload: {
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  chargeAmount?: number;
+  date?: string;
+  backdateReason?: string;
+  reference?: string;
+  notes?: string;
+  operationId?: string;
+  allowCashOverdraft?: boolean;
+  overrideLockDate?: boolean;
+  overrideReason?: string;
+}): Promise<SherErpApiResult<{ transferId?: string; direction?: string }>> {
+  const res = await sendOwnerJsonRequest<{ transferId?: string; direction?: string }>(
+    '/api/owner/bank/transfers',
+    {
+      operationId: payload.operationId || crypto.randomUUID(),
+      ...payload,
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'dashboard']);
+  }
+  return res;
+}
+

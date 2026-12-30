@@ -2,6 +2,7 @@ import {NumericInput} from '../NumericInput';
 import {posMoney} from '../../utils/posCheckoutValidation';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, ArrowLeft, ChevronDown, FileClock, Plus, Trash2 } from 'lucide-react';
 import { sababDuration, sababEase } from '../../motion/sababMotion';
@@ -11,6 +12,14 @@ import type { ActionFeedbackState } from '../../hooks/useActionFeedback';
 import { FormSelect } from '../FormSelect';
 import { Input } from '../Input';
 import { CustomerPicker } from './CustomerPicker';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import {
+  CASH_DRAWER_ID,
+  filterMoneyAccountsForMethod,
+  formatMoneyAccountOptionLabel,
+  getPaymentMethodAvailability,
+  type MoneyPaymentMethod,
+} from '../../data/moneyAccountsStore';
 import type {
   DiscountMode,
   PosCustomerDetails,
@@ -112,6 +121,35 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   const { language, text, word, showHelper } = useUiCopy();
   const reducedMotion = useReducedMotion();
   const { state: businessSettings } = useTenantSettings();
+  const liveMode = isSherErpLiveModeActive();
+  const moneySnap = useMoneyAccounts();
+  const methodAvailability = React.useMemo(
+    () => getPaymentMethodAvailability(moneySnap.accounts),
+    [moneySnap.accounts],
+  );
+  const liveOptionsForMethod = React.useCallback((method: PosPaymentMethod) => {
+    if (method === 'Customer Credit') {
+      return [{ value: 'Customer credit', label: text('Customer credit', 'ক্রেতার অগ্রিম জমা'), accountId: undefined as string | undefined }];
+    }
+    const candidates = filterMoneyAccountsForMethod(moneySnap.accounts, method as MoneyPaymentMethod);
+    return candidates.map((account) => ({
+      value: account.name,
+      label: formatMoneyAccountOptionLabel(account, candidates),
+      accountId: account.id,
+    }));
+  }, [moneySnap.accounts, text]);
+  const optionsForMethod = React.useCallback((method: PosPaymentMethod) => {
+    if (liveMode) return liveOptionsForMethod(method);
+    return posPaymentAccountsByMethod[method].map((value) => ({
+      value,
+      label: value === 'Cash counter' ? text('Cash counter', 'ক্যাশ কাউন্টার') : value === 'Customer credit' ? text('Customer credit', 'ক্রেতার অগ্রিম জমা') : value,
+      accountId: method === 'Cash' ? CASH_DRAWER_ID : undefined,
+    }));
+  }, [liveMode, liveOptionsForMethod, text]);
+  const isMethodEnabled = React.useCallback((method: PosPaymentMethod) => {
+    if (!liveMode || method === 'Customer Credit') return true;
+    return methodAvailability[method as MoneyPaymentMethod]?.enabled !== false;
+  }, [liveMode, methodAvailability]);
   const salesFields = businessSettings.sections.sales;
   const showInstallmentUi = shouldShowPosInstallments(salesFields.enableInstallments);
   const showLocalDeliveryUi = salesFields.enableLocalDelivery === true && Boolean(props.localDelivery && props.onLocalDelivery);
@@ -142,17 +180,26 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   };
 
   const changeMethod = (id: string, method: PosPaymentMethod) => {
+    const first = optionsForMethod(method)[0];
     props.onPayments((rows) => rows.map((row) => row.id === id ? {
       ...row,
       method,
-      account: posPaymentAccountsByMethod[method][0]
+      account: first?.value ?? '',
+      accountId: first?.accountId,
+      depositAccountId: method === 'Cash' || method === 'Customer Credit' ? undefined : first?.accountId,
     } : row));
   };
 
   const setSinglePayment = (amount: number, method: PosPaymentMethod = payments[0]?.method ?? 'Cash') => {
+    const first = optionsForMethod(method)[0];
+    const preserveCurrent = payments[0]?.method === method && Boolean(payments[0]?.account);
     props.onPayments([{
       ...makePosPaymentRow(0, method),
-      account: payments[0]?.method === method ? payments[0].account : posPaymentAccountsByMethod[method][0],
+      account: preserveCurrent ? payments[0].account : (first?.value ?? ''),
+      accountId: preserveCurrent ? payments[0].accountId : first?.accountId,
+      depositAccountId: method === 'Cash' || method === 'Customer Credit'
+        ? undefined
+        : (preserveCurrent ? payments[0].depositAccountId : first?.accountId),
       amount: String(amount)
     }]);
   };
@@ -521,21 +568,45 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
         </div>
 
         <div className="space-y-1.5">
-          {payments.map((payment, index) => (
+          {payments.map((payment, index) => {
+            const accOptions = optionsForMethod(payment.method);
+            const noLiveAccount = liveMode && payment.method !== 'Cash' && payment.method !== 'Customer Credit' && accOptions.length === 0;
+            return (
             <div key={payment.id} className="rounded-lg border border-border bg-ink-50/40 p-1.5">
               <div data-pos-payment-row="" className="grid grid-cols-[92px_minmax(0,1fr)_36px] gap-1.5">
                 <FormSelect
                   aria-label={text(`Payment method ${index+1}`,`পেমেন্টের মাধ্যম ${index+1}`)}
                   value={payment.method}
                   onChange={(event) => changeMethod(payment.id, event.target.value as PosPaymentMethod)}
-                  options={methods.map(method => ({ value: method, label: text(method, method === "Cash" ? "ক্যাশ" : method === "Bank" ? "ব্যাংক" : method === "Card" ? "কার্ড" : method === "Customer Credit" ? "ক্রেতার অগ্রিম জমা" : method) }))}
+                  options={methods.map(method => {
+                    const enabled = isMethodEnabled(method);
+                    const baseLabel = text(method, method === "Cash" ? "ক্যাশ" : method === "Bank" ? "ব্যাংক" : method === "Card" ? "কার্ড" : method === "Customer Credit" ? "ক্রেতার অগ্রিম জমা" : method);
+                    return {
+                      value: method,
+                      label: enabled ? baseLabel : `${baseLabel} (${text('No account', 'হিসাব নেই')})`,
+                      disabled: !enabled && method !== payment.method,
+                    };
+                  })}
                 />
                 <FormSelect
                   data-pos-payment-account=""
                   aria-label={text(`Payment account ${index+1}`,`পেমেন্টের হিসাব ${index+1}`)}
-                  value={payment.account}
-                  onChange={(event) => updatePayment(payment.id, { account: event.target.value })}
-                  options={posPaymentAccountsByMethod[payment.method].map(value=>({value,label:value==='Cash counter'?text('Cash counter','ক্যাশ কাউন্টার'):value==='Customer credit'?text('Customer credit','ক্রেতার অগ্রিম জমা'):value}))}
+                  disabled={noLiveAccount}
+                  value={payment.accountId && accOptions.some((o) => o.accountId === payment.accountId) ? payment.accountId : payment.account}
+                  onChange={(event) => {
+                    const chosen = accOptions.find((o) => o.accountId === event.target.value || o.value === event.target.value);
+                    updatePayment(payment.id, {
+                      account: chosen?.value ?? event.target.value,
+                      accountId: chosen?.accountId,
+                      depositAccountId: payment.method === 'Cash' || payment.method === 'Customer Credit' ? undefined : chosen?.accountId,
+                    });
+                  }}
+                  options={noLiveAccount
+                    ? [{ value: '', label: text('No active account', 'কোনো সক্রিয় হিসাব নেই') }]
+                    : accOptions.map((opt) => ({
+                        value: liveMode && opt.accountId ? opt.accountId : opt.value,
+                        label: opt.label,
+                      }))}
                 />
                 <button
                   type="button"
@@ -547,6 +618,14 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
+              {noLiveAccount && (
+                <p role="status" className="mt-1 text-[11px] text-ink-500">
+                  {text('No active account found for this method. ', 'এই মাধ্যমের কোনো সক্রিয় হিসাব নেই। ')}
+                  <Link to="/app/finance" className="font-medium text-teal-700 underline-offset-2 hover:underline">
+                    {text('Add in Finance', 'ফাইন্যান্সে যোগ করুন')}
+                  </Link>
+                </p>
+              )}
               <div className="mt-1.5 flex items-center gap-1.5">
                 <div className="relative min-w-0 flex-1">
                   <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-ink-400">৳</span>
@@ -569,7 +648,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                 </button>
               </div>
             </div>
-          ))}
+          );})}
         </div>
 
         <div className="flex flex-wrap gap-1">
