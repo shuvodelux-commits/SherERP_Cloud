@@ -1,4 +1,4 @@
-import { ExternalLink, FileText, ReceiptText } from 'lucide-react';
+import { ExternalLink, FileText, Printer, ReceiptText } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
 import { PartyLedgerSourceBadge } from './PartyLedgerIndicators';
@@ -8,6 +8,7 @@ import { taka } from '../../utils/currency';
 import { getSalesPreviewSnapshot } from '../../data/salesPreviewStore';
 import { availablePurchases } from '../../data/erpDemoStore';
 import { partySourceRoute } from '../../utils/partyActions';
+import type { PrintPaperSize } from '../../documents/previewSettings';
 import type { PartyLedgerRow, PartySourceRecord } from '../../types/partyLedger';
 
 type Props = {
@@ -15,9 +16,10 @@ type Props = {
   source: PartySourceRecord | null;
   onClose: () => void;
   onOpenSource?: (row: PartyLedgerRow) => void;
+  onPrint?: (row: PartyLedgerRow, paper: PrintPaperSize) => void;
 };
 
-export function PartySourceQuickPreview({ row, source, onClose, onOpenSource }: Props) {
+export function PartySourceQuickPreview({ row, source, onClose, onOpenSource, onPrint }: Props) {
   const { text, language } = useUiCopy();
   const sale = row?.source === 'sale'
     ? getSalesPreviewSnapshot().invoices.find(item => item.invoice === row.reference ||
@@ -98,7 +100,20 @@ export function PartySourceQuickPreview({ row, source, onClose, onOpenSource }: 
             {text('Item-level source data is unavailable in this preview; showing the verified ledger entry only.',
               'এই প্রিভিউতে পণ্যের মূল তালিকা পাওয়া যায়নি; শুধু খাতার তথ্য দেখানো হচ্ছে।')}
           </p>}
-        <div className="flex flex-wrap justify-end gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          {onPrint && row.source !== 'note' && (
+            <div className="mr-auto flex flex-wrap items-center gap-1.5" data-party-row-print-actions="">
+              <Button type="button" variant="outline" size="sm" data-party-row-print="A4" onClick={() => onPrint(row, 'A4')}>
+                <Printer className="size-3.5" /> {text('Print A4', 'A4 প্রিন্ট')}
+              </Button>
+              <Button type="button" variant="outline" size="sm" data-party-row-print="80 mm" onClick={() => onPrint(row, '80 mm')}>
+                80mm
+              </Button>
+              <Button type="button" variant="outline" size="sm" data-party-row-print="58 mm" onClick={() => onPrint(row, '58 mm')}>
+                58mm
+              </Button>
+            </div>
+          )}
           <Button variant="outline" onClick={onClose}>{text('Close','বন্ধ করুন')}</Button>
           {verifiedLink && onOpenSource && <Button onClick={openFull}><FileText className="size-4"/>
             {text('Open full invoice','সম্পূর্ণ বিল খুলুন')} <ExternalLink className="size-3.5"/>

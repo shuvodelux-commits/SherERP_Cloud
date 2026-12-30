@@ -100,6 +100,7 @@ export interface InvoiceSettings {
   showSerial: boolean;
   showWarranty: boolean;
   showPurchaseCost: boolean;
+  showMultiRoleBalanceOnReceipts?: boolean;
   copies: number;
 }
 export interface NotificationSettings {
@@ -280,6 +281,7 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
         showSerial: true,
         showWarranty: true,
         showPurchaseCost: false,
+        showMultiRoleBalanceOnReceipts: false,
         copies: 1,
       },
       notifications: {

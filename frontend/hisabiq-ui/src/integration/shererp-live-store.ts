@@ -223,6 +223,7 @@ export interface SherErpHydratedSettings {
   readonly enablePurchaseExtraCosts?: boolean;
   readonly showPurchaseLotSellingPrice?: boolean;
   readonly enablePurchaseChequeAdvance?: boolean;
+  readonly showMultiRoleBalanceOnReceipts?: boolean;
   readonly defaultBankAccount?: string;
   readonly dayBookEditableDays?: number;
   readonly requireCashSession?: boolean;
@@ -2088,6 +2089,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     enablePurchaseExtraCosts: parseBool(sMap['Enable Purchase Extra Costs'], false),
     showPurchaseLotSellingPrice: parseBool(sMap['Show Purchase Lot Selling Price'], false),
     enablePurchaseChequeAdvance: parseBool(sMap['Enable Purchase Cheque Advance'], false),
+    showMultiRoleBalanceOnReceipts: parseBool(sMap['Show Multi-Role Balance On Receipts'], false),
     defaultBankAccount: asString(sMap['Default Bank Account']) || '',
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
     requireCashSession: parseBool(sMap['Require Cash Session'], false),
@@ -3919,11 +3921,18 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
           : hydratedSettings.invoiceProprietorName,
         invoiceShowBismillah: hasBismillah ? nextShowBismillah : hydratedSettings.invoiceShowBismillah,
         invoiceShowSignature: hasSignature ? nextShowSignature : hydratedSettings.invoiceShowSignature,
+        showMultiRoleBalanceOnReceipts:
+          typeof value.showMultiRoleBalanceOnReceipts === 'boolean'
+            ? value.showMultiRoleBalanceOnReceipts
+            : hydratedSettings.showMultiRoleBalanceOnReceipts,
       };
       notifySettingsSubscribers();
     }
     const receiptSize = nextPaper === '58 mm' ? '58mm' : nextPaper === '80 mm' ? '80mm' : 'A4';
     const invoiceFlatPatch: Record<string, string | boolean> = { 'Receipt Size': receiptSize };
+    if (typeof value.showMultiRoleBalanceOnReceipts === 'boolean') {
+      invoiceFlatPatch['Show Multi-Role Balance On Receipts'] = value.showMultiRoleBalanceOnReceipts;
+    }
     if (design?.footer !== undefined || value.footer !== undefined) invoiceFlatPatch['Invoice Footer'] = nextFooter;
     if (design?.title !== undefined || value.title !== undefined) invoiceFlatPatch['Invoice Title'] = nextTitle;
     if (design?.terms !== undefined || value.terms !== undefined) invoiceFlatPatch['Invoice Terms'] = nextTerms;

@@ -87,6 +87,8 @@ import {
   shouldShowPosInstallments,
   type SaleDeliveryInfo,
 } from '../utils/salesWorkflowRules';
+import { appendCustomerDueReminderToReceipt } from '../utils/transactionReceiptRules';
+import { lookupCustomerDueSnapshot } from '../utils/partyReceiptHelper';
 import {
   buildPosAutoDraftKey,
   clearPosAutoDraft,
@@ -1106,13 +1108,26 @@ export function Pos() {
     const effectivePaper = resolveDefaultPrintPaper(defaultPrintPaper, paperOverride);
     const targetPrinter = resolveDevicePrinterForPaper(effectivePaper);
     const directHook = getDirectPrintTransportHook();
+    const dueSnap = lookupCustomerDueSnapshot(completedCustomerId, sale.customer);
+    const previousDue = Math.max(0, Math.round((dueSnap.due - (sale.due || 0)) * 100) / 100);
+    const preparedReceipt = appendCustomerDueReminderToReceipt(
+      { ...sale, language: personal.language },
+      {
+        isWalkIn: !completedCustomerId && (!sale.customer || /^walk[-\s]?in/i.test(sale.customer.trim())),
+        previousDue,
+        currentCustomerDue: Math.max(dueSnap.due, sale.due || 0),
+        customerCredit: dueSnap.credit,
+        showMultiRoleBalance: Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts),
+        multiRoleBalances: dueSnap.multiRoleBalances,
+      },
+    );
     if (directHook && targetPrinter && targetPrinter.transport !== 'system') {
-      void directHook(targetPrinter, { sale, paper: effectivePaper, language: personal.language })
+      void directHook(targetPrinter, { sale: { ...sale, deliveryNoteLines: preparedReceipt.deliveryNoteLines }, paper: effectivePaper, language: personal.language })
         .then((handled) => {
           if (handled) return;
           return import('../components/brand/printReceipt').then(({ printReceipt }) => {
             const ok = printReceipt(
-              { ...sale, language: personal.language },
+              preparedReceipt,
               undefined,
               { liveMode, paperOverride: effectivePaper },
             );
@@ -1129,7 +1144,7 @@ export function Pos() {
     void import('../components/brand/printReceipt')
       .then(({ printReceipt }) => {
         const ok = printReceipt(
-          { ...sale, language: personal.language },
+          preparedReceipt,
           undefined,
           { liveMode, paperOverride: effectivePaper },
         );

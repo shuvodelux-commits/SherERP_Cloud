@@ -28,6 +28,15 @@ import { SmsReminderDialog } from '../notifications/SmsReminderDialog';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {financeLabel} from '../../i18n/financeCopy';
 import {printReport} from '../../utils/reportOutput';
+import { printReceipt } from '../brand/printReceipt';
+import type { PrintPaperSize } from '../../documents/previewSettings';
+import {
+  buildFinanceTransactionReceiptProps,
+  type FinanceReceiptRole,
+  type FinanceReceiptTxType,
+} from '../../utils/transactionReceiptRules';
+import { collectPartyMultiRoleBalances } from '../../utils/partyReceiptHelper';
+import { computePartyBalanceSummary } from '../../utils/partyLedger';
 import {useSession} from '../../integration/SessionProvider.tsx';
 import {readMoneyAccountStatement, type ServerMoneyAccount, type ServerMoneyAccountStatement} from '../../integration/accounts.ts';
 import { transferAccountId, transferAccountLabel } from '../../utils/accountTransferIdentity';
@@ -157,17 +166,45 @@ export function FinanceTransactionActionDialog({
     setEditing(false);
   };
 
-  const printTransaction=()=>{
-    const rows:[string,string|number][]=[
-      [text('Type','ধরন'),financeLabel(language,transaction.type)],
-      [text('Date','তারিখ'),transaction.date],
-      [text('Party','পক্ষ'),transaction.party??'—'],
-      [text('Amount','টাকা'),taka(transaction.amount)],
-      [text('Status','অবস্থা'),financeLabel(language,transaction.status)],
-      [text('Reference','রেফারেন্স'),transaction.reference??'—'],
-      [text('Notes','মন্তব্য'),transaction.note??'—']
-    ];
-    if(!printReport({title:transaction.id,language,subtitle:text('Finance transaction preview — verify source records.','টাকার লেনদেনের নমুনা — মূল তথ্য যাচাই করুন।'),headers:[text('Field','বিবরণ'),text('Value','তথ্য')],rows}))toast.error(text('Allow the print popup and try again.','প্রিন্ট উইন্ডো খুলে আবার চেষ্টা করুন।'));
+  const printTransaction = (paperOverride: PrintPaperSize = 'A4') => {
+    const role: FinanceReceiptRole =
+      txRole === 'Borrower' || txRole === 'Lender' || txRole === 'Owner' ? txRole : 'Owner';
+    const partyState = getPartyPreviewSnapshot();
+    const matchedParty =
+      (transaction.partyId ? partyState.parties.find((p) => p.id === transaction.partyId) : undefined) ??
+      (transaction.party
+        ? partyState.parties.find((p) => p.name.trim().toLowerCase() === transaction.party!.trim().toLowerCase())
+        : undefined);
+    let currentBalance: number | undefined;
+    let currentOppositeBalance: number | undefined;
+    if (matchedParty) {
+      const bal = computePartyBalanceSummary(partyState, matchedParty.id, role);
+      const isPayable = role === 'Lender' || role === 'Owner';
+      currentBalance = isPayable ? (bal.netBalance < 0 ? -bal.netBalance : 0) : bal.netBalance > 0 ? bal.netBalance : 0;
+      currentOppositeBalance = isPayable ? (bal.netBalance > 0 ? bal.netBalance : 0) : bal.netBalance < 0 ? -bal.netBalance : 0;
+    }
+    const multiRoleBalances = matchedParty ? collectPartyMultiRoleBalances(matchedParty.id) : [];
+    const props = buildFinanceTransactionReceiptProps({
+      role,
+      txType: transaction.type as FinanceReceiptTxType,
+      receiptId: transaction.id,
+      date: transaction.date,
+      partyName: txPerson?.name || transaction.party || role,
+      partyPhone: txPerson?.phone || matchedParty?.phone,
+      amount: transaction.amount,
+      currentBalance,
+      currentOppositeBalance,
+      method: transaction.method || transaction.paymentAccounts?.[0]?.method || 'Cash',
+      account: accountLabel(transaction.accountId, transaction.account),
+      reference: transaction.reference,
+      note: transaction.note,
+      showMultiRoleBalance: Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts),
+      multiRoleBalances,
+      language,
+    });
+    if (!printReceipt(props, undefined, { paperOverride })) {
+      toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
+    }
   };
   return (
     <>
@@ -256,7 +293,17 @@ export function FinanceTransactionActionDialog({
                 <MessageSquare className="size-4" /> {text('SMS Reminder','SMS রিমাইন্ডার')}
               </Button>
             )}
-            <Button variant="outline" onClick={printTransaction}><Printer className="size-4" /> {text('Print','প্রিন্ট')}</Button>
+            <div className="flex flex-wrap items-center gap-1.5" data-finance-tx-print-actions="">
+              <Button variant="outline" size="sm" data-finance-tx-print="A4" onClick={() => printTransaction('A4')}>
+                <Printer className="size-3.5" /> {text('Print A4','A4 প্রিন্ট')}
+              </Button>
+              <Button variant="outline" size="sm" data-finance-tx-print="80 mm" onClick={() => printTransaction('80 mm')}>
+                80mm
+              </Button>
+              <Button variant="outline" size="sm" data-finance-tx-print="58 mm" onClick={() => printTransaction('58 mm')}>
+                58mm
+              </Button>
+            </div>
             {transaction.status === 'Active' && <>
               <Button variant="outline" onClick={() => setEditing(true)}><Pencil className="size-4" /> {text('Edit','সংশোধন')}</Button>
               <Button variant="outline" onClick={() => setConfirmReverse(true)}><RotateCcw className="size-4" /> {text('Reverse','উল্টো করুন')}</Button>

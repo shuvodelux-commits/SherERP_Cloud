@@ -42,6 +42,7 @@ import { BillDialog } from '../components/purchases/BillDialog';
 import { BillDetailDialog, type BillDetail } from '../components/purchases/BillDetailDialog';
 import { expensePaymentMethods, getExpensePreviewSnapshot, subscribeExpensePreview, savePreviewExpense, cancelPreviewExpense, attachPreviewExpenseReceipt } from '../data/expensePreviewStore';
 import { getPartyPreviewSnapshot, subscribePartyPreview, dispatchPartyPreview } from '../data/partyPreviewStore';
+import { computePartyBalanceSummary } from '../utils/partyLedger';
 import { PartyEditorDialog } from '../components/parties/PartyEditorDialog';
 import { FloatingPanel } from '../components/layout/FloatingPanel';
 import { ActionMenuList, ActionMenuItem, ActionMenuDivider, ActionMenuTrigger } from '../components/layout/ActionMenu';
@@ -126,7 +127,27 @@ export function Expenses() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = expenses.find(item => item.id === selectedId);
-  const detail: BillDetail | null = selected ? { ref: selected.ref, date: selected.date, party: selected.payee, partyId: selected.payeeId, category: selected.category, description: selected.note, total: selected.amount, paid: selected.paid, payments: selected.payments, receipt: selected.receipt, cancelled: selected.recordStatus === 'Deleted' } : null;
+  const selectedPayee = selected?.payeeId ? payees.find((p) => p.id === selected.payeeId) : undefined;
+  const selectedPayeeSummary = selectedPayee
+    ? computePartyBalanceSummary(getPartyPreviewSnapshot(), selectedPayee.id, 'Payee')
+    : null;
+  const detail: BillDetail | null = selected ? {
+    billKind: 'expense',
+    ref: selected.ref,
+    date: selected.date,
+    party: selected.payee,
+    partyId: selected.payeeId,
+    partyPhone: selectedPayee?.phone,
+    category: selected.category,
+    description: selected.note,
+    total: selected.amount,
+    paid: selected.paid,
+    payments: selected.payments,
+    receipt: selected.receipt,
+    cancelled: selected.recordStatus === 'Deleted',
+    payeePayable: selectedPayeeSummary && selectedPayeeSummary.netBalance < 0 ? -selectedPayeeSummary.netBalance : 0,
+    payeeAdvance: selectedPayeeSummary && selectedPayeeSummary.netBalance > 0 ? selectedPayeeSummary.netBalance : 0,
+  } : null;
   const [editing, setEditing] = useState<Expense | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('All categories');
   const [payeeFilter, setPayeeFilter] = useState('All payees');

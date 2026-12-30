@@ -105,6 +105,8 @@ import { taka } from '../utils/currency';
 import { businessToday, formatDay } from '../utils/dateRange';
 import {positiveSalesAmount, salesPaymentRemainder, salesPaymentTotal} from '../utils/salesPaymentAmounts';
 import { invoiceReceipt, invoiceQuantity, returnDocument } from '../utils/salesDocuments';
+import { appendCustomerDueReminderToReceipt } from '../utils/transactionReceiptRules';
+import { lookupCustomerDueSnapshot } from '../utils/partyReceiptHelper';
 import {planBundleReturn,type BundleReturnSelection} from '../bundles/bundleReturn';
 import { downloadReport } from '../utils/reportOutput';
 import { otherPrintPapers, resolveDefaultPrintPaper } from '../printing/printDocument';
@@ -112,10 +114,24 @@ const printInvoice = (
   invoice: SalesInvoice,
   language: UiLanguage = 'English + Bangla',
   paperOverride?: 'A4' | '80 mm' | '58 mm',
+  showMultiRoleBalance = false,
 ) => {
+  const dueSnap = lookupCustomerDueSnapshot(invoice.partyId, invoice.party);
+  const previousDue = Math.max(0, Math.round((dueSnap.due - (invoice.due || 0)) * 100) / 100);
+  const props = appendCustomerDueReminderToReceipt(
+    invoiceReceipt(invoice, language, paperOverride),
+    {
+      isWalkIn: !invoice.partyId && (!invoice.party || /^walk[-\s]?in/i.test(invoice.party.trim())),
+      previousDue,
+      currentCustomerDue: Math.max(dueSnap.due, invoice.due || 0),
+      customerCredit: dueSnap.credit,
+      showMultiRoleBalance,
+      multiRoleBalances: dueSnap.multiRoleBalances,
+    },
+  );
   void import('../components/brand/printReceipt')
     .then(({ printReceipt }) => {
-      const ok = printReceipt(invoiceReceipt(invoice, language, paperOverride), undefined, { paperOverride });
+      const ok = printReceipt(props, undefined, { paperOverride });
       if (!ok) toast.error(salesLabel(language, 'Could not open the print document. Try again.'));
     })
     .catch(() => { toast.error(salesLabel(language, 'Could not open the print document. Try again.')); });
@@ -124,10 +140,21 @@ const printReturn = (
   item: SalesReturn,
   language: UiLanguage = 'English + Bangla',
   paperOverride?: 'A4' | '80 mm' | '58 mm',
+  showMultiRoleBalance = false,
 ) => {
+  const dueSnap = lookupCustomerDueSnapshot(undefined, item.customer);
+  const props = buildSalesReturnReceiptProps(item, language, {
+    customerPhone: dueSnap.phone,
+    dueReduced: item.settlement === 'Adjust due' ? item.amount : undefined,
+    excessRefund: item.settlement === 'Cash refund' ? item.amount : undefined,
+    customerDue: dueSnap.due,
+    customerCredit: dueSnap.credit,
+    showMultiRoleBalance,
+    multiRoleBalances: dueSnap.multiRoleBalances,
+  });
   void import('../components/brand/printReceipt')
     .then(({ printReceipt }) => {
-      const ok = printReceipt(buildSalesReturnReceiptProps(item, language), undefined, { paperOverride });
+      const ok = printReceipt(props, undefined, { paperOverride });
       if (!ok) toast.error(salesLabel(language, 'Could not open the print document. Try again.'));
     })
     .catch(() => { toast.error(salesLabel(language, 'Could not open the print document. Try again.')); });
@@ -1487,7 +1514,9 @@ export function Sales() {
                       {(close) => (
                         <ActionMenuList>
                           <ActionMenuItem icon={FileText} onClick={() => { close(); setReturnDetail(item); }}>{sl('View return')}</ActionMenuItem>
-                          <ActionMenuItem icon={Printer} onClick={() => { close(); printReturn(item,language); }}>{sl('Print')}</ActionMenuItem>
+                          <ActionMenuItem icon={Printer} onClick={() => { close(); printReturn(item, language, 'A4', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts)); }}>{sl('Print')} (A4)</ActionMenuItem>
+                          <ActionMenuItem icon={Printer} onClick={() => { close(); printReturn(item, language, '80 mm', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts)); }}>{sl('Print')} (80mm)</ActionMenuItem>
+                          <ActionMenuItem icon={Printer} onClick={() => { close(); printReturn(item, language, '58 mm', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts)); }}>{sl('Print')} (58mm)</ActionMenuItem>
                           <ActionMenuDivider />
                           <ActionMenuItem icon={BookOpen} disabled={!salesReturnCustomerId(item,invoices,availableParties())}
                             title={!salesReturnCustomerId(item,invoices,availableParties())?text('No linked customer account','ক্রেতার কোনো যুক্ত হিসাব নেই'):undefined}
@@ -2154,8 +2183,28 @@ export function Sales() {
                     <StatusBadge tone={item.settlement === 'Cash refund' ? 'warning' : 'info'}>{sl(item.settlement)}</StatusBadge>
                     {item.refundMethod && <p data-table-helper="" className="mt-1 text-[10.5px] text-ink-400">{item.refundMethod}{item.refundAccount ? ` · ${item.refundAccount}` : ''}</p>}
                   </TableCell>
-                  <TableCell className="sticky right-0 z-10 w-14 min-w-14 border-l border-border bg-card py-1.5 pr-2 text-right">
-                    {renderReturnActions(item)}
+                  <TableCell className="sticky right-0 z-10 border-l border-border bg-card py-1.5 pr-2 text-right">
+                    <div className="flex items-center justify-end gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-print-sales-return-80mm={item.id}
+                        onClick={() => printReturn(item, language, '80 mm', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts))}
+                      >
+                        80mm
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-print-sales-return-58mm={item.id}
+                        onClick={() => printReturn(item, language, '58 mm', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts))}
+                      >
+                        58mm
+                      </Button>
+                      {renderReturnActions(item)}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}
@@ -2639,13 +2688,13 @@ export function Sales() {
           {returnDetail && <dl className="space-y-2 text-sm">{returnDocument(returnDetail,language).rows.map(([label,value]) => <div key={String(label)} className="flex flex-wrap justify-between gap-2"><dt className="text-ink-500">{label}</dt><dd className="max-w-full break-words text-ink">{value}</dd></div>)}</dl>}
           <DialogFooter className="flex-wrap gap-1.5">
             <Button variant="outline" onClick={() => setReturnDetail(null)}>{sl('Close')}</Button>
-            <Button variant="outline" size="sm" data-return-print="80 mm" onClick={() => returnDetail && printReturn(returnDetail, language, '80 mm')}>
+            <Button variant="outline" size="sm" data-return-print="80 mm" onClick={() => returnDetail && printReturn(returnDetail, language, '80 mm', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts))}>
               <Printer className="size-3.5" /> 80mm
             </Button>
-            <Button variant="outline" size="sm" data-return-print="58 mm" onClick={() => returnDetail && printReturn(returnDetail, language, '58 mm')}>
+            <Button variant="outline" size="sm" data-return-print="58 mm" onClick={() => returnDetail && printReturn(returnDetail, language, '58 mm', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts))}>
               <Printer className="size-3.5" /> 58mm
             </Button>
-            <Button data-return-print="A4" onClick={() => returnDetail && printReturn(returnDetail, language, 'A4')}>
+            <Button data-return-print="A4" onClick={() => returnDetail && printReturn(returnDetail, language, 'A4', Boolean(settingsState.sections.invoices.showMultiRoleBalanceOnReceipts))}>
               <Printer className="size-4" /> {sl('Print return')} (A4)
             </Button>
           </DialogFooter>

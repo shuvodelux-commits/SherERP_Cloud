@@ -533,3 +533,52 @@ test('SB-RECEIPT-02-T10 (R07): Opt-in Multi-Role Balance Summary defaults OFF, p
     'Multi-role summary must attach cleanly to receipt deliveryNoteLines when opted in',
   );
 });
+
+
+// ===========================================================================
+// T11 (SB-RECEIPT-02b UI Wiring & Settings Parity): Default-OFF Multi-Role
+// Setting, POS/Sales/Parties/Finance/Expenses Branded A4/80mm/58mm Wiring
+// ===========================================================================
+
+test('SB-RECEIPT-02-T11 (R01–R08): showMultiRoleBalanceOnReceipts defaults OFF and POS, Sales, Parties, Finance & Expenses wire branded A4/80mm/58mm printReceipt', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { defaults } = await import('../frontend/hisabiq-ui/src/settings/model.ts');
+
+  const d = defaults();
+  assert.equal(
+    d.sections.invoices.showMultiRoleBalanceOnReceipts,
+    false,
+    'showMultiRoleBalanceOnReceipts must default to false',
+  );
+
+  const UI = join(REPO_ROOT, 'frontend/hisabiq-ui/src');
+  assert.ok(readFileSync(join(UI, 'settings/fields.ts'), 'utf8').includes('"showMultiRoleBalanceOnReceipts"'));
+  assert.ok(readFileSync(join(UI, 'settings/TenantSettingsProvider.tsx'), 'utf8').includes('showMultiRoleBalanceOnReceipts'));
+  assert.ok(readFileSync(join(UI, 'integration/shererp-live-store.ts'), 'utf8').includes('Show Multi-Role Balance On Receipts'));
+
+  const posSrc = readFileSync(join(UI, 'pages/Pos.tsx'), 'utf8');
+  assert.ok(posSrc.includes('appendCustomerDueReminderToReceipt'), 'Pos.tsx must append Customer Due reminder');
+
+  const salesSrc = readFileSync(join(UI, 'pages/Sales.tsx'), 'utf8');
+  assert.ok(salesSrc.includes('appendCustomerDueReminderToReceipt'), 'Sales.tsx must append Customer Due reminder on invoices');
+  assert.ok(salesSrc.includes('data-print-sales-return-80mm') && salesSrc.includes('data-print-sales-return-58mm'), 'Sales.tsx Return History must expose 80mm/58mm buttons');
+
+  const partyRespSrc = readFileSync(join(UI, 'components/parties/PartyDetailResponsive.tsx'), 'utf8');
+  assert.ok(partyRespSrc.includes('PartyTransactionReceiptBar'), 'PartyDetailResponsive must render post-transaction receipt bar');
+  assert.ok(partyRespSrc.includes('buildPartyCreditRefundReceiptProps'), 'PartyDetailResponsive must support Customer/Supplier Credit Refund receipts');
+  assert.ok(partyRespSrc.includes('buildFinanceTransactionReceiptProps'), 'PartyDetailResponsive must support Borrower/Lender/Owner finance receipts');
+  assert.ok(partyRespSrc.includes('onPrint={printLedgerRow}'), 'PartyDetailResponsive must pass onPrint to PartySourceQuickPreview');
+
+  const partyDeskSrc = readFileSync(join(UI, 'components/parties/PartyDetail.tsx'), 'utf8');
+  assert.ok(partyDeskSrc.includes('PartyTransactionReceiptBar'), 'PartyDetail must render post-transaction receipt bar');
+  assert.ok(partyDeskSrc.includes('onPrint={printLedgerRow}'), 'PartyDetail must pass onPrint to PartySourceQuickPreview');
+
+  const finSrc = readFileSync(join(UI, 'components/finance/FinanceRecordDialogs.tsx'), 'utf8');
+  assert.ok(finSrc.includes('buildFinanceTransactionReceiptProps'), 'FinanceTransactionActionDialog must use branded finance receipt builder');
+  assert.ok(finSrc.includes('data-finance-tx-print="80 mm"') && finSrc.includes('data-finance-tx-print="58 mm"'));
+
+  const billDialogSrc = readFileSync(join(UI, 'components/purchases/BillDetailDialog.tsx'), 'utf8');
+  assert.ok(billDialogSrc.includes('buildExpenseVoucherReceiptProps'), 'BillDetailDialog must build Expense Voucher receipts when billKind === expense');
+  const expSrc = readFileSync(join(UI, 'pages/Expenses.tsx'), 'utf8');
+  assert.ok(expSrc.includes("billKind: 'expense'"), 'Expenses.tsx must set billKind: expense on BillDetail');
+});

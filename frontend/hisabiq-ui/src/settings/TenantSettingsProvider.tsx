@@ -196,6 +196,9 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   next.sections.invoices.footer = footer;
   next.sections.invoices.showBangla = designLang !== 'English';
   next.sections.invoices.showLogo = Boolean(safeLogo);
+  if (typeof live.showMultiRoleBalanceOnReceipts === 'boolean') {
+    next.sections.invoices.showMultiRoleBalanceOnReceipts = live.showMultiRoleBalanceOnReceipts;
+  }
   const c = v2?.content;
   next.sections.invoices.design = {
     ...next.sections.invoices.design,
