@@ -11,6 +11,7 @@ export type PurchaseSourceEvent = {
  id:string; purchaseId:string; kind:'payment'|'return'|'correction'; date:string; reason:string;
  before:Purchase; after:Purchase; lines?:{index:number;quantity:number}[];
  amount:number; refund:number; settlement?:'credit'|'cash'; payments?:PaymentSplit[];
+ supplierReimbursesLandedCost?:boolean;
 };
 export function purchasePosition(purchase:Purchase,events:readonly PurchaseSourceEvent[]) {
  const history=events.filter(e=>e.purchaseId===purchase.id&&e.kind==='return');
@@ -54,8 +55,8 @@ export function validatePurchaseSplits(rows:readonly PaymentSplit[],amount:numbe
  const seen=new Set<string>();let sum=0;
  for(const row of rows){
   if(seen.has(row.id)||!row.id)throw new Error('Payment row is duplicated.');seen.add(row.id);
-  if(!['Cash','Bank','Card','bKash','Nagad'].includes(row.method)||!row.account?.trim())throw new Error('Choose a valid payment method and account.');
-  if(row.method==='Customer Credit'||!purchasePaymentAccounts[row.method]?.includes(row.account??''))throw new Error('Payment account does not match the selected method.');
+  if(!['Cash','Bank','Card','bKash','Nagad','Mobile Banking','Cheque','Supplier Advance'].includes(row.method)||!row.account?.trim())throw new Error('Choose a valid payment method and account.');
+  if(row.method==='Customer Credit'||(purchasePaymentAccounts[row.method]?.length && !purchasePaymentAccounts[row.method]?.includes(row.account??'')))throw new Error('Payment account does not match the selected method.');
   const value=toPaisa(row.amount,'Payment');if(!value)throw new Error('Enter a positive payment amount.');sum+=value;
  }
  if(sum!==toPaisa(amount,'Amount'))throw new Error('Payment sources do not match the amount.');

@@ -10,8 +10,9 @@ import { paymentRemainder } from '../../utils/purchaseCheckout';
 import { formatNumber, taka } from '../../utils/currency';
 import { AmountInWordsDisplay } from '../AmountInWordsDisplay';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { purchasePaymentMethodsForToggle } from '../../utils/purchaseWorkflowRules';
 
-import {makePurchasePaymentRow,purchasePaymentAccounts,methods,type PurchasePaymentMethod,type PurchasePaymentRow} from '../../utils/purchasePaymentMethods';
+import {makePurchasePaymentRow,purchasePaymentAccounts,type PurchasePaymentMethod,type PurchasePaymentRow} from '../../utils/purchasePaymentMethods';
 export {makePurchasePaymentRow,purchasePaymentAccounts} from '../../utils/purchasePaymentMethods';
 export type {PurchasePaymentMethod,PurchasePaymentRow} from '../../utils/purchasePaymentMethods';
 
@@ -23,6 +24,8 @@ type Props = {
   actionLabel?: string;
   hideAction?: boolean;
   hideDiscount?: boolean;
+  enableChequeAdvance?: boolean;
+  extraCostTotal?: number;
   totals: Totals;
   itemCount: number;
   discount: string;
@@ -48,14 +51,38 @@ function Row({ label, value, muted = false }: { label: React.ReactNode; value: R
 export function PurchasePaymentPanel(props: Props) {
   const { totals, payments, discountMode } = props;
   const {text,word,showHelper}=useUiCopy();
+  const availableMethods = purchasePaymentMethodsForToggle(props.enableChequeAdvance) as PurchasePaymentMethod[];
+  const extraCostTotal = Math.max(0, Number(props.extraCostTotal) || 0);
+
   const updatePayment = (id: string, patch: Partial<PurchasePaymentRow>) => {
     props.onPayments((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
   };
   const changeMethod = (id: string, method: PurchasePaymentMethod) => {
     props.onPayments((rows) => rows.map((row) => row.id === id ? {
-      ...row, method, account: purchasePaymentAccounts[method][0]
+      ...row,
+      method,
+      account: purchasePaymentAccounts[method]?.[0] ?? '',
+      bankName: method === 'Cheque' ? (row.bankName || 'Dutch-Bangla Bank') : undefined,
+      chequeNumber: method === 'Cheque' ? (row.chequeNumber ?? '') : undefined,
+      chequeDate: method === 'Cheque' ? (row.chequeDate ?? '') : undefined,
     } : row));
   };
+  const methodLabel = (method: PurchasePaymentMethod) =>
+    text(
+      method,
+      method === 'Cash'
+        ? 'ক্যাশ'
+        : method === 'Bank'
+          ? 'ব্যাংক'
+          : method === 'Card'
+            ? 'কার্ড'
+            : method === 'Cheque'
+              ? 'চেক'
+              : method === 'Supplier Advance'
+                ? 'অগ্রিম জমা'
+                : method,
+    );
+
   return (
     <section data-testid="purchase-payment-panel" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-card">
       <div className="grid min-w-0 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
@@ -73,12 +100,17 @@ export function PurchasePaymentPanel(props: Props) {
         </div>
 
         <div className="space-y-2">
-          {payments.map((payment, index) => (
-            <div key={payment.id} className="rounded-lg border border-border bg-ink-50/40 p-2">
-              <div className="grid grid-cols-[92px_minmax(0,1fr)_28px] gap-1.5">
-                <FormSelect aria-label={text('Payment method ' + (index + 1),'পেমেন্টের মাধ্যম ' + (index + 1))} value={payment.method} options={methods.map(method=>({value:method,label:text(method,method==="Cash"?"ক্যাশ":method==="Bank"?"ব্যাংক":method==="Card"?"কার্ড":method)}))}
+          {payments.map((payment, index) => {
+            const rowMethods = availableMethods.includes(payment.method)
+              ? availableMethods
+              : [...availableMethods, payment.method];
+            return (
+            <div key={payment.id} data-purchase-payment-row={payment.method} className="rounded-lg border border-border bg-ink-50/40 p-2">
+              <div className="grid grid-cols-[118px_minmax(0,1fr)_28px] gap-1.5">
+                <FormSelect aria-label={text('Payment method ' + (index + 1),'পেমেন্টের মাধ্যম ' + (index + 1))} value={payment.method}
+                  options={rowMethods.map(method => ({ value: method, label: methodLabel(method) }))}
                   onChange={(event) => changeMethod(payment.id, event.target.value as PurchasePaymentMethod)} />
-                <FormSelect aria-label={text('Payment account ' + (index + 1),'পেমেন্টের হিসাব ' + (index + 1))} value={payment.account} options={purchasePaymentAccounts[payment.method]}
+                <FormSelect aria-label={text('Payment account ' + (index + 1),'পেমেন্টের হিসাব ' + (index + 1))} value={payment.account} options={purchasePaymentAccounts[payment.method] ?? ['Default']}
                   onChange={(event) => updatePayment(payment.id, { account: event.target.value })} />
                 <button type="button" disabled={payments.length === 1}
                   onClick={() => props.onPayments((rows) => rows.filter((row) => row.id !== payment.id))}
@@ -87,6 +119,39 @@ export function PurchasePaymentPanel(props: Props) {
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
+              {payment.method === 'Cheque' && (
+                <div data-purchase-cheque-fields className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                  <Input
+                    aria-label={text('Cheque number ' + (index + 1), 'চেক নম্বর ' + (index + 1))}
+                    value={payment.chequeNumber ?? ''}
+                    onChange={(event) => updatePayment(payment.id, { chequeNumber: event.target.value })}
+                    placeholder={text('Cheque no.', 'চেক নম্বর')}
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    aria-label={text('Cheque bank ' + (index + 1), 'ব্যাংকের নাম ' + (index + 1))}
+                    value={payment.bankName ?? ''}
+                    onChange={(event) => updatePayment(payment.id, { bankName: event.target.value })}
+                    placeholder={text('Bank name', 'ব্যাংকের নাম')}
+                    className="h-8 text-xs"
+                  />
+                  <Input
+                    type="date"
+                    aria-label={text('Cheque date ' + (index + 1), 'চেকের তারিখ ' + (index + 1))}
+                    value={payment.chequeDate ?? ''}
+                    onChange={(event) => updatePayment(payment.id, { chequeDate: event.target.value })}
+                    className="h-8 text-xs"
+                  />
+                </div>
+              )}
+              {payment.method === 'Supplier Advance' && (
+                <p data-purchase-advance-hint className="mt-1.5 text-[11px] text-teal-700">
+                  {text(
+                    'Deducts from this supplier’s available advance balance (no cash/bank outflow).',
+                    'সরবরাহকারীর আগের অগ্রিম জমা থেকে সমন্বয় হবে (নগদ/ব্যাংক খরচ হবে না)।',
+                  )}
+                </p>
+              )}
               <div className="mt-1.5 flex items-center gap-1.5">
                 <div className="relative min-w-0 flex-1">
                   <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-sm text-ink-400">৳</span>
@@ -104,7 +169,8 @@ export function PurchasePaymentPanel(props: Props) {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         {props.additionalDetails && (
@@ -153,6 +219,19 @@ export function PurchasePaymentPanel(props: Props) {
         <AmountInWordsDisplay amount={totals.total} variant="compact" className="!mt-1 !rounded-none !border-0 !bg-transparent !p-0" />
       </div>
 
+        {extraCostTotal > 0 && (
+          <div data-purchase-summary-extra-costs className="space-y-1 rounded-md border border-teal-200 bg-teal-50/45 px-3 py-2 text-xs">
+            <div className="flex items-center justify-between gap-2 text-teal-800">
+              <span>{text('Extra costs (Cash/Bank · capitalized)', 'অতিরিক্ত খরচ (ক্যাশ/ব্যাংক)')}</span>
+              <span className="font-semibold">+{taka(extraCostTotal)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 font-medium text-ink">
+              <span>{text('Total landed inventory value', 'মোট ল্যান্ডেড স্টক মূল্য')}</span>
+              <span>{taka(totals.total + extraCostTotal)}</span>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1.5 border-t border-border pt-2.5">
           <Row label={text("Paid","পরিশোধ")} value={<span className="font-medium">{taka(totals.paidNum)}</span>} />
           <Row label={<span>{text("Supplier due","সরবরাহকারীকে দেনা")} {showHelper&&<span className="font-bn text-xs text-ink-500">বাকি</span>}</span>}
@@ -180,3 +259,4 @@ export function PurchasePaymentPanel(props: Props) {
     </section>
   );
 }
+

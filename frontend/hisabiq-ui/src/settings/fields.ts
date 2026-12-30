@@ -412,6 +412,39 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
     ],
     purchases: [
       f(
+        "enablePurchaseExtraCosts",
+        "Enable purchase extra costs (Transport / Labour / Delivery)",
+        "ক্রয়ের অতিরিক্ত খরচ চালু করুন (ভাড়া / লেবার / ডেলিভারি)",
+        "Off by default for a clean form. When on, record Cash or Bank Transport, Labour, Delivery or Other costs capitalized By Value into product lot cost (never added to Supplier Due).",
+        "switch",
+        {
+          live: true,
+          hintBn: "ডিফল্টভাবে বন্ধ থাকে। চালু করলে ক্রয়ের সাথে নগদ/ব্যাংক থেকে দেওয়া ভাড়া, লেবার বা ডেলিভারি খরচ পণ্যের দামের অনুপাতে লটের ক্রয়মূল্যে যোগ হবে (সরবরাহকারীর বাকিতে যোগ হবে না)।",
+        },
+      ),
+      f(
+        "showPurchaseLotSellingPrice",
+        "Show lot selling price & margin % on purchase",
+        "ক্রয় পর্দায় লট বিক্রয়মূল্য ও লাভের % দেখান",
+        "Off by default so purchase lines stay compact and inherit product selling price. When on, shows Effective Landed Cost, quick +% Margin helper and Lot Selling Price.",
+        "switch",
+        {
+          live: true,
+          hintBn: "বন্ধ থাকলে ক্রয়ের লাইন সহজ থাকবে। চালু করলে প্রতিটি পণ্যের ল্যান্ডেড ক্রয়মূল্য, +% লাভ হিসাব এবং লটের বিক্রয়মূল্য লেখার ঘর দেখাবে।",
+        },
+      ),
+      f(
+        "enablePurchaseChequeAdvance",
+        "Enable supplier cheque & supplier advance payments",
+        "সরবরাহকারীর চেক ও অগ্রিম পেমেন্ট চালু করুন",
+        "Off by default (Cash / Bank / Due only). When on, unlocks Supplier Cheque (Pending -> Clear/Bounce) and Supplier Advance spend legs on purchases.",
+        "switch",
+        {
+          live: true,
+          hintBn: "বন্ধ থাকলে শুধু ক্যাশ, ব্যাংক ও বাকি থাকবে। চালু করলে ক্রয়ে সরবরাহকারীর চেক ও আগের অগ্রিম জমা থেকে পেমেন্টের সুবিধা যুক্ত হবে।",
+        },
+      ),
+      f(
         "memo",
         "Supplier memo reference",
         "সরবরাহকারীর মেমো",
@@ -457,14 +490,6 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         "Review the intended purchase date policy.",
         "number",
         { advanced: true, min: 0, max: 3650, hintBn: "সর্বোচ্চ কত দিন আগের তারিখে ক্রয় এন্ট্রি করা যাবে।" },
-      ),
-      f(
-        "costAllocation",
-        "Additional cost allocation",
-        "অতিরিক্ত খরচের বণ্টন",
-        "Preview how transport and other costs should be distributed.",
-        "select",
-        { options: ["By value", "By quantity"], advanced: true, hintBn: "ভাড়া বা অন্যান্য খরচ পণ্যের দাম নাকি পরিমাণ অনুযায়ী ভাগ হবে।" },
       ),
     ],
     money: [

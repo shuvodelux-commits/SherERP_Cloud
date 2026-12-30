@@ -1,0 +1,92 @@
+[
+  {
+    "label": "Settings -> Purchases (3 toggles default OFF)",
+    "viewport": "1440×900",
+    "theme": "Light",
+    "scrollWidth": 1425,
+    "innerWidth": 1440,
+    "overflow": 0,
+    "artifact": "settings-purchases-default-off-1440-light.png"
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles OFF)",
+    "viewport": "1440×900",
+    "theme": "Light",
+    "scrollWidth": 1425,
+    "innerWidth": 1440,
+    "overflow": 0,
+    "artifact": "purchase-editor-off-1440-light.png"
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles OFF)",
+    "viewport": "390×844",
+    "theme": "Light",
+    "scrollWidth": 375,
+    "innerWidth": 390,
+    "overflow": 0,
+    "artifact": "purchase-editor-off-390-light.png"
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles ON)",
+    "viewport": "1440×900",
+    "theme": "Light",
+    "scrollWidth": 1425,
+    "innerWidth": 1440,
+    "overflow": 0,
+    "artifact": "purchase-editor-on-1440-light.png"
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles ON)",
+    "viewport": "1024×768",
+    "theme": "Light",
+    "scrollWidth": 1009,
+    "innerWidth": 1024,
+    "overflow": 0,
+    "artifact": ""
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles ON)",
+    "viewport": "768×1024",
+    "theme": "Light",
+    "scrollWidth": 753,
+    "innerWidth": 768,
+    "overflow": 0,
+    "artifact": ""
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles ON)",
+    "viewport": "390×844",
+    "theme": "Light",
+    "scrollWidth": 375,
+    "innerWidth": 390,
+    "overflow": 0,
+    "artifact": "purchase-editor-on-390-light.png"
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles ON)",
+    "viewport": "390×844",
+    "theme": "Dark",
+    "scrollWidth": 375,
+    "innerWidth": 390,
+    "overflow": 0,
+    "artifact": "purchase-editor-on-390-dark.png"
+  },
+  {
+    "label": "Purchase Editor (All 3 toggles ON)",
+    "viewport": "320×700",
+    "theme": "Light",
+    "scrollWidth": 305,
+    "innerWidth": 320,
+    "overflow": 0,
+    "artifact": "purchase-editor-on-320-light.png"
+  },
+  {
+    "label": "Purchases List",
+    "viewport": "1440×900",
+    "theme": "Light",
+    "scrollWidth": 1425,
+    "innerWidth": 1440,
+    "overflow": 0,
+    "artifact": "purchases-list-1440-light.png"
+  }
+]

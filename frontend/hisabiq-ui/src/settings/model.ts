@@ -69,6 +69,9 @@ export interface ProductSettings {
   lotSellingPriceMode?: "master_price" | "per_lot_price" | "latest_lot_price";
 }
 export interface PurchaseSettings {
+  enablePurchaseExtraCosts?: boolean;
+  showPurchaseLotSellingPrice?: boolean;
+  enablePurchaseChequeAdvance?: boolean;
   memo: boolean;
   attachments: boolean;
   defaultAccount: string;
@@ -246,6 +249,9 @@ export function defaults(tenantId = currentBusinessId): TenantSettings {
         lotSellingPriceMode: "latest_lot_price",
       },
       purchases: {
+        enablePurchaseExtraCosts: false,
+        showPurchaseLotSellingPrice: false,
+        enablePurchaseChequeAdvance: false,
         memo: true,
         attachments: true,
         defaultAccount: "Cash counter",
@@ -570,6 +576,11 @@ export function parseSettings(
       if(plain(v.sections.business)){
         if(v.sections.business.regional===undefined)v.sections.business.regional=regionalDefaults();
         if(v.sections.business.tax===undefined)v.sections.business.tax=taxDefaults();
+      }
+      if(plain(v.sections.purchases)){
+        if(v.sections.purchases.enablePurchaseExtraCosts===undefined)v.sections.purchases.enablePurchaseExtraCosts=false;
+        if(v.sections.purchases.showPurchaseLotSellingPrice===undefined)v.sections.purchases.showPurchaseLotSellingPrice=false;
+        if(v.sections.purchases.enablePurchaseChequeAdvance===undefined)v.sections.purchases.enablePurchaseChequeAdvance=false;
       }
       if(plain(v.sections.invoices)&&v.sections.invoices.numbering===undefined)v.sections.invoices.numbering=numberingDefaults(typeof v.sections.invoices.prefix==='string'?v.sections.invoices.prefix:'INV');
       if(v.sections.interface===undefined)v.sections.interface=moduleViewDefaults();
