@@ -26,12 +26,12 @@ export function buildThermalInkCss(paper: '58 mm' | '80 mm'): string {
   return [
     `#document-receipt,#document-receipt .invoice-document{background:#fff!important;color:#000!important;box-shadow:none!important;--tw-ring-shadow:none!important;overflow-wrap:anywhere}`,
     `#document-receipt .invoice-document{width:${widthPx}px!important;max-width:100%!important;padding:${padPx}px!important;font-size:${baseFontPx}px!important;line-height:1.35!important}`,
-    `#document-receipt .invoice-document *{color:#000!important;box-shadow:none!important;--tw-ring-shadow:none!important;text-shadow:none!important}`,
+    `#document-receipt .invoice-document *{color:#000!important;opacity:1!important;box-shadow:none!important;--tw-ring-shadow:none!important;text-shadow:none!important}`,
     `#document-receipt .invoice-document header{background:#fff!important;color:#000!important;margin-left:0!important;margin-right:0!important;margin-top:0!important}`,
     `#document-receipt .invoice-document hr,#document-receipt .invoice-document th,#document-receipt .invoice-document td,#document-receipt .invoice-document [class*="border"]{border-color:#000!important}`,
     `#document-receipt .invoice-document hr{border-top:1px solid #000!important}`,
     `#document-receipt .invoice-document th,#document-receipt .invoice-document td{padding:3px 2px!important}`,
-    `#document-receipt .invoice-document small,#document-receipt .invoice-document .text-\\[0\\.8em\\],#document-receipt .invoice-document .text-\\[0\\.88em\\]{font-size:max(9px,0.9em)!important}`,
+    `#document-receipt .invoice-document small,#document-receipt .invoice-document .text-\\[0\\.8em\\],#document-receipt .invoice-document .text-\\[0\\.82em\\],#document-receipt .invoice-document .text-\\[0\\.88em\\],#document-receipt .invoice-document .text-\\[0\\.9em\\]{font-size:max(9px,0.9em)!important}`,
     `#document-receipt .invoice-document img{filter:grayscale(1) contrast(1.4)!important}`,
   ].join('');
 }

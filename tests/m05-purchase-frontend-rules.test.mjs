@@ -369,3 +369,100 @@ test('SB-PURCHASE-04-F08 (P16): Purchase Bill & Return Slip print builders produ
   assert.ok(purchasesSrc.includes('printReceipt'), 'Purchases.tsx must use branded popup-free printReceipt');
   assert.equal(purchasesSrc.includes('printReport('), false, 'Purchases.tsx must not call legacy popup printReport');
 });
+
+
+// ===========================================================================
+// F09 (P16 Thermal Polish & Live Hydration): Return Split Print, >=9px 58mm,
+// Supplier Label, Thousands Separators & Purchases.tsx Live Hydration
+// ===========================================================================
+
+test('SB-PURCHASE-04-F09 (P16): Purchase Bill & Return Slip thermal polish (Supplier label, thousands separators, hideDue on Return Slip, >=9px 58mm CSS, 80mm/58mm return print & live hydration)', async () => {
+  const rules = await loadPurchaseWorkflowRules();
+
+  // 1. Purchase Bill uses Supplier / সরবরাহকারী partyLabel and formats thousands separators in Extra Cost summary
+  const billProps = rules.buildPurchaseBillReceiptProps({
+    ref: 'PUR-V2-000101',
+    date: '30 Dec 2026',
+    supplier: 'Bismillah Steel House',
+    items: 'PVC Pipe · 10 Pcs',
+    subtotal: 4700,
+    discount: 200,
+    rounding: 0,
+    total: 4500,
+    paid: 2000,
+    extraCosts: [
+      { id: 'ec1', category: 'Transport', amount: 1200, method: 'Cash', payeeName: 'Rahim Van' },
+    ],
+    language: 'English + Bangla',
+  });
+  assert.deepEqual(billProps.partyLabel, { en: 'Supplier', bn: 'সরবরাহকারী' });
+  assert.ok(
+    billProps.deliveryNoteLines.some((l) => l.includes('৳1,200.00')),
+    `Expected formatted ৳1,200.00 in extra cost lines, got: ${billProps.deliveryNoteLines.join(' | ')}`,
+  );
+  assert.ok(
+    billProps.deliveryNoteLines.some((l) => l.includes('৳5,700.00') && l.includes('৳4,500.00')),
+    `Expected formatted ৳5,700.00 and ৳4,500.00 in summary line, got: ${billProps.deliveryNoteLines.join(' | ')}`,
+  );
+
+  // 2. Purchase Return Slip sets hideDue=true, Supplier partyLabel, and formats split lines with thousands separators
+  const returnProps = rules.buildPurchaseReturnReceiptProps({
+    returnId: 'PR-000091',
+    purchaseRef: 'PUR-V2-000101',
+    date: '30 Dec 2026',
+    supplier: 'Bismillah Steel House',
+    items: 'PVC Pipe · 4 Pcs',
+    amount: 1800,
+    dueReduction: 1200,
+    excessRefund: 600,
+    proratedLandedCostReversal: 240,
+    method: 'Cash',
+    reason: 'Damaged batch',
+    language: 'English + Bangla',
+  });
+  assert.equal(returnProps.hideDue, true, 'Purchase Return Slip must suppress misleading Due row');
+  assert.deepEqual(returnProps.partyLabel, { en: 'Supplier', bn: 'সরবরাহকারী' });
+  assert.ok(
+    returnProps.deliveryNoteLines.some((l) => l.includes('৳1,200.00')),
+    'Return slip must include formatted Due reduction line',
+  );
+  assert.ok(
+    returnProps.deliveryNoteLines.some((l) => l.includes('৳600.00')),
+    'Return slip must include formatted Excess refund line',
+  );
+  assert.ok(
+    returnProps.deliveryNoteLines.some((l) => l.includes('৳240.00')),
+    'Return slip must include formatted Prorated Landed Cost Reversal line',
+  );
+
+  // 3. 58mm thermal ink CSS enforces >= 9px for 0.82em Bangla sub-labels and full opacity:1 pure-black ink
+  const printReceiptSrc = readFileSync(join(UI_SRC, 'components/brand/printReceipt.tsx'), 'utf8');
+  assert.ok(printReceiptSrc.includes('0\\\\.82em'), '58mm thermal CSS must clamp .text-[0.82em] Bangla sub-labels to >= 9px');
+  assert.ok(printReceiptSrc.includes('opacity:1!important'), 'Thermal CSS must force opacity:1!important for pure-black ink');
+
+  // 4. Purchases.tsx subscribes to live hydration, passes split fields to printPurchaseReturn, and exposes 80mm/58mm buttons
+  const purchasesSrc = readFileSync(join(UI_SRC, 'pages/Purchases.tsx'), 'utf8');
+  assert.ok(
+    purchasesSrc.includes('subscribePurchasesPreview'),
+    'Purchases.tsx must subscribe to subscribePurchasesPreview for direct-load Phase 2 hydration',
+  );
+  assert.ok(
+    purchasesSrc.includes('dueReduction:') && purchasesSrc.includes('proratedLandedCostReversal:'),
+    'Purchases.tsx must pass dueReduction and proratedLandedCostReversal to buildPurchaseReturnReceiptProps',
+  );
+  assert.ok(
+    purchasesSrc.includes('data-print-purchase-return-80mm') && purchasesSrc.includes('data-print-purchase-return-58mm'),
+    'Purchases.tsx Return History must expose 80mm and 58mm thermal print buttons',
+  );
+
+  // 5. shererp-live-store.ts hydrates bundle.purchaseReturns and replaces client event IDs with server PR-... IDs
+  const liveStoreSrc = readFileSync(join(UI_SRC, 'integration/shererp-live-store.ts'), 'utf8');
+  assert.ok(
+    liveStoreSrc.includes('hydratePurchaseReturnsStore'),
+    'shererp-live-store.ts must hydrate bundle.purchaseReturns into Purchase Return History store',
+  );
+  assert.ok(
+    liveStoreSrc.includes('replacePreviewPurchaseEventId'),
+    'shererp-live-store.ts must replace client purchase-event ID with server returnId (PR-...)',
+  );
+});

@@ -24,17 +24,54 @@ const createdProductBrands: string[] = [];
 const createdCategories: string[] = [];
 const inactiveExpenseCategories = new Set<string>();
 const renamedExpenseCategories = new Map<string, string>();
+export type HydratedPurchaseReturnRow = {
+  id: string;
+  date: string;
+  purchase: string;
+  supplier: string;
+  items: string;
+  amount: number;
+  method: string;
+  reason?: string;
+  dueReduction?: number;
+  excessRefund?: number;
+  proratedLandedCostReversal?: number;
+};
+
 const createdPurchases: Purchase[] = [];
 const hydratedPurchaseIds = new Set<string>();
 const purchaseEvents: PurchaseSourceEvent[] = [];
+const hydratedPurchaseReturns: HydratedPurchaseReturnRow[] = [];
 let purchasesRevision=0;
 const purchaseListeners=new Set<()=>void>();
 export const getPurchasesPreviewRevision=()=>purchasesRevision;
 export function subscribePurchasesPreview(listener:()=>void) {purchaseListeners.add(listener);return ()=>{purchaseListeners.delete(listener);};}
 function publishPurchases(){purchasesRevision++;for(const listener of purchaseListeners)listener();}
 export const availablePurchaseEvents = () => structuredClone(purchaseEvents);
+export const availableHydratedPurchaseReturns = () => structuredClone(hydratedPurchaseReturns);
 export const purchaseRevision = (purchase:Purchase) => purchase.sourceRevision ?? 0;
-export function mutatePreviewPurchase(expected:Purchase, operation:{kind:'correction';next:Purchase;reason:string;date:string}|{kind:'payment';payments:PaymentSplit[];reason:string;date:string}|{kind:'return';lines:{index:number;quantity:number}[];settlement:'credit'|'cash';payments:PaymentSplit[];reason:string;date:string}) {
+export function replacePreviewPurchaseEventId(
+  oldId: string,
+  newId: string,
+  patch?: { dueReduction?: number; refund?: number; proratedLandedCostReversal?: number },
+): void {
+  const evt = purchaseEvents.find((e) => e.id === oldId);
+  if (!evt) return;
+  if (newId && newId !== oldId) evt.id = newId;
+  if (patch) {
+    if (typeof patch.dueReduction === 'number' && Number.isFinite(patch.dueReduction)) {
+      evt.dueReduction = patch.dueReduction;
+    }
+    if (typeof patch.refund === 'number' && Number.isFinite(patch.refund)) {
+      evt.refund = patch.refund;
+    }
+    if (typeof patch.proratedLandedCostReversal === 'number' && Number.isFinite(patch.proratedLandedCostReversal)) {
+      evt.proratedLandedCostReversal = patch.proratedLandedCostReversal;
+    }
+  }
+  publishPurchases();
+}
+export function mutatePreviewPurchase(expected:Purchase, operation:{kind:'correction';next:Purchase;reason:string;date:string}|{kind:'payment';payments:PaymentSplit[];reason:string;date:string}|{kind:'return';lines:{index:number;quantity:number}[];settlement:'credit'|'cash';payments:PaymentSplit[];reason:string;date:string;supplierReimbursesLandedCost?:boolean;dueReduction?:number;proratedLandedCostReversal?:number}) {
  if(!demoPermissions.has(sourcePermissionGroup('purchase')+'.edit'))throw new Error('Purchase editing permission is required.');
  const index=createdPurchases.findIndex(p=>p.id===expected.id);const current=createdPurchases[index];
  if(!current||!sourceEditable(current))throw new Error('This sample bill needs complete source data from integration.');
@@ -42,7 +79,7 @@ export function mutatePreviewPurchase(expected:Purchase, operation:{kind:'correc
  validateBusinessDate(operation.date);
  if(operation.date<(current.businessDate??operation.date))throw new Error('Payment or return cannot predate the purchase.');
  if(!operation.reason.trim())throw new Error('Add a reason or payment reference.');
- let next=structuredClone(current);let amount=0;let refund=0;
+ let next=structuredClone(current);let amount=0;let refund=0;let dueReduction:number|undefined;let proratedLandedCostReversal:number|undefined;
  if(operation.kind==='correction'){
   if(purchaseEvents.some(e=>e.purchaseId===current.id&&e.kind!=='correction'))throw new Error('Payments or returns exist. Source allocation review is required before correction.');
   if(operation.next.id!==current.id||operation.next.ref!==current.ref||operation.next.supplierId!==current.supplierId)throw new Error('Original purchase identity and supplier must stay unchanged.');
@@ -54,12 +91,14 @@ export function mutatePreviewPurchase(expected:Purchase, operation:{kind:'correc
   next.payments=[...(current.payments??[]),...operation.payments];
  }else{
   const quote=purchaseReturnQuote(current,operation.lines,purchaseEvents);amount=quote.amount;
+  dueReduction=typeof operation.dueReduction==='number'?operation.dueReduction:quote.dueReduction;
+  proratedLandedCostReversal=typeof operation.proratedLandedCostReversal==='number'?operation.proratedLandedCostReversal:0;
   refund=operation.settlement==='cash'?quote.excess:0;
   validatePurchaseSplits(operation.payments,refund);
  }
  next.sourceRevision=purchaseRevision(current)+1;
  const event:PurchaseSourceEvent={id:'purchase-event-'+current.id+'-'+next.sourceRevision,purchaseId:current.id,kind:operation.kind,date:operation.date,reason:operation.reason.trim(),before:structuredClone(current),after:structuredClone(next),amount,refund,
-  ...(operation.kind==='return'?{lines:operation.lines.filter(l=>l.quantity>0),settlement:operation.settlement}:{}),...(operation.kind!=='correction'?{payments:operation.payments}:{})};
+  ...(operation.kind==='return'?{lines:operation.lines.filter(l=>l.quantity>0),settlement:operation.settlement,dueReduction,proratedLandedCostReversal,supplierReimbursesLandedCost:Boolean(operation.supplierReimbursesLandedCost)}:{}),...(operation.kind!=='correction'?{payments:operation.payments}:{})};
  createdPurchases[index]=next;purchaseEvents.push(event);publishPurchases();
  purchaseMutateHook?.(event, next);
  return structuredClone(next);
@@ -227,6 +266,10 @@ export function hydratePurchasesStore(livePurchases: readonly Purchase[]): void 
   hydratedPurchaseIds.clear();
   for (const p of livePurchases) hydratedPurchaseIds.add(p.id);
   purchaseEvents.splice(0, purchaseEvents.length);
+  publishPurchases();
+}
+export function hydratePurchaseReturnsStore(liveReturns: readonly HydratedPurchaseReturnRow[]): void {
+  hydratedPurchaseReturns.splice(0, hydratedPurchaseReturns.length, ...liveReturns.map(r => structuredClone(r)));
   publishPurchases();
 }
 export function createPreviewPurchase(purchase: Purchase) {

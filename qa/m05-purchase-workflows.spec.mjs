@@ -113,7 +113,7 @@ before(async () => {
         res.end(JSON.stringify(body));
       };
 
-      if (reqPath === '/favicon.ico') {
+      if (reqPath === '/favicon.ico' || reqPath === '/vite.svg') {
         res.writeHead(204);
         res.end();
         return;
@@ -265,6 +265,29 @@ before(async () => {
               total: body?.total ?? 470,
               paid: body?.paid ?? 0,
             },
+          });
+        }
+
+        if (reqPath === '/api/owner/purchase-returns' && method === 'GET') {
+          return sendJson(200, {
+            success: true,
+            data: [
+              {
+                returnId: 'PR-000091',
+                purchaseId: 'PUR-V2-000101',
+                supplierId: 'SUP-000001',
+                supplierName: 'Bismillah Steel House',
+                date: '2026-12-30',
+                refundMethod: 'Cash',
+                totalAmount: 1800,
+                dueReduced: 1200,
+                excessRefund: 600,
+                landedCostReversed: 240,
+                reason: 'ক্ষতিগ্রস্ত পণ্য ফেরত / Damaged pipe batch',
+                itemsSummary: 'PVC Pipe 1 Inch × 4 Pcs',
+                status: 'Active',
+              },
+            ],
           });
         }
 
@@ -579,6 +602,113 @@ test('SB-PURCHASE-04-QA-04 (1440px): Purchases Bill Detail shows Extra Costs, La
       assert.ok(alertText.includes('পণ্য বিক্রি হয়ে গেছে'), 'Must display Bangla SOLD_LOT badge');
       await snap(page, 'purchases-delete-guard-409-1440-light.png');
     }
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+  }
+});
+
+
+// ---------------------------------------------------------------------------
+// Test 5: Direct Cold Load Hydration + 80mm / 58mm Thermal Print Verification
+// ---------------------------------------------------------------------------
+
+test('SB-PURCHASE-04-QA-05 (80mm & 58mm Thermal): Direct cold load hydrates Purchases & Return History; Purchase Bill & Return Slip print pure-black >=9px with 0 overflow, Supplier label & split breakdown', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await ctx.newPage();
+  const errors = attachErrorGuards(page);
+  await page.addInitScript(() => {
+    window.__printCalls = 0;
+    window.print = () => { window.__printCalls += 1; };
+  });
+
+  async function assertThermal(paper) {
+    await page.emulateMedia({ media: 'print' });
+    await page.setViewportSize({ width: paper === '58 mm' ? 220 : 302, height: 1400 });
+    await page.waitForTimeout(200);
+    const stats = await page.evaluate(() => {
+      const root = document.getElementById('hisabiq-print-root');
+      const doc = root?.querySelector('.invoice-document') || root;
+      if (!root || !doc) return { missing: true };
+      const docRect = doc.getBoundingClientRect();
+      let nonBlack = 0;
+      let lowOpacity = 0;
+      let sub9px = 0;
+      let clippedRight = 0;
+      for (const el of [doc, ...doc.querySelectorAll('*')]) {
+        const s = getComputedStyle(el);
+        if (s.display === 'none' || s.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        const hasText = [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && (n.textContent || '').trim().length > 0);
+        if (hasText) {
+          if (s.color !== 'rgb(0, 0, 0)') nonBlack += 1;
+          if (parseFloat(s.opacity) < 0.99) lowOpacity += 1;
+          if (parseFloat(s.fontSize) < 8.9) sub9px += 1;
+        }
+        if (r.right > docRect.right + 1.5) clippedRight += 1;
+      }
+      return {
+        missing: false,
+        paperAttr: root.getAttribute('data-print-paper'),
+        overflowPx: Math.max(0, doc.scrollWidth - doc.clientWidth),
+        nonBlack,
+        lowOpacity,
+        sub9px,
+        clippedRight,
+        text: (doc.innerText || '').trim(),
+      };
+    });
+    await page.emulateMedia({ media: 'screen' });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    assert.equal(stats.missing, false);
+    assert.equal(stats.paperAttr, paper);
+    assert.equal(stats.overflowPx, 0, `${paper}: thermal receipt must have 0px overflow`);
+    assert.equal(stats.nonBlack, 0, `${paper}: thermal receipt must be pure #000 ink`);
+    assert.equal(stats.lowOpacity, 0, `${paper}: thermal receipt must be full opacity:1`);
+    assert.equal(stats.sub9px, 0, `${paper}: thermal receipt must have 0 sub-9px labels`);
+    assert.equal(stats.clippedRight, 0, `${paper}: thermal receipt must have 0 right-edge clips`);
+    return stats.text;
+  }
+
+  try {
+    // Cold load directly to /#/app/purchases — must hydrate PUR-V2-000101 & PR-000091 via subscribePurchasesPreview
+    await page.goto(`${baseUrl}/hisabiq/#/app/purchases`, { waitUntil: 'networkidle' });
+    const purRow = page.locator('[data-purchases-table] tbody tr', { hasText: 'PUR-V2-000101' }).first();
+    await purRow.waitFor({ state: 'visible', timeout: 10000 });
+    await purRow.click();
+    await page.locator('[data-bill-print-actions]').waitFor({ state: 'visible', timeout: 5000 });
+
+    await page.locator('[data-bill-print-actions]').getByRole('button', { name: '80mm', exact: true }).click();
+    await page.waitForFunction(() => window.__printCalls >= 1 && !!document.getElementById('hisabiq-print-root'));
+    const bill80 = await assertThermal('80 mm');
+    assert.ok(bill80.includes('Supplier') && bill80.includes('সরবরাহকারী'), 'Purchase Bill must show Supplier label');
+    assert.ok(bill80.includes('Transport') && bill80.includes('৳94.00'), 'Purchase Bill must show Extra Cost breakdown');
+
+    await page.locator('[data-bill-print-actions]').getByRole('button', { name: '58mm', exact: true }).click();
+    await page.waitForFunction(() => window.__printCalls >= 2 && document.getElementById('hisabiq-print-root')?.getAttribute('data-print-paper') === '58 mm');
+    const bill58 = await assertThermal('58 mm');
+    assert.ok(bill58.includes('Supplier') && bill58.includes('Transport'), '58mm Purchase Bill must preserve Supplier & Extra Cost lines');
+
+    await page.getByRole('button', { name: /^Close$/i }).first().click();
+    await page.getByRole('tab', { name: /Return history/i }).click();
+    const ret80Btn = page.locator('[data-print-purchase-return-80mm="PR-000091"]');
+    const ret58Btn = page.locator('[data-print-purchase-return-58mm="PR-000091"]');
+    await ret80Btn.waitFor({ state: 'visible', timeout: 8000 });
+
+    await ret80Btn.click();
+    await page.waitForFunction(() => window.__printCalls >= 3 && document.getElementById('hisabiq-print-root')?.getAttribute('data-print-paper') === '80 mm');
+    const ret80 = await assertThermal('80 mm');
+    assert.ok(ret80.includes('PR-000091'), 'Return Slip must show server PR- ID');
+    assert.ok(ret80.includes('Supplier') && ret80.includes('সরবরাহকারী'), 'Return Slip must show Supplier label');
+    assert.ok(ret80.includes('৳1,200.00') && ret80.includes('৳600.00') && ret80.includes('৳240.00'), 'Return Slip must include Due-first, Excess Refund & Prorated Landed Cost Reversal');
+    assert.equal(/\bDue\b|বাকি/.test(ret80.replace(/Supplier Due Reduced \/ দেনা সমন্বয়[^\n]*/g, '')), false, 'Return Slip must not show misleading Due row');
+
+    await ret58Btn.click();
+    await page.waitForFunction(() => window.__printCalls >= 4 && document.getElementById('hisabiq-print-root')?.getAttribute('data-print-paper') === '58 mm');
+    const ret58 = await assertThermal('58 mm');
+    assert.ok(ret58.includes('PR-000091') && ret58.includes('৳240.00'), '58mm Return Slip must include PR- ID & Landed Cost Reversal');
+
     assert.deepEqual(errors, []);
   } finally {
     await ctx.close();
