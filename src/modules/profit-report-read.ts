@@ -52,6 +52,7 @@ export interface ProfitReportResult {
     readonly grossProfit: number;
     readonly grossMarginPercent: number;
     readonly expenses: number;
+    readonly otherIncome?: number;
     readonly customerSettlementDiscount: number;
     readonly supplierSettlementDiscountReceived: number;
     readonly settlementDiscountNetImpact: number;
@@ -241,6 +242,11 @@ export function projectProfitReport(
     rawWarrantyReplacements === undefined || rawWarrantyReplacements === null
       ? []
       : loaded(snapshot, 'warrantyReplacements');
+  const rawBankBook = own(snapshot, 'bankBook');
+  const bankBookRows =
+    rawBankBook === undefined || rawBankBook === null
+      ? []
+      : loaded(snapshot, 'bankBook');
   const discount = settlement(snapshot);
   const range = normalizeReportRange(filters, today);
 
@@ -256,6 +262,10 @@ export function projectProfitReport(
   if (warrantyReplacements.length > 0) {
     moneyFields(warrantyReplacements, ['COGS']);
     for (const w of warrantyReplacements) checkedDate(own(w, 'Date'));
+  }
+  if (bankBookRows.length > 0) {
+    moneyFields(bankBookRows, ['Debit', 'Credit']);
+    for (const b of bankBookRows) checkedDate(own(b, 'Date'));
   }
   for (const sale of allSales) checkedDate(own(sale, 'Date'));
   for (const expense of expensesRows) checkedDate(own(expense, 'Date'));
@@ -415,9 +425,38 @@ export function projectProfitReport(
     b.amount += amount;
   }
 
+  // Wave 1 P&L Bank Book Parity:
+  // - Non-reversed 'Bank Charge' counts as Expense (category 'Bank Charges').
+  // - Non-reversed 'Interest Received' counts as Other Income.
+  // - Cash Deposit, Cash Withdrawal, Transfers, Opening Balance / Adjustment & reversed entries have 0 P&L impact.
+  let otherIncome = 0;
+  for (const bRow of bankBookRows) {
+    if (isDeleted(bRow)) continue;
+    const rev = own(bRow, 'Reversed');
+    if (rev === true || rev === 1 || rev === 'true') continue;
+    if (!dateInReportRange(checkedDate(own(bRow, 'Date')), range)) continue;
+    const entryType = String(own(bRow, 'Type') ?? '').trim();
+    if (entryType === 'Bank Charge') {
+      const charge = checkedNumber(own(bRow, 'Debit'), 'bank charge');
+      if (charge > 0) {
+        expenses += charge;
+        const key = 'Bank Charges';
+        if (!expenseByCategory.has(key)) {
+          expenseByCategory.set(key, { label: key, entries: 0, amount: 0 });
+        }
+        const bucketRow = expenseByCategory.get(key)!;
+        bucketRow.entries++;
+        bucketRow.amount += charge;
+      }
+    } else if (entryType === 'Interest Received') {
+      const income = checkedNumber(own(bRow, 'Credit'), 'bank interest received');
+      if (income > 0) otherIncome += income;
+    }
+  }
+
   const netRevenue = grossSales - returnedTotal;
   const grossProfit = netRevenue - cogs;
-  const netProfit = round(grossProfit - expenses + discount.netProfitImpact);
+  const netProfit = round(grossProfit - expenses + otherIncome + discount.netProfitImpact);
 
   // Source-saved bundle recipes replace only the coverage quantities.
   // Physical components are NOT an alternate revenue or cost journal.
@@ -463,6 +502,7 @@ export function projectProfitReport(
       grossProfit,
       grossMarginPercent: netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0,
       expenses,
+      ...(otherIncome > 0 ? { otherIncome: round(otherIncome) } : {}),
       customerSettlementDiscount: discount.customerDiscountGiven,
       supplierSettlementDiscountReceived: discount.supplierDiscountReceived,
       settlementDiscountNetImpact: discount.netProfitImpact,

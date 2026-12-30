@@ -18,6 +18,7 @@ import {
 import { projectProfitReport } from '../../src/modules/profit-report-read.ts';
 import { openRealOwnerShopDb } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import { hashOpaqueSessionToken } from '../../src/auth/session-token.ts';
+import { publishOwnerWriteGrant } from '../../src/db/shop-owner-write-grant.ts';
 
 const REPO = process.cwd();
 const MIG_0017 = join(REPO, 'staging-migrations/shop-owner-write/0017_owner_bank_and_cash_reconciliation.sql');
@@ -361,26 +362,27 @@ test('W1-PR2-C07: Backdate backdateReason + lockDate (Staff 403, Owner without o
     assert.equal(audit?.action, 'LOCK_DATE_OVERRIDE');
 
     // Non-admin Staff on locked date -> denied (403) even if overrideLockDate=true
-    const staffToken = 's'.repeat(64);
+    const staffToken = 'e'.repeat(64);
     const staffHash = await hashOpaqueSessionToken(staffToken);
+    const nowMs = Date.now();
     shop.sqlite
       .prepare(
-        `INSERT INTO owner_staff_roles(role_name, permissions_json, status, created_at_ms, updated_at_ms)
-         VALUES ('Cashier', '{"bank":{"view":true,"add":true}}', 'Active', ?, ?)`,
+        `INSERT INTO owner_staff_roles(role_id, role_name, permissions_json, status, created_at_ms)
+         VALUES ('ROL-0001', 'Cashier', '{"bank":{"view":true,"add":true}}', 'Active', ?)`,
       )
-      .run(Date.now(), Date.now());
+      .run(nowMs);
     shop.sqlite
       .prepare(
-        `INSERT INTO owner_staff_users(user_id, email, display_name, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms)
-         VALUES ('STF-0001', 'cashier@shop.test', 'Cashier', 'Cashier', 'hash', 'Active', 1, ?, ?)`,
+        `INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms)
+         VALUES ('STF-0001', 'Cashier User', '01711000001', 'Cashier', ?, 'Active', 1, ?, ?)`,
       )
-      .run(Date.now(), Date.now());
+      .run('f'.repeat(64), nowMs, nowMs);
     shop.sqlite
       .prepare(
-        `INSERT INTO owner_staff_sessions(session_id, shop_id, user_id, role_name, user_auth_version, token_hash, created_at_ms, expires_at_ms)
-         VALUES ('SES-STF-1', ?, 'STF-0001', 'Cashier', 1, ?, ?, ?)`,
+        `INSERT INTO owner_staff_sessions(token_hash, shop_id, user_id, user_auth_version, role_name, created_at_ms, last_activity_at_ms, expires_at_ms)
+         VALUES (?, ?, 'STF-0001', 1, 'Cashier', ?, ?, ?)`,
       )
-      .run(shop.scope.shopId, staffHash, Date.now(), Date.now() + 3_600_000);
+      .run(staffHash, shop.scope.shopId, nowMs, nowMs, nowMs + 3_600_000);
 
     const staffBlocked = await addOwnerBankManualEntry(
       { ...shop.scope, isStaff: true },
@@ -408,19 +410,47 @@ test('W1-PR2-C08: Staff SQL Auth & Multi-Tenant Shop isolation rejects cross-sho
   const shopA = await openShopWith0044();
   const shopB = await openShopWith0044();
   try {
+    // Rotate Shop B's owner grant to a distinct token so Shop A and Shop B have distinct active grants
+    const shopBToken = 'b'.repeat(64);
+    const rotated = await publishOwnerWriteGrant(
+      shopB.shopDb,
+      shopB.scope,
+      shopBToken,
+      2,
+      Date.now() + 3_600_000,
+    );
+    assert.equal(rotated, true);
+
     const bnkA = await addOwnerBankAccount(shopA.scope, {
       token: shopA.token,
       payload: { accountName: 'Shop A Bank', accountType: 'Bank', openingBalance: 1000 },
     });
     assert.equal(bnkA.status, 'created');
 
-    // Cross-shop token (shopB.token against shopA.scope) -> denied
+    const bnkB = await addOwnerBankAccount(shopB.scope, {
+      token: shopBToken,
+      payload: { accountName: 'Shop B Bank', accountType: 'Bank', openingBalance: 1000 },
+    });
+    assert.equal(bnkB.status, 'created');
+
+    // Cross-shop owner token (shopBToken against shopA.scope) -> denied
     const crossDenied = await addOwnerBankManualEntry(shopA.scope, {
-      token: shopB.token,
-      ownerSubject: shopB.ownerSubject,
+      token: shopBToken,
+      ownerSubject: 'owner-shop-b',
       payload: { bankAccountId: bnkA.id, entryType: 'Bank Charge', amount: 100 },
     });
     assert.equal(crossDenied.status, 'denied');
+
+    // Cross-shop staff token against shopA.scope -> denied
+    const crossStaffDenied = await addOwnerBankManualEntry(
+      { ...shopA.scope, isStaff: true },
+      {
+        token: shopBToken,
+        ownerSubject: 'staff:STF-B',
+        payload: { bankAccountId: bnkA.id, entryType: 'Bank Charge', amount: 100 },
+      },
+    );
+    assert.equal(crossStaffDenied.status, 'denied');
   } finally {
     shopA.sqlite.close();
     shopB.sqlite.close();
@@ -478,6 +508,11 @@ test('W1-PR2-C09: P&L (Bank Charge expense, Interest Received income, Contra/Ope
         vendorSourcing: [],
         expenses: [],
         saleBundleComponents: [],
+        settlementDiscount: {
+          customerDiscountGiven: 0,
+          supplierDiscountReceived: 0,
+          netProfitImpact: 0,
+        },
         bankBook: [
           { Date: today, Type: 'Bank Charge', Debit: 74, Credit: 0, Reversed: false },
           { Date: today, Type: 'Bank Charge', Debit: 26, Credit: 0, Reversed: false },

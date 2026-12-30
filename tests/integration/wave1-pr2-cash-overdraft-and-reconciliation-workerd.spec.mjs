@@ -44,24 +44,25 @@ async function openOverdraftShop({ openingCashPaisa = 200000 } = {}) {
 
   const staffToken = 'c'.repeat(64);
   const staffHash = await hashOpaqueSessionToken(staffToken);
+  const nowMs = Date.now();
   shop.sqlite
     .prepare(
-      `INSERT INTO owner_staff_roles(role_name, permissions_json, status, created_at_ms, updated_at_ms)
-       VALUES ('Cashier', '{"cash":{"view":true,"add":true},"bank":{"view":true,"add":true},"expenses":{"view":true,"add":true}}', 'Active', ?, ?)`,
+      `INSERT INTO owner_staff_roles(role_id, role_name, permissions_json, status, created_at_ms)
+       VALUES ('ROL-CASH-1', 'Cashier', '{"cash":{"view":true,"add":true},"bank":{"view":true,"add":true},"expenses":{"view":true,"add":true}}', 'Active', ?)`,
     )
-    .run(Date.now(), Date.now());
+    .run(nowMs);
   shop.sqlite
     .prepare(
-      `INSERT INTO owner_staff_users(user_id, email, display_name, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms)
-       VALUES ('STF-CASH-1', 'cashier@shop.test', 'Cashier', 'Cashier', 'hash', 'Active', 1, ?, ?)`,
+      `INSERT INTO owner_staff_users(user_id, full_name, mobile, role_name, password_hash, status, auth_version, created_at_ms, updated_at_ms)
+       VALUES ('STF-CASH-1', 'Cashier User', '01711000002', 'Cashier', ?, 'Active', 1, ?, ?)`,
     )
-    .run(Date.now(), Date.now());
+    .run('p'.repeat(64), nowMs, nowMs);
   shop.sqlite
     .prepare(
-      `INSERT INTO owner_staff_sessions(session_id, shop_id, user_id, role_name, user_auth_version, token_hash, created_at_ms, expires_at_ms)
-       VALUES ('SES-CASH-1', ?, 'STF-CASH-1', 'Cashier', 1, ?, ?, ?)`,
+      `INSERT INTO owner_staff_sessions(token_hash, shop_id, user_id, user_auth_version, role_name, created_at_ms, last_activity_at_ms, expires_at_ms)
+       VALUES (?, ?, 'STF-CASH-1', 1, 'Cashier', ?, ?, ?)`,
     )
-    .run(shop.scope.shopId, staffHash, Date.now(), Date.now() + 3_600_000);
+    .run(staffHash, shop.scope.shopId, nowMs, nowMs, nowMs + 3_600_000);
 
   return { ...shop, staffToken, staffScope: { ...shop.scope, isStaff: true } };
 }

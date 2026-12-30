@@ -5,6 +5,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Hono } from 'hono';
 import {
   addOwnerBankAccount,
@@ -100,6 +102,13 @@ test('W1-PR2-U02: Transfer fee boundaries (0, 18.50 valid; -1, NaN, > MAX_PAISA 
 test('W1-PR2-U03: Asia/Dhaka (UTC+6) backdate detection requires non-empty backdateReason', async () => {
   const shop = await openRealOwnerShopDb();
   try {
+    const mig0044 = readFileSync(
+      join(process.cwd(), 'staging-migrations/shop-owner-write/0044_owner_cash_bank_transfers_and_cash_overdraft.sql'),
+      'utf8',
+    );
+    for (const chunk of mig0044.split(/--\s*next statement\b/i)) {
+      if (chunk.trim()) shop.sqlite.exec(chunk.trim());
+    }
     const a = await addOwnerBankAccount(shop.scope, {
       token: shop.token,
       payload: { accountName: 'Backdate A', accountType: 'Bank', openingBalance: 10000 },
