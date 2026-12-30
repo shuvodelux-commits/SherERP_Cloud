@@ -1,12 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { Lock } from 'lucide-react';
+import { Crown, Lock } from 'lucide-react';
 import { AppSelect } from '../../components/AppSelect';
 import { canManage, defaults, type SettingsSections } from '../model';
 import { settingsFields, sectionNames, type SettingField } from '../fields';
 import { useTenantSettings } from '../TenantSettingsProvider';
 import { Button, Input, SettingCard, SettingInfoTooltip, SettingsDialog } from '../ui';
-import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
+import {
+  getHydratedSherErpSettings,
+  isSherErpLiveModeActive,
+  subscribeSherErpSettings,
+} from '../../integration/shererp-live-store.ts';
 import { SettingsToggle } from './SettingsToggle';
 import { SaveBar } from './SaveBar';
 import { LotPricingModeCard } from './LotPricingModeCard';
@@ -35,6 +39,8 @@ export function LiveSettingsSection({
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
   const liveMode = isSherErpLiveModeActive();
+  const liveSettings = useSyncExternalStore(subscribeSherErpSettings, getHydratedSherErpSettings);
+  const multiRoleReceiptBalanceUnlocked = !liveMode || Boolean(liveSettings?.multiRoleReceiptBalanceUnlocked);
   const dirty = JSON.stringify(draft) !== baseline;
   const info = sectionNames[section];
 
@@ -124,16 +130,45 @@ export function LiveSettingsSection({
     const helpId = id + '-help';
     const label = personal.language === 'Bangla' ? field.bn : field.label;
     const tooltipBn = field.hintBn || field.bn;
-    if (field.kind === 'switch') return <div key={field.key} data-settings-live-field={field.key}
-      className="flex min-w-0 items-center justify-between gap-3 py-1">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <label htmlFor={id} className="text-[13px] font-medium text-ink">{label}</label>
-        <SettingInfoTooltip id={helpId} text={tooltipBn} label={`${field.label} — বিস্তারিত`} />
-      </div>
-      <SettingsToggle id={id} aria-label={field.label} aria-describedby={helpId}
-        checked={Boolean(value)} disabled={!canEdit}
-        onCheckedChange={next => set(field.key, next)} />
-    </div>;
+    if (field.kind === 'switch') {
+      const isMultiRoleField = field.key === 'showMultiRoleBalanceOnReceipts';
+      const premiumLocked = isMultiRoleField && !multiRoleReceiptBalanceUnlocked;
+      const checked = Boolean(value);
+      const toggleDisabled = !canEdit || (premiumLocked && !checked);
+      return <div key={field.key} data-settings-live-field={field.key}
+        className="flex min-w-0 items-center justify-between gap-3 py-1">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <label htmlFor={id} className="text-[13px] font-medium text-ink">{label}</label>
+            <SettingInfoTooltip id={helpId} text={tooltipBn} label={`${field.label} — বিস্তারিত`} />
+            {premiumLocked && (
+              <span
+                data-settings-premium-lock="showMultiRoleBalanceOnReceipts"
+                className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+              >
+                <Crown className="size-3" /> {personal.language === 'Bangla' ? 'প্রিমিয়াম' : 'Premium'}
+              </span>
+            )}
+          </div>
+          {premiumLocked && (
+            <p className="text-[11px] text-ink-500">
+              {personal.language === 'Bangla'
+                ? 'Pro বা Plus প্ল্যানে উপলব্ধ। '
+                : 'Available on Pro or Plus plans. '}
+              <Link to="/app/subscription" className="font-medium text-teal-700 hover:underline dark:text-teal-400">
+                {personal.language === 'Bangla' ? 'আপগ্রেড করুন' : 'Upgrade'}
+              </Link>
+            </p>
+          )}
+        </div>
+        <SettingsToggle id={id} aria-label={field.label} aria-describedby={helpId}
+          checked={checked} disabled={toggleDisabled}
+          onCheckedChange={next => {
+            if (premiumLocked && next) return;
+            set(field.key, next);
+          }} />
+      </div>;
+    }
     return <div key={field.key} data-settings-live-field={field.key}
       className={'min-w-0 ' + (field.kind === 'textarea' ? 'sm:col-span-2' : '')}>
       <div className="flex items-center gap-1.5">

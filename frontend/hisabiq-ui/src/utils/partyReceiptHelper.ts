@@ -76,21 +76,11 @@ export function collectPartyMultiRoleBalances(partyId?: string): MultiRoleBalanc
     if (!VALID_RECEIPT_ROLES.has(role as ReceiptPartyRole)) continue;
     const summary = computePartyBalanceSummary(state, party.id, role);
     const net = summary.netBalance;
-    const isPayablePrimary =
-      role === 'Supplier' || role === 'Lender' || role === 'Owner' || role === 'Payee' || role === 'Vendor';
-    if (isPayablePrimary) {
-      out.push({
-        role: role as ReceiptPartyRole,
-        receivable: net > 0 ? net : 0,
-        payable: net < 0 ? -net : 0,
-      });
-    } else {
-      out.push({
-        role: role as ReceiptPartyRole,
-        receivable: net > 0 ? net : 0,
-        payable: net < 0 ? -net : 0,
-      });
-    }
+    out.push({
+      role: role as ReceiptPartyRole,
+      receivable: net > 0 ? net : 0,
+      payable: net < 0 ? -net : 0,
+    });
   }
   return out;
 }

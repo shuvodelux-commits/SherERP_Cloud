@@ -1,3 +1,4 @@
+import { sanitizePartyPhotoDataUrl } from '../utils/partyPhotoUpload';
 
 type PartyAvatarProps = {
   name: string;
@@ -21,23 +22,20 @@ export function PartyAvatar({ name, color = '#22364F', image, size = 32 }: Party
   join('').
   toUpperCase();
 
-  if (image) {
+  const safeImage = sanitizePartyPhotoDataUrl(image);
+  if (safeImage) {
     return (
       <img
-        src={image}
+        src={safeImage}
         alt=""
         className="shrink-0 rounded-full object-cover"
         style={{ width: size, height: size }} />);
-
-
   }
   return (
     <span
       aria-hidden="true"
       className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white"
       style={{ width: size, height: size, background: color, color: foreground, fontSize: size * 0.36 }}>
-      
       {initials}
     </span>);
-
 }
