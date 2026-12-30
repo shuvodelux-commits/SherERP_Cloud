@@ -177,11 +177,12 @@ export function Parties() {
     ? pagedStatementRows(filteredStatement,page,pageSize,true) : [];
   const totalPages=Math.max(1,Math.ceil(searched.length/pageSize));
   const actionsForRow=(row:PartyLedgerRow)=>ledgerActionAvailability(row,grantedPermissions,new Set<PartyAction>(
-    row.source==='sale'?['view','source','edit']
+    row.source==='sale'?['view','source','edit','print']
       :row.source==='opening'?['view','edit','delete']
-      :row.sourceId?.startsWith('party-payment:')?['view','edit','delete']
-      :row.sourceId?.startsWith('party-refund:')?['view','delete']
-      :row.sourceId?.startsWith('party-finance:')?['view','reverse']:['view']
+      :row.sourceId?.startsWith('party-payment:')?['view','edit','delete','print']
+      :row.sourceId?.startsWith('party-refund:')?['view','delete','print']
+      :row.sourceId?.startsWith('party-finance:')?['view','reverse','print']
+      :row.source==='note'?['view']:['view','print']
   ));
   const resetLedger=()=>{setRange({from:'',to:''});setKind('All types');setLedgerQuery('');setShowVoided(false);setPage(1);};
   const handleLedgerAction=(action:PartyAction,row:PartyLedgerRow)=>{

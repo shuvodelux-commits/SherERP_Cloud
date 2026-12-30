@@ -590,6 +590,17 @@ export const settingsFields: Partial<Record<BusinessSection, SettingField[]>> =
         { live: true, hintBn: "রসিদের একেবারে নিচে ধন্যবাদ বা ফেরতের শর্তাবলি লিখুন।" },
       ),
       f(
+        "showMultiRoleBalanceOnReceipts",
+        "Show multi-role balance summary on receipts",
+        "রসিদে সব ভূমিকার আলাদা হিসাব দেখান",
+        "Off by default. When on, receipts for multi-role parties list each active role's independent Receivable and Payable balance (never auto-netted).",
+        "switch",
+        {
+          live: true,
+          hintBn: "ডিফল্টভাবে বন্ধ থাকে। চালু করলে একাধিক ভূমিকার পার্টির রসিদে প্রতিটি ভূমিকার আলাদা পাওনা ও দেনার জের দেখাবে (স্বয়ংক্রিয় সমন্বয় নয়)।",
+        },
+      ),
+      f(
         "showSerial",
         "Show serial numbers",
         "সিরিয়াল নম্বর দেখান",

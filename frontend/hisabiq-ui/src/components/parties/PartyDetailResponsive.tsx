@@ -33,6 +33,22 @@ import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { PartyPaymentDialog } from './PartyPaymentDialog';
 import { PartyCreditRefundDialog } from './PartyCreditRefundDialog';
+import { PartyTransactionReceiptBar } from './PartyTransactionReceiptBar';
+import { printReceipt } from '../brand/printReceipt';
+import type { PrintPaperSize } from '../../documents/previewSettings';
+import {
+  buildFinanceTransactionReceiptProps,
+  buildPartyCreditRefundReceiptProps,
+  buildPartyPaymentReceiptProps,
+  type FinanceReceiptRole,
+  type FinanceReceiptTxType,
+} from '../../utils/transactionReceiptRules';
+import {
+  buildLedgerRowReceiptProps,
+  partyHasMultipleRoles,
+  resolveMoneyAccountName,
+  toMultiRoleBalanceEntries,
+} from '../../utils/partyReceiptHelper';
 import { PartyTransactionDialog } from './PartyTransactionDialog';
 import { PartyFinanceDialog } from './PartyFinanceDialog';
 import { PartyOpeningDialog } from './PartyOpeningDialog';
@@ -144,6 +160,16 @@ export function PartyDetailResponsive({
   const [smsOpen,setSmsOpen]=useState(false);
   const [smsDialogMode, setSmsDialogMode] = useState<'reminder' | 'payment_received'>('reminder');
   const [receiptSmsAmount, setReceiptSmsAmount] = useState<number | null>(null);
+  const [includeMultiRoleOnReceipt, setIncludeMultiRoleOnReceipt] = useState<boolean>(
+    () => Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts),
+  );
+  useEffect(() => {
+    setIncludeMultiRoleOnReceipt(Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts));
+  }, [tenant.sections.invoices.showMultiRoleBalanceOnReceipts]);
+  const [lastReceipt, setLastReceipt] = useState<{
+    label: string;
+    build: (includeMulti: boolean) => ReturnType<typeof buildPartyPaymentReceiptProps>;
+  } | null>(null);
   const [combinedView, setCombinedView] = useState(false);
   const [selectedCombinedRoles, setSelectedCombinedRoles] = useState<string[]>(() => {
     const trading = party.roles.filter((r) => (DEFAULT_COMBINED_ROLES as readonly string[]).includes(r));
@@ -164,7 +190,58 @@ export function PartyDetailResponsive({
     setSmsOpen(true);
   };
   const handleRecordPayment = async (payload: PartyPaymentPayload) => {
+    const prevDue = Math.max(0, balanceSummary.due);
+    const prevCredit = Math.max(0, balanceSummary.availableCredit);
+    const disc = Math.max(0, payload.discount ?? 0);
+    const totalCleared = Math.round((payload.amount + disc) * 100) / 100;
+    const appliedToDue = Math.min(prevDue, totalCleared);
+    const advanceAdded = Math.max(0, Math.round((payload.amount - Math.min(prevDue, payload.amount)) * 100) / 100);
+    const nextDue = Math.max(0, Math.round((prevDue - appliedToDue) * 100) / 100);
+    const nextCredit = Math.round((prevCredit + advanceAdded) * 100) / 100;
+    const isAdvance = Boolean(payload.keepExcessAsAdvance) || prevDue <= 0 || advanceAdded > 0;
     await onRecordPayment(payload);
+    const firstSplit = payload.splits[0];
+    const receiptId = `PAY-${payload.relationship === 'Customer' ? 'C' : 'S'}-${payload.date.replace(/-/g, '')}`;
+    setLastReceipt({
+      label: isAdvance
+        ? text(
+            `${payload.relationship} advance saved (${taka(payload.amount)}). Print receipt?`,
+            `${payload.relationship === 'Customer' ? 'ক্রেতার' : 'সরবরাহকারীর'} অগ্রিম জমা (${taka(payload.amount)})। রসিদ প্রিন্ট করবেন?`,
+          )
+        : text(
+            `Payment saved (${taka(payload.amount)}). Print receipt?`,
+            `পেমেন্ট সংরক্ষিত হয়েছে (${taka(payload.amount)})। রসিদ প্রিন্ট করবেন?`,
+          ),
+      build: (includeMulti) =>
+        buildPartyPaymentReceiptProps({
+          role: payload.relationship,
+          kind: isAdvance ? 'advance' : 'payment',
+          receiptId,
+          date: payload.date,
+          partyName: party.name,
+          partyPhone: party.phone,
+          amount: payload.amount,
+          discount: disc,
+          previousDue: prevDue,
+          previousCredit: prevCredit,
+          appliedToDue: isAdvance ? appliedToDue : undefined,
+          advanceAdded: isAdvance ? (advanceAdded > 0 ? advanceAdded : payload.amount) : undefined,
+          remainingDue: nextDue,
+          remainingCredit: nextCredit,
+          method: firstSplit?.method || 'Cash',
+          account: resolveMoneyAccountName(firstSplit?.accountId),
+          payments: payload.splits.map((s) => ({
+            id: s.id,
+            method: s.method,
+            account: resolveMoneyAccountName(s.accountId),
+            amount: s.amount,
+          })),
+          note: payload.reason,
+          showMultiRoleBalance: includeMulti,
+          multiRoleBalances: toMultiRoleBalanceEntries(roleBalances),
+          language,
+        }),
+    });
     if (
       relationship === 'Customer' &&
       payload.amount > 0 &&
@@ -173,11 +250,104 @@ export function PartyDetailResponsive({
       setReceiptSmsAmount(payload.amount);
     }
   };
+  const handleRefundCredit = (payload: PartyRefundPayload) => {
+    const prevCredit = Math.max(0, balanceSummary.availableCredit);
+    const nextCredit = Math.max(0, Math.round((prevCredit - payload.amount) * 100) / 100);
+    const currentDue = Math.max(0, balanceSummary.due);
+    onRefundCredit(payload);
+    const firstSplit = payload.splits[0];
+    setLastReceipt({
+      label: text(
+        `${payload.relationship} credit refund saved (${taka(payload.amount)}). Print receipt?`,
+        `${payload.relationship === 'Customer' ? 'ক্রেতার' : 'সরবরাহকারীর'} অগ্রিম ফেরত (${taka(payload.amount)})। রসিদ প্রিন্ট করবেন?`,
+      ),
+      build: (includeMulti) =>
+        buildPartyCreditRefundReceiptProps({
+          role: payload.relationship,
+          receiptId: `REF-${payload.relationship === 'Customer' ? 'C' : 'S'}-${payload.date.replace(/-/g, '')}`,
+          date: payload.date,
+          partyName: party.name,
+          partyPhone: party.phone,
+          amount: payload.amount,
+          previousCredit: prevCredit,
+          remainingCredit: nextCredit,
+          currentDue,
+          method: firstSplit?.method || 'Cash',
+          account: resolveMoneyAccountName(firstSplit?.accountId),
+          reason: payload.reason,
+          showMultiRoleBalance: includeMulti,
+          multiRoleBalances: toMultiRoleBalanceEntries(roleBalances),
+          language,
+        }),
+    });
+  };
+  const handleRecordFinance = (payload: PartyFinancePayload) => {
+    const prevNet = balanceSummary.netBalance;
+    const isPayable = payload.relationship === 'Lender' || payload.relationship === 'Owner';
+    const prevPrimary = isPayable ? (prevNet < 0 ? -prevNet : 0) : prevNet > 0 ? prevNet : 0;
+    const delta =
+      payload.financeType === 'Borrower Debit' || payload.financeType === 'Opening Borrower Loan'
+        ? payload.amount
+        : payload.financeType === 'Borrower Credit'
+          ? -payload.amount
+          : payload.financeType === 'Lender Credit' || payload.financeType === 'Opening Loan' || payload.financeType === 'Owner Credit' || payload.financeType === 'Opening Owner Capital'
+            ? -payload.amount
+            : payload.amount;
+    const nextNet = Math.round((prevNet + delta) * 100) / 100;
+    const nextPrimary = isPayable ? (nextNet < 0 ? -nextNet : 0) : nextNet > 0 ? nextNet : 0;
+    const nextOpposite = isPayable ? (nextNet > 0 ? nextNet : 0) : nextNet < 0 ? -nextNet : 0;
+    onRecordFinance(payload);
+    const firstSplit = payload.splits[0];
+    setLastReceipt({
+      label: text(
+        `${payload.financeType} saved (${taka(payload.amount)}). Print receipt?`,
+        `${payload.financeType} সংরক্ষিত হয়েছে (${taka(payload.amount)})। রসিদ প্রিন্ট করবেন?`,
+      ),
+      build: (includeMulti) =>
+        buildFinanceTransactionReceiptProps({
+          role: payload.relationship as FinanceReceiptRole,
+          txType: payload.financeType as FinanceReceiptTxType,
+          receiptId: `FIN-${payload.relationship.slice(0, 1)}-${payload.date.replace(/-/g, '')}`,
+          date: payload.date,
+          partyName: party.name,
+          partyPhone: party.phone,
+          amount: payload.amount,
+          previousBalance: prevPrimary,
+          currentBalance: nextPrimary,
+          currentOppositeBalance: nextOpposite,
+          method: firstSplit?.method || 'Cash',
+          account: resolveMoneyAccountName(firstSplit?.accountId),
+          reference: payload.reference,
+          note: payload.note,
+          showMultiRoleBalance: includeMulti,
+          multiRoleBalances: toMultiRoleBalanceEntries(roleBalances),
+          language,
+        }),
+    });
+  };
+  const printLedgerRow = (row: PartyLedgerRow, paperOverride?: PrintPaperSize) => {
+    const src = sources.find((item) => item.id === row.sourceId) ?? null;
+    const props = buildLedgerRowReceiptProps({
+      party,
+      relationship,
+      row,
+      source: src,
+      balanceSummary,
+      roleBalances,
+      showMultiRoleBalance: includeMultiRoleOnReceipt,
+      language,
+    });
+    const paper = paperOverride ?? (tenant.sections.invoices.paper === '58 mm' || tenant.sections.invoices.paper === '80 mm' ? tenant.sections.invoices.paper : 'A4');
+    if (!printReceipt(props, undefined, { paperOverride: paper })) {
+      toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
+    }
+  };
   const doRowAction=(action:PartyAction,row:PartyLedgerRow)=>{
     if(vendorProfile&&action!=='view'){
      onOpenVendorWork?.(vendorSide==='payable'?'taken':'given',row.sourceId);return;
     }
     if(action==='view'){setViewedRow(row);return;}
+    if(action==='print'){printLedgerRow(row);return;}
     if(row.source==='opening'){
       if(action==='edit'){setOpeningOpen(true);return;}
       if(action==='delete'||action==='reverse'){setEditorMode('reverse');setEditorRow(row);return;}
@@ -582,6 +752,21 @@ export function PartyDetailResponsive({
         </FloatingPanel>
       </div>
 
+      {lastReceipt && (
+        <PartyTransactionReceiptBar
+          label={lastReceipt.label}
+          hasMultiRoles={partyHasMultipleRoles(party)}
+          includeMultiRole={includeMultiRoleOnReceipt}
+          onToggleMultiRole={setIncludeMultiRoleOnReceipt}
+          onPrint={(paper) => {
+            if (!printReceipt(lastReceipt.build(includeMultiRoleOnReceipt), undefined, { paperOverride: paper })) {
+              toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
+            }
+          }}
+          onDismiss={() => setLastReceipt(null)}
+        />
+      )}
+
       {relationship === 'Customer' && receiptSmsAmount !== null && receiptSmsAmount > 0 && smsReminderState.config.autoReminders.paymentReceived && (
         <div
           data-testid="party-payment-receipt-sms-banner"
@@ -827,18 +1012,19 @@ export function PartyDetailResponsive({
         <PartyPaymentDialog open={paymentOpen} party={party} relationship={relationship} sources={sources}
           onClose={()=>setPaymentOpen(false)} onSubmit={handleRecordPayment}/>
         <PartyCreditRefundDialog open={refundOpen} party={party} relationship={relationship} sources={sources}
-          onClose={()=>setRefundOpen(false)} onSubmit={onRefundCredit}/>
+          onClose={()=>setRefundOpen(false)} onSubmit={handleRefundCredit}/>
       </>}
       {(['Owner','Lender','Borrower'] as PartyRole[]).includes(relationship)&&
         <PartyFinanceDialog open={financeOpen} party={party} relationship={relationship as FinanceRole} initialType={financeStartType}
-          onClose={()=>setFinanceOpen(false)} onSubmit={onRecordFinance}/>}
+          onClose={()=>setFinanceOpen(false)} onSubmit={handleRecordFinance}/>}
       <PartyTransactionDialog row={editorRow} mode={editorMode}
         source={sources.find(item=>item.id===editorRow?.sourceId)??null}
         onClose={()=>setEditorRow(null)} onEdit={onEditSourcePayment} onReverse={onReverseSource}/>
       <PartySourceQuickPreview row={viewedRow}
         source={sources.find(item => item.id === viewedRow?.sourceId) ?? null}
         onClose={() => setViewedRow(null)}
-        onOpenSource={row => onLedgerAction('source', row)} />
+        onOpenSource={row => onLedgerAction('source', row)}
+        onPrint={printLedgerRow} />
       <Dialog open={!!editingNote} onOpenChange={(open)=>!open&&setEditingNote(null)}>
         <DialogContent role="dialog" aria-modal="true" aria-label={text("Edit party note","পার্টির নোট বদলান")} className="sm:max-w-md">
           <DialogHeader><DialogTitle>{text('Edit note','নোট বদলান')}</DialogTitle><DialogDescription>{text("Update this party's saved note.",'এই পার্টির নোট হালনাগাদ করুন।')}</DialogDescription></DialogHeader>

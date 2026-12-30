@@ -14,6 +14,9 @@ import {
   buildPurchaseBillReceiptProps,
   type PurchaseExtraCostItem,
 } from '../../utils/purchaseWorkflowRules';
+import { buildExpenseVoucherReceiptProps } from '../../utils/transactionReceiptRules';
+import { collectPartyMultiRoleBalances } from '../../utils/partyReceiptHelper';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 
 export type BillDetailLine = {
   name: string;
@@ -29,6 +32,8 @@ export type BillDetail = {
   date: string;
   party: string;
   partyId?: string;
+  partyPhone?: string;
+  billKind?: 'purchase' | 'expense';
   description: string;
   category?: string;
   memoNo?: string;
@@ -44,10 +49,14 @@ export type BillDetail = {
   receipt?: string;
   cancelled?: boolean;
   hideCosts?: boolean;
+  payeePayable?: number;
+  payeeAdvance?: number;
 };
 
 export function BillDetailDialog({ bill, onClose, onPay, onEdit, onReceiptChange, history = [] }: {bill: BillDetail | null;onClose: () => void;onPay?: () => void;onEdit?: () => void;onReceiptChange?: (receipt?: string) => void;history?: string[];}) {
   const {text,word,language}=useUiCopy();
+  const { state: tenant } = useTenantSettings();
+  const showMultiRole = Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts);
   const due = bill ? bill.total - bill.paid : 0;
   const hideCosts = Boolean(bill?.hideCosts);
   const extraCosts = (bill?.extraCosts ?? []).filter((ec) => Number(ec.amount) > 0);
@@ -55,31 +64,54 @@ export function BillDetailDialog({ bill, onClose, onPay, onEdit, onReceiptChange
 
   const handlePrint = (paper: PrintPaperSize) => {
     if (!bill) return;
-    const receiptProps = buildPurchaseBillReceiptProps({
-      ref: bill.ref,
-      date: bill.date,
-      supplier: bill.party,
-      memoNo: bill.memoNo,
-      notes: bill.notes,
-      items: bill.description,
-      subtotal: hideCosts ? 0 : bill.subtotal,
-      discount: hideCosts ? 0 : bill.discount,
-      rounding: hideCosts ? 0 : bill.rounding,
-      total: hideCosts ? 0 : bill.total,
-      paid: hideCosts ? 0 : bill.paid,
-      payments: hideCosts ? [] : bill.payments,
-      extraCosts: hideCosts ? [] : extraCosts,
-      lines: hideCosts
-        ? bill.lines?.map((l) => ({ name: l.name, qty: l.qty, unitCost: 0, total: 0 }))
-        : bill.lines?.map((l) => ({
-            name: l.name,
-            qty: l.qty,
-            unitCost: l.unitCost ?? 0,
-            landedUnitCost: l.landedUnitCost,
-            total: l.total,
-          })),
-      language,
-    });
+    const multiRoleBalances = bill.partyId ? collectPartyMultiRoleBalances(bill.partyId) : [];
+    const receiptProps = bill.billKind === 'expense'
+      ? buildExpenseVoucherReceiptProps({
+          voucherId: bill.ref,
+          date: bill.date,
+          payeeName: bill.party || text('General Expense', 'সাধারণ খরচ'),
+          payeePhone: bill.partyPhone,
+          category: bill.category || 'Expense',
+          description: bill.description,
+          amount: hideCosts ? 0 : bill.total,
+          method: bill.payments?.[0]?.method || 'Cash',
+          account: bill.payments?.[0]?.account,
+          reference: bill.memoNo,
+          note: bill.notes,
+          payeePayable: bill.payeePayable,
+          payeeAdvance: bill.payeeAdvance,
+          showMultiRoleBalance: showMultiRole,
+          multiRoleBalances,
+          language,
+        })
+      : buildPurchaseBillReceiptProps({
+          ref: bill.ref,
+          date: bill.date,
+          supplier: bill.party,
+          supplierPhone: bill.partyPhone,
+          memoNo: bill.memoNo,
+          notes: bill.notes,
+          items: bill.description,
+          subtotal: hideCosts ? 0 : bill.subtotal,
+          discount: hideCosts ? 0 : bill.discount,
+          rounding: hideCosts ? 0 : bill.rounding,
+          total: hideCosts ? 0 : bill.total,
+          paid: hideCosts ? 0 : bill.paid,
+          payments: hideCosts ? [] : bill.payments,
+          extraCosts: hideCosts ? [] : extraCosts,
+          lines: hideCosts
+            ? bill.lines?.map((l) => ({ name: l.name, qty: l.qty, unitCost: 0, total: 0 }))
+            : bill.lines?.map((l) => ({
+                name: l.name,
+                qty: l.qty,
+                unitCost: l.unitCost ?? 0,
+                landedUnitCost: l.landedUnitCost,
+                total: l.total,
+              })),
+          showMultiRoleBalance: showMultiRole,
+          multiRoleBalances,
+          language,
+        });
     if (!printReceipt(receiptProps, undefined, { paperOverride: paper })) {
       toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
     }
