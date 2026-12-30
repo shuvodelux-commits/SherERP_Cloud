@@ -207,10 +207,10 @@ test('SB-RECEIPT-03-T03 (R11): strict photo validator rejects SVG/URL/oversize a
     assert.equal(saved.photoDataUrl, TINY_PNG_DATA_URL);
 
     // Hydrates in directory & detail
-    const dir = await readOwnerPartiesDirectory(shop.db, { includeCustomers: true });
+    const dir = await readOwnerPartiesDirectory(shop.shopDb, { includeCustomers: true });
     const found = dir.parties.find((p) => p.partyId === created.partyId);
     assert.equal(found?.photoDataUrl, TINY_PNG_DATA_URL);
-    const detail = await readOwnerPartyDetail(shop.db, created.partyId);
+    const detail = await readOwnerPartyDetail(shop.shopDb, created.partyId);
     assert.equal(detail?.photoDataUrl, TINY_PNG_DATA_URL);
 
     // Overwrite with WebP
@@ -220,7 +220,7 @@ test('SB-RECEIPT-03-T03 (R11): strict photo validator rejects SVG/URL/oversize a
       photoDataUrl: TINY_WEBP_DATA_URL,
     });
     assert.equal(updated.status, 'saved');
-    assert.equal((await readOwnerPartyDetail(shop.db, created.partyId))?.photoDataUrl, TINY_WEBP_DATA_URL);
+    assert.equal((await readOwnerPartyDetail(shop.shopDb, created.partyId))?.photoDataUrl, TINY_WEBP_DATA_URL);
 
     // Clear with empty string
     const cleared = await upsertOwnerPartyPhoto(shop.scope, {
@@ -229,7 +229,7 @@ test('SB-RECEIPT-03-T03 (R11): strict photo validator rejects SVG/URL/oversize a
       photoDataUrl: '',
     });
     assert.equal(cleared.status, 'removed');
-    assert.equal((await readOwnerPartyDetail(shop.db, created.partyId))?.photoDataUrl, '');
+    assert.equal((await readOwnerPartyDetail(shop.shopDb, created.partyId))?.photoDataUrl, '');
   } finally {
     shop.sqlite.close();
   }
@@ -250,8 +250,9 @@ test('SB-RECEIPT-03-T04 (Isolation): two-Shop cross-tenant photo write is denied
     assert.equal(partyA.status, 'created');
 
     // Cross-shop token rejected at SQL write gate
+    const wrongShopToken = 'b'.repeat(64);
     const crossDenied = await upsertOwnerPartyPhoto(shopA.scope, {
-      token: shopB.token,
+      token: wrongShopToken,
       partyId: partyA.partyId,
       photoDataUrl: TINY_PNG_DATA_URL,
     });
@@ -264,7 +265,7 @@ test('SB-RECEIPT-03-T04 (Isolation): two-Shop cross-tenant photo write is denied
       photoDataUrl: TINY_PNG_DATA_URL,
     });
     assert.equal(okA.status, 'saved');
-    const dirB = await readOwnerPartiesDirectory(shopB.db, { includeCustomers: true });
+    const dirB = await readOwnerPartiesDirectory(shopB.shopDb, { includeCustomers: true });
     assert.equal(dirB.parties.some((p) => p.photoDataUrl === TINY_PNG_DATA_URL), false);
   } finally {
     shopA.sqlite.close();
@@ -274,8 +275,8 @@ test('SB-RECEIPT-03-T04 (Isolation): two-Shop cross-tenant photo write is denied
 
 test('SB-RECEIPT-03-T05 (Premium Plan Gate): Party Photos & Show Multi-Role Balance On Receipts require Pro/Plus plan or Control D1 grant', async () => {
   const sql = readFileSync(MIGRATION_0043, 'utf8');
-  const shopId = '55555555-5555-4555-8555-555555555555';
-  const shop = await openRealOwnerShopDb({ shopId });
+  const shop = await openRealOwnerShopDb();
+  const shopId = shop.scope.shopId;
   const freeCtrl = createControlDbWithPlan({ shopId, planCode: 'FREE' });
   const proCtrl = createControlDbWithPlan({ shopId, planCode: 'PRO' });
   const grantCtrl = createControlDbWithPlan({ shopId, planCode: 'FREE', grantFeatureKey: PARTY_PROFILE_PHOTO_FEATURE });
@@ -363,7 +364,7 @@ test('SB-RECEIPT-03-T05 (Premium Plan Gate): Party Photos & Show Multi-Role Bala
       photoDataUrl: TINY_PNG_DATA_URL,
     });
     assert.equal(okPhoto.status, 200);
-    assert.equal((await readOwnerPartyDetail(shop.db, created.partyId))?.photoDataUrl, TINY_PNG_DATA_URL);
+    assert.equal((await readOwnerPartyDetail(shop.shopDb, created.partyId))?.photoDataUrl, TINY_PNG_DATA_URL);
 
     const okSetting = await proApp.req('/api/owner/settings', {
       [SHOW_MULTI_ROLE_BALANCE_SETTING_KEY]: true,
@@ -371,7 +372,7 @@ test('SB-RECEIPT-03-T05 (Premium Plan Gate): Party Photos & Show Multi-Role Bala
     assert.equal(okSetting.status, 200);
 
     // Direct settings bootstrap check (default-OFF before write, 'true' after write)
-    const boot = await readOwnerSettingsBootstrap(shop.db);
+    const boot = await readOwnerSettingsBootstrap(shop.shopDb);
     assert.equal(boot.settings[SHOW_MULTI_ROLE_BALANCE_SETTING_KEY], 'true');
 
     // Direct DB settings update works when called with valid boolean
@@ -380,7 +381,7 @@ test('SB-RECEIPT-03-T05 (Premium Plan Gate): Party Photos & Show Multi-Role Bala
       payload: { [SHOW_MULTI_ROLE_BALANCE_SETTING_KEY]: false },
     });
     assert.equal(directOff.status, 'saved');
-    const bootAfter = await readOwnerSettingsBootstrap(shop.db);
+    const bootAfter = await readOwnerSettingsBootstrap(shop.shopDb);
     assert.equal(bootAfter.settings[SHOW_MULTI_ROLE_BALANCE_SETTING_KEY], 'false');
 
     // 3. Explicit Control D1 feature grant on FREE plan unlocks photo upload

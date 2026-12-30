@@ -4,11 +4,17 @@
  * Zero query parameters (strictly compatible with protectLogin's no-query-string guard)
  * and POST JSON mutations (enforcing protectLogin's same-origin CSRF gate).
  */
+import { bodyLimit } from 'hono/body-limit';
 import type {
   HonoRouteAppLike,
   HonoRouteContextLike,
+  HonoRouteMiddlewareLike,
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
+import {
+  PARTY_PROFILE_PHOTO_FEATURE,
+  readShopFeatureEntitlementFromControlDb,
+} from '../auth/platform-shop-entitlements.ts';
 import {
   readOwnerPartyDetail,
   readOwnerPartyRoleLedger,
@@ -22,6 +28,7 @@ import {
   deleteOwnerPartyNote,
   setOwnerPartyOpening,
   deleteOwnerParty,
+  upsertOwnerPartyPhoto,
 } from '../db/m03-owner-parties-write.ts';
 import { registerOwnerPartyLedgerRulesRoutes } from './m08-party-ledger-rules-routes.ts';
 
@@ -80,6 +87,19 @@ export function registerOwnerPartiesRoutes(
     }
   }
 
+  const limitPartyPhotoBody = bodyLimit({
+    maxSize: 160 * 1024,
+    onError: (c) =>
+      c.json(
+        {
+          success: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Party photo payload exceeds 160 KB limit.',
+        },
+        413,
+      ),
+  }) as unknown as HonoRouteMiddlewareLike;
+
   // Duplicate-awareness match search (POST JSON body, zero query strings)
   app.post('/api/owner/parties/matches', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
@@ -94,6 +114,76 @@ export function registerOwnerPartiesRoutes(
       return c.json({ success: true, data });
     } catch {
       return unavailable(c, 'Party match search unavailable.');
+    }
+  });
+
+  // Dedicated Party Profile Photo upload/clear endpoint (160 KB body limit, Premium Plan gated)
+  app.post('/api/owner/parties/photo', protectLogin, limitPartyPhotoBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const rawPhoto = body.photoDataUrl;
+    const isClear =
+      rawPhoto === null ||
+      rawPhoto === undefined ||
+      (typeof rawPhoto === 'string' && rawPhoto.trim() === '');
+    if (!isClear && c.env?.CONTROL_DB) {
+      const ent = await readShopFeatureEntitlementFromControlDb(
+        c.env.CONTROL_DB,
+        ctx.scope.shopId,
+        PARTY_PROFILE_PHOTO_FEATURE,
+      );
+      if (ent.tableReady && !ent.unlocked) {
+        return c.json(
+          {
+            success: false,
+            code: 'PREMIUM_PLAN_REQUIRED',
+            featureKey: PARTY_PROFILE_PHOTO_FEATURE,
+            message:
+              'Party profile pictures are available on Premium plans (Pro/Plus) or via a SaaS Control Center feature grant.',
+          },
+          403,
+        );
+      }
+    }
+    try {
+      const res = await upsertOwnerPartyPhoto(ctx.scope, {
+        token: ctx.token,
+        partyId: body.partyId,
+        photoDataUrl: rawPhoto,
+      });
+      if (res.status === 'saved') {
+        return c.json(
+          {
+            success: true,
+            data: {
+              partyId: res.partyId,
+              photoDataUrl: res.photoDataUrl,
+              mimeType: res.mimeType,
+              byteSize: res.byteSize,
+            },
+          },
+          200,
+        );
+      }
+      if (res.status === 'removed') {
+        return c.json(
+          { success: true, data: { partyId: res.partyId, photoDataUrl: '', removed: true } },
+          200,
+        );
+      }
+      if (res.status === 'invalid') {
+        return c.json({ success: false, code: 'INVALID_PHOTO', message: res.message }, 400);
+      }
+      if (res.status === 'not-found') {
+        return c.json({ success: false, message: res.message }, 404);
+      }
+      if (res.status === 'denied') return denied(c);
+      return unavailable(c, res.message || 'Party photo update unavailable.');
+    } catch {
+      return unavailable(c, 'Party photo update unavailable.');
     }
   });
 

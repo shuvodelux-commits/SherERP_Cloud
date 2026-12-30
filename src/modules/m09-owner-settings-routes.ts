@@ -8,8 +8,14 @@ import type {
   HonoRouteContextLike,
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
-import { readShopEntitlementsFromControlDb } from '../auth/platform-shop-entitlements.ts';
 import {
+  PARTY_PROFILE_PHOTO_FEATURE,
+  RECEIPT_MULTI_ROLE_BALANCE_FEATURE,
+  readShopEntitlementsFromControlDb,
+  readShopFeatureEntitlementFromControlDb,
+} from '../auth/platform-shop-entitlements.ts';
+import {
+  SHOW_MULTI_ROLE_BALANCE_SETTING_KEY,
   readOwnerSettingsBootstrap,
   readOwnerInvoiceDesignBootstrap,
   updateOwnerSettings,
@@ -96,6 +102,32 @@ export function registerOwnerSettingsRoutes(
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
     const payload = await readJsonBody(c);
     if (!payload) return c.json({ success: false, message: 'Invalid settings JSON.' }, 400);
+    if (Object.hasOwn(payload, SHOW_MULTI_ROLE_BALANCE_SETTING_KEY) && c.env?.CONTROL_DB) {
+      const raw = payload[SHOW_MULTI_ROLE_BALANCE_SETTING_KEY];
+      const wantsEnable =
+        raw === true ||
+        String(raw ?? '').trim().toLowerCase() === 'true' ||
+        String(raw ?? '').trim() === '1';
+      if (wantsEnable) {
+        const ent = await readShopFeatureEntitlementFromControlDb(
+          c.env.CONTROL_DB,
+          ctx.scope.shopId,
+          RECEIPT_MULTI_ROLE_BALANCE_FEATURE,
+        );
+        if (ent.tableReady && !ent.unlocked) {
+          return c.json(
+            {
+              success: false,
+              code: 'PREMIUM_PLAN_REQUIRED',
+              featureKey: RECEIPT_MULTI_ROLE_BALANCE_FEATURE,
+              message:
+                'Multi-role balance summary on receipts is available on Premium plans (Pro/Plus) or via a SaaS Control Center feature grant.',
+            },
+            403,
+          );
+        }
+      }
+    }
     try {
       const result = (await updateOwnerSettings(ctx.scope, { token: ctx.token, payload })) as SettingsWriteResult;
       if (result.status === 'saved') return c.json({ success: true, data: 'Settings saved.' });
@@ -113,15 +145,18 @@ export function registerOwnerSettingsRoutes(
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
       const data = (await readOwnerInvoiceDesignBootstrap(ctx.scope.shopDb)) as Record<string, unknown>;
-      const ent = (await readShopEntitlementsFromControlDb(
-        c.env?.CONTROL_DB,
-        ctx.scope?.shopId,
-      )) as ShopEntitlementsLike;
+      const [ent, photoEnt, multiRoleEnt] = await Promise.all([
+        readShopEntitlementsFromControlDb(c.env?.CONTROL_DB, ctx.scope?.shopId) as Promise<ShopEntitlementsLike>,
+        readShopFeatureEntitlementFromControlDb(c.env?.CONTROL_DB, ctx.scope?.shopId, PARTY_PROFILE_PHOTO_FEATURE),
+        readShopFeatureEntitlementFromControlDb(c.env?.CONTROL_DB, ctx.scope?.shopId, RECEIPT_MULTI_ROLE_BALANCE_FEATURE),
+      ]);
       const payload = ent.tableReady
         ? {
             ...data,
             entitlements: {
               premiumInvoiceUnlocked: ent.premiumInvoiceUnlocked,
+              partyPhotosUnlocked: photoEnt.unlocked,
+              multiRoleReceiptBalanceUnlocked: multiRoleEnt.unlocked,
               grantType: ent.grantType,
               expiresAtMs: ent.expiresAtMs,
             },

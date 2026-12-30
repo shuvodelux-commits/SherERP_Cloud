@@ -35,6 +35,7 @@ import {
 } from './m06-sales-guardrails.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
+export const SHOW_MULTI_ROLE_BALANCE_SETTING_KEY = 'Show Multi-Role Balance On Receipts' as const;
 
 export interface SettingsWriteEntry {
   readonly key: string;
@@ -143,6 +144,7 @@ export async function readOwnerSettingsBootstrap(db: D1DatabaseLike): Promise<un
   for (const key of PURCHASE_TOGGLE_KEYS) {
     publicSettings[key] = 'false';
   }
+  publicSettings[SHOW_MULTI_ROLE_BALANCE_SETTING_KEY] = 'false';
   for (const [k, v] of Object.entries(map)) {
     if (k !== LOGO_KEY) publicSettings[k] = v;
   }
@@ -236,7 +238,7 @@ export async function updateOwnerSettings(
     writes.push({ key: AUTO_SAVE_CUSTOMERS_SETTING_KEY, value: norm ? 'true' : 'false' });
   }
   if (payload && typeof payload === 'object') {
-    for (const toggleKey of [...SALES_TOGGLE_KEYS, ...PURCHASE_TOGGLE_KEYS]) {
+    for (const toggleKey of [...SALES_TOGGLE_KEYS, ...PURCHASE_TOGGLE_KEYS, SHOW_MULTI_ROLE_BALANCE_SETTING_KEY]) {
       if (!Object.hasOwn(payload, toggleKey)) continue;
       const raw = (payload as Record<string, unknown>)[toggleKey];
       const norm =

@@ -284,6 +284,11 @@ export function resolveStaffRouteRequirement(
   }
   if (path === '/api/owner/parties' || path.startsWith('/api/owner/parties/')) {
     if (path.endsWith('/opening')) return { ownerOnly: true, module: null, action: null };
+    if (path === '/api/owner/parties/photo') {
+      return m === 'POST'
+        ? { ownerOnly: false, module: 'parties', action: 'edit' }
+        : { ownerOnly: true, module: null, action: null };
+    }
     if (path.endsWith('/combined-ledger') || path.endsWith('/statement')) {
       return { ownerOnly: false, module: 'parties', action: 'view' };
     }

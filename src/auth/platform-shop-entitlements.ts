@@ -16,6 +16,8 @@ import { CURRENT_PLATFORM_ADMIN_FROM } from './platform-superadmin-session.ts';
 import { hashOpaqueSessionToken } from './session-token.ts';
 
 export const PREMIUM_INVOICE_FEATURE = 'invoices.premium' as const;
+export const PARTY_PROFILE_PHOTO_FEATURE = 'parties.profile_photo' as const;
+export const RECEIPT_MULTI_ROLE_BALANCE_FEATURE = 'receipts.multi_role_balance' as const;
 export const FEATURE_KEY_RE = /^[a-z][a-z0-9_]{1,24}\.[a-z][a-z0-9_]{1,36}$/;
 
 export type FeatureGrantType = 'GRANT' | 'TRIAL' | 'PLAN';
@@ -108,6 +110,15 @@ export type ListShopFeatureGrantsResult =
 export interface ShopEntitlementsReadResult {
   readonly tableReady: boolean;
   readonly premiumInvoiceUnlocked: boolean;
+  readonly grantType: string | null;
+  readonly expiresAtMs: number | null;
+}
+
+export interface ShopFeatureEntitlementResult {
+  readonly tableReady: boolean;
+  readonly unlocked: boolean;
+  readonly source: 'grant' | 'plan' | 'legacy' | null;
+  readonly planCode: string | null;
   readonly grantType: string | null;
   readonly expiresAtMs: number | null;
 }
@@ -609,5 +620,173 @@ export async function readShopEntitlementsFromControlDb(
     };
   } catch {
     return { tableReady: true, premiumInvoiceUnlocked: false, grantType: null, expiresAtMs: null };
+  }
+}
+
+interface ShopPlanEntitlementRow {
+  readonly billing_state?: string | null;
+  readonly legacy_full_access?: number | string | null;
+  readonly plan_code?: string | null;
+  readonly sub_status?: string | null;
+  readonly ends_at_ms?: number | string | null;
+  readonly grace_ends_at_ms?: number | string | null;
+  readonly features_json?: string | null;
+}
+
+const ACTIVE_SUB_STATUSES: ReadonlySet<string> = new Set(['ACTIVE', 'TRIAL', 'GRACE']);
+
+async function hasSaasBillingTables(controlDb: D1DatabaseLike | null | undefined): Promise<boolean> {
+  if (typeof controlDb?.prepare !== 'function') return false;
+  try {
+    const row = await controlDb.prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('saas_shop_billing_state', 'saas_subscriptions', 'saas_plans')",
+    ).first<CountRow>();
+    return Number(row?.n ?? 0) === 3;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Premium Plan / Feature Grant evaluator for Owner Worker routes (e.g. Party Profile
+ * Photos `parties.profile_photo`, Multi-Role Balance on Receipts `receipts.multi_role_balance`).
+ *
+ * Unlocks when ANY of the following holds:
+ * 1. An active, unexpired Control D1 `platform_shop_feature_grants` row exists for
+ *    `featureKey` or `invoices.premium`.
+ * 2. The shop has `legacy_full_access = 1` in `saas_shop_billing_state`.
+ * 3. The shop's active/trial/grace `saas_subscriptions` plan (`PRO`, `PLUS`, or custom
+ *    Premium plan) includes `featureKey` or `invoices.premium` in `saas_plans.features_json`.
+ *
+ * Fails closed (`unlocked: false`) whenever entitlement tables exist and none of the above holds.
+ */
+export async function readShopFeatureEntitlementFromControlDb(
+  controlDb: D1DatabaseLike | null | undefined,
+  shopId: unknown,
+  featureKey: string,
+  { nowMs = Date.now() }: { readonly nowMs?: number } = {},
+): Promise<ShopFeatureEntitlementResult> {
+  if (
+    typeof controlDb?.prepare !== 'function' ||
+    typeof shopId !== 'string' ||
+    !UUID_RE.test(shopId) ||
+    !isValidFeatureKey(featureKey)
+  ) {
+    return { tableReady: false, unlocked: false, source: null, planCode: null, grantType: null, expiresAtMs: null };
+  }
+
+  const [grantTableReady, billingTablesReady] = await Promise.all([
+    hasGrantTable(controlDb),
+    hasSaasBillingTables(controlDb),
+  ]);
+  if (!grantTableReady && !billingTablesReady) {
+    return { tableReady: false, unlocked: false, source: null, planCode: null, grantType: null, expiresAtMs: null };
+  }
+
+  try {
+    // 1. Explicit per-shop feature grant (exact featureKey or invoices.premium)
+    if (grantTableReady) {
+      const grantRows = await controlDb.prepare(`
+        SELECT feature_key, enabled, grant_type, expires_at_ms
+        FROM platform_shop_feature_grants
+        WHERE shop_id = ? AND feature_key IN (?, ?)
+      `).bind(shopId, featureKey, PREMIUM_INVOICE_FEATURE).all<{
+        readonly feature_key?: string;
+        readonly enabled?: number | string;
+        readonly grant_type?: string | null;
+        readonly expires_at_ms?: number | string | null;
+      }>();
+      const rows = grantRows?.results ?? [];
+      for (const row of rows) {
+        if (Number(row.enabled) !== 1) continue;
+        const exp =
+          row.expires_at_ms !== null && row.expires_at_ms !== undefined
+            ? Number(row.expires_at_ms)
+            : null;
+        if (exp !== null && exp <= nowMs) continue;
+        return {
+          tableReady: true,
+          unlocked: true,
+          source: 'grant',
+          planCode: null,
+          grantType: row.grant_type || 'GRANT',
+          expiresAtMs: exp,
+        };
+      }
+    }
+
+    // 2. Active SaaS Premium Plan (PRO / PLUS / custom plan granting featureKey or invoices.premium)
+    if (billingTablesReady) {
+      const planRow = await controlDb.prepare(`
+        SELECT b.billing_state, b.legacy_full_access, s.plan_code, s.status AS sub_status,
+               s.ends_at_ms, s.grace_ends_at_ms, p.features_json
+        FROM saas_shop_billing_state b
+        JOIN saas_subscriptions s ON s.owner_account_id = b.owner_account_id
+        JOIN saas_plans p ON p.code = s.plan_code
+        WHERE b.shop_id = ?
+        LIMIT 1
+      `).bind(shopId).first<ShopPlanEntitlementRow>();
+
+      if (planRow) {
+        if (Number(planRow.legacy_full_access) === 1) {
+          return {
+            tableReady: true,
+            unlocked: true,
+            source: 'legacy',
+            planCode: planRow.plan_code || null,
+            grantType: 'PLAN',
+            expiresAtMs: null,
+          };
+        }
+        const billingActive = String(planRow.billing_state || 'ACTIVE').toUpperCase() === 'ACTIVE';
+        const subStatus = String(planRow.sub_status || '').toUpperCase();
+        const endsAt =
+          planRow.ends_at_ms !== null && planRow.ends_at_ms !== undefined
+            ? Number(planRow.ends_at_ms)
+            : null;
+        const graceEndsAt =
+          planRow.grace_ends_at_ms !== null && planRow.grace_ends_at_ms !== undefined
+            ? Number(planRow.grace_ends_at_ms)
+            : null;
+        const notExpired =
+          subStatus === 'GRACE'
+            ? graceEndsAt === null || graceEndsAt > nowMs
+            : endsAt === null || endsAt > nowMs;
+
+        if (billingActive && ACTIVE_SUB_STATUSES.has(subStatus) && notExpired) {
+          let features: string[] = [];
+          try {
+            const parsed: unknown = JSON.parse(planRow.features_json || '[]');
+            if (Array.isArray(parsed)) {
+              features = parsed.filter((f): f is string => typeof f === 'string');
+            }
+          } catch {
+            features = [];
+          }
+          if (features.includes(featureKey) || features.includes(PREMIUM_INVOICE_FEATURE)) {
+            return {
+              tableReady: true,
+              unlocked: true,
+              source: 'plan',
+              planCode: planRow.plan_code || null,
+              grantType: 'PLAN',
+              expiresAtMs: endsAt,
+            };
+          }
+        }
+        return {
+          tableReady: true,
+          unlocked: false,
+          source: null,
+          planCode: planRow.plan_code || null,
+          grantType: null,
+          expiresAtMs: endsAt,
+        };
+      }
+    }
+
+    return { tableReady: true, unlocked: false, source: null, planCode: null, grantType: null, expiresAtMs: null };
+  } catch {
+    return { tableReady: true, unlocked: false, source: null, planCode: null, grantType: null, expiresAtMs: null };
   }
 }
