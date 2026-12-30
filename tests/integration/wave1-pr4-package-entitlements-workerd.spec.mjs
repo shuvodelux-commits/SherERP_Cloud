@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Hono } from 'hono';
-import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
+import { createRealD1Adapter } from '../fixtures/m03-owner-real-sqlite-harness.mjs';
 import {
   isAllowedUnderBillingLock,
   resolveDynamicShopEntitlements,
@@ -32,6 +32,11 @@ import {
 
 const REPO = process.cwd();
 const CONTROL_MIGRATIONS = [
+  'staging-migrations/platform-auth/0001_platform_bootstrap.sql',
+  'staging-migrations/platform-auth/0002_platform_sessions.sql',
+  'staging-migrations/platform-auth/0003_platform_first_mfa_activation.sql',
+  'staging-migrations/platform-auth/0004_platform_browser_first_factor.sql',
+  'staging-migrations/platform-auth/0005_platform_admin_recovery.sql',
   'staging-migrations/platform-onboarding/0001_shop_reservations.sql',
   'staging-migrations/platform-onboarding/0002_shop_bindings.sql',
   'staging-migrations/platform-onboarding/0003_owner_invitations.sql',
@@ -40,6 +45,8 @@ const CONTROL_MIGRATIONS = [
   'staging-migrations/platform-onboarding/0006_owner_login_challenges.sql',
   'staging-migrations/platform-onboarding/0007_owner_gmail_approvals.sql',
   'staging-migrations/platform-onboarding/0008_owner_gmail_challenges.sql',
+  'staging-migrations/platform-owner-write/0009_owner_session_generation.sql',
+  'staging-migrations/platform-owner-write/0010_owner_grant_claim.sql',
   'staging-migrations/platform-onboarding/0011_control_center_provisioning.sql',
   'staging-migrations/platform-onboarding/0012_hosted_shop_provisioning_journal.sql',
   'staging-migrations/platform-onboarding/0013_platform_signup_requests.sql',
@@ -86,10 +93,10 @@ async function openControlDb() {
   }) {
     sqlite
       .prepare(
-        `INSERT INTO platform_shop_reservations(shop_id, display_name, database_id, database_marker, status, created_at_ms)
-         VALUES (?, ?, ?, ?, 'Reserved', ?)`,
+        `INSERT INTO platform_shop_reservations(shop_id, operation_id, display_name, created_by_subject, created_at_ms)
+         VALUES (?, ?, ?, 'admin-test', ?)`,
       )
-      .run(shopId, `Shop ${shopId.slice(0, 4)}`, crypto.randomUUID(), crypto.randomUUID(), nowMs);
+      .run(shopId, crypto.randomUUID(), `Shop ${shopId.slice(0, 4)}`, nowMs);
     sqlite
       .prepare(
         `INSERT INTO saas_owner_accounts(owner_account_id, primary_email, google_subject, display_name, created_at_ms, updated_at_ms)
@@ -378,15 +385,6 @@ test('W1-PR4-K14: Immediate Platform Admin plan edit propagation (listSaasCatalo
   try {
     const shopId = crypto.randomUUID();
     seedShop({ shopId, ownerId: crypto.randomUUID(), email: 'liveedit@gmail.com', planCode: 'COUNTER' });
-
-    // Seed active platform super-admin session for upsertSaasCatalogItem
-    const adminHash = 'a'.repeat(64);
-    sqlite
-      .prepare(
-        `INSERT INTO platform_superadmin_sessions(token_hash, subject, email, created_at_ms, expires_at_ms, last_activity_at_ms, totp_verified_at_ms)
-         VALUES (?, 'super-1', 'admin@gmail.com', ?, ?, ?, ?)`,
-      )
-      .run(adminHash, nowMs, nowMs + 3_600_000, nowMs, nowMs);
 
     // Before edit: COUNTER maxBankAccounts=2, bank.transfers locked
     assert.equal((await checkShopQuota(controlDb, shopId, 'bankAccounts', 2)).allowed, false);
