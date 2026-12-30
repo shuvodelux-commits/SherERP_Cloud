@@ -15,6 +15,7 @@ import {
 } from './m03-owner-sql-auth.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
+import { isUnifiedPartyId, resolvePartyRoleSourceId } from './m03-owner-party-id-resolver.ts';
 
 export type FinanceRole = 'Lender' | 'Borrower' | 'Owner';
 
@@ -779,6 +780,14 @@ export async function addOwnerExpense(
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  let resolvedPayeeId = payeeId;
+  if (isUnifiedPartyId(payeeId)) {
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: payeeId, role: 'Payee' });
+    if (resolved.status !== 'ok') {
+      return { status: resolved.status, message: resolved.message };
+    }
+    resolvedPayeeId = resolved.sourceId;
+  }
   const now = Date.now();
   const expenseId = nextOwnerRecordId('EXP-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');
@@ -810,7 +819,7 @@ export async function addOwnerExpense(
           date,
           categoryId,
           categoryName,
-          payeeId,
+          resolvedPayeeId,
           payeeName,
           amountPaisa,
           reference,
@@ -870,7 +879,7 @@ export async function addOwnerExpense(
           date,
           categoryId,
           categoryName,
-          payeeId,
+          resolvedPayeeId,
           payeeName,
           amountPaisa,
           bankAccountId,
@@ -1666,7 +1675,7 @@ export async function addOwnerFinanceTransaction(
     return { status: 'invalid', message: 'Invalid finance transaction payload.' };
   }
   const rec = payload as Record<string, unknown>;
-  const personId = rec.personId;
+  const rawPersonId = rec.personId;
   const roleType = rec.roleType;
   const txType = cleanText(rec.type ?? rec.txType, 80);
   const spec =
@@ -1681,8 +1690,8 @@ export async function addOwnerFinanceTransaction(
   const reference = cleanText(rec.reference ?? '', 120);
   const notes = cleanText(rec.notes ?? '', 250);
   if (
-    typeof personId !== 'string' ||
-    !ID_RE.test(personId) ||
+    typeof rawPersonId !== 'string' ||
+    (!ID_RE.test(rawPersonId) && !isUnifiedPartyId(rawPersonId)) ||
     typeof roleType !== 'string' ||
     !FINANCE_ROLES.has(roleType) ||
     !spec ||
@@ -1706,6 +1715,17 @@ export async function addOwnerFinanceTransaction(
   }
   const auth = await authContext(scope, token);
   if (!auth) return { status: 'denied' };
+  let personId = rawPersonId;
+  if (isUnifiedPartyId(rawPersonId)) {
+    const resolved = await resolvePartyRoleSourceId(auth.db, {
+      id: rawPersonId,
+      role: roleType as FinanceRole,
+    });
+    if (resolved.status !== 'ok') {
+      return { status: resolved.status, message: resolved.message };
+    }
+    personId = resolved.sourceId;
+  }
   const now = Date.now();
   const financeId = nextOwnerRecordId('FIN-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');

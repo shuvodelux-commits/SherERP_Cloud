@@ -118,7 +118,7 @@ test('W1-PR3-P01: Direct CUS-/SUP-/VND-/FINP-/PAYEE- IDs resolve and post cleanl
       payload: {
         personId: s.Lender,
         roleType: 'Lender',
-        type: 'Lender Loan',
+        type: 'Loan Received',
         amount: 4000,
         paymentMethod: 'Cash',
       },
@@ -245,7 +245,7 @@ test('W1-PR3-P02: Unambiguous PTY- ID resolves automatically across Customer, Su
     assert.equal(exp.status, 'created');
     const savedExp = shop.sqlite
       .prepare(`SELECT payee_id FROM owner_expenses WHERE expense_id=?`)
-      .get(exp.id);
+      .get(exp.expenseId);
     assert.equal(savedExp.payee_id, s.Payee);
   } finally {
     shop.sqlite.close();
@@ -555,7 +555,7 @@ test('W1-PR3-P06: Single PTY- with all 7 roles preserves independent gross balan
     shop.sqlite
       .prepare(
         `INSERT INTO owner_customer_ledger(entry_id, customer_id, entry_date, entry_type, debit_paisa, credit_paisa, discount_paisa, payment_method, bank_account_id, invoice_id, notes_text, status, actor_id, created_at_ms)
-         VALUES ('CSL-7R-1', ?, '2026-12-30', 'Sale', 500000, 0, 0, 'Credit', '', 'INV-7R-1', 'Credit sale', 'Active', 'google:owner-test', ?)`,
+         VALUES ('CSL-7R-1', ?, '2026-12-30', 'Sale', 500000, 0, 0, '', '', 'INV-7R-1', 'Credit sale', 'Active', 'google:owner-test', ?)`,
       )
       .run(s.Customer, Date.now());
 
@@ -587,7 +587,7 @@ test('W1-PR3-P06: Single PTY- with all 7 roles preserves independent gross balan
         await addOwnerFinanceTransaction(shop.scope, {
           token: shop.token,
           ownerSubject: shop.ownerSubject,
-          payload: { personId: ptyId, roleType: 'Lender', type: 'Lender Loan', amount: 4000, paymentMethod: 'Cash' },
+          payload: { personId: ptyId, roleType: 'Lender', type: 'Loan Received', amount: 4000, paymentMethod: 'Cash' },
         })
       ).status,
       'created',

@@ -17,6 +17,7 @@ import {
   type OwnerOrStaffWriteScopeLike,
 } from './m03-owner-sql-auth.ts';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
+import { isUnifiedPartyId, resolvePartyRoleSourceId } from './m03-owner-party-id-resolver.ts';
 import { dhakaTodayIso } from './m03-owner-dhaka-date.ts';
 
 export interface StaffRoleRecord {
@@ -957,16 +958,22 @@ export async function readOwnerVendorDetail(
   db: D1DatabaseLike | null | undefined,
   vendorId: unknown,
 ): Promise<OwnerVendorDetailResult | null> {
-  if (typeof vendorId !== 'string' || !ID_RE.test(vendorId)) {
+  if (typeof vendorId !== 'string' || (!ID_RE.test(vendorId) && !isUnifiedPartyId(vendorId))) {
     throw new TypeError('Invalid Vendor ID');
   }
   if (!db || typeof db.prepare !== 'function') return null;
   if (!(await hasTable(db, 'owner_vendors'))) return null;
+  let resolvedVendorId = vendorId;
+  if (isUnifiedPartyId(vendorId)) {
+    const resolved = await resolvePartyRoleSourceId(db, { id: vendorId, role: 'Vendor' });
+    if (resolved.status !== 'ok') return null;
+    resolvedVendorId = resolved.sourceId;
+  }
   const v = await db
     .prepare(
       `SELECT vendor_id, vendor_name, phone, address, notes, payable_paisa, receivable_paisa, status FROM owner_vendors WHERE vendor_id=? LIMIT 1`,
     )
-    .bind(vendorId)
+    .bind(resolvedVendorId)
     .first<VendorDbRow>();
   if (!v) return null;
   const ledger = (await hasTable(db, 'owner_vendor_ledger'))
@@ -975,7 +982,7 @@ export async function readOwnerVendorDetail(
           .prepare(
             `SELECT entry_id, entry_date, entry_type, amount_paisa, payment_method, items_json, notes_text FROM owner_vendor_ledger WHERE vendor_id=? AND status='Active' ORDER BY sequence DESC LIMIT 100`,
           )
-          .bind(vendorId)
+          .bind(resolvedVendorId)
           .all<VendorLedgerDbRow>()
       )?.results || []
     : [];
@@ -1017,7 +1024,7 @@ export async function recordOwnerVendorEntry(
   {
     token,
     ownerSubject,
-    vendorId,
+    vendorId: rawVendorId,
     entryType,
     amount,
     method = '',
@@ -1027,7 +1034,7 @@ export async function recordOwnerVendorEntry(
     entryDate = '',
   }: RecordVendorEntryOptions = {},
 ): Promise<StaffVendorWriteOutcome> {
-  if (typeof vendorId !== 'string' || !ID_RE.test(vendorId)) {
+  if (typeof rawVendorId !== 'string' || (!ID_RE.test(rawVendorId) && !isUnifiedPartyId(rawVendorId))) {
     return { status: 'invalid', message: 'Invalid Vendor ID.' };
   }
   if (typeof entryType !== 'string' || !VENDOR_ENTRY_TYPES.has(entryType)) {
@@ -1040,6 +1047,14 @@ export async function recordOwnerVendorEntry(
   const isMoneyEntry = entryType === 'Vendor Pay' || entryType === 'Vendor Receipt';
   const auth = await resolveOwnerOrStaffAuthContext(scope, token);
   if (!auth) return { status: 'denied' };
+  let vendorId = rawVendorId;
+  if (isUnifiedPartyId(rawVendorId)) {
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: rawVendorId, role: 'Vendor' });
+    if (resolved.status !== 'ok') {
+      return { status: resolved.status, message: resolved.message };
+    }
+    vendorId = resolved.sourceId;
+  }
   const now = Date.now();
   const entryId = nextOwnerRecordId('VLE-', now);
   const actorId = 'google:' + String(ownerSubject || 'owner');

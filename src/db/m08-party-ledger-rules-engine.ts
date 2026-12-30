@@ -35,6 +35,10 @@ import {
   readOwnerPartyDetail,
   readOwnerPartyRoleLedger,
 } from './m03-owner-parties-read.ts';
+import {
+  isUnifiedPartyId,
+  resolvePartyRoleSourceId,
+} from './m03-owner-party-id-resolver.ts';
 
 export type PartyRoleName =
   | 'Customer'
@@ -812,6 +816,26 @@ async function ensurePartyRulesTables(db: D1DatabaseLike): Promise<void> {
       ) STRICT
     `)
     .run();
+
+  await db
+    .prepare(`
+      CREATE TABLE IF NOT EXISTS owner_supplier_advance_refunds (
+        refund_id TEXT PRIMARY KEY NOT NULL CHECK(length(trim(refund_id)) BETWEEN 4 AND 48),
+        operation_id TEXT NOT NULL UNIQUE CHECK(length(operation_id) BETWEEN 8 AND 64),
+        supplier_id TEXT NOT NULL CHECK(length(trim(supplier_id)) BETWEEN 4 AND 48),
+        refund_date TEXT NOT NULL CHECK(length(refund_date) = 10),
+        amount_paisa INTEGER NOT NULL CHECK(amount_paisa > 0),
+        cash_paisa INTEGER NOT NULL DEFAULT 0 CHECK(cash_paisa >= 0),
+        bank_paisa INTEGER NOT NULL DEFAULT 0 CHECK(bank_paisa >= 0),
+        payment_method TEXT NOT NULL DEFAULT 'Cash',
+        payments_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(payments_json)),
+        notes_text TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active','Voided')),
+        actor_id TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL CHECK(created_at_ms > 0)
+      ) STRICT
+    `)
+    .run();
 }
 
 async function isCashSessionRequired(db: D1DatabaseLike): Promise<boolean> {
@@ -1515,8 +1539,8 @@ export async function postOwnerCustomerSplitPayment(
     return { status: 'invalid', message: 'Valid customer payment payload is required.' };
   }
   const payload = rawPayload as Record<string, unknown>;
-  const customerId = cleanText(payload.customerId ?? '', 48) || '';
-  if (!CUS_ID_RE.test(customerId)) {
+  const rawCustomerId = cleanText(payload.customerId ?? '', 48) || '';
+  if (!CUS_ID_RE.test(rawCustomerId) && !isUnifiedPartyId(rawCustomerId)) {
     return { status: 'invalid', message: 'Valid Customer ID is required.' };
   }
   const operationId = cleanText(payload.operationId ?? '', 64) || crypto.randomUUID();
@@ -1539,6 +1563,15 @@ export async function postOwnerCustomerSplitPayment(
   if (!auth) return { status: 'denied' };
   const preGate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<PartyRuleDbRow>();
   if (preGate?.allowed !== 1) return { status: 'denied' };
+
+  let customerId = rawCustomerId;
+  if (isUnifiedPartyId(rawCustomerId)) {
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: rawCustomerId, role: 'Customer' });
+    if (resolved.status !== 'ok') {
+      return { status: resolved.status, code: resolved.code, message: resolved.message };
+    }
+    customerId = resolved.sourceId;
+  }
 
   await ensurePartyRulesTables(auth.db);
 
@@ -2308,8 +2341,8 @@ export async function postOwnerSupplierSplitPayment(
     return { status: 'invalid', message: 'Valid supplier payment payload is required.' };
   }
   const payload = rawPayload as Record<string, unknown>;
-  const supplierId = cleanText(payload.supplierId ?? '', 48) || '';
-  if (!SUP_ID_RE.test(supplierId)) {
+  const rawSupplierId = cleanText(payload.supplierId ?? '', 48) || '';
+  if (!SUP_ID_RE.test(rawSupplierId) && !isUnifiedPartyId(rawSupplierId)) {
     return { status: 'invalid', message: 'Valid Supplier ID is required.' };
   }
   const operationId = cleanText(payload.operationId ?? '', 64) || crypto.randomUUID();
@@ -2331,6 +2364,15 @@ export async function postOwnerSupplierSplitPayment(
   if (!auth) return { status: 'denied' };
   const preGate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<PartyRuleDbRow>();
   if (preGate?.allowed !== 1) return { status: 'denied' };
+
+  let supplierId = rawSupplierId;
+  if (isUnifiedPartyId(rawSupplierId)) {
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: rawSupplierId, role: 'Supplier' });
+    if (resolved.status !== 'ok') {
+      return { status: resolved.status, code: resolved.code, message: resolved.message };
+    }
+    supplierId = resolved.sourceId;
+  }
 
   await ensurePartyRulesTables(auth.db);
 
@@ -3769,4 +3811,280 @@ export async function voidOwnerPartyAdjustment(
     }
     throw err;
   }
+}
+
+/**
+ * Wave 1 · Lane 3 Rule 17: Flexible Split Supplier Advance Refund.
+ * Accepts direct `SUP-` or unified `PTY-` ID and any combination of Cash + active Bank/MFS legs,
+ * regardless of original supplier advance payment method.
+ * Atomic single `db.batch()`: records `owner_supplier_advance_refunds`, credits `owner_cash_book`
+ * (when cash leg > 0), credits each Bank/MFS leg in `owner_bank_book` + `owner_bank_accounts`,
+ * and reconciles negative `current_due_paisa` if present.
+ */
+export async function refundOwnerSupplierAdvance(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  {
+    token,
+    ownerSubject,
+    isStaff = false,
+    payload: rawPayload,
+    nowMs = Date.now(),
+  }: {
+    readonly token?: unknown;
+    readonly ownerSubject?: unknown;
+    readonly isStaff?: boolean;
+    readonly payload?: unknown;
+    readonly nowMs?: number;
+  } = {},
+) {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+    return { status: 'invalid', message: 'Valid supplier advance refund payload is required.' };
+  }
+  const payload = rawPayload as Record<string, unknown>;
+  const rawSupplierId = cleanText(payload.supplierId ?? '', 48) || '';
+  if (!SUP_ID_RE.test(rawSupplierId) && !isUnifiedPartyId(rawSupplierId)) {
+    return { status: 'invalid', message: 'Valid Supplier ID is required.' };
+  }
+  const operationId = cleanText(payload.operationId ?? '', 64) || crypto.randomUUID();
+  const refundDate = cleanText(payload.date ?? payload.refundDate ?? '', 10) || dhakaTodayIso(nowMs);
+  const note = cleanText(payload.note ?? payload.notes ?? '', 300);
+  const rawLegsInput = Array.isArray(payload.payments)
+    ? payload.payments
+    : payload.amount !== undefined
+      ? [{ method: payload.method ?? 'Cash', bankAccountId: payload.bankAccountId ?? '', amount: payload.amount }]
+      : null;
+  const legs = parseSplitLegs(rawLegsInput);
+  if (!OP_RE.test(operationId) || !DATE_RE.test(refundDate) || note === null || !legs) {
+    return { status: 'invalid', message: 'Valid operationId, date, and positive refund leg(s) are required.' };
+  }
+  const totalRefundPaisa = legs.reduce((s, l) => s + l.amountPaisa, 0);
+  if (totalRefundPaisa <= 0 || totalRefundPaisa > MAX_PAISA) {
+    return { status: 'invalid', message: 'Refund amount must be positive.' };
+  }
+
+  const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff);
+  if (!auth) return { status: 'denied' };
+  const preGate = await auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings).first<PartyRuleDbRow>();
+  if (preGate?.allowed !== 1) return { status: 'denied' };
+
+  let supplierId = rawSupplierId;
+  if (isUnifiedPartyId(rawSupplierId)) {
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: rawSupplierId, role: 'Supplier' });
+    if (resolved.status !== 'ok') {
+      return { status: resolved.status, code: resolved.code, message: resolved.message };
+    }
+    supplierId = resolved.sourceId;
+  }
+
+  await ensurePartyRulesTables(auth.db);
+
+  const priorRefund = await auth.db
+    .prepare('SELECT refund_id, amount_paisa FROM owner_supplier_advance_refunds WHERE operation_id = ? LIMIT 1')
+    .bind(operationId)
+    .first<{ readonly refund_id?: string; readonly amount_paisa?: number }>();
+  if (priorRefund?.refund_id) {
+    return {
+      status: 'replayed',
+      refundId: priorRefund.refund_id,
+      supplierId,
+      amount: paisaToTk(priorRefund.amount_paisa),
+    };
+  }
+
+  const supRow = await auth.db
+    .prepare("SELECT supplier_id, current_due_paisa FROM owner_supplier_master WHERE supplier_id = ? AND status = 'Active' LIMIT 1")
+    .bind(supplierId)
+    .first<PartyRuleDbRow>();
+  if (!supRow?.supplier_id) {
+    return { status: 'not-found', message: 'Active Supplier not found.' };
+  }
+
+  let cashPaisa = 0;
+  let bankTotalPaisa = 0;
+  const resolvedBankLegs: Array<{ readonly bankAccountId: string; readonly method: string; readonly amountPaisa: number }> = [];
+  for (const leg of legs) {
+    if (isCashMethod(leg.method)) {
+      cashPaisa += leg.amountPaisa;
+    } else {
+      const bank = await resolveBankAccount(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
+      if (!bank.id) {
+        return { status: 'conflict', message: `Active bank/MFS account not found for ${leg.method}.` };
+      }
+      bankTotalPaisa += leg.amountPaisa;
+      resolvedBankLegs.push({ bankAccountId: bank.id, method: leg.method, amountPaisa: leg.amountPaisa });
+    }
+  }
+
+  const openCashSeq = await getOpenCashSessionSeq(auth.db);
+  if (cashPaisa > 0 && openCashSeq === null && (await isCashSessionRequired(auth.db))) {
+    return { status: 'session-required', message: 'Open a Cash Session before receiving a Cash supplier advance refund.' };
+  }
+
+  // Compute total available supplier advance from negative due + opening advance + excess payment advances - prior refunds
+  const currentDue = Number(supRow.current_due_paisa || 0);
+  const negDueAdvance = currentDue < 0 ? -currentDue : 0;
+
+  let openingAdvance = 0;
+  if (await hasTable(auth.db, 'owner_supplier_opening_checkpoints')) {
+    const oc = await auth.db
+      .prepare('SELECT signed_opening_paisa FROM owner_supplier_opening_checkpoints WHERE supplier_id = ? LIMIT 1')
+      .bind(supplierId)
+      .first<PartyRuleDbRow>();
+    const signed = Number(oc?.signed_opening_paisa || 0);
+    if (signed < 0) openingAdvance = -signed;
+  } else if (await hasTable(auth.db, 'owner_supplier_historical_openings')) {
+    const ho = await auth.db
+      .prepare('SELECT supplier_advance_paisa FROM owner_supplier_historical_openings WHERE supplier_id = ? LIMIT 1')
+      .bind(supplierId)
+      .first<{ readonly supplier_advance_paisa?: number }>();
+    openingAdvance = Math.max(0, Number(ho?.supplier_advance_paisa || 0));
+  }
+
+  const excessRow = await auth.db
+    .prepare("SELECT COALESCE(SUM(excess_advance_paisa), 0) AS total FROM owner_party_payment_meta WHERE role = 'Supplier' AND source_id = ? AND status = 'Active'")
+    .bind(supplierId)
+    .first<{ readonly total?: number }>();
+  const priorRefundedRow = await auth.db
+    .prepare("SELECT COALESCE(SUM(amount_paisa), 0) AS total FROM owner_supplier_advance_refunds WHERE supplier_id = ? AND status = 'Active'")
+    .bind(supplierId)
+    .first<{ readonly total?: number }>();
+
+  const availableAdvancePaisa =
+    negDueAdvance + openingAdvance + Number(excessRow?.total || 0) - Number(priorRefundedRow?.total || 0);
+  if (totalRefundPaisa > availableAdvancePaisa) {
+    return {
+      status: 'conflict',
+      message: `Refund (${formatTk(totalRefundPaisa)}) exceeds available Supplier Advance (${formatTk(Math.max(0, availableAdvancePaisa))}).`,
+    };
+  }
+
+  const refundId = nextOwnerRecordId('SRF-', nowMs);
+  const actorId = formatActorId(ownerSubject, isStaff);
+  const paymentMethod = legs.length > 1 ? 'Split' : legs[0]?.method || 'Cash';
+  const refundGuard = "EXISTS(SELECT 1 FROM owner_supplier_advance_refunds WHERE refund_id = ? AND status = 'Active')";
+
+  const stmts: D1PreparedStatementLike[] = [
+    auth.db
+      .prepare(`
+        INSERT INTO owner_supplier_advance_refunds(
+          refund_id, operation_id, supplier_id, refund_date, amount_paisa,
+          cash_paisa, bank_paisa, payment_method, payments_json, notes_text,
+          status, actor_id, created_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
+        WHERE ${auth.sql}
+          AND NOT EXISTS(SELECT 1 FROM owner_supplier_advance_refunds WHERE operation_id = ?)
+        RETURNING refund_id
+      `)
+      .bind(
+        refundId,
+        operationId,
+        supplierId,
+        refundDate,
+        totalRefundPaisa,
+        cashPaisa,
+        bankTotalPaisa,
+        paymentMethod,
+        JSON.stringify(legs),
+        note,
+        actorId,
+        nowMs,
+        ...auth.bindings,
+        operationId,
+      ),
+  ];
+
+  if (negDueAdvance > 0) {
+    const dueRestore = Math.min(negDueAdvance, totalRefundPaisa);
+    stmts.push(
+      auth.db
+        .prepare(`
+          UPDATE owner_supplier_master
+          SET current_due_paisa = current_due_paisa + ?
+          WHERE supplier_id = ? AND ${auth.sql} AND ${refundGuard}
+        `)
+        .bind(dueRestore, supplierId, ...auth.bindings, refundId),
+    );
+  }
+
+  if (cashPaisa > 0 && openCashSeq !== null && (await hasTable(auth.db, 'owner_cash_book'))) {
+    const cashEntryId = nextOwnerRecordId('CSH-', nowMs);
+    stmts.push(
+      auth.db
+        .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Supplier Payment Edit', ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status = 'Open' AND ${auth.sql} AND ${refundGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+        .bind(
+          cashEntryId,
+          refundDate,
+          refundId,
+          cashPaisa,
+          `Supplier advance refund ${supplierId}`,
+          note,
+          actorId,
+          nowMs,
+          ...auth.bindings,
+          refundId,
+        ),
+    );
+  }
+
+  for (let i = 0; i < resolvedBankLegs.length; i += 1) {
+    const bLeg = resolvedBankLegs[i];
+    const bankEntryId = nextOwnerRecordId('BKE-', nowMs + i);
+    stmts.push(
+      auth.db
+        .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Supplier Advance Refund', 0, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${refundGuard}
+        `)
+        .bind(
+          bankEntryId,
+          bLeg.bankAccountId,
+          refundDate,
+          bLeg.amountPaisa,
+          refundId,
+          `Supplier advance refund ${supplierId}`,
+          note,
+          actorId,
+          nowMs,
+          ...auth.bindings,
+          refundId,
+        ),
+      auth.db
+        .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id = ? AND status = 'Active' AND ${auth.sql} AND ${refundGuard}
+        `)
+        .bind(bLeg.amountPaisa, bLeg.bankAccountId, ...auth.bindings, refundId),
+    );
+  }
+
+  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+  const results = await auth.db.batch<D1QueryResultLike<PartyRuleDbRow>>(stmts);
+  if (results.some((r) => r?.success !== true)) {
+    throw new Error('Supplier advance refund unavailable');
+  }
+  if (results.at(-1)?.results?.[0]?.allowed !== 1) return { status: 'denied' };
+  if (results[0]?.results?.length !== 1) {
+    return { status: 'conflict', message: 'Supplier advance refund operation already exists.' };
+  }
+  return {
+    status: 'created',
+    refundId,
+    supplierId,
+    amount: paisaToTk(totalRefundPaisa),
+  };
 }
