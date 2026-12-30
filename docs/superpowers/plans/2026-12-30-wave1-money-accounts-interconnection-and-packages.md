@@ -7,23 +7,39 @@
 
 ---
 
-## 0. Quick-Start 1-Line Agent Commands (No Big Prompt Copy-Pasting)
+## 0. Parallel 6-Lane Execution Playbook (80% Gemini GitHub + Remote Desktop Commander / 20% Antigravity)
 
-Once this file is on `main`, start any PR or review in **1 short line**:
+> **Important `AGENTS.md` Guardrail for Parallel & Local-PC Work:**
+> 1. **Zero shared-file collisions:** Lanes **1, 2, 3, and 4** below have **strictly non-overlapping file ownership** so all 4 can run **simultaneously** right after PR `#1273` merges to `main`. Never touch another lane's files.
+> 2. **GitHub remains canonical:** Every lane works on its own branch cut from latest `origin/main` and opens a scoped PR against `main`. Never commit directly to `main`, never leave unpushed local-only edits, and never run remote/production D1 migrations without explicit owner approval.
+> 3. **Remote Desktop Commander note:** `AGENTS.md` marks Remote Desktop Commander as exceptional; when the owner explicitly runs parallel local-PC lanes through it, each lane MUST still run full `npm test` + `npm run typecheck:worker` + `npm run build:hisabiq-ui` locally before pushing and rely on GitHub Actions CI as authoritative before merge.
 
-| Mode | Short Command to Paste |
-|---|---|
-| **Antigravity — Start PR 1** | `/goal Implement Wave 1 PR 1 strictly per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md and AGENTS.md (TDD RED -> GREEN, full CI, Playwright 320/390/768/1024/1440 screenshots, open PR to main).` |
-| **Antigravity — Start PR 2** | `/goal Implement Wave 1 PR 2 strictly per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md and AGENTS.md (after PR 1 merges to main; TDD RED -> GREEN, Migration 0044, real D1 tests, Playwright screenshots, open PR to main).` |
-| **Antigravity — Start PR 3** | `/goal Implement Wave 1 PR 3 strictly per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md and AGENTS.md (after PR 2 merges to main; TDD RED -> GREEN, full conservation suite, open PR to main).` |
-| **Antigravity — Start PR 4** | `/goal Implement Wave 1 PR 4 strictly per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md and AGENTS.md (after PR 3 merges to main; TDD RED -> GREEN, Playwright screenshots, open PR to main).` |
-| **Gemini GitHub — Independent PR Review** | `Review PR #<NUMBER> strictly against docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md, ADR-007, and AGENTS.md. Report any P0/P1 accounting, RBAC, privacy, or UX defect with file:line proof.` |
-| **Gemini Remote Desktop Commander MCP (Local PC Only — Exceptional per `AGENTS.md`)** | `Local-PC verification only (no code edits): verify PR #<NUMBER> preview in my local signed-in Chrome browser (add DBBL + bKash, check all 7 pickers, reload persistence, local physical receipt print) per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md.` |
+### 0.1 Workload Split (80% Gemini GitHub + Gemini Remote Desktop Commander · 20% Antigravity)
+- **~45% Gemini Remote Desktop Commander (Local PC Parallel Builders):** Executes **Lanes 2, 3, and 4** in parallel (local `git` branches + local `npm test` / real `workerd` D1 + Vite build + push PRs), plus live signed-in Chrome & physical thermal/A4 printer checks.
+- **~35% Gemini GitHub (Parallel Frontend Lane 1 + Independent Reviewer on ALL 6 PRs):** Drafts **Lane 1** (`moneyAccountsStore.ts` + `MoneyAccountPicker.tsx` + pure unit tests), performs independent accounting/security/ADR-007 code review on **every PR (Lanes 1–6)** before merge, and tracks merge sequence & CI status.
+- **~20% Antigravity (M03 Shared Integrator & Final QA Authority):** Executes **Lane 5** (shared glue integration into `shererp-live-store.ts`, 7 pickers, and strict V2 guards after Lanes 1–4 merge) and **Lane 6** (end-to-end `W1-PR3-E01` full-business-day conservation proof + automated Playwright `320/390/768/1024/1440px` visual QA + `PROJECT.md` handoff update).
 
-### Mode Capability Boundary (`AGENTS.md` Compliance)
-- **Antigravity (Primary Builder):** Code edits, branches, commits, `npm test` (unit + real `workerd` D1 SQLite), `npm run typecheck:worker`, `npm run build:hisabiq-ui`, Playwright multi-breakpoint screenshots, and GitHub PR creation.
-- **Gemini GitHub (Independent Reviewer & Planner):** Second-opinion PR/diff audits, `AGENTS.md`/ADR-007 compliance checks, issue triage, and parallel lane coordination (cannot execute local builds/D1 tests/Playwright).
-- **Gemini Remote Desktop Commander MCP (Local PC Only — Exceptional):** Real interactive 2FA Google/Cloudflare browser login testing, physical USB/Bluetooth thermal/A4 printer tests, and local-device reproduction ONLY (never for routine coding, git, or unit tests).
+### 0.2 Stage A — Run These 4 Lanes in PARALLEL Right After PR `#1273` Merges (Zero File Overlap!)
+
+| Lane | Owner Mode | Branch (from `origin/main`) | Exclusive File Ownership (DO NOT edit outside this list) | 1-Line Starter Command |
+|---|---|---|---|---|
+| **Lane 1** | **Gemini GitHub** *(or RDC for local test run)* | `wave1/lane1-money-accounts-store` | `frontend/hisabiq-ui/src/data/moneyAccountsStore.ts` (new), `frontend/hisabiq-ui/src/components/common/MoneyAccountPicker.tsx` (new), `tests/wave1-pr1-money-accounts-unit.test.mjs` (new) | `Implement ONLY Lane 1 per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md (strict file ownership, TDD RED->GREEN W1-PR1-U01..U15, open PR to main).` |
+| **Lane 2** | **Gemini Remote Desktop Commander** | `wave1/lane2-bank-cash-core-0044` | `staging-migrations/shop-owner-write/0044_owner_cash_bank_transfers_and_cash_overdraft.sql` (new), `src/db/m03-owner-bank-cash.ts`, `src/modules/m08-owner-bank-cash-routes.ts`, `src/modules/m03-local-cash-session-lifecycle.ts`, `src/modules/profit-report-read.ts`, `tests/integration/wave1-pr1-bank-accounts-workerd.spec.mjs`, `tests/wave1-pr2-bank-cash-rules-unit.test.mjs`, `tests/integration/wave1-pr2-cash-bank-contra-workerd.spec.mjs`, `tests/integration/wave1-pr2-cash-overdraft-and-reconciliation-workerd.spec.mjs` | `Implement ONLY Lane 2 per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md (strict file ownership, Migration 0044, TDD RED->GREEN W1-PR1-D01..D06 + W1-PR2-U01..U05 + C01..C09 + O01..O05, run npm test & typecheck:worker, push PR to main).` |
+| **Lane 3** | **Gemini Remote Desktop Commander** | `wave1/lane3-party-id-and-refunds` | `src/db/m03-owner-party-id-resolver.ts` (new), `src/db/m03-owner-parties-write.ts`, `src/db/m08-party-ledger-rules-engine.ts`, `src/db/m03-owner-party-counter.ts`, `src/db/m03-owner-staff-vendors.ts`, `src/db/m03-owner-expense-finance.ts`, `tests/wave1-pr3-party-identity-unit.test.mjs`, `tests/integration/wave1-pr3-party-id-resolution-workerd.spec.mjs` | `Implement ONLY Lane 3 per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md (strict file ownership, TDD RED->GREEN W1-PR3-U01..U03 + P01..P06, run npm test & typecheck:worker, push PR to main).` |
+| **Lane 4** | **Gemini Remote Desktop Commander** | `wave1/lane4-settings-and-4plans` | Additive Control DB migration for `saas_plans` (`FREE`/`COUNTER`/`PRO`/`PLUS` preserved), `src/modules/m14-subscription-guard.ts`, `src/db/m14-saas-commerce.ts`, `src/modules/m09-owner-settings-routes.ts`, `frontend/hisabiq-ui/src/settings/*`, `tests/wave1-pr4-transaction-settings-unit.test.mjs`, `tests/integration/wave1-pr4-package-entitlements-workerd.spec.mjs` | `Implement ONLY Lane 4 per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md (strict file ownership, TDD RED->GREEN W1-PR4-S01..S10 + K01..K14, run npm test, typecheck:worker & build:hisabiq-ui, push PR to main).` |
+
+### 0.3 Stage B — Merge Sequence & Final Integration (After Lanes 1–4 Merge to `main`)
+
+| Lane | Owner Mode | Branch (from updated `origin/main`) | Exclusive File Ownership | 1-Line Starter Command |
+|---|---|---|---|---|
+| **Lane 5** | **Antigravity** *(or RDC + Antigravity review)* | `wave1/lane5-wire-7-pickers-and-v2-guards` | `frontend/hisabiq-ui/src/integration/shererp-live-store.ts`, `CashSessionContext.tsx`, `financePreviewStore.ts`, all 7 UI module pickers + live preview/sample cleanup (`POS`, `Parties`, `Purchases`, `Expenses`, `Sales`, `Vendors`, `Installments`, `Dashboard`, `Finance`, `Reconciliation`, `CounterWorkspace`, `BankEntryTab`), `src/db/m03-owner-full-transactions-v2.ts`, `src/db/m08-owner-cheques.ts`, `src/db/m06-owner-sale-edit-and-customer-rules.ts`, `src/db/m03-owner-delete-engine.ts`, `src/db/m03-owner-returns-edits.ts`, `src/db/m03-owner-analytics-snapshot.ts`, `tests/wave1-pr1-pickers-contract.test.mjs`, `tests/integration/wave1-pr2-strict-bank-guards-workerd.spec.mjs` | `/goal Implement ONLY Lane 5 per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md (after Lanes 1–4 merge to main; wire all 7 pickers, live store, preview cleanup & strict V2 BNK- guards; TDD RED->GREEN W1-PR1-P01..P08 + W1-PR2-G01..G10; open PR to main).` |
+| **Lane 6** | **Antigravity (20% Final QA & Conservation Sign-Off)** | `wave1/lane6-conservation-and-playwright-qa` | `tests/integration/wave1-pr3-full-erp-conservation-workerd.spec.mjs`, `docs/reviews/wave1-ui-refine/`, `PROJECT.md` handoff update | `/goal Implement Lane 6 per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md (run full-business-day W1-PR3-E01 real-D1 conservation proof, full CI, Playwright 320/390/768/1024/1440 before/after visual QA, update PROJECT.md, open PR to main).` |
+
+### 0.4 Independent PR Review & Local Hardware Verification Commands
+- **Gemini GitHub (Review EVERY Lane 1–6 PR before merge):**
+  `Review PR #<NUMBER> strictly against docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md, ADR-007, and AGENTS.md. Verify file-ownership boundary, zero silent ৳0 bank drops, exact integer paisa math, Staff SQL cash-overdraft block, dropdown balance privacy, TDD RED/GREEN evidence, and CI status.`
+- **Gemini Remote Desktop Commander (Local Live Browser + Physical Printer Check after Lane 5):**
+  `Local-PC live verification (no code edits): test PR #<NUMBER> preview in my signed-in Chrome (add DBBL + bKash, verify all 7 pickers show name only without balance, reload persistence, thermal/A4 print on local printer) per docs/superpowers/plans/2026-12-30-wave1-money-accounts-interconnection-and-packages.md.`
 
 ---
 
