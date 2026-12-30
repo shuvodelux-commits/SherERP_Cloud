@@ -33,7 +33,13 @@ import {purchaseLabel,purchaseReturnMethod} from '../i18n/purchaseCopy';
 import { StatusBadge } from '../components/StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/Table';
 import { BillDetailDialog, type BillDetail } from '../components/purchases/BillDetailDialog';
-import { availablePurchases, availablePurchaseEvents } from '../data/erpDemoStore';
+import {
+  availableHydratedPurchaseReturns,
+  availablePurchaseEvents,
+  availablePurchases,
+  subscribePurchasesPreview,
+} from '../data/erpDemoStore';
+import type { PrintPaperSize } from '../documents/previewSettings';
 import type { Purchase } from '../types/erp';
 import { taka } from '../utils/currency';
 import { FloatingPanel } from '../components/layout/FloatingPanel';
@@ -710,7 +716,42 @@ function PreviewPurchases() {
   const [deletedReturnIds, setDeletedReturnIds] = useState<string[]>([]);
   const [mobileMenuPurchase, setMobileMenuPurchase] = useState<Purchase | null>(null);
   const [events,setEvents]=useState(availablePurchaseEvents);
-  const returnHistory=[...events.filter(e=>e.kind==='return').map(e=>({id:e.id,date:e.date,purchase:e.before.ref,supplier:e.before.supplier,items:(e.lines??[]).map(l=>(e.before.cartSnapshot?.[l.index].product.name??'Product')+' · '+l.quantity+' base units').join(', '),amount:e.amount,method:e.settlement==='cash'?'Refund '+taka(e.refund):'Supplier credit',reason:e.reason})),...(isSherErpLiveModeActive() ? [] : sampleReturnHistory)].filter(item => !deletedReturnIds.includes(item.id));
+  const [hydratedReturns, setHydratedReturns] = useState(availableHydratedPurchaseReturns);
+  useEffect(
+    () =>
+      subscribePurchasesPreview(() => {
+        setPurchases(availablePurchases());
+        setEvents(availablePurchaseEvents());
+        setHydratedReturns(availableHydratedPurchaseReturns());
+      }),
+    [],
+  );
+  const returnHistory = useMemo(() => {
+    const sessionRows = events
+      .filter((e) => e.kind === 'return')
+      .map((e) => ({
+        id: e.id,
+        date: e.date,
+        purchase: e.before.ref,
+        supplier: e.before.supplier,
+        items: (e.lines ?? [])
+          .map((l) => (e.before.cartSnapshot?.[l.index]?.product.name ?? 'Product') + ' · ' + l.quantity + ' base units')
+          .join(', '),
+        amount: e.amount,
+        method: e.settlement === 'cash' ? 'Refund ' + taka(e.refund) : 'Supplier credit',
+        reason: e.reason,
+        dueReduction: e.dueReduction,
+        excessRefund: e.refund,
+        proratedLandedCostReversal: e.proratedLandedCostReversal,
+      }));
+    const seen = new Set(sessionRows.map((r) => r.id));
+    const serverRows = hydratedReturns.filter((r) => !seen.has(r.id));
+    return [
+      ...sessionRows,
+      ...serverRows,
+      ...(isSherErpLiveModeActive() ? [] : sampleReturnHistory),
+    ].filter((item) => !deletedReturnIds.includes(item.id));
+  }, [events, hydratedReturns, deletedReturnIds]);
   const [historySource,setHistorySource]=useState<Purchase|null>(null);
   const position=(p:Purchase)=>purchasePosition(p,events);
   const updated=(p:Purchase)=>{setPurchases(availablePurchases());setEvents(availablePurchaseEvents());setReturnPurchase(p);setSourceAction(null);flashRow(p.id);toast.success(liveMode?text('Purchase updated','ক্রয় হালনাগাদ হয়েছে'):text('Purchase preview saved','ক্রয়ের প্রিভিউ সংরক্ষিত'),liveMode?undefined:{description:text('Source history retained; backend posting is not connected.','আগের হিসাবের ইতিহাস আছে। আসল সার্ভারের খাতায় লেখা হয়নি।')});};
@@ -787,7 +828,22 @@ function PreviewPurchases() {
       toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
     }
   };
-  const printPurchaseReturn = (item: { id: string; date: string; purchase: string; supplier: string; items: string; amount: number; method: string; reason?: string }) => {
+  const printPurchaseReturn = (
+    item: {
+      id: string;
+      date: string;
+      purchase: string;
+      supplier: string;
+      items: string;
+      amount: number;
+      method: string;
+      reason?: string;
+      dueReduction?: number;
+      excessRefund?: number;
+      proratedLandedCostReversal?: number;
+    },
+    paperOverride?: PrintPaperSize,
+  ) => {
     const props = buildPurchaseReturnReceiptProps({
       returnId: item.id,
       purchaseRef: item.purchase,
@@ -795,11 +851,14 @@ function PreviewPurchases() {
       supplier: item.supplier,
       items: item.items,
       amount: canSeeCosts ? item.amount : 0,
+      dueReduction: canSeeCosts ? item.dueReduction : undefined,
+      excessRefund: canSeeCosts ? item.excessRefund : undefined,
+      proratedLandedCostReversal: canSeeCosts ? item.proratedLandedCostReversal : undefined,
       method: item.method,
       reason: item.reason,
       language,
     });
-    if (!printReceipt(props)) {
+    if (!printReceipt(props, undefined, paperOverride ? { paperOverride } : {})) {
       toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
     }
   };
@@ -1150,7 +1209,7 @@ function PreviewPurchases() {
                     </TableCell>
                     <TableCell className="py-2 pr-4 text-right font-medium">{canSeeCosts ? taka(item.amount) : '—'}</TableCell>
                     <TableCell>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Button
                           type="button"
                           variant="outline"
@@ -1159,6 +1218,24 @@ function PreviewPurchases() {
                           onClick={() => printPurchaseReturn(item)}
                         >
                           <Printer className="size-3.5" /> {text('Print', 'প্রিন্ট')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-print-purchase-return-80mm={item.id}
+                          onClick={() => printPurchaseReturn(item, '80 mm')}
+                        >
+                          80mm
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-print-purchase-return-58mm={item.id}
+                          onClick={() => printPurchaseReturn(item, '58 mm')}
+                        >
+                          58mm
                         </Button>
                         {liveMode ? (
                           <Button

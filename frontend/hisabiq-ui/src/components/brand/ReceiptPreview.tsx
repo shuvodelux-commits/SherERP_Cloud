@@ -22,6 +22,10 @@ export type ReceiptPreviewProps = {
   language?: UiLanguage;
   reconstructed?: boolean;
   documentTitle?: { en: string; bn: string };
+  /** Overrides default "Bill to / Customer" label (e.g. Supplier / সরবরাহকারী on Purchase docs). */
+  partyLabel?: { en: string; bn: string };
+  /** Suppresses the Due row on settlement slips such as Purchase Return Slips. */
+  hideDue?: boolean;
   invoice: string;
   customer?: string;
   customerPhone?: string;
@@ -86,7 +90,7 @@ export function ReceiptPreview(p: ReceiptPreviewProps) {
       </div>
       <div className="my-3 border-t border-dashed border-ink-300" />
       <div className="flex justify-between"><span>{p.invoice}</span><span>{p.dateTime ?? currentReceiptDateTime()}</span></div>
-      <div className="flex justify-between gap-3"><span>{label("Customer")}</span><span className="text-right">{p.customer ?? label('Walk-in')}</span></div>
+      <div className="flex justify-between gap-3"><span>{p.partyLabel ? uiText(language, p.partyLabel.en, p.partyLabel.bn) : label("Customer")}</span><span className="text-right">{p.customer ?? label('Walk-in')}</span></div>
       {p.customerPhone && <div className="flex justify-between gap-3"><span>{label("Phone")}</span><span className="text-right">{p.customerPhone}</span></div>}
       {p.guardianName && <div className="flex justify-between gap-3"><span>{label("Guardian")}</span><span className="text-right">{p.guardianName}</span></div>}
       {p.customerAddress && <div className="flex justify-between gap-3"><span>{label("Address")}</span><span className="max-w-[170px] text-right">{p.customerAddress}</span></div>}
@@ -122,7 +126,7 @@ export function ReceiptPreview(p: ReceiptPreviewProps) {
           </div>)}
         </div>}
         {Boolean(p.change&&p.change>0)&&<div className="flex justify-between"><span>{uiText(language,'Change returned','ফেরত টাকা')}</span><span>{n(p.change??0)}</span></div>}
-        {p.due > 0 && <div className="flex justify-between font-medium"><span>{label("Due")}</span><span className="">{n(p.due)}</span></div>}
+        {!p.hideDue && p.due > 0 && <div className="flex justify-between font-medium"><span>{label("Due")}</span><span className="">{n(p.due)}</span></div>}
       </div>
       {Boolean(p.deliveryNoteLines?.length) && (
         <div data-receipt-delivery-notes className="mt-2 space-y-0.5 border-t border-dashed border-ink-300 pt-2 text-[10px] text-ink-600">

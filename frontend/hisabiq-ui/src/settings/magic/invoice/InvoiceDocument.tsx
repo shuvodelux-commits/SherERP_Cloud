@@ -30,6 +30,8 @@ export type RichInvoiceData = Omit<InvoiceData, 'lines'> & {
   lines: RichInvoiceLine[];
   logoUrl?: string;
   documentTitle?: { en: string; bn: string };
+  partyLabel?: { en: string; bn: string };
+  hideDue?: boolean;
   guardianName?: string;
   rounding?: number;
   deliveryCharge?: number;
@@ -123,6 +125,18 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
     );
   };
 
+  const renderPartyLabel = () => {
+    if (!inv.partyLabel) return L('billTo');
+    if (lang === 'bn') return inv.partyLabel.bn;
+    if (lang === 'en') return inv.partyLabel.en;
+    return (
+      <>
+        {inv.partyLabel.en}
+        <span className="ml-1 font-bn text-[0.82em] font-normal opacity-60">{inv.partyLabel.bn}</span>
+      </>
+    );
+  };
+
   const lineExtra = (l: RichInvoiceLine) => {
     const serialText = l.serials?.length ? l.serials.join(', ') : l.serial;
     return [
@@ -171,7 +185,7 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
         )
       )}
       {Boolean(inv.change && inv.change > 0) && <Row label="Change" value={M(inv.change ?? 0)} />}
-      {content.due && due > 0 && <Row label={L('due')} value={M(due)} danger />}
+      {content.due && !inv.hideDue && due > 0 && <Row label={L('due')} value={M(due)} danger />}
     </>
   );
 
@@ -230,7 +244,7 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
         <div className="mt-1 flex justify-between gap-2 text-ink-600"><span>{N(number)}</span><span className="text-right">{dateDisplay}</span></div>
         {content.customer && (
           <p className="mt-1">
-            {L('billTo')}: {cust.name}
+            {renderPartyLabel()}: {cust.name}
             {content.phone && inv.customer.phone && ` · ${N(inv.customer.phone)}`}
           </p>
         )}
@@ -387,7 +401,7 @@ export function InvoiceDocument({ design, paper, lang, accent, content, padOffse
       <div className={`flex items-start justify-between gap-4 ${design === 'compact' ? 'mt-3' : 'mt-5'}`}>
         {content.customer ? (
           <div className="min-w-0">
-            <p className={`text-[10px] font-semibold ${design === 'elegant' ? 'uppercase tracking-wider' : ''}`} style={{ color: design === 'classic' ? undefined : accent }}>{L('billTo')}</p>
+            <p className={`text-[10px] font-semibold ${design === 'elegant' ? 'uppercase tracking-wider' : ''}`} style={{ color: design === 'classic' ? undefined : accent }}>{renderPartyLabel()}</p>
             <p className="font-semibold text-ink">{cust.name}</p>
             {inv.guardianName && <p className="text-ink-600">{inv.guardianName}</p>}
             {content.phone && inv.customer.phone && <p className="text-ink-600">{N(inv.customer.phone)}</p>}

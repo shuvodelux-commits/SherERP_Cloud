@@ -69,6 +69,8 @@ export function InvoiceDocument(p: ReceiptPreviewProps) {
     dateFormatted: true,
     logoUrl: safeLogo || undefined,
     documentTitle: p.documentTitle,
+    partyLabel: p.partyLabel,
+    hideDue: p.hideDue,
     guardianName: d.showGuardian ? p.guardianName : undefined,
     business: {
       name: p.branding?.name || "HisabIQ",

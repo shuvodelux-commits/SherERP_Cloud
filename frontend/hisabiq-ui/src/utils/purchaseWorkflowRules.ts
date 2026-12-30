@@ -429,6 +429,11 @@ export function canViewPurchaseCost(session: PurchaseCostSessionLike | null | un
   );
 }
 
+const formatMoneyText = (amount: number): string => {
+  const n = Number.isFinite(amount) ? amount : 0;
+  return `৳${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+
 /** Rule P16: Branded popup-free A4 / 80mm / 58mm Purchase Bill print payload builder. */
 export function buildPurchaseBillReceiptProps(input: {
   ref: string;
@@ -464,7 +469,7 @@ export function buildPurchaseBillReceiptProps(input: {
       ? input.lines.map((l) => ({
           name:
             l.landedUnitCost && Math.abs(l.landedUnitCost - l.unitCost) > 0.001
-              ? `${l.name} (Landed ৳${l.landedUnitCost.toFixed(2)})`
+              ? `${l.name} (Landed ${formatMoneyText(l.landedUnitCost)})`
               : l.name,
           qty: l.qty,
           price: l.unitCost,
@@ -493,13 +498,13 @@ export function buildPurchaseBillReceiptProps(input: {
   const extraCosts = (input.extraCosts ?? []).filter((e) => Number(e.amount) > 0);
   if (extraCosts.length > 0) {
     const extraTotal = extraCosts.reduce((s, e) => s + Number(e.amount), 0);
-    noteLines.push(`Landed Extra Costs / অতিরিক্ত খরচ (Cash/Bank): ৳${extraTotal.toFixed(2)}`);
+    noteLines.push(`Landed Extra Costs / অতিরিক্ত খরচ (Cash/Bank): ${formatMoneyText(extraTotal)}`);
     for (const ec of extraCosts) {
       const payeePart = ec.payeeName ? ` · ${ec.payeeName}` : '';
-      noteLines.push(`  • ${ec.category} (${ec.method}${payeePart}): ৳${Number(ec.amount).toFixed(2)}`);
+      noteLines.push(`  • ${ec.category} (${ec.method}${payeePart}): ${formatMoneyText(Number(ec.amount))}`);
     }
     noteLines.push(
-      `Total Landed Inventory Value: ৳${(input.total + extraTotal).toFixed(2)} (Supplier Payable: ৳${input.total.toFixed(2)})`,
+      `Total Landed Inventory Value: ${formatMoneyText(input.total + extraTotal)} (Supplier Payable: ${formatMoneyText(input.total)})`,
     );
   }
   if (input.notes) {
@@ -509,6 +514,7 @@ export function buildPurchaseBillReceiptProps(input: {
   return {
     language: input.language ?? 'English + Bangla',
     documentTitle: { en: 'Purchase Bill', bn: 'ক্রয় বিল' },
+    partyLabel: { en: 'Supplier', bn: 'সরবরাহকারী' },
     invoice: input.ref,
     customer: input.supplier,
     customerPhone: input.supplierPhone,
@@ -543,14 +549,14 @@ export function buildPurchaseReturnReceiptProps(input: {
 }): ReceiptPreviewProps {
   const noteLines: string[] = [`Original Purchase / মূল ক্রয়: ${input.purchaseRef}`];
   if (typeof input.dueReduction === 'number' && input.dueReduction > 0) {
-    noteLines.push(`Supplier Due Reduced / দেনা সমন্বয়: ৳${input.dueReduction.toFixed(2)}`);
+    noteLines.push(`Supplier Due Reduced / দেনা সমন্বয়: ${formatMoneyText(input.dueReduction)}`);
   }
   if (typeof input.excessRefund === 'number' && input.excessRefund > 0) {
-    noteLines.push(`Excess Refund / ফেরত (${input.method}): ৳${input.excessRefund.toFixed(2)}`);
+    noteLines.push(`Excess Refund / ফেরত (${input.method}): ${formatMoneyText(input.excessRefund)}`);
   }
   if (typeof input.proratedLandedCostReversal === 'number' && input.proratedLandedCostReversal > 0) {
     noteLines.push(
-      `Prorated Landed Cost Reversal (Cash/Bank): ৳${input.proratedLandedCostReversal.toFixed(2)}`,
+      `Prorated Landed Cost Reversal (Cash/Bank): ${formatMoneyText(input.proratedLandedCostReversal)}`,
     );
   }
   if (input.reason) {
@@ -560,6 +566,8 @@ export function buildPurchaseReturnReceiptProps(input: {
   return {
     language: input.language ?? 'English + Bangla',
     documentTitle: { en: 'Purchase Return Slip', bn: 'ক্রয় ফেরত স্লিপ' },
+    partyLabel: { en: 'Supplier', bn: 'সরবরাহকারী' },
+    hideDue: true,
     invoice: input.returnId,
     customer: input.supplier,
     dateTime: input.date,

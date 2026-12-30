@@ -115,8 +115,11 @@ import { hydrateVendorInventory, setVendorWriteHook } from '../vendor/vendorPrev
 import type { VendorPreviewCommand } from '../vendor/vendorTypes.ts';
 import {
   hydratePurchasesStore,
+  hydratePurchaseReturnsStore,
+  replacePreviewPurchaseEventId,
   setPurchaseMutateHook,
   setPurchaseWriteHook,
+  type HydratedPurchaseReturnRow,
 } from '../data/erpDemoStore.ts';
 import type {
   Expense,
@@ -1161,6 +1164,64 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
   replaceArray(seedPurchases, []);
   hydratePurchasesStore(mappedPurchases);
+
+  const supplierNameById = new Map<string, string>();
+  for (const p of mappedParties) {
+    if (p.id) supplierNameById.set(p.id, p.name);
+  }
+  const purchaseById = new Map<string, Purchase>();
+  for (const p of mappedPurchases) {
+    purchaseById.set(p.id, p);
+    if (p.ref) purchaseById.set(p.ref, p);
+  }
+  const mappedPurchaseReturns: HydratedPurchaseReturnRow[] = [];
+  for (const entry of bundle.purchaseReturns) {
+    const r = asRecord(entry);
+    if (!r) continue;
+    const status = asString(r.status).toLowerCase();
+    if (status === 'deleted' || status === 'voided') continue;
+    const id = asString(r.returnId ?? r.return_id ?? r.id);
+    if (!id) continue;
+    const purchaseRef = asString(r.purchaseId ?? r.purchase_id ?? r.purchase) || '';
+    const parentPurchase = purchaseRef ? purchaseById.get(purchaseRef) : undefined;
+    const supplierId = asString(r.supplierId ?? r.supplier_id);
+    const supplier =
+      asString(r.supplierName ?? r.supplier_name ?? r.supplier) ||
+      (supplierId ? supplierNameById.get(supplierId) : '') ||
+      parentPurchase?.supplier ||
+      'Supplier';
+    const amount = num(r.totalAmount ?? r.total_amount ?? r.amount, 0);
+    const rawMethod = asString(r.refundMethod ?? r.refund_method ?? r.method) || 'Supplier Credit';
+    const method = /cash/i.test(rawMethod)
+      ? 'Cash refund'
+      : /bank|bkash|nagad|mobile/i.test(rawMethod)
+        ? rawMethod
+        : 'Supplier credit';
+    const dueReduction = num(r.dueReduced ?? r.due_reduced ?? r.dueReduction, 0);
+    const excessRefund = num(r.excessRefund ?? r.excess_refund, 0);
+    const proratedLandedCostReversal = num(
+      r.landedCostReversed ?? r.landed_cost_reversed ?? r.proratedLandedCostReversal,
+      0,
+    );
+    const itemsSummary =
+      asString(r.itemsSummary ?? r.items_summary ?? r.items) ||
+      parentPurchase?.items ||
+      `Returned items (${purchaseRef || id})`;
+    mappedPurchaseReturns.push({
+      id,
+      date: formatDisplayDate(r.date ?? r.returnDate ?? r.return_date ?? r.createdAt),
+      purchase: purchaseRef || id,
+      supplier,
+      items: itemsSummary,
+      amount,
+      method,
+      ...(asString(r.reason ?? r.reason_text) ? { reason: asString(r.reason ?? r.reason_text) } : {}),
+      ...(dueReduction > 0 ? { dueReduction } : {}),
+      ...(excessRefund > 0 ? { excessRefund } : {}),
+      ...(proratedLandedCostReversal > 0 ? { proratedLandedCostReversal } : {}),
+    });
+  }
+  hydratePurchaseReturnsStore(mappedPurchaseReturns);
 
   const rawExpenses = extractArray(bundle.expenses, 'expenses', 'rows', 'items');
   const mappedExpenses: Expense[] = [];
@@ -2550,7 +2611,7 @@ function installWriteHooks(): void {
         payments: event.payments || [],
       });
     } else if (event.kind === 'return') {
-      sendOwnerWrite('/api/owner/purchase-returns', {
+      const returnPayload = {
         operationId: crypto.randomUUID(),
         purchaseId: next.ref || next.id,
         date: event.date,
@@ -2560,7 +2621,37 @@ function installWriteHooks(): void {
         settlement: event.settlement,
         supplierReimbursesLandedCost: Boolean(event.supplierReimbursesLandedCost),
         lines: event.lines || [],
-      });
+      };
+      if (liveModeActive && activeIsOnline()) {
+        void sendOwnerJsonRequest<{
+          returnId?: string;
+          dueReduced?: number;
+          excessRefund?: number;
+          landedCostReversed?: number;
+        }>('/api/owner/purchase-returns', returnPayload).then((res) => {
+          if (!res.ok) {
+            writeErrorHandler?.(
+              '/api/owner/purchase-returns',
+              res.message || `Could not save purchase return (${res.status})`,
+              res.status,
+            );
+            return;
+          }
+          const realId = asString(res.data?.returnId);
+          const patch = {
+            ...(typeof res.data?.dueReduced === 'number' ? { dueReduction: res.data.dueReduced } : {}),
+            ...(typeof res.data?.excessRefund === 'number' ? { refund: res.data.excessRefund } : {}),
+            ...(typeof res.data?.landedCostReversed === 'number'
+              ? { proratedLandedCostReversal: res.data.landedCostReversed }
+              : {}),
+          };
+          if (realId || Object.keys(patch).length > 0) {
+            replacePreviewPurchaseEventId(event.id, realId || event.id, patch);
+          }
+        });
+      } else {
+        sendOwnerWrite('/api/owner/purchase-returns', returnPayload);
+      }
     }
   });
 

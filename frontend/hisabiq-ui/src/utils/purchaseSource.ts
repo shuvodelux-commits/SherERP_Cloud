@@ -10,7 +10,8 @@ import type { PurchaseCartLine } from './purchaseCart.ts';
 export type PurchaseSourceEvent = {
  id:string; purchaseId:string; kind:'payment'|'return'|'correction'; date:string; reason:string;
  before:Purchase; after:Purchase; lines?:{index:number;quantity:number}[];
- amount:number; refund:number; settlement?:'credit'|'cash'; payments?:PaymentSplit[];
+ amount:number; refund:number; dueReduction?:number; proratedLandedCostReversal?:number;
+ settlement?:'credit'|'cash'; payments?:PaymentSplit[];
  supplierReimbursesLandedCost?:boolean;
 };
 export function purchasePosition(purchase:Purchase,events:readonly PurchaseSourceEvent[]) {

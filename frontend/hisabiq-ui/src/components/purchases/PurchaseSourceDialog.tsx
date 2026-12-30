@@ -69,7 +69,7 @@ export function PurchaseSourceDialog({purchase,mode,onClose,onSaved}:{purchase:P
  };
  const confirm=()=>{
   try{
-   const operation=mode==='correction'?{kind:'correction' as const,next:proposed!,reason,date:businessToday()}:mode==='payment'?{kind:'payment' as const,payments:splits,reason,date}:{kind:'return' as const,lines:requested,settlement,payments:settlement==='cash'&&(quote?.excess??0)>0?splits:[],reason,date,supplierReimbursesLandedCost};
+   const operation=mode==='correction'?{kind:'correction' as const,next:proposed!,reason,date:businessToday()}:mode==='payment'?{kind:'payment' as const,payments:splits,reason,date}:{kind:'return' as const,lines:requested,settlement,payments:settlement==='cash'&&(quote?.excess??0)>0?splits:[],reason,date,supplierReimbursesLandedCost,dueReduction:returnSplitPreview?.dueReduction ?? quote?.dueReduction ?? 0,proratedLandedCostReversal:returnSplitPreview?.proratedLandedCostReversal ?? 0};
    onSaved(mutatePreviewPurchase(purchase,operation));
   }catch(e){
    const raw = e instanceof Error ? e.message : text('Could not save this preview.','প্রিভিউ সংরক্ষণ করা যায়নি।');
