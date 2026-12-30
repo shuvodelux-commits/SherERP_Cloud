@@ -28,6 +28,13 @@ import {
   recordLockDateOverrideAudit,
   stripCostAndProfitFields,
 } from '../db/m06-sales-guardrails.ts';
+import {
+  canStaffViewPurchaseCost,
+  checkPurchasePostingLockDate,
+  evaluatePurchaseStaffTimeWindow,
+  filterPurchaseRowsByStaffViewWindow,
+  stripPurchaseCostsForStaff,
+} from '../db/m05-purchase-guardrails.ts';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface TxWriteResult {
@@ -298,7 +305,18 @@ export function registerOwnerFullTransactionsV2Routes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      const purchases = await readOwnerFullPurchasesV2(ctx.scope.shopDb);
+      const rawPurchases = await readOwnerFullPurchasesV2(ctx.scope.shopDb);
+      const visible = filterPurchaseRowsByStaffViewWindow(
+        ctx,
+        'purchases',
+        rawPurchases,
+        (p) => {
+          const r = p as Record<string, unknown>;
+          return String(r.date || r.purchaseDate || r['Date'] || '');
+        },
+        dhakaTodayIso(),
+      );
+      const purchases = canStaffViewPurchaseCost(ctx) ? visible : stripPurchaseCostsForStaff(visible);
       return c.json({ success: true, data: { purchases } }, 200);
     } catch {
       return unavailable(c, 'Purchases V2 history unavailable.');
@@ -308,10 +326,23 @@ export function registerOwnerFullTransactionsV2Routes(
   app.post('/api/owner/v2/purchases', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      const purchaseDate =
+        typeof body.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.date)
+          ? body.date
+          : typeof body.purchaseDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.purchaseDate)
+            ? body.purchaseDate
+            : dhakaTodayIso();
+      const lockCheck = await checkPurchasePostingLockDate(ctx.scope.shopDb, ctx, purchaseDate, body);
+      if (!lockCheck.allowed) {
+        return c.json(
+          { success: false, code: lockCheck.code, message: lockCheck.message },
+          lockCheck.status,
+        );
+      }
       const res = (await postOwnerFullPurchaseV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -319,7 +350,15 @@ export function registerOwnerFullTransactionsV2Routes(
         payload: body,
       })) as TxWriteResult;
       if (res.status === 'created' || res.status === 'replayed') {
-        return c.json({ success: true, data: res }, res.status === 'created' ? 201 : 200);
+        if (res.status === 'created' && lockCheck.overrideAudit) {
+          await recordLockDateOverrideAudit(ctx.scope, ctx, {
+            sourceModule: 'purchases_v2',
+            referenceId: String(res.purchaseId || 'purchase'),
+            override: lockCheck.overrideAudit,
+          });
+        }
+        const safeData = canStaffViewPurchaseCost(ctx) ? res : stripPurchaseCostsForStaff(res);
+        return c.json({ success: true, data: safeData }, res.status === 'created' ? 201 : 200);
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'disabled') {
@@ -338,10 +377,46 @@ export function registerOwnerFullTransactionsV2Routes(
   app.post('/api/owner/v2/purchases/delete', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      let lockCheck: Awaited<ReturnType<typeof checkPurchasePostingLockDate>> = { allowed: true };
+      const rawPurId = typeof body.purchaseId === 'string'
+        ? body.purchaseId.trim()
+        : (typeof body.id === 'string' ? body.id.trim() : '');
+      if (rawPurId) {
+        const purRow = await ctx.scope.shopDb
+          .prepare('SELECT purchase_date FROM owner_v2_purchases WHERE purchase_id = ? LIMIT 1')
+          .bind(rawPurId)
+          .first<{ readonly purchase_date?: string }>()
+          .catch(() => null);
+        if (purRow?.purchase_date) {
+          if (!isOwnerBypassContext(ctx)) {
+            const win = evaluatePurchaseStaffTimeWindow(
+              ctx,
+              'purchases',
+              'delete',
+              purRow.purchase_date,
+              dhakaTodayIso(),
+            );
+            if (!win.allowed) {
+              return c.json({
+                success: false,
+                code: win.code || 'STAFF_DELETE_WINDOW_DENIED',
+                message: 'Your role cannot delete a purchase outside the configured delete window.',
+              }, 403);
+            }
+          }
+          lockCheck = await checkPurchasePostingLockDate(ctx.scope.shopDb, ctx, purRow.purchase_date, body);
+          if (!lockCheck.allowed) {
+            return c.json(
+              { success: false, code: lockCheck.code, message: lockCheck.message },
+              lockCheck.status,
+            );
+          }
+        }
+      }
       const res = (await deleteOwnerPurchaseV2(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -350,6 +425,13 @@ export function registerOwnerFullTransactionsV2Routes(
         reason: typeof body.reason === 'string' ? body.reason : '',
       })) as TxWriteResult;
       if (res.status === 'deleted') {
+        if (lockCheck.overrideAudit) {
+          await recordLockDateOverrideAudit(ctx.scope, ctx, {
+            sourceModule: 'purchases_v2',
+            referenceId: String(res.recordId || rawPurId || 'purchase-delete'),
+            override: lockCheck.overrideAudit,
+          });
+        }
         return c.json({ success: true, data: res }, 200);
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
