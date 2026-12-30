@@ -104,6 +104,7 @@
     "src/db/m03-owner-mvp-purchase.ts",
     "src/db/m03-owner-parties-read.ts",
     "src/db/m03-owner-parties-write.ts",
+    "src/db/m03-owner-party-photos.ts",
     "src/db/m03-owner-party-counter.ts",
     "src/db/m03-owner-pilot-ledger-read.ts",
     "src/db/m03-owner-pos-drafts.ts",

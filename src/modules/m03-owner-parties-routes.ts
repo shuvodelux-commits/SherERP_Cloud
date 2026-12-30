@@ -28,8 +28,8 @@ import {
   deleteOwnerPartyNote,
   setOwnerPartyOpening,
   deleteOwnerParty,
-  upsertOwnerPartyPhoto,
 } from '../db/m03-owner-parties-write.ts';
+import { upsertOwnerPartyPhoto } from '../db/m03-owner-party-photos.ts';
 import { registerOwnerPartyLedgerRulesRoutes } from './m08-party-ledger-rules-routes.ts';
 
 interface PartyWriteResult {

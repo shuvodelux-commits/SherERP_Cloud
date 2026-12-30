@@ -17,17 +17,17 @@ import {
   RECEIPT_MULTI_ROLE_BALANCE_FEATURE,
   readShopFeatureEntitlementFromControlDb,
 } from '../src/auth/platform-shop-entitlements.ts';
+import { createOwnerParty } from '../src/db/m03-owner-parties-write.ts';
 import {
-  createOwnerParty,
+  SHOW_MULTI_ROLE_BALANCE_SETTING_KEY,
   upsertOwnerPartyPhoto,
   validatePartyPhotoDataUrl,
-} from '../src/db/m03-owner-parties-write.ts';
+} from '../src/db/m03-owner-party-photos.ts';
 import {
   readOwnerPartiesDirectory,
   readOwnerPartyDetail,
 } from '../src/db/m03-owner-parties-read.ts';
 import {
-  SHOW_MULTI_ROLE_BALANCE_SETTING_KEY,
   readOwnerSettingsBootstrap,
   updateOwnerSettings,
 } from '../src/db/m03-owner-settings.ts';

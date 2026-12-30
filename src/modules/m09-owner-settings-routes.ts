@@ -14,8 +14,8 @@ import {
   readShopEntitlementsFromControlDb,
   readShopFeatureEntitlementFromControlDb,
 } from '../auth/platform-shop-entitlements.ts';
+import { SHOW_MULTI_ROLE_BALANCE_SETTING_KEY } from '../db/m03-owner-party-photos.ts';
 import {
-  SHOW_MULTI_ROLE_BALANCE_SETTING_KEY,
   readOwnerSettingsBootstrap,
   readOwnerInvoiceDesignBootstrap,
   updateOwnerSettings,

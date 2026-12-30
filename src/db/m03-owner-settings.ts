@@ -25,6 +25,7 @@ import {
 import { AUTO_SAVE_CUSTOMERS_SETTING_KEY } from './m06-owner-sale-edit-and-customer-rules.ts';
 import { SALES_TOGGLE_KEYS } from './m06-sales-returns-delivery-engine.ts';
 import { PURCHASE_TOGGLE_KEYS } from './m05-purchase-landed-cost-engine.ts';
+import { SHOW_MULTI_ROLE_BALANCE_SETTING_KEY } from './m03-owner-party-photos.ts';
 import {
   DISCOUNT_LIMIT_KEY,
   POSTING_LOCK_DATE_KEY,
@@ -35,7 +36,6 @@ import {
 } from './m06-sales-guardrails.ts';
 
 export { BUSINESS_PROFILE_V1_KEY, normalizeHisabiqBusinessProfileV1 };
-export const SHOW_MULTI_ROLE_BALANCE_SETTING_KEY = 'Show Multi-Role Balance On Receipts' as const;
 
 export interface SettingsWriteEntry {
   readonly key: string;
