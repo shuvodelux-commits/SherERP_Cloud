@@ -46,6 +46,7 @@ export interface OwnerPartyEntry {
   phone: string;
   address: string;
   notes: string;
+  photoDataUrl: string;
   notesList: OwnerPartyNoteEntry[];
   roles: PartyRole[];
   status: 'Active' | 'Inactive';
@@ -190,6 +191,11 @@ interface PartyProfileDbRow {
   readonly notes?: string | null;
 }
 
+interface PartyPhotoDbRow {
+  readonly party_id: string;
+  readonly photo_data_url?: string | null;
+}
+
 interface PartyNoteDbRow {
   readonly note_id: string;
   readonly party_id?: string;
@@ -307,6 +313,7 @@ interface ExpensePayeeRow {
 
 const PARTY_ROLE_SET = new Set<string>(PARTY_ROLES);
 const PARTY_ID_RE = /^PTY-(?:CUS-)?[0-9]{6,}$/;
+const SAFE_PARTY_PHOTO_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
 const FINANCE_SPECS = FINANCE_TRANSACTION_SPECS as Readonly<
   Record<string, { readonly balanceEffect: number }>
 >;
@@ -359,6 +366,7 @@ export async function readOwnerPartiesDirectory(
     hasOpeningCheckpoints,
     hasLegacyOpening,
     hasProfiles,
+    hasPartyPhotos,
     hasRoleLinks,
     hasCustomers,
     hasCusLedger,
@@ -373,6 +381,7 @@ export async function readOwnerPartiesDirectory(
     hasTable(db, 'owner_supplier_opening_checkpoints'),
     hasTable(db, 'owner_supplier_historical_openings'),
     hasTable(db, 'owner_party_profiles'),
+    hasTable(db, 'owner_party_profile_photos'),
     hasTable(db, 'owner_party_role_links'),
     includeCustomers ? hasTable(db, 'owner_customer_master') : false,
     includeCustomers ? hasTable(db, 'owner_customer_ledger') : false,
@@ -436,6 +445,7 @@ export async function readOwnerPartiesDirectory(
         phone: seed.phone || '',
         address: seed.address || '',
         notes: seed.notes || '',
+        photoDataUrl: '',
         notesList: [],
         roles: [],
         status: seed.status === 'Inactive' ? 'Inactive' : 'Active',
@@ -678,6 +688,22 @@ export async function readOwnerPartiesDirectory(
         if (!entry) continue;
         if (pr.name_bn) entry.nameBn = pr.name_bn;
         if (pr.notes) entry.notes = pr.notes;
+      }
+    }
+  }
+
+  // Overlay sanitized Party profile photos from owner_party_profile_photos (migration 0043)
+  if (hasPartyPhotos && byParty.size > 0) {
+    const photoRes = await db
+      .prepare(`SELECT party_id, photo_data_url FROM owner_party_profile_photos LIMIT 2000`)
+      .all<PartyPhotoDbRow>();
+    if (photoRes?.success === true && Array.isArray(photoRes.results)) {
+      for (const ph of photoRes.results) {
+        const entry = byParty.get(ph.party_id);
+        if (!entry || typeof ph.photo_data_url !== 'string') continue;
+        if (SAFE_PARTY_PHOTO_RE.test(ph.photo_data_url)) {
+          entry.photoDataUrl = ph.photo_data_url;
+        }
       }
     }
   }
