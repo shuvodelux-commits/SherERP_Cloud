@@ -42,6 +42,8 @@ export interface PurchaseReportResult {
     readonly netPurchases: number;
     readonly paid: number;
     readonly due: number;
+    readonly extraCosts?: number;
+    readonly landedPurchases?: number;
   };
   readonly byDay: PurchaseReportByDayRow[];
   readonly topSuppliers: PurchaseReportSupplierRow[];
@@ -168,6 +170,8 @@ export function projectPurchaseReport(
   const selected: SourceRow[] = [];
   const selectedIds = new Set<string>();
   for (const purchase of activePurchases) {
+    const delFlag = field(purchase, 'Is Deleted');
+    if (delFlag === true || String(delFlag || '').toUpperCase() === 'TRUE') continue;
     const date = businessDate(field(purchase, 'Date'));
     if (!dateInReportRange(date, range)) continue;
     const id = String(field(purchase, 'Purchase ID') || '');
@@ -204,16 +208,19 @@ export function projectPurchaseReport(
   let returned = 0;
   let paid = 0;
   let due = 0;
+  let extraCosts = 0;
   for (const purchase of selected) {
     const id = String(field(purchase, 'Purchase ID') || '');
     const day = businessDate(field(purchase, 'Date'));
     const gross = money(field(purchase, 'Grand Total'), 'grand total');
+    const extra = money(field(purchase, 'Extra Cost'), 'extra cost');
     const ret = returnedByPurchase.get(id) || 0;
     const net = gross - ret;
 
     grossPurchases = roundMoney(grossPurchases + gross);
     discount = roundMoney(discount + money(field(purchase, 'Discount'), 'discount'));
     returned = roundMoney(returned + ret);
+    if (extra > 0) extraCosts = roundMoney(extraCosts + extra);
     let paidAmount = money(field(purchase, 'Paid Amount'), 'paid');
     let dueAmount = money(field(purchase, 'Due Amount'), 'due');
     const supplierId = String(field(purchase, 'Supplier ID') || '');
@@ -250,6 +257,7 @@ export function projectPurchaseReport(
     bySupplier[supplierNameKey].net = roundMoney(bySupplier[supplierNameKey].net + net);
     bySupplier[supplierNameKey].due = roundMoney(bySupplier[supplierNameKey].due + dueAmount);
   }
+  const netPurchases = roundMoney(grossPurchases - returned);
   return {
     range,
     totals: {
@@ -257,9 +265,12 @@ export function projectPurchaseReport(
       grossPurchases,
       discount,
       returned,
-      netPurchases: roundMoney(grossPurchases - returned),
+      netPurchases,
       paid,
       due,
+      ...(extraCosts > 0
+        ? { extraCosts, landedPurchases: roundMoney(netPurchases + extraCosts) }
+        : {}),
     },
     byDay: Object.keys(byDay)
       .sort()

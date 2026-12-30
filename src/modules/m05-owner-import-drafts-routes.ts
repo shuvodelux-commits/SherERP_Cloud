@@ -18,6 +18,14 @@ import {
   saveOwnerPurchaseDraft,
   setOwnerPurchaseDraftStatus,
 } from '../db/m03-owner-import-purchase-drafts.ts';
+import {
+  canStaffViewPurchaseCost,
+  evaluatePurchaseStaffTimeWindow,
+  filterPurchaseRowsByStaffViewWindow,
+  isOwnerBypassContext,
+  stripPurchaseCostsForStaff,
+} from '../db/m05-purchase-guardrails.ts';
+import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 
 interface ImportDraftsWriteResult {
   readonly status?: string;
@@ -151,7 +159,15 @@ export function registerOwnerImportDraftsRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      const drafts = await readOwnerPurchaseDrafts(ctx.scope.shopDb);
+      const rawDrafts = await readOwnerPurchaseDrafts(ctx.scope.shopDb);
+      const visible = filterPurchaseRowsByStaffViewWindow(
+        ctx,
+        'purchaseDrafts',
+        rawDrafts,
+        (d) => String(d.purchaseDate || ''),
+        dhakaTodayIso(),
+      );
+      const drafts = canStaffViewPurchaseCost(ctx) ? visible : stripPurchaseCostsForStaff(visible);
       return c.json({ success: true, data: { drafts } }, 200);
     } catch {
       return unavailable(c, 'Purchase drafts unavailable.');
@@ -165,10 +181,18 @@ export function registerOwnerImportDraftsRoutes(
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
-      const drafts = await readOwnerPurchaseDrafts(ctx.scope.shopDb, {
+      const rawDrafts = await readOwnerPurchaseDrafts(ctx.scope.shopDb, {
         includeDeleted: body.includeDeleted === true,
         limit: Number.isSafeInteger(body.limit) ? (body.limit as number) : 100,
       });
+      const visible = filterPurchaseRowsByStaffViewWindow(
+        ctx,
+        'purchaseDrafts',
+        rawDrafts,
+        (d) => String(d.purchaseDate || ''),
+        dhakaTodayIso(),
+      );
+      const drafts = canStaffViewPurchaseCost(ctx) ? visible : stripPurchaseCostsForStaff(visible);
       return c.json({ success: true, data: { drafts } }, 200);
     } catch {
       return unavailable(c, 'Purchase drafts unavailable.');
@@ -178,10 +202,33 @@ export function registerOwnerImportDraftsRoutes(
   app.post('/api/owner/purchase-drafts', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (!isOwnerBypassContext(ctx) && typeof body.draftId === 'string' && body.draftId.trim()) {
+        const existingDraft = await ctx.scope.shopDb
+          .prepare('SELECT purchase_date FROM owner_purchase_drafts WHERE draft_id = ? LIMIT 1')
+          .bind(body.draftId.trim())
+          .first<{ readonly purchase_date?: string }>()
+          .catch(() => null);
+        if (existingDraft?.purchase_date) {
+          const win = evaluatePurchaseStaffTimeWindow(
+            ctx,
+            'purchaseDrafts',
+            'edit',
+            existingDraft.purchase_date,
+            dhakaTodayIso(),
+          );
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || 'STAFF_EDIT_WINDOW_DENIED',
+              message: 'Your role cannot edit a purchase draft outside the configured edit window.',
+            }, 403);
+          }
+        }
+      }
       const res = (await saveOwnerPurchaseDraft(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
@@ -200,10 +247,35 @@ export function registerOwnerImportDraftsRoutes(
   app.post('/api/owner/purchase-drafts/status', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      if (!isOwnerBypassContext(ctx) && typeof body.draftId === 'string' && body.draftId.trim()) {
+        const existingDraft = await ctx.scope.shopDb
+          .prepare('SELECT purchase_date FROM owner_purchase_drafts WHERE draft_id = ? LIMIT 1')
+          .bind(body.draftId.trim())
+          .first<{ readonly purchase_date?: string }>()
+          .catch(() => null);
+        if (existingDraft?.purchase_date) {
+          const nextSt = String(body.nextStatus ?? body.status ?? '').trim();
+          const action: 'delete' | 'edit' = nextSt === 'Deleted' ? 'delete' : 'edit';
+          const win = evaluatePurchaseStaffTimeWindow(
+            ctx,
+            'purchaseDrafts',
+            action,
+            existingDraft.purchase_date,
+            dhakaTodayIso(),
+          );
+          if (!win.allowed) {
+            return c.json({
+              success: false,
+              code: win.code || (action === 'delete' ? 'STAFF_DELETE_WINDOW_DENIED' : 'STAFF_EDIT_WINDOW_DENIED'),
+              message: `Your role cannot ${action} a purchase draft outside the configured ${action} window.`,
+            }, 403);
+          }
+        }
+      }
       const res = (await setOwnerPurchaseDraftStatus(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,

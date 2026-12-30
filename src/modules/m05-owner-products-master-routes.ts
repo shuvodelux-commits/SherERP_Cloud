@@ -28,6 +28,12 @@ import {
   correctOwnerStockLotCosts,
 } from '../db/m03-owner-products-master.ts';
 import { upsertOwnerLotSellingPrice } from '../db/m05-lot-pricing-and-draws.ts';
+import {
+  canStaffViewPurchaseCost,
+  checkPurchasePostingLockDate,
+  recordLockDateOverrideAudit,
+  stripPurchaseCostsForStaff,
+} from '../db/m05-purchase-guardrails.ts';
 
 interface ProductsMasterWriteResult {
   readonly status?: string;
@@ -404,7 +410,8 @@ export function registerOwnerProductsMasterRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      return c.json({ success: true, data: await readOwnerAllStockLots(ctx.scope.shopDb, {}) });
+      const data = await readOwnerAllStockLots(ctx.scope.shopDb, {});
+      return c.json({ success: true, data: canStaffViewPurchaseCost(ctx) ? data : stripPurchaseCostsForStaff(data) });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Stock lots unavailable.');
@@ -419,7 +426,8 @@ export function registerOwnerProductsMasterRoutes(
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     const productId = typeof body.productId === 'string' ? body.productId : '';
     try {
-      return c.json({ success: true, data: await readOwnerAllStockLots(ctx.scope.shopDb, { productId }) });
+      const data = await readOwnerAllStockLots(ctx.scope.shopDb, { productId });
+      return c.json({ success: true, data: canStaffViewPurchaseCost(ctx) ? data : stripPurchaseCostsForStaff(data) });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Stock lots unavailable.');
@@ -431,7 +439,8 @@ export function registerOwnerProductsMasterRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      return c.json({ success: true, data: await readOwnerStockHistory(ctx.scope.shopDb, {}) });
+      const data = await readOwnerStockHistory(ctx.scope.shopDb, {});
+      return c.json({ success: true, data: canStaffViewPurchaseCost(ctx) ? data : stripPurchaseCostsForStaff(data) });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Stock history unavailable.');
@@ -447,7 +456,8 @@ export function registerOwnerProductsMasterRoutes(
     const productId = typeof body.productId === 'string' ? body.productId : '';
     const type = typeof body.type === 'string' ? body.type : '';
     try {
-      return c.json({ success: true, data: await readOwnerStockHistory(ctx.scope.shopDb, { productId, type }) });
+      const data = await readOwnerStockHistory(ctx.scope.shopDb, { productId, type });
+      return c.json({ success: true, data: canStaffViewPurchaseCost(ctx) ? data : stripPurchaseCostsForStaff(data) });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Stock history unavailable.');
@@ -459,7 +469,8 @@ export function registerOwnerProductsMasterRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      return c.json({ success: true, data: await readOwnerUnpricedStockLots(ctx.scope.shopDb) });
+      const data = await readOwnerUnpricedStockLots(ctx.scope.shopDb);
+      return c.json({ success: true, data: canStaffViewPurchaseCost(ctx) ? data : stripPurchaseCostsForStaff(data) });
     } catch {
       return unavailable(c, 'Unpriced stock lots unavailable.');
     }
@@ -470,7 +481,8 @@ export function registerOwnerProductsMasterRoutes(
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
     try {
-      return c.json({ success: true, data: await readOwnerProductLots(ctx.scope.shopDb, c.req.param('productId')) });
+      const data = await readOwnerProductLots(ctx.scope.shopDb, c.req.param('productId'));
+      return c.json({ success: true, data: canStaffViewPurchaseCost(ctx) ? data : stripPurchaseCostsForStaff(data) });
     } catch (e: unknown) {
       if (e instanceof TypeError) return c.json({ success: false, message: e.message }, 400);
       return unavailable(c, 'Product stock lots unavailable.');
@@ -500,18 +512,65 @@ export function registerOwnerProductsMasterRoutes(
     }
   });
 
+  async function lookupLotPurchasedOn(
+    db: { readonly prepare: (sql: string) => { readonly bind: (...args: unknown[]) => { readonly all: () => Promise<{ readonly results?: readonly Record<string, unknown>[] }> } } },
+    lotId: unknown,
+  ): Promise<string> {
+    if (typeof lotId !== 'string') return '';
+    const mV2 = lotId.match(/^LOT-V2-0*(\d{1,12})$/);
+    const mV1 = !mV2 ? lotId.match(/^LOT-0*(\d{1,12})$/) : null;
+    if (!mV2 && !mV1) return '';
+    try {
+      const sql = mV2
+        ? 'SELECT purchased_on FROM owner_v2_stock_lots WHERE sequence = ? LIMIT 1'
+        : 'SELECT purchased_on FROM owner_mvp_stock_lots WHERE sequence = ? LIMIT 1';
+      const r = await db.prepare(sql).bind(Number((mV2 || mV1)![1])).all();
+      const row = r?.results?.[0];
+      return typeof row?.purchased_on === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(row.purchased_on)
+        ? row.purchased_on
+        : '';
+    } catch {
+      return '';
+    }
+  }
+
   app.post('/api/owner/products/lots/correct-cost', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
+    if (ctx.isStaff === true) {
+      return c.json({
+        success: false,
+        code: 'OWNER_ONLY',
+        message: 'Retroactive lot cost correction is restricted to the Shop Owner.',
+      }, 403);
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
+      let lockCheck: Awaited<ReturnType<typeof checkPurchasePostingLockDate>> = { allowed: true };
+      const lotDate = await lookupLotPurchasedOn(ctx.scope.shopDb, body.lotId);
+      if (lotDate) {
+        lockCheck = await checkPurchasePostingLockDate(ctx.scope.shopDb, ctx, lotDate, body);
+        if (!lockCheck.allowed) {
+          return c.json(
+            { success: false, code: lockCheck.code, message: lockCheck.message },
+            lockCheck.status,
+          );
+        }
+      }
       const res = (await correctOwnerStockLotCosts(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         entries: [body],
       })) as ProductsMasterWriteResult;
+      if (res.status === 'corrected' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'stock_lots',
+          referenceId: String(body.lotId || 'lot-cost-correction'),
+          override: lockCheck.overrideAudit,
+        });
+      }
       return mapWriteResult(
         c,
         res,
@@ -526,7 +585,14 @@ export function registerOwnerProductsMasterRoutes(
   app.post('/api/owner/products/lots/correct-costs', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
-    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (!ctx || !ctx.token || !ctx.scope?.shopDb) return unauth(c);
+    if (ctx.isStaff === true) {
+      return c.json({
+        success: false,
+        code: 'OWNER_ONLY',
+        message: 'Retroactive lot cost correction is restricted to the Shop Owner.',
+      }, 403);
+    }
     const body = await readJson(c);
     const entries = Array.isArray(body?.entries)
       ? body.entries
@@ -535,11 +601,30 @@ export function registerOwnerProductsMasterRoutes(
         : null;
     if (!entries) return c.json({ success: false, message: 'Invalid bulk lot correction payload.' }, 400);
     try {
+      let lockCheck: Awaited<ReturnType<typeof checkPurchasePostingLockDate>> = { allowed: true };
+      for (const entry of entries) {
+        const rec = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null;
+        const lotDate = await lookupLotPurchasedOn(ctx.scope.shopDb, rec?.lotId);
+        if (lotDate) {
+          const chk = await checkPurchasePostingLockDate(ctx.scope.shopDb, ctx, lotDate, body);
+          if (!chk.allowed) {
+            return c.json({ success: false, code: chk.code, message: chk.message }, chk.status);
+          }
+          if (chk.overrideAudit) lockCheck = chk;
+        }
+      }
       const res = (await correctOwnerStockLotCosts(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         entries,
       })) as ProductsMasterWriteResult;
+      if (res.status === 'corrected' && lockCheck.overrideAudit) {
+        await recordLockDateOverrideAudit(ctx.scope, ctx, {
+          sourceModule: 'stock_lots',
+          referenceId: `bulk:${entries.length}-lots`,
+          override: lockCheck.overrideAudit,
+        });
+      }
       return mapWriteResult(
         c,
         res,

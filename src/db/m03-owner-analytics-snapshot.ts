@@ -216,6 +216,8 @@ export async function loadOwnerOperationalSnapshot(
     hasReturnBatchExt,
     hasReturnLineExt,
     hasWarrantyReplacements,
+    hasV2PurchaseExtraCosts,
+    hasPurchaseReturnExt,
   ] = await Promise.all([
     hasTable(db, 'products'),
     hasTable(db, 'owner_mvp_product_stock'),
@@ -250,6 +252,8 @@ export async function loadOwnerOperationalSnapshot(
     hasTable(db, 'owner_return_batch_extensions'),
     hasTable(db, 'owner_return_line_extensions'),
     hasTable(db, 'owner_warranty_replacements'),
+    hasTable(db, 'owner_v2_purchase_extra_costs'),
+    hasTable(db, 'owner_purchase_return_extensions'),
   ]);
 
   const [hasCashVarianceCol, hasCashCarryCol] = hasCashSessions
@@ -293,6 +297,8 @@ export async function loadOwnerOperationalSnapshot(
     returnBatchExtRows,
     returnLineExtRows,
     warrantyReplacementRows,
+    v2PurchaseExtraCostRows,
+    purchaseReturnExtRows,
   ] = await Promise.all([
     hasProducts
       ? safeAll(
@@ -602,6 +608,21 @@ export async function loadOwnerOperationalSnapshot(
                      FROM owner_warranty_replacements ORDER BY created_at_ms DESC LIMIT 2000`,
         ).then((r) => r.reverse())
       : [],
+    hasV2PurchaseExtraCosts
+      ? safeAll(
+          db,
+          `SELECT purchase_sequence, purchase_id, amount_paisa
+                     FROM owner_v2_purchase_extra_costs WHERE status = 'Active' LIMIT 5000`,
+        )
+      : [],
+    hasPurchaseReturnExt
+      ? safeAll(
+          db,
+          `SELECT return_id, purchase_id, due_reduced_paisa, excess_refund_paisa,
+                            supplier_invoice_credit_paisa, landed_cost_reversed_paisa, status
+                     FROM owner_purchase_return_extensions WHERE status = 'Active' LIMIT 2000`,
+        )
+      : [],
   ]);
 
   const supplierNameById = new Map<string, string>(
@@ -682,20 +703,43 @@ export async function loadOwnerOperationalSnapshot(
   });
 
   // Allocate Supplier Credit returns + Supplier Cash/V2 Payments FIFO across purchases for projectPurchaseReport.
+  const v2ExtraCostByPurId = new Map<string, number>();
+  for (const ec of v2PurchaseExtraCostRows) {
+    const pid = String(ec.purchase_id || '');
+    const amt = Number(ec.amount_paisa || 0);
+    if (pid && amt > 0) {
+      v2ExtraCostByPurId.set(pid, (v2ExtraCostByPurId.get(pid) || 0) + amt);
+    }
+  }
+  const purchaseReturnExtById = new Map<string, Record<string, unknown>>();
+  for (const e of purchaseReturnExtRows) {
+    if (typeof e.return_id === 'string') purchaseReturnExtById.set(e.return_id, e);
+  }
+
   const supReturnCreditByPurSeq = new Map<unknown, number>();
   const supReturnCreditByPurId = new Map<string, number>();
   for (const pr of purchaseReturnDbRows) {
     if (pr.status !== 'Active' || pr.refund_method !== 'Supplier Credit') continue;
+    const prExt = purchaseReturnExtById.get(String(pr.return_id || ''));
+    const alreadyReducedDuePaisa = Number(prExt?.due_reduced_paisa || 0);
     const prItems = parseJsonArray(pr.items_json);
     const v2PurId =
-      typeof prItems[0]?.purchaseId === 'string' && prItems[0].purchaseId.startsWith('PUR-V2-')
+      (typeof prExt?.purchase_id === 'string' && prExt.purchase_id.startsWith('PUR-V2-')
+        ? prExt.purchase_id
+        : '') ||
+      (typeof prItems[0]?.purchaseId === 'string' && prItems[0].purchaseId.startsWith('PUR-V2-')
         ? prItems[0].purchaseId
-        : '';
+        : '');
     if (v2PurId) {
-      supReturnCreditByPurId.set(
-        v2PurId,
-        (supReturnCreditByPurId.get(v2PurId) || 0) + Number(pr.total_paisa || 0),
-      );
+      // When 0042 extension exists, owner_v2_purchases.due_paisa ALREADY had due_reduced_paisa deducted;
+      // only subtract un-applied pre-0042 Supplier Credit returns to avoid double-deduction.
+      const unappliedCredit = Math.max(0, Number(pr.total_paisa || 0) - alreadyReducedDuePaisa);
+      if (unappliedCredit > 0) {
+        supReturnCreditByPurId.set(
+          v2PurId,
+          (supReturnCreditByPurId.get(v2PurId) || 0) + unappliedCredit,
+        );
+      }
     } else {
       supReturnCreditByPurSeq.set(
         pr.purchase_sequence,
@@ -748,6 +792,7 @@ export async function loadOwnerOperationalSnapshot(
     const method = r.payment_method || (paid > 0 ? 'Cash' : 'Credit');
     const purId = String(r.purchase_id);
     const supId = String(r.supplier_id || '');
+    const extraCostPaisa = isDel ? 0 : (v2ExtraCostByPurId.get(purId) || 0);
     activePurchases.push({
       'Purchase ID': purId,
       Date: r.purchase_date || isoDateFromMs(r.created_at_ms),
@@ -757,6 +802,7 @@ export async function loadOwnerOperationalSnapshot(
       Subtotal: subtotal,
       Discount: discount,
       'Grand Total': total,
+      ...(extraCostPaisa > 0 ? { 'Extra Cost': toMoney(extraCostPaisa) } : {}),
       'Paid Amount': paid,
       'Due Amount': due,
       'Payment Method': method,
@@ -1037,7 +1083,16 @@ export async function loadOwnerOperationalSnapshot(
 
   for (const pr of purchaseReturnDbRows) {
     const isDel = pr.status === 'Deleted';
-    const purId = padId('PUR', pr.purchase_sequence);
+    const items = parseJsonArray(pr.items_json);
+    const prExt = purchaseReturnExtById.get(String(pr.return_id || ''));
+    const v2PurId =
+      (typeof prExt?.purchase_id === 'string' && prExt.purchase_id.startsWith('PUR-V2-')
+        ? prExt.purchase_id
+        : '') ||
+      (typeof items[0]?.purchaseId === 'string' && items[0].purchaseId.startsWith('PUR-V2-')
+        ? items[0].purchaseId
+        : '');
+    const purId = v2PurId || padId('PUR', pr.purchase_sequence);
     const total = toMoney(pr.total_paisa);
     const supId = String(pr.supplier_id || '');
     const supName = supplierNameById.get(supId) || supId;
@@ -1070,18 +1125,34 @@ export async function loadOwnerOperationalSnapshot(
       });
     }
     if (!isDel) {
-      const items = parseJsonArray(pr.items_json);
-      for (const it of items) {
+      const hasExtSplit = Boolean(prExt);
+      const rawItemsSum = items.reduce((s, it) => {
         const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0) || 0;
-        const lineTotal =
+        const lt = Number(it?.lineTotal ?? qty * Number(it?.unitCost ?? it?.unitPrice ?? 0)) || 0;
+        return s + lt;
+      }, 0);
+      const supplierInvCredit = hasExtSplit
+        ? toMoney(prExt?.supplier_invoice_credit_paisa)
+        : 0;
+      for (let idx = 0; idx < items.length; idx += 1) {
+        const it = items[idx];
+        const qty = Number(it?.quantity ?? it?.returnQty ?? it?.qty ?? 0) || 0;
+        const rawLineTotal =
           Number(it?.lineTotal ?? qty * Number(it?.unitCost ?? it?.unitPrice ?? 0)) || 0;
+        const lineTotal =
+          hasExtSplit && supplierInvCredit > 0 && rawItemsSum > 0 && Math.abs(rawItemsSum - supplierInvCredit) > 0.005
+            ? roundMoney((rawLineTotal / rawItemsSum) * supplierInvCredit)
+            : roundMoney(rawLineTotal);
         purchaseReturnItems.push({
           'Return ID': pr.return_id,
-          'Purchase ID': purId,
+          'Purchase ID':
+            typeof it?.purchaseId === 'string' && it.purchaseId.startsWith('PUR-V2-')
+              ? it.purchaseId
+              : purId,
           'Product ID': String(it?.productId || ''),
           Date: pr.return_date,
-          'Line Total': roundMoney(lineTotal),
-          'Pricing Basis': 'Standard',
+          'Line Total': lineTotal,
+          'Pricing Basis': hasExtSplit ? 'NetAfterInvoiceDiscount' : 'Standard',
         });
       }
     }

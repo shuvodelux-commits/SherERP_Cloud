@@ -233,6 +233,9 @@ export function resolveStaffRouteRequirement(
     if (path === '/api/owner/purchase-drafts/list') {
       return { ownerOnly: false, module: 'purchases', action: 'view' };
     }
+    if (path.endsWith('/delete')) {
+      return { ownerOnly: false, module: 'purchases', action: 'delete' };
+    }
     if (path.endsWith('/update') || path.endsWith('/status')) {
       return { ownerOnly: false, module: 'purchases', action: 'edit' };
     }
