@@ -17,6 +17,7 @@ import {
 import { hashCanonicalOperationIntent } from './operation-intent-fingerprint.js';
 import { nextOwnerRecordId } from './m03-owner-record-id.ts';
 import { PARTY_ROLES, readOwnerPartyDetail, type PartyRole } from './m03-owner-parties-read.ts';
+import { normalizePartyPhone } from './m03-owner-party-id-resolver.ts';
 import { recordOwnerSupplierOpening } from './m03-owner-supplier-create.ts';
 import { addOwnerFinanceTransaction } from './m03-owner-expense-finance.ts';
 
@@ -80,8 +81,12 @@ export interface DeleteOwnerPartyOptions {
 
 export interface OwnerPartyWriteOutcome {
   readonly status: string;
+  readonly code?: string;
   readonly message?: string;
   readonly partyId?: string;
+  readonly existingPartyId?: string;
+  readonly displayName?: string;
+  readonly attached?: boolean;
   readonly roles?: PartyRole[];
   readonly sourceIds?: Partial<Record<PartyRole, string>>;
   readonly note?: {
@@ -378,6 +383,63 @@ export async function createOwnerParty(
       partyId: existingReceipt.party_id,
       sourceIds: JSON.parse(existingReceipt.source_ids_json || '{}'),
     };
+  }
+
+  // Wave 1 Rule 18: Strict duplicate non-empty normalized phone block + explicit confirmed role attach (zero silent auto-merge).
+  // Multiple blank-phone parties remain allowed.
+  const normalizedPhone = normalizePartyPhone(phone);
+  const confirmAttachToPartyId =
+    typeof rec.confirmAttachToPartyId === 'string' && PARTY_ID_RE.test(rec.confirmAttachToPartyId.trim())
+      ? rec.confirmAttachToPartyId.trim()
+      : '';
+  if (normalizedPhone) {
+    const phoneRowsRes = await auth.db
+      .prepare(`
+        SELECT party_id, display_name, phone
+        FROM parties
+        WHERE status='ACTIVE' AND phone IS NOT NULL AND trim(phone) <> ''
+        LIMIT 2000
+      `)
+      .all<{ readonly party_id: string; readonly display_name: string; readonly phone?: string | null }>();
+    const phoneMatch = (phoneRowsRes?.results || []).find(
+      (r) => normalizePartyPhone(r.phone || '') === normalizedPhone,
+    );
+    if (phoneMatch) {
+      const gate = await auth.db
+        .prepare(`SELECT ${auth.sql} AS allowed`)
+        .bind(...auth.bindings)
+        .first<AllowedGateRow>();
+      if (gate?.allowed !== 1) return { status: 'denied' };
+
+      if (confirmAttachToPartyId && confirmAttachToPartyId === phoneMatch.party_id) {
+        const attached = await updateOwnerParty(scope, {
+          token,
+          ownerSubject,
+          partyId: phoneMatch.party_id,
+          payload: { attachRoles: roles },
+        });
+        if (attached.status === 'updated') {
+          return { ...attached, attached: true };
+        }
+        return attached;
+      }
+
+      const existingRolesRes = await auth.db
+        .prepare(`SELECT role FROM party_roles WHERE party_id=? AND status='ACTIVE'`)
+        .bind(phoneMatch.party_id)
+        .all<{ readonly role: string }>();
+      const existingRoles = PARTY_ROLES.filter((r) =>
+        (existingRolesRes?.results || []).some((row) => row.role === r),
+      );
+      return {
+        status: 'conflict',
+        code: 'PARTY_DUPLICATE_PHONE_EXISTS',
+        existingPartyId: phoneMatch.party_id,
+        displayName: phoneMatch.display_name,
+        roles: existingRoles,
+        message: `Phone ${phone} already belongs to active party ${phoneMatch.display_name} (${phoneMatch.party_id}). Confirm to attach roles to the existing party.`,
+      };
+    }
   }
 
   const supNameKey = displayName.toLowerCase();

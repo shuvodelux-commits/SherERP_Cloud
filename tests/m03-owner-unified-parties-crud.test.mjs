@@ -85,18 +85,33 @@ test('Slice 1 RED/GREEN: createOwnerParty creates multi-role Party atomically, r
     assert.equal(replay.status, 'replayed');
     assert.equal(replay.partyId, created.partyId);
 
-    // Duplicate-awareness search finds potential match, but creating a different Customer with same name/phone stays separate
+    // Duplicate-awareness search finds potential match; Wave 1 Rule 18 blocks duplicate non-empty phone with 409 PARTY_DUPLICATE_PHONE_EXISTS (zero silent merge)
     const matches = await searchOwnerPartyMatches(h.shopDb, { name: 'Rahim', phone: '01711223344' });
     assert.equal(matches.length, 1);
     assert.equal(matches[0].partyId, created.partyId);
 
-    const second = await createOwnerParty(h.scope, {
+    const dupPhone = await createOwnerParty(h.scope, {
       token: h.token,
       ownerSubject: h.ownerSubject,
       input: {
         operationId: '11111111-2222-4333-8444-555555555502',
         displayName: 'Rahim Traders',
         phone: '01711223344',
+        roles: ['Customer'],
+      },
+    });
+    assert.equal(dupPhone.status, 'conflict');
+    assert.equal(dupPhone.code, 'PARTY_DUPLICATE_PHONE_EXISTS');
+    assert.equal(dupPhone.existingPartyId, created.partyId);
+
+    // Same displayName with blank phone stays separate without auto-merging
+    const second = await createOwnerParty(h.scope, {
+      token: h.token,
+      ownerSubject: h.ownerSubject,
+      input: {
+        operationId: '11111111-2222-4333-8444-555555555509',
+        displayName: 'Rahim Traders',
+        phone: '',
         roles: ['Customer'],
       },
     });
