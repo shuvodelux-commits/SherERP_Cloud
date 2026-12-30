@@ -1,15 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Link } from 'react-router-dom';
+import { Camera, Crown, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
 import { useActionFeedback } from '../../hooks/useActionFeedback';
 import { Input } from '../Input';
 import { AppSelect } from '../AppSelect';
 import { AppDatePicker } from '../AppDateRangePicker';
+import { PartyAvatar } from '../PartyAvatar';
 import { businessToday } from '../../utils/dateRange';
-import {useUiCopy} from '../../i18n/useUiCopy';
-import {partyRoleLabel,partyOpeningDirectionLabel} from '../../i18n/partyCopy';
+import { useUiCopy } from '../../i18n/useUiCopy';
+import { partyRoleLabel, partyOpeningDirectionLabel } from '../../i18n/partyCopy';
 import { openingDirectionLabels, defaultOpeningSide } from './PartyOpeningDialog';
 import { partyRoles } from '../../data/parties';
+import {
+  compressPartyPhotoFile,
+  sanitizePartyPhotoDataUrl,
+} from '../../utils/partyPhotoUpload';
+import {
+  getHydratedSherErpSettings,
+  isSherErpLiveModeActive,
+  subscribeSherErpSettings,
+} from '../../integration/shererp-live-store.ts';
 import type { Party, PartyRole } from '../../types/erp';
 import type { PartyDraft, PartyOpeningPayload, PartySourceRecord } from '../../types/partyLedger';
 
@@ -27,7 +39,7 @@ const fresh = (party?: Party | null, initialName='', defaultRole:PartyRole='Cust
   id:party?.id, name:party?.name??initialName,nameBn:party?.nameBn??'',
   phone:party?.phone??'',area:party?.area??'',roles:[...(party?.roles??[defaultRole])],
   avatarColor:party?.avatarColor??'#0D7C74',
-  image:party?.image
+  image:sanitizePartyPhotoDataUrl(party?.image) || undefined
 });
 
 type OpeningDraft={amount:string;side:'debit'|'credit';date:string};
@@ -35,8 +47,14 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
   const {text,language,showHelper}=useUiCopy();
   const roleLabel=(role:PartyRole)=>partyRoleLabel(role,language);
   const directionLabel=(label:string)=>partyOpeningDirectionLabel(label,language);
+  const liveSettings = useSyncExternalStore(subscribeSherErpSettings, getHydratedSherErpSettings);
+  const liveMode = isSherErpLiveModeActive();
+  const partyPhotosUnlocked = !liveMode || Boolean(liveSettings?.partyPhotosUnlocked);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [draft,setDraft]=useState<PartyDraft>(()=>fresh(party,initialName,defaultRole));
   const [error,setError]=useState('');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState('');
   const [openings,setOpenings]=useState<Partial<Record<PartyRole,OpeningDraft>>>({});
   const {
     state: saveFeedbackState,
@@ -56,8 +74,36 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
   const changeOpening=(role:PartyRole,patch:Partial<OpeningDraft>)=>setOpenings(prev=>({
     ...prev,[role]:{...opening(role),...patch}
   }));
-  useEffect(()=>{if(open){setDraft({...fresh(party,initialName,defaultRole),roles:party?.roles??[defaultRole]});setOpenings({});setError('');resetSaveFeedback();}},[open,party,defaultRole,initialName,resetSaveFeedback]);
+  useEffect(()=>{if(open){setDraft({...fresh(party,initialName,defaultRole),roles:party?.roles??[defaultRole]});setOpenings({});setError('');setPhotoError('');setPhotoBusy(false);resetSaveFeedback();}},[open,party,defaultRole,initialName,resetSaveFeedback]);
   const update=(patch:Partial<PartyDraft>)=>setDraft(current=>({...current,...patch}));
+  const handlePhotoSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!partyPhotosUnlocked) {
+      setPhotoError(
+        text(
+          'Party profile pictures require a Premium plan (Pro/Plus).',
+          'পার্টির প্রোফাইল ছবি যুক্ত করতে প্রিমিয়াম প্ল্যান (Pro/Plus) প্রয়োজন।',
+        ),
+      );
+      return;
+    }
+    setPhotoBusy(true);
+    setPhotoError('');
+    try {
+      const compressed = await compressPartyPhotoFile(file);
+      update({ image: compressed });
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error
+          ? err.message
+          : text('Could not process this image.', 'ছবিটি প্রসেস করা যায়নি।'),
+      );
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
   const toggleRole=(role:PartyRole,checked:boolean)=>update({
     roles:checked
       ? partyRoles.filter(item=>item===role || draft.roles.includes(item))
@@ -102,6 +148,96 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
         <DialogDescription>{text('One person can be a customer, supplier, or hold multiple roles.','একই ব্যক্তি ক্রেতা, সরবরাহকারী বা একাধিক ভূমিকায় থাকতে পারেন।')}</DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4" aria-label={text("Party profile form","পার্টির তথ্য ফরম")}>
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-ink-50/40 p-3">
+          <PartyAvatar
+            name={draft.name || text('Party', 'পার্টি')}
+            color={draft.avatarColor}
+            image={draft.image}
+            size={48}
+          />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-semibold text-ink">
+                {text('Profile photo', 'প্রোফাইল ছবি')}
+              </p>
+              {!partyPhotosUnlocked && (
+                <span
+                  data-testid="party-photo-premium-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                >
+                  <Crown className="size-3" /> {text('Premium', 'প্রিমিয়াম')}
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-ink-500">
+              {partyPhotosUnlocked
+                ? text(
+                    'JPEG, PNG or WebP — auto-resized to 256×256 (max 96 KB).',
+                    'JPEG, PNG বা WebP — স্বয়ংক্রিয়ভাবে ২৫৬×২৫৬ সাইজে সংরক্ষিত হবে।',
+                  )
+                : text(
+                    'Upgrade to Pro or Plus plan to upload party profile pictures.',
+                    'পার্টির প্রোফাইল ছবি আপলোড করতে Pro বা Plus প্ল্যানে আপগ্রেড করুন।',
+                  )}
+            </p>
+            {!partyPhotosUnlocked && (
+              <Link
+                to="/app/subscription"
+                onClick={onClose}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-700 underline-offset-2 hover:underline dark:text-teal-400"
+              >
+                {text('See Premium plans', 'প্রিমিয়াম প্ল্যান দেখুন')}
+              </Link>
+            )}
+            {photoError && (
+              <p role="alert" className="text-[11px] text-danger">
+                {photoError}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              data-testid="party-photo-input"
+              aria-label={text('Upload party photo', 'পার্টির ছবি আপলোড করুন')}
+              disabled={!partyPhotosUnlocked || photoBusy}
+              className="sr-only"
+              onChange={(event) => { void handlePhotoSelect(event); }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!partyPhotosUnlocked || photoBusy}
+              onClick={() => photoInputRef.current?.click()}
+            >
+              <Camera className="size-3.5" />
+              {photoBusy
+                ? text('Processing…', 'প্রসেস হচ্ছে…')
+                : draft.image
+                  ? text('Change', 'বদলান')
+                  : text('Upload', 'আপলোড')}
+            </Button>
+            {draft.image && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-testid="party-photo-remove-btn"
+                disabled={photoBusy}
+                onClick={() => {
+                  setPhotoError('');
+                  update({ image: '' });
+                }}
+              >
+                <Trash2 className="size-3.5" />
+                {text('Remove', 'মুছুন')}
+              </Button>
+            )}
+          </div>
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs font-medium text-ink-700">{text('Party name','পার্টির নাম')} *
             <Input aria-label={text('Party name','পার্টির নাম')} value={draft.name} required onChange={event=>update({name:event.target.value})}/>
@@ -154,6 +290,7 @@ export function PartyEditorDialog({open,party,existingOpenings=[],onClose,onSave
           <Button type="button" variant="outline" onClick={onClose}>{text('Cancel','বাতিল')}</Button>
           <Button
             type="submit"
+            disabled={photoBusy}
             feedbackState={saveFeedbackState}
             workingLabel={text('Saving…','সংরক্ষণ হচ্ছে…')}
             successLabel={text('Saved','সংরক্ষিত')}

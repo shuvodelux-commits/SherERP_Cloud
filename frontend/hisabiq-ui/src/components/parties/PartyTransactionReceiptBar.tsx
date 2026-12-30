@@ -1,4 +1,4 @@
-import { Printer } from 'lucide-react';
+import { Crown, Printer } from 'lucide-react';
 import { Button } from '../Button';
 import { useUiCopy } from '../../i18n/useUiCopy';
 import type { PrintPaperSize } from '../../documents/previewSettings';
@@ -7,6 +7,7 @@ type Props = {
   label: string;
   hasMultiRoles: boolean;
   includeMultiRole: boolean;
+  multiRoleUnlocked?: boolean;
   onToggleMultiRole: (checked: boolean) => void;
   onPrint: (paper: PrintPaperSize) => void;
   onDismiss: () => void;
@@ -16,6 +17,7 @@ export function PartyTransactionReceiptBar({
   label,
   hasMultiRoles,
   includeMultiRole,
+  multiRoleUnlocked = true,
   onToggleMultiRole,
   onPrint,
   onDismiss,
@@ -30,15 +32,31 @@ export function PartyTransactionReceiptBar({
       <div className="flex flex-wrap items-center gap-3">
         <span className="font-medium">{label}</span>
         {hasMultiRoles && (
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-teal-900 dark:text-teal-100">
+          <label
+            className={`inline-flex items-center gap-1.5 text-[11px] font-medium text-teal-900 dark:text-teal-100 ${
+              multiRoleUnlocked ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'
+            }`}
+          >
             <input
               type="checkbox"
               data-testid="party-receipt-multi-role-toggle"
               className="size-3.5 accent-teal-600"
-              checked={includeMultiRole}
-              onChange={(e) => onToggleMultiRole(e.target.checked)}
+              checked={multiRoleUnlocked ? includeMultiRole : false}
+              disabled={!multiRoleUnlocked}
+              onChange={(e) => {
+                if (!multiRoleUnlocked) return;
+                onToggleMultiRole(e.target.checked);
+              }}
             />
             {text('All roles balance', 'সব ভূমিকার হিসাব')}
+            {!multiRoleUnlocked && (
+              <span
+                data-testid="party-receipt-multi-role-premium-lock"
+                className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+              >
+                <Crown className="size-2.5" /> {text('Premium', 'প্রিমিয়াম')}
+              </span>
+            )}
           </label>
         )}
       </div>

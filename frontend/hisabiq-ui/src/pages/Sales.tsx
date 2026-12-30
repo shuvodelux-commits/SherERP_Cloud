@@ -313,6 +313,8 @@ function InvoiceActions({
 }) {
   const navigate = useNavigate();
   const {language,text}=useUiCopy();
+  const { state: tenantSettings } = useTenantSettings();
+  const showMultiRoleBalance = Boolean(tenantSettings.sections.invoices.showMultiRoleBalanceOnReceipts);
   const isMobile = useMediaQuery('(max-width: 639px)');
   const [sheetOpen, setSheetOpen] = useState(false);
   const liveMode = isSherErpLiveModeActive();
@@ -327,7 +329,7 @@ function InvoiceActions({
       { key: 'ret', icon: CornerUpLeft, label: sl('Return items'), run: onReturn },
       { key: 'war', icon: ShieldCheck, label: sl('Receive warranty'), run: () => navigate(`/app/warranty?invoice=${invoice.invoice}`) },
       ...(invoice.partyId ? [{ key: 'led', icon: UserRound, label: sl('Customer ledger'), run: () => navigate(`/app/parties?id=${invoice.partyId}`) }] : []),
-      { key: 'prt', icon: Printer, label: sl('Print'), run: () => printInvoice(invoice, language) },
+      { key: 'prt', icon: Printer, label: sl('Print'), run: () => printInvoice(invoice, language, undefined, showMultiRoleBalance) },
       ...(onVoid ? [{ key: 'void', icon: Trash2, label: text('Void / delete invoice', 'বিল বাতিল / মুছুন'), destructive: true, run: onVoid }] : []),
     ];
     return (
@@ -389,7 +391,7 @@ function InvoiceActions({
           <ActionMenuItem icon={ShieldCheck} onClick={() => { close(); navigate(`/app/warranty?invoice=${invoice.invoice}`); }}>{sl('Receive warranty')}</ActionMenuItem>
           {invoice.partyId && <ActionMenuItem icon={UserRound} onClick={() => { close(); navigate(`/app/parties?id=${invoice.partyId}`); }}>{sl('Customer ledger')}</ActionMenuItem>}
           <ActionMenuDivider />
-          <ActionMenuItem icon={Printer} onClick={() => { close(); printInvoice(invoice,language); }}>{sl('Print')}</ActionMenuItem>
+          <ActionMenuItem icon={Printer} onClick={() => { close(); printInvoice(invoice, language, undefined, showMultiRoleBalance); }}>{sl('Print')}</ActionMenuItem>
           {onVoid ? (
             <ActionMenuItem icon={Trash2} destructive onClick={() => { close(); onVoid(); }}>
               {text('Void / delete invoice', 'বিল বাতিল / মুছুন')}
@@ -418,6 +420,7 @@ function InvoiceDialog({
 }) {
   const {text,word,language}=useUiCopy();
   const { state: tenantSettings } = useTenantSettings();
+  const showMultiRoleBalance = Boolean(tenantSettings.sections.invoices.showMultiRoleBalanceOnReceipts);
   const defaultPrintPaper = resolveDefaultPrintPaper(
     tenantSettings.sections.invoices.design?.paper || tenantSettings.sections.invoices.paper,
   );
@@ -535,7 +538,7 @@ function InvoiceDialog({
                 className="[@media(pointer:coarse)]:min-h-11"
                 data-sales-print-primary=""
                 data-print-paper={defaultPrintPaper}
-                onClick={() => printInvoice(invoice, language, defaultPrintPaper)}
+                onClick={() => printInvoice(invoice, language, defaultPrintPaper, showMultiRoleBalance)}
               >
                 <Printer className="size-4" />
                 {text(
@@ -549,7 +552,7 @@ function InvoiceDialog({
                   size="sm"
                   className="[@media(pointer:coarse)]:min-h-11"
                   data-print-paper="A4"
-                  onClick={() => printInvoice(invoice, language, 'A4')}
+                  onClick={() => printInvoice(invoice, language, 'A4', showMultiRoleBalance)}
                 >
                   A4
                 </Button>
@@ -560,7 +563,7 @@ function InvoiceDialog({
                   size="sm"
                   className="[@media(pointer:coarse)]:min-h-11"
                   data-print-paper="80 mm"
-                  onClick={() => printInvoice(invoice, language, '80 mm')}
+                  onClick={() => printInvoice(invoice, language, '80 mm', showMultiRoleBalance)}
                 >
                   80mm
                 </Button>
@@ -571,7 +574,7 @@ function InvoiceDialog({
                   size="sm"
                   className="[@media(pointer:coarse)]:min-h-11"
                   data-print-paper="58 mm"
-                  onClick={() => printInvoice(invoice, language, '58 mm')}
+                  onClick={() => printInvoice(invoice, language, '58 mm', showMultiRoleBalance)}
                 >
                   58mm
                 </Button>

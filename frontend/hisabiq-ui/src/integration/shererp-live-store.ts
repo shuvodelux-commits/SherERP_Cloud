@@ -26,6 +26,7 @@ import { productCategories, products as seedProducts } from '../data/products.ts
 import { stockLots, stockMovements } from '../data/productInventory.ts';
 import { productOffers } from '../data/productOffers.ts';
 import { ledgerEntries, parties as seedParties } from '../data/parties.ts';
+import { sanitizePartyPhotoDataUrl } from '../utils/partyPhotoUpload.ts';
 import {
   customerCredits,
   recentSales,
@@ -196,6 +197,8 @@ export interface SherErpHydratedBusinessProfile {
   };
 }
 
+const hydratedPartyPhotosById = new Map<string, string>();
+
 export interface SherErpHydratedSettings {
   readonly shopName: string;
   readonly shopNameBn: string;
@@ -234,6 +237,8 @@ export interface SherErpHydratedSettings {
   readonly invoiceProfileChecks?: Record<string, boolean>;
   readonly invoiceStudioDesign?: InvoiceDesignSettings;
   readonly premiumInvoiceUnlocked?: boolean;
+  readonly partyPhotosUnlocked?: boolean;
+  readonly multiRoleReceiptBalanceUnlocked?: boolean;
   readonly premiumInvoiceExpiresAtMs?: number | null;
   readonly invoiceFooter: string;
   readonly invoiceTitle?: string;
@@ -818,6 +823,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     }
     if (supplierPay > 0) payablePartiesCount += 1;
 
+    const photoDataUrl = sanitizePartyPhotoDataUrl(asString(r.photoDataUrl ?? r.photo_data_url));
+    hydratedPartyPhotosById.set(id, photoDataUrl);
     mappedParties.push({
       id,
       name,
@@ -828,6 +835,7 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
       balance: Math.round(netDisplay * 100) / 100,
       lastActivity: asString(r.updatedAt) ? formatDisplayDate(r.updatedAt) : 'Active',
       avatarColor: pickColor(id + name),
+      image: photoDataUrl || undefined,
       status: asString(r.status).toUpperCase() === 'INACTIVE' ? 'Inactive' : 'Active',
     });
   }
@@ -2014,6 +2022,12 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   }
   const entObj = asRecord(dOuter.entitlements);
   const premiumInvoiceUnlocked = entObj ? Boolean(entObj.premiumInvoiceUnlocked) : false;
+  const partyPhotosUnlocked = entObj
+    ? Boolean(entObj.partyPhotosUnlocked ?? entObj.premiumInvoiceUnlocked)
+    : false;
+  const multiRoleReceiptBalanceUnlocked = entObj
+    ? Boolean(entObj.multiRoleReceiptBalanceUnlocked ?? entObj.premiumInvoiceUnlocked)
+    : false;
   const premiumInvoiceExpiresAtMs = entObj && typeof entObj.expiresAtMs === 'number' ? entObj.expiresAtMs : null;
 
   const rawPaper = asString(parsedV2Design?.paper ?? parsedProfile?.paper ?? sMap['Receipt Size'] ?? dMap['Receipt Size'] ?? dMap['Invoice Paper Size']).toLowerCase();
@@ -2100,6 +2114,8 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     invoiceProfileChecks: parsedProfile?.checks,
     invoiceStudioDesign: parsedV2Design,
     premiumInvoiceUnlocked,
+    partyPhotosUnlocked,
+    multiRoleReceiptBalanceUnlocked,
     premiumInvoiceExpiresAtMs,
     invoiceFooter: asString(sMap['Invoice Footer'] ?? dMap['Invoice Footer']) || '',
     invoiceTitle: asString(sMap['Invoice Title'] ?? dMap['Invoice Title']) || '',
@@ -2332,6 +2348,7 @@ function installWriteHooks(): void {
       const localParty = nextState.parties.find(
         p => p.name === command.party.name && p.phone === command.party.phone,
       ) ?? nextState.parties[nextState.parties.length - 1];
+      const nextPhoto = sanitizePartyPhotoDataUrl(command.party.image);
       const openings = Array.isArray(command.openings) ? command.openings.filter(o => o && Number(o.amount) > 0) : [];
       if (liveModeActive && activeIsOnline()) {
         void sendOwnerJsonRequest<{ partyId?: string }>('/api/owner/parties', payload).then(res => {
@@ -2343,6 +2360,15 @@ function installWriteHooks(): void {
           if (!createdId) return;
           if (localParty?.id && localParty.id !== createdId) {
             replacePartyPreviewId(localParty.id, createdId);
+          }
+          if (nextPhoto) {
+            hydratedPartyPhotosById.set(createdId, nextPhoto);
+            sendOwnerWrite('/api/owner/parties/photo', {
+              partyId: createdId,
+              photoDataUrl: nextPhoto,
+            });
+          } else {
+            hydratedPartyPhotosById.set(createdId, '');
           }
           for (const op of openings) {
             const side = mapOpeningSide((op as { side?: unknown; direction?: unknown }).side ?? (op as { direction?: unknown }).direction);
@@ -2367,6 +2393,17 @@ function installWriteHooks(): void {
         address: command.patch.area,
         roles: command.patch.roles,
       });
+      if (Object.prototype.hasOwnProperty.call(command.patch, 'image')) {
+        const nextPhoto = sanitizePartyPhotoDataUrl(command.patch.image);
+        const prevPhoto = hydratedPartyPhotosById.get(command.id) ?? '';
+        if (nextPhoto !== prevPhoto) {
+          hydratedPartyPhotosById.set(command.id, nextPhoto);
+          sendOwnerWrite('/api/owner/parties/photo', {
+            partyId: command.id,
+            photoDataUrl: nextPhoto,
+          });
+        }
+      }
       const openings = Array.isArray(command.openings) ? command.openings.filter(o => o && Number(o.amount) > 0) : [];
       for (const op of openings) {
         const side = mapOpeningSide((op as { side?: unknown; direction?: unknown }).side ?? (op as { direction?: unknown }).direction);

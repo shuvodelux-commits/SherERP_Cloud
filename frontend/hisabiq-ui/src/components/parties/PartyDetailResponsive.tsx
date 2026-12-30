@@ -30,6 +30,11 @@ import { PartyStatementDialog } from './PartyStatementDialog';
 import { SmsReminderDialog } from '../notifications/SmsReminderDialog';
 import { readSmsReminderState, subscribeSmsReminderState } from '../../notifications/smsReminderEngine';
 import { useTenantSettings } from '../../settings/TenantSettingsProvider';
+import {
+  getHydratedSherErpSettings,
+  isSherErpLiveModeActive,
+  subscribeSherErpSettings,
+} from '../../integration/shererp-live-store.ts';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { PartyPaymentDialog } from './PartyPaymentDialog';
 import { PartyCreditRefundDialog } from './PartyCreditRefundDialog';
@@ -160,12 +165,16 @@ export function PartyDetailResponsive({
   const [smsOpen,setSmsOpen]=useState(false);
   const [smsDialogMode, setSmsDialogMode] = useState<'reminder' | 'payment_received'>('reminder');
   const [receiptSmsAmount, setReceiptSmsAmount] = useState<number | null>(null);
+  const liveSettings = useSyncExternalStore(subscribeSherErpSettings, getHydratedSherErpSettings);
+  const multiRoleReceiptBalanceUnlocked = !isSherErpLiveModeActive() || Boolean(liveSettings?.multiRoleReceiptBalanceUnlocked);
   const [includeMultiRoleOnReceipt, setIncludeMultiRoleOnReceipt] = useState<boolean>(
-    () => Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts),
+    () => multiRoleReceiptBalanceUnlocked && Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts),
   );
   useEffect(() => {
-    setIncludeMultiRoleOnReceipt(Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts));
-  }, [tenant.sections.invoices.showMultiRoleBalanceOnReceipts]);
+    setIncludeMultiRoleOnReceipt(
+      multiRoleReceiptBalanceUnlocked && Boolean(tenant.sections.invoices.showMultiRoleBalanceOnReceipts),
+    );
+  }, [multiRoleReceiptBalanceUnlocked, tenant.sections.invoices.showMultiRoleBalanceOnReceipts]);
   const [lastReceipt, setLastReceipt] = useState<{
     label: string;
     build: (includeMulti: boolean) => ReturnType<typeof buildPartyPaymentReceiptProps>;
@@ -756,10 +765,11 @@ export function PartyDetailResponsive({
         <PartyTransactionReceiptBar
           label={lastReceipt.label}
           hasMultiRoles={partyHasMultipleRoles(party)}
-          includeMultiRole={includeMultiRoleOnReceipt}
+          includeMultiRole={multiRoleReceiptBalanceUnlocked && includeMultiRoleOnReceipt}
+          multiRoleUnlocked={multiRoleReceiptBalanceUnlocked}
           onToggleMultiRole={setIncludeMultiRoleOnReceipt}
           onPrint={(paper) => {
-            if (!printReceipt(lastReceipt.build(includeMultiRoleOnReceipt), undefined, { paperOverride: paper })) {
+            if (!printReceipt(lastReceipt.build(multiRoleReceiptBalanceUnlocked && includeMultiRoleOnReceipt), undefined, { paperOverride: paper })) {
               toast.error(text('Could not start print preview.', 'প্রিন্ট প্রিভিউ শুরু করা যায়নি।'));
             }
           }}
