@@ -9,6 +9,7 @@ import { financeAccountOptionLabel, type FinanceAccount } from '../../data/finan
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { businessToday } from '../../utils/dateRange';
 import { useSession } from '../../integration/SessionProvider.tsx';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 
 export function ChequeDialog({
   open,
@@ -22,6 +23,7 @@ export function ChequeDialog({
   accountOptions?: FinanceAccount[];
 }) {
   const {text,showHelper}=useUiCopy();
+  const liveMode = isSherErpLiveModeActive();
   const { snapshot: sessionSnapshot } = useSession();
   const actorName = sessionSnapshot.status === 'authenticated'
     ? (sessionSnapshot.displayName.trim() || sessionSnapshot.username || 'Owner')
@@ -135,7 +137,11 @@ export function ChequeDialog({
           <label className="text-[13px] font-medium text-ink sm:col-span-2">
             {text('Attachment filename','ফাইলের নাম')} {showHelper&&<span className="font-bn text-[11px] font-normal text-ink-400">· চেকের ছবি বা PDF</span>}
             <Input className="mt-1.5" type="file" accept="image/*,.pdf" onChange={(event) => setAttachment(event.target.files?.[0]?.name ?? '')} />
-            <span className="mt-1 block text-[10.5px] text-ink-500">{text('Filename only; this preview does not upload or store the file.','শুধু ফাইলের নাম দেখা যায়; এই নমুনায় ফাইল আপলোড বা সংরক্ষণ হয় না।')}</span>
+            <span className="mt-1 block text-[10.5px] text-ink-500">
+              {liveMode
+                ? text('Filename reference saved with the cheque record.','চেকের সাথে ফাইলের নাম রেফারেন্স হিসেবে সংরক্ষিত হবে।')
+                : text('Filename only; this preview does not upload or store the file.','শুধু ফাইলের নাম দেখা যায়; এই নমুনায় ফাইল আপলোড বা সংরক্ষণ হয় না।')}
+            </span>
             {attachment && <span className="mt-1 block text-[10.5px] text-ink-400">{attachment}</span>}
           </label>
         </div>

@@ -7,7 +7,8 @@ import {
   type SherErpHydratedSettings,
 } from '../integration/shererp-live-store.ts';
 import { watchConnectedAuthority } from './connectedAuthorityWatch.ts';
-import { isDemoPreviewBankLabel } from './transactionSettings.ts';
+import { getMoneyAccountsSnapshot } from '../data/moneyAccountsStore.ts';
+import { isDemoPreviewBankLabel, resolveLiveDefaultAccountId } from './transactionSettings.ts';
 import {
   connectedPersonalScope, personalStorageKey,
   readConnectedPersonal, writeConnectedPersonal,
@@ -186,16 +187,43 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   if (typeof live.enablePurchaseChequeAdvance === 'boolean') {
     next.sections.purchases.enablePurchaseChequeAdvance = live.enablePurchaseChequeAdvance;
   }
-  if (live.defaultBankAccount) {
-    next.sections.money.defaultBank = live.defaultBankAccount;
-  } else if (isDemoPreviewBankLabel(next.sections.money.defaultBank)) {
-    next.sections.money.defaultBank = '';
-  }
-  if (isDemoPreviewBankLabel(next.sections.money.defaultMobile)) {
-    next.sections.money.defaultMobile = '';
-  }
   if (isDemoPreviewBankLabel(next.sections.purchases.defaultAccount)) {
     next.sections.purchases.defaultAccount = 'CASH_DRAWER';
+  }
+  const liveAccounts = getMoneyAccountsSnapshot().accounts.map((acc) => ({
+    id: acc.id,
+    name: acc.name,
+    type: acc.d1Type,
+    status: acc.status,
+  }));
+  const legacyBankMatch = live.defaultBankAccount
+    ? liveAccounts.find(
+        (acc) =>
+          acc.status === 'Active' &&
+          acc.type === 'Bank' &&
+          (acc.id === live.defaultBankAccount || acc.name === live.defaultBankAccount),
+      )?.id
+    : undefined;
+  const rawBankCandidate = live.defaultBankId ?? legacyBankMatch ?? live.defaultBankAccount ?? '';
+  next.sections.money.defaultBank =
+    live.defaultBankId === '' && !legacyBankMatch
+      ? ''
+      : resolveLiveDefaultAccountId(rawBankCandidate, liveAccounts, 'Bank');
+  next.sections.money.defaultMobile =
+    live.defaultMobileId === ''
+      ? ''
+      : resolveLiveDefaultAccountId(live.defaultMobileId ?? '', liveAccounts, 'MFS');
+  if (live.enabledPaymentMethods) {
+    next.sections.money.enabledPaymentMethods = [...live.enabledPaymentMethods];
+  }
+  if (typeof live.defaultMfsFeePercent === 'number' && Number.isFinite(live.defaultMfsFeePercent)) {
+    next.sections.money.defaultMfsFeePercent = live.defaultMfsFeePercent;
+  }
+  if (typeof live.backdateDays === 'number' && Number.isFinite(live.backdateDays)) {
+    next.sections.money.backdateDays = live.backdateDays;
+  }
+  if (typeof live.requireCustomerForDue === 'boolean') {
+    next.sections.money.requireCustomerForDue = live.requireCustomerForDue;
   }
   if (typeof live.requireCashSession === 'boolean') {
     next.sections.money.cashSession = live.requireCashSession;
@@ -324,6 +352,11 @@ export function TenantSettingsProvider({
       if (live) {
         return { ...base, state: applyHydratedLiveSettings(base.state, live) };
       }
+      const cleanState = structuredClone(base.state);
+      cleanState.sections.money.defaultBank = '';
+      cleanState.sections.money.defaultMobile = '';
+      cleanState.sections.purchases.defaultAccount = 'CASH_DRAWER';
+      return { ...base, state: cleanState };
     }
     return base;
   });
