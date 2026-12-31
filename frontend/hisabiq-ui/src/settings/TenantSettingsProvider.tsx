@@ -7,6 +7,7 @@ import {
   type SherErpHydratedSettings,
 } from '../integration/shererp-live-store.ts';
 import { watchConnectedAuthority } from './connectedAuthorityWatch.ts';
+import { isDemoPreviewBankLabel } from './transactionSettings.ts';
 import {
   connectedPersonalScope, personalStorageKey,
   readConnectedPersonal, writeConnectedPersonal,
@@ -187,6 +188,14 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   }
   if (live.defaultBankAccount) {
     next.sections.money.defaultBank = live.defaultBankAccount;
+  } else if (isDemoPreviewBankLabel(next.sections.money.defaultBank)) {
+    next.sections.money.defaultBank = '';
+  }
+  if (isDemoPreviewBankLabel(next.sections.money.defaultMobile)) {
+    next.sections.money.defaultMobile = '';
+  }
+  if (isDemoPreviewBankLabel(next.sections.purchases.defaultAccount)) {
+    next.sections.purchases.defaultAccount = 'CASH_DRAWER';
   }
   if (typeof live.requireCashSession === 'boolean') {
     next.sections.money.cashSession = live.requireCashSession;

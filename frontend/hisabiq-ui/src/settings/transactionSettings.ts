@@ -414,3 +414,65 @@ export function buildLockedFeatureUpgradeCard({
     ctaLabelBn: `${targetBn} প্ল্যানে আপগ্রেড করুন`,
   };
 }
+
+export type SettingsAccountFieldKey =
+  | 'defaultCash'
+  | 'defaultBank'
+  | 'defaultMobile'
+  | 'defaultAccount';
+
+export interface SettingsSelectOption {
+  readonly value: string;
+  readonly label: string;
+  readonly disabled?: boolean;
+}
+
+export function isDemoPreviewBankLabel(raw: unknown): boolean {
+  return typeof raw === 'string' && DEMO_BANK_PATTERN.test(raw.trim());
+}
+
+/**
+ * Builds live money-account select options for Settings -> Money & accounts and
+ * Settings -> Purchases without exposing any account balance or demo preview labels.
+ * Demo/preview mode (liveMode === false) keeps fallbackOptions intact.
+ */
+export function buildLiveSettingsAccountOptions(
+  fieldKey: SettingsAccountFieldKey,
+  accounts: readonly SettingsAccountOption[],
+  liveMode: boolean,
+  fallbackOptions: readonly string[] = [],
+): SettingsSelectOption[] {
+  if (!liveMode) {
+    return fallbackOptions.map((o) => ({ value: o, label: o }));
+  }
+  if (fieldKey === 'defaultCash') {
+    return [{ value: 'CASH_DRAWER', label: 'Cash counter' }];
+  }
+  const activeReal = (Array.isArray(accounts) ? accounts : []).filter(
+    (a) =>
+      a &&
+      typeof a.id === 'string' &&
+      BANK_ID_RE.test(a.id.trim()) &&
+      String(a.status || '').trim().toLowerCase() === 'active',
+  );
+  const toOption = (a: SettingsAccountOption): SettingsSelectOption => ({
+    value: a.id.trim(),
+    label: String(a.name || a.id).trim(),
+  });
+  if (fieldKey === 'defaultBank') {
+    const banks = activeReal.filter((a) => isAccountKindMatch(a.type, 'Bank')).map(toOption);
+    return banks.length > 0
+      ? banks
+      : [{ value: '', label: 'No active bank account — add in Finance', disabled: true }];
+  }
+  if (fieldKey === 'defaultMobile') {
+    const mfs = activeReal.filter((a) => isAccountKindMatch(a.type, 'MFS')).map(toOption);
+    return mfs.length > 0
+      ? mfs
+      : [{ value: '', label: 'No active MFS account — add in Finance', disabled: true }];
+  }
+  const allActive = activeReal
+    .filter((a) => isAccountKindMatch(a.type, 'Bank') || isAccountKindMatch(a.type, 'MFS'))
+    .map(toOption);
+  return [{ value: 'CASH_DRAWER', label: 'Cash counter' }, ...allActive];
+}
