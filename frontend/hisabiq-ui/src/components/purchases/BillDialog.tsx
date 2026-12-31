@@ -1,8 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import { isSherErpLiveModeActive, persistSherErpQuickOwnerCashIn } from '../../integration/shererp-live-store.ts';
-import { financeAccounts } from '../../data/financeAccounts';
-import { Plus, Trash2 } from 'lucide-react';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import {
+  CASH_DRAWER_ID,
+  evaluateMoneyOutflowGuard,
+  filterMoneyAccountsForMethod,
+  formatMoneyAccountOptionLabel,
+  getPaymentMethodAvailability,
+  resolveMoneyAccountById,
+  type MoneyPaymentMethod,
+} from '../../data/moneyAccountsStore';
+import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
 import { useActionFeedback } from '../../hooks/useActionFeedback';
@@ -63,7 +73,9 @@ const accountsByMethod: Record<StandardPaymentMethod, string[]> = {
   Card: ['Dutch-Bangla Bank · 4582'],
   bKash: ['bKash Business · 01711•••412'],
   Nagad: ['Nagad Merchant · 01819•••771'],
-  'Mobile Banking': []
+  'Mobile Banking': [],
+  Cheque: [],
+  'Supplier Advance': [],
 };
 
 function currentStockProducts(): Product[] {
@@ -102,7 +114,8 @@ function newPaymentRow(seedIndex = 0, method: StandardPaymentMethod = 'Cash'): P
   return {
     id: `payment-${Date.now()}-${seedIndex}`,
     method,
-    account: accountsByMethod[method][0]??'',
+    account: isSherErpLiveModeActive() && method !== 'Cash' ? '' : (accountsByMethod[method][0] ?? ''),
+    accountId: method === 'Cash' && isSherErpLiveModeActive() ? CASH_DRAWER_ID : undefined,
     amount: ''
   };
 }
@@ -125,6 +138,12 @@ function newLine(seedIndex = 1): PurchaseLine {
 
 export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, onSaveExpense, expense, onSaveCorrection }: BillDialogProps) {
   const {text,word,showHelper}=useUiCopy();
+  const liveMode = isSherErpLiveModeActive();
+  const moneySnap = useMoneyAccounts();
+  const methodAvailability = useMemo(
+    () => getPaymentMethodAvailability(moneySnap.accounts),
+    [moneySnap.accounts],
+  );
   const today = businessToday();
   const [partyOptions, setPartyOptions] = useState<Party[]>(() => availableParties().filter((item) => item.roles.some((role) => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor')));
   const [party, setParty] = useState(() => {
@@ -186,16 +205,37 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
     setPaymentRows((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
   };
   const originalPayment=(row:PaymentRow)=>expense?.payments?.find(saved=>saved.id===row.id&&saved.method===row.method);
-  const paymentAccountOptions=(row:PaymentRow)=>{
+  const paymentAccountEntries=(row:PaymentRow)=>{
     const saved=originalPayment(row);
-    return [...new Set([...accountsByMethod[row.method],...(saved?.account?[saved.account]:[])])];
+    if (!liveMode) {
+      return [...new Set([...accountsByMethod[row.method],...(saved?.account?[saved.account]:[])])].map((name) => ({
+        value: name,
+        label: name,
+        accountId: row.method === 'Cash' ? CASH_DRAWER_ID : (saved?.account === name ? saved.accountId : undefined),
+      }));
+    }
+    const candidates = filterMoneyAccountsForMethod(moneySnap.accounts, row.method as MoneyPaymentMethod);
+    const listEntries: Array<{ value: string; label: string; accountId?: string }> = candidates.map((acc) => ({
+      value: acc.name,
+      label: formatMoneyAccountOptionLabel(acc, candidates),
+      accountId: acc.id,
+    }));
+    if (saved?.account && !listEntries.some((entry) => entry.value === saved.account || (saved.accountId && entry.accountId === saved.accountId))) {
+      listEntries.push({ value: saved.account, label: saved.account, accountId: saved.accountId });
+    }
+    return listEntries;
   };
+  const paymentAccountOptions=(row:PaymentRow)=>paymentAccountEntries(row).map((entry) => entry.value);
 
   const changePaymentMethod = (id: string, method: StandardPaymentMethod) => {
+    const first = liveMode
+      ? filterMoneyAccountsForMethod(moneySnap.accounts, method as MoneyPaymentMethod)[0]
+      : undefined;
     setPaymentRows((rows) => rows.map((row) => row.id === id ? {
       ...row,
       method,
-      account: accountsByMethod[method][0]??'',accountId:undefined
+      account: liveMode ? (first?.name ?? '') : (accountsByMethod[method][0] ?? ''),
+      accountId: liveMode ? first?.id : undefined,
     } : row));
   };
 
@@ -644,53 +684,96 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
           </div>
 
           <div className="divide-y divide-border">
-            {paymentRows.map((row, index) => (
-              <div key={row.id} className="grid gap-2 p-3 sm:grid-cols-[140px_minmax(0,1fr)_140px_32px] sm:items-end">
-                <label className="text-[12px] font-medium text-ink">
-                  {index + 1}. {text('Method','মাধ্যম')}
-                  <FormSelect
-                    className="mt-1"
-                    value={row.method}
-                    onChange={(event) => changePaymentMethod(row.id, event.target.value as StandardPaymentMethod)}
-                    options={[...methods,...(expense?.payments?.some(p=>p.method==='Mobile Banking')?['Mobile Banking' as const]:[])].map(method=>({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method==='Mobile Banking'?'মোবাইল ব্যাংকিং':method)}))}
-                  />
-                </label>
-
-                <label className="text-[12px] font-medium text-ink">
-                  {text('Account','হিসাব')}
-                  <FormSelect
-                    className="mt-1"
-                    value={row.account}
-                    onChange={(event) => updatePayment(row.id, { account: event.target.value,accountId:originalPayment(row)?.account===event.target.value?originalPayment(row)?.accountId:undefined })}
-                    options={paymentAccountOptions(row)}
-                  />
-                </label>
-
-                <label className="text-[12px] font-medium text-ink">
-                  {text('Amount','টাকা')}
-                  <div className="relative mt-1">
-                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-ink-400">৳</span>
-                    <Input
-                      aria-label={text(`Payment amount ${index + 1}`,`পেমেন্টের টাকা ${index + 1}`)}
-                      value={row.amount}
-                      onChange={(event) => updatePayment(row.id, { amount: event.target.value })}
-                      inputMode="decimal"
-                      className="pl-6 text-right"
-                      placeholder="0"
+            {paymentRows.map((row, index) => {
+              const entries = paymentAccountEntries(row);
+              const noLiveAccount = liveMode && row.method !== 'Cash' && entries.length === 0;
+              const selectedAcc = resolveMoneyAccountById(
+                row.accountId || (row.method === 'Cash' ? CASH_DRAWER_ID : undefined),
+                moneySnap.accounts,
+              );
+              const guard = liveMode
+                ? evaluateMoneyOutflowGuard({
+                    account: selectedAcc,
+                    amount: parseFloat(row.amount) || 0,
+                    actorRole: 'owner',
+                  })
+                : null;
+              return (
+              <div key={row.id} className="space-y-1.5 p-3">
+                <div className="grid gap-2 sm:grid-cols-[140px_minmax(0,1fr)_140px_32px] sm:items-end">
+                  <label className="text-[12px] font-medium text-ink">
+                    {index + 1}. {text('Method','মাধ্যম')}
+                    <FormSelect
+                      className="mt-1"
+                      value={row.method}
+                      onChange={(event) => changePaymentMethod(row.id, event.target.value as StandardPaymentMethod)}
+                      options={[...methods,...(expense?.payments?.some(p=>p.method==='Mobile Banking')?['Mobile Banking' as const]:[])].map(method=>{
+                        const enabled = !liveMode || method === 'Cash' || methodAvailability[method as MoneyPaymentMethod]?.enabled !== false;
+                        const label = text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method==='Mobile Banking'?'মোবাইল ব্যাংকিং':method);
+                        return { value: method, label: enabled ? label : `${label} (${text('No account', 'হিসাব নেই')})`, disabled: !enabled && method !== row.method };
+                      })}
                     />
-                  </div>
-                </label>
+                  </label>
 
-                <button
-                  type="button"
-                  disabled={paymentRows.length === 1}
-                  onClick={() => setPaymentRows((rows) => rows.filter((item) => item.id !== row.id))}
-                  className="mb-0.5 flex size-8 items-center justify-center rounded-md text-ink-400 hover:bg-danger-bg hover:text-danger disabled:cursor-not-allowed disabled:opacity-30"
-                  aria-label={text(`Remove payment source ${index + 1}`,`পেমেন্টের মাধ্যম ${index + 1} সরান`)}>
-                  <Trash2 className="size-4" />
-                </button>
+                  <label className="text-[12px] font-medium text-ink">
+                    {text('Account','হিসাব')}
+                    <FormSelect
+                      className="mt-1"
+                      disabled={noLiveAccount}
+                      value={row.accountId && entries.some((e) => e.accountId === row.accountId) ? row.accountId : row.account}
+                      onChange={(event) => {
+                        const chosen = entries.find((e) => e.accountId === event.target.value || e.value === event.target.value);
+                        updatePayment(row.id, {
+                          account: chosen?.value ?? event.target.value,
+                          accountId: chosen?.accountId ?? (originalPayment(row)?.account === event.target.value ? originalPayment(row)?.accountId : undefined),
+                        });
+                      }}
+                      options={noLiveAccount
+                        ? [{ value: '', label: text('No active account', 'কোনো সক্রিয় হিসাব নেই') }]
+                        : entries.map((e) => ({ value: liveMode && e.accountId ? e.accountId : e.value, label: e.label }))}
+                    />
+                  </label>
+
+                  <label className="text-[12px] font-medium text-ink">
+                    {text('Amount','টাকা')}
+                    <div className="relative mt-1">
+                      <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                      <Input
+                        aria-label={text(`Payment amount ${index + 1}`,`পেমেন্টের টাকা ${index + 1}`)}
+                        value={row.amount}
+                        onChange={(event) => updatePayment(row.id, { amount: event.target.value })}
+                        inputMode="decimal"
+                        className="pl-6 text-right"
+                        placeholder="0"
+                      />
+                    </div>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={paymentRows.length === 1}
+                    onClick={() => setPaymentRows((rows) => rows.filter((item) => item.id !== row.id))}
+                    className="mb-0.5 flex size-8 items-center justify-center rounded-md text-ink-400 hover:bg-danger-bg hover:text-danger disabled:cursor-not-allowed disabled:opacity-30"
+                    aria-label={text(`Remove payment source ${index + 1}`,`পেমেন্টের মাধ্যম ${index + 1} সরান`)}>
+                    <Trash2 className="size-4" />
+                  </button>
+                </div>
+                {noLiveAccount && (
+                  <p role="status" className="text-[11px] text-ink-500">
+                    {text('No active account for this method. ', 'এই মাধ্যমের কোনো সক্রিয় হিসাব নেই। ')}
+                    <Link to="/app/finance" className="font-medium text-teal-700 underline-offset-2 hover:underline">
+                      {text('Add in Finance', 'ফাইন্যান্সে যোগ করুন')}
+                    </Link>
+                  </p>
+                )}
+                {guard && guard.code !== 'OK' && guard.warning && (
+                  <p role="alert" data-guard-code={guard.code} className="flex items-start gap-1.5 rounded-md bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                    <span>{guard.warning}</span>
+                  </p>
+                )}
               </div>
-            ))}
+            );})}
           </div>
 
           <div className="grid grid-cols-3 gap-px border-t border-border bg-ink-100 text-center text-[12px]">
@@ -750,10 +833,10 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
               const cashOut = paymentRows
                 .filter((row) => row.method === 'Cash')
                 .reduce((sum, row) => sum + (parseFloat(row.amount) || 0), 0);
-              const cashAcc = financeAccounts.find((a) => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+              const cashAcc = moneySnap.accounts.find((a) => a.id === CASH_DRAWER_ID || a.id === 'acc-cash');
               const currentCash = Math.max(0, cashAcc?.balance ?? 0);
               const topUpAmt = Math.max(1, Math.ceil(Math.max(cashOut - currentCash, cashOut || totalNum)));
-              const altBank = financeAccounts.find((a) => a.id !== 'CASH_DRAWER' && a.id !== 'acc-cash' && a.status !== 'Inactive');
+              const altBank = moneySnap.accounts.find((a) => a.id !== CASH_DRAWER_ID && a.id !== 'acc-cash' && a.status !== 'Inactive');
               return (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <Button
@@ -788,7 +871,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
                       onClick={() => {
                         setPaymentRows((rows) => rows.map((row) =>
                           row.method === 'Cash'
-                            ? { ...row, method: (altBank.type === 'bKash' || altBank.type === 'Nagad' || altBank.type === 'Card' ? altBank.type : 'Bank') as StandardPaymentMethod, account: altBank.name, accountId: altBank.id }
+                            ? { ...row, method: (altBank.d1Type === 'MFS' || altBank.type === 'Mobile Banking' ? 'bKash' : 'Bank') as StandardPaymentMethod, account: altBank.name, accountId: altBank.id }
                             : row
                         ));
                         setError('');

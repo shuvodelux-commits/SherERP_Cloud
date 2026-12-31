@@ -63,6 +63,15 @@ import {usePreviewCatalog} from '../bundles/usePreviewCatalog';
 import {getBundleVersion,getProductImportPreviewSnapshot} from '../data/productImportPreviewStore';
 import {availableParties,availableStockLots,createPreviewProduct} from '../data/erpDemoStore';
 import {getPartyPreviewSnapshot,subscribePartyPreview} from '../data/partyPreviewStore';
+import {useMoneyAccounts} from '../components/common/MoneyAccountPicker';
+import {
+  CASH_DRAWER_ID,
+  filterMoneyAccountsForMethod,
+  getMoneyAccountsSnapshot,
+  invalidateSherErpDomains,
+  type MoneyAccount,
+  type MoneyPaymentMethod,
+} from '../data/moneyAccountsStore';
 import {expandCartStockDemand} from '../bundles/bundleCart';
 import {planComponentFulfillment,componentSourceKey} from '../bundles/bundleFulfillment';
 import {createBundleSaleSnapshot} from '../bundles/bundleDocuments';
@@ -380,7 +389,24 @@ export function Pos() {
     };
     return issue?text(...messages[issue]):'';
   };
-  const cartProblem=cart.lines.length===0?null:findFirstPosCheckoutProblem({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},posPaymentAccountsByMethod);
+  const moneySnap = useMoneyAccounts();
+  const buildLivePosAccountsMap = useCallback((accounts: readonly MoneyAccount[]): Record<string, readonly string[]> => {
+    const pick = (m: MoneyPaymentMethod) =>
+      filterMoneyAccountsForMethod(accounts, m).flatMap((a) => [a.name, a.id]);
+    return {
+      Cash: [...pick('Cash'), 'Cash counter', CASH_DRAWER_ID],
+      Bank: pick('Bank'),
+      Card: pick('Card'),
+      bKash: pick('bKash'),
+      Nagad: pick('Nagad'),
+      'Mobile Banking': pick('Mobile Banking'),
+      'Customer Credit': ['Customer credit'],
+    };
+  }, []);
+  const activePosAccountsMap = isSherErpLiveModeActive()
+    ? buildLivePosAccountsMap(moneySnap.accounts)
+    : posPaymentAccountsByMethod;
+  const cartProblem=cart.lines.length===0?null:findFirstPosCheckoutProblem({...cart,total:cart.totals.total,customerId:activeCustomer?.id,availableCredit},activePosAccountsMap);
   const checkoutIssue=cartProblem?.issue??null;
   const validationError=cart.lines.length===0?'':cart.customer&&!activeCustomer?text('The selected customer is unavailable. Select an active Customer.','বাছা ক্রেতা পাওয়া যাচ্ছে না। সক্রিয় ক্রেতা বাছুন।'):issueText(checkoutIssue);
   const [mobileTab, setMobileTab] = useState<'cart' | 'checkout'>('cart');
@@ -707,7 +733,10 @@ export function Pos() {
     const latest=getPartyPreviewSnapshot();
     const selected=latest.parties.find(p=>p.id===cart.customer?.id&&p.roles.includes('Customer')&&p.status!=='Inactive');
     const credit=selected?customerSettlementAsOf(latest.sources,selected.id,businessToday()).refundableCredit:0;
-    const issue=findFirstPosCheckoutProblem({...cart,total:cart.totals.total,customerId:selected?.id,availableCredit:credit},posPaymentAccountsByMethod)?.issue??null;
+    const liveAccountsForValidation = isSherErpLiveModeActive()
+      ? buildLivePosAccountsMap(getMoneyAccountsSnapshot().accounts)
+      : posPaymentAccountsByMethod;
+    const issue=findFirstPosCheckoutProblem({...cart,total:cart.totals.total,customerId:selected?.id,availableCredit:credit},liveAccountsForValidation)?.issue??null;
     if(issue||(cart.customer&&!selected)){toast.error(issueText(issue)||text('Select an active Customer.','সক্রিয় ক্রেতা বাছুন।'));return;}
 
     const hasBundle=cart.lines.some(line=>line.product.kind==='Bundle');
@@ -872,7 +901,22 @@ export function Pos() {
       paid: Math.min(effectivePosTotals.paidNum, effectivePosTotals.total),
       due: effectivePosTotals.due,
       method: activePayments.length > 1 ? 'Multiple' : activePayments[0]?.method ?? 'Cash',
-      payments:activePayments.map(row=>({id:row.id,method:row.method,account:row.account,amount:Number(row.amount)})),
+      payments:activePayments.map(row=>{
+        const matched = isSherErpLiveModeActive() && row.method !== 'Customer Credit'
+          ? filterMoneyAccountsForMethod(getMoneyAccountsSnapshot().accounts, row.method as MoneyPaymentMethod)
+              .find((a) => (row.accountId && a.id === row.accountId) || a.name === row.account || a.id === row.account)
+          : undefined;
+        const resolvedId = row.accountId || matched?.id || (row.method === 'Cash' && isSherErpLiveModeActive() ? CASH_DRAWER_ID : undefined);
+        const resolvedBankId = row.method === 'Cash' || row.method === 'Customer Credit' ? undefined : (row.depositAccountId || resolvedId);
+        return {
+          id: row.id,
+          method: row.method,
+          account: matched?.name ?? row.account,
+          amount: Number(row.amount),
+          ...(resolvedId ? { accountId: resolvedId } : {}),
+          ...(resolvedBankId ? { bankAccountId: resolvedBankId, depositAccountId: resolvedBankId } : {}),
+        };
+      }),
       change:effectivePosTotals.change,
       ...(localDeliveryEnabled && (localDelivery.deliveryManName.trim() || localDelivery.deliveryManPhone.trim() || deliveryCostNum > 0)
         ? {
@@ -983,6 +1027,7 @@ export function Pos() {
       setPrePrintInvoiceNote('');
       setReceiptSmsOpen(false);
       setCompleted({ ...completedPayload, invoice: authoritativeInvoice });
+      void invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
       return;
     }
     checkoutStartedAtRef.current = null;

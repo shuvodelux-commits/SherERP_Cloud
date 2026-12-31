@@ -283,8 +283,8 @@ test('RED-W3-06: Concurrent convertOwnerQuotationToSaleV2 with distinct operatio
 
     const asyncScope = withAsyncInterleaving(h.scope);
     const [c1, c2] = await Promise.all([
-      convertOwnerQuotationToSaleV2(asyncScope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, payload: { operationId: 'race-qt-op-1', paid: 0 } }),
-      convertOwnerQuotationToSaleV2(asyncScope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, payload: { operationId: 'race-qt-op-2', paid: 0 } }),
+      convertOwnerQuotationToSaleV2(asyncScope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, payload: { operationId: 'race-qt-op-1', paid: 0, date: '2026-11-28' }, nowMs: Date.parse('2026-11-28T06:00:00Z') }),
+      convertOwnerQuotationToSaleV2(asyncScope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, payload: { operationId: 'race-qt-op-2', paid: 0, date: '2026-11-28' }, nowMs: Date.parse('2026-11-28T06:00:00Z') }),
     ]);
     const salesCount = h.sqlite.prepare("SELECT COUNT(*) AS n FROM owner_v2_sales WHERE status='Posted'").get().n;
     assert.equal(salesCount, 1, `Concurrent quotation conversion created ${salesCount} sales! statuses=${c1.status},${c2.status}`);

@@ -462,6 +462,14 @@ export function FinanceAccountActionDialog({
           {confirmStatus && (
             <div className="rounded-lg border border-warning/20 bg-warning/5 px-3 py-2.5">
               <p className="text-[13px] font-medium text-ink">{account.status === 'Active' ? text('Deactivate this account?','হিসাব বন্ধ করবেন?') : text('Activate this account?','হিসাব চালু করবেন?')}</p>
+              {account.status === 'Active' && Math.abs(account.balance) > 0 && (
+                <p role="alert" className="mt-1 text-[12px] font-medium text-warning">
+                  {text(
+                    `This account still has a non-zero balance (${taka(account.balance)}). Transfer or reconcile it if needed before deactivating.`,
+                    `এই হিসাবে এখনো ${taka(account.balance)} জের আছে। বন্ধ করার আগে প্রয়োজনে টাকা ট্রান্সফার বা মিলিয়ে নিন।`,
+                  )}
+                </p>
+              )}
               <p className="mt-0.5 text-[11px] text-ink-500">{text('History remains intact. Inactive accounts disappear from new payment selections.','পুরোনো হিসাব থাকবে। বন্ধ হিসাব নতুন পেমেন্টে বাছা যাবে না।')}</p>
             </div>
           )}

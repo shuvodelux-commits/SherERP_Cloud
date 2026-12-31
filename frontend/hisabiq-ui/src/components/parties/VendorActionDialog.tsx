@@ -1,4 +1,4 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {Plus,Trash2} from 'lucide-react';
 import {Button} from '../Button';
 import {Input} from '../Input';
@@ -7,7 +7,8 @@ import {AppDatePicker} from '../AppDateRangePicker';
 import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '../Dialog';
 import {taka} from '../../utils/currency';
 import {businessToday} from '../../utils/dateRange';
-import {financeAccounts} from '../../data/financeAccounts';
+import {formatMoneyAccountOptionLabel} from '../../data/moneyAccountsStore';
+import {useMoneyAccounts} from '../common/MoneyAccountPicker';
 import {dispatchVendorPreview,getVendorPreviewSnapshot} from '../../vendor/vendorPreviewStore';
 import {sourceOutstanding} from '../../vendor/vendorModel';
 import type {VendorSource,VendorSettlementKind} from '../../vendor/vendorTypes';
@@ -16,8 +17,6 @@ import {products} from '../../data/products';
 export type VendorActionMode='details'|'quote'|'pay'|'return'|'receive-money'|'receive-goods';
 type Props={source:VendorSource|null;mode?:VendorActionMode;onClose:()=>void;inline?:boolean};
 type SplitDraft={id:string;accountId:string;amount:string};
-const accounts=financeAccounts.filter(a=>a.status==='Active'&&['Cash','Bank','Mobile Banking'].includes(a.type));
-const defaultAccount=accounts[0]?.id??'';
 const toPaisa=(value:string,label:string):number=>{
  const n=Number(value);
  if(!value.trim()||!Number.isFinite(n)||n<=0||!Number.isSafeInteger(Math.round(n*100))
@@ -28,6 +27,9 @@ const toPaisa=(value:string,label:string):number=>{
 
 /** Shared source-linked Vendor settlement. No second amount input: account rows are authoritative. */
 export function VendorActionDialog({source,mode='details',onClose,inline=false}:Props){
+ const moneySnap=useMoneyAccounts();
+ const accounts=useMemo(()=>moneySnap.accounts.filter(a=>a.status==='Active'&&['Cash','Petty Cash','Bank','Mobile Banking','MFS'].includes(a.type)),[moneySnap.accounts]);
+ const defaultAccount=accounts[0]?.id??'';
  const product=products.find(p=>p.id===source?.productId);
  const [price,setPrice]=useState('');
  const [qty,setQty]=useState('');
@@ -38,13 +40,12 @@ export function VendorActionDialog({source,mode='details',onClose,inline=false}:
  const isMoney=mode==='pay'||mode==='receive-money';
  const outstanding=source?sourceOutstanding(getVendorPreviewSnapshot(),source.id):null;
  const duePaisa=outstanding?.monetaryDuePaisa??0;
- // A source/mode change resets the form. The full amount is suggested but editable.
  useEffect(()=>{
   const active=source?sourceOutstanding(getVendorPreviewSnapshot(),source.id).monetaryDuePaisa:0;
   setPrice('');setQty('');setError('');setDate(businessToday());setNote('');
   setSplits([{id:'primary',accountId:defaultAccount,amount:
     (mode==='pay'||mode==='receive-money')&&active?String(active/100):''}]);
- },[source?.id,mode]);
+ },[source?.id,mode,defaultAccount]);
  const amountPaisa=splits.reduce((sum,row)=>{
   const num=Number(row.amount);
   return sum+(!row.amount.trim()||!Number.isFinite(num)?0:Math.round(num*100));
@@ -65,8 +66,9 @@ export function VendorActionDialog({source,mode='details',onClose,inline=false}:
     const paymentSplits=isMoney?splits.filter(x=>x.amount.trim()).map((split,i)=>{
      const account=accounts.find(a=>a.id===split.accountId);
      if(!account)throw new Error('Choose a valid payment account.');
+     const normType=account.d1Type==='MFS'?'Mobile Banking':(account.type==='Petty Cash'?'Cash':account.type);
      return {id:split.id+'-'+i,accountId:account.id,
-      method:account.type as 'Cash'|'Bank'|'Mobile Banking',
+      method:normType as 'Cash'|'Bank'|'Mobile Banking',
       amountPaisa:toPaisa(split.amount,'Account amount')};
     }):undefined;
     const paidPaisa=isMoney?paymentSplits!.reduce((sum,row)=>sum+row.amountPaisa,0):null;
@@ -123,7 +125,7 @@ export function VendorActionDialog({source,mode='details',onClose,inline=false}:
       <div className="space-y-2">
        {splits.map((split,i)=><div key={split.id} className="grid grid-cols-[minmax(0,1fr)_minmax(95px,120px)_auto] items-center gap-2">
         <AppSelect label={'Payment account '+(i+1)} value={split.accountId}
-         options={accounts.map(a=>({value:a.id,label:a.name}))}
+         options={accounts.map(a=>({value:a.id,label:formatMoneyAccountOptionLabel(a,accounts)}))}
          onChange={accountId=>setSplits(prev=>prev.map(row=>row.id===split.id?{...row,accountId}:row))}/>
         <Input aria-label={'Split amount '+(i+1)} inputMode="decimal" value={split.amount}
          placeholder="৳0" className="text-right"

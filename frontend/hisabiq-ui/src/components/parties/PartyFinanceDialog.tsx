@@ -7,7 +7,10 @@ import { Input } from '../Input';
 import { AppDatePicker } from '../AppDateRangePicker';
 import { AppSelect } from '../AppSelect';
 import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../finance/FinancePaymentSplitEditor';
-import { financeAccounts, type FinanceTransactionType } from '../../data/financeAccounts';
+import type { FinanceAccount, FinanceTransactionType } from '../../data/financeAccounts';
+import { CASH_DRAWER_ID } from '../../data/moneyAccountsStore';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import { businessToday } from '../../utils/dateRange';
 import { financeTypeMeta, type FinanceRole } from '../../utils/partyFinance';
 import { validateBusinessDate, validatePartySplits, toPaisa } from '../../utils/partyPayment';
@@ -25,9 +28,12 @@ const available:Record<FinanceRole,FinanceTransactionType[]>={
  Lender:['Lender Credit','Lender Debit','Opening Loan'],
  Borrower:['Borrower Debit','Borrower Credit','Opening Borrower Loan']
 };
-const initial=():FinancePaymentDraft[]=>[{id:'cash-1',method:'Cash',accountId:'acc-cash',amount:''}];
+const initial=():FinancePaymentDraft[]=>[{id:'cash-1',method:'Cash',accountId:isSherErpLiveModeActive()?CASH_DRAWER_ID:'acc-cash',amount:''}];
 export function PartyFinanceDialog({open,party,relationship,initialType,onClose,onSubmit}:Props){
  const {text,language,showHelper}=useUiCopy();
+ const moneySnap = useMoneyAccounts();
+ const liveAccounts = moneySnap.accounts as unknown as FinanceAccount[];
+ const liveMode = isSherErpLiveModeActive();
  const [type,setType]=useState<FinanceTransactionType>(available[relationship][0]);
  const [date,setDate]=useState(businessToday());
  const [amount,setAmount]=useState('');
@@ -70,12 +76,12 @@ export function PartyFinanceDialog({open,party,relationship,initialType,onClose,
     className="max-h-[92vh] overflow-y-auto sm:max-w-2xl">
    <DialogHeader>
     <DialogTitle>{text('Record finance transaction','মূলধন / ঋণের লেনদেন লিখুন')} {showHelper&&<span className="font-bn text-sm font-normal text-ink-500">মূলধন / ঋণ</span>}</DialogTitle>
-    <DialogDescription>{text('Choose capital, lending or borrowing entry. This is a business preview, not a real money transfer.','মূলধন, ধার দেওয়া বা নেওয়ার ধরন বাছুন। এটি শুধু নমুনা; আসল টাকা সরবে না।')}</DialogDescription>
+    <DialogDescription>{liveMode?text('Choose capital, lending or borrowing entry.','মূলধন, ধার দেওয়া বা নেওয়ার ধরন বাছুন।'):text('Choose capital, lending or borrowing entry. This is a business preview, not a real money transfer.','মূলধন, ধার দেওয়া বা নেওয়ার ধরন বাছুন। এটি শুধু নমুনা; আসল টাকা সরবে না।')}</DialogDescription>
    </DialogHeader>
    <div className="min-w-0 space-y-3 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-ink-50 p-3">
       <div><strong>{party.name}</strong><p className="text-xs text-ink-500">{financeLabel(language,relationship)} · {party.phone}</p></div>
-      <span className="text-xs text-ink-600">{text('Tenant finance preview','ব্যবসার নমুনা হিসাব')}</span>
+      {!liveMode&&<span className="text-xs text-ink-600">{text('Tenant finance preview','ব্যবসার নমুনা হিসাব')}</span>}
     </div>
     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 [&>*]:min-w-0">
       <label className="space-y-1 text-xs font-medium text-ink-700" >{text('Transaction type','লেনদেনের ধরন')}
@@ -97,7 +103,7 @@ export function PartyFinanceDialog({open,party,relationship,initialType,onClose,
     {opening?<p role="note" className="rounded-lg bg-warning-bg p-3 text-xs text-warning">
       {text('Opening relationship balance only — no cash, bank or mobile account is affected.','শুধু শুরুর দেনা-পাওনা; ক্যাশ, ব্যাংক বা মোবাইল হিসাব বদলাবে না।')}
     </p>:<FinancePaymentSplitEditor amountInputProps={(row,index)=>({...inputErrorProps('splits',index),
-          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={financeAccounts} rows={splits}
+          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={liveAccounts} rows={splits}
       onChange={rows=>{setSplits(rows);setReview(false);}} totalAmount={Number(amount)||0}/>}
     <label className="block space-y-1 text-xs font-medium text-ink-700" >{text('Note','মন্তব্য')}
       <Input aria-label={text("Finance note","লেনদেনের মন্তব্য")} value={note} onChange={e=>{setNote(e.target.value);setReview(false);}}/>
@@ -106,7 +112,7 @@ export function PartyFinanceDialog({open,party,relationship,initialType,onClose,
       <strong>{text('Review finance transaction','লেনদেন যাচাই করুন')}</strong><p>{party.name} · {financeLabel(language,type)} · {date} · {taka(money)}</p>
       <AmountInWordsDisplay amount={money} />
       <p>{opening?text('Relationship balance only, no money movement','শুধু সম্পর্কের জের; টাকা সরবে না'):(meta?.direction==='in'?text('Money into business: ','ব্যবসায় টাকা আসবে: '):text('Money out of business: ','ব্যবসা থেকে টাকা যাবে: '))+taka(money)}</p>
-      <p>{text('Records one auditable preview source only; no real money is moved.','শুধু প্রিভিউতে লেনদেনের ইতিহাসসহ একটি রেকর্ড যোগ হবে। আসল টাকা সরবে না।')}</p>
+      {!liveMode&&<p>{text('Records one auditable preview source only; no real money is moved.','শুধু প্রিভিউতে লেনদেনের ইতিহাসসহ একটি রেকর্ড যোগ হবে। আসল টাকা সরবে না।')}</p>}
     </div>}
     {!!error&&<p {...errorSummaryProps} role="alert" className="rounded-md bg-danger-bg p-2 text-xs text-danger">{error}</p>}
     <div className="flex flex-wrap justify-end gap-2 [&>button]:max-w-full [&>button]:whitespace-normal">

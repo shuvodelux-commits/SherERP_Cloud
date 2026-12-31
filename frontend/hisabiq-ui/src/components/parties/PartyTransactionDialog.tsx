@@ -7,7 +7,10 @@ import { Button } from '../Button';
 import { Input } from '../Input';
 import { AppDatePicker } from '../AppDateRangePicker';
 import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../finance/FinancePaymentSplitEditor';
-import { financeAccounts } from '../../data/financeAccounts';
+import type { FinanceAccount } from '../../data/financeAccounts';
+import { CASH_DRAWER_ID } from '../../data/moneyAccountsStore';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
 import type { PartyLedgerRow, PartyMoneySplit, PartyPaymentPayload, PartySourceRecord } from '../../types/partyLedger';
 import { taka } from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
@@ -21,10 +24,12 @@ type Props={
 };
 const defaultSplits=(source:PartySourceRecord|null):FinancePaymentDraft[]=>{
  if(source?.paymentSplits?.length)return source.paymentSplits.map(x=>({...x,amount:String(x.amount)}));
- return [{id:'edit-split',method:'Cash',accountId:'acc-cash',amount:String(source?.amountPaid??0)}];
+ return [{id:'edit-split',method:'Cash',accountId:isSherErpLiveModeActive()?CASH_DRAWER_ID:'acc-cash',amount:String(source?.amountPaid??0)}];
 };
 export function PartyTransactionDialog({row,source,mode,onClose,onEdit,onReverse}:Props){
  const {text,language}=useUiCopy();
+ const moneySnap = useMoneyAccounts();
+ const liveAccounts = moneySnap.accounts as unknown as FinanceAccount[];
  const [date,setDate]=useState('');
  const [amount,setAmount]=useState('');
  const [discount,setDiscount]=useState('');
@@ -72,7 +77,7 @@ export function PartyTransactionDialog({row,source,mode,onClose,onEdit,onReverse
    <DialogHeader>
     <DialogTitle>{mode==='reverse'?text('Reverse source transaction','মূল লেনদেন উল্টো করুন'):text('Edit payment source','পেমেন্ট সংশোধন')}</DialogTitle>
     <DialogDescription>{row?.reference??row?.id} · {row?.date} · {taka((row?.debit||row?.credit)||0)}.
-     {text('This changes only the audited preview source, never the original Sales or Purchase transaction.','এটি শুধু যাচাইকৃত নমুনা রেকর্ড বদলাবে। আসল বিক্রি বা ক্রয় বদলাবে না।')}</DialogDescription>
+     {!isSherErpLiveModeActive() && text(' This changes only the audited preview source, never the original Sales or Purchase transaction.',' এটি শুধু যাচাইকৃত নমুনা রেকর্ড বদলাবে। আসল বিক্রি বা ক্রয় বদলাবে না।')}</DialogDescription>
    </DialogHeader>
    {row&&source&&<div className="min-w-0 space-y-3 text-sm">
     <p className="rounded-md bg-ink-50 p-3 text-xs text-ink-600">
@@ -95,7 +100,7 @@ export function PartyTransactionDialog({row,source,mode,onClose,onEdit,onReverse
         </label>
       </div>
       <FinancePaymentSplitEditor amountInputProps={(row,index)=>({...inputErrorProps('splits',index),
-          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={financeAccounts} rows={splits} totalAmount={Number(amount)||0}
+          'aria-label':text(`Payment source ${index+1} amount`,`টাকার মাধ্যম ${index+1}-এর পরিমাণ`)+' · '+financeLabel(language,row.method)})} accounts={liveAccounts} rows={splits} totalAmount={Number(amount)||0}
         onChange={value=>{setSplits(value);setReview(false);}}/>
     </>}
     <label className="block space-y-1 text-xs font-medium" >{text('Correction reason (required)','সংশোধনের কারণ (আবশ্যক)')}

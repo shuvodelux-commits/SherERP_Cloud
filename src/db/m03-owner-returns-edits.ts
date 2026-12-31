@@ -3889,6 +3889,7 @@ export async function updateOwnerSalesReturn(
         .bind(returnId)
         .first<ReturnsEditsRow>();
       if (origBank?.entry_id) {
+        const hasAudit = await hasTable(auth.db, 'owner_audit_events');
         const revId = nextOwnerRecordId('BKE-ER-', now);
         stmts.push(
           auth.db
@@ -3907,6 +3908,30 @@ export async function updateOwnerSalesReturn(
           auth.db
             .prepare(`UPDATE owner_bank_accounts SET current_balance_paisa = current_balance_paisa + ? WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)`)
             .bind(oldTotalPaisa, origBank.bank_account_id, ...auth.bindings, revId),
+          ...(hasAudit
+            ? [
+                auth.db
+                  .prepare(`
+                    INSERT INTO owner_audit_events(
+                      event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+                    )
+                    SELECT ?, 'returns_edit', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+                    WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+                      AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+                  `)
+                  .bind(
+                    nextOwnerRecordId('AUD-RIBR-', now + 2),
+                    returnId,
+                    actorId,
+                    `Return edit reversal ${returnId} posted to inactive bank ${origBank.bank_account_id}`,
+                    JSON.stringify({ returnId, bankAccountId: origBank.bank_account_id }),
+                    now,
+                    ...auth.bindings,
+                    revId,
+                    origBank.bank_account_id,
+                  ),
+              ]
+            : []),
         );
       }
     }

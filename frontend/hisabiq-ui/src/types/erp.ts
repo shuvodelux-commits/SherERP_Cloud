@@ -176,6 +176,10 @@ export type Party = {
   image?: string;
   /** UI preview identity lifecycle; financial records remain separately audited. */
   status?: 'Active' | 'Inactive';
+  /** Underlying role-specific D1 source IDs (e.g. CUS-, SUP-, VND-, FINP-, PAYEE-). */
+  sourceIds?: Partial<Record<PartyRole, string>>;
+  /** Independent gross balances per role (never auto-netted). */
+  roleBalances?: Partial<Record<PartyRole, number>>;
 };
 
 export type LedgerEntryType = 'invoice' | 'payment' | 'purchase' | 'return' | 'note' | 'opening';
@@ -320,6 +324,7 @@ export type SalesReturn = TransactionAuditFields & {
   settlement: 'Adjust due' | 'Customer credit' | 'Cash refund';
   refundMethod?: Exclude<PaymentMethod, 'Customer Credit'>;
   refundAccount?: string;
+  refundAccountId?: string;
   /** Source-linked ordinary return allocations in the UI preview; never stock postings. */
   lineReturns?: Array<{invoiceId:string;lineId:string;quantity:number;amount:number;serials:string[]}>;
   bundleReturns?:Array<{returnId:string;invoiceId:string;lineId:string;sets:number;serials?:Record<string,string[]>}>;

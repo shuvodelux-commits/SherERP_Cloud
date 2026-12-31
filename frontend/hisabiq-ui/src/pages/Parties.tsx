@@ -49,6 +49,7 @@ import {
   voidSherErpSupplierPayment,
   withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
+import { invalidateSherErpDomains } from '../data/moneyAccountsStore';
 import { businessToday, type IsoRange } from '../utils/dateRange';
 import { taka } from '../utils/currency';
 import { isPartyOpening } from '../utils/partyOpening';
@@ -407,6 +408,9 @@ export function Parties() {
         }}
         onRecordPayment={async payload=>{
           if (liveMode) {
+            const targetParty = state.parties.find((p) => p.id === payload.partyId);
+            const roleCustomerId = targetParty?.sourceIds?.Customer || payload.partyId;
+            const roleSupplierId = targetParty?.sourceIds?.Supplier || payload.partyId;
             const splitPayments = payload.splits.map(s => ({
               method: s.method,
               accountId: s.accountId,
@@ -415,7 +419,7 @@ export function Parties() {
             const splitRes =
               payload.relationship === 'Supplier'
                 ? await postSherErpSupplierSplitPayment({
-                    supplierId: payload.partyId,
+                    supplierId: roleSupplierId,
                     date: payload.date,
                     discount: payload.discount || 0,
                     reason: payload.reason || '',
@@ -425,7 +429,7 @@ export function Parties() {
                     payments: splitPayments,
                   })
                 : await postSherErpCustomerSplitPayment({
-                    customerId: payload.partyId,
+                    customerId: roleCustomerId,
                     date: payload.date,
                     discount: payload.discount || 0,
                     reason: payload.reason || '',
@@ -437,7 +441,7 @@ export function Parties() {
             const res =
               splitRes.status === 404 && payload.relationship === 'Customer'
                 ? await persistSherErpPartyPayment({
-                    partyId: payload.partyId,
+                    partyId: roleCustomerId,
                     amount: payload.amount,
                     date: payload.date,
                     payments: splitPayments,
@@ -459,16 +463,23 @@ export function Parties() {
             const previousIds=new Set(state.sources.map(s=>s.id));
             const next=withSuppressedLiveWriteHooks(() => dispatchPartyPreview({type:'record-payment',payload}));
             flashNewLedgerSource(previousIds,next.sources);
+            void invalidateSherErpDomains(['bank', 'cash', 'parties', 'dashboard']);
             toast.success(uiText('Payment recorded','টাকা জমা হয়েছে'));
             return;
           }
           const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));
         }}
-        onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Credit refund recorded','জমা টাকা ফেরত দেওয়া হয়েছে'):uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
-        onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(liveMode?uiText('Capital / loan transaction saved','মূলধন / ধার লেনদেন সংরক্ষিত হয়েছে'):uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);if(liveMode)void invalidateSherErpDomains(['bank','cash','parties','dashboard']);toast.success(liveMode?uiText('Credit refund recorded','জমা টাকা ফেরত দেওয়া হয়েছে'):uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);if(liveMode)void invalidateSherErpDomains(['bank','cash','parties','dashboard']);toast.success(liveMode?uiText('Capital / loan transaction saved','মূলধন / ধার লেনদেন সংরক্ষিত হয়েছে'):uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
         onSetOpening={async payload=>{
           if (liveMode) {
-            const auditedRes = await updateSherErpPartyOpeningAudited(payload.partyId, {
+            const targetParty = state.parties.find((p) => p.id === payload.partyId);
+            const resolvedPartyId = payload.relationship === 'Customer'
+              ? (targetParty?.sourceIds?.Customer || payload.partyId)
+              : payload.relationship === 'Supplier'
+                ? (targetParty?.sourceIds?.Supplier || payload.partyId)
+                : payload.partyId;
+            const auditedRes = await updateSherErpPartyOpeningAudited(resolvedPartyId, {
               role: payload.relationship,
               side: payload.side === 'debit' ? 'receivable' : 'payable',
               amount: payload.amount,
@@ -484,6 +495,7 @@ export function Parties() {
             const previousIds=new Set(state.sources.map(s=>s.id));
             const next=withSuppressedLiveWriteHooks(() => dispatchPartyPreview({type:'set-opening',payload}));
             flashNewLedgerSource(previousIds,next.sources);
+            void invalidateSherErpDomains(['parties', 'dashboard']);
             toast.success(uiText('Opening balance updated; previous amount retained in audit','শুরুর জের হালনাগাদ হয়েছে; আগের হিসাব ইতিহাসে সংরক্ষিত আছে।'));
             return;
           }

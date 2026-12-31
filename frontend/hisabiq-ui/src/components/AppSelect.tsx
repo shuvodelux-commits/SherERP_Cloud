@@ -4,9 +4,10 @@ import { Check, ChevronDown } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { sababEase } from '../motion/sababMotion';
 
-export type SelectOption = string | { value: string; label: string };
+export type SelectOption = string | { value: string; label: string; disabled?: boolean };
 const optionValue = (item: SelectOption) => typeof item === 'string' ? item : item.value;
 const optionLabel = (item: SelectOption) => typeof item === 'string' ? item : item.label;
+const optionDisabled = (item: SelectOption) => typeof item !== 'string' && Boolean(item.disabled);
 
 type Props = {
   label: string;
@@ -45,6 +46,7 @@ export function AppSelect({
   const currentLabel = options.find((option) => optionValue(option) === value);
 
   const choose = (option: SelectOption) => {
+    if (optionDisabled(option)) return;
     onChange(optionValue(option));
     setOpen(false);
     trigger.current?.focus();
@@ -91,7 +93,7 @@ export function AppSelect({
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (!open) { setActive(Math.max(0, chosen)); setOpen(true); }
-      else if (options[activeRef.current]) choose(options[activeRef.current]);
+      else if (options[activeRef.current] && !optionDisabled(options[activeRef.current])) choose(options[activeRef.current]);
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
@@ -108,7 +110,7 @@ export function AppSelect({
       return;
     }
     if (event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const found = options.findIndex((item) => optionLabel(item).toLowerCase().startsWith(event.key.toLowerCase()));
+      const found = options.findIndex((item) => !optionDisabled(item) && optionLabel(item).toLowerCase().startsWith(event.key.toLowerCase()));
       if (found >= 0) { setActive(found); if (!open) setOpen(true); }
     }
   };
@@ -149,24 +151,27 @@ export function AppSelect({
           style={{ top: rect?.top ?? 0, left: rect?.left ?? 0, width: rect?.width ?? 160,
             maxHeight: rect?.maxHeight ?? 260, visibility: rect ? 'visible' : 'hidden', transformOrigin:'top center' }}
         >
-          {options.map((option, index) => (
+          {options.map((option, index) => {
+            const isDis = optionDisabled(option);
+            return (
             <button key={optionValue(option) + index} type="button" role="option" id={id + '-opt-' + index}
+              disabled={isDis} aria-disabled={isDis || undefined}
               aria-selected={value === optionValue(option)} data-value={optionValue(option)} data-active={active === index}
               onPointerDown={(event) => event.preventDefault()}
-              onPointerMove={() => setActive(index)}
+              onPointerMove={() => { if (!isDis) setActive(index); }}
               onClick={() => choose(option)}
-              className={'flex w-full items-center gap-2 text-left outline-none ' +
+              className={'flex w-full items-center gap-2 text-left outline-none disabled:cursor-not-allowed disabled:opacity-45 ' +
                 (rowsStyle
                   ? 'min-h-[48px] rounded-xl px-3 text-[15px] hover:bg-ink-50 dark:hover:bg-ink-100/10 ' +
-                    (active === index ? 'bg-ink-50 dark:bg-ink-100/10 ' : '') +
+                    (active === index && !isDis ? 'bg-ink-50 dark:bg-ink-100/10 ' : '') +
                     (value === optionValue(option) ? 'font-medium text-teal-800 dark:text-teal-400 ' : 'text-ink ')
                   : 'min-h-9 rounded-md px-2 py-1.5 text-[13px] hover:bg-teal-50 hover:text-teal-700 ' +
-                    (active === index ? 'bg-teal-50 text-teal-700' : ''))}
+                    (active === index && !isDis ? 'bg-teal-50 text-teal-700' : ''))}
             >
               <span className="min-w-0 flex-1 truncate">{optionLabel(option)}</span>
               {value === optionValue(option) && <Check className={rowsStyle ? 'size-[18px] shrink-0 text-teal-700' : 'size-3.5 shrink-0 text-teal-600'} aria-hidden="true" />}
             </button>
-          ))}
+          );})}
           {options.length === 0 && <div className="p-2 text-xs text-ink-400">No options</div>}
         </motion.div>}</AnimatePresence>, document.body
       )}

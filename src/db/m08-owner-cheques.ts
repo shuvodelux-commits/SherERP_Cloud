@@ -72,11 +72,13 @@ export interface TransitionOwnerChequeOptions {
   readonly depositAccountId?: unknown;
   readonly depositAccountName?: unknown;
   readonly reason?: unknown;
+  readonly confirmEarlyClear?: boolean;
   readonly nowMs?: number;
 }
 
 export interface OwnerChequeWriteOutcome {
   readonly status: 'created' | 'replayed' | 'updated' | 'invalid' | 'denied' | 'not-found' | 'conflict';
+  readonly code?: string;
   readonly message?: string;
   readonly chequeId?: string;
   readonly chequeStatus?: string;
@@ -106,6 +108,7 @@ interface AllowedGateRow {
 interface BankAccountRow {
   readonly account_id: string;
   readonly account_name?: string | null;
+  readonly status?: string | null;
 }
 
 interface ChequeListDbRow {
@@ -153,6 +156,7 @@ interface ExistingChequeTransitionRow {
   readonly amount_paisa: number;
   readonly party_id?: string | null;
   readonly party_name: string;
+  readonly cheque_date?: string | null;
   readonly reference_text?: string | null;
   readonly deposit_account_id?: string | null;
   readonly deposit_account_name?: string | null;
@@ -163,6 +167,7 @@ interface ExistingChequeTransitionRow {
 interface ResolvedBankAccount {
   readonly id: string;
   readonly name: string;
+  readonly status: string;
   readonly missingExplicitId: boolean;
 }
 
@@ -266,17 +271,17 @@ async function resolveBankAccount(
   { allowInactive = false }: { readonly allowInactive?: boolean } = {},
 ): Promise<ResolvedBankAccount> {
   if (!(await hasTable(db, 'owner_bank_accounts'))) {
-    return { id: '', name: preferredLabel || '', missingExplicitId: false };
+    return { id: '', name: preferredLabel || '', status: '', missingExplicitId: false };
   }
   if (preferredId) {
     const row = allowInactive
       ? await db
-          .prepare('SELECT account_id, account_name FROM owner_bank_accounts WHERE account_id = ? LIMIT 1')
+          .prepare('SELECT account_id, account_name, status FROM owner_bank_accounts WHERE account_id = ? LIMIT 1')
           .bind(preferredId)
           .first<BankAccountRow>()
       : await db
           .prepare(
-            "SELECT account_id, account_name FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1",
+            "SELECT account_id, account_name, status FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1",
           )
           .bind(preferredId)
           .first<BankAccountRow>();
@@ -284,23 +289,29 @@ async function resolveBankAccount(
       return {
         id: row.account_id,
         name: row.account_name || preferredLabel || '',
+        status: String(row.status || 'Active'),
         missingExplicitId: false,
       };
     }
-    return { id: '', name: '', missingExplicitId: true };
+    return { id: '', name: '', status: '', missingExplicitId: true };
   }
   if (preferredLabel) {
     const row = await db
       .prepare(
-        "SELECT account_id, account_name FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1",
+        "SELECT account_id, account_name, status FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1",
       )
       .bind(preferredLabel)
       .first<BankAccountRow>();
     if (row?.account_id) {
-      return { id: row.account_id, name: row.account_name || '', missingExplicitId: false };
+      return {
+        id: row.account_id,
+        name: row.account_name || '',
+        status: String(row.status || 'Active'),
+        missingExplicitId: false,
+      };
     }
   }
-  return { id: '', name: preferredLabel || '', missingExplicitId: false };
+  return { id: '', name: preferredLabel || '', status: '', missingExplicitId: false };
 }
 
 export async function readOwnerCheques(
@@ -657,6 +668,7 @@ export async function transitionOwnerChequeStatus(
     depositAccountId = '',
     depositAccountName = '',
     reason = '',
+    confirmEarlyClear = false,
     nowMs = Date.now(),
   }: TransitionOwnerChequeOptions = {},
 ): Promise<OwnerChequeWriteOutcome> {
@@ -679,7 +691,7 @@ export async function transitionOwnerChequeStatus(
   const cheque = await auth.db
     .prepare(`
     SELECT sequence, cheque_id, direction, cheque_number, bank_name, amount_paisa,
-           party_id, party_name, reference_text, deposit_account_id, deposit_account_name,
+           party_id, party_name, cheque_date, reference_text, deposit_account_id, deposit_account_name,
            status, bank_entry_id
     FROM owner_cheques
     WHERE cheque_id = ? LIMIT 1
@@ -728,7 +740,11 @@ export async function transitionOwnerChequeStatus(
       .bind(...auth.bindings)
       .first<AllowedGateRow>();
     if (gate?.allowed !== 1) return { status: 'denied' };
-    return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    return {
+      status: 'conflict',
+      code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+      message: 'Selected bank account is inactive or missing.',
+    };
   }
 
   const hasBankBook = await hasTable(auth.db, 'owner_bank_book');
@@ -736,6 +752,24 @@ export async function transitionOwnerChequeStatus(
   const hasAudit = await hasTable(auth.db, 'owner_audit_events');
   const actorId = formatActorId(ownerSubject, isStaff);
   const today = dhakaTodayIso(nowMs);
+
+  // Wave 1 guards: clearing a cheque strictly requires an active bank account and explicit confirm if post-dated
+  if (target === 'Cleared' && cheque.status !== 'Cleared') {
+    if (!resolvedBank.id) {
+      return {
+        status: 'conflict',
+        code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+        message: 'An active bank account is required to clear a cheque.',
+      };
+    }
+    if (cheque.cheque_date && cheque.cheque_date > today && !confirmEarlyClear) {
+      return {
+        status: 'conflict',
+        code: 'EARLY_CHEQUE_CLEAR_CONFIRM_REQUIRED',
+        message: `Cheque date (${cheque.cheque_date}) is after today (${today}). Confirm early clearing to post today.`,
+      };
+    }
+  }
 
   let bankEntryId = cheque.bank_entry_id || '';
   const stmts: D1PreparedStatementLike[] = [];
@@ -831,6 +865,29 @@ export async function transitionOwnerChequeStatus(
         `)
           .bind(deltaPaisa, resolvedBank.id, ...auth.bindings, revEntryId),
       );
+      if (resolvedBank.status === 'Inactive' && hasAudit) {
+        const invAudId = nextOwnerRecordId('AUD-CHQR-', nowMs + 1);
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'cheques', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id = ?)
+          `)
+            .bind(
+              invAudId,
+              cheque.cheque_id,
+              actorId,
+              `Cheque ${cheque.cheque_id} reversal posted to inactive bank ${resolvedBank.id}`,
+              JSON.stringify({ chequeId: cheque.cheque_id, bankAccountId: resolvedBank.id, target }),
+              nowMs,
+              ...auth.bindings,
+              revEntryId,
+            ),
+        );
+      }
       bankEntryId = revEntryId;
     }
   }

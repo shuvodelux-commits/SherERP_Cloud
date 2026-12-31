@@ -50,7 +50,15 @@ import {
   withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import { useSession } from '../integration/SessionProvider.tsx';
-import { financeAccounts } from '../data/financeAccounts';
+import { useMoneyAccounts } from '../components/common/MoneyAccountPicker';
+import {
+  CASH_DRAWER_ID,
+  filterMoneyAccountsForMethod,
+  formatMoneyAccountOptionLabel,
+  getPaymentMethodAvailability,
+  invalidateSherErpDomains,
+  type MoneyPaymentMethod,
+} from '../data/moneyAccountsStore';
 
 type Line = PurchaseCartLine;
 
@@ -70,6 +78,9 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
   const recoveryDelete=useRecoveryDelete();
   const { state: settingsState } = useTenantSettings();
   const { snapshot: sessionSnapshot } = useSession();
+  const moneySnap = useMoneyAccounts();
+  const liveMode = isSherErpLiveModeActive();
+  const methodAvailability = useMemo(() => getPaymentMethodAvailability(moneySnap.accounts), [moneySnap.accounts]);
   const {
     state: draftFeedbackState,
     triggerSuccess: triggerDraftSuccess,
@@ -399,6 +410,7 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
       triggerSaveSuccess();
       if (activeDraftId) consumePurchaseDraft(activeDraftId);
       savedSignature.current = draftSignature;
+      void invalidateSherErpDomains(['bank', 'cash', 'purchases', 'parties', 'dashboard']);
       toast.success(confirmed.ref + ' saved', { description: due > 0 ? taka(due) + ' payable to ' + supplier.name : 'Fully paid' });
       if (onCompleted) onCompleted(confirmed);
       else navigate('/app/purchases', { state: { flashedPurchaseId: confirmed.id } });
@@ -442,7 +454,8 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
     return () => window.removeEventListener('keydown', handlePurchaseShortcuts);
   });
 
-  const nonCashAccounts = financeAccounts.filter((a) => a.type === 'Bank' || a.type === 'Mobile Banking');
+  const liveNonCashFor = (m: PurchaseExtraCostMethod) =>
+    m === 'Cash' ? [] : filterMoneyAccountsForMethod(moneySnap.accounts, m as MoneyPaymentMethod);
 
   return (
     <div data-purchase-workspace className="purchase-workspace mx-auto max-w-[1440px] min-w-0 space-y-3 pb-8">
@@ -584,7 +597,9 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
                 </div>
 
                 <div className="space-y-2">
-                  {extraCostRows.map((row, idx) => (
+                  {extraCostRows.map((row, idx) => {
+                    const rowNonCash = liveNonCashFor(row.method);
+                    return (
                     <div
                       key={row.id}
                       data-purchase-extra-cost-row
@@ -622,27 +637,50 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
                       <FormSelect
                         aria-label={`Extra cost payment method ${idx + 1}`}
                         value={row.method}
-                        options={PURCHASE_EXTRA_COST_METHODS.map((m) => ({ value: m, label: m }))}
+                        options={PURCHASE_EXTRA_COST_METHODS.map((m) => {
+                          const enabled = !liveMode || m === 'Cash' || (methodAvailability[m as MoneyPaymentMethod]?.enabled !== false);
+                          return { value: m, label: enabled ? m : `${m} (No account)`, disabled: !enabled && m !== row.method };
+                        })}
                         onChange={(e) => {
                           const nextMethod = e.target.value as PurchaseExtraCostMethod;
-                          const matchedAcc =
-                            nextMethod === 'Cash'
-                              ? undefined
-                              : nonCashAccounts.find((a) => a.type === nextMethod) ?? nonCashAccounts[0];
+                          const matchedAcc = liveNonCashFor(nextMethod)[0];
                           setExtraCostRows((rows) =>
                             rows.map((r) =>
                               r.id === row.id
                                 ? {
                                     ...r,
                                     method: nextMethod,
-                                    bankAccountId: matchedAcc?.id,
-                                    accountName: matchedAcc?.name,
+                                    bankAccountId: nextMethod === 'Cash' ? undefined : matchedAcc?.id,
+                                    accountName: nextMethod === 'Cash' ? 'Cash counter' : matchedAcc?.name,
                                   }
                                 : r,
                             ),
                           );
                         }}
                       />
+                      {row.method !== 'Cash' && (
+                        <FormSelect
+                          aria-label={`Extra cost account ${idx + 1}`}
+                          value={row.bankAccountId ?? ''}
+                          disabled={rowNonCash.length === 0}
+                          options={rowNonCash.length === 0
+                            ? [{ value: '', label: 'No active account' }]
+                            : rowNonCash.map((acc) => ({
+                                value: acc.id,
+                                label: formatMoneyAccountOptionLabel(acc, rowNonCash),
+                              }))}
+                          onChange={(e) => {
+                            const picked = rowNonCash.find((acc) => acc.id === e.target.value);
+                            setExtraCostRows((rows) =>
+                              rows.map((r) =>
+                                r.id === row.id
+                                  ? { ...r, bankAccountId: picked?.id, accountName: picked?.name }
+                                  : r,
+                              ),
+                            );
+                          }}
+                        />
+                      )}
                       <Input
                         aria-label={`Extra cost payee ${idx + 1}`}
                         placeholder="Payee / driver (optional)"
@@ -674,7 +712,7 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
                         <Trash2 className="size-4" />
                       </button>
                     </div>
-                  ))}
+                  );})}
                 </div>
 
                 {landedPreview.extraCostTotal > 0 && lines.length > 0 && (
@@ -758,7 +796,7 @@ export function PurchaseEditor({initialPurchase,onSaveSource,initialSupplierId,l
                 const cashOut = payments
                   .filter((row) => row.method === 'Cash')
                   .reduce((sum, row) => sum + (parseFloat(row.amount) || 0), 0);
-                const cashAcc = financeAccounts.find((a) => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+                const cashAcc = moneySnap.accounts.find((a) => a.id === CASH_DRAWER_ID || a.id === 'acc-cash');
                 const currentCash = Math.max(0, cashAcc?.balance ?? 0);
                 const topUpAmt = Math.max(1, Math.ceil(Math.max(cashOut - currentCash, cashOut || paid)));
                 return (

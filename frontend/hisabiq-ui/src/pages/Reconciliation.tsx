@@ -6,6 +6,7 @@ import {AppDatePicker} from '../components/AppDateRangePicker';
 import {expenseDateIso,formatDay} from '../utils/dateRange';
 import {reconciliationMatchError,canCompleteReconciliation,reconciliationCsv} from '../utils/reconciliation';
 import {
+  fetchSherErpCashReconciliationCandidates,
   fetchSherErpCashReconciliationRows,
   isSherErpLiveModeActive,
   saveSherErpCashReconciliationExplanation,
@@ -67,11 +68,13 @@ function ReconciliationBadge({ status }: { status: ReconciliationStatus }) {
 
 function UploadStatementDialog({open,onOpenChange}:{open:boolean;onOpenChange:(open:boolean)=>void}) {
  const {text}=useUiCopy();
+ const live = isSherErpLiveModeActive();
  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent role="dialog" aria-modal="true" className="sm:max-w-lg">
   <DialogHeader><DialogTitle>{text('Bank statement import','ব্যাংকের স্টেটমেন্ট আমদানি')}</DialogTitle>
-   <DialogDescription>{text('PDF reading is not connected yet. The transactions on this screen are sample data; choosing a file would not import its contents.','পিডিএফ পড়ার সুবিধা এখনো চালু হয়নি। এখানে নমুনা লেনদেন আছে; ফাইল বাছলেও তার তথ্য আমদানি হবে না।')}</DialogDescription></DialogHeader>
-  <p className="text-sm text-ink-600 font-bn">এখন নমুনা তথ্য দিয়ে হিসাব মিলানো দেখুন। আসল ব্যাংক স্টেটমেন্ট আমদানি এখনো চালু হয়নি।</p>
-  <DialogFooter><Button onClick={()=>onOpenChange(false)}>{text('Back to sample transactions','নমুনা লেনদেনে ফিরুন')}</Button></DialogFooter>
+   <DialogDescription>{live
+     ? text('Bank statement import — coming soon. PDF/CSV statement auto-matching is not connected yet; use Cash reconciliation for live drawer variances.','ব্যাংক স্টেটমেন্ট আমদানি — শীঘ্রই আসছে। এখন লাইভ ক্যাশ মিলানো ব্যবহার করুন।')
+     : text('PDF reading is not connected yet. The transactions on this screen are sample data; choosing a file would not import its contents.','পিডিএফ পড়ার সুবিধা এখনো চালু হয়নি। এখানে নমুনা লেনদেন আছে; ফাইল বাছলেও তার তথ্য আমদানি হবে না।')}</DialogDescription></DialogHeader>
+  <DialogFooter><Button onClick={()=>onOpenChange(false)}>{live ? text('Close','বন্ধ করুন') : text('Back to sample transactions','নমুনা লেনদেনে ফিরুন')}</Button></DialogFooter>
  </DialogContent></Dialog>;
 }
 
@@ -174,16 +177,21 @@ function ErpEditor({
 
 export function Reconciliation() {
   const {text,language}=useUiCopy();
+  const liveMode = isSherErpLiveModeActive();
   const [tab, setTab] = useState<Tab>('reconcile');
   const [params]=useSearchParams();
   const [accountId, setAccountId] = useState(()=>reconciliationAccounts.find(item=>item.id===params.get('accountId')||item.name===params.get('account'))?.id??reconciliationAccounts[0].id);
   const [history,setHistory]=useState(reconciliationHistory);
   const [historyItem,setHistoryItem]=useState<(typeof reconciliationHistory)[number]|null>(null);
   const [liveCashRows, setLiveCashRows] = useState<Array<{ sessionId: string; date: string; variance: number; status: string }>>([]);
+  const [selectedLiveSessionId, setSelectedLiveSessionId] = useState('');
+  const [liveCandidates, setLiveCandidates] = useState<Array<{ entryId: string; date: string; desc: string; amount: number }>>([]);
+  const [liveLoading, setLiveLoading] = useState(false);
 
   useEffect(() => {
     if (!isSherErpLiveModeActive()) return;
     let active = true;
+    setLiveLoading(true);
     void fetchSherErpCashReconciliationRows().then(res => {
       if (!active || !res.ok || !res.data) return;
       const raw = Array.isArray(res.data)
@@ -206,9 +214,34 @@ export function Reconciliation() {
         })
         .filter((x): x is { sessionId: string; date: string; variance: number; status: string } => x !== null);
       setLiveCashRows(mapped);
+      if (mapped[0] && !selectedLiveSessionId) {
+        setSelectedLiveSessionId(mapped[0].sessionId);
+        void fetchSherErpCashReconciliationCandidates({ sessionId: mapped[0].sessionId, phase: 'Closing' }).then((candRes) => {
+          if (!active || !candRes.ok || !candRes.data) return;
+          const cRaw = Array.isArray(candRes.data)
+            ? candRes.data
+            : Array.isArray((candRes.data as Record<string, unknown>).candidates)
+              ? ((candRes.data as Record<string, unknown>).candidates as unknown[])
+              : [];
+          setLiveCandidates(
+            cRaw.map((item) => {
+              const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+              return {
+                entryId: String(r.entryId ?? r.id ?? ''),
+                date: String(r.date ?? r.entry_date ?? ''),
+                desc: String(r.description ?? r.source_module ?? r.desc ?? ''),
+                amount: Number(r.amount ?? 0) || 0,
+              };
+            }).filter((c) => Boolean(c.entryId)),
+          );
+        });
+      }
+    }).finally(() => {
+      if (active) setLiveLoading(false);
     });
     return () => { active = false; };
   }, []);
+
   const [completed,setCompleted]=useState<Record<string,boolean>>({});
   const [showRows,setShowRows]=useState(false);
   const [statement, setStatement] = useState<StatementTransaction[]>(seedStatement);
@@ -236,6 +269,109 @@ export function Reconciliation() {
       return fuzzyMatch(q,[item.date,item.description,item.reference,item.amount]);
     });
   }, [accountStatement, query, statusFilter]);
+
+  if (liveMode) {
+    return (
+      <div className="mx-auto max-w-[1440px] space-y-4">
+        <PageHeader
+          title="Account reconciliation"
+          titleBn="হিসাব মিলানো"
+          description="Live cash drawer reconciliation. Bank statement import — coming soon."
+          descriptionBn="লাইভ ক্যাশ ড্রয়ার মিলানো। ব্যাংক স্টেটমেন্ট আমদানি — শীঘ্রই আসছে।"
+          actions={
+            <Button size="sm" variant="outline" onClick={() => setUploadOpen(true)}>
+              <FileUp className="size-4" /> {text('Bank statement import', 'ব্যাংক স্টেটমেন্ট আমদানি')}
+            </Button>
+          }
+        />
+        <div className="rounded-xl border border-dashed border-border bg-card p-5 text-center shadow-card" data-testid="live-bank-statement-coming-soon">
+          <Landmark className="mx-auto size-7 text-ink-400" />
+          <p className="mt-2 text-sm font-semibold text-ink">{text('Bank statement import — coming soon', 'ব্যাংক স্টেটমেন্ট আমদানি — শীঘ্রই আসছে')}</p>
+          <p className="mt-1 text-xs text-ink-500">
+            {text('No sample statements are displayed in live mode. Use Cash Reconciliation below for verified server cash session variances.', 'লাইভ মোডে কোনো নমুনা স্টেটমেন্ট দেখানো হয় না। নিচে লাইভ ক্যাশ সেশনের পার্থক্য মিলান।')}
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-card shadow-card">
+          <div className="border-b border-border px-4 py-3">
+            <p className="text-sm font-semibold text-ink">{text('Live cash reconciliation', 'লাইভ ক্যাশ মিলানো')}</p>
+            <p className="text-[11px] text-ink-500">{text('Verified server cash session variances and candidate entries.', 'সার্ভার থেকে যাচাইকৃত ক্যাশ সেশনের পার্থক্য ও সম্ভাব্য এন্ট্রি।')}</p>
+          </div>
+          {liveLoading ? (
+            <p className="p-4 text-xs text-ink-500">{text('Loading cash reconciliation rows…', 'ক্যাশ মিলানোর তথ্য আনা হচ্ছে…')}</p>
+          ) : liveCashRows.length === 0 ? (
+            <div className="p-6">
+              <FeedbackState
+                compact
+                kind="empty"
+                title={text('No cash variance rows yet', 'কোনো ক্যাশ পার্থক্য নেই')}
+                titleBn="বন্ধ করা ক্যাশ সেশনে কোনো পার্থক্য থাকলে এখানে দেখা যাবে।"
+              />
+            </div>
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="pl-4 text-xs">{text('Session', 'সেশন')}</TableHead>
+                  <TableHead className="text-xs">{text('Date', 'তারিখ')}</TableHead>
+                  <TableHead className="text-right text-xs">{text('Variance', 'পার্থক্য')}</TableHead>
+                  <TableHead className="text-xs">{text('Status', 'অবস্থা')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {liveCashRows.map((row) => (
+                  <TableRow
+                    key={row.sessionId}
+                    className={`cursor-pointer ${selectedLiveSessionId === row.sessionId ? 'bg-teal-50/50' : ''}`}
+                    onClick={() => {
+                      setSelectedLiveSessionId(row.sessionId);
+                      void fetchSherErpCashReconciliationCandidates({ sessionId: row.sessionId, phase: 'Closing' }).then((candRes) => {
+                        if (!candRes.ok || !candRes.data) return;
+                        const cRaw = Array.isArray(candRes.data)
+                          ? candRes.data
+                          : Array.isArray((candRes.data as Record<string, unknown>).candidates)
+                            ? ((candRes.data as Record<string, unknown>).candidates as unknown[])
+                            : [];
+                        setLiveCandidates(
+                          cRaw.map((item) => {
+                            const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+                            return {
+                              entryId: String(r.entryId ?? r.id ?? ''),
+                              date: String(r.date ?? r.entry_date ?? ''),
+                              desc: String(r.description ?? r.source_module ?? r.desc ?? ''),
+                              amount: Number(r.amount ?? 0) || 0,
+                            };
+                          }).filter((c) => Boolean(c.entryId)),
+                        );
+                      });
+                    }}
+                  >
+                    <TableCell className="pl-4 font-medium text-ink">{row.sessionId}</TableCell>
+                    <TableCell className="text-ink-600">{row.date}</TableCell>
+                    <TableCell className={`text-right font-semibold ${row.variance === 0 ? 'text-success' : 'text-danger'}`}>{taka(row.variance)}</TableCell>
+                    <TableCell><StatusBadge tone={row.status === 'Matched' ? 'success' : 'warning'}>{row.status}</StatusBadge></TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+          {liveCandidates.length > 0 && (
+            <div className="border-t border-border p-4 space-y-2">
+              <p className="text-xs font-semibold text-ink">{text('Candidate entries', 'সম্ভাব্য এন্ট্রি')} ({selectedLiveSessionId})</p>
+              <div className="divide-y divide-border rounded-lg border border-border">
+                {liveCandidates.map((c) => (
+                  <div key={c.entryId} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <span className="min-w-0 truncate">{c.date} · {c.desc}</span>
+                    <span className="shrink-0 font-semibold">{taka(c.amount)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+        <UploadStatementDialog open={uploadOpen} onOpenChange={setUploadOpen} />
+      </div>
+    );
+  }
 
   const selectedStatement = filtered.find((item) => item.id === selectedStatementId) ?? filtered[0] ?? null;
   const accountErp = erp.filter((item) => item.accountId === accountId);

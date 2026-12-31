@@ -24,7 +24,7 @@ import {
 } from '../services/cashSessionApi.ts';
 
 type CashCount = { counted: number; expected: number; note: string; savedAt: string; closed: boolean };
-type CashMode = 'preview' | 'loading' | 'connected' | 'error' | 'locked';
+type CashMode = 'preview' | 'live' | 'loading' | 'connected' | 'error' | 'locked';
 type ReadAccess = 'available' | 'permission-denied' | 'unavailable';
 type ServerSnapshot = {
   identity: string;
@@ -234,39 +234,41 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
   }, [identity, refresh]);
 
   const isLocalCashMode = integrationMode === 'preview' || integrationMode === 'shererp';
-  const mode: CashMode = isLocalCashMode ? 'preview'
+  const mode: CashMode = integrationMode === 'shererp' ? 'live'
+    : isLocalCashMode ? 'preview'
     : !identity ? 'locked'
       : current ? 'connected' : error ? 'error' : 'loading';
+  const isLocalOrLive = mode === 'preview' || mode === 'live';
   const day = current?.day ?? null;
   const active = day?.blockedSession ?? day?.todaySession ?? null;
   const enabled = isLocalCashMode ? previewEnabled : Boolean(day?.enabled);
   const allowed = integrationMode === 'connected' && auth.status === 'authenticated'
     ? auth.permissions : previewPermissions;
-  const canView = mode === 'preview' ? previewCanView
+  const canView = isLocalOrLive ? previewCanView
     : mode === 'connected' && allowed.includes('cash.daily.view');
   const canStart = canView && enabled && allowed.includes('cash.session.start');
   const canClose = canView && enabled && allowed.includes('cash.session.close');
-  const sessionOpen = mode === 'preview' ? Boolean(previewActive)
+  const sessionOpen = isLocalOrLive ? Boolean(previewActive)
     : enabled && active?.status === 'OPEN';
-  const businessDate = mode === 'preview' ? businessToday()
+  const businessDate = isLocalOrLive ? businessToday()
     : day?.businessDate ?? (auth.status === 'authenticated' ? '' : '');
-  const sessionDate = mode === 'preview' ? previewActive?.businessDate ?? null
+  const sessionDate = isLocalOrLive ? previewActive?.businessDate ?? null
     : active?.status === 'OPEN' ? active.businessDate : null;
-  const previousClosing = mode === 'preview'
+  const previousClosing = isLocalOrLive
     ? previewClosing === null ? null : previewClosing / 100
     : day?.previousClosingMinor === undefined || day.previousClosingMinor === null
       ? null : day.previousClosingMinor / 100;
-  const drawerBalance = mode === 'preview'
+  const drawerBalance = isLocalOrLive
     ? (previewClosing ?? 0) / 100 : (day?.drawerBalanceMinor ?? 0) / 100;
-  const openingCash = mode === 'preview'
+  const openingCash = isLocalOrLive
     ? (previewActive?.openingMinor ?? 0) / 100
     : (active?.openingAmountMinor ?? 0) / 100;
-  const expectedCash = mode === 'preview'
+  const expectedCash = isLocalOrLive
     ? (previewActive?.expectedMinor ?? 0) / 100
     : (active?.expectedClosingMinor ?? 0) / 100;
-  const history = mode === 'preview' ? previewHistory
+  const history = isLocalOrLive ? previewHistory
     : canView ? (current?.history ?? []).map(toHistoryRecord) : [];
-  const startBlocked = mode === 'preview'
+  const startBlocked = isLocalOrLive
     ? integrationMode !== 'shererp' && Boolean(previewLast && previewLast.businessDate === businessDate && previewLast.status === 'Closed')
     : Boolean(day?.blockedByDate || day?.todaySession);
 
@@ -379,7 +381,7 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
 
   const startSession: CashSessionContextValue['startSession'] =
     async (amount, counterpart, note, revision, operationId) => {
-      if (mode === 'preview') {
+      if (isLocalOrLive) {
         if (integrationMode === 'shererp') {
           setBusy(true);
           setError(null);
@@ -423,7 +425,7 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
 
   const saveCount: CashSessionContextValue['saveCount'] =
     async (counted, note, close, revision, operationId) => {
-      if (mode === 'preview') {
+      if (isLocalOrLive) {
         if (integrationMode === 'shererp' && close) {
           setBusy(true);
           setError(null);
@@ -479,8 +481,8 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
     <CashSessionContext.Provider value={{
       open, setOpen, sessionOpen, openingCash, expectedCash,
       sampleMovements: false, startSession, saveCount,
-      lastCount: mode === 'preview' ? previewLastCount : deviceCount,
-      revision: mode === 'preview' ? preview.revision : active?.version ?? 0,
+      lastCount: isLocalOrLive ? previewLastCount : deviceCount,
+      revision: isLocalOrLive ? preview.revision : active?.version ?? 0,
       businessDate, sessionDate, previousClosing, drawerBalance,
       history, canView, canStart, canClose, enabled, startBlocked,
       mode, busy: busy || loading, error,

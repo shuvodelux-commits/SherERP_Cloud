@@ -240,23 +240,43 @@ async function getOpenCashSessionSeq(db: D1DatabaseLike): Promise<number | null>
   return typeof row?.sequence === 'number' && Number.isSafeInteger(row.sequence) ? row.sequence : null;
 }
 
-async function resolveBankAccountId(db: D1DatabaseLike, candidateId: string, accountLabel: string): Promise<string> {
-  if (!(await hasTable(db, 'owner_bank_accounts'))) return '';
+async function resolveBankAccountInfo(
+  db: D1DatabaseLike,
+  candidateId: string,
+  accountLabel: string,
+  { allowInactive = false }: { readonly allowInactive?: boolean } = {},
+): Promise<{ readonly id: string; readonly status: string }> {
+  if (!(await hasTable(db, 'owner_bank_accounts'))) return { id: '', status: '' };
   if (candidateId) {
-    const byId = await db
-      .prepare("SELECT account_id FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1")
-      .bind(candidateId)
-      .first<RuleDbRow>();
-    if (byId?.account_id) return String(byId.account_id);
+    const byId = allowInactive
+      ? await db
+          .prepare('SELECT account_id, status FROM owner_bank_accounts WHERE account_id = ? LIMIT 1')
+          .bind(candidateId)
+          .first<RuleDbRow>()
+      : await db
+          .prepare("SELECT account_id, status FROM owner_bank_accounts WHERE account_id = ? AND status = 'Active' LIMIT 1")
+          .bind(candidateId)
+          .first<RuleDbRow>();
+    if (byId?.account_id) {
+      return { id: String(byId.account_id), status: String(byId.status || 'Active') };
+    }
+    return { id: '', status: '' };
   }
   if (accountLabel) {
-    const byName = await db
-      .prepare("SELECT account_id FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1")
-      .bind(accountLabel)
-      .first<RuleDbRow>();
-    if (byName?.account_id) return String(byName.account_id);
+    const byName = allowInactive
+      ? await db
+          .prepare('SELECT account_id, status FROM owner_bank_accounts WHERE lower(account_name) = lower(?) LIMIT 1')
+          .bind(accountLabel)
+          .first<RuleDbRow>()
+      : await db
+          .prepare("SELECT account_id, status FROM owner_bank_accounts WHERE lower(account_name) = lower(?) AND status = 'Active' LIMIT 1")
+          .bind(accountLabel)
+          .first<RuleDbRow>();
+    if (byName?.account_id) {
+      return { id: String(byName.account_id), status: String(byName.status || 'Active') };
+    }
   }
-  return '';
+  return { id: '', status: '' };
 }
 
 const rangeHighWater = new WeakMap<object, { party: number; customer: number }>();
@@ -922,8 +942,10 @@ export async function updateOwnerSaleV2(
     return { status: 'invalid', message: 'Valid V2 invoiceId and update payload are required.' };
   }
   const payload = rawPayload as Record<string, unknown>;
-  const reason = clean(payload.reason ?? payload.editReason ?? 'Sale edited', 250);
-  if (reason === null) return { status: 'invalid', message: 'Invalid edit reason.' };
+  const rawReasonInput = clean(payload.reason ?? payload.editReason ?? '', 250);
+  if (rawReasonInput === null) return { status: 'invalid', message: 'Invalid edit reason.' };
+  const hasExplicitReason = rawReasonInput.length > 0;
+  const reason = hasExplicitReason ? rawReasonInput : 'Sale edited';
 
   const auth = await resolveOwnerOrStaffAuthContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
@@ -1231,15 +1253,17 @@ export async function updateOwnerSaleV2(
     } else if (isCashPaymentMethod(leg.method)) {
       newCashPaisa += applied;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
-      if (leg.bankAccountId && !bankId) {
-        return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId, leg.accountLabel || leg.method, { allowInactive: false });
+      if (!bankInfo.id) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Active bank/MFS account is required for non-cash payment legs.',
+        };
       }
-      if (bankId) {
-        const cur = newBankByAccount.get(bankId) || { amountPaisa: 0, method: leg.method };
-        cur.amountPaisa += applied;
-        newBankByAccount.set(bankId, cur);
-      }
+      const cur = newBankByAccount.get(bankInfo.id) || { amountPaisa: 0, method: leg.method };
+      cur.amountPaisa += applied;
+      newBankByAccount.set(bankInfo.id, cur);
     }
   }
   const newExternalPaidAppliedPaisa = Math.max(0, newPaidPaisa - newCreditUsedPaisa);
@@ -1259,6 +1283,7 @@ export async function updateOwnerSaleV2(
   }
   let oldCashPaisa = 0;
   const oldBankByAccount = new Map<string, { amountPaisa: number; method: string }>();
+  const oldInactiveBankIds: string[] = [];
   let oldRem = Number(sale.paid_paisa || 0) + oldExcessAdvancePaisa;
   for (const leg of oldRawLegs) {
     if (oldRem <= 0) break;
@@ -1270,17 +1295,56 @@ export async function updateOwnerSaleV2(
     } else if (isCashPaymentMethod(leg.method)) {
       oldCashPaisa += applied;
     } else {
-      const bankId = await resolveBankAccountId(auth.db, leg.bankAccountId, leg.accountLabel || leg.method);
-      if (bankId) {
-        const cur = oldBankByAccount.get(bankId) || { amountPaisa: 0, method: leg.method };
+      const bankInfo = await resolveBankAccountInfo(auth.db, leg.bankAccountId, leg.accountLabel || leg.method, { allowInactive: true });
+      if (bankInfo.id) {
+        const cur = oldBankByAccount.get(bankInfo.id) || { amountPaisa: 0, method: leg.method };
         cur.amountPaisa += applied;
-        oldBankByAccount.set(bankId, cur);
+        oldBankByAccount.set(bankInfo.id, cur);
+        if (bankInfo.status === 'Inactive' && !oldInactiveBankIds.includes(bankInfo.id)) {
+          oldInactiveBankIds.push(bankInfo.id);
+        }
       }
     }
   }
 
-  // Rule 10A: Closed Cash Session handling — book cash delta into today's open Cash Session
+  // Rule 10A: Closed Cash Session handling — require explicit reason & book cash delta into today's open Cash Session
   const cashDeltaPaisa = newCashPaisa - oldCashPaisa;
+  const hasCashSessionsTable = await hasTable(auth.db, 'owner_mvp_cash_sessions');
+  let originalSessionClosed = false;
+  if (cashDeltaPaisa !== 0 && hasCashSessionsTable) {
+    if (hasCashBook) {
+      const closedRow = await auth.db
+        .prepare(`
+          SELECT 1 AS ok
+          FROM owner_cash_book cb
+          JOIN owner_mvp_cash_sessions cs ON cs.sequence = cb.cash_sequence
+          WHERE cb.source_id = ? AND cs.status = 'Closed'
+          LIMIT 1
+        `)
+        .bind(invoiceId)
+        .first<RuleDbRow>();
+      originalSessionClosed = closedRow?.ok === 1;
+    }
+    if (!originalSessionClosed) {
+      const closedByTime = await auth.db
+        .prepare(`
+          SELECT 1 AS ok
+          FROM owner_mvp_cash_sessions
+          WHERE status = 'Closed' AND started_at_ms <= ? AND (closed_at_ms IS NULL OR closed_at_ms >= ?)
+          LIMIT 1
+        `)
+        .bind(Number(sale.created_at_ms || 0), Number(sale.created_at_ms || 0))
+        .first<RuleDbRow>();
+      originalSessionClosed = closedByTime?.ok === 1;
+    }
+    if (originalSessionClosed && !hasExplicitReason) {
+      return {
+        status: 'invalid',
+        code: 'CLOSED_SESSION_EDIT_REASON_REQUIRED',
+        message: 'An explicit edit reason is required when changing Cash amounts on a sale from a closed Cash Session.',
+      };
+    }
+  }
   const openCashSeq = await getOpenCashSessionSeq(auth.db);
   if (cashDeltaPaisa !== 0 && openCashSeq === null && (await isCashSessionRequired(auth.db))) {
     return {
@@ -2003,6 +2067,29 @@ export async function updateOwnerSaleV2(
           ...editGuardBinds,
         ),
     );
+    if (oldInactiveBankIds.length > 0) {
+      const invAudId = nextOwnerRecordId('AUD-SIBR-', nowMs + 2);
+      stmts.push(
+        auth.db
+          .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'pos_v2', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${editGuard}
+          `)
+          .bind(
+            invAudId,
+            invoiceId,
+            actorId,
+            `Sale edit ${invoiceId} reversed historical leg(s) on inactive bank(s): ${oldInactiveBankIds.join(', ')}`,
+            JSON.stringify({ invoiceId, inactiveBankIds: oldInactiveBankIds }),
+            nowMs,
+            ...auth.bindings,
+            ...editGuardBinds,
+          ),
+      );
+    }
   }
 
   stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
