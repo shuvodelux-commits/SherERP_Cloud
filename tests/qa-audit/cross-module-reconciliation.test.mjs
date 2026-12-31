@@ -239,8 +239,8 @@ test('QA-XMOD-03: Warranty & Serial lifecycle + Quotation Draft -> Sent -> Accep
     assert.equal(qt.status, 'created');
     assert.equal(qt.total, 9500);
 
-    assert.equal((await transitionOwnerQuotationStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, status: 'Sent' })).status, 'updated');
-    assert.equal((await transitionOwnerQuotationStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, status: 'Accepted' })).status, 'updated');
+    assert.equal((await transitionOwnerQuotationStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, status: 'Sent', nowMs: Date.parse('2026-11-28T06:00:00Z') })).status, 'updated');
+    assert.equal((await transitionOwnerQuotationStatus(h.scope, { token: h.token, ownerSubject: h.ownerSubject, quoteId: qt.quoteId, status: 'Accepted', nowMs: Date.parse('2026-11-28T06:00:00Z') })).status, 'updated');
 
     const conv = await convertOwnerQuotationToSaleV2(h.scope, {
       token: h.token,
