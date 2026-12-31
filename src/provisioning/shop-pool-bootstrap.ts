@@ -49,7 +49,83 @@ interface CountRow {
   readonly n?: number | string;
 }
 
+interface PragmaColumnRow {
+  readonly name?: string;
+}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const SAFE_SQL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ALTER_TABLE_ADD_COLUMN_RE =
+  /^\s*ALTER\s+TABLE\s+(?:[A-Za-z_][A-Za-z0-9_]*\.)?(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))\s+ADD\s+(?:COLUMN\s+)?(?:"([^"]+)"|`([^`]+)`|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))\b/i;
+
+const UPGRADE_SENTINEL_TABLES: readonly string[] = [
+  'owner_warranty_cases',
+  'owner_purchase_drafts',
+  'owner_audit_events',
+  'owner_v2_sales',
+  'owner_quotations',
+  'owner_cheques',
+  'owner_product_tile_specs',
+  'owner_sms_logs',
+  'owner_v2_stock_lots',
+  'owner_v2_sale_lot_draws',
+  'owner_v2_purchase_extra_costs',
+  'owner_party_profile_photos',
+  'owner_cash_bank_transfers',
+];
+
+/**
+ * Inspects `upgradeSql` for `ALTER TABLE <table> ADD [COLUMN] <col>` statements
+ * against `pragma_table_info(?)`, stripping columns that already exist so
+ * additive upgrades (including migration 0044) are safe and idempotent on re-run.
+ */
+async function filterAlreadyAppliedAlterTableColumns(
+  shopDb: D1DatabaseLike,
+  statements: readonly string[],
+): Promise<{ readonly statements: string[]; readonly missingAlterCount: number }> {
+  const columnCache = new Map<string, Set<string>>();
+  const filtered: string[] = [];
+  let missingAlterCount = 0;
+
+  for (const raw of statements) {
+    const stmt = String(raw || '').trim();
+    if (!stmt) continue;
+    const match = ALTER_TABLE_ADD_COLUMN_RE.exec(stmt);
+    if (!match) {
+      filtered.push(stmt);
+      continue;
+    }
+    const tableName = (match[1] || match[2] || match[3] || match[4] || '').trim();
+    const columnName = (match[5] || match[6] || match[7] || match[8] || '').trim();
+    if (!SAFE_SQL_IDENT_RE.test(tableName) || !SAFE_SQL_IDENT_RE.test(columnName)) {
+      filtered.push(stmt);
+      missingAlterCount += 1;
+      continue;
+    }
+    const tableKey = tableName.toLowerCase();
+    let cols = columnCache.get(tableKey);
+    if (!cols) {
+      const res = await shopDb
+        .prepare('SELECT name FROM pragma_table_info(?)')
+        .bind(tableName)
+        .all<PragmaColumnRow>();
+      cols = new Set(
+        (res?.results ?? [])
+          .map((row) => (typeof row?.name === 'string' ? row.name.trim().toLowerCase() : ''))
+          .filter(Boolean),
+      );
+      columnCache.set(tableKey, cols);
+    }
+    const colKey = columnName.toLowerCase();
+    if (cols.has(colKey)) {
+      continue;
+    }
+    cols.add(colKey);
+    missingAlterCount += 1;
+    filtered.push(stmt);
+  }
+  return { statements: filtered, missingAlterCount };
+}
 
 function isWordChar(ch: string): boolean {
   return (
@@ -279,11 +355,21 @@ export async function bootstrapPoolShopDatabase({
     executedStatements += res.executed;
     batches += res.batches;
   } else if (Array.isArray(upgradeSql) && upgradeSql.length > 0) {
-    const extCheck = await shopDb.prepare(
-      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('owner_warranty_cases', 'owner_purchase_drafts', 'owner_audit_events', 'owner_v2_sales', 'owner_quotations', 'owner_cheques', 'owner_product_tile_specs', 'owner_sms_logs', 'owner_v2_stock_lots', 'owner_v2_sale_lot_draws')",
-    ).first<CountRow>();
-    if (Number(extCheck?.n ?? 0) < 10) {
-      const res = await runChunkedShopMigrations(shopDb, upgradeSql, { chunkSize });
+    const joinedUpgrade = upgradeSql.join('\n');
+    const expectedSentinels = UPGRADE_SENTINEL_TABLES.filter((tbl) => joinedUpgrade.includes(tbl));
+    let missingSentinels = false;
+    if (expectedSentinels.length > 0) {
+      const placeholders = expectedSentinels.map(() => '?').join(', ');
+      const extCheck = await shopDb
+        .prepare(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`)
+        .bind(...expectedSentinels)
+        .first<CountRow>();
+      missingSentinels = Number(extCheck?.n ?? 0) < expectedSentinels.length;
+    }
+    const { statements: filteredUpgradeSql, missingAlterCount } =
+      await filterAlreadyAppliedAlterTableColumns(shopDb, upgradeSql);
+    if ((missingSentinels || missingAlterCount > 0) && filteredUpgradeSql.length > 0) {
+      const res = await runChunkedShopMigrations(shopDb, filteredUpgradeSql, { chunkSize });
       executedStatements += res.executed;
       batches += res.batches;
       upgraded = true;

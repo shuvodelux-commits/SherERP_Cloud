@@ -15,32 +15,48 @@ import {
   bootstrapPoolShopDatabase,
   splitSqlStatements,
 } from '../src/provisioning/shop-pool-bootstrap.ts';
-import {
-  createRealD1Adapter,
-  openRealOwnerShopDb,
-} from './fixtures/m03-owner-real-sqlite-harness.mjs';
+import { createRealD1Adapter } from './fixtures/m03-owner-real-sqlite-harness.mjs';
 
-test('BOOT-0044-01: upgradeSql succeeds idempotently on a pre-0039 shop that already applied migration 0044 (no duplicate column name error)', async () => {
-  const legacy = await openRealOwnerShopDb();
+test('BOOT-0044-01: upgradeSql succeeds idempotently on an initialized pre-0039 shop that already applied migration 0044 (no duplicate column name error)', async () => {
+  const sqlite = new DatabaseSync(':memory:');
   try {
+    sqlite.exec('PRAGMA foreign_keys = ON;');
+    const bundle = await loadShopBootstrapSql();
+    const shopDb = createRealD1Adapter(sqlite);
+    const shopId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const databaseId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const databaseMarker = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+
+    // Bootstrap an initialized shop through 0030 (has shop_owner_write_grant + owner_staff_sessions,
+    // missing 0031..0043 tables so upgradeSql WILL trigger)
+    const baseSchemaPre0031 = bundle.schemaSql.slice(0, bundle.schemaSql.length - bundle.upgradeSql.length);
+    const init = await bootstrapPoolShopDatabase({
+      shopDb,
+      shopId,
+      databaseId,
+      databaseMarker,
+      identitySql: bundle.identitySql,
+      schemaSql: baseSchemaPre0031,
+      upgradeSql: [],
+    });
+    assert.equal(init.status, 'bootstrapped');
+
     // Pre-apply migration 0044 directly so allow_overdraft & signed_expected_paisa already exist
     const sql0044 = readFileSync(
       'staging-migrations/shop-owner-write/0044_owner_cash_bank_transfers_and_cash_overdraft.sql',
       'utf8',
     );
     for (const stmt of splitSqlStatements(sql0044)) {
-      legacy.sqlite.exec(stmt);
+      sqlite.exec(stmt);
     }
 
-    const bundle = await loadShopBootstrapSql();
-    const shopDb = createRealD1Adapter(legacy.sqlite);
-
+    // Now run full bootstrapPoolShopDatabase with full 0031..0044 upgradeSql:
     // Must NOT fail with "duplicate column name: allow_overdraft"
     const res = await bootstrapPoolShopDatabase({
       shopDb,
-      shopId: legacy.scope.shopId,
-      databaseId: legacy.scope.databaseId,
-      databaseMarker: legacy.scope.databaseMarker,
+      shopId,
+      databaseId,
+      databaseMarker,
       ...bundle,
     });
     assert.equal(res.status, 'upgraded');
@@ -49,23 +65,31 @@ test('BOOT-0044-01: upgradeSql succeeds idempotently on a pre-0039 shop that alr
     // Re-running on the now-converged shop must be a clean no-op
     const rerun = await bootstrapPoolShopDatabase({
       shopDb,
-      shopId: legacy.scope.shopId,
-      databaseId: legacy.scope.databaseId,
-      databaseMarker: legacy.scope.databaseMarker,
+      shopId,
+      databaseId,
+      databaseMarker,
       ...bundle,
     });
     assert.equal(rerun.status, 'already-initialized');
     assert.equal(rerun.executedStatements, 0);
 
-    // Integrity, FKs, and 0044 artifacts all intact
-    assert.equal(legacy.sqlite.prepare('PRAGMA integrity_check;').get()?.integrity_check, 'ok');
-    assert.deepEqual(legacy.sqlite.prepare('PRAGMA foreign_key_check;').all(), []);
-    const hasTable = legacy.sqlite
-      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='owner_cash_bank_transfers'")
-      .get();
-    assert.equal(hasTable?.ok, 1);
+    // Integrity, FKs, and 0044 + 0043 artifacts all intact
+    assert.equal(sqlite.prepare('PRAGMA integrity_check;').get()?.integrity_check, 'ok');
+    assert.deepEqual(sqlite.prepare('PRAGMA foreign_key_check;').all(), []);
+    assert.equal(
+      sqlite
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='owner_cash_bank_transfers'")
+        .get()?.ok,
+      1,
+    );
+    assert.equal(
+      sqlite
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name='owner_party_profile_photos'")
+        .get()?.ok,
+      1,
+    );
   } finally {
-    legacy.sqlite.close();
+    sqlite.close();
   }
 });
 
