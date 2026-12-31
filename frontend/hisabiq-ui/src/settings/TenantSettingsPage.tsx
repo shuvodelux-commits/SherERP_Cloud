@@ -1276,7 +1276,7 @@ export function SettingsPageContent({
                     <>
                       <TransactionSettingsCard
                         disabled={!editable}
-                        language={personal.language}
+                        language={personal.language === "English" ? "en" : personal.language === "Bangla" ? "bn" : "both"}
                       />
                       <Link
                         className="inline-block text-sm text-teal-700 hover:underline"
@@ -1688,7 +1688,7 @@ export function TenantSettingsPage() {
             setInterfaceMagicDirty(false);
             setTeamMagicDirty(false);
             if (target) navigate(target);
-          }}>Discard preview and continue</Button>
+          }}>{isSherErpLiveModeActive() ? "Discard changes and continue" : "Discard preview and continue"}</Button>
         </div>
       </SettingsDialog>
     </div>

@@ -6,6 +6,8 @@ import {
   subscribeSherErpSettings,
   type SherErpHydratedSettings,
 } from '../integration/shererp-live-store.ts';
+import { getMoneyAccountsSnapshot } from '../data/moneyAccountsStore.ts';
+import { resolveLiveDefaultAccountId } from './transactionSettings.ts';
 import { watchConnectedAuthority } from './connectedAuthorityWatch.ts';
 import {
   connectedPersonalScope, personalStorageKey,
@@ -185,8 +187,44 @@ function applyHydratedLiveSettings(base: TenantSettings, live: SherErpHydratedSe
   if (typeof live.enablePurchaseChequeAdvance === 'boolean') {
     next.sections.purchases.enablePurchaseChequeAdvance = live.enablePurchaseChequeAdvance;
   }
-  if (live.defaultBankAccount) {
-    next.sections.money.defaultBank = live.defaultBankAccount;
+  const demoDefaultBankRe = /^(?:acc-|Dutch-Bangla Bank\s*·|bKash Business\s*·|Nagad Merchant\s*·)/i;
+  if (demoDefaultBankRe.test(next.sections.purchases.defaultAccount || '')) {
+    next.sections.purchases.defaultAccount = 'Cash counter';
+  }
+  const liveAccounts = getMoneyAccountsSnapshot().accounts.map((acc) => ({
+    id: acc.id,
+    name: acc.name,
+    type: acc.d1Type,
+    status: acc.status,
+  }));
+  const legacyBankMatch = live.defaultBankAccount
+    ? liveAccounts.find(
+        (acc) =>
+          acc.status === 'Active' &&
+          acc.type === 'Bank' &&
+          (acc.id === live.defaultBankAccount || acc.name === live.defaultBankAccount),
+      )?.id
+    : undefined;
+  const rawBankCandidate = live.defaultBankId ?? legacyBankMatch ?? live.defaultBankAccount ?? '';
+  next.sections.money.defaultBank =
+    live.defaultBankId === '' && !legacyBankMatch
+      ? ''
+      : resolveLiveDefaultAccountId(rawBankCandidate, liveAccounts, 'Bank');
+  next.sections.money.defaultMobile =
+    live.defaultMobileId === ''
+      ? ''
+      : resolveLiveDefaultAccountId(live.defaultMobileId ?? '', liveAccounts, 'MFS');
+  if (live.enabledPaymentMethods) {
+    next.sections.money.enabledPaymentMethods = [...live.enabledPaymentMethods];
+  }
+  if (typeof live.defaultMfsFeePercent === 'number' && Number.isFinite(live.defaultMfsFeePercent)) {
+    next.sections.money.defaultMfsFeePercent = live.defaultMfsFeePercent;
+  }
+  if (typeof live.backdateDays === 'number' && Number.isFinite(live.backdateDays)) {
+    next.sections.money.backdateDays = live.backdateDays;
+  }
+  if (typeof live.requireCustomerForDue === 'boolean') {
+    next.sections.money.requireCustomerForDue = live.requireCustomerForDue;
   }
   if (typeof live.requireCashSession === 'boolean') {
     next.sections.money.cashSession = live.requireCashSession;
@@ -315,6 +353,11 @@ export function TenantSettingsProvider({
       if (live) {
         return { ...base, state: applyHydratedLiveSettings(base.state, live) };
       }
+      const cleanState = structuredClone(base.state);
+      cleanState.sections.money.defaultBank = '';
+      cleanState.sections.money.defaultMobile = '';
+      cleanState.sections.purchases.defaultAccount = 'Cash counter';
+      return { ...base, state: cleanState };
     }
     return base;
   });

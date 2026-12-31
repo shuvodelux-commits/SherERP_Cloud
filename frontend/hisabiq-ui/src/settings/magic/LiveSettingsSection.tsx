@@ -1,11 +1,21 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { Crown, Lock } from 'lucide-react';
-import { AppSelect } from '../../components/AppSelect';
+import { AppSelect, type SelectOption } from '../../components/AppSelect';
+import { useMoneyAccounts } from '../../components/common/MoneyAccountPicker';
+import {
+  filterMoneyAccountsForMethod,
+  formatMoneyAccountOptionLabel,
+} from '../../data/moneyAccountsStore';
 import { canManage, defaults, type SettingsSections } from '../model';
 import { settingsFields, sectionNames, type SettingField } from '../fields';
 import { useTenantSettings } from '../TenantSettingsProvider';
 import { Button, Input, SettingCard, SettingInfoTooltip, SettingsDialog } from '../ui';
+import { TransactionSettingsCard } from '../TransactionSettingsCard';
+import {
+  normalizeEnabledPaymentMethods,
+  type CanonicalPaymentMethod,
+} from '../transactionSettings';
 import {
   getHydratedSherErpSettings,
   isSherErpLiveModeActive,
@@ -39,10 +49,16 @@ export function LiveSettingsSection({
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
   const liveMode = isSherErpLiveModeActive();
+  const moneySnap = useMoneyAccounts();
   const liveSettings = useSyncExternalStore(subscribeSherErpSettings, getHydratedSherErpSettings);
   const multiRoleReceiptBalanceUnlocked = !liveMode || Boolean(liveSettings?.multiRoleReceiptBalanceUnlocked);
   const dirty = JSON.stringify(draft) !== baseline;
   const info = sectionNames[section];
+  const cardLanguage: 'en' | 'bn' | 'both' =
+    personal.language === 'English' ? 'en' : personal.language === 'Bangla' ? 'bn' : 'both';
+
+  const liveBankAccounts = filterMoneyAccountsForMethod(moneySnap.accounts, 'Bank');
+  const liveMfsAccounts = filterMoneyAccountsForMethod(moneySnap.accounts, 'Mobile Banking');
 
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
@@ -82,9 +98,18 @@ export function LiveSettingsSection({
     // This page exposes only a subset of invoice/business data. Resetting it
     // must never wipe hidden invoice designs, numbering or ledger profiles.
     const original = defaults(state.tenantId).sections[section] as unknown as Draft;
-    setDraft(previous => ({ ...previous,
-      ...Object.fromEntries(fields.map(field => [field.key, structuredClone(original[field.key])])),
-    }));
+    const restored = Object.fromEntries(
+      fields.map(field => {
+        if (liveMode && section === 'money' && (field.key === 'defaultBank' || field.key === 'defaultMobile')) {
+          return [field.key, ''];
+        }
+        if (liveMode && section === 'purchases' && field.key === 'defaultAccount') {
+          return [field.key, 'Cash counter'];
+        }
+        return [field.key, structuredClone(original[field.key])];
+      }),
+    );
+    setDraft(previous => ({ ...previous, ...restored }));
     setError('');
     setNotice('Defaults for visible settings loaded into the draft. Save to apply.');
   };
@@ -124,6 +149,73 @@ export function LiveSettingsSection({
     }
     persist();
   };
+  const resolveLiveSelect = (field: SettingField, rawValue: string): {
+    options: SelectOption[];
+    value: string;
+    emptyHint?: string;
+  } => {
+    if (!liveMode) {
+      return { options: field.options ?? [], value: rawValue };
+    }
+    const noneLabel = personal.language === 'Bangla'
+      ? 'নির্ধারিত নেই (প্রতিবার বেছে নিন)'
+      : 'None (choose each time)';
+    if (section === 'money' && field.key === 'defaultBank') {
+      const bankOptions: SelectOption[] = [
+        { value: '', label: noneLabel },
+        ...liveBankAccounts.map(acc => ({
+          value: acc.id,
+          label: formatMoneyAccountOptionLabel(acc, liveBankAccounts),
+        })),
+      ];
+      const matched = liveBankAccounts.find(acc => acc.id === rawValue || acc.name === rawValue);
+      return {
+        options: bankOptions,
+        value: matched ? matched.id : '',
+        emptyHint: liveBankAccounts.length === 0
+          ? (personal.language === 'Bangla'
+            ? 'কোনো সক্রিয় ব্যাংক হিসাব নেই — ফাইন্যান্স থেকে যোগ করুন।'
+            : 'No active bank accounts yet — add one in Finance.')
+          : undefined,
+      };
+    }
+    if (section === 'money' && field.key === 'defaultMobile') {
+      const mfsOptions: SelectOption[] = [
+        { value: '', label: noneLabel },
+        ...liveMfsAccounts.map(acc => ({
+          value: acc.id,
+          label: formatMoneyAccountOptionLabel(acc, liveMfsAccounts),
+        })),
+      ];
+      const matched = liveMfsAccounts.find(acc => acc.id === rawValue || acc.name === rawValue);
+      return {
+        options: mfsOptions,
+        value: matched ? matched.id : '',
+        emptyHint: liveMfsAccounts.length === 0
+          ? (personal.language === 'Bangla'
+            ? 'কোনো সক্রিয় মোবাইল ব্যাংকিং হিসাব নেই — ফাইন্যান্স থেকে যোগ করুন।'
+            : 'No active mobile banking accounts yet — add one in Finance.')
+          : undefined,
+      };
+    }
+    if (section === 'purchases' && field.key === 'defaultAccount') {
+      const liveNonCash = [...liveBankAccounts, ...liveMfsAccounts];
+      const purchaseOptions: SelectOption[] = [
+        { value: 'Cash counter', label: personal.language === 'Bangla' ? 'ক্যাশ কাউন্টার' : 'Cash counter' },
+        ...liveNonCash.map(acc => ({
+          value: acc.id,
+          label: formatMoneyAccountOptionLabel(acc, liveNonCash),
+        })),
+      ];
+      const matched = liveNonCash.find(acc => acc.id === rawValue || acc.name === rawValue);
+      return {
+        options: purchaseOptions,
+        value: matched ? matched.id : 'Cash counter',
+      };
+    }
+    return { options: field.options ?? [], value: rawValue };
+  };
+
   const renderField = (field: SettingField) => {
     const value = draft[field.key];
     const id = 'live-setting-' + section + '-' + field.key;
@@ -169,6 +261,7 @@ export function LiveSettingsSection({
           }} />
       </div>;
     }
+    const selectConfig = field.kind === 'select' ? resolveLiveSelect(field, String(value ?? '')) : null;
     return <div key={field.key} data-settings-live-field={field.key}
       className={'min-w-0 ' + (field.kind === 'textarea' ? 'sm:col-span-2' : '')}>
       <div className="flex items-center gap-1.5">
@@ -176,9 +269,19 @@ export function LiveSettingsSection({
         <SettingInfoTooltip id={helpId} text={tooltipBn} label={`${field.label} — বিস্তারিত`} />
       </div>
       <div className="mt-1.5">
-        {field.kind === 'select' ? <AppSelect id={id} describedBy={helpId} label={field.label}
-          value={String(value ?? '')} options={field.options ?? []} disabled={!canEdit}
-          onChange={next => set(field.key, next)} /> :
+        {field.kind === 'select' && selectConfig ? <>
+          <AppSelect id={id} describedBy={helpId} label={field.label}
+            value={selectConfig.value} options={selectConfig.options} disabled={!canEdit}
+            onChange={next => set(field.key, next)} />
+          {selectConfig.emptyHint && (
+            <p className="mt-1 text-[11px] text-ink-500">
+              {selectConfig.emptyHint}{' '}
+              <Link to="/app/finance" className="font-medium text-teal-700 hover:underline dark:text-teal-400">
+                {personal.language === 'Bangla' ? 'ফাইন্যান্স খুলুন' : 'Open Finance'}
+              </Link>
+            </p>
+          )}
+        </> :
           field.kind === 'textarea' ? <textarea id={id} rows={3} aria-describedby={helpId}
             value={String(value ?? '')} disabled={!canEdit}
             onChange={event => set(field.key, event.target.value)}
@@ -222,6 +325,21 @@ export function LiveSettingsSection({
         <Link to="/app/products?view=settings&tab=categories">Categories</Link>
         <Link to="/app/products?view=settings&tab=brands">Brands</Link>
       </div>}
+      {section === 'money' && <div className="border-t border-border pt-4">
+        <TransactionSettingsCard
+          disabled={!canEdit}
+          language={cardLanguage}
+          enabledPaymentMethods={normalizeEnabledPaymentMethods(draft.enabledPaymentMethods) as CanonicalPaymentMethod[]}
+          requireCustomerForDue={Boolean(draft.requireCustomerForDue)}
+          defaultMfsFeePercent={typeof draft.defaultMfsFeePercent === 'number' && Number.isFinite(draft.defaultMfsFeePercent) ? draft.defaultMfsFeePercent : 1.85}
+          backdateDays={typeof draft.backdateDays === 'number' && Number.isFinite(draft.backdateDays) ? draft.backdateDays : 7}
+          onChange={patch => {
+            for (const [k, v] of Object.entries(patch)) {
+              if (v !== undefined) set(k, v);
+            }
+          }}
+        />
+      </div>}
       {section === 'money' && <Link to="/app/accounts"
         className="block border-t border-border pt-3 text-xs font-medium text-teal-700">Open accounts management</Link>}
       {!liveMode && section === 'notifications' && <p className="border-t border-border pt-3 text-[11px] text-ink-500">
@@ -231,7 +349,8 @@ export function LiveSettingsSection({
       </p>}
     </SettingCard>
     <SaveBar dirty={dirty} saving={false} readOnly={!canEdit}
-      error={error || undefined} status={notice || 'Business settings · saved locally'}
+      error={error || undefined}
+      status={notice || (liveMode ? 'Business settings · synced with HisabIQ cloud' : 'Business settings · saved locally')}
       dirtyLabel="Unsaved business setting changes" onSave={saveDraft}
       onDiscard={discard} onRestore={restore} saveLabel="Save changes" />
     <SettingsDialog title="Review business setting changes"
