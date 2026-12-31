@@ -29,7 +29,7 @@ export function PageHeader({ title, titleBn, description, descriptionContent, de
     >
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-          <h1 className={compact ? "whitespace-nowrap text-lg font-semibold tracking-tight text-ink xl:text-xl" : "whitespace-nowrap text-xl font-semibold tracking-tight text-ink"}>{titleBn ? text(title, titleBn) : title}</h1>
+          <h1 className={compact ? "whitespace-nowrap text-lg font-semibold tracking-tight text-ink xl:text-xl" : "break-words text-xl font-semibold tracking-tight text-ink sm:whitespace-nowrap"}>{titleBn ? text(title, titleBn) : title}</h1>
           {showHelper && titleBn && <span className="font-bn text-sm text-ink-500">{titleBn}</span>}
         </div>
         {(descriptionContent ?? description) && <p className={compact ? "mt-0.5 text-xs text-ink-500 xl:text-sm" : "mt-0.5 text-sm text-ink-500"}>{descriptionContent ?? (descriptionBn && language === "Bangla" ? descriptionBn : description)}</p>}

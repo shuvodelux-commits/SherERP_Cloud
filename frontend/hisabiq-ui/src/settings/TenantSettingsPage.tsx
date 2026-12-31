@@ -32,6 +32,7 @@ import {
   useRef,
   useId,
   useState,
+  useSyncExternalStore,
   type Dispatch,
   type SetStateAction,
 } from "react";
@@ -70,6 +71,8 @@ import {
 import { useTenantSettings } from "./TenantSettingsProvider";
 import { sectionNames, settingsFields, type SettingField } from "./fields";
 import { TransactionSettingsCard } from "./TransactionSettingsCard";
+import { getMoneyAccountsSnapshot, subscribeMoneyAccounts } from "../data/moneyAccountsStore";
+import { buildLiveSettingsAccountOptions, isDemoPreviewBankLabel, resolveLiveDefaultAccountId, type SettingsAccountFieldKey } from "./transactionSettings";
 import {
   Button,
   Input,
@@ -213,6 +216,8 @@ function Fields({
   columns?: 1 | 2;
 }) {
   const data = value as unknown as Record<string, unknown>;
+  const liveMode = isSherErpLiveModeActive();
+  const moneySnap = useSyncExternalStore(subscribeMoneyAccounts, getMoneyAccountsSnapshot);
   return (
     <div className={columns === 1 ? "grid gap-x-6 gap-y-5 grid-cols-1" : "grid gap-x-6 gap-y-5 sm:grid-cols-2"}>
       {fields.map((field) => {
@@ -248,18 +253,45 @@ function Fields({
                       disabled={disabled}
                     />
                   );
-                if (field.kind === "select")
+                if (field.kind === "select") {
+                  const isAcctField =
+                    field.key === "defaultCash" ||
+                    field.key === "defaultBank" ||
+                    field.key === "defaultMobile" ||
+                    field.key === "defaultAccount";
+                  const opts =
+                    liveMode && isAcctField
+                      ? buildLiveSettingsAccountOptions(
+                          field.key as SettingsAccountFieldKey,
+                          moneySnap.accounts,
+                          liveMode,
+                          field.options ?? [],
+                        )
+                      : (field.options ?? []);
+                  const resolvedVal =
+                    liveMode && isAcctField
+                      ? field.key === "defaultCash"
+                        ? "CASH_DRAWER"
+                        : field.key === "defaultBank"
+                          ? resolveLiveDefaultAccountId(v, moneySnap.accounts, "Bank")
+                          : field.key === "defaultMobile"
+                            ? resolveLiveDefaultAccountId(v, moneySnap.accounts, "MFS")
+                            : !v || v === "Cash counter" || isDemoPreviewBankLabel(v)
+                              ? "CASH_DRAWER"
+                              : String(v)
+                      : (v as string);
                   return (
                     <AppSelect
                       id={id}
                       describedBy={descriptionId}
                       label={field.label}
-                      value={v as string}
+                      value={resolvedVal}
                       onChange={update}
                       disabled={disabled}
-                      options={field.options ?? []}
+                      options={opts}
                     />
                   );
+                }
                 if (field.kind === "textarea")
                   return (
                     <textarea

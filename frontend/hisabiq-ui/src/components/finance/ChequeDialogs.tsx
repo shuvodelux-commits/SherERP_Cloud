@@ -122,7 +122,7 @@ export function ChequeDialog({
           </label>
           <label className="text-[13px] font-medium text-ink">
             {text('Bank / Money Account','ব্যাংক / টাকার হিসাব')}
-            {accountOptions.length ? <FormSelect className="mt-1.5" value={selectedAccountId} onChange={(event) => setDepositAccountId(event.target.value)} options={accountOptions.map((account) => ({value:account.id,label:financeAccountOptionLabel(account,accountOptions)}))} /> : <Input className="mt-1.5" value={unmatchedDepositAccount} onChange={(event) => setUnmatchedDepositAccount(event.target.value)} placeholder="e.g. Dutch-Bangla Bank · 4582" />}
+            {accountOptions.length ? <FormSelect className="mt-1.5" value={selectedAccountId} onChange={(event) => setDepositAccountId(event.target.value)} options={accountOptions.map((account) => ({value:account.id,label:financeAccountOptionLabel(account,accountOptions)}))} /> : <Input className="mt-1.5" value={unmatchedDepositAccount} onChange={(event) => setUnmatchedDepositAccount(event.target.value)} placeholder={text('Enter bank or MFS account name', 'ব্যাংক বা এমএফএস হিসাবের নাম লিখুন')} />}
           </label>
           <label className="text-[13px] font-medium text-ink">
             {text('Reference','রেফারেন্স')}

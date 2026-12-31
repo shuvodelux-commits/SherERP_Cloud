@@ -15,6 +15,9 @@ import { SettingsToggle } from './SettingsToggle';
 import { SaveBar } from './SaveBar';
 import { LotPricingModeCard } from './LotPricingModeCard';
 import { normalizeLotSellingPriceMode } from '../../utils/lotPricing';
+import { getMoneyAccountsSnapshot, subscribeMoneyAccounts } from '../../data/moneyAccountsStore';
+import { buildLiveSettingsAccountOptions, isDemoPreviewBankLabel, resolveLiveDefaultAccountId, type SettingsAccountFieldKey } from '../transactionSettings';
+import { TransactionSettingsCard } from '../TransactionSettingsCard';
 
 export type LiveSection = 'sales' | 'products' | 'purchases' | 'money' | 'notifications' | 'invoices';
 type Draft = Record<string, unknown>;
@@ -40,6 +43,7 @@ export function LiveSettingsSection({
   const [confirm, setConfirm] = useState(false);
   const liveMode = isSherErpLiveModeActive();
   const liveSettings = useSyncExternalStore(subscribeSherErpSettings, getHydratedSherErpSettings);
+  const moneySnap = useSyncExternalStore(subscribeMoneyAccounts, getMoneyAccountsSnapshot);
   const multiRoleReceiptBalanceUnlocked = !liveMode || Boolean(liveSettings?.multiRoleReceiptBalanceUnlocked);
   const dirty = JSON.stringify(draft) !== baseline;
   const info = sectionNames[section];
@@ -176,9 +180,24 @@ export function LiveSettingsSection({
         <SettingInfoTooltip id={helpId} text={tooltipBn} label={`${field.label} — বিস্তারিত`} />
       </div>
       <div className="mt-1.5">
-        {field.kind === 'select' ? <AppSelect id={id} describedBy={helpId} label={field.label}
-          value={String(value ?? '')} options={field.options ?? []} disabled={!canEdit}
-          onChange={next => set(field.key, next)} /> :
+        {field.kind === 'select' ? (() => {
+          const isAcctField = field.key === 'defaultCash' || field.key === 'defaultBank' || field.key === 'defaultMobile' || field.key === 'defaultAccount';
+          const opts = liveMode && isAcctField
+            ? buildLiveSettingsAccountOptions(field.key as SettingsAccountFieldKey, moneySnap.accounts, liveMode, field.options ?? [])
+            : (field.options ?? []);
+          const resolvedVal = liveMode && isAcctField
+            ? (field.key === 'defaultCash'
+                ? 'CASH_DRAWER'
+                : field.key === 'defaultBank'
+                  ? resolveLiveDefaultAccountId(value, moneySnap.accounts, 'Bank')
+                  : field.key === 'defaultMobile'
+                    ? resolveLiveDefaultAccountId(value, moneySnap.accounts, 'MFS')
+                    : (!value || value === 'Cash counter' || isDemoPreviewBankLabel(value) ? 'CASH_DRAWER' : String(value)))
+            : String(value ?? '');
+          return <AppSelect id={id} describedBy={helpId} label={field.label}
+            value={resolvedVal} options={opts} disabled={!canEdit}
+            onChange={next => set(field.key, next)} />;
+        })() :
           field.kind === 'textarea' ? <textarea id={id} rows={3} aria-describedby={helpId}
             value={String(value ?? '')} disabled={!canEdit}
             onChange={event => set(field.key, event.target.value)}
@@ -222,8 +241,15 @@ export function LiveSettingsSection({
         <Link to="/app/products?view=settings&tab=categories">Categories</Link>
         <Link to="/app/products?view=settings&tab=brands">Brands</Link>
       </div>}
-      {section === 'money' && <Link to="/app/accounts"
-        className="block border-t border-border pt-3 text-xs font-medium text-teal-700">Open accounts management</Link>}
+      {section === 'money' && (
+        <div className="space-y-3 border-t border-border pt-3">
+          <TransactionSettingsCard
+            disabled={!canEdit}
+            language={personal.language === 'Bangla' ? 'bn' : personal.language === 'English' ? 'en' : 'both'}
+          />
+          <Link to="/app/accounts" className="block text-xs font-medium text-teal-700">Open accounts management</Link>
+        </div>
+      )}
       {!liveMode && section === 'notifications' && <p className="border-t border-border pt-3 text-[11px] text-ink-500">
         Preferences are saved locally. Sending SMS still requires a provider and credits.</p>}
       {!liveMode && <p className="text-[11px] text-ink-500">
@@ -231,7 +257,7 @@ export function LiveSettingsSection({
       </p>}
     </SettingCard>
     <SaveBar dirty={dirty} saving={false} readOnly={!canEdit}
-      error={error || undefined} status={notice || 'Business settings · saved locally'}
+      error={error || undefined} status={notice || (liveMode ? 'Business settings · synced with HisabIQ' : 'Business settings · saved locally')}
       dirtyLabel="Unsaved business setting changes" onSave={saveDraft}
       onDiscard={discard} onRestore={restore} saveLabel="Save changes" />
     <SettingsDialog title="Review business setting changes"
