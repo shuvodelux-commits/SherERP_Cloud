@@ -87,6 +87,10 @@ export interface MoneySettings {
   closeCount: boolean;
   adjustment: "Owner only" | "Authorized employee";
   lockDate: string;
+  enabledPaymentMethods?: string[];
+  defaultMfsFeePercent?: number;
+  backdateDays?: number;
+  requireCustomerForDue?: boolean;
 }
 export interface InvoiceSettings {
   profiles?:{ledger:OutputProfile;report:OutputProfile};
@@ -539,6 +543,35 @@ export function validateSection<K extends BusinessSection>(
         value.lockDate)
   )
     return "Enter a valid posting lock date.";
+  if (section === "money") {
+    if (
+      value.defaultMfsFeePercent !== undefined &&
+      (typeof value.defaultMfsFeePercent !== "number" ||
+        !Number.isFinite(value.defaultMfsFeePercent) ||
+        value.defaultMfsFeePercent < 0 ||
+        value.defaultMfsFeePercent > 25)
+    )
+      return "MFS transfer fee must be between 0% and 25%.";
+    if (
+      value.backdateDays !== undefined &&
+      (typeof value.backdateDays !== "number" ||
+        !Number.isInteger(value.backdateDays) ||
+        value.backdateDays < 0 ||
+        value.backdateDays > 3650)
+    )
+      return "Staff backdate limit must be a whole number between 0 and 3650 days.";
+    if (
+      value.requireCustomerForDue !== undefined &&
+      typeof value.requireCustomerForDue !== "boolean"
+    )
+      return "Invalid value for requireCustomerForDue.";
+    if (
+      value.enabledPaymentMethods !== undefined &&
+      (!Array.isArray(value.enabledPaymentMethods) ||
+        value.enabledPaymentMethods.some((m) => typeof m !== "string"))
+    )
+      return "Invalid value for enabledPaymentMethods.";
+  }
   if (
     section === "notifications" &&
     !/^([01]\d|2[0-3]):[0-5]\d$/.test(value.time as string)
@@ -679,10 +712,9 @@ export function saveSection<K extends BusinessSection>(
     for(const role of state.sections.team.roles.filter(r=>!team.roles.some(next=>next.id===r.id))){const error=validateRoleChange(state.sections.team,null,employeeId,role.id);if(error)return {ok:false as const,error};}
   }
   const current = state.sections[section] as unknown as Record<string, unknown>;
-  const changes = Object.keys(current).filter(
-    (k) =>
-      JSON.stringify(current[k]) !==
-      JSON.stringify((value as unknown as Record<string, unknown>)[k]),
+  const nextVal = value as unknown as Record<string, unknown>;
+  const changes = [...new Set([...Object.keys(current), ...Object.keys(nextVal)])].filter(
+    (k) => JSON.stringify(current[k]) !== JSON.stringify(nextVal[k]),
   );
   if (!changes.length) return { ok: true as const, state };
   const next = structuredClone(state);

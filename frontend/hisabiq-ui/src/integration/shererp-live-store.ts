@@ -82,6 +82,11 @@ import {
 } from '../quotations/quotePreviewStore.ts';
 import type { ProductTileSpec, TileLineSnapshot, TileStockProjection } from '../utils/tileMath.ts';
 import type { InvoiceDesignSettings } from '../settings/magic/invoice/invoiceState.ts';
+import {
+  normalizeEnabledPaymentMethods,
+  sanitizeSettingsForLiveSave,
+  type CanonicalPaymentMethod,
+} from '../settings/transactionSettings.ts';
 import { warrantyCases } from '../data/warranty.ts';
 import { accountingSources } from '../data/accounting.ts';
 import { auditSourceRecords } from '../data/auditLedger.ts';
@@ -240,6 +245,12 @@ export interface SherErpHydratedSettings {
   readonly enablePurchaseChequeAdvance?: boolean;
   readonly showMultiRoleBalanceOnReceipts?: boolean;
   readonly defaultBankAccount?: string;
+  readonly defaultBankId?: string;
+  readonly defaultMobileId?: string;
+  readonly enabledPaymentMethods?: readonly CanonicalPaymentMethod[];
+  readonly defaultMfsFeePercent?: number;
+  readonly backdateDays?: number;
+  readonly requireCustomerForDue?: boolean;
   readonly dayBookEditableDays?: number;
   readonly requireCashSession?: boolean;
   readonly invoiceTemplate: string;
@@ -2118,7 +2129,34 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     showPurchaseLotSellingPrice: parseBool(sMap['Show Purchase Lot Selling Price'], false),
     enablePurchaseChequeAdvance: parseBool(sMap['Enable Purchase Cheque Advance'], false),
     showMultiRoleBalanceOnReceipts: parseBool(sMap['Show Multi-Role Balance On Receipts'], false),
-    defaultBankAccount: asString(sMap['Default Bank Account']) || '',
+    defaultBankAccount: (() => {
+      const raw = asString(sMap['Default Bank Account']);
+      return !raw || /^(?:acc-|Dutch-Bangla Bank\s*·)/i.test(raw) ? '' : raw;
+    })(),
+    defaultBankId: Object.prototype.hasOwnProperty.call(sMap, 'defaultBankId')
+      ? asString(sMap['defaultBankId'])
+      : undefined,
+    defaultMobileId: Object.prototype.hasOwnProperty.call(sMap, 'defaultMobileId')
+      ? asString(sMap['defaultMobileId'])
+      : undefined,
+    enabledPaymentMethods:
+      Object.prototype.hasOwnProperty.call(sMap, 'enabledPaymentMethods') &&
+      asString(sMap['enabledPaymentMethods']) !== ''
+        ? normalizeEnabledPaymentMethods(sMap['enabledPaymentMethods'])
+        : undefined,
+    defaultMfsFeePercent:
+      Object.prototype.hasOwnProperty.call(sMap, 'defaultMfsFeePercent') &&
+      asString(sMap['defaultMfsFeePercent']) !== ''
+        ? num(sMap['defaultMfsFeePercent'], 1.85)
+        : undefined,
+    backdateDays:
+      Object.prototype.hasOwnProperty.call(sMap, 'backdateDays') &&
+      asString(sMap['backdateDays']) !== ''
+        ? num(sMap['backdateDays'], 7)
+        : undefined,
+    requireCustomerForDue: Object.prototype.hasOwnProperty.call(sMap, 'requireCustomerForDue')
+      ? parseBool(sMap['requireCustomerForDue'], false)
+      : undefined,
     dayBookEditableDays: num(sMap['Day Book Editable Days'], 0),
     requireCashSession: parseBool(sMap['Require Cash Session'], false),
     invoiceTemplate: asString(parsedV2Design?.design ?? parsedProfile?.template ?? dMap['Invoice Template']) || 'Standard',
@@ -4237,18 +4275,54 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       }
     }
   } else if (section === 'money') {
-    const moneyPatch: Record<string, string | number | boolean> = {};
-    const nextBank = typeof value.defaultBank === 'string' ? value.defaultBank.trim() : '';
-    const prevBank = (hydratedSettings?.defaultBankAccount ?? '').trim();
-    if (nextBank && nextBank !== 'Dutch-Bangla Bank · 4582' && nextBank !== prevBank) {
-      moneyPatch['Default Bank Account'] = nextBank;
+    const rawPatch: Record<string, unknown> = {};
+    const nextBank = typeof value.defaultBankId === 'string'
+      ? value.defaultBankId.trim()
+      : (typeof value.defaultBank === 'string' ? value.defaultBank.trim() : '');
+    const prevBank = (hydratedSettings?.defaultBankId ?? hydratedSettings?.defaultBankAccount ?? '').trim();
+    if (nextBank !== prevBank && (nextBank !== '' || prevBank !== '')) {
+      rawPatch['defaultBankId'] = nextBank;
+    }
+    const nextMobile = typeof value.defaultMobileId === 'string'
+      ? value.defaultMobileId.trim()
+      : (typeof value.defaultMobile === 'string' ? value.defaultMobile.trim() : '');
+    const prevMobile = (hydratedSettings?.defaultMobileId ?? '').trim();
+    if (nextMobile !== prevMobile && (nextMobile !== '' || prevMobile !== '')) {
+      rawPatch['defaultMobileId'] = nextMobile;
+    }
+    if (Array.isArray(value.enabledPaymentMethods)) {
+      const normalizedMethods = normalizeEnabledPaymentMethods(value.enabledPaymentMethods);
+      const prevMethods = hydratedSettings?.enabledPaymentMethods
+        ? normalizeEnabledPaymentMethods(hydratedSettings.enabledPaymentMethods)
+        : undefined;
+      if (!prevMethods || JSON.stringify(normalizedMethods) !== JSON.stringify(prevMethods)) {
+        rawPatch['enabledPaymentMethods'] = normalizedMethods;
+      }
+    }
+    if (typeof value.defaultMfsFeePercent === 'number' && Number.isFinite(value.defaultMfsFeePercent)) {
+      const fee = Math.max(0, Math.min(25, Math.round(value.defaultMfsFeePercent * 1000) / 1000));
+      if (fee !== hydratedSettings?.defaultMfsFeePercent) {
+        rawPatch['defaultMfsFeePercent'] = fee;
+      }
+    }
+    if (typeof value.backdateDays === 'number' && Number.isFinite(value.backdateDays)) {
+      const days = Math.max(0, Math.min(3650, Math.trunc(value.backdateDays)));
+      if (days !== hydratedSettings?.backdateDays) {
+        rawPatch['backdateDays'] = days;
+      }
+    }
+    if (typeof value.requireCustomerForDue === 'boolean') {
+      if (value.requireCustomerForDue !== hydratedSettings?.requireCustomerForDue) {
+        rawPatch['requireCustomerForDue'] = value.requireCustomerForDue;
+      }
     }
     if (typeof value.dayBookEditableDays === 'number' && Number.isFinite(value.dayBookEditableDays)) {
-      moneyPatch['Day Book Editable Days'] = Math.max(0, Math.round(value.dayBookEditableDays));
+      rawPatch['Day Book Editable Days'] = Math.max(0, Math.round(value.dayBookEditableDays));
     }
     if (typeof value.cashSession === 'boolean') {
-      moneyPatch['Require Cash Session'] = value.cashSession;
+      rawPatch['Require Cash Session'] = value.cashSession;
     }
+    const moneyPatch = sanitizeSettingsForLiveSave(rawPatch, 'shererp');
     if (Object.keys(moneyPatch).length > 0) {
       const prevSettings = hydratedSettings;
       sendOwnerWrite('/api/owner/settings', moneyPatch, false, prevSettings ? () => {
@@ -4258,9 +4332,27 @@ export function persistSherErpSettingsSection(section: string, value: Record<str
       if (hydratedSettings) {
         hydratedSettings = {
           ...hydratedSettings,
-          defaultBankAccount: typeof moneyPatch['Default Bank Account'] === 'string'
-            ? moneyPatch['Default Bank Account']
+          defaultBankId: typeof moneyPatch['defaultBankId'] === 'string'
+            ? moneyPatch['defaultBankId']
+            : hydratedSettings.defaultBankId,
+          defaultBankAccount: typeof moneyPatch['defaultBankId'] === 'string'
+            ? moneyPatch['defaultBankId']
             : hydratedSettings.defaultBankAccount,
+          defaultMobileId: typeof moneyPatch['defaultMobileId'] === 'string'
+            ? moneyPatch['defaultMobileId']
+            : hydratedSettings.defaultMobileId,
+          enabledPaymentMethods: Array.isArray(moneyPatch['enabledPaymentMethods'])
+            ? (moneyPatch['enabledPaymentMethods'] as CanonicalPaymentMethod[])
+            : hydratedSettings.enabledPaymentMethods,
+          defaultMfsFeePercent: typeof moneyPatch['defaultMfsFeePercent'] === 'number'
+            ? moneyPatch['defaultMfsFeePercent']
+            : hydratedSettings.defaultMfsFeePercent,
+          backdateDays: typeof moneyPatch['backdateDays'] === 'number'
+            ? moneyPatch['backdateDays']
+            : hydratedSettings.backdateDays,
+          requireCustomerForDue: typeof moneyPatch['requireCustomerForDue'] === 'boolean'
+            ? moneyPatch['requireCustomerForDue']
+            : hydratedSettings.requireCustomerForDue,
           dayBookEditableDays: typeof moneyPatch['Day Book Editable Days'] === 'number'
             ? moneyPatch['Day Book Editable Days']
             : hydratedSettings.dayBookEditableDays,

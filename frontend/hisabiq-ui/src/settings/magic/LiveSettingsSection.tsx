@@ -16,7 +16,7 @@ import { SaveBar } from './SaveBar';
 import { LotPricingModeCard } from './LotPricingModeCard';
 import { normalizeLotSellingPriceMode } from '../../utils/lotPricing';
 import { getMoneyAccountsSnapshot, subscribeMoneyAccounts } from '../../data/moneyAccountsStore';
-import { buildLiveSettingsAccountOptions, isDemoPreviewBankLabel, resolveLiveDefaultAccountId, type SettingsAccountFieldKey } from '../transactionSettings';
+import { buildLiveSettingsAccountOptions, isDemoPreviewBankLabel, normalizeEnabledPaymentMethods, resolveLiveDefaultAccountId, type CanonicalPaymentMethod, type SettingsAccountFieldKey } from '../transactionSettings';
 import { TransactionSettingsCard } from '../TransactionSettingsCard';
 
 export type LiveSection = 'sales' | 'products' | 'purchases' | 'money' | 'notifications' | 'invoices';
@@ -86,9 +86,18 @@ export function LiveSettingsSection({
     // This page exposes only a subset of invoice/business data. Resetting it
     // must never wipe hidden invoice designs, numbering or ledger profiles.
     const original = defaults(state.tenantId).sections[section] as unknown as Draft;
-    setDraft(previous => ({ ...previous,
-      ...Object.fromEntries(fields.map(field => [field.key, structuredClone(original[field.key])])),
-    }));
+    const restored = Object.fromEntries(
+      fields.map(field => {
+        if (liveMode && section === 'money' && (field.key === 'defaultBank' || field.key === 'defaultMobile')) {
+          return [field.key, ''];
+        }
+        if (liveMode && section === 'purchases' && field.key === 'defaultAccount') {
+          return [field.key, 'CASH_DRAWER'];
+        }
+        return [field.key, structuredClone(original[field.key])];
+      }),
+    );
+    setDraft(previous => ({ ...previous, ...restored }));
     setError('');
     setNotice('Defaults for visible settings loaded into the draft. Save to apply.');
   };
@@ -246,6 +255,15 @@ export function LiveSettingsSection({
           <TransactionSettingsCard
             disabled={!canEdit}
             language={personal.language === 'Bangla' ? 'bn' : personal.language === 'English' ? 'en' : 'both'}
+            enabledPaymentMethods={normalizeEnabledPaymentMethods(draft.enabledPaymentMethods) as CanonicalPaymentMethod[]}
+            requireCustomerForDue={Boolean(draft.requireCustomerForDue)}
+            defaultMfsFeePercent={typeof draft.defaultMfsFeePercent === 'number' && Number.isFinite(draft.defaultMfsFeePercent) ? draft.defaultMfsFeePercent : 1.85}
+            backdateDays={typeof draft.backdateDays === 'number' && Number.isFinite(draft.backdateDays) ? draft.backdateDays : 7}
+            onChange={patch => {
+              for (const [k, v] of Object.entries(patch)) {
+                if (v !== undefined) set(k, v);
+              }
+            }}
           />
           <Link to="/app/accounts" className="block text-xs font-medium text-teal-700">Open accounts management</Link>
         </div>
