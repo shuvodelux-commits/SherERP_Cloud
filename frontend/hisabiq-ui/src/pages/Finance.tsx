@@ -39,7 +39,16 @@ import { CounterWorkspace } from '../components/finance/CounterWorkspace';
 import { ConnectedCounterReadWorkspace } from '../components/finance/ConnectedCounterReadWorkspace';
 import { financePreviewRelationshipSummary, getFinancePreviewSnapshot, subscribeFinancePreview, updateFinancePreview } from '../data/financePreviewStore';
 import { FinanceAccountActionDialog, FinancePeopleManagerDialog, FinanceTransactionActionDialog, FinanceTransferActionDialog, ConnectedMoneyAccountActionDialog, type ConnectedMoneyAccountSelection } from '../components/finance/FinanceRecordDialogs';
-import { ChequeDialog } from '../components/finance/ChequeDialogs';
+import {
+  ChequeDialog,
+  ChequeEarlyClearConfirmDialog,
+  EARLY_CHEQUE_CLEAR_CONFIRM_CODE,
+  shouldPromptEarlyChequeClear,
+} from '../components/finance/ChequeDialogs';
+import {
+  computeDefaultMfsFee,
+  evaluateStaffBackdateGuard,
+} from '../utils/wave2WorkflowHelpers';
 import { ChequeActionDialog } from '../components/finance/ChequeActionDialog';
 import { CashSessionDetailsDialog } from '../components/finance/CashSessionDetailsDialog';
 import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../components/finance/FinancePaymentSplitEditor';
@@ -81,6 +90,7 @@ import {
   updateSherErpCheque,
   withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
+import { invalidateSherErpDomains } from '../data/moneyAccountsStore';
 import { taka } from '../utils/currency';
 import { chequeMoneyAccount, renameChequeAccountReferences } from '../utils/chequeAccount';
 import {businessToday,formatDay} from '../utils/dateRange';
@@ -450,12 +460,22 @@ function TransferDialog({
   ) => void | Promise<{ ok: boolean; needsCashOverdraftConfirm?: boolean; message?: string }>;
 }) {
   const {text}=useUiCopy();
+  const { state: settingsState } = useTenantSettings();
+  const { snapshot: sessionSnapshot } = useSession();
+  const isOwnerOrAdmin =
+    sessionSnapshot.status !== 'authenticated' ||
+    ['owner', 'admin', 'administrator', 'super_admin'].includes(
+      String(sessionSnapshot.roleName || '').trim().toLowerCase(),
+    );
+  const defaultMfsFeePercent = Number(settingsState.sections.money.defaultMfsFeePercent ?? 0) || 0;
+  const backdateDays = settingsState.sections.money.backdateDays;
   const active = accounts.filter((item) => item.status === 'Active');
   const today = businessToday();
   const [from, setFrom] = useState(active[0]?.id ?? '');
   const [to, setTo] = useState(active[1]?.id ?? '');
   const [amount, setAmount] = useState('');
   const [chargeAmount, setChargeAmount] = useState('');
+  const [feeManuallyEdited, setFeeManuallyEdited] = useState(false);
   const [transferDate, setTransferDate] = useState(today);
   const [backdateReason, setBackdateReason] = useState('');
   const [reference, setReference] = useState('');
@@ -465,6 +485,22 @@ function TransferDialog({
   const [transferError, setTransferError] = useState('');
   React.useEffect(() => { setReviewTransfer(false); setNeedsOverdraftConfirm(false); setTransferError(''); }, [from, to, amount, chargeAmount, transferDate, backdateReason, reference, open]);
 
+  const fromAccountObj = active.find((item) => item.id === from);
+  const toAccountObj = active.find((item) => item.id === to);
+  const involvesMfs = fromAccountObj?.type === 'Mobile Banking' || toAccountObj?.type === 'Mobile Banking';
+  const suggestedMfsFee = involvesMfs && defaultMfsFeePercent > 0
+    ? computeDefaultMfsFee(Number(amount) || 0, defaultMfsFeePercent)
+    : 0;
+
+  React.useEffect(() => {
+    if (!open || feeManuallyEdited) return;
+    if (involvesMfs && defaultMfsFeePercent > 0 && (Number(amount) || 0) > 0) {
+      setChargeAmount(suggestedMfsFee > 0 ? String(suggestedMfsFee) : '');
+    } else if (!involvesMfs) {
+      setChargeAmount('');
+    }
+  }, [open, amount, involvesMfs, defaultMfsFeePercent, suggestedMfsFee, feeManuallyEdited]);
+
   React.useEffect(() => {
     if (!open) return;
     const preferred = active.find((item) => item.id === initialFrom)?.id ?? active[0]?.id ?? '';
@@ -473,6 +509,7 @@ function TransferDialog({
     setTo(other);
     setAmount('');
     setChargeAmount('');
+    setFeeManuallyEdited(false);
     setTransferDate(businessToday());
     setBackdateReason('');
     setReference('');
@@ -481,6 +518,12 @@ function TransferDialog({
   }, [open, initialFrom]);
 
   const isBackdated = Boolean(transferDate && transferDate < today);
+  const backdateGuard = evaluateStaffBackdateGuard({
+    targetDate: transferDate || today,
+    todayIso: today,
+    backdateDays,
+    isOwnerOrAdmin,
+  });
 
   const save = async (allowCashOverdraft = false) => {
     const value = Number(amount);
@@ -563,12 +606,37 @@ function TransferDialog({
             {text('Fee / charge (optional)','চার্জ / ফি (ঐচ্ছিক)')}
             <div className="relative mt-1.5">
               <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-400">৳</span>
-              <Input value={chargeAmount} onChange={(event) => setChargeAmount(event.target.value.replace(/[^\d.]/g, ''))} className="pl-7 text-right" inputMode="decimal" placeholder="0" />
+              <Input
+                value={chargeAmount}
+                onChange={(event) => {
+                  setFeeManuallyEdited(true);
+                  setChargeAmount(event.target.value.replace(/[^\d.]/g, ''));
+                }}
+                className="pl-7 text-right"
+                inputMode="decimal"
+                placeholder="0"
+              />
             </div>
+            {involvesMfs && defaultMfsFeePercent > 0 && (
+              <span data-testid="transfer-mfs-fee-hint" className="mt-1 block text-[11px] font-normal text-ink-500">
+                {text(
+                  `Auto MFS fee (${defaultMfsFeePercent}%): ${taka(suggestedMfsFee)} — editable`,
+                  `স্বয়ংক্রিয় এমএফএস চার্জ (${defaultMfsFeePercent}%): ${taka(suggestedMfsFee)} — বদলানো যাবে`,
+                )}
+              </span>
+            )}
           </label>
           <label className="text-[13px] font-medium text-ink">
             {text('Date','তারিখ')}
             <Input type="date" max={today} className="mt-1.5" value={transferDate} onChange={(event) => setTransferDate(event.target.value)} />
+            {!backdateGuard.allowed && (
+              <span role="alert" data-testid="transfer-backdate-guard-hint" className="mt-1 block text-[11px] font-medium text-danger">
+                {text(
+                  `Staff backdate limit is ${backdateGuard.maxDays ?? 0} day(s).`,
+                  `স্টাফরা সর্বোচ্চ ${backdateGuard.maxDays ?? 0} দিন আগের তারিখ দিতে পারবেন।`,
+                )}
+              </span>
+            )}
           </label>
           <label className="text-[13px] font-medium text-ink">
             {text('Reference / note','নম্বর / মন্তব্য')}
@@ -649,6 +717,8 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
   const [chequeOpen, setChequeOpen] = useState(false);
   const [chequeAction, setChequeAction] = useState<ChequeRecord | null>(null);
   const [chequeActionMode, setChequeActionMode] = useState<'view' | 'edit'>('view');
+  const [earlyClearPending, setEarlyClearPending] = useState<{ cheque: ChequeRecord; reason?: string } | null>(null);
+  const [earlyClearBusy, setEarlyClearBusy] = useState(false);
   const [cashSessionAction, setCashSessionAction] = useState<CashSessionRecord | null>(null);
   const [transferFrom, setTransferFrom] = useState<string | undefined>(undefined);
   const [transactionAction, setTransactionAction] = useState<FinanceTransaction | null>(null);
@@ -804,7 +874,12 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
     toast.success('Cheque updated', { description: updated.id });
   };
 
-  const changeChequeStatus = (cheque: ChequeRecord, nextStatus: ChequeStatus, reason?: string) => {
+  const changeChequeStatus = (
+    cheque: ChequeRecord,
+    nextStatus: ChequeStatus,
+    reason?: string,
+    opts?: { readonly confirmEarlyClear?: boolean },
+  ) => {
     const source = chequeRecords.find(item => item.id === cheque.id);
     if (!source || source.status !== cheque.status || !chequeLifecycleActions(source).some(action => action.nextStatus === nextStatus)) return false;
     const bankAccount = chequeMoneyAccount(accounts, cheque);
@@ -812,20 +887,29 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
       toast.error(text('Choose a valid active bank account before clearing this cheque','চেক ক্লিয়ার করার আগে চালু ব্যাংক হিসাব বাছুন'));
       return false;
     }
-    const updated: ChequeRecord = {
-      ...cheque,
-      status: nextStatus,
-      depositAccountId: bankAccount?.id ?? cheque.depositAccountId,
-      statusReason: reason,
-      statusUpdatedAt: new Date().toISOString(),
-      statusUpdatedBy: 'Owner'
-    };
-    setChequeRecords((current) => current.map((item) => item.id === cheque.id ? updated : item));
-    if (nextStatus === 'Cleared' && cheque.status !== 'Cleared' && cheque.depositAccount) {
-      setAccounts((current) => current.map((account) => account.id === bankAccount?.id
-        ? { ...account, balance: account.balance + (cheque.direction === 'Received' ? cheque.amount : -cheque.amount), lastActivity: 'Just now' }
-        : account));
+    if (nextStatus === 'Cleared' && !opts?.confirmEarlyClear && shouldPromptEarlyChequeClear(cheque.chequeDate)) {
+      setEarlyClearPending({ cheque, reason });
+      return false;
     }
+    const applyLocalChequeUpdate = () => {
+      const updated: ChequeRecord = {
+        ...cheque,
+        status: nextStatus,
+        depositAccountId: bankAccount?.id ?? cheque.depositAccountId,
+        statusReason: reason,
+        statusUpdatedAt: new Date().toISOString(),
+        statusUpdatedBy: 'Owner'
+      };
+      setChequeRecords((current) => current.map((item) => item.id === cheque.id ? updated : item));
+      if (nextStatus === 'Cleared' && cheque.status !== 'Cleared' && cheque.depositAccount) {
+        setAccounts((current) => current.map((account) => account.id === bankAccount?.id
+          ? { ...account, balance: account.balance + (cheque.direction === 'Received' ? cheque.amount : -cheque.amount), lastActivity: 'Just now' }
+          : account));
+      }
+      setChequeActionMode('view');
+      setChequeAction(updated);
+      toast.success('Cheque status updated', { description: cheque.id + ' · ' + nextStatus });
+    };
     if (isSherErpLiveModeActive()) {
       void transitionSherErpChequeStatus({
         chequeId: cheque.id,
@@ -833,11 +917,22 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
         depositAccountId: bankAccount?.id ?? cheque.depositAccountId ?? '',
         depositAccount: bankAccount?.name ?? cheque.depositAccount ?? '',
         reason: reason || '',
+        ...(opts?.confirmEarlyClear ? { confirmEarlyClear: true } : {}),
+      }).then((res) => {
+        if (!res.ok) {
+          if (res.status === 409 && res.code === EARLY_CHEQUE_CLEAR_CONFIRM_CODE) {
+            setEarlyClearPending({ cheque, reason });
+            return;
+          }
+          toast.error(res.message || text('Could not update cheque status.', 'চেকের অবস্থা হালনাগাদ করা যায়নি।'));
+          return;
+        }
+        applyLocalChequeUpdate();
+        void invalidateSherErpDomains(['bank', 'cash', 'dashboard']);
       });
+      return true;
     }
-    setChequeActionMode('view');
-    setChequeAction(updated);
-    toast.success('Cheque status updated', { description: cheque.id + ' · ' + nextStatus });
+    applyLocalChequeUpdate();
     return true;
   };
 
@@ -1659,6 +1754,26 @@ function FinancePreview({ counterOnly = false, moneyAccountsOnly = false }: { co
             });
           }
           toast.success('Cheque saved', { description: cheque.direction + ' · ' + taka(cheque.amount) });
+        }}
+      />
+
+      <ChequeEarlyClearConfirmDialog
+        open={Boolean(earlyClearPending)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !earlyClearBusy) setEarlyClearPending(null);
+        }}
+        cheque={earlyClearPending?.cheque ?? null}
+        reason={earlyClearPending?.reason}
+        busy={earlyClearBusy}
+        onConfirm={async ({ confirmEarlyClear, reason }) => {
+          if (!earlyClearPending) return;
+          setEarlyClearBusy(true);
+          try {
+            changeChequeStatus(earlyClearPending.cheque, 'Cleared', reason, { confirmEarlyClear });
+            setEarlyClearPending(null);
+          } finally {
+            setEarlyClearBusy(false);
+          }
         }}
       />
 

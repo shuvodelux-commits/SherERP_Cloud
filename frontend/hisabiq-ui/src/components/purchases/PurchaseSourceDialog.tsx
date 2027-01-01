@@ -6,6 +6,10 @@ import {FormSelect} from '../FormSelect';
 import {PurchaseEditor} from '../../pages/PurchaseEditor';
 import {PurchaseCart} from './PurchaseCart';
 import {PurchasePaymentPanel,makePurchasePaymentRow,type PurchasePaymentRow} from './PurchasePaymentPanel';
+import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../finance/FinancePaymentSplitEditor';
+import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import { CASH_DRAWER_ID } from '../../data/moneyAccountsStore';
+import type { FinanceAccount } from '../../data/financeAccounts';
 import {availablePurchaseEvents,mutatePreviewPurchase} from '../../data/erpDemoStore';
 import {purchasePosition,purchaseReturnQuote,returnedQuantity} from '../../utils/purchaseSource';
 import {baseQty,switchPurchaseUnit,type PurchaseCartLine} from '../../utils/purchaseCart';
@@ -17,18 +21,22 @@ import {
 import {businessToday} from '../../utils/dateRange';
 import {taka} from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
-import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
+import { isSherErpLiveModeActive, persistSherErpPurchaseReturn, withSuppressedLiveWriteHooks } from '../../integration/shererp-live-store.ts';
 import type {Purchase,PaymentSplit} from '../../types/erp';
 
 type Mode='correction'|'payment'|'return';
 export function PurchaseSourceDialog({purchase,mode,onClose,onSaved}:{purchase:Purchase;mode:Mode;onClose:()=>void;onSaved:(purchase:Purchase)=>void}){
  const {text}=useUiCopy();
  const liveMode=isSherErpLiveModeActive();
+ const moneySnap=useMoneyAccounts();
  const history=availablePurchaseEvents();const position=purchasePosition(purchase,history);
  const [reason,setReason]=useState('');const [date,setDate]=useState(businessToday);const [error,setError]=useState('');
  const [settlement,setSettlement]=useState<'credit'|'cash'>('credit');
  const [supplierReimbursesLandedCost,setSupplierReimbursesLandedCost]=useState(false);
  const [payments,setPayments]=useState<PurchasePaymentRow[]>(()=>[makePurchasePaymentRow()]);
+ const [returnRefundSplits,setReturnRefundSplits]=useState<FinancePaymentDraft[]>(()=>[
+  { id: 'purchase-return-refund-0', method: 'Cash', accountId: CASH_DRAWER_ID, amount: '' },
+ ]);
  const [lines,setLines]=useState<PurchaseCartLine[]>(()=>structuredClone(purchase.cartSnapshot??[]).map(line=>({...line,bigQty:'0',smallQty:'0',detailsOpen:false})));
  const [proposed,setProposed]=useState<Purchase|null>(null);const [review,setReview]=useState(false);
  const searchRef=useRef<HTMLInputElement>(null),paidRef=useRef<HTMLInputElement>(null);
@@ -67,9 +75,55 @@ export function PurchaseSourceDialog({purchase,mode,onClose,onSaved}:{purchase:P
   if((mode==='payment'||mode==='return'&&settlement==='cash'&&total>0)&&(paymentTotal<=0||Math.abs(paymentTotal-total)>0.000001&&mode==='return'||totals.excess>0)){setError(text('Enter valid payment sources within the shown amount.','দেখানো টাকার মধ্যে সঠিক পেমেন্টের হিসাব দিন।'));return;}
   setReview(true);
  };
- const confirm=()=>{
+ const confirm=async ()=>{
   try{
-   const operation=mode==='correction'?{kind:'correction' as const,next:proposed!,reason,date:businessToday()}:mode==='payment'?{kind:'payment' as const,payments:splits,reason,date}:{kind:'return' as const,lines:requested,settlement,payments:settlement==='cash'&&(quote?.excess??0)>0?splits:[],reason,date,supplierReimbursesLandedCost,dueReduction:returnSplitPreview?.dueReduction ?? quote?.dueReduction ?? 0,proratedLandedCostReversal:returnSplitPreview?.proratedLandedCostReversal ?? 0};
+   const returnMultiLegs = settlement==='cash' && total>0
+     ? returnRefundSplits
+         .map((r) => ({
+           method: r.method,
+           amount: r.amount.trim() === '' && returnRefundSplits.length === 1 ? total : (Number(r.amount) || 0),
+           bankAccountId: r.method === 'Cash' ? undefined : r.accountId || undefined,
+           account: moneySnap.accounts.find((a) => a.id === r.accountId)?.name || undefined,
+         }))
+         .filter((r) => r.amount > 0)
+     : [];
+   const effectiveReturnSplits: PaymentSplit[] = returnMultiLegs.length > 0
+     ? returnMultiLegs.map((leg, i) => ({
+         id: `pr-split-${i}`,
+         method: leg.method as PaymentSplit['method'],
+         amount: leg.amount,
+         ...(leg.account ? { account: leg.account } : {}),
+         ...(leg.bankAccountId ? { accountId: leg.bankAccountId } : {}),
+       }))
+     : splits;
+   if (mode==='return' && liveMode) {
+     const res = await persistSherErpPurchaseReturn({
+       purchaseId: purchase.id,
+       date,
+       refundMethod: settlement === 'cash' ? (returnMultiLegs[0]?.method || 'Cash') : 'Supplier Credit',
+       bankAccountId: settlement === 'cash' && returnMultiLegs[0]?.method !== 'Cash' ? returnMultiLegs[0]?.bankAccountId : undefined,
+       items: requested
+         .filter((l) => l.quantity > 0)
+         .map((l) => ({
+           productId: purchase.inventoryLines?.[l.index]?.productId ?? purchase.cartSnapshot?.[l.index]?.product.id ?? '',
+           quantity: l.quantity,
+           unitCost: purchase.inventoryLines?.[l.index]?.unitCost ?? 0,
+         })),
+       payments: returnMultiLegs.length > 0 ? returnMultiLegs : undefined,
+       reason,
+       supplierReimbursesLandedCost,
+     });
+     if (!res.ok) {
+       const guard = describePurchaseGuardError(res.message || text('Could not save purchase return.', 'ক্রয় ফেরত সংরক্ষণ করা যায়নি।'));
+       setError(guard.code !== 'GENERIC' ? `${guard.badgeEn} (${guard.badgeBn}): ${guard.en}` : (res.message || text('Could not save purchase return.', 'ক্রয় ফেরত সংরক্ষণ করা যায়নি।')));
+       setReview(false);
+       return;
+     }
+     const operation={kind:'return' as const,lines:requested,settlement,payments:settlement==='cash'&&(quote?.excess??0)>0?effectiveReturnSplits:[],reason,date,supplierReimbursesLandedCost,dueReduction:returnSplitPreview?.dueReduction ?? quote?.dueReduction ?? 0,proratedLandedCostReversal:returnSplitPreview?.proratedLandedCostReversal ?? 0};
+     onSaved(withSuppressedLiveWriteHooks(() => mutatePreviewPurchase(purchase, operation)));
+     return;
+   }
+   const operation=mode==='correction'?{kind:'correction' as const,next:proposed!,reason,date:businessToday()}:mode==='payment'?{kind:'payment' as const,payments:splits,reason,date}:{kind:'return' as const,lines:requested,settlement,payments:settlement==='cash'&&(quote?.excess??0)>0?effectiveReturnSplits:[],reason,date,supplierReimbursesLandedCost,dueReduction:returnSplitPreview?.dueReduction ?? quote?.dueReduction ?? 0,proratedLandedCostReversal:returnSplitPreview?.proratedLandedCostReversal ?? 0};
    onSaved(mutatePreviewPurchase(purchase,operation));
   }catch(e){
    const raw = e instanceof Error ? e.message : text('Could not save this preview.','প্রিভিউ সংরক্ষণ করা যায়নি।');
@@ -137,7 +191,26 @@ export function PurchaseSourceDialog({purchase,mode,onClose,onSaved}:{purchase:P
      </div>
     </div>
    </>}
-   {!review&&(mode==='payment'||mode==='return'&&settlement==='cash'&&total>0)&&<PurchasePaymentPanel hideDiscount actionLabel="Review payment" totals={totals} itemCount={0} discount="" discountMode="amount" onDiscount={()=>undefined} onDiscountMode={()=>undefined} payments={payments} onPayments={rows=>{setPayments(rows);setReview(false);}} paidRef={paidRef} onComplete={beginReview}/>}
+   {!review&&mode==='payment'&&<PurchasePaymentPanel hideDiscount actionLabel="Review payment" totals={totals} itemCount={0} discount="" discountMode="amount" onDiscount={()=>undefined} onDiscountMode={()=>undefined} payments={payments} onPayments={rows=>{setPayments(rows);setReview(false);}} paidRef={paidRef} onComplete={beginReview}/>}
+   {!review&&mode==='return'&&settlement==='cash'&&total>0&&(
+    <div data-testid="purchase-return-split-editor">
+     <FinancePaymentSplitEditor
+      accounts={moneySnap.accounts as unknown as FinanceAccount[]}
+      rows={returnRefundSplits}
+      onChange={(nextRows) => {
+       setReturnRefundSplits(nextRows);
+       setPayments(nextRows.map((r, idx) => ({
+        ...makePurchasePaymentRow(idx, (r.method === 'Mobile Banking' ? 'bKash' : r.method) as PurchasePaymentRow['method']),
+        amount: r.amount || (nextRows.length === 1 ? String(total) : ''),
+        account: moneySnap.accounts.find((a) => a.id === r.accountId)?.name || '',
+        bankAccountId: r.method === 'Cash' ? undefined : r.accountId || undefined,
+       })));
+       setReview(false);
+      }}
+      totalAmount={total}
+     />
+    </div>
+   )}
    {!review&&mode==='return'&&<Button onClick={beginReview}>{text('Review return','ফেরত যাচাই করুন')}</Button>}
     {review&&<section aria-label={text("Purchase action impact","ক্রয় পরিবর্তনের হিসাব")} className="space-y-3 rounded-xl border border-border bg-ink-50 p-3 text-sm text-ink">
      <h3 className="font-semibold">{text('Review before saving · সেভ করার আগে দেখুন','সংরক্ষণের আগে মিলিয়ে নিন')}</h3>

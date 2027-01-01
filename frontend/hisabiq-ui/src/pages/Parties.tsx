@@ -7,6 +7,7 @@ import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, Plus, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '../components/Button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/Dialog';
 import { FeedbackState } from '../components/FeedbackState';
 import { PageHeader } from '../components/PageHeader';
 import { PartyActionSheet } from '../components/parties/PartyActionSheet';
@@ -42,6 +43,7 @@ import {
   postSherErpPartyAdjustment,
   postSherErpPartyContraOffset,
   postSherErpSupplierSplitPayment,
+  refundSherErpPartyAdvanceByRelationship,
   updateSherErpCustomerPayment,
   updateSherErpPartyOpeningAudited,
   updateSherErpSupplierPayment,
@@ -112,6 +114,14 @@ export function Parties() {
     return()=>cancelAnimationFrame(frame);
   },[restored]);
   const [editing,setEditing]=useState<Party|null|undefined>(undefined);
+  const [duplicatePhonePrompt, setDuplicatePhonePrompt] = useState<{
+    existingPartyId: string;
+    displayName: string;
+    roles: string[];
+    draft: PartyDraft;
+    openings: Omit<PartyOpeningPayload, 'partyId'>[];
+  } | null>(null);
+  const [duplicatePhoneBusy, setDuplicatePhoneBusy] = useState(false);
   const [importOpen,setImportOpen]=useState(false);
   const [legacyImportOpen,setLegacyImportOpen]=useState(false);
   const partyFlash=useRowFlash();
@@ -244,6 +254,17 @@ export function Parties() {
       if (liveMode) {
         const res = await persistSherErpPartyCreate(draft, openings);
         if (!res.ok) {
+          if (res.status === 409 && res.code === 'PARTY_DUPLICATE_PHONE_EXISTS' && res.data?.existingPartyId) {
+            setDuplicatePhonePrompt({
+              existingPartyId: String(res.data.existingPartyId),
+              displayName: String(res.data.displayName || draft.name),
+              roles: Array.isArray(res.data.roles) ? res.data.roles.map(String) : [],
+              draft,
+              openings,
+            });
+            setEditing(undefined);
+            return;
+          }
           const msg = res.message || uiText('Could not save party on server.','সার্ভারে পার্টি সংরক্ষণ করা যায়নি।');
           toast.error(msg);
           throw new Error(msg);
@@ -469,7 +490,43 @@ export function Parties() {
           }
           const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-payment',payload});flashNewLedgerSource(previousIds,next.sources);toast.success(uiText('Payment recorded in preview (no bank posting)','প্রিভিউতে টাকা জমা রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));
         }}
-        onRefundCredit={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);if(liveMode)void invalidateSherErpDomains(['bank','cash','parties','dashboard']);toast.success(liveMode?uiText('Credit refund recorded','জমা টাকা ফেরত দেওয়া হয়েছে'):uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
+        onRefundCredit={payload=>{
+          if (liveMode && (payload.relationship === 'Customer' || payload.relationship === 'Supplier')) {
+            const p = payload as unknown as {
+              partyId: string;
+              relationship: 'Customer' | 'Supplier';
+              amount: number;
+              method: string;
+              account?: string;
+              accountId?: string;
+              bankAccountId?: string;
+              payments?: Array<{ method: string; amount: number; account?: string; accountId?: string; bankAccountId?: string }>;
+              date: string;
+              note?: string;
+            };
+            const legs = Array.isArray(p.payments) && p.payments.length > 0
+              ? p.payments
+              : [{ method: p.method || 'Cash', amount: p.amount, account: p.account, bankAccountId: p.bankAccountId || p.accountId }];
+            void refundSherErpPartyAdvanceByRelationship({
+              partyId: p.partyId,
+              relationship: p.relationship,
+              payments: legs,
+              date: p.date,
+              note: p.note,
+            }).then((res) => {
+              if (!res.ok) {
+                toast.error(res.message || uiText('Could not refund advance on server.', 'সার্ভারে অগ্রিম ফেরত সংরক্ষণ করা যায়নি।'));
+                return;
+              }
+              const previousIds = new Set(state.sources.map(s => s.id));
+              const next = withSuppressedLiveWriteHooks(() => dispatchPartyPreview({ type: 'refund-credit', payload }));
+              flashNewLedgerSource(previousIds, next.sources);
+              toast.success(uiText('Credit refund recorded', 'জমা টাকা ফেরত দেওয়া হয়েছে'));
+            });
+            return;
+          }
+          const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'refund-credit',payload});flashNewLedgerSource(previousIds,next.sources);if(liveMode)void invalidateSherErpDomains(['bank','cash','parties','dashboard']);toast.success(liveMode?uiText('Credit refund recorded','জমা টাকা ফেরত দেওয়া হয়েছে'):uiText('Credit refund recorded in preview (no bank posting)','প্রিভিউতে জমা টাকা ফেরত দেখানো হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));
+        }}
         onRecordFinance={payload=>{const previousIds=new Set(state.sources.map(s=>s.id));const next=dispatchPartyPreview({type:'record-finance',payload});flashNewLedgerSource(previousIds,next.sources);if(liveMode)void invalidateSherErpDomains(['bank','cash','parties','dashboard']);toast.success(liveMode?uiText('Capital / loan transaction saved','মূলধন / ধার লেনদেন সংরক্ষিত হয়েছে'):uiText('Capital / loan transaction saved in preview (no bank posting)','প্রিভিউতে মূলধন / ধার লেনদেন রাখা হয়েছে। ব্যাংকে এন্ট্রি হয়নি।'));}}
         onSetOpening={async payload=>{
           if (liveMode) {
@@ -583,6 +640,57 @@ export function Parties() {
     <PartyEditorDialog open={editing!==undefined} party={editing}
       existingOpenings={editing?.id?state.sources.filter(source=>source.partyId===editing.id&&source.status==='Active'&&isPartyOpening(source)):[]}
       onClose={()=>setEditing(undefined)} onSave={saveParty}/>
+    <Dialog open={Boolean(duplicatePhonePrompt)} onOpenChange={(nextOpen) => { if (!nextOpen && !duplicatePhoneBusy) setDuplicatePhonePrompt(null); }}>
+      <DialogContent role="dialog" aria-modal="true" data-testid="party-duplicate-phone-dialog" className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{uiText('Phone number already exists', 'এই ফোন নম্বরটি আগেই আছে')}</DialogTitle>
+          <DialogDescription>
+            {duplicatePhonePrompt && uiText(
+              `${duplicatePhonePrompt.displayName} (${duplicatePhonePrompt.existingPartyId}) already uses this phone number with roles: ${duplicatePhonePrompt.roles.join(', ') || 'Party'}. Confirm attaching the requested roles to this existing party?`,
+              `${duplicatePhonePrompt.displayName} (${duplicatePhonePrompt.existingPartyId}) আগেই এই ফোন নম্বরে আছে (${duplicatePhonePrompt.roles.join(', ') || 'পার্টি'})। নতুন রোলগুলো কি এই পার্টিতেই যুক্ত করবেন?`,
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2">
+          <Button type="button" variant="outline" disabled={duplicatePhoneBusy} onClick={() => setDuplicatePhonePrompt(null)}>
+            {uiText('Cancel', 'বাতিল')}
+          </Button>
+          <Button
+            type="button"
+            data-testid="party-duplicate-phone-confirm-btn"
+            disabled={duplicatePhoneBusy}
+            onClick={async () => {
+              if (!duplicatePhonePrompt) return;
+              setDuplicatePhoneBusy(true);
+              try {
+                const res = await persistSherErpPartyCreate(
+                  {
+                    ...duplicatePhonePrompt.draft,
+                    confirmAttachToPartyId: duplicatePhonePrompt.existingPartyId,
+                  },
+                  duplicatePhonePrompt.openings,
+                );
+                if (!res.ok) {
+                  toast.error(res.message || uiText('Could not attach roles to existing party.', 'আগের পার্টিতে রোল যুক্ত করা যায়নি।'));
+                  return;
+                }
+                const targetId = res.data?.partyId || duplicatePhonePrompt.existingPartyId;
+                setParams({ id: targetId, role: duplicatePhonePrompt.draft.roles[0] ?? 'Customer' });
+                partyFlash.flashRow(targetId);
+                setDuplicatePhonePrompt(null);
+                toast.success(uiText('Roles attached to existing party', 'আগের পার্টিতে নতুন রোল যুক্ত হয়েছে'));
+              } finally {
+                setDuplicatePhoneBusy(false);
+              }
+            }}
+          >
+            {duplicatePhoneBusy
+              ? uiText('Attaching…', 'যুক্ত হচ্ছে…')
+              : uiText('Attach roles to existing party', 'আগের পার্টিতে রোল যুক্ত করুন')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <PartyExcelImportDialog open={importOpen} selectedRole={role} onClose={()=>setImportOpen(false)}
       onLegacyImport={()=>{setImportOpen(false);setLegacyImportOpen(true);}}/>
     <PartyImportDialog open={legacyImportOpen} onClose={()=>setLegacyImportOpen(false)}
