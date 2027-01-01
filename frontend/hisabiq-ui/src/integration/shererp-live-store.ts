@@ -677,7 +677,12 @@ function mapStockMovementRecord(entry: unknown, fallbackIndex: number): StockMov
   };
 }
 
-function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
+function applyLiveBundle(
+  bundle: RawBundle,
+  fallbackBusiness: string,
+  fallbackOwner: string,
+  options: { readonly preserveSessionSources?: boolean } = {},
+): SherErpHydratedSettings {
   lastHydratedBundle = bundle;
   lastHydratedBusiness = fallbackBusiness;
   lastHydratedOwner = fallbackOwner;
@@ -943,7 +948,21 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
   replaceArray(seedParties, mappedParties);
   replaceArray(ledgerEntries, []);
-  hydratePartyStore(mappedParties, [], mappedPartySources);
+  const preservedPartySources = options.preserveSessionSources
+    ? getPartyPreviewSnapshot().sources.filter(
+        (s) =>
+          !String(s.id || '').startsWith('party-opening:') &&
+          !String(s.id || '').startsWith('live-open-') &&
+          partyById.has(s.partyId),
+      )
+    : [];
+  const mergedPartySources = preservedPartySources.length > 0
+    ? [
+        ...mappedPartySources,
+        ...preservedPartySources.filter((s) => !mappedPartySources.some((m) => m.id === s.id)),
+      ]
+    : mappedPartySources;
+  hydratePartyStore(mappedParties, [], mergedPartySources);
 
   // 3. Sales, Drafts & Returns
   const mappedSales: SalesInvoice[] = [];
@@ -1452,13 +1471,16 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
   }
   notifyCashSessionSubscribers();
 
+  const preservedFinTxs = options.preserveSessionSources
+    ? [...getFinancePreviewSnapshot().transactions]
+    : [];
   replaceArray(financeAccounts, mappedAccounts);
   replaceArray(financePeople, mappedFinancePeople);
-  replaceArray(financeTransactions, []);
+  replaceArray(financeTransactions, preservedFinTxs);
   replaceArray(accountTransfers, mappedTransfers);
   hydrateFinanceStore({
     accounts: mappedAccounts,
-    transactions: [],
+    transactions: preservedFinTxs,
     people: mappedFinancePeople,
   });
 
@@ -6237,7 +6259,9 @@ function ensureBankDomainRefresherRegistered(): void {
     }
 
     if (nextBundle && didUpdate) {
-      applyLiveBundle(nextBundle, lastHydratedBusiness, lastHydratedOwner);
+      applyLiveBundle(nextBundle, lastHydratedBusiness, lastHydratedOwner, {
+        preserveSessionSources: true,
+      });
     } else if (!nextBundle) {
       const resolvedCash = refreshedDashCash ?? refreshedSessionCash;
       if (refreshedBankList) {
