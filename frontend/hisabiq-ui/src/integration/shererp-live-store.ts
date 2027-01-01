@@ -59,9 +59,16 @@ import {
   invalidateSherErpDomains,
   registerSherErpDomainRefresher,
   toD1MoneyAccountType,
+  updateCashDrawerBalance,
   type MoneyAccount,
   type SherErpInvalidationDomain,
 } from '../data/moneyAccountsStore.ts';
+import {
+  buildUnifiedExpenseVoucherPayload,
+  normalizeMultiLegPaymentPayload,
+  type ExpenseVoucherInput,
+  type MultiLegPaymentInput,
+} from '../utils/wave2WorkflowHelpers.ts';
 import {
   aging,
   daybook as financeDaybook,
@@ -108,6 +115,7 @@ import {
   type PurchaseDraft,
 } from '../data/purchaseDraftsPreviewStore.ts';
 import {
+  getPartyPreviewSnapshot,
   hydratePartyStore,
   replacePartyPreviewId,
   setPartyWriteHook,
@@ -333,12 +341,29 @@ let activeFetchImpl: typeof fetch | null = null;
 let activeIsOnline: () => boolean = () =>
   typeof navigator === 'undefined' ? true : navigator.onLine !== false;
 let liveModeActive = false;
+let lastHydratedBundle: RawBundle | null = null;
+let lastHydratedBusiness = 'My Business';
+let lastHydratedOwner = 'Owner';
 const settingsSubscribers = new Set<(settings: SherErpHydratedSettings | null) => void>();
+const cashSessionSubscribers = new Set<(session: CashSession | null) => void>();
 
 function notifySettingsSubscribers(): void {
   for (const fn of settingsSubscribers) {
     try { fn(hydratedSettings); } catch { /* isolate listener */ }
   }
+}
+
+function notifyCashSessionSubscribers(): void {
+  for (const fn of cashSessionSubscribers) {
+    try { fn(hydratedCashSession); } catch { /* isolate listener */ }
+  }
+}
+
+export function subscribeSherErpCashSession(
+  listener: (session: CashSession | null) => void,
+): () => void {
+  cashSessionSubscribers.add(listener);
+  return () => { cashSessionSubscribers.delete(listener); };
 }
 
 export function subscribeSherErpSettings(
@@ -652,7 +677,15 @@ function mapStockMovementRecord(entry: unknown, fallbackIndex: number): StockMov
   };
 }
 
-function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOwner: string): SherErpHydratedSettings {
+function applyLiveBundle(
+  bundle: RawBundle,
+  fallbackBusiness: string,
+  fallbackOwner: string,
+  options: { readonly preserveSessionSources?: boolean } = {},
+): SherErpHydratedSettings {
+  lastHydratedBundle = bundle;
+  lastHydratedBusiness = fallbackBusiness;
+  lastHydratedOwner = fallbackOwner;
   // 1. Products & Stock Lots
   const mappedProducts: Product[] = [];
   const catSet = new Set<string>(['All']);
@@ -915,7 +948,21 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
 
   replaceArray(seedParties, mappedParties);
   replaceArray(ledgerEntries, []);
-  hydratePartyStore(mappedParties, [], mappedPartySources);
+  const preservedPartySources = options.preserveSessionSources
+    ? getPartyPreviewSnapshot().sources.filter(
+        (s) =>
+          !String(s.id || '').startsWith('party-opening:') &&
+          !String(s.id || '').startsWith('live-open-') &&
+          partyById.has(s.partyId),
+      )
+    : [];
+  const mergedPartySources = preservedPartySources.length > 0
+    ? [
+        ...mappedPartySources,
+        ...preservedPartySources.filter((s) => !mappedPartySources.some((m) => m.id === s.id)),
+      ]
+    : mappedPartySources;
+  hydratePartyStore(mappedParties, [], mergedPartySources);
 
   // 3. Sales, Drafts & Returns
   const mappedSales: SalesInvoice[] = [];
@@ -1422,14 +1469,18 @@ function applyLiveBundle(bundle: RawBundle, fallbackBusiness: string, fallbackOw
     hydratedCashSession = null;
     replaceArray(cashSessions, []);
   }
+  notifyCashSessionSubscribers();
 
+  const preservedFinTxs = options.preserveSessionSources
+    ? [...getFinancePreviewSnapshot().transactions]
+    : [];
   replaceArray(financeAccounts, mappedAccounts);
   replaceArray(financePeople, mappedFinancePeople);
-  replaceArray(financeTransactions, []);
+  replaceArray(financeTransactions, preservedFinTxs);
   replaceArray(accountTransfers, mappedTransfers);
   hydrateFinanceStore({
     accounts: mappedAccounts,
-    transactions: [],
+    transactions: preservedFinTxs,
     people: mappedFinancePeople,
   });
 
@@ -3728,6 +3779,9 @@ async function sendOwnerJsonRequest<T = Record<string, unknown>>(
     const extra: Record<string, unknown> = {};
     if (body.excessPaisa !== undefined) extra.excessPaisa = body.excessPaisa;
     if (body.openDuePaisa !== undefined) extra.openDuePaisa = body.openDuePaisa;
+    if (body.existingPartyId !== undefined) extra.existingPartyId = body.existingPartyId;
+    if (body.displayName !== undefined) extra.displayName = body.displayName;
+    if (body.roles !== undefined) extra.roles = body.roles;
     const mergedData = Object.keys(extra).length > 0 && body.data && typeof body.data === 'object' ? { ...(body.data as Record<string, unknown>), ...extra } : Object.keys(extra).length > 0 ? extra : (body.data ?? body);
     return {
       ok,
@@ -4617,16 +4671,111 @@ export function setSherErpExpensePayeeStatus(
 
 // --- Tier 2: Party Advance Refund & Duplicate Match Search ---
 
-export function refundSherErpCustomerAdvance(payload: {
+export async function refundSherErpCustomerAdvance(payload: {
   customerId: string;
-  amount: number;
-  method: string;
+  amount?: number;
+  method?: string;
   account?: string;
   bankAccountId?: string;
+  payments?: readonly MultiLegPaymentInput[];
   date?: string;
   note?: string;
+  operationId?: string;
+  confirmCashOverdraft?: boolean;
 }): Promise<SherErpApiResult<{ entryId: string; amount: number }>> {
-  return sendOwnerJsonRequest('/api/owner/customers/refund-advance', payload);
+  const liveAccounts = getMoneyAccountsSnapshot().accounts;
+  const normalizedPayments = Array.isArray(payload.payments) && payload.payments.length > 0
+    ? normalizeMultiLegPaymentPayload(payload.payments, liveAccounts)
+    : undefined;
+  const totalFromLegs = normalizedPayments?.reduce((s, p) => s + p.amount, 0);
+  const body: Record<string, unknown> = {
+    operationId: payload.operationId || crypto.randomUUID(),
+    customerId: payload.customerId,
+    ...(payload.date ? { date: payload.date } : {}),
+    ...(payload.note !== undefined ? { note: payload.note } : {}),
+    ...(payload.confirmCashOverdraft ? { confirmCashOverdraft: true } : {}),
+    ...(normalizedPayments && normalizedPayments.length > 0
+      ? {
+          payments: normalizedPayments,
+          amount: payload.amount ?? totalFromLegs,
+        }
+      : {
+          amount: payload.amount ?? 0,
+          method: payload.method || 'Cash',
+          ...(payload.account ? { account: payload.account } : {}),
+          ...(payload.bankAccountId ? { bankAccountId: payload.bankAccountId } : {}),
+        }),
+  };
+  const res = await sendOwnerJsonRequest<{ entryId: string; amount: number }>(
+    '/api/owner/customers/refund-advance',
+    body,
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/** Wave 2 Lane 2: Server-First multi-leg Supplier Advance Refund (`POST /api/owner/party-rules/supplier-advance-refund`). */
+export async function refundSherErpSupplierAdvance(payload: {
+  supplierId: string;
+  payments: readonly MultiLegPaymentInput[];
+  date?: string;
+  note?: string;
+  operationId?: string;
+}): Promise<SherErpApiResult<{ paymentId?: string; amount?: number }>> {
+  const liveAccounts = getMoneyAccountsSnapshot().accounts;
+  const normalizedPayments = normalizeMultiLegPaymentPayload(payload.payments, liveAccounts);
+  const res = await sendOwnerJsonRequest<{ paymentId?: string; amount?: number }>(
+    '/api/owner/party-rules/supplier-advance-refund',
+    {
+      operationId: payload.operationId || crypto.randomUUID(),
+      supplierId: payload.supplierId,
+      payments: normalizedPayments,
+      ...(payload.date ? { date: payload.date } : {}),
+      ...(payload.note !== undefined ? { note: payload.note } : {}),
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/**
+ * Wave 2 Lane 2: Strictly routes advance refund by Party relationship (ADR-007 non-netting):
+ * - `'Supplier'` -> `/api/owner/party-rules/supplier-advance-refund` using `sourceIds.Supplier`
+ * - `'Customer'` -> `/api/owner/customers/refund-advance` using `sourceIds.Customer`
+ */
+export async function refundSherErpPartyAdvanceByRelationship(payload: {
+  partyId: string;
+  relationship: 'Customer' | 'Supplier';
+  payments: readonly MultiLegPaymentInput[];
+  date?: string;
+  note?: string;
+  operationId?: string;
+  confirmCashOverdraft?: boolean;
+}): Promise<SherErpApiResult<Record<string, unknown>>> {
+  const party = getPartyPreviewSnapshot().parties.find((p) => p.id === payload.partyId);
+  if (payload.relationship === 'Supplier') {
+    const supplierId = party?.sourceIds?.Supplier || payload.partyId;
+    return refundSherErpSupplierAdvance({
+      supplierId,
+      payments: payload.payments,
+      date: payload.date,
+      note: payload.note,
+      operationId: payload.operationId,
+    }) as Promise<SherErpApiResult<Record<string, unknown>>>;
+  }
+  const customerId = party?.sourceIds?.Customer || payload.partyId;
+  return refundSherErpCustomerAdvance({
+    customerId,
+    payments: payload.payments,
+    date: payload.date,
+    note: payload.note,
+    operationId: payload.operationId,
+    confirmCashOverdraft: payload.confirmCashOverdraft,
+  }) as Promise<SherErpApiResult<Record<string, unknown>>>;
 }
 
 /** S35: Non-transactional pre-print Courier / Booking Memo / Delivery Address / Invoice Note update. */
@@ -4941,33 +5090,177 @@ function buildExpenseApiBody(expense: Expense, reason = ''): Record<string, unkn
 }
 
 /**
+ * Wave 2 Lane 2: Server-First unified Expense Voucher create (single or multi-line `EXP-`,
+ * optional blank/free-text Payee, per-line Due & opt-in per-line/common multi-leg `payments[]`).
+ * Inserts ZERO ghost rows on error and triggers coalesced cross-screen refresh on success.
+ */
+export async function persistSherErpExpense(
+  input: ExpenseVoucherInput,
+): Promise<SherErpApiResult<{ expenseId?: string; id?: string; paid?: number; due?: number }>> {
+  const liveAccounts = getMoneyAccountsSnapshot().accounts;
+  const body = buildUnifiedExpenseVoucherPayload(input, liveAccounts);
+  const res = await sendOwnerJsonRequest<{ expenseId?: string; id?: string; paid?: number; due?: number }>(
+    '/api/owner/expenses',
+    body,
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/** Wave 2 Lane 2: Server-First multi-leg `Pay Due` settlement (`POST /api/owner/expenses/pay-due`). */
+export async function persistSherErpExpensePayDue(payload: {
+  expenseId: string;
+  payments: readonly MultiLegPaymentInput[];
+  date?: string;
+  notes?: string;
+  operationId?: string;
+  confirmCashOverdraft?: boolean;
+}): Promise<SherErpApiResult<{ expenseId?: string; settlementId?: string; paid?: number; due?: number }>> {
+  const liveAccounts = getMoneyAccountsSnapshot().accounts;
+  const normalizedPayments = normalizeMultiLegPaymentPayload(payload.payments, liveAccounts);
+  const res = await sendOwnerJsonRequest<{ expenseId?: string; settlementId?: string; paid?: number; due?: number }>(
+    '/api/owner/expenses/pay-due',
+    {
+      operationId: payload.operationId || crypto.randomUUID(),
+      expenseId: payload.expenseId,
+      payments: normalizedPayments,
+      ...(payload.date ? { date: payload.date } : {}),
+      ...(payload.notes !== undefined ? { notes: payload.notes } : {}),
+      ...(payload.confirmCashOverdraft ? { confirmCashOverdraft: true } : {}),
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/** Wave 2 Lane 2: Server-First individual `Pay Due` void (`POST /api/owner/expenses/pay-due/void`). */
+export async function voidSherErpExpensePayDue(payload: {
+  expenseId: string;
+  settlementId: string;
+  reason?: string;
+}): Promise<SherErpApiResult<{ expenseId?: string; settlementId?: string; paid?: number; due?: number }>> {
+  const res = await sendOwnerJsonRequest<{ expenseId?: string; settlementId?: string; paid?: number; due?: number }>(
+    '/api/owner/expenses/pay-due/void',
+    {
+      expenseId: payload.expenseId,
+      settlementId: payload.settlementId,
+      reason: payload.reason || 'Void expense due payment',
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/** Wave 2 Lane 2: Server-First multi-leg Sales Return (`POST /api/owner/returns/batch`). */
+export async function persistSherErpSalesReturn(payload: {
+  invoiceId?: string;
+  invoices?: readonly unknown[];
+  customerId?: string;
+  date?: string;
+  settlementMode?: 'standard' | 'due_first';
+  refundMethod?: string;
+  bankAccountId?: string;
+  items?: readonly unknown[];
+  payments?: readonly MultiLegPaymentInput[];
+  reason?: string;
+  operationId?: string;
+  isFullReturn?: boolean;
+  skipDeliveryDeduction?: boolean;
+  confirmCashOverdraft?: boolean;
+}): Promise<SherErpApiResult<{ batchId?: string; totalAmount?: number; dueReduced?: number; excessRefund?: number }>> {
+  const liveAccounts = getMoneyAccountsSnapshot().accounts;
+  const normalizedPayments = Array.isArray(payload.payments) && payload.payments.length > 0
+    ? normalizeMultiLegPaymentPayload(payload.payments, liveAccounts)
+    : undefined;
+  const res = await sendOwnerJsonRequest<{ batchId?: string; totalAmount?: number; dueReduced?: number; excessRefund?: number }>(
+    '/api/owner/returns/batch',
+    {
+      operationId: payload.operationId || crypto.randomUUID(),
+      ...payload,
+      ...(normalizedPayments ? { payments: normalizedPayments } : {}),
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/** Wave 2 Lane 2: Server-First multi-leg Purchase Return (`POST /api/owner/purchase-returns`). */
+export async function persistSherErpPurchaseReturn(payload: {
+  purchaseId: string;
+  date?: string;
+  refundMethod?: string;
+  bankAccountId?: string;
+  items: readonly unknown[];
+  payments?: readonly MultiLegPaymentInput[];
+  reason?: string;
+  notes?: string;
+  operationId?: string;
+  supplierReimbursesLandedCost?: boolean;
+  landedCostRefundMethod?: string;
+  landedCostBankAccountId?: string;
+}): Promise<SherErpApiResult<{ returnId?: string; totalAmount?: number; dueReduced?: number; excessRefund?: number }>> {
+  const liveAccounts = getMoneyAccountsSnapshot().accounts;
+  const normalizedPayments = Array.isArray(payload.payments) && payload.payments.length > 0
+    ? normalizeMultiLegPaymentPayload(payload.payments, liveAccounts)
+    : undefined;
+  const res = await sendOwnerJsonRequest<{ returnId?: string; totalAmount?: number; dueReduced?: number; excessRefund?: number }>(
+    '/api/owner/purchase-returns',
+    {
+      operationId: payload.operationId || crypto.randomUUID(),
+      ...payload,
+      ...(normalizedPayments ? { payments: normalizedPayments } : {}),
+    },
+  );
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'purchases', 'parties', 'dashboard']);
+  }
+  return res;
+}
+
+/**
  * Server-First Expense Create: awaits D1 confirmation before returning so the UI
  * never displays a ghost row when the server rejects (e.g. 409 insufficient drawer).
  */
 export async function persistSherErpExpenseCreate(
   expense: Expense,
-): Promise<SherErpApiResult<{ expenseId?: string; id?: string }>> {
+): Promise<SherErpApiResult<{ expenseId?: string; id?: string; paid?: number; due?: number }>> {
   const body = buildExpenseApiBody(expense);
-  const res = await sendOwnerJsonRequest<{ expenseId?: string; id?: string }>('/api/owner/expenses', {
+  const res = await sendOwnerJsonRequest<{ expenseId?: string; id?: string; paid?: number; due?: number }>('/api/owner/expenses', {
+    operationId: crypto.randomUUID(),
     expenseId: expense.id,
     ...body,
   });
-  if (res.ok && body.paymentMethod === 'Cash') {
-    const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
-    if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance - (Number(expense.amount) || 0)) * 100) / 100;
+  if (res.ok) {
+    if (body.paymentMethod === 'Cash') {
+      const cashAcc = financeAccounts.find(a => a.id === 'CASH_DRAWER' || a.id === 'acc-cash');
+      if (cashAcc) cashAcc.balance = Math.round((cashAcc.balance - (Number(expense.paid ?? expense.amount) || 0)) * 100) / 100;
+    }
+    await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
   }
   return res;
 }
 
 /** Server-First Expense Update: awaits D1 confirmation before mutating local store. */
-export function persistSherErpExpenseUpdate(
+export async function persistSherErpExpenseUpdate(
   expense: Expense,
   reason = '',
-): Promise<SherErpApiResult<{ expenseId?: string }>> {
-  return sendOwnerJsonRequest('/api/owner/expenses/update', {
+): Promise<SherErpApiResult<{ expenseId?: string; paid?: number; due?: number }>> {
+  const res = await sendOwnerJsonRequest<{ expenseId?: string; paid?: number; due?: number }>('/api/owner/expenses/update', {
     expenseId: expense.id,
     payload: buildExpenseApiBody(expense, reason),
   });
+  if (res.ok) {
+    await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+  }
+  return res;
 }
 
 /** Server-First Purchase V2 Create: awaits D1 confirmation and returns authoritative PUR-V2 ID. */
@@ -5193,18 +5486,19 @@ export function persistSherErpPartyOpening(payload: {
   });
 }
 
-/** Server-First Party Create (+ optional openings): awaits D1 party creation and each opening POST. */
+/** Server-First Party Create (+ optional openings or confirmed duplicate-phone role attach). */
 export async function persistSherErpPartyCreate(
-  party: { name: string; nameBn?: string; phone: string; area: string; roles: PartyRole[] },
+  party: { name: string; nameBn?: string; phone: string; area: string; roles: PartyRole[]; confirmAttachToPartyId?: string },
   openings: ReadonlyArray<{ relationship: PartyRole; side?: unknown; direction?: unknown; amount: number; date: string; note?: string }> = [],
-): Promise<SherErpApiResult<{ partyId?: string }>> {
-  const res = await sendOwnerJsonRequest<{ partyId?: string; id?: string }>('/api/owner/parties', {
+): Promise<SherErpApiResult<{ partyId?: string; attached?: boolean; existingPartyId?: string; displayName?: string; roles?: string[] }>> {
+  const res = await sendOwnerJsonRequest<{ partyId?: string; id?: string; attached?: boolean; existingPartyId?: string; displayName?: string; roles?: string[] }>('/api/owner/parties', {
     operationId: crypto.randomUUID(),
     displayName: party.name,
     nameBn: party.nameBn || '',
     phone: party.phone,
     address: party.area,
     roles: party.roles,
+    ...(party.confirmAttachToPartyId ? { confirmAttachToPartyId: party.confirmAttachToPartyId } : {}),
   });
   if (!res.ok) return res;
   const partyId = asString(res.data?.partyId ?? res.data?.id);
@@ -5222,7 +5516,8 @@ export async function persistSherErpPartyCreate(
       };
     }
   }
-  return { ok: true, status: res.status, data: { partyId } };
+  await invalidateSherErpDomains(['parties', 'dashboard']);
+  return { ok: true, status: res.status, data: { partyId, ...(res.data?.attached ? { attached: true } : {}) } };
 }
 
 /** Server-First Party Update (+ optional openings): awaits D1 update and each opening POST. */
@@ -5304,20 +5599,29 @@ export function fetchSherErpDeletedRecords(moduleKey = ''): Promise<SherErpApiRe
     : sendOwnerGetJsonRequest('/api/owner/delete-engine/deleted');
 }
 
-export function deleteSherErpRecordByModule(payload: {
+export async function deleteSherErpRecordByModule(payload: {
   moduleKey: string;
   recordId: string;
   reason?: string;
   clearStock?: boolean;
 }): Promise<SherErpApiResult<{ deleteId?: string; recordId?: string; purchaseId?: string; moduleKey?: string; deleted?: boolean }>> {
   if (payload.moduleKey === 'purchase') {
-    return deleteSherErpPurchaseV2(payload.recordId, payload.reason || '');
+    const res = await deleteSherErpPurchaseV2(payload.recordId, payload.reason || '');
+    if (res.ok) await invalidateSherErpDomains(['bank', 'cash', 'purchases', 'parties', 'dashboard']);
+    return res;
   }
-  return sendOwnerJsonRequest(`/api/owner/delete-engine/${encodeURIComponent(payload.moduleKey)}`, {
-    recordId: payload.recordId,
-    reason: payload.reason || '',
-    clearStock: payload.clearStock === true,
-  });
+  const res = await sendOwnerJsonRequest<{ deleteId?: string; recordId?: string; purchaseId?: string; moduleKey?: string; deleted?: boolean }>(
+    `/api/owner/delete-engine/${encodeURIComponent(payload.moduleKey)}`,
+    {
+      recordId: payload.recordId,
+      reason: payload.reason || '',
+      clearStock: payload.clearStock === true,
+    },
+  );
+  if (res.ok && payload.moduleKey === 'expense') {
+    await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+  }
+  return res;
 }
 
 export function deleteSherErpDaybookRecord(payload: {
@@ -5733,30 +6037,249 @@ function syncMoneyStoreFromFinancePreview(): void {
   });
 }
 
+function mergeDomainRowsByKey(
+  primary: unknown[],
+  secondary: unknown[],
+  ...keys: string[]
+): unknown[] {
+  const seen = new Set<string>();
+  const out: unknown[] = [];
+  for (const item of [...primary, ...secondary]) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    let id = '';
+    for (const k of keys) {
+      const val = asString(rec[k]);
+      if (val) {
+        id = val;
+        break;
+      }
+    }
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    out.push(item);
+  }
+  return out;
+}
+
+function extractCashBalanceFromSession(cs: Record<string, unknown> | null): number | null {
+  if (!cs) return null;
+  if (cs.expectedClosingPaisa !== undefined) {
+    const val = num(cs.expectedClosingPaisa, NaN);
+    return Number.isFinite(val) ? val / 100 : null;
+  }
+  if (cs.expectedCash !== undefined) {
+    const val = num(cs.expectedCash, NaN);
+    return Number.isFinite(val) ? val : null;
+  }
+  if (cs.expectedClosing !== undefined) {
+    const val = num(cs.expectedClosing, NaN);
+    return Number.isFinite(val) ? val : null;
+  }
+  return null;
+}
+
 let bankDomainRefresherRegistered = false;
 function ensureBankDomainRefresherRegistered(): void {
   if (bankDomainRefresherRegistered) return;
   bankDomainRefresherRegistered = true;
   registerSherErpDomainRefresher(async (domains: readonly SherErpInvalidationDomain[]) => {
-    const needBank = domains.includes('bank');
-    const needCash = domains.includes('cash');
-    if (needBank && activeIsOnline()) {
-      const bankRes = await sendOwnerJsonRequest<unknown[] | { accounts?: unknown[] }>('/api/owner/bank/accounts', {}, 'GET');
+    if (!liveModeActive || !activeIsOnline()) return;
+    const domainSet = new Set(domains);
+    const needBank = domainSet.has('bank');
+    const needCash = domainSet.has('cash');
+    const needSales = domainSet.has('sales');
+    const needPurchases = domainSet.has('purchases');
+    const needExpenses = domainSet.has('expenses');
+    const needParties = domainSet.has('parties');
+    const needDashboard = domainSet.has('dashboard');
+
+    const [
+      bankRes,
+      cashRes,
+      dashRes,
+      v2SalesRes,
+      legacySalesRes,
+      salesReturnsRes,
+      v2PurchasesRes,
+      legacyPurchasesRes,
+      purchaseReturnsRes,
+      expLedgerRes,
+      partiesRes,
+    ] = await Promise.all([
+      needBank
+        ? sendOwnerGetJsonRequest<unknown[] | { accounts?: unknown[] }>('/api/owner/bank/accounts')
+        : Promise.resolve(null),
+      needCash
+        ? sendOwnerGetJsonRequest<Record<string, unknown>>('/api/owner/cash-session')
+        : Promise.resolve(null),
+      needDashboard
+        ? sendOwnerGetJsonRequest<Record<string, unknown>>('/api/owner/dashboard')
+        : Promise.resolve(null),
+      needSales
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/v2/sales')
+        : Promise.resolve(null),
+      needSales
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/sales')
+        : Promise.resolve(null),
+      needSales
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/returns/history')
+        : Promise.resolve(null),
+      needPurchases
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/v2/purchases')
+        : Promise.resolve(null),
+      needPurchases
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/purchases')
+        : Promise.resolve(null),
+      needPurchases
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/purchase-returns')
+        : Promise.resolve(null),
+      needExpenses
+        ? sendOwnerJsonRequest<Record<string, unknown>>('/api/owner/expenses/ledger', {
+            status: 'All',
+            limit: 200,
+          })
+        : Promise.resolve(null),
+      needParties
+        ? sendOwnerGetJsonRequest<unknown>('/api/owner/parties')
+        : Promise.resolve(null),
+    ]);
+
+    const nextBundle: RawBundle | null = lastHydratedBundle ? { ...lastHydratedBundle } : null;
+    let didUpdate = false;
+
+    // 1. Bank domain
+    let refreshedBankList: unknown[] | null = null;
+    if (bankRes?.ok) {
       const rawList = Array.isArray(bankRes.data)
         ? bankRes.data
         : bankRes.data && typeof bankRes.data === 'object' && Array.isArray((bankRes.data as { accounts?: unknown[] }).accounts)
           ? (bankRes.data as { accounts: unknown[] }).accounts
           : null;
-      if (bankRes.ok && rawList) {
-        const currentCash = getMoneyAccountsSnapshot().accounts.find((a) => a.id === CASH_DRAWER_ID)?.balance ?? 0;
+      if (rawList) {
+        refreshedBankList = rawList;
+        if (nextBundle) {
+          nextBundle.bankAccounts = rawList;
+          didUpdate = true;
+        }
+      }
+    }
+
+    // 2. Dashboard domain
+    let refreshedDashCash: number | null = null;
+    if (dashRes?.ok) {
+      const dashObj = asRecord(dashRes.data);
+      if (dashObj) {
+        if (dashObj.cashBalance !== undefined) {
+          const val = num(dashObj.cashBalance, NaN);
+          if (Number.isFinite(val)) refreshedDashCash = val;
+        }
+        if (nextBundle) {
+          nextBundle.dashboard = { ...nextBundle.dashboard, ...dashObj };
+          didUpdate = true;
+        }
+      }
+    }
+
+    // 3. Cash domain (updates CashSessionContext + CASH_DRAWER balance live without reload)
+    let refreshedSessionCash: number | null = null;
+    if (cashRes?.ok) {
+      const csObj = asRecord(cashRes.data);
+      if (csObj) {
+        refreshedSessionCash = extractCashBalanceFromSession(csObj);
+        if (nextBundle) {
+          nextBundle.cashSession = csObj;
+          if (refreshedSessionCash !== null && refreshedDashCash === null) {
+            nextBundle.dashboard = { ...nextBundle.dashboard, cashBalance: refreshedSessionCash };
+          }
+          didUpdate = true;
+        }
+      }
+    }
+
+    // 4. Sales & Sales Returns domain
+    if (needSales) {
+      if (v2SalesRes?.ok || legacySalesRes?.ok) {
+        const mergedSales = mergeDomainRowsByKey(
+          v2SalesRes?.ok ? extractArray(v2SalesRes.data, 'sales', 'invoices') : [],
+          legacySalesRes?.ok ? extractArray(legacySalesRes.data, 'sales', 'invoices') : [],
+          'invoiceId',
+          'invoice_id',
+          'invoice',
+          'id',
+        );
+        if (nextBundle) {
+          nextBundle.sales = mergedSales;
+          didUpdate = true;
+        }
+      }
+      if (salesReturnsRes?.ok && nextBundle) {
+        nextBundle.returns = extractArray(salesReturnsRes.data, 'returns');
+        didUpdate = true;
+      }
+    }
+
+    // 5. Purchases & Purchase Returns domain
+    if (needPurchases) {
+      if (v2PurchasesRes?.ok || legacyPurchasesRes?.ok) {
+        const mergedPurchases = mergeDomainRowsByKey(
+          v2PurchasesRes?.ok ? extractArray(v2PurchasesRes.data, 'purchases') : [],
+          legacyPurchasesRes?.ok ? extractArray(legacyPurchasesRes.data, 'purchases') : [],
+          'purchaseId',
+          'purchase_id',
+          'id',
+        );
+        if (nextBundle) {
+          nextBundle.purchases = mergedPurchases;
+          didUpdate = true;
+        }
+      }
+      if (purchaseReturnsRes?.ok && nextBundle) {
+        nextBundle.purchaseReturns = extractArray(purchaseReturnsRes.data, 'returns', 'purchaseReturns');
+        didUpdate = true;
+      }
+    }
+
+    // 6. Expenses domain
+    if (needExpenses && expLedgerRes?.ok && nextBundle) {
+      const expObj = asRecord(expLedgerRes.data) ?? {};
+      const expRows = extractArray(expLedgerRes.data, 'expenses', 'rows', 'items');
+      nextBundle.expenses = {
+        ...nextBundle.expenses,
+        ...expObj,
+        expenses: expRows,
+      };
+      didUpdate = true;
+    }
+
+    // 7. Parties domain
+    if (needParties && partiesRes?.ok && nextBundle) {
+      nextBundle.parties = extractArray(partiesRes.data, 'parties');
+      didUpdate = true;
+    }
+
+    if (nextBundle && didUpdate) {
+      applyLiveBundle(nextBundle, lastHydratedBusiness, lastHydratedOwner, {
+        preserveSessionSources: true,
+      });
+    } else if (!nextBundle) {
+      const resolvedCash = refreshedDashCash ?? refreshedSessionCash;
+      if (refreshedBankList) {
+        const currentCash =
+          resolvedCash ??
+          (getMoneyAccountsSnapshot().accounts.find((a) => a.id === CASH_DRAWER_ID)?.balance ?? 0);
         hydrateMoneyAccounts({
           mode: liveModeActive ? 'shererp' : 'preview',
-          rawBankAccounts: rawList,
+          rawBankAccounts: refreshedBankList,
           cashDrawerBalance: currentCash,
         });
         syncFinanceAccountsFromMoneyStore();
+      } else if (resolvedCash !== null) {
+        updateCashDrawerBalance(resolvedCash);
+        syncFinanceAccountsFromMoneyStore();
       }
     }
+
     if (needCash && activeIsOnline()) {
       await fetchSherErpCashReconciliationRows().catch(() => undefined);
     }
