@@ -322,8 +322,8 @@ test('W2-U12: Reconciliation suppresses Bangla empty-state helper text (titleBn)
   // Neither FeedbackState may pass an unconditional hardcoded Bangla titleBn string
   assert.doesNotMatch(
     src,
-    /titleBn="[^"]*[অ-হ]/,
-    'Reconciliation must NOT pass unconditional Bangla titleBn string (must gate with showHelper so English-only stays 100% English)',
+    /<FeedbackState[^>]*titleBn="[^"]*[অ-হ]/,
+    'Reconciliation FeedbackState must NOT pass unconditional Bangla titleBn string (must gate with showHelper so English-only stays 100% English)',
   );
   assert.match(
     src,

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { isSherErpLiveModeActive, persistSherErpQuickOwnerCashIn } from '../../integration/shererp-live-store.ts';
 import { useMoneyAccounts } from '../common/MoneyAccountPicker';
 import {
@@ -12,6 +13,11 @@ import {
   resolveMoneyAccountById,
   type MoneyPaymentMethod,
 } from '../../data/moneyAccountsStore';
+import {
+  filterPaymentMethodsBySettings,
+  resolveDefaultAccountForMethod,
+  type ExpenseVoucherInput,
+} from '../../utils/wave2WorkflowHelpers';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../Dialog';
 import { Button } from '../Button';
@@ -40,8 +46,23 @@ type BillDialogProps = {
   nextRef: string;
   onSavePurchase: (p: Purchase) => void | Promise<void>;
   onSaveExpense: (e: Expense) => void | Promise<void>;
+  /** Optional Wave 2 Server-First multi-line EXP- voucher submit callback. */
+  onSaveExpenseVoucher?: (voucher: ExpenseVoucherInput) => void | Promise<void>;
   expense?: Expense | null;
   onSaveCorrection?: (e: Expense, reason: string) => void | Promise<void>;
+};
+
+type ExpenseLineDraft = {
+  id: string;
+  category: string;
+  payee: string;
+  note: string;
+  amount: string;
+  /** Blank = 100% paid; numeric value < amount marks this line as partial/Due. */
+  paid: string;
+  /** Hidden by default; toggled via opt-in `+ Payment` button. */
+  showLinePayment: boolean;
+  payments: PaymentRow[];
 };
 
 type PurchaseLine = {
@@ -136,8 +157,38 @@ function newLine(seedIndex = 1): PurchaseLine {
   };
 }
 
-export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, onSaveExpense, expense, onSaveCorrection }: BillDialogProps) {
+function newExpenseLine(defaultCategory: string, seedIndex = 0, overrides: Partial<ExpenseLineDraft> = {}): ExpenseLineDraft {
+  return {
+    id: `exp-line-${Date.now()}-${seedIndex}`,
+    category: defaultCategory,
+    payee: '',
+    note: '',
+    amount: '',
+    paid: '',
+    showLinePayment: false,
+    payments: [newPaymentRow(seedIndex)],
+    ...overrides,
+  };
+}
+
+function expenseLineAmount(line: ExpenseLineDraft): number {
+  const v = parseFloat(line.amount);
+  return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0;
+}
+
+function expenseLinePaidTarget(line: ExpenseLineDraft): number {
+  const amt = expenseLineAmount(line);
+  if (amt <= 0) return 0;
+  if (line.paid.trim() === '') return amt;
+  const p = parseFloat(line.paid);
+  if (!Number.isFinite(p) || p < 0) return 0;
+  return Math.min(amt, Math.round(p * 100) / 100);
+}
+
+export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, onSaveExpense, onSaveExpenseVoucher, expense, onSaveCorrection }: BillDialogProps) {
   const {text,word,showHelper}=useUiCopy();
+  const { state: settingsState } = useTenantSettings();
+  const moneySettings = settingsState.sections.money;
   const liveMode = isSherErpLiveModeActive();
   const moneySnap = useMoneyAccounts();
   const methodAvailability = useMemo(
@@ -147,13 +198,18 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   const today = businessToday();
   const [partyOptions, setPartyOptions] = useState<Party[]>(() => availableParties().filter((item) => item.roles.some((role) => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor')));
   const [party, setParty] = useState(() => {
-    const initialList = availableParties().filter((item) => item.roles.some((role) => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor'));
+    if (mode === 'expense') return '';
+    const initialList = availableParties().filter((item) => item.roles.some((role) => role === 'Supplier' || role === 'Vendor'));
     return initialList[0]?.name ?? '';
   });
   const [categoryOptions, setCategoryOptions] = useState(availableExpenseCategories);
   const [category, setCategory] = useState(() => {
     const cats = availableExpenseCategories();
     return cats[2] ?? cats[0] ?? expenseCategories[0] ?? '';
+  });
+  const [expenseLines, setExpenseLines] = useState<ExpenseLineDraft[]>(() => {
+    const cats = availableExpenseCategories();
+    return [newExpenseLine(cats[2] ?? cats[0] ?? expenseCategories[0] ?? '', 0)];
   });
   const [date, setDate] = useState(today);
   const [backdateReason, setBackdateReason] = useState('');
@@ -175,19 +231,29 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
     triggerSuccess: triggerSaveSuccess,
     triggerError: triggerSaveError,
   } = useActionFeedback();
-  useEffect(() => { setReview(false); }, [amount, paymentRows, party, category, date, description, notes, photos, correctionReason]);
+  useEffect(() => { setReview(false); }, [amount, expenseLines, paymentRows, party, category, date, description, notes, photos, correctionReason]);
   // Initialize source values before the correction dialog becomes visible.
   useLayoutEffect(() => {
     if (!open) return;
     resetSaveFeedback();
     const options = availableParties().filter(item => item.status !== 'Inactive' && item.roles.some(role => mode === 'purchase' ? role === 'Supplier' || role === 'Vendor' : role === 'Payee' || role === 'Vendor'));
     const categories = availableExpenseCategories();
+    const defaultCat = expense?.category ?? categories[0] ?? '';
     setPartyOptions(options); setCategoryOptions(categories); setError(''); setCorrectionReason('');
     setDate(expense ? expenseDateIso(expense.date) : businessToday()); setBackdateReason('');
-    setParty(expense?.payee ?? options[0]?.name ?? '');
-    setCategory(expense?.category ?? categories[0] ?? '');
+    setParty(mode === 'purchase' ? (options[0]?.name ?? '') : (expense?.payee ?? ''));
+    setCategory(defaultCat);
     setDescription(expense?.note ?? ''); setReferenceNo(''); setNotes('');
     setAmount(expense ? String(expense.amount) : ''); setPhotos(expense?.receipt ? [expense.receipt] : []);
+    setExpenseLines([
+      newExpenseLine(defaultCat, 0, {
+        payee: expense?.payee ?? '',
+        note: expense?.note ?? '',
+        amount: expense ? String(expense.amount) : '',
+        paid: expense && expense.paid < expense.amount ? String(expense.paid) : '',
+        showLinePayment: false,
+      }),
+    ]);
     const payments = expense?.payments?.length ? expense.payments : expense && expense.paid > 0 ? [{ id: 'legacy-' + expense.id, method: expense.method, amount: expense.paid, account: '' }] : [];
     setPaymentRows(payments.length ? payments.map(row => ({ id: row.id, method: row.method as StandardPaymentMethod, amount: String(row.amount), account: row.account ?? '', accountId:'accountId' in row?row.accountId:undefined })) : [newPaymentRow()]);
   }, [open, expense, mode]);
@@ -195,11 +261,63 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   const isBackdated = date < today && !expense;
   const list = partyOptions;
   const purchaseTotal = useMemo(() => lines.reduce((sum, line) => sum + lineTotal(line), 0), [lines]);
-  const totalNum = mode === 'purchase' ? purchaseTotal : parseFloat(amount) || 0;
-  const paymentTotal = paymentRows.reduce((sum, row) => sum + Math.round((Number(row.amount) || 0) * 100), 0) / 100;
+  const expenseLinesTotal = useMemo(
+    () => Math.round(expenseLines.reduce((sum, line) => sum + expenseLineAmount(line), 0) * 100) / 100,
+    [expenseLines],
+  );
+  const expenseExpectedPaid = useMemo(
+    () => Math.round(expenseLines.reduce((sum, line) => sum + expenseLinePaidTarget(line), 0) * 100) / 100,
+    [expenseLines],
+  );
+  const perLineOverrideTotal = useMemo(
+    () =>
+      expenseLines.reduce((sum, line) => {
+        if (!line.showLinePayment) return sum;
+        return sum + line.payments.reduce((s, r) => s + Math.round((Number(r.amount) || 0) * 100), 0);
+      }, 0) / 100,
+    [expenseLines],
+  );
+  const totalNum = mode === 'purchase' ? purchaseTotal : expenseLinesTotal;
+  const commonPaymentTotal = paymentRows.reduce((sum, row) => sum + Math.round((Number(row.amount) || 0) * 100), 0) / 100;
+  const paymentTotal = mode === 'expense'
+    ? Math.round((commonPaymentTotal + perLineOverrideTotal) * 100) / 100
+    : commonPaymentTotal;
   const paidNum = Math.min(paymentTotal, totalNum);
-  const due = Math.max(totalNum - paidNum, 0);
-  const overpaid = Math.max(paymentTotal - totalNum, 0);
+  const due = Math.max(Math.round((totalNum - paidNum) * 100) / 100, 0);
+  const overpaid = Math.max(Math.round((paymentTotal - totalNum) * 100) / 100, 0);
+
+  const visibleMethodsForRow = (rowMethod: StandardPaymentMethod): StandardPaymentMethod[] => {
+    const base: StandardPaymentMethod[] = [
+      ...methods,
+      ...(expense?.payments?.some((p) => p.method === 'Mobile Banking') ? (['Mobile Banking'] as StandardPaymentMethod[]) : []),
+    ];
+    const historical = [
+      ...(expense?.payments?.map((p) => p.method) ?? []),
+      ...(expense?.method ? [expense.method] : []),
+      rowMethod,
+    ];
+    return filterPaymentMethodsBySettings(base, moneySettings.enabledPaymentMethods, historical);
+  };
+
+  const resolvePreferredAccount = (method: StandardPaymentMethod) => {
+    if (!liveMode) {
+      return {
+        name: accountsByMethod[method][0] ?? '',
+        id: method === 'Cash' ? CASH_DRAWER_ID : undefined,
+      };
+    }
+    const preferredId = resolveDefaultAccountForMethod(method as MoneyPaymentMethod, moneySnap.accounts, {
+      defaultBankId: moneySettings.defaultBank,
+      defaultMobileId: moneySettings.defaultMobile,
+    });
+    const matched = preferredId
+      ? moneySnap.accounts.find((a) => a.id === preferredId)
+      : filterMoneyAccountsForMethod(moneySnap.accounts, method as MoneyPaymentMethod)[0];
+    return {
+      name: matched?.name ?? '',
+      id: matched?.id,
+    };
+  };
 
   const updatePayment = (id: string, patch: Partial<PaymentRow>) => {
     setPaymentRows((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
@@ -228,18 +346,67 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   const paymentAccountOptions=(row:PaymentRow)=>paymentAccountEntries(row).map((entry) => entry.value);
 
   const changePaymentMethod = (id: string, method: StandardPaymentMethod) => {
-    const first = liveMode
-      ? filterMoneyAccountsForMethod(moneySnap.accounts, method as MoneyPaymentMethod)[0]
-      : undefined;
+    const preferred = resolvePreferredAccount(method);
     setPaymentRows((rows) => rows.map((row) => row.id === id ? {
       ...row,
       method,
-      account: liveMode ? (first?.name ?? '') : (accountsByMethod[method][0] ?? ''),
-      accountId: liveMode ? first?.id : undefined,
+      account: preferred.name,
+      accountId: preferred.id,
     } : row));
   };
 
-  const paymentSplits: PaymentSplit[] = paymentRows
+  const updateExpenseLine = (id: string, patch: Partial<ExpenseLineDraft>) => {
+    setExpenseLines((current) =>
+      current.map((line, idx) => {
+        if (line.id !== id) return line;
+        const next = { ...line, ...patch };
+        if (idx === 0) {
+          if (patch.category !== undefined) setCategory(patch.category);
+          if (patch.amount !== undefined) setAmount(patch.amount);
+          if (patch.note !== undefined) setDescription(patch.note);
+        }
+        return next;
+      }),
+    );
+  };
+
+  const changeExpenseLinePaymentMethod = (lineId: string, rowId: string, method: StandardPaymentMethod) => {
+    const preferred = resolvePreferredAccount(method);
+    setExpenseLines((current) =>
+      current.map((line) =>
+        line.id !== lineId
+          ? line
+          : {
+              ...line,
+              payments: line.payments.map((row) =>
+                row.id === rowId
+                  ? { ...row, method, account: preferred.name, accountId: preferred.id }
+                  : row,
+              ),
+            },
+      ),
+    );
+  };
+
+  const updateExpenseLinePayment = (lineId: string, rowId: string, patch: Partial<PaymentRow>) => {
+    setExpenseLines((current) =>
+      current.map((line) =>
+        line.id !== lineId
+          ? line
+          : {
+              ...line,
+              payments: line.payments.map((row) => (row.id === rowId ? { ...row, ...patch } : row)),
+            },
+      ),
+    );
+  };
+
+  const paymentSplits: PaymentSplit[] = [
+    ...paymentRows,
+    ...(mode === 'expense'
+      ? expenseLines.flatMap((line) => (line.showLinePayment ? line.payments : []))
+      : []),
+  ]
     .filter((row) => (parseFloat(row.amount) || 0) > 0)
     .map((row) => ({
       id: row.id,
@@ -283,6 +450,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
     setReferenceNo('');
     setNotes('');
     setAmount('');
+    setExpenseLines([newExpenseLine(categoryOptions[0] ?? expenseCategories[0] ?? '', 0)]);
     setPaymentRows([newPaymentRow()]);
     setPhotos([]);
     setLines([newLine()]);
@@ -292,14 +460,32 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
   const save = () => {
     try {
       validateBusinessDate(date);
-      if (mode === 'expense') toPaisa(Number(amount), 'Expense amount');
-      toPaisa(totalNum, 'Amount');
-      for (const row of paymentRows) {
+      toPaisa(totalNum, mode === 'expense' ? 'Expense amount' : 'Amount');
+      const allActivePayRows = [
+        ...paymentRows,
+        ...(mode === 'expense'
+          ? expenseLines.flatMap((l) => (l.showLinePayment ? l.payments : []))
+          : []),
+      ];
+      for (const row of allActivePayRows) {
         if (!row.amount.trim()) continue;
         toPaisa(Number(row.amount), 'Payment');
         if (Number(row.amount) > 0 && !paymentAccountOptions(row).includes(row.account)) throw new Error(text('Choose a valid payment account.','সঠিক পেমেন্টের হিসাব বাছুন।'));
       }
-      if (!party.trim() || !category.trim()) throw new Error(text('Choose a payee and category.','প্রাপক ও খরচের ধরন বাছুন।'));
+      if (mode === 'purchase') {
+        if (!party.trim()) throw new Error(text('Choose a supplier.','সরবরাহকারী বাছুন।'));
+      } else {
+        for (const line of expenseLines) {
+          if (!line.category.trim()) throw new Error(text('Choose an expense category for every line.','প্রতিটি লাইনের জন্য খরচের ধরন বাছুন।'));
+          toPaisa(Number(line.amount), 'Expense amount');
+          if (line.paid.trim() !== '') {
+            const pVal = Number(line.paid);
+            if (!Number.isFinite(pVal) || pVal < 0 || pVal > Number(line.amount)) {
+              throw new Error(text('Line paid amount cannot exceed line amount.','লাইনের পরিশোধিত টাকা খরচের চেয়ে বেশি হতে পারবে না।'));
+            }
+          }
+        }
+      }
       if (expense && !correctionReason.trim()) throw new Error(text('Enter a reason for the correction.','সংশোধনের কারণ লিখুন।'));
     } catch (e) { setError(e instanceof Error ? e.message : text('Review the entered amounts.','টাকার পরিমাণগুলো আবার দেখুন।')); return; }
     if (!totalNum) {
@@ -317,7 +503,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
 
     if (mode === 'expense' && !review) {setError('');setReview(true);return;}
     const selectedParty = list.find((item) => item.name === party);
-    if (!selectedParty && !expense) { setError(text('Choose an active payee or supplier.','চালু প্রাপক বা সরবরাহকারী বাছুন।')); return; }
+    if (mode === 'purchase' && !selectedParty) { setError(text('Choose an active supplier.','চালু সরবরাহকারী বাছুন।')); return; }
     if (mode === 'purchase') {
       const existingSerials = [
         ...stockLots.flatMap((lot) => lot.serials ?? []),
@@ -390,15 +576,27 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
       }
       triggerSaveSuccess();
     } else {
-      const combinedNote = [description, referenceNo ? `Ref: ${referenceNo}` : '', notes].filter(Boolean).join(' · ');
+      const firstLine = expenseLines[0];
+      const primaryCategory = firstLine?.category || category;
+      const primaryPayee = (firstLine?.payee || party || '').trim();
+      const matchedPrimaryPayee = primaryPayee
+        ? list.find((item) => item.name === primaryPayee)
+        : undefined;
+      const combinedNote = [
+        expenseLines.length > 1
+          ? expenseLines.map((l) => `${l.category}: ${taka(expenseLineAmount(l))}${l.note ? ` (${l.note})` : ''}`).join('; ')
+          : (firstLine?.note || description),
+        referenceNo ? `Ref: ${referenceNo}` : '',
+        notes,
+      ].filter(Boolean).join(' · ');
       const saved: Expense = {
         ...expense,
         id: expense?.id ?? `e${Date.now()}`,
         ref: expense?.ref ?? nextRef,
         date: new Date(date + 'T12:00:00').toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
-        category,
-        payee: party,
-        payeeId: selectedParty?.id ?? (expense?.payee === party ? expense.payeeId : undefined),
+        category: primaryCategory,
+        payee: primaryPayee,
+        payeeId: matchedPrimaryPayee?.id ?? (expense?.payee === primaryPayee ? expense?.payeeId : undefined),
         note: combinedNote || 'Expense',
         amount: totalNum,
         paid: paidNum,
@@ -407,11 +605,50 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
         receipt: photos[0],
         backdateReason: expense?.backdateReason ?? (isBackdated ? backdateReason.trim() : undefined)
       };
+      const commonVoucherPayments = paymentRows
+        .filter((row) => (parseFloat(row.amount) || 0) > 0)
+        .map((row) => ({
+          method: row.method,
+          amount: parseFloat(row.amount),
+          ...(row.account ? { account: row.account } : {}),
+          ...(row.accountId ? { bankAccountId: row.accountId } : {}),
+        }));
+      const voucherPayload: ExpenseVoucherInput = {
+        date,
+        reference: referenceNo.trim() || undefined,
+        notes: [notes, isBackdated && backdateReason.trim() ? `Backdate: ${backdateReason.trim()}` : ''].filter(Boolean).join(' · '),
+        items: expenseLines.map((line) => {
+          const linePayeeName = (line.payee || party || '').trim();
+          const lineParty = linePayeeName ? list.find((item) => item.name === linePayeeName) : undefined;
+          const linePayLegs = line.showLinePayment
+            ? line.payments
+                .filter((row) => (parseFloat(row.amount) || 0) > 0)
+                .map((row) => ({
+                  method: row.method,
+                  amount: parseFloat(row.amount),
+                  ...(row.account ? { account: row.account } : {}),
+                  ...(row.accountId ? { bankAccountId: row.accountId } : {}),
+                }))
+            : [];
+          return {
+            categoryName: line.category.trim(),
+            ...(lineParty?.id ? { payeeId: lineParty.id } : {}),
+            payeeName: linePayeeName,
+            amount: expenseLineAmount(line),
+            paid: expenseLinePaidTarget(line),
+            notes: line.note.trim(),
+            ...(linePayLegs.length > 0 ? { payments: linePayLegs } : {}),
+          };
+        }),
+        payments: commonVoucherPayments,
+      };
       try {
         let expenseResult: void | Promise<void>;
         if (expense && onSaveCorrection) {
           if (!review) { setReview(true); setError(''); return; }
           expenseResult = onSaveCorrection(saved, correctionReason);
+        } else if (!expense && onSaveExpenseVoucher) {
+          expenseResult = onSaveExpenseVoucher(voucherPayload);
         } else {
           expenseResult = onSaveExpense(saved);
         }
@@ -450,9 +687,11 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="block text-[13px] font-medium text-ink">
-            {mode === 'purchase' ? text('Supplier','সরবরাহকারী') : text('Payee','টাকা প্রাপক')}
+            {mode === 'purchase'
+              ? text('Supplier','সরবরাহকারী')
+              : text('Payee (optional)','টাকা প্রাপক (ঐচ্ছিক)')}
             <div className="mt-1.5">
-              <QuickAddSelect label={mode === 'purchase' ? text('Supplier','সরবরাহকারী') : text('Payee','টাকা প্রাপক')} value={party} options={list.map((item) => item.name)} onChange={setParty} showContact
+              <QuickAddSelect label={mode === 'purchase' ? text('Supplier','সরবরাহকারী') : text('Payee (optional)','টাকা প্রাপক (ঐচ্ছিক)')} value={party} options={list.map((item) => item.name)} onChange={setParty} showContact
                 onCreate={(name, phone, area) => {
                   const newParty: Party = { id: 'quick-' + Date.now(), name, phone, area, roles: [mode === 'purchase' ? 'Supplier' : 'Payee'], balance: 0, lastActivity: 'Just now', avatarColor: '#0D7C74' };
                   createPreviewParty(newParty);
@@ -466,6 +705,22 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
             {mode === 'purchase' ? text('Purchase date','কেনার তারিখ') : text('Expense date','খরচের তারিখ')}
             <AppDatePicker className="mt-1.5" label={mode === 'purchase' ? text('Purchase date','কেনার তারিখ') : text('Expense date','খরচের তারিখ')} value={date} onChange={setDate} />
           </label>
+
+          {expense && mode === 'expense' && (
+            <div
+              role="status"
+              data-testid="expense-edit-reversal-warning"
+              className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200 sm:col-span-2"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {text(
+                  'Saving edits will reverse prior Cash/Bank payment legs (posting cash adjustments to today’s Open Cash Session without modifying closed sessions) and re-post the updated voucher.',
+                  'সংশোধন সংরক্ষণ করলে আগের ক্যাশ/ব্যাংক লেনদেন রিভার্স হয়ে (বন্ধ সেশন না বদলে আজকের খোলা ক্যাশ সেশনে সমন্বয় করে) নতুন ভাউচার হিসেবে পোস্ট হবে।',
+                )}
+              </span>
+            </div>
+          )}
 
           {isBackdated && (
             <label className="block text-[13px] font-medium text-ink sm:col-span-2">
@@ -601,53 +856,289 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
             </div>
           </div>
         ) : (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="block text-[13px] font-medium text-ink">
-              {text('Expense category','খরচের ধরন')}
-              <div className="mt-1.5">
-                <QuickAddSelect label={text("Expense category","খরচের ধরন")} value={category} options={categoryOptions} onChange={setCategory}
-                  onCreate={(name) => {
-                    createPreviewExpenseCategory(name);
-                    setCategoryOptions((items) => [...items, name]);
-                    setCategory(name);
-                  }} />
+          <div className="space-y-3">
+            <div className="overflow-hidden rounded-xl border border-border">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-ink-50/60 px-3 py-2">
+                <div>
+                  <p className="text-[13px] font-medium text-ink">
+                    {text('Expense items', 'খরচের তালিকা')}{' '}
+                    {showHelper && <span className="font-bn text-[11px] font-normal text-ink-400">· এক ভাউচারে একাধিক খরচ</span>}
+                  </p>
+                  <p className="text-[11px] text-ink-500">
+                    {text('Leave Paid blank for 100% paid, or enter a lower Paid amount to keep the rest Due.', 'পুরো পরিশোধের জন্য পরিশোধ ফাঁকা রাখুন; কম দিলে বাকি টাকা বকেয়া থাকবে।')}
+                  </p>
+                </div>
+                {!expense && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="expense-add-line-btn"
+                    onClick={() =>
+                      setExpenseLines((current) => [
+                        ...current,
+                        newExpenseLine(categoryOptions[0] ?? expenseCategories[0] ?? '', current.length),
+                      ])
+                    }
+                  >
+                    <Plus className="size-4" /> {text('Add another expense', 'আরেকটি খরচ যোগ করুন')}
+                  </Button>
+                )}
+              </div>
+
+              <div className="divide-y divide-border">
+                {expenseLines.map((line, lineIndex) => {
+                  const lineAmt = expenseLineAmount(line);
+                  const linePaidTarget = expenseLinePaidTarget(line);
+                  const lineDue = Math.max(Math.round((lineAmt - linePaidTarget) * 100) / 100, 0);
+                  return (
+                    <div key={line.id} data-expense-line-index={lineIndex} className="space-y-2.5 p-3">
+                      <div className="grid gap-2.5 sm:grid-cols-2">
+                        <div className="block text-[12.5px] font-medium text-ink">
+                          {expenseLines.length > 1 ? `${lineIndex + 1}. ` : ''}
+                          {text('Expense category', 'খরচের ধরন')}
+                          <div className="mt-1">
+                            <QuickAddSelect
+                              label={text('Expense category', 'খরচের ধরন')}
+                              value={line.category}
+                              options={categoryOptions}
+                              onChange={(val) => updateExpenseLine(line.id, { category: val })}
+                              onCreate={(name) => {
+                                createPreviewExpenseCategory(name);
+                                setCategoryOptions((items) => [...items, name]);
+                                updateExpenseLine(line.id, { category: name });
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="block text-[12.5px] font-medium text-ink">
+                            {text('Amount', 'টাকার পরিমাণ')}
+                            <div className="relative mt-1">
+                              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                              <Input
+                                aria-label={lineIndex === 0 ? text('Expense amount', 'খরচের টাকা') : text(`Expense amount ${lineIndex + 1}`, `খরচের টাকা ${lineIndex + 1}`)}
+                                value={line.amount}
+                                onChange={(event) => updateExpenseLine(line.id, { amount: event.target.value.replace(/[^\d.]/g, '') })}
+                                className="pl-6 text-right"
+                                inputMode="decimal"
+                                placeholder="0"
+                              />
+                            </div>
+                          </label>
+
+                          <label className="block text-[12.5px] font-medium text-ink">
+                            {text('Paid (optional)', 'পরিশোধ (ঐচ্ছিক)')}
+                            <div className="relative mt-1">
+                              <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-ink-400">৳</span>
+                              <Input
+                                data-testid="expense-line-paid-input"
+                                aria-label={text(`Line paid ${lineIndex + 1}`, `লাইন পরিশোধ ${lineIndex + 1}`)}
+                                value={line.paid}
+                                onChange={(event) => updateExpenseLine(line.id, { paid: event.target.value.replace(/[^\d.]/g, '') })}
+                                className="pl-6 text-right"
+                                inputMode="decimal"
+                                placeholder={lineAmt > 0 ? String(lineAmt) : 'Full'}
+                              />
+                            </div>
+                          </label>
+                        </div>
+
+                        <label className="block text-[12.5px] font-medium text-ink">
+                          {text('Description / remarks', 'খরচের বিবরণ / মন্তব্য')}
+                          <Input
+                            className="mt-1"
+                            value={line.note}
+                            onChange={(event) => updateExpenseLine(line.id, { note: event.target.value })}
+                            placeholder={text('e.g. Pickup — Bangshal to shop (3 trips)', 'যেমন: বঙ্গশাল থেকে দোকানে পণ্য আনা, ৩ বার')}
+                          />
+                        </label>
+
+                        <label className="block text-[12.5px] font-medium text-ink">
+                          {text('Line payee (optional)', 'প্রাপক (ঐচ্ছিক)')}
+                          <Input
+                            className="mt-1"
+                            value={line.payee}
+                            onChange={(event) => updateExpenseLine(line.id, { payee: event.target.value })}
+                            placeholder={party || text('Blank or free-text payee name', 'ফাঁকা বা প্রাপকের নাম')}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-[11px]">
+                          {lineDue > 0 && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              {text('Due', 'বাকি')}: {taka(lineDue)}
+                            </span>
+                          )}
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="expense-line-payment-toggle"
+                            className="h-7 px-2 text-[11px]"
+                            onClick={() =>
+                              updateExpenseLine(line.id, {
+                                showLinePayment: !line.showLinePayment,
+                                payments:
+                                  !line.showLinePayment && line.payments.length === 0
+                                    ? [newPaymentRow(lineIndex)]
+                                    : line.payments,
+                              })
+                            }
+                          >
+                            <Plus className="size-3" />{' '}
+                            {line.showLinePayment
+                              ? text('Hide line payment', 'লাইন পেমেন্ট লুকান')
+                              : text('Payment', 'পেমেন্ট')}
+                          </Button>
+                        </div>
+
+                        {expenseLines.length > 1 && (
+                          <button
+                            type="button"
+                            className="flex size-7 items-center justify-center rounded-md text-ink-400 hover:bg-danger-bg hover:text-danger"
+                            onClick={() => setExpenseLines((current) => current.filter((item) => item.id !== line.id))}
+                            aria-label={text(`Remove expense line ${lineIndex + 1}`, `খরচ লাইন ${lineIndex + 1} সরান`)}
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {line.showLinePayment && (
+                        <div
+                          data-testid="expense-line-payment-override"
+                          className="space-y-2 rounded-lg border border-dashed border-border bg-ink-50/50 p-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[11px] font-medium text-ink-600">
+                              {text('Per-line payment split override', 'এই লাইনের আলাদা পেমেন্ট')}
+                            </p>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              className="h-6 px-2 text-[10.5px]"
+                              onClick={() =>
+                                updateExpenseLine(line.id, {
+                                  payments: [...line.payments, newPaymentRow(line.payments.length)],
+                                })
+                              }
+                            >
+                              <Plus className="size-3" /> {text('Add split', 'ভাগ যোগ করুন')}
+                            </Button>
+                          </div>
+                          {line.payments.map((prow) => {
+                            const entries = paymentAccountEntries(prow);
+                            const noLiveAcc = liveMode && prow.method !== 'Cash' && entries.length === 0;
+                            return (
+                              <div key={prow.id} className="grid gap-1.5 sm:grid-cols-[120px_minmax(0,1fr)_110px_28px]">
+                                <FormSelect
+                                  value={prow.method}
+                                  onChange={(event) =>
+                                    changeExpenseLinePaymentMethod(
+                                      line.id,
+                                      prow.id,
+                                      event.target.value as StandardPaymentMethod,
+                                    )
+                                  }
+                                  options={visibleMethodsForRow(prow.method).map((method) => {
+                                    const enabled =
+                                      !liveMode ||
+                                      method === 'Cash' ||
+                                      methodAvailability[method as MoneyPaymentMethod]?.enabled !== false;
+                                    const label = text(
+                                      method,
+                                      method === 'Cash'
+                                        ? 'ক্যাশ'
+                                        : method === 'Bank'
+                                          ? 'ব্যাংক'
+                                          : method === 'Card'
+                                            ? 'কার্ড'
+                                            : method === 'Mobile Banking'
+                                              ? 'মোবাইল ব্যাংকিং'
+                                              : method,
+                                    );
+                                    return {
+                                      value: method,
+                                      label: enabled ? label : `${label} (${text('No account', 'হিসাব নেই')})`,
+                                      disabled: !enabled && method !== prow.method,
+                                    };
+                                  })}
+                                />
+                                <FormSelect
+                                  disabled={noLiveAcc}
+                                  value={
+                                    prow.accountId && entries.some((e) => e.accountId === prow.accountId)
+                                      ? prow.accountId
+                                      : prow.account
+                                  }
+                                  onChange={(event) => {
+                                    const chosen = entries.find(
+                                      (e) => e.accountId === event.target.value || e.value === event.target.value,
+                                    );
+                                    updateExpenseLinePayment(line.id, prow.id, {
+                                      account: chosen?.value ?? event.target.value,
+                                      accountId: chosen?.accountId,
+                                    });
+                                  }}
+                                  options={
+                                    noLiveAcc
+                                      ? [{ value: '', label: text('No active account', 'কোনো সক্রিয় হিসাব নেই') }]
+                                      : entries.map((e) => ({
+                                          value: liveMode && e.accountId ? e.accountId : e.value,
+                                          label: e.label,
+                                        }))
+                                  }
+                                />
+                                <Input
+                                  value={prow.amount}
+                                  onChange={(event) =>
+                                    updateExpenseLinePayment(line.id, prow.id, {
+                                      amount: event.target.value.replace(/[^\d.]/g, ''),
+                                    })
+                                  }
+                                  inputMode="decimal"
+                                  className="text-right"
+                                  placeholder={linePaidTarget > 0 ? String(linePaidTarget) : '0'}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={line.payments.length === 1}
+                                  onClick={() =>
+                                    updateExpenseLine(line.id, {
+                                      payments: line.payments.filter((item) => item.id !== prow.id),
+                                    })
+                                  }
+                                  className="flex size-8 items-center justify-center rounded-md text-ink-400 hover:bg-danger-bg hover:text-danger disabled:opacity-30"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
-            <label className="block text-[13px] font-medium text-ink">
-              {text('Amount','টাকার পরিমাণ')}
-              <div className="relative mt-1.5">
-                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-sm text-ink-400">৳</span>
-                <Input
-                  aria-label={text("Expense amount","খরচের টাকা")}
-                  value={amount}
-                  onChange={(event) => setAmount(event.target.value)}
-                  className="pl-7 text-right"
-                  inputMode="decimal"
-                  placeholder="0"
-                />
-              </div>
-            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block text-[13px] font-medium text-ink">
+                {text('Reference no.','রেফারেন্স নম্বর')}
+                <Input className="mt-1.5" value={referenceNo} onChange={(event) => setReferenceNo(event.target.value)} placeholder={text("Optional bill, voucher or memo no.","বিল বা ভাউচার নম্বর (ঐচ্ছিক)")} />
+              </label>
 
-            <label className="block text-[13px] font-medium text-ink sm:col-span-2">
-              {text('Description / remarks','খরচের বিবরণ / মন্তব্য')}
-              <Input
-                className="mt-1.5"
-                value={description}
-                onChange={(event) => setDescription(event.target.value)}
-                placeholder={text("e.g. Pickup — Bangshal to shop (3 trips)","যেমন: বঙ্গশাল থেকে দোকানে পণ্য আনা, ৩ বার")}
-              />
-            </label>
-
-            <label className="block text-[13px] font-medium text-ink">
-              {text('Reference no.','রেফারেন্স নম্বর')}
-              <Input className="mt-1.5" value={referenceNo} onChange={(event) => setReferenceNo(event.target.value)} placeholder={text("Optional bill, voucher or memo no.","বিল বা ভাউচার নম্বর (ঐচ্ছিক)")} />
-            </label>
-
-            <label className="block text-[13px] font-medium text-ink">
-              {text('Notes','মন্তব্য')}
-              <Input className="mt-1.5" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder={text("Optional internal note","মন্তব্য (ঐচ্ছিক)")} />
-            </label>
+              <label className="block text-[13px] font-medium text-ink">
+                {text('Notes','মন্তব্য')}
+                <Input className="mt-1.5" value={notes} onChange={(event) => setNotes(event.target.value)} placeholder={text("Optional internal note","মন্তব্য (ঐচ্ছিক)")} />
+              </label>
+            </div>
           </div>
         )}
 
@@ -665,11 +1156,20 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={() => setPaymentRows([{
-                    ...newPaymentRow(0, paymentRows[0]?.method ?? 'Cash'),
-                    account: paymentRows[0]?.account ?? accountsByMethod[paymentRows[0]?.method ?? 'Cash'][0],
-                    amount: String(totalNum)
-                  }])}>
+                  onClick={() => {
+                    const targetAmt =
+                      mode === 'expense'
+                        ? Math.max(Math.round((expenseExpectedPaid - perLineOverrideTotal) * 100) / 100, 0)
+                        : totalNum;
+                    const firstMethod = paymentRows[0]?.method ?? 'Cash';
+                    const preferred = resolvePreferredAccount(firstMethod);
+                    setPaymentRows([{
+                      ...newPaymentRow(0, firstMethod),
+                      account: paymentRows[0]?.account || preferred.name,
+                      accountId: paymentRows[0]?.accountId ?? preferred.id,
+                      amount: String(targetAmt),
+                    }]);
+                  }}>
                   {text('Pay full','পুরো টাকা দিন')}
                 </Button>
               )}
@@ -707,7 +1207,7 @@ export function BillDialog({ mode, open, onOpenChange, nextRef, onSavePurchase, 
                       className="mt-1"
                       value={row.method}
                       onChange={(event) => changePaymentMethod(row.id, event.target.value as StandardPaymentMethod)}
-                      options={[...methods,...(expense?.payments?.some(p=>p.method==='Mobile Banking')?['Mobile Banking' as const]:[])].map(method=>{
+                      options={visibleMethodsForRow(row.method).map(method=>{
                         const enabled = !liveMode || method === 'Cash' || methodAvailability[method as MoneyPaymentMethod]?.enabled !== false;
                         const label = text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method==='Mobile Banking'?'মোবাইল ব্যাংকিং':method);
                         return { value: method, label: enabled ? label : `${label} (${text('No account', 'হিসাব নেই')})`, disabled: !enabled && method !== row.method };
