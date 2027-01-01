@@ -79,19 +79,24 @@ export function PartyBalanceCard({
         : 'text-ink-500 md:text-ink-700'
     : colors.foreground;
 
+  const titleText = text(data.title[0], data.title[1]);
+  const isDuplicateSubtitle = helper.trim() === titleText.trim();
+  const showBanglaHelperSuffix = showHelper && data.hint[1].trim() !== titleText.trim();
   const title = <p className={`min-w-0 font-semibold leading-snug ${mobileHorizontal
       ? 'text-[15px] md:row-start-1 md:text-[13px]' : 'text-[13px]'} ${colors.foreground}`}>
-      {text(data.title[0], data.title[1])}
+      {titleText}
     </p>;
-  const helperLine = <p data-testid={relationship === 'Customer' && amount > 0 ? 'party-receivable-helper' : 'party-balance-helper'}
+  const helperLine = isDuplicateSubtitle && !showBanglaHelperSuffix ? null : (
+    <p data-testid={relationship === 'Customer' && amount > 0 ? 'party-receivable-helper' : 'party-balance-helper'}
       className={`min-w-0 leading-snug ${mobileHorizontal
         ? 'text-[12px] md:row-start-3 md:mt-1 md:text-[11px]'
         : 'mt-1 text-[11px]'} ${helperColor}`}>
-      {helper}
-      {showHelper && <> · <span lang="bn" className="font-bn"
+      {!isDuplicateSubtitle && helper}
+      {showBanglaHelperSuffix && <>{!isDuplicateSubtitle ? ' · ' : ''}<span lang="bn" className="font-bn"
         data-testid={(relationship === 'Supplier' || relationship === 'Lender') && amount < 0
           ? 'party-payable-bangla' : undefined}>{data.hint[1]}</span></>}
-    </p>;
+    </p>
+  );
   const value = <p className={`min-w-0 break-words font-semibold leading-tight tracking-tight ${mobileHorizontal
       ? `ml-auto max-w-full shrink-0 whitespace-nowrap text-right text-[clamp(18px,5.4vw,27px)] md:row-start-2 md:mt-1 ${compact ? 'md:text-[22px]' : 'md:text-[26px]'}`
       : `mt-1 ${compact ? 'text-[22px]' : 'text-[26px]'}`} ${colors.foreground}`}>

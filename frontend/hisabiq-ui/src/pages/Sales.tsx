@@ -6,12 +6,16 @@ import {
   isSherErpLiveModeActive,
   persistSherErpReturnDelete,
   persistSherErpSaleDeliveryNote,
+  persistSherErpSalesReturn,
   persistSherErpSaleVoidV2,
   postSherErpInstallmentAction,
   refreshSherErpInstallments,
   refundSherErpCustomerAdvance,
+  withSuppressedLiveWriteHooks,
 } from '../integration/shererp-live-store.ts';
 import { MoneyAccountPicker, useMoneyAccounts } from '../components/common/MoneyAccountPicker';
+import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../components/finance/FinancePaymentSplitEditor';
+import type { FinanceAccount } from '../data/financeAccounts';
 import {
   CASH_DRAWER_ID,
   filterMoneyAccountsForMethod,
@@ -965,7 +969,14 @@ function CreditActionDialog({
   invoices: SalesInvoice[];
   onClose: () => void;
   onApply: (credit: CustomerCredit, invoiceId: string, amount: number) => void;
-  onRefund: (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string, accountId?: string) => void;
+  onRefund: (
+    credit: CustomerCredit,
+    amount: number,
+    method: PaymentMethod,
+    account: string,
+    accountId?: string,
+    payments?: Array<{ method: string; amount: number; account?: string; bankAccountId?: string }>,
+  ) => void;
 }) {
   const credit = action?.credit ?? null;
   const dueInvoices = credit ? invoices.filter((invoice) => invoice.party === credit.customer && invoice.due > 0) : [];
@@ -976,6 +987,9 @@ function CreditActionDialog({
   const {text}=useUiCopy();
   const [account, setAccount] = useState('');
   const [accountId, setAccountId] = useState<string>(CASH_DRAWER_ID);
+  const [refundSplits, setRefundSplits] = useState<FinancePaymentDraft[]>([
+    { id: 'credit-refund-0', method: 'Cash', accountId: CASH_DRAWER_ID, amount: '' },
+  ]);
   const selectedInvoice = dueInvoices.find((invoice) => invoice.invoice === invoiceId) ?? dueInvoices[0] ?? null;
   const maxAmount = credit ? Math.min(credit.balance, action?.mode === 'apply' ? selectedInvoice?.due ?? 0 : credit.balance) : 0;
   const amountNumber = positiveSalesAmount(amount);
@@ -986,6 +1000,7 @@ function CreditActionDialog({
     setMethod('Cash');
     setAccount('');
     setAccountId(CASH_DRAWER_ID);
+    setRefundSplits([{ id: 'credit-refund-0', method: 'Cash', accountId: CASH_DRAWER_ID, amount: '' }]);
     onClose();
   };
 
@@ -1026,30 +1041,23 @@ function CreditActionDialog({
                   {text('Refund amount','ফেরত দেওয়ার টাকা')}
                   <Input className="mt-1 text-right" value={amount} inputMode="decimal" onChange={(event) => setAmount(event.target.value.replace(/[^\d.]/g, ''))} placeholder={String(credit.balance)} />
                 </label>
-                <label className="text-[12px] font-medium text-ink">
-                  {text('Method','মাধ্যম')}
-                  <FormSelect className="mt-1" value={method} onChange={(event) => {
-                    const next = event.target.value as PaymentMethod;
-                    setMethod(next);
-                    const first = next === 'Customer Credit' ? undefined : filterMoneyAccountsForMethod(moneySnap.accounts, next as MoneyPaymentMethod)[0];
-                    setAccountId(first?.id ?? '');
-                    setAccount(first?.name ?? '');
-                  }} options={paymentMethods.map(method=>({value:method,label:text(method,method==='Cash'?'ক্যাশ':method==='Bank'?'ব্যাংক':method==='Card'?'কার্ড':method)}))} />
-                </label>
-                <div className="text-[12px] font-medium text-ink">
-                  {text('Account','হিসাব')}
-                  <div className="mt-1">
-                    <MoneyAccountPicker
-                      compact
-                      method={(method === 'Customer Credit' ? 'Cash' : method) as MoneyPaymentMethod}
-                      value={accountId}
-                      outflowAmount={amountNumber}
-                      onChange={(id, acc) => {
-                        setAccountId(id);
-                        setAccount(acc?.name ?? '');
-                      }}
-                    />
-                  </div>
+                <div data-testid="customer-credit-refund-split-editor" className="sm:col-span-2">
+                  <FinancePaymentSplitEditor
+                    accounts={moneySnap.accounts as unknown as FinanceAccount[]}
+                    rows={refundSplits}
+                    onChange={(nextRows) => {
+                      setRefundSplits(nextRows);
+                      const first = nextRows[0];
+                      if (first) {
+                        setMethod(first.method as PaymentMethod);
+                        setAccountId(first.accountId);
+                        const matched = moneySnap.accounts.find((a) => a.id === first.accountId);
+                        setAccount(matched?.name ?? '');
+                      }
+                    }}
+                    totalAmount={amountNumber}
+                    enforceOutflowGuard
+                  />
                 </div>
               </div>
             )}
@@ -1061,7 +1069,17 @@ function CreditActionDialog({
                 onClick={() => {
                   if (!Number.isFinite(amountNumber) || amountNumber <= 0 || Math.round(amountNumber * 100) > Math.round(maxAmount * 100)) return;
                   if (action.mode === 'apply' && selectedInvoice) onApply(credit, selectedInvoice.id, amountNumber);
-                  if (action.mode === 'refund') onRefund(credit, amountNumber, method, account, accountId);
+                  if (action.mode === 'refund') {
+                    const legs = refundSplits
+                      .map((r) => ({
+                        method: r.method,
+                        amount: r.amount.trim() === '' && refundSplits.length === 1 ? amountNumber : (Number(r.amount) || 0),
+                        bankAccountId: r.method === 'Cash' ? undefined : r.accountId || undefined,
+                        account: moneySnap.accounts.find((a) => a.id === r.accountId)?.name || undefined,
+                      }))
+                      .filter((r) => r.amount > 0);
+                    onRefund(credit, amountNumber, method, account, accountId, legs.length > 0 ? legs : undefined);
+                  }
                   close();
                 }}>
                 {action.mode === 'apply' ? text('Apply credit','জমা দিয়ে বাকি মেটান') : text('Refund credit','জমা ফেরত দিন')}
@@ -1176,6 +1194,9 @@ export function Sales() {
   const [returnRefundMethod, setReturnRefundMethod] = useState<Exclude<PaymentMethod, 'Customer Credit'>>('Cash');
   const [returnRefundAccount, setReturnRefundAccount] = useState('');
   const [returnRefundAccountId, setReturnRefundAccountId] = useState<string>(CASH_DRAWER_ID);
+  const [returnRefundSplits, setReturnRefundSplits] = useState<FinancePaymentDraft[]>([
+    { id: 'sales-return-refund-0', method: 'Cash', accountId: CASH_DRAWER_ID, amount: '' },
+  ]);
 
   const toggleSalesColumn = (column:SalesColumn)=>{const setColumns=isTablet?setTabletSalesColumns:setWideSalesColumns;setColumns(current=>({...current,[column]:!current[column]}));};
 
@@ -1210,9 +1231,11 @@ export function Sales() {
   const returnTotal = returns.reduce((sum, item) => sum + item.amount, 0);
   const creditTotal = credits.reduce((sum, item) => sum + item.balance, 0);
 
+  const currentMonthEn = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'Asia/Dhaka' }).format(new Date(`${businessToday()}T12:00:00Z`));
+  const currentMonthBn = new Intl.DateTimeFormat('bn-BD', { month: 'short', timeZone: 'Asia/Dhaka' }).format(new Date(`${businessToday()}T12:00:00Z`));
   const summary = [
-    { label: text('Sales · Oct','অক্টোবরে বিক্রি'), value: taka(salesTotal), sub: text(`${invoices.length} invoices`,`${invoices.length}টি বিল`) },
-    { label: text('Received · Oct','অক্টোবরে জমা'), value: taka(receivedTotal), sub: text('Cash, bank & mobile','ক্যাশ, ব্যাংক ও মোবাইল') },
+    { label: text(`Sales · ${currentMonthEn}`, `${currentMonthBn} বিক্রি`), value: taka(salesTotal), sub: text(`${invoices.length} invoices`,`${invoices.length}টি বিল`) },
+    { label: text(`Received · ${currentMonthEn}`, `${currentMonthBn} জমা`), value: taka(receivedTotal), sub: text('Cash, bank & mobile','ক্যাশ, ব্যাংক ও মোবাইল') },
     { label: text('Outstanding due','ক্রেতার কাছে পাওনা'), value: taka(dueTotal), sub: text('Customer receivable · বাকি','ক্রেতাদের বাকি'), tone: 'text-danger' },
     { label: text('Sales returns','বিক্রি ফেরত'), value: taka(returnTotal), sub: text(`${returns.length} return memos · credit ${taka(creditTotal)}`,`${returns.length}টি ফেরত · জমা ${taka(creditTotal)}`), tone: 'text-warning' }
   ];
@@ -1429,7 +1452,14 @@ export function Sales() {
     toast.success(sl('Customer credit applied'), { description: `${credit.customer} · ${taka(amount)}` });
   };
 
-  const refundCustomerCredit = (credit: CustomerCredit, amount: number, method: PaymentMethod, account: string, accountId?: string) => {
+  const refundCustomerCredit = (
+    credit: CustomerCredit,
+    amount: number,
+    method: PaymentMethod,
+    account: string,
+    accountId?: string,
+    payments?: Array<{ method: string; amount: number; account?: string; bankAccountId?: string }>,
+  ) => {
     setCredits((items) => items.map((item) => item.id === credit.id ? { ...item, balance: Math.max(item.balance - amount, 0), source: `Refunded by ${method}`, updatedAt: formatDay(businessToday()) } : item));
     if (sessionMode === 'shererp' && credit.customerId) {
       void refundSherErpCustomerAdvance({
@@ -1438,8 +1468,9 @@ export function Sales() {
         method,
         account: account.trim() || undefined,
         ...(method !== 'Cash' && accountId ? { bankAccountId: accountId } : {}),
+        ...(payments && payments.length > 0 ? { payments } : {}),
         date: new Date().toISOString().slice(0, 10),
-        note: `Advance refund via ${method}`,
+        note: `Advance refund via ${payments && payments.length > 1 ? 'Multiple' : method}`,
       }).then((res) => {
         if (res.ok) void invalidateSherErpDomains(['bank', 'cash', 'sales', 'parties', 'dashboard']);
       });
@@ -1517,7 +1548,51 @@ export function Sales() {
         ...(returnRefundAccountId ? { refundAccountId: returnRefundAccountId } : {}),
       } : {})
     };
-    setReturns((items) => [newReturn, ...items]);
+    if (liveMode) {
+      const returnLegs = returnSettlement === 'Cash refund'
+        ? returnRefundSplits
+            .map((r) => ({
+              method: r.method,
+              amount:
+                r.amount.trim() === '' && returnRefundSplits.length === 1
+                  ? effectiveReturnAmount
+                  : Number(r.amount) || 0,
+              bankAccountId: r.method === 'Cash' ? undefined : r.accountId || undefined,
+              account: moneySnap.accounts.find((a) => a.id === r.accountId)?.name || undefined,
+            }))
+            .filter((r) => r.amount > 0)
+        : undefined;
+      void persistSherErpSalesReturn({
+        invoiceId: selected[0]?.invoice,
+        invoices: selected.map((inv) => inv.invoice),
+        customerId,
+        date: businessToday(),
+        settlementMode: returnSettlement === 'Adjust due' ? 'due_first' : 'standard',
+        refundMethod: returnSettlement === 'Cash refund' ? returnRefundMethod : returnSettlement,
+        bankAccountId: returnSettlement === 'Cash refund' && returnRefundMethod !== 'Cash' ? returnRefundAccountId : undefined,
+        items: ordinaryReturnPlans
+          .filter((plan) => plan.quantity > 0)
+          .map((plan) => ({
+            invoiceId: plan.invoiceId,
+            lineId: plan.lineId,
+            quantity: plan.quantity,
+            amount: plan.amount,
+            serials: plan.serials,
+          })),
+        payments: returnLegs,
+        isFullReturn: selectedReturnIsFull,
+        skipDeliveryDeduction,
+      }).then((res) => {
+        if (!res.ok) {
+          toast.error(res.message || text('Could not save sales return on server.', 'সার্ভারে বিক্রি ফেরত সংরক্ষণ করা যায়নি।'));
+          return;
+        }
+        withSuppressedLiveWriteHooks(() => setReturns((items) => [newReturn, ...items]));
+        toast.success(sl('Sales return recorded'), { description: `${newReturn.id} · ${taka(effectiveReturnAmount)}` });
+      });
+    } else {
+      setReturns((items) => [newReturn, ...items]);
+    }
 
     const dueAdjustments = new Map<string, number>();
     let remainingAdjustment = returnSettlement === 'Adjust due' ? effectiveReturnAmount : 0;
@@ -2150,37 +2225,23 @@ export function Sales() {
                         'প্যাকেজ ফেরত শুধু প্রিভিউ: টাকা, বিল, জমা বা স্টক বদলাবে না। সঙ্গে থাকা অন্য পণ্যও জমা হবে না।')}
                     </p>}
                     {returnSettlement === 'Cash refund' && !includesBundleReturn && (
-                      <div className="grid gap-3 sm:col-span-3 sm:grid-cols-2">
-                        <label className="text-[12px] font-medium text-ink">
-                          {sl('Refund method')}
-                          <FormSelect
-                            className="mt-1"
-                            value={returnRefundMethod}
-                            onChange={(event) => {
-                              const nextMethod = event.target.value as Exclude<PaymentMethod, 'Customer Credit'>;
-                              setReturnRefundMethod(nextMethod);
-                              const first = filterMoneyAccountsForMethod(moneySnap.accounts, nextMethod as MoneyPaymentMethod)[0];
-                              setReturnRefundAccountId(first?.id ?? '');
-                              setReturnRefundAccount(first?.name ?? '');
-                            }}
-                            options={paymentMethods}
-                          />
-                        </label>
-                        <div className="text-[12px] font-medium text-ink">
-                          {sl('Refund account')}
-                          <div className="mt-1">
-                            <MoneyAccountPicker
-                              compact
-                              method={returnRefundMethod as MoneyPaymentMethod}
-                              value={returnRefundAccountId}
-                              outflowAmount={returnSettlementPreview.netReturnAmount}
-                              onChange={(id, acc) => {
-                                setReturnRefundAccountId(id);
-                                setReturnRefundAccount(acc?.name ?? '');
-                              }}
-                            />
-                          </div>
-                        </div>
+                      <div data-testid="sales-return-split-editor" className="sm:col-span-3">
+                        <FinancePaymentSplitEditor
+                          accounts={moneySnap.accounts as unknown as FinanceAccount[]}
+                          rows={returnRefundSplits}
+                          onChange={(nextRows) => {
+                            setReturnRefundSplits(nextRows);
+                            const first = nextRows[0];
+                            if (first) {
+                              setReturnRefundMethod(first.method as Exclude<PaymentMethod, 'Customer Credit'>);
+                              setReturnRefundAccountId(first.accountId);
+                              const matched = moneySnap.accounts.find((a) => a.id === first.accountId);
+                              setReturnRefundAccount(matched?.name ?? '');
+                            }
+                          }}
+                          totalAmount={returnSettlementPreview.netReturnAmount}
+                          enforceOutflowGuard
+                        />
                       </div>
                     )}
                   </div>

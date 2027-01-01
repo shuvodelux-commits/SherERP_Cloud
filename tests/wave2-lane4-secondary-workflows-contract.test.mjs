@@ -86,7 +86,7 @@ test('W2-U13: Finance.tsx TransferDialog auto-prefills editable MFS transfer fee
 
 test('W2-U14: Pos.tsx enforces requireCustomerForDue when due > 0 (allowing full-paid walk-in) and forwards requireCustomerForDue on checkout payload', () => {
   const pos = readUi('pages/Pos.tsx');
-  assert.match(pos, /settings\.sections\.money\.requireCustomerForDue|moneySettings\.requireCustomerForDue/, 'Pos.tsx must read sections.money.requireCustomerForDue');
+  assert.match(pos, /settingsState\.sections\.money\.requireCustomerForDue|moneySettings\.requireCustomerForDue/, 'Pos.tsx must read sections.money.requireCustomerForDue');
   assert.match(pos, /requireCustomerForDue:\s*requireCustomerForDue|requireCustomerForDue:\s*Boolean\(/, 'Pos.tsx must forward settings-driven requireCustomerForDue on live checkout payload');
   assert.match(pos, /CUSTOMER_REQUIRED_FOR_DUE/, 'Pos.tsx must handle CUSTOMER_REQUIRED_FOR_DUE server refusal clearly');
 });
@@ -131,7 +131,8 @@ test('W2-U17: Sales.tsx & Purchases.tsx wire multi-leg FinancePaymentSplitEditor
 
   const purchases = readUi('pages/Purchases.tsx');
   const purchaseDialog = readUi('components/purchases/PurchaseSourceDialog.tsx');
-  assert.match(purchases, /persistSherErpPurchaseReturn|FinancePaymentSplitEditor/, 'Purchases.tsx must integrate Wave 2 multi-leg purchase return support');
+  assert.match(purchases, /PurchaseSourceDialog/, 'Purchases.tsx must mount PurchaseSourceDialog for return workflows');
+  assert.match(purchaseDialog, /persistSherErpPurchaseReturn/, 'PurchaseSourceDialog.tsx must wire Server-First persistSherErpPurchaseReturn with multi-leg payments[]');
   assert.match(purchaseDialog, /FinancePaymentSplitEditor/, 'PurchaseSourceDialog.tsx must render FinancePaymentSplitEditor for multi-leg purchase return refund receipts');
   assert.match(purchaseDialog, /data-testid="purchase-return-split-editor"/, 'PurchaseSourceDialog.tsx must expose multi-leg purchase return split editor');
 });

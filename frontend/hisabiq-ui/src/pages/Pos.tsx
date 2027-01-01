@@ -326,6 +326,8 @@ export function Pos() {
   const [pendingTemplate,setPendingTemplate]=useState<SaleTemplate|null>(null);
   const [keepExcessAsAdvance, setKeepExcessAsAdvance] = useState(false);
   const [duplicatePhoneMatch, setDuplicatePhoneMatch] = useState<SherErpDuplicatePhoneMatch | null>(null);
+  const [nonCashOverpaymentPrompt, setNonCashOverpaymentPrompt] = useState<{ excessAmount: number; message: string } | null>(null);
+  const [closedSessionEditPrompt, setClosedSessionEditPrompt] = useState<{ message: string; reason: string } | null>(null);
   const [editServerMeta, setEditServerMeta] = useState<{
     invoiceId: string;
     activeReturnBatchIds: string[];
@@ -729,7 +731,13 @@ export function Pos() {
     setReviewSaleOpen(true);
   };
 
-  const complete = async (overrideOpts?: { readonly linkExistingPartyId?: string; readonly allowDuplicatePhone?: boolean }) => {
+  const complete = async (overrideOpts?: {
+    readonly linkExistingPartyId?: string;
+    readonly allowDuplicatePhone?: boolean;
+    readonly keepExcessAsAdvanceOverride?: boolean;
+    readonly confirmNonCashOverpaymentCashChange?: boolean;
+    readonly closedSessionEditReason?: string;
+  }) => {
     const latest=getPartyPreviewSnapshot();
     const selected=latest.parties.find(p=>p.id===cart.customer?.id&&p.roles.includes('Customer')&&p.status!=='Inactive');
     const credit=selected?customerSettlementAsOf(latest.sources,selected.id,businessToday()).refundableCredit:0;
@@ -743,8 +751,13 @@ export function Pos() {
     const bundleReservation=hasBundle?verifyBundleCart():null;
     if(hasBundle&&!bundleReservation)return;
     const t = cart.totals;
+    const requireCustomerForDue = settingsState.sections.money.requireCustomerForDue !== false;
     const hasCreditCustomer = Boolean(cart.customer || (cart.customerDetails.name.trim() && cart.customerDetails.phone.trim()));
-    if (t.total === 0 || (t.due > 0 && !hasCreditCustomer)) return;
+    if (t.total === 0) return;
+    if (t.due > 0 && requireCustomerForDue && !hasCreditCustomer) {
+      toast.error(text('Select a customer or enter customer name & phone for due sales.', 'বাকি বিক্রির জন্য ক্রেতা বাছুন অথবা ক্রেতার নাম ও ফোন দিন।'));
+      return;
+    }
 
     const allocated=allocatePosStock(cart.lines.filter(l=>l.product.kind!=='Bundle').map(l=>({key:l.key,product:l.product,
       requestedBaseQty:saleLineBaseQty(l),
@@ -953,9 +966,11 @@ export function Pos() {
         customerId: cart.customer?.id,
         linkExistingPartyId: overrideOpts?.linkExistingPartyId,
         allowDuplicatePhone: overrideOpts?.allowDuplicatePhone,
-        keepExcessAsAdvance: keepExcessAsAdvance && effectivePosTotals.change > 0,
+        keepExcessAsAdvance: (overrideOpts?.keepExcessAsAdvanceOverride ?? keepExcessAsAdvance) && effectivePosTotals.change > 0,
+        ...(overrideOpts?.confirmNonCashOverpaymentCashChange ? { confirmNonCashOverpaymentCashChange: true } : {}),
+        ...(overrideOpts?.closedSessionEditReason ? { closedSessionEditReason: overrideOpts.closedSessionEditReason } : {}),
         tendered: effectivePosTotals.paidNum,
-        requireCustomerForDue: true,
+        requireCustomerForDue: requireCustomerForDue,
         ...(localDeliveryEnabled && (localDelivery.deliveryManName.trim() || localDelivery.deliveryManPhone.trim() || deliveryCostNum > 0)
           ? {
               delivery: {
@@ -977,11 +992,32 @@ export function Pos() {
           setDuplicatePhoneMatch(res.data.match);
           return;
         }
+        if (res.code === 'NON_CASH_OVERPAYMENT_CONFIRM_REQUIRED') {
+          setNonCashOverpaymentPrompt({
+            excessAmount: effectivePosTotals.change,
+            message: res.message || text('Non-cash payment exceeds invoice total. Choose whether to keep the excess as Customer Advance or return cash change.', 'নন-ক্যাশ পেমেন্ট বিলের চেয়ে বেশি হয়েছে। অতিরিক্ত টাকা অগ্রিম জমা রাখবেন নাকি নগদ ফেরত দেবেন তা বাছুন।'),
+          });
+          return;
+        }
+        if (res.code === 'CLOSED_SESSION_EDIT_REASON_REQUIRED') {
+          setClosedSessionEditPrompt({
+            message: res.message || text('This invoice belongs to a closed Cash Session. Enter a mandatory audit reason to post the edit adjustment into today’s Open Cash Session.', 'এই বিলটি বন্ধ ক্যাশ সেশনের। আজকের খোলা ক্যাশ সেশনে সমন্বয় করতে বাধ্যতামূলক কারণ লিখুন।'),
+            reason: '',
+          });
+          return;
+        }
+        if (res.code === 'CUSTOMER_REQUIRED_FOR_DUE') {
+          const msg = res.message || text('Select a customer or enter customer name & phone to keep a due balance.', 'বাকি রাখতে ক্রেতা বাছুন অথবা ক্রেতার নাম ও ফোন দিন।');
+          toast.error(msg);
+          return;
+        }
         const msg = res.message || text('Could not save sale on server.', 'সার্ভারে বিক্রি সংরক্ষণ করা যায়নি।');
         toast.error(msg);
         throw new Error(msg);
       }
       setDuplicatePhoneMatch(null);
+      setNonCashOverpaymentPrompt(null);
+      setClosedSessionEditPrompt(null);
       if (typeof window !== 'undefined' && !editing) {
         clearPosAutoDraft(window.localStorage, autoDraftKey);
         setAutoDraftRestored(false);
@@ -2145,6 +2181,89 @@ export function Pos() {
               }}
             >
               {text('Link & save sale', 'লিংক করে বিক্রি সংরক্ষণ করুন')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(nonCashOverpaymentPrompt)} onOpenChange={(open) => !open && setNonCashOverpaymentPrompt(null)}>
+        <DialogContent data-testid="pos-noncash-overpayment-dialog" closeLabel={text('Close', 'বন্ধ করুন')} className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Non-cash overpayment confirmation', 'নন-ক্যাশ অতিরিক্ত পেমেন্ট নিশ্চিতকরণ')}</DialogTitle>
+            <DialogDescription>
+              {nonCashOverpaymentPrompt?.message}
+            </DialogDescription>
+          </DialogHeader>
+          {nonCashOverpaymentPrompt && (
+            <p className="rounded-lg bg-amber-50/80 px-3 py-2 text-xs font-medium text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+              {text('Excess amount', 'অতিরিক্ত টাকা')}: <strong>{taka(nonCashOverpaymentPrompt.excessAmount)}</strong>
+            </p>
+          )}
+          <DialogFooter className="flex-wrap gap-2">
+            <Button type="button" variant="outline" onClick={() => setNonCashOverpaymentPrompt(null)}>
+              {text('Cancel', 'বাতিল')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="pos-noncash-keep-advance-btn"
+              onClick={() => {
+                setNonCashOverpaymentPrompt(null);
+                setKeepExcessAsAdvance(true);
+                void complete({ keepExcessAsAdvanceOverride: true });
+              }}
+            >
+              {text('Keep as Advance', 'অগ্রিম জমা রাখুন')}
+            </Button>
+            <Button
+              type="button"
+              data-testid="pos-noncash-confirm-change-btn"
+              onClick={() => {
+                setNonCashOverpaymentPrompt(null);
+                void complete({ confirmNonCashOverpaymentCashChange: true });
+              }}
+            >
+              {text('Confirm Cash Change', 'নগদ ফেরত নিশ্চিত করুন')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(closedSessionEditPrompt)} onOpenChange={(open) => !open && setClosedSessionEditPrompt(null)}>
+        <DialogContent data-testid="pos-closed-session-edit-dialog" closeLabel={text('Close', 'বন্ধ করুন')} className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{text('Closed Cash Session edit reason', 'বন্ধ ক্যাশ সেশনের বিল সংশোধনের কারণ')}</DialogTitle>
+            <DialogDescription>
+              {closedSessionEditPrompt?.message}
+            </DialogDescription>
+          </DialogHeader>
+          <label className="block space-y-1.5 text-xs font-medium text-ink">
+            <span>{text('Audit reason (required)', 'সংশোধনের কারণ (আবশ্যক)')}</span>
+            <Input
+              data-testid="pos-closed-session-edit-reason-input"
+              value={closedSessionEditPrompt?.reason ?? ''}
+              onChange={(event) =>
+                setClosedSessionEditPrompt((prev) => (prev ? { ...prev, reason: event.target.value } : null))
+              }
+              placeholder={text('Explain why this closed-session invoice is being edited…', 'বন্ধ সেশনের বিল সংশোধনের কারণ লিখুন…')}
+            />
+          </label>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setClosedSessionEditPrompt(null)}>
+              {text('Cancel', 'বাতিল')}
+            </Button>
+            <Button
+              type="button"
+              data-testid="pos-closed-session-edit-confirm-btn"
+              disabled={!closedSessionEditPrompt?.reason.trim()}
+              onClick={() => {
+                const reason = closedSessionEditPrompt?.reason.trim() ?? '';
+                if (!reason) return;
+                setClosedSessionEditPrompt(null);
+                void complete({ closedSessionEditReason: reason });
+              }}
+            >
+              {text('Confirm & save edit', 'নিশ্চিত করে সংরক্ষণ করুন')}
             </Button>
           </DialogFooter>
         </DialogContent>

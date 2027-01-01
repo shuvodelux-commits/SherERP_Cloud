@@ -40,13 +40,17 @@ import { StatusBadge } from '../components/StatusBadge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/Table';
 import { BillDialog } from '../components/purchases/BillDialog';
 import { BillDetailDialog, type BillDetail } from '../components/purchases/BillDetailDialog';
+import { FinancePaymentSplitEditor, type FinancePaymentDraft } from '../components/finance/FinancePaymentSplitEditor';
+import { useMoneyAccounts } from '../components/common/MoneyAccountPicker';
+import { CASH_DRAWER_ID, invalidateSherErpDomains } from '../data/moneyAccountsStore';
+import type { FinanceAccount } from '../data/financeAccounts';
 import { expensePaymentMethods, getExpensePreviewSnapshot, subscribeExpensePreview, savePreviewExpense, cancelPreviewExpense, attachPreviewExpenseReceipt } from '../data/expensePreviewStore';
 import { getPartyPreviewSnapshot, subscribePartyPreview, dispatchPartyPreview } from '../data/partyPreviewStore';
 import { computePartyBalanceSummary } from '../utils/partyLedger';
 import { PartyEditorDialog } from '../components/parties/PartyEditorDialog';
 import { FloatingPanel } from '../components/layout/FloatingPanel';
 import { ActionMenuList, ActionMenuItem, ActionMenuDivider, ActionMenuTrigger } from '../components/layout/ActionMenu';
-import { Eye, Pencil, Ban } from 'lucide-react';
+import { Eye, Pencil, Ban, Banknote, AlertTriangle } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../components/Dialog';
 import { printReport, downloadReport } from '../utils/reportOutput';
 import { availableParties, expenseCategoryRecords, createPreviewExpenseCategory, renamePreviewExpenseCategory, setPreviewExpenseCategoryActive } from '../data/erpDemoStore';
@@ -56,7 +60,9 @@ import {
   deleteSherErpRecordByModule,
   getHydratedSherErpExpenseSettings,
   isSherErpLiveModeActive,
+  persistSherErpExpense,
   persistSherErpExpenseCreate,
+  persistSherErpExpensePayDue,
   persistSherErpExpenseUpdate,
   setSherErpExpenseCategoryStatus,
   updateSherErpExpenseCategory,
@@ -158,7 +164,14 @@ export function Expenses() {
   const [payeeEditor, setPayeeEditor] = useState<{ party?: Party } | null>(null);
   const [cancelling, setCancelling] = useState<Expense | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [payDueTarget, setPayDueTarget] = useState<Expense | null>(null);
+  const [payDueSplits, setPayDueSplits] = useState<FinancePaymentDraft[]>([
+    { id: 'exp-paydue-0', method: 'Cash', accountId: CASH_DRAWER_ID, amount: '' },
+  ]);
+  const [payDueNotes, setPayDueNotes] = useState('');
+  const [payDueBusy, setPayDueBusy] = useState(false);
   const [actionError, setActionError] = useState('');
+  const moneySnap = useMoneyAccounts();
   const { flashRow, rowProps } = useRowFlash();
   const {
     state: categoryFeedbackState,
@@ -186,7 +199,14 @@ export function Expenses() {
   const filteredExpenses = useMemo(() => expenses.filter(expense => {
     const q = query.trim().toLocaleLowerCase();
     const active = expense.recordStatus !== 'Deleted';
-    return (statusFilter === 'All status' || active === (statusFilter === 'Active'))
+    const dueAmt = Math.max(0, Math.round((expense.amount - expense.paid) * 100) / 100);
+    const statusOk =
+      statusFilter === 'All status'
+        ? true
+        : statusFilter === 'Due'
+          ? active && dueAmt > 0
+          : active === (statusFilter === 'Active');
+    return statusOk
       && (categoryFilter === 'All categories' || expense.category === categoryFilter)
       && (payeeFilter === 'All payees' || expense.payee === payeeFilter)
       && (methodFilter === 'All payment methods' || paymentsFor(expense).some(payment => payment.method === methodFilter))
@@ -303,7 +323,7 @@ export function Expenses() {
                 <FormSelect aria-label={text("Expense payee filter","টাকা প্রাপক বাছুন")} className="min-w-0 w-full" value={payeeFilter} onChange={e => setPayeeFilter(e.target.value)} options={[{value:'All payees',label:text('All payees','সব প্রাপক')},...new Set([...payees.map(p => p.name), ...expenses.map(e => e.payee)])]} />
                 <FormSelect aria-label={text("Expense payment filter","খরচের মাধ্যম বাছুন")} className="min-w-0 w-full" value={methodFilter} onChange={e => setMethodFilter(e.target.value)} options={['All payment methods', ...expensePaymentMethods].map(v=>({value:v,label:text(v,v==='All payment methods'?'সব মাধ্যম':v==='Cash'?'ক্যাশ':v==='Bank'?'ব্যাংক':v==='Card'?'কার্ড':v==='Mobile Banking'?'মোবাইল ব্যাংকিং':v)}))} />
                 <div className="flex min-w-0 items-center gap-2">
-                  <FormSelect aria-label={text("Expense status filter","খরচের অবস্থা বাছুন")} className="min-w-0 flex-1" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} options={['All status', 'Active', 'Cancelled'].map(v=>({value:v,label:text(v,v==='All status'?'সব অবস্থা':v==='Active'?'চালু':'বাতিল')}))} />
+                  <FormSelect aria-label={text("Expense status filter","খরচের অবস্থা বাছুন")} className="min-w-0 flex-1" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} options={['All status', 'Active', 'Due', 'Cancelled'].map(v=>({value:v,label:text(v,v==='All status'?'সব অবস্থা':v==='Active'?'চালু':v==='Due'?'বকেয়া':'বাতিল')}))} />
                   <Button type="button" variant="outline" size="icon" className="size-9 shrink-0 rounded-md text-ink-500"
                     aria-label={text('Reset filters','ফিল্টার মুছুন')}
                     title={text('Reset all filters','সব ফিল্টার মুছুন')}
@@ -366,8 +386,44 @@ export function Expenses() {
                         )}
                       </TableCell>
                       <TableCell className="py-2 text-ink-500">—</TableCell>
-                      <TableCell className="py-2 text-right font-medium">{taka(expense.amount)}</TableCell>
-                      <TableCell className="py-2"><StatusBadge tone={expense.recordStatus === 'Deleted' ? 'neutral' : 'success'} dot>{expense.recordStatus === 'Deleted' ? text('Cancelled','বাতিল') : text('Active','চালু')}</StatusBadge></TableCell>
+                      <TableCell className="py-2 text-right font-medium">
+                        <span>{taka(expense.amount)}</span>
+                        {expense.recordStatus !== 'Deleted' && Math.round((expense.amount - expense.paid) * 100) > 0 && (
+                          <span className="block text-[11px] font-medium text-danger">
+                            {text('Due', 'বাকি')}: {taka(Math.max(0, expense.amount - expense.paid))}
+                          </span>
+                        )}
+                      </TableCell>
+                      <TableCell className="py-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge tone={expense.recordStatus === 'Deleted' ? 'neutral' : (expense.amount - expense.paid > 0.005 ? 'warning' : 'success')} dot>
+                            {expense.recordStatus === 'Deleted'
+                              ? text('Cancelled','বাতিল')
+                              : expense.amount - expense.paid > 0.005
+                                ? text('Due','বকেয়া')
+                                : text('Active','চালু')}
+                          </StatusBadge>
+                          {expense.recordStatus !== 'Deleted' && Math.round((expense.amount - expense.paid) * 100) > 0 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid="expense-row-pay-due-btn"
+                              className="h-6 px-2 text-[11px]"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                const dueRem = Math.max(0, Math.round((expense.amount - expense.paid) * 100) / 100);
+                                setPayDueTarget(expense);
+                                setPayDueSplits([{ id: `exp-paydue-${Date.now()}`, method: 'Cash', accountId: CASH_DRAWER_ID, amount: String(dueRem) }]);
+                                setPayDueNotes('');
+                                setActionError('');
+                              }}
+                            >
+                              <Banknote className="size-3" /> {text('Pay Due', 'বাকি পরিশোধ')}
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
                       <TableCell className="sticky right-0 z-10 w-14 min-w-14 border-l border-border bg-card px-2 py-1.5 text-right">
                         <div onClick={event => event.stopPropagation()}>
                           {isMobile ? (
@@ -624,6 +680,19 @@ export function Expenses() {
         onOpenChange={open => { setDialogOpen(open); if (!open) setEditing(null); }}
         nextRef={`EXP-${String(Math.max(61, ...expenses.map(e => Number(e.ref.replace('EXP-', '')) || 0)) + 1).padStart(6, '0')}`}
         onSavePurchase={() => undefined}
+        onSaveExpenseVoucher={liveMode ? async (voucher) => {
+          const res = await persistSherErpExpense(voucher);
+          if (!res.ok) {
+            const msg = res.message || text('Could not save expense on server.', 'সার্ভারে খরচ সংরক্ষণ করা যায়নি।');
+            toast.error(msg);
+            throw new Error(msg);
+          }
+          await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+          const realId = res.data?.expenseId || res.data?.id || '';
+          setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters();
+          if (realId) flashRow(realId);
+          toast.success(`${realId || text('Expense', 'খরচ')} ${text('saved', 'সংরক্ষিত হয়েছে')}`);
+        } : undefined}
         onSaveExpense={async expense => {
           if (isSherErpLiveModeActive()) {
             const res = await persistSherErpExpenseCreate(expense);
@@ -635,6 +704,7 @@ export function Expenses() {
             const realId = res.data?.expenseId || res.data?.id || expense.id;
             const confirmed = { ...expense, id: realId, ref: realId };
             withSuppressedLiveWriteHooks(() => savePreviewExpense(confirmed));
+            await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
             setDialogOpen(false); setEditing(null); setTab('expenses'); resetFilters(); flashRow(confirmed.id);
             toast.success(`${confirmed.ref} ${text('saved','সংরক্ষিত হয়েছে')}`);
             return;
@@ -651,6 +721,7 @@ export function Expenses() {
               throw new Error(msg);
             }
             withSuppressedLiveWriteHooks(() => savePreviewExpense(expense, reason));
+            await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
             setDialogOpen(false); setEditing(null); setSelectedId(expense.id); flashRow(expense.id);
             toast.success(text('Expense updated','খরচ হালনাগাদ হয়েছে'));
             return;
@@ -770,6 +841,21 @@ export function Expenses() {
             </DialogDescription>
           </DialogHeader>
           <p className="text-sm">{cancelling?.payee} · {taka(cancelling?.amount ?? 0)}</p>
+          {cancelling && cancelling.paid > 0 && (
+            <div
+              role="status"
+              data-testid="expense-delete-linked-paydue-warning"
+              className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {text(
+                  `Deleting this voucher will atomically reverse ${taka(cancelling.paid)} across initial payments and any linked Pay Due settlements.`,
+                  `এই ভাউচার বাতিল করলে প্রাথমিক পেমেন্ট এবং যুক্ত সব বকেয়া পরিশোধ (মোট ${taka(cancelling.paid)}) স্বয়ংক্রিয়ভাবে রিভার্স হবে।`,
+                )}
+              </span>
+            </div>
+          )}
           {!liveMode && <p className="text-xs text-ink-600">{text('This source is excluded from active expense totals. Its original paid amount stays in history; no money is refunded.','এই মূল খরচ চালু খরচের মোট থেকে বাদ যাবে। আগের জমার টাকা ইতিহাসে থাকবে; টাকা ফেরত হবে না।')}</p>}
           <label className="space-y-1 text-xs font-medium text-ink">{text('Reason · কেন বাতিল','বাতিলের কারণ')}<Input aria-label={text("Expense cancellation reason","খরচ বাতিলের কারণ")} value={cancelReason} onChange={e => setCancelReason(e.target.value)} /></label>
           {actionError && <p role="alert" className="text-xs text-danger">{actionError}</p>}
@@ -789,6 +875,7 @@ export function Expenses() {
                     setActionError(res.message || text('Could not cancel expense.', 'খরচ বাতিল করা যায়নি।'));
                     return;
                   }
+                  await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
                 }
                 cancelPreviewExpense(cancelling.id, cancelReason, auditActor.actorId, JSON.stringify(cancelling));
                 setCancelling(null);
@@ -798,6 +885,97 @@ export function Expenses() {
               }
             }}>{text('Confirm cancellation','বাতিল নিশ্চিত করুন')}</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!payDueTarget} onOpenChange={(nextOpen) => { if (!nextOpen && !payDueBusy) setPayDueTarget(null); }}>
+        <DialogContent role="dialog" aria-modal="true" data-testid="expense-pay-due-dialog" className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
+          {payDueTarget && (() => {
+            const remainingDue = Math.max(0, Math.round((payDueTarget.amount - payDueTarget.paid) * 100) / 100);
+            const totalPayNow = Math.round(
+              payDueSplits.reduce(
+                (s, r) => s + (r.amount.trim() === '' && payDueSplits.length === 1 ? remainingDue : (Number(r.amount) || 0)),
+                0,
+              ) * 100,
+            ) / 100;
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle>{text('Pay expense due', 'খরচের বাকি পরিশোধ')} · {payDueTarget.ref}</DialogTitle>
+                  <DialogDescription>
+                    {payDueTarget.category}{payDueTarget.payee ? ` · ${payDueTarget.payee}` : ''} · {text('Remaining due', 'বাকি টাকা')}: <strong>{taka(remainingDue)}</strong>
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3">
+                  <FinancePaymentSplitEditor
+                    accounts={moneySnap.accounts as unknown as FinanceAccount[]}
+                    rows={payDueSplits}
+                    onChange={setPayDueSplits}
+                    totalAmount={remainingDue}
+                    enforceOutflowGuard
+                  />
+                  <label className="block space-y-1 text-xs font-medium text-ink">
+                    <span>{text('Notes (optional)', 'মন্তব্য (ঐচ্ছিক)')}</span>
+                    <Input
+                      value={payDueNotes}
+                      onChange={(e) => setPayDueNotes(e.target.value)}
+                      placeholder={text('Optional settlement note', 'পরিশোধের মন্তব্য')}
+                    />
+                  </label>
+                  {actionError && <p role="alert" className="text-xs text-danger">{actionError}</p>}
+                </div>
+                <DialogFooter>
+                  <Button type="button" variant="outline" disabled={payDueBusy} onClick={() => setPayDueTarget(null)}>
+                    {text('Cancel', 'বাতিল')}
+                  </Button>
+                  <Button
+                    type="button"
+                    data-testid="expense-pay-due-confirm-btn"
+                    disabled={payDueBusy || totalPayNow <= 0 || totalPayNow > remainingDue + 0.005}
+                    onClick={async () => {
+                      const legs = payDueSplits
+                        .map((r) => ({
+                          method: r.method,
+                          amount: r.amount.trim() === '' && payDueSplits.length === 1 ? remainingDue : (Number(r.amount) || 0),
+                          bankAccountId: r.method === 'Cash' ? undefined : r.accountId || undefined,
+                          account: moneySnap.accounts.find((a) => a.id === r.accountId)?.name || undefined,
+                        }))
+                        .filter((r) => r.amount > 0);
+                      if (legs.length === 0) return;
+                      setPayDueBusy(true);
+                      setActionError('');
+                      try {
+                        if (liveMode) {
+                          const res = await persistSherErpExpensePayDue({
+                            expenseId: payDueTarget.id,
+                            payments: legs,
+                            notes: payDueNotes.trim() || undefined,
+                          });
+                          if (!res.ok) {
+                            setActionError(res.message || text('Could not record due payment.', 'বকেয়া পরিশোধ সংরক্ষণ করা যায়নি।'));
+                            return;
+                          }
+                          await invalidateSherErpDomains(['bank', 'cash', 'expenses', 'parties', 'dashboard']);
+                        }
+                        const updated: Expense = {
+                          ...payDueTarget,
+                          paid: Math.min(payDueTarget.amount, Math.round((payDueTarget.paid + totalPayNow) * 100) / 100),
+                        };
+                        withSuppressedLiveWriteHooks(() => savePreviewExpense(updated, payDueNotes.trim() || 'Pay Due'));
+                        flashRow(payDueTarget.id);
+                        setPayDueTarget(null);
+                        toast.success(text('Expense due paid', 'খরচের বাকি পরিশোধ হয়েছে'));
+                      } finally {
+                        setPayDueBusy(false);
+                      }
+                    }}
+                  >
+                    {payDueBusy ? text('Saving…', 'সংরক্ষণ হচ্ছে…') : text(`Confirm Pay Due (${taka(totalPayNow)})`, `বাকি পরিশোধ নিশ্চিত (${taka(totalPayNow)})`)}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>
