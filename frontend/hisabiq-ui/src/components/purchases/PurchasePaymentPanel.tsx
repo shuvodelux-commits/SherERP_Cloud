@@ -11,6 +11,7 @@ import { paymentRemainder } from '../../utils/purchaseCheckout';
 import { formatNumber, taka } from '../../utils/currency';
 import { AmountInWordsDisplay } from '../AmountInWordsDisplay';
 import {useUiCopy} from '../../i18n/useUiCopy';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { purchasePaymentMethodsForToggle } from '../../utils/purchaseWorkflowRules';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store.ts';
 import { useMoneyAccounts } from '../common/MoneyAccountPicker';
@@ -23,6 +24,10 @@ import {
   resolveMoneyAccountById,
   type MoneyPaymentMethod,
 } from '../../data/moneyAccountsStore';
+import {
+  filterPaymentMethodsBySettings,
+  resolveDefaultAccountForMethod,
+} from '../../utils/wave2WorkflowHelpers';
 
 import {makePurchasePaymentRow,purchasePaymentAccounts,type PurchasePaymentMethod,type PurchasePaymentRow} from '../../utils/purchasePaymentMethods';
 export {makePurchasePaymentRow,purchasePaymentAccounts} from '../../utils/purchasePaymentMethods';
@@ -64,13 +69,27 @@ function Row({ label, value, muted = false }: { label: React.ReactNode; value: R
 export function PurchasePaymentPanel(props: Props) {
   const { totals, payments, discountMode } = props;
   const {text,word,showHelper}=useUiCopy();
+  const { state: settingsState } = useTenantSettings();
+  const moneySettings = settingsState.sections.money;
   const liveMode = isSherErpLiveModeActive();
   const moneySnap = useMoneyAccounts();
   const availability = React.useMemo(
     () => getPaymentMethodAvailability(moneySnap.accounts),
     [moneySnap.accounts],
   );
-  const availableMethods = purchasePaymentMethodsForToggle(props.enableChequeAdvance) as PurchasePaymentMethod[];
+  const rawAvailableMethods = purchasePaymentMethodsForToggle(props.enableChequeAdvance) as PurchasePaymentMethod[];
+  const availableMethods = React.useMemo(() => {
+    const standard = rawAvailableMethods.filter((m) => m !== 'Supplier Advance');
+    const historical = payments.map((p) => p.method);
+    const filtered = filterPaymentMethodsBySettings(
+      standard,
+      moneySettings.enabledPaymentMethods,
+      historical,
+    );
+    return rawAvailableMethods.includes('Supplier Advance')
+      ? [...filtered, 'Supplier Advance' as PurchasePaymentMethod]
+      : filtered;
+  }, [rawAvailableMethods, moneySettings.enabledPaymentMethods, payments]);
   const extraCostTotal = Math.max(0, Number(props.extraCostTotal) || 0);
 
   const accountOptionsForMethod = React.useCallback((method: PurchasePaymentMethod) => {
@@ -94,8 +113,8 @@ export function PurchasePaymentPanel(props: Props) {
   }, [liveMode, moneySnap.accounts, text]);
 
   const isMethodEnabled = React.useCallback((method: PurchasePaymentMethod) => {
-    if (!liveMode || method === 'Supplier Advance') return true;
-    const key: MoneyPaymentMethod = method === 'Cheque' ? 'Bank' : (method as MoneyPaymentMethod);
+    if (!liveMode || method === 'Supplier Advance' || method === 'Cheque') return true;
+    const key = method as MoneyPaymentMethod;
     return availability[key]?.enabled !== false;
   }, [liveMode, availability]);
 
@@ -103,7 +122,16 @@ export function PurchasePaymentPanel(props: Props) {
     props.onPayments((rows) => rows.map((row) => row.id === id ? { ...row, ...patch } : row));
   };
   const changeMethod = (id: string, method: PurchasePaymentMethod) => {
-    const first = accountOptionsForMethod(method)[0];
+    const opts = accountOptionsForMethod(method);
+    const filterMethod: MoneyPaymentMethod = method === 'Cheque' ? 'Bank' : (method as MoneyPaymentMethod);
+    const preferredId =
+      liveMode && method !== 'Supplier Advance'
+        ? resolveDefaultAccountForMethod(filterMethod, moneySnap.accounts, {
+            defaultBankId: moneySettings.defaultBank,
+            defaultMobileId: moneySettings.defaultMobile,
+          })
+        : '';
+    const first = (preferredId ? opts.find((o) => o.accountId === preferredId) : undefined) ?? opts[0];
     props.onPayments((rows) => rows.map((row) => row.id === id ? {
       ...row,
       method,

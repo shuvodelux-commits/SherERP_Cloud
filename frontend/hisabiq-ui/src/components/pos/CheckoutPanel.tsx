@@ -20,6 +20,10 @@ import {
   getPaymentMethodAvailability,
   type MoneyPaymentMethod,
 } from '../../data/moneyAccountsStore';
+import {
+  filterPaymentMethodsBySettings,
+  resolveDefaultAccountForMethod,
+} from '../../utils/wave2WorkflowHelpers';
 import type {
   DiscountMode,
   PosCustomerDetails,
@@ -121,12 +125,23 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   const { language, text, word, showHelper } = useUiCopy();
   const reducedMotion = useReducedMotion();
   const { state: businessSettings } = useTenantSettings();
+  const moneySettings = businessSettings.sections.money;
   const liveMode = isSherErpLiveModeActive();
   const moneySnap = useMoneyAccounts();
   const methodAvailability = React.useMemo(
     () => getPaymentMethodAvailability(moneySnap.accounts),
     [moneySnap.accounts],
   );
+  const visibleMethodsForRow = React.useCallback((currentMethod: PosPaymentMethod): PosPaymentMethod[] => {
+    const standard = methods.filter((m) => m !== 'Customer Credit');
+    const historical = payments.map((p) => p.method).concat(currentMethod);
+    const filtered = filterPaymentMethodsBySettings(
+      standard,
+      moneySettings.enabledPaymentMethods,
+      historical,
+    );
+    return [...filtered, 'Customer Credit'];
+  }, [moneySettings.enabledPaymentMethods, payments]);
   const liveOptionsForMethod = React.useCallback((method: PosPaymentMethod) => {
     if (method === 'Customer Credit') {
       return [{ value: 'Customer credit', label: text('Customer credit', 'ক্রেতার অগ্রিম জমা'), accountId: undefined as string | undefined }];
@@ -146,6 +161,15 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
       accountId: method === 'Cash' ? CASH_DRAWER_ID : undefined,
     }));
   }, [liveMode, liveOptionsForMethod, text]);
+  const defaultOptionForMethod = React.useCallback((method: PosPaymentMethod) => {
+    const opts = optionsForMethod(method);
+    if (!liveMode || method === 'Customer Credit') return opts[0];
+    const preferredId = resolveDefaultAccountForMethod(method as MoneyPaymentMethod, moneySnap.accounts, {
+      defaultBankId: moneySettings.defaultBank,
+      defaultMobileId: moneySettings.defaultMobile,
+    });
+    return opts.find((o) => o.accountId === preferredId) ?? opts[0];
+  }, [liveMode, moneySettings.defaultBank, moneySettings.defaultMobile, moneySnap.accounts, optionsForMethod]);
   const isMethodEnabled = React.useCallback((method: PosPaymentMethod) => {
     if (!liveMode || method === 'Customer Credit') return true;
     return methodAvailability[method as MoneyPaymentMethod]?.enabled !== false;
@@ -180,7 +204,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   };
 
   const changeMethod = (id: string, method: PosPaymentMethod) => {
-    const first = optionsForMethod(method)[0];
+    const first = defaultOptionForMethod(method);
     props.onPayments((rows) => rows.map((row) => row.id === id ? {
       ...row,
       method,
@@ -191,7 +215,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
   };
 
   const setSinglePayment = (amount: number, method: PosPaymentMethod = payments[0]?.method ?? 'Cash') => {
-    const first = optionsForMethod(method)[0];
+    const first = defaultOptionForMethod(method);
     const preserveCurrent = payments[0]?.method === method && Boolean(payments[0]?.account);
     props.onPayments([{
       ...makePosPaymentRow(0, method),
@@ -578,7 +602,7 @@ export function CheckoutPanel(props: CheckoutPanelProps) {
                   aria-label={text(`Payment method ${index+1}`,`পেমেন্টের মাধ্যম ${index+1}`)}
                   value={payment.method}
                   onChange={(event) => changeMethod(payment.id, event.target.value as PosPaymentMethod)}
-                  options={methods.map(method => {
+                  options={visibleMethodsForRow(payment.method).map(method => {
                     const enabled = isMethodEnabled(method);
                     const baseLabel = text(method, method === "Cash" ? "ক্যাশ" : method === "Bank" ? "ব্যাংক" : method === "Card" ? "কার্ড" : method === "Customer Credit" ? "ক্রেতার অগ্রিম জমা" : method);
                     return {

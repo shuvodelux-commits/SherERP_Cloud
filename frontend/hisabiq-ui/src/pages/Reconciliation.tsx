@@ -176,7 +176,7 @@ function ErpEditor({
 }
 
 export function Reconciliation() {
-  const {text,language}=useUiCopy();
+  const {text,language,showHelper}=useUiCopy();
   const liveMode = isSherErpLiveModeActive();
   const [tab, setTab] = useState<Tab>('reconcile');
   const [params]=useSearchParams();
@@ -304,7 +304,7 @@ export function Reconciliation() {
                 compact
                 kind="empty"
                 title={text('No cash variance rows yet', 'কোনো ক্যাশ পার্থক্য নেই')}
-                titleBn="বন্ধ করা ক্যাশ সেশনে কোনো পার্থক্য থাকলে এখানে দেখা যাবে।"
+                titleBn={showHelper ? 'বন্ধ করা ক্যাশ সেশনে কোনো পার্থক্য থাকলে এখানে দেখা যাবে।' : undefined}
               />
             </div>
           ) : (
@@ -764,7 +764,7 @@ export function Reconciliation() {
                       compact
                       kind="empty"
                       title={text('No reconciliations yet', 'এখনো কোনো হিসাব মিলানো হয়নি')}
-                      titleBn="এই হিসাবের স্টেটমেন্ট মিলিয়ে সংরক্ষণ করলে ইতিহাস এখানে দেখাবে।"
+                      titleBn={showHelper ? 'এই হিসাবের স্টেটমেন্ট মিলিয়ে সংরক্ষণ করলে ইতিহাস এখানে দেখাবে।' : undefined}
                     />
                   </TableCell>
                 </TableRow>

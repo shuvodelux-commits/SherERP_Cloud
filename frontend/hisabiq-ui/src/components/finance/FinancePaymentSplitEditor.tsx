@@ -14,7 +14,12 @@ import {
   type MoneyAccount,
 } from '../../data/moneyAccountsStore';
 import { useMoneyAccounts } from '../common/MoneyAccountPicker';
+import { useTenantSettings } from '../../settings/TenantSettingsProvider';
 import { isSherErpLiveModeActive } from '../../integration/shererp-live-store';
+import {
+  filterPaymentMethodsBySettings,
+  resolveDefaultAccountForMethod,
+} from '../../utils/wave2WorkflowHelpers';
 import { taka } from '../../utils/currency';
 import {useUiCopy} from '../../i18n/useUiCopy';
 import {financeLabel} from '../../i18n/financeCopy';
@@ -62,6 +67,8 @@ export function FinancePaymentSplitEditor({
   actorRole?: string;
 }) {
   const {text,language,showHelper}=useUiCopy();
+  const { state: settingsState } = useTenantSettings();
+  const moneySettings = settingsState.sections.money;
   const liveSnapshot = useMoneyAccounts();
   const liveMode = isSherErpLiveModeActive();
   const effectiveAccounts: readonly MoneyAccount[] = liveMode
@@ -77,7 +84,12 @@ export function FinancePaymentSplitEditor({
     onChange([...rows, {
       id: 'finance-payment-' + Date.now(),
       method,
-      accountId: filterMoneyAccountsForMethod(effectiveAccounts, method)[0]?.id ?? '',
+      accountId:
+        resolveDefaultAccountForMethod(method, effectiveAccounts, {
+          defaultBankId: moneySettings.defaultBank,
+          defaultMobileId: moneySettings.defaultMobile,
+        }) ||
+        (filterMoneyAccountsForMethod(effectiveAccounts, method)[0]?.id ?? ''),
       amount: ''
     }]);
   };
@@ -104,6 +116,11 @@ export function FinancePaymentSplitEditor({
             ? evaluateMoneyOutflowGuard({ account: selected, amount: rowAmt, actorRole })
             : { allowed: true, requiresConfirm: false, code: 'OK' as const };
           const methodDisabled = !availability[row.method]?.enabled && !inactiveSelected;
+          const rowMethods = filterPaymentMethodsBySettings(
+            ['Cash', 'Bank', 'Mobile Banking'] as const,
+            moneySettings.enabledPaymentMethods,
+            preserveInactiveSelected || row.method !== 'Cash' ? [row.method] : [],
+          );
           return (
             <div key={row.id} className="space-y-1">
               <div className="grid gap-2 sm:grid-cols-[130px_1fr_120px_32px]">
@@ -111,10 +128,16 @@ export function FinancePaymentSplitEditor({
                   value={row.method}
                   onChange={(event) => {
                     const method = event.target.value as FinancePaymentDraft['method'];
-                    const first = filterMoneyAccountsForMethod(effectiveAccounts, method)[0];
+                    const preferredId = resolveDefaultAccountForMethod(method, effectiveAccounts, {
+                      defaultBankId: moneySettings.defaultBank,
+                      defaultMobileId: moneySettings.defaultMobile,
+                    });
+                    const first =
+                      (preferredId ? effectiveAccounts.find((a) => a.id === preferredId) : undefined) ??
+                      filterMoneyAccountsForMethod(effectiveAccounts, method)[0];
                     onChange(rows.map((item) => item.id === row.id ? { ...item, method, accountId: first?.id ?? '' } : item));
                   }}
-                  options={(['Cash', 'Bank', 'Mobile Banking'] as const).map(value => ({
+                  options={rowMethods.map(value => ({
                     value,
                     label: financeLabel(language, value),
                     disabled: value !== 'Cash' && !availability[value]?.enabled,
