@@ -40,6 +40,7 @@ import { projectStockReport } from '../../src/modules/stock-report-read.ts';
 import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.ts';
 import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.ts';
 import { projectDayBookCompleteSnapshot } from '../../src/modules/daybook-complete-snapshot.ts';
+import { dhakaTodayIso } from '../../src/db/m03-owner-dhaka-date.ts';
 
 const EXTRA_MIGRATIONS = [
   'staging-migrations/shop-owner-write/0030_owner_staff_auth_sessions.sql',
@@ -325,13 +326,14 @@ test('QA-XMOD-04: Full Reports suite (Sales, Purchase, Stock, Cash/Bank, Balance
     assert.equal(restored.status, 'restored');
 
     // Run every report projector against loadOwnerOperationalSnapshot
-    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: '2026-11-28' });
-    const salesRep = projectSalesReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
-    const purRep = projectPurchaseReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
+    const reportTo = dhakaTodayIso() > '2026-12-31' ? dhakaTodayIso() : '2026-12-31';
+    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: reportTo });
+    const salesRep = projectSalesReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
+    const purRep = projectPurchaseReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
     const stockRep = projectStockReport(snap);
-    const cbRep = projectCashBankReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
-    const bsRep = projectBalanceSheetReport(snap, '2026-12-31');
-    const dbRep = projectDayBookCompleteSnapshot(snap.daybookSnapshot, { dateFrom: '2026-01-01', dateTo: '2026-12-31' }, true);
+    const cbRep = projectCashBankReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
+    const bsRep = projectBalanceSheetReport(snap, reportTo);
+    const dbRep = projectDayBookCompleteSnapshot(snap.daybookSnapshot, { dateFrom: '2026-01-01', dateTo: reportTo }, true);
 
     assert.equal(salesRep.totals.grossSales, 2080);
     assert.equal(purRep.totals.grossPurchases, 4500);
