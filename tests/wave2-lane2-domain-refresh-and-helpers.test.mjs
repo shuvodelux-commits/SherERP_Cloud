@@ -47,7 +47,7 @@ const { availablePurchases, availableHydratedPurchaseReturns } = await import(
 );
 const { getExpensePreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/expensePreviewStore.ts');
 const { getPartyPreviewSnapshot } = await import('../frontend/hisabiq-ui/src/data/partyPreviewStore.ts');
-const { dashboardMetrics } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
+const { metrics: dashboardMetrics } = await import('../frontend/hisabiq-ui/src/data/dashboard.ts');
 
 const {
   CASH_DRAWER_ID,

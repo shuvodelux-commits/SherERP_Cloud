@@ -293,7 +293,7 @@ export function normalizeBankAccountRow(raw: unknown): MoneyAccount | null {
   const row = asRecord(raw);
   if (!row) return null;
 
-  const id = readTrimmedString(row, ['Bank Account ID', 'bankAccountId', 'account_id', 'id']);
+  const id = readTrimmedString(row, ['Bank Account ID', 'bankAccountId', 'accountId', 'account_id', 'id']);
   const name = readTrimmedString(row, ['Account Name', 'accountName', 'account_name', 'name']);
   if (!id || !name) return null;
 
@@ -437,6 +437,27 @@ export function hydrateMoneyAccounts(input: HydrateMoneyAccountsInput): MoneyAcc
     mode: 'shererp',
     accounts: Object.freeze(nextAccounts),
     hydrated: true,
+    version: snapshot.version + 1,
+  });
+}
+
+/**
+ * Updates only the reactive `CASH_DRAWER` balance while preserving all hydrated
+ * `BNK-*` bank/MFS accounts untouched (used by coalesced `'cash'` / `'dashboard'` refreshes).
+ */
+export function updateCashDrawerBalance(nextBalance: number): MoneyAccountsSnapshot {
+  if (!Number.isFinite(nextBalance)) return snapshot;
+  const rounded = Math.round(nextBalance * 100) / 100;
+  const existingCash = snapshot.accounts.find((a) => a.id === CASH_DRAWER_ID);
+  const nextCash = existingCash
+    ? Object.freeze({ ...existingCash, balance: rounded })
+    : makeCashDrawerAccount(rounded);
+  const nextAccounts = existingCash
+    ? snapshot.accounts.map((a) => (a.id === CASH_DRAWER_ID ? nextCash : a))
+    : [nextCash, ...snapshot.accounts];
+  return commitSnapshot({
+    ...snapshot,
+    accounts: Object.freeze(nextAccounts),
     version: snapshot.version + 1,
   });
 }

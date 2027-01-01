@@ -13,6 +13,7 @@ import {
   getHydratedSherErpCashSession,
   persistSherErpCashSessionClose,
   persistSherErpCashSessionStart,
+  subscribeSherErpCashSession,
 } from '../integration/shererp-live-store.ts';
 import { ApiError } from '../integration/errors.ts';
 import { shouldClearPendingCashAfterFailure } from './cashPendingFailure.ts';
@@ -107,6 +108,13 @@ export function CashSessionProvider({ children }: { children: ReactNode }) {
   }
   const store = storeRef.current.store;
   const [, render] = useState(0);
+  useEffect(() => {
+    if (integrationMode !== 'shererp') return;
+    return subscribeSherErpCashSession((nextSession) => {
+      storeRef.current?.store.hydrate(nextSession ? [nextSession] : []);
+      render((value) => value + 1);
+    });
+  }, [integrationMode]);
   const preview = store.snapshot();
   const previewEnabled = state.sections.money.cashSession;
   const previewPermissions = effectivePermissions(state.sections.team, actorId);
