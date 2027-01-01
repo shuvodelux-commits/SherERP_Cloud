@@ -63,6 +63,7 @@ import { projectPurchaseReport } from '../../src/modules/purchase-report-read.ts
 import { projectProfitReport } from '../../src/modules/profit-report-read.ts';
 import { projectStockReport } from '../../src/modules/stock-report-read.ts';
 import { projectCashBankReport } from '../../src/modules/cash-bank-report-read.ts';
+import { dhakaTodayIso } from '../../src/db/m03-owner-dhaka-date.ts';
 import { projectBalanceSheetReport } from '../../src/modules/balance-sheet-report-read.ts';
 
 const EXTRA_MIGRATIONS = [
@@ -843,13 +844,14 @@ test('QA-W4-09: Full end-to-end running-shop business day conservation across Sa
     assert.equal(closed.expected, 15700);
     assert.equal(closed.variance, 0);
 
-    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: '2026-12-31' });
-    const salesRep = projectSalesReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
-    const purRep = projectPurchaseReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
-    const profitRep = projectProfitReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
+    const reportTo = dhakaTodayIso() > '2026-12-31' ? dhakaTodayIso() : '2026-12-31';
+    const snap = await loadOwnerOperationalSnapshot(h.shopDb, { today: reportTo });
+    const salesRep = projectSalesReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
+    const purRep = projectPurchaseReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
+    const profitRep = projectProfitReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
     const stockRep = projectStockReport(snap);
-    const cbRep = projectCashBankReport(snap, { from: '2026-01-01', to: '2026-12-31' }, snap.today);
-    const bsRep = projectBalanceSheetReport(snap, '2026-12-31');
+    const cbRep = projectCashBankReport(snap, { from: '2026-01-01', to: reportTo }, snap.today);
+    const bsRep = projectBalanceSheetReport(snap, reportTo);
 
     assert.equal(salesRep.totals.grossSales, 9300);
     assert.equal(purRep.totals.grossPurchases, 12000);
