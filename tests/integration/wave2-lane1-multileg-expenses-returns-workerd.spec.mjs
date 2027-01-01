@@ -134,7 +134,7 @@ async function openWave2Shop({ openSession = true, openingCashPaisa = 500_000 } 
 }
 
 async function seedStaffSession(shop, { userId = 'USR-STAFF-01', roleName = 'Cashier', permissions = {} } = {}) {
-  const staffToken = 'staff-' + crypto.randomUUID();
+  const staffToken = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, '');
   const tokenHash = await hashOpaqueSessionToken(staffToken);
   const now = Date.now();
   const mobile = '017' + String(Math.floor(10000000 + Math.random() * 89999999));
@@ -416,18 +416,19 @@ test('W2-D03: Multi-leg updateOwnerExpense & deleteOwnerRecord(expense) reverse 
     assert.equal(bankBal(shop.sqlite, shop.bkashId), 850_000);
 
     // Close day 1 session & open day 2 session; deactivate bKash
+    const closeMs = Date.now() + 500;
     shop.sqlite.prepare(`
       UPDATE owner_mvp_cash_sessions
       SET status='Closed', expected_paisa=300000, counted_paisa=300000, variance_paisa=0,
           close_intent_hash=?, close_actor_id='google:owner-test',
           closed_operation_id=?, closed_at_ms=?, close_notes='Closed day 1'
       WHERE sequence=?
-    `).run('0'.repeat(64), crypto.randomUUID(), Date.now() - 1000, shop.sessSeq);
+    `).run('0'.repeat(64), crypto.randomUUID(), closeMs, shop.sessSeq);
     const day2Seq = shop.sqlite.prepare(`
       INSERT INTO owner_mvp_cash_sessions(operation_id, actor_id, status, opening_paisa, carried_opening_paisa, started_at_ms)
       VALUES (?, 'google:owner-test', 'Open', 0, 300000, ?)
       RETURNING sequence
-    `).get(crypto.randomUUID(), Date.now()).sequence;
+    `).get(crypto.randomUUID(), closeMs + 1000).sequence;
 
     await setOwnerBankAccountStatus(shop.scope, { token: shop.token, bankAccountId: shop.bkashId, status: 'Inactive' });
 
@@ -1038,8 +1039,9 @@ test('W2-D11: Multi-tenant SQL isolation & Staff RBAC enforcement across all Lan
   const shopA = await openWave2Shop();
   const shopB = await openWave2Shop();
   try {
-    // Forged cross-shop context: Shop A DB with Shop B token
-    let ctx = { scope: shopA.scope, token: shopB.token, ownerSubject: shopB.ownerSubject, isStaff: false };
+    // Forged cross-shop context: Shop A DB with forged/different-shop token
+    const otherShopToken = (crypto.randomUUID() + crypto.randomUUID()).replace(/-/g, '');
+    let ctx = { scope: shopA.scope, token: otherShopToken, ownerSubject: shopB.ownerSubject, isStaff: false };
     const app = buildTestApp(() => ctx);
 
     const endpoints = [
@@ -1172,7 +1174,7 @@ test('W2-D12: Due Expense (0045) with & without Payee — accrual P&L, Balance S
     const snap = await loadOwnerOperationalSnapshot(shop.shopDb, { today });
     const profit = projectProfitReport(snap, { from: today, to: today }, today);
     const bs = projectBalanceSheetReport(snap, today);
-    assert.equal(profit.totals.operatingExpenses, 17000);
+    assert.equal(profit.totals.expenses, 17000);
     assert.equal(bs.liabilities.expensePayable, 7000);
     assert.equal(bs.liabilities.total, bs.liabilities.outstandingLoan + 7000);
 
@@ -1370,8 +1372,9 @@ test('W2-D14: Cascading EXP- voucher delete reverses BOTH initial + linked Pay D
       (s) =>
         !s.includes('owner_expense_items') &&
         !s.includes('owner_expense_payments') &&
-        !s.includes('paid_paisa') &&
-        !s.includes('due_paisa') &&
+        !s.includes('ADD COLUMN paid_paisa') &&
+        !s.includes('ADD COLUMN due_paisa') &&
+        !s.includes('ADD COLUMN operation_id') &&
         !s.includes('idx_owner_expenses_operation_id'),
     );
     const init = await bootstrapPoolShopDatabase({

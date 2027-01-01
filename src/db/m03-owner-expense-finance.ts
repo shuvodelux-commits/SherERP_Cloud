@@ -73,18 +73,23 @@ export interface OwnerExpenseFinanceWriteOutcome {
   readonly status:
     | 'created'
     | 'updated'
+    | 'replayed'
     | 'invalid'
     | 'denied'
     | 'not-found'
     | 'conflict'
     | 'session-required'
     | 'insufficient-drawer';
+  readonly code?: string;
   readonly message?: string;
   readonly id?: string;
   readonly name?: string;
   readonly roles?: string[];
   readonly itemStatus?: string;
   readonly expenseId?: string;
+  readonly settlementId?: string;
+  readonly paid?: number;
+  readonly due?: number;
   readonly financeId?: string;
 }
 
@@ -172,6 +177,9 @@ interface ExpenseDbRow {
   readonly payee_id: string;
   readonly payee_name: string;
   readonly amount_paisa: number;
+  readonly paid_paisa?: number | null;
+  readonly due_paisa?: number | null;
+  readonly operation_id?: string | null;
   readonly payment_method: string;
   readonly bank_account_id: string;
   readonly reference_text?: string | null;
@@ -437,6 +445,188 @@ function parsePositivePaisa(value: unknown): number | null {
   return Number.isSafeInteger(paisa) && paisa > 0 ? paisa : null;
 }
 
+function parseNonNegPaisa(value: unknown): number | null {
+  const s = String(value ?? '').trim();
+  if (!MONEY_RE.test(s)) return null;
+  const [w, f = ''] = s.split('.');
+  const paisa = Number(w) * 100 + Number(f.padEnd(2, '0'));
+  return Number.isSafeInteger(paisa) && paisa >= 0 ? paisa : null;
+}
+
+const EXP_OP_RE = /^[A-Za-z0-9_.:-]{8,64}$/;
+
+interface ParsedExpensePaymentLeg {
+  readonly method: string;
+  readonly isCash: boolean;
+  readonly bankAccountId: string;
+  readonly amountPaisa: number;
+  readonly itemIndex: number; // -1 for common payment
+}
+
+interface ParsedExpenseItem {
+  readonly categoryId: string;
+  readonly categoryName: string;
+  readonly payeeId: string;
+  readonly payeeName: string;
+  readonly amountPaisa: number;
+  readonly explicitPaidPaisa: number | null;
+  readonly notes: string;
+  readonly perLineLegs: readonly ParsedExpensePaymentLeg[];
+}
+
+function parseExpensePaymentLegList(
+  rawLegs: unknown,
+  itemIndex: number,
+):
+  | { readonly ok: true; readonly legs: ParsedExpensePaymentLeg[] }
+  | { readonly ok: false; readonly status: 'invalid' | 'conflict'; readonly code?: string; readonly message: string } {
+  if (!Array.isArray(rawLegs) || rawLegs.length > 20) {
+    return { ok: false, status: 'invalid', message: 'Invalid expense payments array.' };
+  }
+  const legs: ParsedExpensePaymentLeg[] = [];
+  for (const raw of rawLegs) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, status: 'invalid', message: 'Invalid expense payment leg.' };
+    }
+    const r = raw as Record<string, unknown>;
+    const rawMethod = cleanText(r.method ?? r.paymentMethod ?? 'Cash', 40);
+    const amountPaisa = parsePositivePaisa(r.amount);
+    if (!rawMethod || amountPaisa === null) {
+      return { ok: false, status: 'invalid', message: 'Each payment leg requires a method and positive amount.' };
+    }
+    const isCash = rawMethod.toLowerCase() === 'cash';
+    const bankAccountId = isCash ? '' : cleanText(r.bankAccountId ?? '', 40);
+    if (bankAccountId === null) {
+      return { ok: false, status: 'invalid', message: 'Invalid bankAccountId on payment leg.' };
+    }
+    if (!isCash && !BANK_ID.test(bankAccountId)) {
+      return {
+        ok: false,
+        status: 'conflict',
+        code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+        message: 'Valid active bank/MFS account is required for non-cash expense leg.',
+      };
+    }
+    legs.push({ method: isCash ? 'Cash' : rawMethod, isCash, bankAccountId, amountPaisa, itemIndex });
+  }
+  return { ok: true, legs };
+}
+
+async function hasTableColumn(
+  db: D1DatabaseLike,
+  tableName: string,
+  colName: string,
+): Promise<boolean> {
+  try {
+    const res = await db.prepare(`SELECT name FROM pragma_table_info(?)`).bind(tableName).all<{ readonly name?: string }>();
+    return (res?.results || []).some((r) => String(r.name || '').toLowerCase() === colName.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function hasExpense0045Schema(db: D1DatabaseLike): Promise<boolean> {
+  return (
+    (await hasTable(db, 'owner_expense_items')) &&
+    (await hasTable(db, 'owner_expense_payments')) &&
+    (await hasTableColumn(db, 'owner_expenses', 'paid_paisa'))
+  );
+}
+
+async function readOpenCashDrawerPaisa(
+  db: D1DatabaseLike,
+): Promise<{ readonly sequence: number; readonly drawerPaisa: number } | null> {
+  if (!(await hasTable(db, 'owner_mvp_cash_sessions'))) return null;
+  const sess = await db
+    .prepare(
+      `SELECT sequence, opening_paisa, carried_opening_paisa FROM owner_mvp_cash_sessions WHERE status='Open' ORDER BY sequence DESC LIMIT 1`,
+    )
+    .first<{ readonly sequence?: number; readonly opening_paisa?: number; readonly carried_opening_paisa?: number }>();
+  if (!sess?.sequence) return null;
+  const seq = Number(sess.sequence);
+  let drawer = Number(sess.opening_paisa || 0) + Number(sess.carried_opening_paisa || 0);
+  if (await hasTable(db, 'owner_mvp_sale_cash_book')) {
+    const s = await db
+      .prepare('SELECT COALESCE(SUM(received_paisa), 0) AS n FROM owner_mvp_sale_cash_book WHERE cash_sequence=?')
+      .bind(seq)
+      .first<{ readonly n?: number }>();
+    drawer += Number(s?.n || 0);
+  }
+  if (await hasTable(db, 'owner_mvp_return_cash_book')) {
+    const r = await db
+      .prepare('SELECT COALESCE(SUM(debit_paisa), 0) AS n FROM owner_mvp_return_cash_book WHERE cash_sequence=?')
+      .bind(seq)
+      .first<{ readonly n?: number }>();
+    drawer -= Number(r?.n || 0);
+  }
+  if (await hasTable(db, 'owner_mvp_supplier_payment_cash_book')) {
+    const p = await db
+      .prepare('SELECT COALESCE(SUM(paid_paisa), 0) AS n FROM owner_mvp_supplier_payment_cash_book WHERE cash_sequence=?')
+      .bind(seq)
+      .first<{ readonly n?: number }>();
+    drawer -= Number(p?.n || 0);
+  }
+  if (await hasTable(db, 'owner_cash_book')) {
+    const u = await db
+      .prepare('SELECT COALESCE(SUM(credit_paisa - debit_paisa), 0) AS n FROM owner_cash_book WHERE cash_sequence=?')
+      .bind(seq)
+      .first<{ readonly n?: number }>();
+    drawer += Number(u?.n || 0);
+  }
+  return { sequence: seq, drawerPaisa: drawer };
+}
+
+async function isExpenseActorOwnerOrAdmin(
+  auth: ResolvedOwnerOrStaffAuthContext,
+  ownerSubject: unknown,
+): Promise<boolean> {
+  if (!auth.isStaff) return true;
+  if (!(await hasTable(auth.db, 'owner_staff_users'))) return false;
+  const uid = typeof ownerSubject === 'string' ? ownerSubject.trim() : '';
+  if (!uid) return false;
+  const row = await auth.db
+    .prepare(`SELECT role_name FROM owner_staff_users WHERE user_id=? AND status='Active' LIMIT 1`)
+    .bind(uid)
+    .first<{ readonly role_name?: string }>();
+  return row?.role_name === 'Administrator';
+}
+
+async function checkExpenseStaffBackdate(
+  db: D1DatabaseLike,
+  isOwnerOrAdmin: boolean,
+  targetDate: string,
+  todayIso: string,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly outcome: OwnerExpenseFinanceWriteOutcome }> {
+  if (isOwnerOrAdmin) return { ok: true };
+  if (!(await hasTable(db, 'settings'))) return { ok: true };
+  const row = await db
+    .prepare(`SELECT value FROM settings WHERE key='backdateDays' LIMIT 1`)
+    .first<SettingValueRow>();
+  if (!row || row.value === null || row.value === undefined || String(row.value).trim() === '') {
+    return { ok: true };
+  }
+  const maxDays = Number.parseInt(String(row.value).trim(), 10);
+  if (!Number.isSafeInteger(maxDays) || maxDays < 0) return { ok: true };
+  const ageDays = Math.floor(
+    (Date.parse(`${todayIso}T00:00:00Z`) - Date.parse(`${targetDate}T00:00:00Z`)) / 86_400_000,
+  );
+  if (ageDays > maxDays) {
+    return {
+      ok: false,
+      outcome: {
+        status: 'denied',
+        code: 'STAFF_BACKDATE_LIMIT_EXCEEDED',
+        message: `Staff cannot backdate expenses more than ${maxDays} day(s).`,
+      },
+    };
+  }
+  return { ok: true };
+}
+
+function formatExpenseActorId(isStaff: boolean, ownerSubject: unknown): string {
+  return isStaff ? 'staff:' + String(ownerSubject || 'staff') : 'google:' + String(ownerSubject || 'owner');
+}
+
 async function hasTable(db: D1DatabaseLike, name: string): Promise<boolean> {
   const row = await db
     .prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type='table' AND name=? LIMIT 1`)
@@ -467,8 +657,9 @@ async function isCashSessionRequired(db: D1DatabaseLike): Promise<boolean> {
 async function authContext(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
   token: unknown,
+  isStaff?: boolean,
 ): Promise<ResolvedOwnerOrStaffAuthContext | null> {
-  return resolveOwnerOrStaffAuthContext(scope, token);
+  return resolveOwnerOrStaffAuthContext(scope, token, isStaff ?? Boolean(scope?.isStaff));
 }
 
 // --- Expense Categories & Payees ---
@@ -738,69 +929,491 @@ export async function readOwnerExpenseBootstrap(db: D1DatabaseLike): Promise<{
   };
 }
 
+interface NormalizedExpenseVoucher {
+  readonly date: string;
+  readonly categoryId: string;
+  readonly categoryName: string;
+  readonly payeeId: string;
+  readonly payeeName: string;
+  readonly reference: string;
+  readonly notes: string;
+  readonly operationId: string;
+  readonly amountPaisa: number;
+  readonly paidPaisa: number;
+  readonly duePaisa: number;
+  readonly headerMethod: 'Cash' | 'Bank';
+  readonly headerBankId: string;
+  readonly items: {
+    readonly categoryId: string;
+    readonly categoryName: string;
+    readonly payeeId: string;
+    readonly payeeName: string;
+    readonly amountPaisa: number;
+    readonly paidPaisa: number;
+    readonly duePaisa: number;
+    readonly notes: string;
+    readonly perLineLegs: readonly ParsedExpensePaymentLeg[];
+  }[];
+  readonly legs: readonly ParsedExpensePaymentLeg[];
+}
+
+function parseExpenseVoucherPayload(
+  rec: Record<string, unknown>,
+  defaults?: {
+    readonly date?: string;
+    readonly paymentMethod?: 'Cash' | 'Bank';
+    readonly bankAccountId?: string;
+    readonly payeeId?: string;
+    readonly payeeName?: string;
+  },
+):
+  | { readonly ok: true; readonly voucher: NormalizedExpenseVoucher }
+  | { readonly ok: false; readonly outcome: OwnerExpenseFinanceWriteOutcome } {
+  const date =
+    typeof rec.date === 'string' && DATE_RE.test(rec.date)
+      ? rec.date
+      : defaults?.date || dhakaTodayIso();
+  const reference = cleanText(rec.reference ?? '', 120);
+  const notes = cleanText(rec.notes ?? '', 250);
+  const rawOpId =
+    rec.operationId !== undefined && rec.operationId !== null && rec.operationId !== ''
+      ? cleanText(rec.operationId, 64)
+      : '';
+  if (reference === null || notes === null || rawOpId === null) {
+    return { ok: false, outcome: { status: 'invalid', message: 'Invalid reference, notes, or operationId.' } };
+  }
+  if (rawOpId && !EXP_OP_RE.test(rawOpId)) {
+    return { ok: false, outcome: { status: 'invalid', message: 'Invalid operationId format.' } };
+  }
+
+  const parsedItems: ParsedExpenseItem[] = [];
+  if (Array.isArray(rec.items) && rec.items.length > 0) {
+    if (rec.items.length > 50) {
+      return { ok: false, outcome: { status: 'invalid', message: 'Maximum 50 expense items per voucher.' } };
+    }
+    for (let i = 0; i < rec.items.length; i += 1) {
+      const rawIt = rec.items[i];
+      if (!rawIt || typeof rawIt !== 'object' || Array.isArray(rawIt)) {
+        return { ok: false, outcome: { status: 'invalid', message: 'Invalid expense line item.' } };
+      }
+      const it = rawIt as Record<string, unknown>;
+      const catId = cleanText(it.categoryId ?? '', 40);
+      const catName = cleanText(it.categoryName ?? it.category, 120);
+      const pId = cleanText(it.payeeId ?? rec.payeeId ?? '', 40);
+      const pName = cleanText(it.payeeName ?? it.payee ?? rec.payeeName ?? rec.payee ?? '', 120);
+      const itAmt = parsePositivePaisa(it.amount);
+      const itNotes = cleanText(it.notes ?? '', 250);
+      if (!catName || itAmt === null || catId === null || pId === null || pName === null || itNotes === null) {
+        return {
+          ok: false,
+          outcome: { status: 'invalid', message: 'Each expense item requires a valid category and positive amount.' },
+        };
+      }
+      let explicitPaidPaisa: number | null = null;
+      if (it.paid !== undefined && it.paid !== null && it.paid !== '') {
+        explicitPaidPaisa = parseNonNegPaisa(it.paid);
+        if (explicitPaidPaisa === null || explicitPaidPaisa > itAmt) {
+          return {
+            ok: false,
+            outcome: { status: 'invalid', message: 'Expense item paid amount must be between 0 and item amount.' },
+          };
+        }
+      }
+      let perLineLegs: ParsedExpensePaymentLeg[] = [];
+      if (Array.isArray(it.payments) && it.payments.length > 0) {
+        const legRes = parseExpensePaymentLegList(it.payments, i);
+        if (!legRes.ok) {
+          return {
+            ok: false,
+            outcome: { status: legRes.status, ...(legRes.code ? { code: legRes.code } : {}), message: legRes.message },
+          };
+        }
+        perLineLegs = legRes.legs;
+        const perLineSum = perLineLegs.reduce((s, l) => s + l.amountPaisa, 0);
+        if (perLineSum > itAmt) {
+          return {
+            ok: false,
+            outcome: { status: 'invalid', message: 'Per-line payment sum cannot exceed item amount.' },
+          };
+        }
+        if (explicitPaidPaisa !== null && explicitPaidPaisa !== perLineSum) {
+          return {
+            ok: false,
+            outcome: { status: 'invalid', message: 'Per-line payment sum must match item paid amount.' },
+          };
+        }
+        explicitPaidPaisa = perLineSum;
+      }
+      parsedItems.push({
+        categoryId: catId,
+        categoryName: catName,
+        payeeId: pId,
+        payeeName: pName,
+        amountPaisa: itAmt,
+        explicitPaidPaisa,
+        notes: itNotes,
+        perLineLegs,
+      });
+    }
+  } else {
+    const catId = cleanText(rec.categoryId ?? '', 40);
+    const catName = cleanText(rec.categoryName ?? rec.category, 120);
+    const pId =
+      rec.payeeId !== undefined ? cleanText(rec.payeeId ?? '', 40) : (defaults?.payeeId ?? '');
+    const pName =
+      rec.payeeName !== undefined || rec.payee !== undefined
+        ? cleanText(rec.payeeName ?? rec.payee ?? '', 120)
+        : (defaults?.payeeName ?? '');
+    const amountPaisa = parsePositivePaisa(rec.amount);
+    if (!catName || amountPaisa === null || catId === null || pId === null || pName === null) {
+      return {
+        ok: false,
+        outcome: { status: 'invalid', message: 'Valid expense category and positive amount are required.' },
+      };
+    }
+    let explicitPaidPaisa: number | null = null;
+    if (rec.paid !== undefined && rec.paid !== null && rec.paid !== '') {
+      explicitPaidPaisa = parseNonNegPaisa(rec.paid);
+      if (explicitPaidPaisa === null || explicitPaidPaisa > amountPaisa) {
+        return {
+          ok: false,
+          outcome: { status: 'invalid', message: 'Paid amount must be between 0 and expense amount.' },
+        };
+      }
+    }
+    parsedItems.push({
+      categoryId: catId,
+      categoryName: catName,
+      payeeId: pId,
+      payeeName: pName,
+      amountPaisa,
+      explicitPaidPaisa,
+      notes,
+      perLineLegs: [],
+    });
+  }
+
+  const totalAmountPaisa = parsedItems.reduce((s, it) => s + it.amountPaisa, 0);
+  if (!Number.isSafeInteger(totalAmountPaisa) || totalAmountPaisa <= 0 || totalAmountPaisa > 1_000_000_000_000) {
+    return { ok: false, outcome: { status: 'invalid', message: 'Valid positive expense total is required.' } };
+  }
+
+  const hasPerLineLegs = parsedItems.some((it) => it.perLineLegs.length > 0);
+  const hasTopPayments = Array.isArray(rec.payments);
+  const perLineAllLegs = parsedItems.flatMap((it) => it.perLineLegs);
+  let commonLegs: ParsedExpensePaymentLeg[] = [];
+  let legs: ParsedExpensePaymentLeg[] = [];
+
+  if (hasTopPayments) {
+    const legRes = parseExpensePaymentLegList(rec.payments, -1);
+    if (!legRes.ok) {
+      return {
+        ok: false,
+        outcome: { status: legRes.status, ...(legRes.code ? { code: legRes.code } : {}), message: legRes.message },
+      };
+    }
+    commonLegs = legRes.legs;
+    legs = [...perLineAllLegs, ...commonLegs];
+  } else if (hasPerLineLegs) {
+    legs = [...perLineAllLegs];
+  } else if (rec.paid !== undefined && rec.paid !== null && rec.paid !== '') {
+    const pPaisa = parseNonNegPaisa(rec.paid);
+    if (pPaisa === null || pPaisa > totalAmountPaisa) {
+      return { ok: false, outcome: { status: 'invalid', message: 'Paid amount must be between 0 and expense total.' } };
+    }
+    if (pPaisa > 0) {
+      const pm =
+        rec.paymentMethod !== undefined
+          ? normalizePaymentMethod(rec.paymentMethod)
+          : (defaults?.paymentMethod ?? 'Cash');
+      const bk =
+        pm === 'Bank'
+          ? (rec.bankAccountId !== undefined
+              ? cleanText(rec.bankAccountId ?? '', 40)
+              : (defaults?.bankAccountId ?? ''))
+          : '';
+      if (bk === null || (pm === 'Bank' && !BANK_ID.test(bk))) {
+        return {
+          ok: false,
+          outcome: { status: 'invalid', message: 'Valid active bank account is required for Bank expense.' },
+        };
+      }
+      legs = [{ method: pm, isCash: pm === 'Cash', bankAccountId: bk, amountPaisa: pPaisa, itemIndex: -1 }];
+    }
+  } else {
+    // Legacy single-leg 100% paid
+    const pm =
+      rec.paymentMethod !== undefined
+        ? normalizePaymentMethod(rec.paymentMethod)
+        : (defaults?.paymentMethod ?? 'Cash');
+    const bk =
+      pm === 'Bank'
+        ? (rec.bankAccountId !== undefined
+            ? cleanText(rec.bankAccountId ?? '', 40)
+            : (defaults?.bankAccountId ?? ''))
+        : '';
+    if (bk === null || (pm === 'Bank' && !BANK_ID.test(bk))) {
+      return {
+        ok: false,
+        outcome: { status: 'invalid', message: 'Valid active bank account is required for Bank expense.' },
+      };
+    }
+    legs = [{ method: pm, isCash: pm === 'Cash', bankAccountId: bk, amountPaisa: totalAmountPaisa, itemIndex: -1 }];
+  }
+
+  const paidPaisa = legs.reduce((s, l) => s + l.amountPaisa, 0);
+  if (paidPaisa > totalAmountPaisa) {
+    return { ok: false, outcome: { status: 'invalid', message: 'Total payment legs cannot exceed expense amount.' } };
+  }
+  if (rec.paid !== undefined && rec.paid !== null && rec.paid !== '') {
+    const reqPaid = parseNonNegPaisa(rec.paid);
+    if (reqPaid === null || reqPaid !== paidPaisa) {
+      return { ok: false, outcome: { status: 'invalid', message: 'Payment legs sum must match paid amount.' } };
+    }
+  }
+  const duePaisa = totalAmountPaisa - paidPaisa;
+
+  // Allocate paidPaisa & duePaisa cleanly across items (0-paisa drift)
+  const commonPaidPool = paidPaisa - perLineAllLegs.reduce((s, l) => s + l.amountPaisa, 0);
+  let remainingPool = commonPaidPool;
+  const allocatedItems = parsedItems.map((it) => {
+    const perLineSum = it.perLineLegs.reduce((s, l) => s + l.amountPaisa, 0);
+    let itemPaid = perLineSum;
+    if (it.explicitPaidPaisa !== null) {
+      const wantFromPool = Math.max(0, it.explicitPaidPaisa - perLineSum);
+      const take = Math.min(wantFromPool, remainingPool);
+      itemPaid += take;
+      remainingPool -= take;
+    } else if (remainingPool > 0 && it.amountPaisa > itemPaid) {
+      const take = Math.min(it.amountPaisa - itemPaid, remainingPool);
+      itemPaid += take;
+      remainingPool -= take;
+    }
+    return {
+      categoryId: it.categoryId,
+      categoryName: it.categoryName,
+      payeeId: it.payeeId,
+      payeeName: it.payeeName,
+      amountPaisa: it.amountPaisa,
+      paidPaisa: itemPaid,
+      duePaisa: it.amountPaisa - itemPaid,
+      notes: it.notes,
+      perLineLegs: it.perLineLegs,
+    };
+  });
+
+  const firstBankLeg = legs.find((l) => !l.isCash);
+  const headerMethod: 'Cash' | 'Bank' = firstBankLeg ? 'Bank' : 'Cash';
+  const headerBankId = firstBankLeg ? firstBankLeg.bankAccountId : '';
+
+  const firstItem = allocatedItems[0];
+  const distinctPayeeIds = Array.from(new Set(allocatedItems.map((it) => it.payeeId).filter(Boolean)));
+  const headerPayeeId = distinctPayeeIds.length === 1 ? distinctPayeeIds[0] : (firstItem.payeeId || '');
+  const headerPayeeName = distinctPayeeIds.length === 1 ? firstItem.payeeName : (firstItem.payeeName || '');
+
+  return {
+    ok: true,
+    voucher: {
+      date,
+      categoryId: firstItem.categoryId,
+      categoryName: firstItem.categoryName,
+      payeeId: headerPayeeId,
+      payeeName: headerPayeeName,
+      reference,
+      notes: notes || firstItem.notes,
+      operationId: rawOpId,
+      amountPaisa: totalAmountPaisa,
+      paidPaisa,
+      duePaisa,
+      headerMethod,
+      headerBankId,
+      items: allocatedItems,
+      legs,
+    },
+  };
+}
+
 export async function addOwnerExpense(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
   {
     token,
     ownerSubject,
+    isStaff,
     payload,
-  }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly payload?: unknown } = {},
+  }: {
+    readonly token?: unknown;
+    readonly ownerSubject?: unknown;
+    readonly isStaff?: boolean;
+    readonly payload?: unknown;
+  } = {},
 ): Promise<OwnerExpenseFinanceWriteOutcome> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Invalid expense payload.' };
   }
   const rec = payload as Record<string, unknown>;
-  const date = typeof rec.date === 'string' && DATE_RE.test(rec.date) ? rec.date : dhakaTodayIso();
-  const categoryId = cleanText(rec.categoryId ?? '', 40);
-  const categoryName = cleanText(rec.categoryName ?? rec.category, 120);
-  const payeeId = cleanText(rec.payeeId ?? '', 40);
-  const payeeName = cleanText(rec.payeeName ?? rec.payee ?? '', 120);
-  const amountPaisa = parsePositivePaisa(rec.amount);
-  const paymentMethod = normalizePaymentMethod(rec.paymentMethod);
-  const bankAccountId = paymentMethod === 'Bank' ? cleanText(rec.bankAccountId ?? '', 40) : '';
-  const reference = cleanText(rec.reference ?? '', 120);
-  const notes = cleanText(rec.notes ?? '', 250);
-  if (
-    !categoryName ||
-    amountPaisa === null ||
-    categoryId === null ||
-    payeeId === null ||
-    payeeName === null ||
-    bankAccountId === null ||
-    reference === null ||
-    notes === null
-  ) {
-    return { status: 'invalid', message: 'Valid expense category and positive amount are required.' };
-  }
-  if (paymentMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
-    return {
-      status: 'invalid',
-      message: 'Valid active bank account is required for Bank expense.',
-    };
-  }
-  const auth = await authContext(scope, token);
+  const parsed = parseExpenseVoucherPayload(rec);
+  if (!parsed.ok) return parsed.outcome;
+  const voucher = parsed.voucher;
+
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
-  let resolvedPayeeId = payeeId;
-  if (isUnifiedPartyId(payeeId)) {
-    const resolved = await resolvePartyRoleSourceId(auth.db, { id: payeeId, role: 'Payee' });
-    if (resolved.status !== 'ok') {
-      return { status: resolved.status, message: resolved.message };
+  const [preGate] = await auth.db.batch<D1QueryResultLike>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+  const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+  const todayIso = dhakaTodayIso();
+  const bdCheck = await checkExpenseStaffBackdate(auth.db, ownerOrAdmin, voucher.date, todayIso);
+  if (!bdCheck.ok) return bdCheck.outcome;
+
+  const has0045 = await hasExpense0045Schema(auth.db);
+
+  // Idempotent operationId replay check
+  if (has0045 && voucher.operationId) {
+    const prior = await auth.db
+      .prepare(`SELECT expense_id, amount_paisa, paid_paisa, due_paisa FROM owner_expenses WHERE operation_id=? LIMIT 1`)
+      .bind(voucher.operationId)
+      .first<ExpenseDbRow>();
+    if (prior?.expense_id) {
+      const pPaid = prior.paid_paisa !== null && prior.paid_paisa !== undefined ? Number(prior.paid_paisa) : Number(prior.amount_paisa);
+      return {
+        status: 'replayed',
+        expenseId: prior.expense_id,
+        paid: pPaid / 100,
+        due: Number(prior.due_paisa || 0) / 100,
+      };
     }
-    resolvedPayeeId = resolved.sourceId;
   }
+
+  // Resolve any unified PTY- payee IDs
+  const resolvedPayeeMap = new Map<string, string>();
+  const resolvePayee = async (rawId: string): Promise<{ readonly ok: true; readonly id: string } | { readonly ok: false; readonly outcome: OwnerExpenseFinanceWriteOutcome }> => {
+    if (!rawId || !isUnifiedPartyId(rawId)) return { ok: true, id: rawId };
+    const cached = resolvedPayeeMap.get(rawId);
+    if (cached !== undefined) return { ok: true, id: cached };
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: rawId, role: 'Payee' });
+    if (resolved.status !== 'ok') {
+      return { ok: false, outcome: { status: resolved.status, message: resolved.message } };
+    }
+    resolvedPayeeMap.set(rawId, resolved.sourceId);
+    return { ok: true, id: resolved.sourceId };
+  };
+
+  const resolvedHeaderPayee = await resolvePayee(voucher.payeeId);
+  if (!resolvedHeaderPayee.ok) return resolvedHeaderPayee.outcome;
+  const resolvedItems: Array<NormalizedExpenseVoucher['items'][number] & { readonly resolvedPayeeId: string }> = [];
+  for (const it of voucher.items) {
+    const rp = await resolvePayee(it.payeeId);
+    if (!rp.ok) return rp.outcome;
+    resolvedItems.push({ ...it, resolvedPayeeId: rp.id });
+  }
+
+  const cashLegs = voucher.legs.filter((l) => l.isCash);
+  const bankLegs = voucher.legs.filter((l) => !l.isCash);
+  const totalCashPaisa = cashLegs.reduce((s, l) => s + l.amountPaisa, 0);
+  const uniqueBankIds = Array.from(new Set(bankLegs.map((l) => l.bankAccountId)));
+
+  // Pre-verify every non-cash bank leg is active
+  if (uniqueBankIds.length > 0) {
+    const activeBanksRes = await auth.db
+      .prepare(
+        `SELECT account_id FROM owner_bank_accounts WHERE account_id IN (${uniqueBankIds.map(() => '?').join(',')}) AND status='Active'`,
+      )
+      .bind(...uniqueBankIds)
+      .all<{ readonly account_id: string }>();
+    const activeSet = new Set((activeBanksRes?.results || []).map((r) => r.account_id));
+    for (const bid of uniqueBankIds) {
+      if (!activeSet.has(bid)) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Selected bank account is inactive or missing.',
+        };
+      }
+    }
+  }
+
+  const requireCashSession = totalCashPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+  const hasCashBook = totalCashPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+  const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+  let useOverdraft = false;
+
+  if (totalCashPaisa > 0 && hasCashBook && has0044Od) {
+    const drawer = await readOpenCashDrawerPaisa(auth.db);
+    if (drawer && drawer.drawerPaisa < totalCashPaisa) {
+      if (!ownerOrAdmin) {
+        return {
+          status: 'denied',
+          code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+          message: 'Insufficient cash drawer funds — staff cannot overdraft cash.',
+        };
+      }
+      if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+        return {
+          status: 'conflict',
+          code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED',
+          message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.',
+        };
+      }
+      useOverdraft = true;
+    }
+  }
+
   const now = Date.now();
   const expenseId = nextOwnerRecordId('EXP-', now);
-  const actorId = 'google:' + String(ownerSubject || 'owner');
-  const desc = categoryName + (payeeName ? ' - ' + payeeName : '');
-  const requireCashSession =
-    paymentMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
+  const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+  const desc = voucher.categoryName + (voucher.payeeName ? ' - ' + voucher.payeeName : '');
 
+  const conds: string[] = [auth.sql];
+  const condBinds: unknown[] = [...auth.bindings];
+  if (totalCashPaisa > 0 && requireCashSession) {
+    conds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+  }
+  for (const bid of uniqueBankIds) {
+    conds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
+    condBinds.push(bid);
+  }
+
+  const expGuard = `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=?)`;
   const stmts: D1PreparedStatementLike[] = [];
-  if (paymentMethod === 'Cash') {
-    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
-    const sessionCond = requireCashSession
-      ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
-      : '';
+
+  if (has0045) {
+    stmts.push(
+      auth.db
+        .prepare(`
+        INSERT INTO owner_expenses(
+          expense_id, expense_date, category_id, category_name, payee_id, payee_name,
+          amount_paisa, paid_paisa, due_paisa, operation_id,
+          payment_method, bank_account_id, reference_text, notes_text,
+          status, actor_id, created_at_ms, updated_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?
+        WHERE ${conds.join(' AND ')}
+        RETURNING expense_id
+      `)
+        .bind(
+          expenseId,
+          voucher.date,
+          voucher.categoryId,
+          voucher.categoryName,
+          resolvedHeaderPayee.id,
+          voucher.payeeName,
+          voucher.amountPaisa,
+          voucher.paidPaisa,
+          voucher.duePaisa,
+          voucher.operationId || null,
+          voucher.headerMethod,
+          voucher.headerBankId,
+          voucher.reference,
+          voucher.notes,
+          actorId,
+          now,
+          now,
+          ...condBinds,
+        ),
+    );
+  } else {
     stmts.push(
       auth.db
         .prepare(`
@@ -809,29 +1422,101 @@ export async function addOwnerExpense(
           amount_paisa, payment_method, bank_account_id, reference_text, notes_text,
           status, actor_id, created_at_ms, updated_at_ms
         )
-        SELECT ?, ?, ?, ?, ?, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?, ?
-        WHERE ${auth.sql}
-          ${sessionCond}
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?
+        WHERE ${conds.join(' AND ')}
         RETURNING expense_id
       `)
         .bind(
           expenseId,
-          date,
-          categoryId,
-          categoryName,
-          resolvedPayeeId,
-          payeeName,
-          amountPaisa,
-          reference,
-          notes,
+          voucher.date,
+          voucher.categoryId,
+          voucher.categoryName,
+          resolvedHeaderPayee.id,
+          voucher.payeeName,
+          voucher.amountPaisa,
+          voucher.headerMethod,
+          voucher.headerBankId,
+          voucher.reference,
+          voucher.notes,
           actorId,
           now,
           now,
-          ...auth.bindings,
+          ...condBinds,
         ),
     );
-    if (hasCashBook) {
-      const cashEntryId = nextOwnerRecordId('CSH-', now);
+  }
+
+  // Persist 0045 owner_expense_items
+  const itemIds: string[] = [];
+  if (has0045) {
+    for (let i = 0; i < resolvedItems.length; i += 1) {
+      const it = resolvedItems[i];
+      const itemId = nextOwnerRecordId('EXPI-', now + i);
+      itemIds.push(itemId);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_items(
+            item_id, expense_id, line_number, category_id, category_name, payee_id, payee_name,
+            amount_paisa, paid_paisa, due_paisa, notes_text, payments_json, status, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
+          WHERE ${auth.sql} AND ${expGuard}
+        `)
+          .bind(
+            itemId,
+            expenseId,
+            i + 1,
+            it.categoryId,
+            it.categoryName,
+            it.resolvedPayeeId,
+            it.payeeName,
+            it.amountPaisa,
+            it.paidPaisa,
+            it.duePaisa,
+            it.notes,
+            JSON.stringify(it.perLineLegs.map((l) => ({ method: l.method, bankAccountId: l.bankAccountId, amount: l.amountPaisa / 100 }))),
+            now,
+            now,
+            ...auth.bindings,
+            expenseId,
+          ),
+      );
+    }
+  }
+
+  // Cash Book posting (single consolidated cash debit for all Cash legs)
+  let sharedCashEntryId = '';
+  if (totalCashPaisa > 0 && hasCashBook) {
+    sharedCashEntryId = nextOwnerRecordId('CSH-', now);
+    if (has0044Od) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${expGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+          .bind(
+            sharedCashEntryId,
+            voucher.date,
+            expenseId,
+            totalCashPaisa,
+            desc,
+            voucher.notes,
+            actorId,
+            now,
+            useOverdraft ? 1 : 0,
+            ...auth.bindings,
+            expenseId,
+          ),
+      );
+    } else {
       stmts.push(
         auth.db
           .prepare(`
@@ -841,17 +1526,16 @@ export async function addOwnerExpense(
           )
           SELECT ?, NULL, s.sequence, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?
           FROM owner_mvp_cash_sessions s
-          WHERE s.status='Open' AND ${auth.sql}
-            AND EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=?)
+          WHERE s.status='Open' AND ${auth.sql} AND ${expGuard}
           ORDER BY s.sequence DESC LIMIT 1
         `)
           .bind(
-            cashEntryId,
-            date,
+            sharedCashEntryId,
+            voucher.date,
             expenseId,
-            amountPaisa,
+            totalCashPaisa,
             desc,
-            notes,
+            voucher.notes,
             actorId,
             now,
             ...auth.bindings,
@@ -859,38 +1543,69 @@ export async function addOwnerExpense(
           ),
       );
     }
-  } else {
-    const bankEntryId = nextOwnerRecordId('BKE-', now);
+    if (useOverdraft && (await hasTable(auth.db, 'owner_audit_events'))) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, 'expense', 'CASH_DRAWER_OVERDRAFT_OVERRIDE', ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${expGuard}
+        `)
+          .bind(
+            nextOwnerRecordId('AUD-OD-', now + 3),
+            expenseId,
+            actorId,
+            `Owner/Admin cash overdraft override on expense ${expenseId} (${totalCashPaisa / 100})`,
+            JSON.stringify({ expenseId, cashPaisa: totalCashPaisa }),
+            now,
+            ...auth.bindings,
+            expenseId,
+          ),
+      );
+    }
+  }
+
+  // Bank Book posting + 0045 owner_expense_payments rows
+  let payIdx = 0;
+  for (const leg of cashLegs) {
+    if (has0045) {
+      const paymentId = nextOwnerRecordId('EXPP-', now + payIdx);
+      const linkedItemId = leg.itemIndex >= 0 ? (itemIds[leg.itemIndex] || '') : '';
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_payments(
+            payment_id, settlement_id, expense_id, item_id, operation_id, phase, payment_date,
+            method, bank_account_id, amount_paisa, cash_entry_id, bank_entry_id,
+            notes_text, status, actor_id, created_at_ms, reversed_at_ms
+          )
+          SELECT ?, '', ?, ?, NULL, 'Initial', ?, 'Cash', '', ?, ?, '', ?, 'Active', ?, ?, 0
+          WHERE ${auth.sql} AND ${expGuard}
+        `)
+          .bind(
+            paymentId,
+            expenseId,
+            linkedItemId,
+            voucher.date,
+            leg.amountPaisa,
+            sharedCashEntryId,
+            voucher.notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            expenseId,
+          ),
+      );
+      payIdx += 1;
+    }
+  }
+
+  for (let i = 0; i < bankLegs.length; i += 1) {
+    const leg = bankLegs[i];
+    const bankEntryId = nextOwnerRecordId('BKE-', now + i);
     stmts.push(
-      auth.db
-        .prepare(`
-        INSERT INTO owner_expenses(
-          expense_id, expense_date, category_id, category_name, payee_id, payee_name,
-          amount_paisa, payment_method, bank_account_id, reference_text, notes_text,
-          status, actor_id, created_at_ms, updated_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, ?, ?, 'Bank', ?, ?, ?, 'Active', ?, ?, ?
-        WHERE ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
-        RETURNING expense_id
-      `)
-        .bind(
-          expenseId,
-          date,
-          categoryId,
-          categoryName,
-          resolvedPayeeId,
-          payeeName,
-          amountPaisa,
-          bankAccountId,
-          reference,
-          notes,
-          actorId,
-          now,
-          now,
-          ...auth.bindings,
-          bankAccountId,
-        ),
       auth.db
         .prepare(`
         INSERT INTO owner_bank_book(
@@ -898,16 +1613,16 @@ export async function addOwnerExpense(
           reference_text, description_text, notes_text, actor_id, created_at_ms
         )
         SELECT ?, ?, ?, 'Expense', ?, 0, ?, ?, ?, ?, ?
-        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=?)
+        WHERE ${auth.sql} AND ${expGuard}
       `)
         .bind(
           bankEntryId,
-          bankAccountId,
-          date,
-          amountPaisa,
+          leg.bankAccountId,
+          voucher.date,
+          leg.amountPaisa,
           expenseId,
           desc,
-          notes,
+          voucher.notes,
           actorId,
           now,
           ...auth.bindings,
@@ -920,17 +1635,85 @@ export async function addOwnerExpense(
         WHERE account_id=? AND status='Active' AND ${auth.sql}
           AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
       `)
-        .bind(amountPaisa, bankAccountId, ...auth.bindings, bankEntryId),
+        .bind(leg.amountPaisa, leg.bankAccountId, ...auth.bindings, bankEntryId),
     );
+    if (has0045) {
+      const paymentId = nextOwnerRecordId('EXPP-', now + payIdx);
+      const linkedItemId = leg.itemIndex >= 0 ? (itemIds[leg.itemIndex] || '') : '';
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_payments(
+            payment_id, settlement_id, expense_id, item_id, operation_id, phase, payment_date,
+            method, bank_account_id, amount_paisa, cash_entry_id, bank_entry_id,
+            notes_text, status, actor_id, created_at_ms, reversed_at_ms
+          )
+          SELECT ?, '', ?, ?, NULL, 'Initial', ?, ?, ?, ?, '', ?, ?, 'Active', ?, ?, 0
+          WHERE ${auth.sql} AND ${expGuard}
+        `)
+          .bind(
+            paymentId,
+            expenseId,
+            linkedItemId,
+            voucher.date,
+            leg.method,
+            leg.bankAccountId,
+            leg.amountPaisa,
+            bankEntryId,
+            voucher.notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            expenseId,
+          ),
+      );
+      payIdx += 1;
+    }
   }
-  stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings));
+
+  stmts.push(
+    auth.db
+      .prepare(`
+      SELECT ${auth.sql} AS allowed,
+        EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
+    `)
+      .bind(...auth.bindings),
+  );
 
   let results: readonly D1QueryResultLike[];
   try {
     results = await auth.db.batch<D1QueryResultLike>(stmts);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (/UNIQUE constraint failed.*operation_id/i.test(msg) && has0045 && voucher.operationId) {
+      const winner = await auth.db
+        .prepare(`SELECT expense_id, amount_paisa, paid_paisa, due_paisa FROM owner_expenses WHERE operation_id=? LIMIT 1`)
+        .bind(voucher.operationId)
+        .first<ExpenseDbRow>();
+      if (winner?.expense_id) {
+        const wPaid = winner.paid_paisa !== null && winner.paid_paisa !== undefined ? Number(winner.paid_paisa) : Number(winner.amount_paisa);
+        return {
+          status: 'replayed',
+          expenseId: winner.expense_id,
+          paid: wPaid / 100,
+          due: Number(winner.due_paisa || 0) / 100,
+        };
+      }
+    }
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+      if (has0044Od) {
+        return ownerOrAdmin
+          ? {
+              status: 'conflict',
+              code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED',
+              message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.',
+            }
+          : {
+              status: 'denied',
+              code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+              message: 'Insufficient cash drawer funds — staff cannot overdraft cash.',
+            };
+      }
       return {
         status: 'insufficient-drawer',
         message: 'Insufficient cash in active Cash Session drawer.',
@@ -942,15 +1725,24 @@ export async function addOwnerExpense(
     throw err;
   }
   if (results.some((r) => r?.success !== true)) throw new Error('Expense save unavailable');
-  if ((results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) {
-    return { status: 'denied' };
-  }
+  const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+  if (gateRow?.allowed !== 1) return { status: 'denied' };
   if (!results[0]?.results?.length) {
-    return paymentMethod === 'Cash'
-      ? { status: 'session-required', message: 'Start Day before recording a Cash expense.' }
-      : { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    if (totalCashPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
+      return { status: 'session-required', message: 'Start Day before recording a Cash expense.' };
+    }
+    return {
+      status: 'conflict',
+      code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+      message: 'Selected bank account is inactive or missing.',
+    };
   }
-  return { status: 'created', expenseId };
+  return {
+    status: 'created',
+    expenseId,
+    paid: voucher.paidPaisa / 100,
+    due: voucher.duePaisa / 100,
+  };
 }
 
 export async function readOwnerExpenseLedger(
@@ -1184,26 +1976,160 @@ export async function readOwnerExpenseDetail(
   readonly payeeId: string;
   readonly payeeName: string;
   readonly amount: number;
+  readonly paid: number;
+  readonly due: number;
   readonly paymentMethod: string;
   readonly bankAccountId: string;
   readonly reference: string | null | undefined;
   readonly notes: string | null | undefined;
   readonly status: string;
+  readonly items: readonly {
+    readonly itemId: string;
+    readonly lineNumber: number;
+    readonly categoryId: string;
+    readonly categoryName: string;
+    readonly payeeId: string;
+    readonly payeeName: string;
+    readonly amount: number;
+    readonly paid: number;
+    readonly due: number;
+    readonly notes: string;
+  }[];
+  readonly payments: readonly {
+    readonly paymentId: string;
+    readonly settlementId: string;
+    readonly itemId: string;
+    readonly phase: string;
+    readonly date: string;
+    readonly method: string;
+    readonly bankAccountId: string;
+    readonly amount: number;
+    readonly notes: string;
+  }[];
 } | null> {
   if (typeof expenseId !== 'string' || !ID_RE.test(expenseId)) {
     throw new TypeError('Invalid expense ID');
   }
   if (!db || typeof db.prepare !== 'function') return null;
   if (!(await hasTable(db, 'owner_expenses'))) return null;
+  const has0045 = await hasExpense0045Schema(db);
   const r = await db
-    .prepare(`
+    .prepare(
+      has0045
+        ? `
+    SELECT expense_id, expense_date, category_id, category_name, payee_id, payee_name,
+           amount_paisa, paid_paisa, due_paisa, payment_method, bank_account_id,
+           reference_text, notes_text, status
+    FROM owner_expenses WHERE expense_id=? LIMIT 1
+  `
+        : `
     SELECT expense_id, expense_date, category_id, category_name, payee_id, payee_name,
            amount_paisa, payment_method, bank_account_id, reference_text, notes_text, status
     FROM owner_expenses WHERE expense_id=? LIMIT 1
-  `)
+  `,
+    )
     .bind(expenseId)
     .first<ExpenseDbRow>();
   if (!r) return null;
+  const paidPaisa =
+    has0045 && r.paid_paisa !== null && r.paid_paisa !== undefined
+      ? Number(r.paid_paisa)
+      : Number(r.amount_paisa);
+  const duePaisa = has0045 ? Number(r.due_paisa || 0) : 0;
+
+  let items: {
+    readonly itemId: string;
+    readonly lineNumber: number;
+    readonly categoryId: string;
+    readonly categoryName: string;
+    readonly payeeId: string;
+    readonly payeeName: string;
+    readonly amount: number;
+    readonly paid: number;
+    readonly due: number;
+    readonly notes: string;
+  }[] = [];
+  let payments: {
+    readonly paymentId: string;
+    readonly settlementId: string;
+    readonly itemId: string;
+    readonly phase: string;
+    readonly date: string;
+    readonly method: string;
+    readonly bankAccountId: string;
+    readonly amount: number;
+    readonly notes: string;
+  }[] = [];
+
+  if (has0045) {
+    const [itRes, payRes] = await Promise.all([
+      db
+        .prepare(`
+        SELECT item_id, line_number, category_id, category_name, payee_id, payee_name,
+               amount_paisa, paid_paisa, due_paisa, notes_text
+        FROM owner_expense_items
+        WHERE expense_id=? AND status='Active'
+        ORDER BY line_number ASC
+      `)
+        .bind(expenseId)
+        .all<{
+          readonly item_id: string;
+          readonly line_number: number;
+          readonly category_id: string;
+          readonly category_name: string;
+          readonly payee_id: string;
+          readonly payee_name: string;
+          readonly amount_paisa: number;
+          readonly paid_paisa: number;
+          readonly due_paisa: number;
+          readonly notes_text?: string | null;
+        }>(),
+      db
+        .prepare(`
+        SELECT payment_id, settlement_id, item_id, phase, payment_date, method, bank_account_id,
+               amount_paisa, notes_text
+        FROM owner_expense_payments
+        WHERE expense_id=? AND status='Active'
+        ORDER BY sequence ASC
+      `)
+        .bind(expenseId)
+        .all<{
+          readonly payment_id: string;
+          readonly settlement_id?: string | null;
+          readonly item_id?: string | null;
+          readonly phase: string;
+          readonly payment_date: string;
+          readonly method: string;
+          readonly bank_account_id?: string | null;
+          readonly amount_paisa: number;
+          readonly notes_text?: string | null;
+        }>(),
+    ]);
+    items = (itRes?.results || []).map((it) => ({
+      itemId: it.item_id,
+      lineNumber: Number(it.line_number || 1),
+      categoryId: it.category_id || '',
+      categoryName: it.category_name,
+      payeeId: it.payee_id || '',
+      payeeName: it.payee_name || '',
+      amount: Number(it.amount_paisa) / 100,
+      paid: Number(it.paid_paisa) / 100,
+      due: Number(it.due_paisa) / 100,
+      notes: it.notes_text || '',
+    }));
+    payments = (payRes?.results || []).map((p) => ({
+      paymentId: p.payment_id,
+      settlementId: p.settlement_id || '',
+      itemId: p.item_id || '',
+      phase: p.phase,
+      date: p.payment_date,
+      method: p.method,
+      bankAccountId: p.bank_account_id || '',
+      amount: Number(p.amount_paisa) / 100,
+      notes: p.notes_text || '',
+    }));
+  }
+
   return {
     expenseId: r.expense_id,
     date: r.expense_date,
@@ -1212,11 +2138,15 @@ export async function readOwnerExpenseDetail(
     payeeId: r.payee_id,
     payeeName: r.payee_name,
     amount: r.amount_paisa / 100,
+    paid: paidPaisa / 100,
+    due: duePaisa / 100,
     paymentMethod: r.payment_method,
     bankAccountId: r.bank_account_id,
     reference: r.reference_text,
     notes: r.notes_text,
     status: r.status,
+    items,
+    payments,
   };
 }
 
@@ -1225,11 +2155,13 @@ export async function updateOwnerExpense(
   {
     token,
     ownerSubject,
+    isStaff,
     expenseId,
     payload,
   }: {
     readonly token?: unknown;
     readonly ownerSubject?: unknown;
+    readonly isStaff?: boolean;
     readonly expenseId?: unknown;
     readonly payload?: unknown;
   } = {},
@@ -1238,21 +2170,513 @@ export async function updateOwnerExpense(
     return { status: 'invalid', message: 'Invalid expense ID.' };
   }
   const rec = asRecord(payload);
-  const categoryName = cleanText(rec.categoryName ?? rec.category, 120);
-  const amountPaisa = parsePositivePaisa(rec.amount);
-  const notes = cleanText(rec.notes ?? '', 250);
-  const reference = cleanText(rec.reference ?? '', 120);
-  if (!categoryName || amountPaisa === null || notes === null || reference === null) {
-    return { status: 'invalid', message: 'Valid category and positive amount are required.' };
+  const action = typeof rec.action === 'string' ? rec.action.trim() : '';
+
+  // --- Action A: Settle Due Expense (POST /api/owner/expenses/pay-due) ---
+  if (action === 'pay-due') {
+    const payDate = typeof rec.date === 'string' && DATE_RE.test(rec.date) ? rec.date : dhakaTodayIso();
+    const notes = cleanText(rec.notes ?? rec.note ?? '', 250);
+    const rawOpId =
+      rec.operationId !== undefined && rec.operationId !== null && rec.operationId !== ''
+        ? cleanText(rec.operationId, 64)
+        : '';
+    if (notes === null || rawOpId === null || (rawOpId && !EXP_OP_RE.test(rawOpId))) {
+      return { status: 'invalid', message: 'Invalid pay-due notes or operationId.' };
+    }
+    const rawPayments = Array.isArray(rec.payments)
+      ? rec.payments
+      : rec.amount !== undefined
+        ? [{ method: rec.method ?? rec.paymentMethod ?? 'Cash', bankAccountId: rec.bankAccountId ?? '', amount: rec.amount }]
+        : null;
+    if (!rawPayments || rawPayments.length === 0) {
+      return { status: 'invalid', message: 'At least one positive payment leg is required.' };
+    }
+    const legRes = parseExpensePaymentLegList(rawPayments, -1);
+    if (!legRes.ok) {
+      return {
+        status: legRes.status,
+        ...(legRes.code ? { code: legRes.code } : {}),
+        message: legRes.message,
+      };
+    }
+    const legs = legRes.legs;
+    const payTotalPaisa = legs.reduce((s, l) => s + l.amountPaisa, 0);
+    if (payTotalPaisa <= 0 || payTotalPaisa > 1_000_000_000_000) {
+      return { status: 'invalid', message: 'Settlement amount must be positive.' };
+    }
+
+    const auth = await authContext(scope, token, isStaff);
+    if (!auth) return { status: 'denied' };
+    const [preGate] = await auth.db.batch<D1QueryResultLike>([
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+    const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+    const bdCheck = await checkExpenseStaffBackdate(auth.db, ownerOrAdmin, payDate, dhakaTodayIso());
+    if (!bdCheck.ok) return bdCheck.outcome;
+
+    const has0045 = await hasExpense0045Schema(auth.db);
+    if (!has0045) {
+      return { status: 'conflict', code: 'MIGRATION_0045_REQUIRED', message: 'Due expense settlement requires Shop D1 migration 0045.' };
+    }
+
+    // Idempotent replay by operationId
+    if (rawOpId) {
+      const priorPay = await auth.db
+        .prepare(`SELECT settlement_id, expense_id FROM owner_expense_payments WHERE operation_id=? LIMIT 1`)
+        .bind(rawOpId)
+        .first<{ readonly settlement_id?: string; readonly expense_id?: string }>();
+      if (priorPay?.settlement_id) {
+        const expRow = await auth.db
+          .prepare(`SELECT paid_paisa, due_paisa, amount_paisa FROM owner_expenses WHERE expense_id=? LIMIT 1`)
+          .bind(priorPay.expense_id || expenseId)
+          .first<ExpenseDbRow>();
+        return {
+          status: 'replayed',
+          expenseId: priorPay.expense_id || expenseId,
+          settlementId: priorPay.settlement_id,
+          paid: Number(expRow?.paid_paisa ?? expRow?.amount_paisa ?? 0) / 100,
+          due: Number(expRow?.due_paisa ?? 0) / 100,
+        };
+      }
+    }
+
+    const exp = await auth.db
+      .prepare(`SELECT expense_id, category_name, payee_name, amount_paisa, paid_paisa, due_paisa, status, updated_at_ms FROM owner_expenses WHERE expense_id=? LIMIT 1`)
+      .bind(expenseId)
+      .first<ExpenseDbRow>();
+    if (!exp || exp.status !== 'Active') return { status: 'not-found' };
+    const curDue = Number(exp.due_paisa || 0);
+    const curPaid = exp.paid_paisa !== null && exp.paid_paisa !== undefined ? Number(exp.paid_paisa) : Number(exp.amount_paisa);
+    if (curDue <= 0 || payTotalPaisa > curDue) {
+      return {
+        status: 'conflict',
+        code: 'EXCEEDS_EXPENSE_DUE',
+        message: `Settlement (${(payTotalPaisa / 100).toFixed(2)}) exceeds remaining expense due (${(curDue / 100).toFixed(2)}).`,
+      };
+    }
+
+    const cashLegs = legs.filter((l) => l.isCash);
+    const bankLegs = legs.filter((l) => !l.isCash);
+    const totalCashPaisa = cashLegs.reduce((s, l) => s + l.amountPaisa, 0);
+    const uniqueBankIds = Array.from(new Set(bankLegs.map((l) => l.bankAccountId)));
+    if (uniqueBankIds.length > 0) {
+      const activeRes = await auth.db
+        .prepare(`SELECT account_id FROM owner_bank_accounts WHERE account_id IN (${uniqueBankIds.map(() => '?').join(',')}) AND status='Active'`)
+        .bind(...uniqueBankIds)
+        .all<{ readonly account_id: string }>();
+      const activeSet = new Set((activeRes?.results || []).map((r) => r.account_id));
+      for (const bid of uniqueBankIds) {
+        if (!activeSet.has(bid)) {
+          return { status: 'conflict', code: 'ACTIVE_BANK_ACCOUNT_REQUIRED', message: 'Selected bank account is inactive or missing.' };
+        }
+      }
+    }
+
+    const requireCashSession = totalCashPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = totalCashPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+    let useOverdraft = false;
+    if (totalCashPaisa > 0 && hasCashBook && has0044Od) {
+      const drawer = await readOpenCashDrawerPaisa(auth.db);
+      if (drawer && drawer.drawerPaisa < totalCashPaisa) {
+        if (!ownerOrAdmin) {
+          return { status: 'denied', code: 'OWNER_CASH_INSUFFICIENT_DRAWER', message: 'Insufficient cash drawer funds — staff cannot overdraft cash.' };
+        }
+        if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+          return { status: 'conflict', code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED', message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.' };
+        }
+        useOverdraft = true;
+      }
+    }
+
+    const now = Math.max(Date.now(), Number(exp.updated_at_ms || 0) + 1);
+    const settlementId = nextOwnerRecordId('EXPS-', now);
+    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+    const newPaid = curPaid + payTotalPaisa;
+    const newDue = curDue - payTotalPaisa;
+    const desc = `Expense due payment ${expenseId}`;
+
+    const conds: string[] = [`expense_id=?`, `status='Active'`, `due_paisa >= ?`, auth.sql];
+    const condBinds: unknown[] = [expenseId, payTotalPaisa, ...auth.bindings];
+    if (totalCashPaisa > 0 && requireCashSession) {
+      conds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+    }
+    for (const bid of uniqueBankIds) {
+      conds.push(`EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
+      condBinds.push(bid);
+    }
+
+    const updGuard = `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND updated_at_ms=?)`;
+    const stmts: D1PreparedStatementLike[] = [
+      auth.db
+        .prepare(`
+        UPDATE owner_expenses
+        SET paid_paisa = COALESCE(paid_paisa, amount_paisa) + ?,
+            due_paisa = due_paisa - ?,
+            updated_at_ms = ?
+        WHERE ${conds.join(' AND ')}
+        RETURNING expense_id
+      `)
+        .bind(payTotalPaisa, payTotalPaisa, now, ...condBinds),
+    ];
+
+    // Reduce due FIFO across owner_expense_items
+    const dueItems = (
+      await auth.db
+        .prepare(`SELECT item_id, due_paisa FROM owner_expense_items WHERE expense_id=? AND status='Active' AND due_paisa > 0 ORDER BY line_number ASC`)
+        .bind(expenseId)
+        .all<{ readonly item_id: string; readonly due_paisa: number }>()
+    )?.results || [];
+    let rem = payTotalPaisa;
+    for (const it of dueItems) {
+      if (rem <= 0) break;
+      const take = Math.min(rem, Number(it.due_paisa || 0));
+      if (take <= 0) continue;
+      rem -= take;
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_expense_items
+          SET paid_paisa = paid_paisa + ?, due_paisa = due_paisa - ?, updated_at_ms = ?
+          WHERE item_id=? AND status='Active' AND ${auth.sql} AND ${updGuard}
+        `)
+          .bind(take, take, now, it.item_id, ...auth.bindings, expenseId, now),
+      );
+    }
+
+    let sharedCashEntryId = '';
+    if (totalCashPaisa > 0 && hasCashBook) {
+      sharedCashEntryId = nextOwnerRecordId('CSH-', now);
+      if (has0044Od) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${updGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(sharedCashEntryId, payDate, expenseId, totalCashPaisa, desc, notes, actorId, now, useOverdraft ? 1 : 0, ...auth.bindings, expenseId, now),
+        );
+      } else {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${updGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(sharedCashEntryId, payDate, expenseId, totalCashPaisa, desc, notes, actorId, now, ...auth.bindings, expenseId, now),
+        );
+      }
+    }
+
+    let opAttached = false;
+    for (let i = 0; i < legs.length; i += 1) {
+      const leg = legs[i];
+      const paymentId = nextOwnerRecordId('EXPP-', now + i);
+      const legOpId = !opAttached && rawOpId ? rawOpId : null;
+      if (legOpId) opAttached = true;
+      let bankEntryId = '';
+      if (!leg.isCash) {
+        bankEntryId = nextOwnerRecordId('BKE-', now + i);
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_bank_book(
+              entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+              reference_text, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, ?, ?, 'Expense', ?, 0, ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${updGuard}
+          `)
+            .bind(bankEntryId, leg.bankAccountId, payDate, leg.amountPaisa, expenseId, desc, notes, actorId, now, ...auth.bindings, expenseId, now),
+          auth.db
+            .prepare(`
+            UPDATE owner_bank_accounts
+            SET current_balance_paisa = current_balance_paisa - ?
+            WHERE account_id=? AND status='Active' AND ${auth.sql}
+              AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+          `)
+            .bind(leg.amountPaisa, leg.bankAccountId, ...auth.bindings, bankEntryId),
+        );
+      }
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_payments(
+            payment_id, settlement_id, expense_id, item_id, operation_id, phase, payment_date,
+            method, bank_account_id, amount_paisa, cash_entry_id, bank_entry_id,
+            notes_text, status, actor_id, created_at_ms, reversed_at_ms
+          )
+          SELECT ?, ?, ?, '', ?, 'DueSettlement', ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, 0
+          WHERE ${auth.sql} AND ${updGuard}
+        `)
+          .bind(
+            paymentId,
+            settlementId,
+            expenseId,
+            legOpId,
+            payDate,
+            leg.method,
+            leg.bankAccountId,
+            leg.amountPaisa,
+            leg.isCash ? sharedCashEntryId : '',
+            bankEntryId,
+            notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            expenseId,
+            now,
+          ),
+      );
+    }
+
+    stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed, EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok`).bind(...auth.bindings));
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await auth.db.batch<D1QueryResultLike>(stmts);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+        return has0044Od && ownerOrAdmin
+          ? { status: 'conflict', code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED', message: 'Cash overdraft confirmation required.' }
+          : { status: 'denied', code: 'OWNER_CASH_INSUFFICIENT_DRAWER', message: 'Insufficient cash drawer funds.' };
+      }
+      if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+        return { status: 'session-required', message: 'Start Day before settling a Cash expense due.' };
+      }
+      throw err;
+    }
+    if (results.some((r) => r?.success !== true)) throw new Error('Expense due payment unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) {
+      if (totalCashPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before settling a Cash expense due.' };
+      }
+      return { status: 'conflict', message: 'Expense due changed concurrently or bank account is inactive.' };
+    }
+    return { status: 'created', expenseId, settlementId, paid: newPaid / 100, due: newDue / 100 };
   }
-  const auth = await authContext(scope, token);
+
+  // --- Action B: Void Individual Pay Due Settlement (POST /api/owner/expenses/pay-due/void) ---
+  if (action === 'void-pay-due') {
+    const settlementId = cleanText(rec.settlementId ?? '', 40);
+    const reason = cleanText(rec.reason ?? 'Void expense due payment', 250);
+    if (!settlementId || reason === null) {
+      return { status: 'invalid', message: 'Valid settlementId and reason are required.' };
+    }
+    const auth = await authContext(scope, token, isStaff);
+    if (!auth) return { status: 'denied' };
+    const [preGate] = await auth.db.batch<D1QueryResultLike>([
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+    const has0045 = await hasExpense0045Schema(auth.db);
+    if (!has0045) return { status: 'not-found' };
+
+    const exp = await auth.db
+      .prepare(`SELECT expense_id, amount_paisa, paid_paisa, due_paisa, status, updated_at_ms FROM owner_expenses WHERE expense_id=? LIMIT 1`)
+      .bind(expenseId)
+      .first<ExpenseDbRow>();
+    if (!exp || exp.status !== 'Active') return { status: 'not-found' };
+
+    const legs = (
+      await auth.db
+        .prepare(`SELECT payment_id, method, bank_account_id, amount_paisa FROM owner_expense_payments WHERE expense_id=? AND settlement_id=? AND phase='DueSettlement' AND status='Active' ORDER BY sequence ASC`)
+        .bind(expenseId, settlementId)
+        .all<{ readonly payment_id: string; readonly method: string; readonly bank_account_id?: string | null; readonly amount_paisa: number }>()
+    )?.results || [];
+    if (legs.length === 0) return { status: 'not-found', message: 'Active due payment settlement not found.' };
+
+    let totalVoidPaisa = 0;
+    let cashRevPaisa = 0;
+    const bankRevById = new Map<string, number>();
+    for (const l of legs) {
+      const a = Number(l.amount_paisa || 0);
+      totalVoidPaisa += a;
+      if (l.method === 'Cash' || !l.bank_account_id) {
+        cashRevPaisa += a;
+      } else {
+        bankRevById.set(l.bank_account_id, (bankRevById.get(l.bank_account_id) || 0) + a);
+      }
+    }
+
+    const requireCashSession = cashRevPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = cashRevPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const hasAudit = bankRevById.size > 0 ? await hasTable(auth.db, 'owner_audit_events') : false;
+    const now = Math.max(Date.now(), Number(exp.updated_at_ms || 0) + 1);
+    const today = dhakaTodayIso(now);
+    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+    const curPaid = exp.paid_paisa !== null && exp.paid_paisa !== undefined ? Number(exp.paid_paisa) : Number(exp.amount_paisa);
+    const newPaid = Math.max(0, curPaid - totalVoidPaisa);
+    const newDue = Number(exp.due_paisa || 0) + totalVoidPaisa;
+
+    const conds: string[] = [`expense_id=?`, `status='Active'`, auth.sql];
+    const condBinds: unknown[] = [expenseId, ...auth.bindings];
+    if (cashRevPaisa > 0 && requireCashSession) {
+      conds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
+    }
+
+    const updGuard = `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND updated_at_ms=?)`;
+    const stmts: D1PreparedStatementLike[] = [
+      auth.db
+        .prepare(`
+        UPDATE owner_expenses
+        SET paid_paisa = MAX(0, COALESCE(paid_paisa, amount_paisa) - ?),
+            due_paisa = due_paisa + ?,
+            updated_at_ms = ?
+        WHERE ${conds.join(' AND ')}
+        RETURNING expense_id
+      `)
+        .bind(totalVoidPaisa, totalVoidPaisa, now, ...condBinds),
+      auth.db
+        .prepare(`
+        UPDATE owner_expense_payments
+        SET status='Reversed', reversed_at_ms=?
+        WHERE expense_id=? AND settlement_id=? AND status='Active' AND ${auth.sql} AND ${updGuard}
+      `)
+        .bind(now, expenseId, settlementId, ...auth.bindings, expenseId, now),
+    ];
+
+    // Restore item dues LIFO
+    const paidItems = (
+      await auth.db
+        .prepare(`SELECT item_id, paid_paisa FROM owner_expense_items WHERE expense_id=? AND status='Active' AND paid_paisa > 0 ORDER BY line_number DESC`)
+        .bind(expenseId)
+        .all<{ readonly item_id: string; readonly paid_paisa: number }>()
+    )?.results || [];
+    let rem = totalVoidPaisa;
+    for (const it of paidItems) {
+      if (rem <= 0) break;
+      const take = Math.min(rem, Number(it.paid_paisa || 0));
+      if (take <= 0) continue;
+      rem -= take;
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_expense_items
+          SET paid_paisa = paid_paisa - ?, due_paisa = due_paisa + ?, updated_at_ms = ?
+          WHERE item_id=? AND status='Active' AND ${auth.sql} AND ${updGuard}
+        `)
+          .bind(take, take, now, it.item_id, ...auth.bindings, expenseId, now),
+      );
+    }
+
+    if (cashRevPaisa > 0 && hasCashBook) {
+      const cshId = nextOwnerRecordId('CSH-VP-', now);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Expense Update', ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${updGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+          .bind(cshId, today, expenseId, cashRevPaisa, `Void expense due payment ${settlementId}`, reason, actorId, now, ...auth.bindings, expenseId, now),
+      );
+    }
+    let bIdx = 0;
+    for (const [bId, bAmt] of bankRevById.entries()) {
+      const bkeId = nextOwnerRecordId('BKE-VP-', now + bIdx);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Expense Update', 0, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${updGuard}
+        `)
+          .bind(bkeId, bId, today, bAmt, expenseId, `Void expense due payment ${settlementId}`, reason, actorId, now, ...auth.bindings, expenseId, now),
+        auth.db
+          .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+          .bind(bAmt, bId, ...auth.bindings, bkeId),
+      );
+      if (hasAudit) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'expense', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+              AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-EIBR-', now + bIdx + 10),
+              expenseId,
+              actorId,
+              `Expense due payment void ${settlementId} reversed into inactive bank ${bId}`,
+              JSON.stringify({ expenseId, settlementId, bankAccountId: bId }),
+              now,
+              ...auth.bindings,
+              bkeId,
+              bId,
+            ),
+        );
+      }
+      bIdx += 1;
+    }
+
+    stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed, EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok`).bind(...auth.bindings));
+    const results = await auth.db.batch<D1QueryResultLike>(stmts);
+    if (results.some((r) => r?.success !== true)) throw new Error('Expense due payment void unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) {
+      if (cashRevPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before voiding a Cash due payment.' };
+      }
+      return { status: 'conflict', message: 'Expense due payment could not be voided.' };
+    }
+    return { status: 'updated', expenseId, settlementId, paid: newPaid / 100, due: newDue / 100 };
+  }
+
+  // --- Action C: Full Multi-Leg / Multi-Line / Payee / Due Expense Update ---
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
 
+  const has0045 = await hasExpense0045Schema(auth.db);
+
   const existing = await auth.db
-    .prepare(`
-    SELECT expense_id, expense_date, category_name, amount_paisa, payment_method, bank_account_id, status, updated_at_ms
+    .prepare(
+      has0045
+        ? `
+    SELECT expense_id, expense_date, category_name, payee_id, payee_name, amount_paisa,
+           paid_paisa, due_paisa, payment_method, bank_account_id, status, updated_at_ms
     FROM owner_expenses WHERE expense_id=? LIMIT 1
-  `)
+  `
+        : `
+    SELECT expense_id, expense_date, category_name, payee_id, payee_name, amount_paisa,
+           payment_method, bank_account_id, status, updated_at_ms
+    FROM owner_expenses WHERE expense_id=? LIMIT 1
+  `,
+    )
     .bind(expenseId)
     .first<ExpenseDbRow>();
   if (!existing || existing.status !== 'Active') {
@@ -1264,106 +2688,339 @@ export async function updateOwnerExpense(
     return { status: 'not-found' };
   }
 
-  const oldAmount = Number(existing.amount_paisa);
-  const oldMethod = existing.payment_method === 'Bank' ? 'Bank' : 'Cash';
+  const oldMethod: 'Cash' | 'Bank' = existing.payment_method === 'Bank' ? 'Bank' : 'Cash';
   const oldBankId = oldMethod === 'Bank' ? String(existing.bank_account_id || '') : '';
-  const newMethod =
-    rec.paymentMethod !== undefined ? normalizePaymentMethod(rec.paymentMethod) : oldMethod;
-  const rawNewBank =
-    rec.bankAccountId !== undefined ? cleanText(rec.bankAccountId ?? '', 40) : oldBankId;
-  const newBankId = newMethod === 'Bank' ? rawNewBank : '';
-  if (newBankId === null || (newMethod === 'Bank' && !BANK_ID.test(newBankId))) {
+  const parsed = parseExpenseVoucherPayload(rec, {
+    date: existing.expense_date,
+    paymentMethod: oldMethod,
+    bankAccountId: oldBankId,
+    payeeId: existing.payee_id,
+    payeeName: existing.payee_name,
+  });
+  if (!parsed.ok) return parsed.outcome;
+  const voucher = parsed.voucher;
+
+  const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+  const bdCheck = await checkExpenseStaffBackdate(auth.db, ownerOrAdmin, voucher.date, dhakaTodayIso());
+  if (!bdCheck.ok) return bdCheck.outcome;
+
+  // Resolve any PTY- payee IDs
+  const resolvedPayeeMap = new Map<string, string>();
+  const resolvePayee = async (rawId: string): Promise<{ readonly ok: true; readonly id: string } | { readonly ok: false; readonly outcome: OwnerExpenseFinanceWriteOutcome }> => {
+    if (!rawId || !isUnifiedPartyId(rawId)) return { ok: true, id: rawId };
+    const cached = resolvedPayeeMap.get(rawId);
+    if (cached !== undefined) return { ok: true, id: cached };
+    const resolved = await resolvePartyRoleSourceId(auth.db, { id: rawId, role: 'Payee' });
+    if (resolved.status !== 'ok') {
+      return { ok: false, outcome: { status: resolved.status, message: resolved.message } };
+    }
+    resolvedPayeeMap.set(rawId, resolved.sourceId);
+    return { ok: true, id: resolved.sourceId };
+  };
+  const resolvedHeaderPayee = await resolvePayee(voucher.payeeId);
+  if (!resolvedHeaderPayee.ok) return resolvedHeaderPayee.outcome;
+  const resolvedItems: Array<NormalizedExpenseVoucher['items'][number] & { readonly resolvedPayeeId: string }> = [];
+  for (const it of voucher.items) {
+    const rp = await resolvePayee(it.payeeId);
+    if (!rp.ok) return rp.outcome;
+    resolvedItems.push({ ...it, resolvedPayeeId: rp.id });
+  }
+
+  // Read prior active Initial payment legs (and preserve any DueSettlement legs)
+  const priorPayments = has0045
+    ? (
+        await auth.db
+          .prepare(`
+        SELECT payment_id, phase, method, bank_account_id, amount_paisa
+        FROM owner_expense_payments
+        WHERE expense_id=? AND status='Active'
+        ORDER BY sequence ASC
+      `)
+          .bind(expenseId)
+          .all<{
+            readonly payment_id: string;
+            readonly phase: string;
+            readonly method: string;
+            readonly bank_account_id?: string | null;
+            readonly amount_paisa: number;
+          }>()
+      )?.results || []
+    : [];
+  const priorInitialLegs = priorPayments.filter((p) => p.phase === 'Initial');
+  const priorSettledPaisa = priorPayments
+    .filter((p) => p.phase === 'DueSettlement')
+    .reduce((s, p) => s + Number(p.amount_paisa || 0), 0);
+
+  if (voucher.paidPaisa + priorSettledPaisa > voucher.amountPaisa) {
     return {
-      status: 'invalid',
-      message: 'Valid active bank account is required for Bank expense.',
+      status: 'conflict',
+      message: 'Edited expense amount cannot be less than total initial + settled due payments.',
     };
   }
 
-  const now = Math.max(Date.now(), Number(existing.updated_at_ms || 0) + 1);
-  const actorId = 'google:' + String(ownerSubject || 'owner');
-  const today = dhakaTodayIso(now);
-  const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
+  let oldCashPaisa = 0;
+  const oldBankById = new Map<string, number>();
+  if (priorInitialLegs.length > 0) {
+    for (const p of priorInitialLegs) {
+      const a = Number(p.amount_paisa || 0);
+      if (p.method === 'Cash' || !p.bank_account_id) {
+        oldCashPaisa += a;
+      } else {
+        oldBankById.set(p.bank_account_id, (oldBankById.get(p.bank_account_id) || 0) + a);
+      }
+    }
+  } else {
+    const hasExplicitPaid = has0045 && existing.paid_paisa !== null && existing.paid_paisa !== undefined;
+    const legacyInitialPaid = hasExplicitPaid
+      ? Math.max(0, Number(existing.paid_paisa || 0) - priorSettledPaisa)
+      : Number(existing.amount_paisa);
+    if (legacyInitialPaid > 0) {
+      if (oldMethod === 'Cash') oldCashPaisa = legacyInitialPaid;
+      else if (oldBankId) oldBankById.set(oldBankId, legacyInitialPaid);
+    }
+  }
 
-  const sameMethod = oldMethod === newMethod && oldBankId === newBankId;
-  const amountDelta = amountPaisa - oldAmount;
-  const movesCash =
-    (sameMethod && newMethod === 'Cash' && amountDelta !== 0) ||
-    (!sameMethod && (oldMethod === 'Cash' || newMethod === 'Cash'));
-  const needsNewBankCheck = newMethod === 'Bank' && (!sameMethod || amountDelta !== 0);
+  const newCashLegs = voucher.legs.filter((l) => l.isCash);
+  const newBankLegs = voucher.legs.filter((l) => !l.isCash);
+  const newCashPaisa = newCashLegs.reduce((s, l) => s + l.amountPaisa, 0);
+  const newBankById = new Map<string, number>();
+  for (const l of newBankLegs) {
+    newBankById.set(l.bankAccountId, (newBankById.get(l.bankAccountId) || 0) + l.amountPaisa);
+  }
+  const uniqueNewBankIds = Array.from(newBankById.keys());
+
+  // Verify every target new bank account is active
+  if (uniqueNewBankIds.length > 0) {
+    const activeRes = await auth.db
+      .prepare(`SELECT account_id FROM owner_bank_accounts WHERE account_id IN (${uniqueNewBankIds.map(() => '?').join(',')}) AND status='Active'`)
+      .bind(...uniqueNewBankIds)
+      .all<{ readonly account_id: string }>();
+    const activeSet = new Set((activeRes?.results || []).map((r) => r.account_id));
+    for (const bid of uniqueNewBankIds) {
+      if (!activeSet.has(bid)) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Selected bank account is inactive or missing.',
+        };
+      }
+    }
+  }
+
+  const cashNetDelta = newCashPaisa - oldCashPaisa; // >0 means extra cash out, <0 means cash refund in
+  const movesCash = cashNetDelta !== 0;
   const requireCashSession = movesCash ? await isCashSessionRequired(auth.db) : false;
+  const hasCashBook = movesCash ? await hasTable(auth.db, 'owner_cash_book') : false;
+  const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+
+  let useOverdraft = false;
+  if (cashNetDelta > 0 && hasCashBook && has0044Od) {
+    const drawer = await readOpenCashDrawerPaisa(auth.db);
+    if (drawer && drawer.drawerPaisa < cashNetDelta) {
+      if (!ownerOrAdmin) {
+        return { status: 'denied', code: 'OWNER_CASH_INSUFFICIENT_DRAWER', message: 'Insufficient cash drawer funds — staff cannot overdraft cash.' };
+      }
+      if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+        return { status: 'conflict', code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED', message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.' };
+      }
+      useOverdraft = true;
+    }
+  }
+
+  const now = Math.max(Date.now(), Number(existing.updated_at_ms || 0) + 1);
+  const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+  const today = dhakaTodayIso(now);
+  const finalPaidPaisa = voucher.paidPaisa + priorSettledPaisa;
+  const finalDuePaisa = voucher.amountPaisa - finalPaidPaisa;
 
   const extraWhere: string[] = [];
   const extraBinds: unknown[] = [];
   if (movesCash && requireCashSession) {
     extraWhere.push(`AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
   }
-  if (needsNewBankCheck) {
+  for (const bid of uniqueNewBankIds) {
     extraWhere.push(`AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')`);
-    extraBinds.push(newBankId);
+    extraBinds.push(bid);
   }
 
-  const stmts: D1PreparedStatementLike[] = [
-    auth.db
-      .prepare(`
-      UPDATE owner_expenses
-      SET category_name=?, amount_paisa=?, payment_method=?, bank_account_id=?,
-          reference_text=?, notes_text=?, updated_at_ms=?
-      WHERE expense_id=? AND status='Active' AND amount_paisa=? AND payment_method=? AND bank_account_id=?
-        ${extraWhere.join(' ')} AND ${auth.sql}
-      RETURNING expense_id
-    `)
-      .bind(
-        categoryName,
-        amountPaisa,
-        newMethod,
-        newBankId,
-        reference,
-        notes,
-        now,
-        expenseId,
-        oldAmount,
-        oldMethod,
-        oldBankId,
-        ...extraBinds,
-        ...auth.bindings,
-      ),
-  ];
-
   const expUpdatedGuard = `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND updated_at_ms=?)`;
-  const pushCashDelta = (debitPaisa: number, creditPaisa: number, desc: string): void => {
-    if (!hasCashBook) return;
-    const cshId = nextOwnerRecordId('CSH-', now);
+  const stmts: D1PreparedStatementLike[] = [];
+
+  if (has0045) {
     stmts.push(
       auth.db
         .prepare(`
-        INSERT INTO owner_cash_book(
-          entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
-          debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
-        )
-        SELECT ?, NULL, s.sequence, ?, 'Expense Update', ?, ?, ?, ?, ?, ?, ?
-        FROM owner_mvp_cash_sessions s
-        WHERE s.status='Open' AND ${auth.sql} AND ${expUpdatedGuard}
-        ORDER BY s.sequence DESC LIMIT 1
+        UPDATE owner_expenses
+        SET expense_date=?, category_id=?, category_name=?, payee_id=?, payee_name=?,
+            amount_paisa=?, paid_paisa=?, due_paisa=?,
+            payment_method=?, bank_account_id=?,
+            reference_text=?, notes_text=?, updated_at_ms=?
+        WHERE expense_id=? AND status='Active' AND updated_at_ms=?
+          ${extraWhere.join(' ')} AND ${auth.sql}
+        RETURNING expense_id
       `)
         .bind(
-          cshId,
-          today,
-          expenseId,
-          debitPaisa,
-          creditPaisa,
-          desc,
-          notes,
-          actorId,
+          voucher.date,
+          voucher.categoryId,
+          voucher.categoryName,
+          resolvedHeaderPayee.id,
+          voucher.payeeName,
+          voucher.amountPaisa,
+          finalPaidPaisa,
+          finalDuePaisa,
+          voucher.headerMethod,
+          voucher.headerBankId,
+          voucher.reference,
+          voucher.notes,
           now,
+          expenseId,
+          Number(existing.updated_at_ms || 0),
+          ...extraBinds,
           ...auth.bindings,
-          expenseId,
-          now,
         ),
     );
-  };
-  const pushBankDelta = (bankId: string, debitPaisa: number, creditPaisa: number, desc: string): void => {
-    const bkeId = nextOwnerRecordId('BKE-', now);
+  } else {
+    stmts.push(
+      auth.db
+        .prepare(`
+        UPDATE owner_expenses
+        SET category_name=?, amount_paisa=?, payment_method=?, bank_account_id=?,
+            reference_text=?, notes_text=?, updated_at_ms=?
+        WHERE expense_id=? AND status='Active' AND amount_paisa=? AND payment_method=? AND bank_account_id=?
+          ${extraWhere.join(' ')} AND ${auth.sql}
+        RETURNING expense_id
+      `)
+        .bind(
+          voucher.categoryName,
+          voucher.amountPaisa,
+          voucher.headerMethod,
+          voucher.headerBankId,
+          voucher.reference,
+          voucher.notes,
+          now,
+          expenseId,
+          Number(existing.amount_paisa),
+          oldMethod,
+          oldBankId,
+          ...extraBinds,
+          ...auth.bindings,
+        ),
+    );
+  }
+
+  // Replace active items & Initial payments in 0045
+  const newItemIds: string[] = [];
+  if (has0045) {
+    stmts.push(
+      auth.db
+        .prepare(`UPDATE owner_expense_items SET status='Cancelled', updated_at_ms=? WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${expUpdatedGuard}`)
+        .bind(now, expenseId, ...auth.bindings, expenseId, now),
+      auth.db
+        .prepare(`UPDATE owner_expense_payments SET status='Reversed', reversed_at_ms=? WHERE expense_id=? AND phase='Initial' AND status='Active' AND ${auth.sql} AND ${expUpdatedGuard}`)
+        .bind(now, expenseId, ...auth.bindings, expenseId, now),
+    );
+    let settledRem = priorSettledPaisa;
+    for (let i = 0; i < resolvedItems.length; i += 1) {
+      const it = resolvedItems[i];
+      const extraPaid = Math.min(it.duePaisa, settledRem);
+      settledRem -= extraPaid;
+      const itemId = nextOwnerRecordId('EXPI-', now + i);
+      newItemIds.push(itemId);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_items(
+            item_id, expense_id, line_number, category_id, category_name, payee_id, payee_name,
+            amount_paisa, paid_paisa, due_paisa, notes_text, payments_json, status, created_at_ms, updated_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?
+          WHERE ${auth.sql} AND ${expUpdatedGuard}
+        `)
+          .bind(
+            itemId,
+            expenseId,
+            i + 1,
+            it.categoryId,
+            it.categoryName,
+            it.resolvedPayeeId,
+            it.payeeName,
+            it.amountPaisa,
+            it.paidPaisa + extraPaid,
+            it.duePaisa - extraPaid,
+            it.notes,
+            JSON.stringify(it.perLineLegs.map((l) => ({ method: l.method, bankAccountId: l.bankAccountId, amount: l.amountPaisa / 100 }))),
+            now,
+            now,
+            ...auth.bindings,
+            expenseId,
+            now,
+          ),
+      );
+    }
+  }
+
+  // Post net Cash delta into today's Open Cash Session (never touching closed past sessions)
+  let cashEntryId = '';
+  if (cashNetDelta !== 0 && hasCashBook) {
+    cashEntryId = nextOwnerRecordId('CSH-', now);
+    const debitPaisa = cashNetDelta > 0 ? cashNetDelta : 0;
+    const creditPaisa = cashNetDelta < 0 ? -cashNetDelta : 0;
+    const cDesc =
+      cashNetDelta > 0
+        ? 'Additional cash for expense update ' + expenseId
+        : 'Cash reversed from expense update ' + expenseId;
+    if (has0044Od) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Expense Update', ?, ?, ?, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${expUpdatedGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+          .bind(cashEntryId, today, expenseId, debitPaisa, creditPaisa, cDesc, voucher.notes, actorId, now, useOverdraft ? 1 : 0, ...auth.bindings, expenseId, now),
+      );
+    } else {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Expense Update', ?, ?, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${expUpdatedGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+          .bind(cashEntryId, today, expenseId, debitPaisa, creditPaisa, cDesc, voucher.notes, actorId, now, ...auth.bindings, expenseId, now),
+      );
+    }
+  }
+
+  // Post exact Bank deltas per account (including reversals to historical Inactive accounts + audit)
+  const allBankIds = Array.from(new Set([...oldBankById.keys(), ...newBankById.keys()]));
+  const newBankEntryByAccount = new Map<string, string>();
+  let bStep = 0;
+  for (const bankId of allBankIds) {
+    const oldB = oldBankById.get(bankId) || 0;
+    const newB = newBankById.get(bankId) || 0;
+    const deltaOut = newB - oldB;
+    if (deltaOut === 0) continue;
+    const bkeId = nextOwnerRecordId('BKE-', now + bStep);
+    const debitPaisa = deltaOut > 0 ? deltaOut : 0;
+    const creditPaisa = deltaOut < 0 ? -deltaOut : 0;
     const balDelta = creditPaisa - debitPaisa;
+    const bDesc =
+      deltaOut > 0
+        ? 'Additional funds for expense update ' + expenseId
+        : 'Funds reversed from expense update ' + expenseId;
+    if (deltaOut > 0) newBankEntryByAccount.set(bankId, bkeId);
     stmts.push(
       auth.db
         .prepare(`
@@ -1374,21 +3031,7 @@ export async function updateOwnerExpense(
         SELECT ?, ?, ?, 'Expense Update', ?, ?, ?, ?, ?, ?, ?
         WHERE ${auth.sql} AND ${expUpdatedGuard}
       `)
-        .bind(
-          bkeId,
-          bankId,
-          today,
-          debitPaisa,
-          creditPaisa,
-          expenseId,
-          desc,
-          notes,
-          actorId,
-          now,
-          ...auth.bindings,
-          expenseId,
-          now,
-        ),
+        .bind(bkeId, bankId, today, debitPaisa, creditPaisa, expenseId, bDesc, voucher.notes, actorId, now, ...auth.bindings, expenseId, now),
       auth.db
         .prepare(`
         UPDATE owner_bank_accounts
@@ -1398,34 +3041,68 @@ export async function updateOwnerExpense(
       `)
         .bind(balDelta, bankId, ...auth.bindings, bkeId),
     );
-  };
-
-  if (sameMethod) {
-    if (amountDelta > 0) {
-      if (newMethod === 'Cash') {
-        pushCashDelta(amountDelta, 0, 'Additional cash for expense update ' + expenseId);
-      } else {
-        pushBankDelta(newBankId, amountDelta, 0, 'Additional funds for expense update ' + expenseId);
-      }
-    } else if (amountDelta < 0) {
-      const refund = -amountDelta;
-      if (newMethod === 'Cash') {
-        pushCashDelta(0, refund, 'Cash reversed from expense update ' + expenseId);
-      } else {
-        pushBankDelta(newBankId, 0, refund, 'Funds reversed from expense update ' + expenseId);
-      }
+    if (creditPaisa > 0 && hasAudit) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, 'expense', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+            AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+        `)
+          .bind(
+            nextOwnerRecordId('AUD-EIBR-', now + bStep + 10),
+            expenseId,
+            actorId,
+            `Expense update reversal ${expenseId} posted to inactive bank ${bankId}`,
+            JSON.stringify({ expenseId, bankAccountId: bankId, creditPaisa }),
+            now,
+            ...auth.bindings,
+            bkeId,
+            bankId,
+          ),
+      );
     }
-  } else {
-    if (oldMethod === 'Cash') {
-      pushCashDelta(0, oldAmount, 'Cash reversed from expense update ' + expenseId);
-    } else {
-      pushBankDelta(oldBankId, 0, oldAmount, 'Funds reversed from expense update ' + expenseId);
-    }
+    bStep += 1;
+  }
 
-    if (newMethod === 'Cash') {
-      pushCashDelta(amountPaisa, 0, 'Additional cash for expense update ' + expenseId);
-    } else {
-      pushBankDelta(newBankId, amountPaisa, 0, 'Additional funds for expense update ' + expenseId);
+  // Insert updated active Initial payment rows in 0045
+  if (has0045) {
+    for (let i = 0; i < voucher.legs.length; i += 1) {
+      const leg = voucher.legs[i];
+      const paymentId = nextOwnerRecordId('EXPP-', now + i + 20);
+      const linkedItemId = leg.itemIndex >= 0 ? (newItemIds[leg.itemIndex] || '') : '';
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_payments(
+            payment_id, settlement_id, expense_id, item_id, operation_id, phase, payment_date,
+            method, bank_account_id, amount_paisa, cash_entry_id, bank_entry_id,
+            notes_text, status, actor_id, created_at_ms, reversed_at_ms
+          )
+          SELECT ?, '', ?, ?, NULL, 'Initial', ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, 0
+          WHERE ${auth.sql} AND ${expUpdatedGuard}
+        `)
+          .bind(
+            paymentId,
+            expenseId,
+            linkedItemId,
+            voucher.date,
+            leg.method,
+            leg.bankAccountId,
+            leg.amountPaisa,
+            leg.isCash ? cashEntryId : '',
+            leg.isCash ? '' : (newBankEntryByAccount.get(leg.bankAccountId) || ''),
+            voucher.notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            expenseId,
+            now,
+          ),
+      );
     }
   }
 
@@ -1437,6 +3114,11 @@ export async function updateOwnerExpense(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err ?? '');
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+      if (has0044Od) {
+        return ownerOrAdmin
+          ? { status: 'conflict', code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED', message: 'Cash overdraft confirmation required.' }
+          : { status: 'denied', code: 'OWNER_CASH_INSUFFICIENT_DRAWER', message: 'Staff cannot overdraft cash.' };
+      }
       return {
         status: 'insufficient-drawer',
         message: 'Insufficient cash in active Cash Session drawer for expense increase.',
@@ -1465,7 +3147,7 @@ export async function updateOwnerExpense(
       message: 'Expense changed concurrently or target bank account is inactive.',
     };
   }
-  return { status: 'updated', expenseId };
+  return { status: 'updated', expenseId, paid: finalPaidPaisa / 100, due: finalDuePaisa / 100 };
 }
 
 // --- Finance Module (Lender / Borrower / Owner — strictly gross per role) ---

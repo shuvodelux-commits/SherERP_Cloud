@@ -68,6 +68,7 @@ export interface OwnerOperationalSnapshotResult extends OwnerOperationalSnapshot
   readonly cashRows: Record<string, unknown>[];
   readonly activeCashRows: Record<string, unknown>[];
   readonly financeSummary: OwnerOperationalFinanceSummary;
+  readonly expensePayable: number;
   readonly settlementDiscount: {
     readonly customerDiscountGiven: number;
     readonly supplierDiscountReceived: number;
@@ -1608,6 +1609,14 @@ export async function loadOwnerOperationalSnapshot(
     todayStr,
   );
 
+  let expensePayablePaisa = 0;
+  if (hasExpenses && (await hasTable(db, 'owner_expense_items'))) {
+    const dueRow = await db
+      .prepare(`SELECT COALESCE(SUM(due_paisa), 0) AS total_due_paisa FROM owner_expenses WHERE status = 'Active'`)
+      .first<{ readonly total_due_paisa?: number | null }>();
+    expensePayablePaisa = Math.max(0, Number(dueRow?.total_due_paisa || 0));
+  }
+
   return {
     today: todayStr,
     settings: settingsMap,
@@ -1649,6 +1658,7 @@ export async function loadOwnerOperationalSnapshot(
     cashRows,
     activeCashRows: cashRows,
     financeSummary,
+    expensePayable: toMoney(expensePayablePaisa),
     settlementDiscount,
     vendors,
     vendorLedger,

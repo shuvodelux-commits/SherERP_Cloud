@@ -12,6 +12,7 @@ import type {
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
+import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
 import {
   archiveOwnerPartyStrict,
   evaluateStaffTimeWindow,
@@ -21,6 +22,7 @@ import {
   postOwnerPartyContraOffset,
   postOwnerSupplierSplitPayment,
   readOwnerPartyCombinedLedger,
+  refundOwnerSupplierAdvance,
   resolveStaffActionWindow,
   transitionOwnerPartyChequeStatus,
   updateOwnerCustomerPayment,
@@ -443,6 +445,39 @@ export function registerOwnerPartyLedgerRulesRoutes(
       return mapResult(c, res as Record<string, unknown>, 'Supplier payment void unavailable.');
     } catch {
       return unavailable(c, 'Supplier payment void unavailable.');
+    }
+  });
+
+  // 5b. Supplier Advance Split Refund (Wave 2 Lane 1 — explicit Staff RBAC inside handler since path is /api/owner/party-rules/*)
+  app.post('/api/owner/party-rules/supplier-advance-refund', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
+    if (!ctx || !ctx.token) return unauth(c);
+    if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
+    if (ctx.isStaff === true) {
+      const canRefund =
+        hasStaffModulePermission(ctx.staffSession as never, 'suppliers', 'add') ||
+        hasStaffModulePermission(ctx.staffSession as never, 'parties', 'add');
+      if (!canRefund) {
+        return denied(
+          c,
+          'STAFF_SUPPLIER_REFUND_DENIED',
+          'Your role does not have permission to record a supplier advance refund.',
+        );
+      }
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = await refundOwnerSupplierAdvance(ctx.scope as never, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        payload: body,
+      });
+      return mapResult(c, res as Record<string, unknown>, 'Supplier advance refund unavailable.');
+    } catch {
+      return unavailable(c, 'Supplier advance refund unavailable.');
     }
   });
 

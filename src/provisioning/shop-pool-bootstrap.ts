@@ -72,6 +72,8 @@ const UPGRADE_SENTINEL_TABLES: readonly string[] = [
   'owner_v2_purchase_extra_costs',
   'owner_party_profile_photos',
   'owner_cash_bank_transfers',
+  'owner_expense_items',
+  'owner_expense_payments',
 ];
 
 /**
