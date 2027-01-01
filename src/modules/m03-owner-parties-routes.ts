@@ -34,8 +34,12 @@ import { registerOwnerPartyLedgerRulesRoutes } from './m08-party-ledger-rules-ro
 
 interface PartyWriteResult {
   readonly status?: string;
+  readonly code?: string;
   readonly message?: string;
   readonly partyId?: string;
+  readonly existingPartyId?: string;
+  readonly displayName?: string;
+  readonly attached?: boolean;
   readonly roles?: unknown;
   readonly sourceIds?: unknown;
   readonly note?: unknown;
@@ -200,15 +204,32 @@ export function registerOwnerPartiesRoutes(
         ownerSubject: ctx.ownerSubject,
         input: body,
       })) as PartyWriteResult;
-      if (res.status === 'created' || res.status === 'replayed') {
+      if (res.status === 'created' || res.status === 'replayed' || res.status === 'updated') {
         return c.json({
           success: true,
-          data: { partyId: res.partyId, roles: res.roles, sourceIds: res.sourceIds },
+          data: {
+            partyId: res.partyId,
+            roles: res.roles,
+            sourceIds: res.sourceIds,
+            ...(res.attached === true ? { attached: true } : {}),
+          },
         }, res.status === 'created' ? 201 : 200);
       }
       if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
       if (res.status === 'denied') return denied(c);
-      if (res.status === 'conflict') return c.json({ success: false, code: 'conflict', message: res.message }, 409);
+      if (res.status === 'conflict') {
+        return c.json(
+          {
+            success: false,
+            code: res.code || 'conflict',
+            ...(res.existingPartyId ? { existingPartyId: res.existingPartyId } : {}),
+            ...(res.displayName !== undefined ? { displayName: res.displayName } : {}),
+            ...(res.roles !== undefined ? { roles: res.roles } : {}),
+            message: res.message,
+          },
+          409,
+        );
+      }
       return unavailable(c, res.message || 'Party creation unavailable.');
     } catch {
       return unavailable(c, 'Party creation unavailable.');

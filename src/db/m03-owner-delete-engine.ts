@@ -1560,11 +1560,21 @@ export async function deleteOwnerRecord(
   }
 
   if (mod === 'expense') {
+    const hasExpPayments = await hasTable(auth.db, 'owner_expense_payments');
+    const hasExpItems = await hasTable(auth.db, 'owner_expense_items');
     const row = await auth.db
-      .prepare(`
+      .prepare(
+        hasExpItems
+          ? `
+      SELECT expense_id, expense_date, category_name, payee_name, amount_paisa,
+             paid_paisa, due_paisa, payment_method, bank_account_id, status
+      FROM owner_expenses WHERE expense_id=? LIMIT 1
+    `
+          : `
       SELECT expense_id, expense_date, category_name, payee_name, amount_paisa, payment_method, bank_account_id, status
       FROM owner_expenses WHERE expense_id=? LIMIT 1
-    `)
+    `,
+      )
       .bind(recordId)
       .first<{
         readonly expense_id: string;
@@ -1572,6 +1582,8 @@ export async function deleteOwnerRecord(
         readonly category_name: string;
         readonly payee_name?: string | null;
         readonly amount_paisa: number;
+        readonly paid_paisa?: number | null;
+        readonly due_paisa?: number | null;
         readonly payment_method: string;
         readonly bank_account_id?: string | null;
         readonly status: string;
@@ -1592,12 +1604,54 @@ export async function deleteOwnerRecord(
         ? { status: 'conflict', message: 'Expense already cancelled.' }
         : { status: 'denied' };
     }
-    const isCash = row.payment_method !== 'Bank';
     const amt = Number(row.amount_paisa);
-    const requireCashSession = isCash ? await isCashSessionRequired(auth.db) : false;
-    const hasCashBook = isCash ? await hasTable(auth.db, 'owner_cash_book') : false;
-    const hasAudit = !isCash && row.bank_account_id ? await hasTable(auth.db, 'owner_audit_events') : false;
-    if (isCash && requireCashSession && !hasCashBook) {
+    const activeExpPays = hasExpPayments
+      ? (
+          await auth.db
+            .prepare(`
+          SELECT payment_id, phase, method, bank_account_id, amount_paisa
+          FROM owner_expense_payments
+          WHERE expense_id=? AND status='Active'
+          ORDER BY sequence ASC
+        `)
+            .bind(recordId)
+            .all<{
+              readonly payment_id: string;
+              readonly phase: string;
+              readonly method: string;
+              readonly bank_account_id?: string | null;
+              readonly amount_paisa: number;
+            }>()
+        )?.results || []
+      : [];
+
+    const hasExplicitPaid = hasExpItems && row.paid_paisa !== null && row.paid_paisa !== undefined;
+    let totalCashReversePaisa = 0;
+    const bankReverseById = new Map<string, number>();
+
+    if (activeExpPays.length > 0) {
+      for (const p of activeExpPays) {
+        const pAmt = Number(p.amount_paisa || 0);
+        if (pAmt <= 0) continue;
+        if (p.method === 'Cash' || !p.bank_account_id) {
+          totalCashReversePaisa += pAmt;
+        } else {
+          bankReverseById.set(p.bank_account_id, (bankReverseById.get(p.bank_account_id) || 0) + pAmt);
+        }
+      }
+    } else if (!hasExplicitPaid || Number(row.paid_paisa || 0) > 0) {
+      const legacyPaid = hasExplicitPaid ? Number(row.paid_paisa || 0) : amt;
+      if (row.payment_method !== 'Bank') {
+        totalCashReversePaisa = legacyPaid;
+      } else if (row.bank_account_id) {
+        bankReverseById.set(row.bank_account_id, legacyPaid);
+      }
+    }
+
+    const requireCashSession = totalCashReversePaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = totalCashReversePaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const hasAudit = bankReverseById.size > 0 ? await hasTable(auth.db, 'owner_audit_events') : false;
+    if (totalCashReversePaisa > 0 && requireCashSession && !hasCashBook) {
       const gateRow = await auth.db
         .prepare(`SELECT ${auth.sql} AS allowed`)
         .bind(...auth.bindings)
@@ -1619,27 +1673,54 @@ export async function deleteOwnerRecord(
       now,
       preconditionSql:
         `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND status='Active')` +
-        (isCash && requireCashSession
+        (totalCashReversePaisa > 0 && requireCashSession
           ? ` AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
           : ''),
       preconditionBinds: [recordId],
-      requiresOpenSession: isCash && requireCashSession,
+      requiresOpenSession: totalCashReversePaisa > 0 && requireCashSession,
       followUpStmts: (guardSql, guardBinds) => {
         const list: D1PreparedStatementLike[] = [
           auth.db
-            .prepare(`
+            .prepare(
+              hasExpItems
+                ? `
+            UPDATE owner_expenses SET status='Cancelled', due_paisa=0, updated_at_ms=?
+            WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
+          `
+                : `
             UPDATE owner_expenses SET status='Cancelled', updated_at_ms=?
             WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
-          `)
+          `,
+            )
             .bind(now, recordId, ...auth.bindings, ...guardBinds),
         ];
-        if (isCash && hasCashBook) {
+        if (hasExpItems) {
+          list.push(
+            auth.db
+              .prepare(`
+              UPDATE owner_expense_items SET status='Cancelled', updated_at_ms=?
+              WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
+            `)
+              .bind(now, recordId, ...auth.bindings, ...guardBinds),
+          );
+        }
+        if (hasExpPayments && activeExpPays.length > 0) {
+          list.push(
+            auth.db
+              .prepare(`
+              UPDATE owner_expense_payments SET status='Reversed', reversed_at_ms=?
+              WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${guardSql}
+            `)
+              .bind(now, recordId, ...auth.bindings, ...guardBinds),
+          );
+        }
+        if (totalCashReversePaisa > 0 && hasCashBook) {
           pushCashBookStmt(list, auth, {
             date: today,
             sourceModule: 'Expense Delete',
             sourceId: recordId,
             debitPaisa: 0,
-            creditPaisa: amt,
+            creditPaisa: totalCashReversePaisa,
             desc: 'Expense delete ' + recordId,
             notes: cleanReason,
             actorId,
@@ -1647,22 +1728,26 @@ export async function deleteOwnerRecord(
             guardSql,
             guardBinds,
           });
-        } else if (!isCash && row.bank_account_id) {
+        }
+        let bankIdx = 0;
+        for (const [bId, bAmt] of bankReverseById.entries()) {
+          if (bAmt <= 0) continue;
           pushBankBookStmts(list, auth, {
-            bankId: row.bank_account_id,
+            bankId: bId,
             date: today,
             entryType: 'Expense Delete',
             refId: recordId,
             debitPaisa: 0,
-            creditPaisa: amt,
+            creditPaisa: bAmt,
             desc: 'Expense delete ' + recordId,
             notes: cleanReason,
             actorId,
-            now,
+            now: now + bankIdx * 10,
             guardSql,
             guardBinds,
             auditInactiveReversal: hasAudit,
           });
+          bankIdx += 1;
         }
         return list;
       },

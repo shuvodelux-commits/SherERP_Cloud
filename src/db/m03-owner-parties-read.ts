@@ -652,8 +652,37 @@ export async function readOwnerPartiesDirectory(
     }
   }
 
-  // Expense Payees (identity role — zero automatic payable)
+  // Expense Payees (gross Payable from active 0045 Due Expenses linked to payee_id; ADR-007 non-netting)
   if (hasPayees) {
+    const payeePayableById = new Map<string, number>();
+    const hasExp = await hasTable(db, 'owner_expenses');
+    const hasExpItems = hasExp && (await hasTable(db, 'owner_expense_items'));
+    if (hasExpItems) {
+      const itemDueRes = await db
+        .prepare(`
+        SELECT i.payee_id, COALESCE(SUM(i.due_paisa), 0) AS total_due
+        FROM owner_expense_items i
+        JOIN owner_expenses e ON e.expense_id = i.expense_id
+        WHERE e.status = 'Active' AND i.status = 'Active' AND i.payee_id <> '' AND i.due_paisa > 0
+        GROUP BY i.payee_id
+      `)
+        .all<{ readonly payee_id: string; readonly total_due?: number | null }>();
+      for (const r of itemDueRes?.results || []) {
+        payeePayableById.set(r.payee_id, (payeePayableById.get(r.payee_id) || 0) + Number(r.total_due || 0));
+      }
+      const hdrDueRes = await db
+        .prepare(`
+        SELECT e.payee_id, COALESCE(SUM(e.due_paisa), 0) AS total_due
+        FROM owner_expenses e
+        WHERE e.status = 'Active' AND e.payee_id <> '' AND e.due_paisa > 0
+          AND NOT EXISTS(SELECT 1 FROM owner_expense_items i WHERE i.expense_id = e.expense_id AND i.status = 'Active')
+        GROUP BY e.payee_id
+      `)
+        .all<{ readonly payee_id: string; readonly total_due?: number | null }>();
+      for (const r of hdrDueRes?.results || []) {
+        payeePayableById.set(r.payee_id, (payeePayableById.get(r.payee_id) || 0) + Number(r.total_due || 0));
+      }
+    }
     const payRes = await db
       .prepare(`
       SELECT sequence, payee_id, payee_name, phone, description, status
@@ -672,7 +701,8 @@ export async function readOwnerPartiesDirectory(
           notes: py.description || '',
           status: py.status,
         });
-        addOrMergeRole(entry, 'Payee', py.payee_id, { receivablePaisa: 0, payablePaisa: 0 });
+        const payablePaisa = Math.max(0, payeePayableById.get(py.payee_id) || 0);
+        addOrMergeRole(entry, 'Payee', py.payee_id, { receivablePaisa: 0, payablePaisa });
       }
     }
   }
@@ -1292,19 +1322,34 @@ async function readOwnerPartyRoleLedgerCore(
     };
   }
 
-  // Payee (identity only — expense history with 0 debt balance)
+  // Payee (expense history + gross 0045 Due Expense payable)
   const hasExp = await hasTable(db, 'owner_expenses');
+  const hasExpItems = hasExp && (await hasTable(db, 'owner_expense_items'));
   const rows = hasExp
     ? (
         await db
-          .prepare(`
+          .prepare(
+            hasExpItems
+              ? `
+        SELECT e.sequence, e.expense_id, e.expense_date, e.category_name, e.amount_paisa,
+               e.payment_method, e.reference_text, e.notes_text
+        FROM owner_expenses e
+        WHERE e.status='Active'
+          AND (
+            e.payee_id=?
+            OR EXISTS(SELECT 1 FROM owner_expense_items i WHERE i.expense_id=e.expense_id AND i.payee_id=? AND i.status='Active')
+          )
+        ORDER BY e.expense_date DESC, e.sequence DESC LIMIT 500
+      `
+              : `
         SELECT sequence, expense_id, expense_date, category_name, amount_paisa,
                payment_method, reference_text, notes_text
         FROM owner_expenses
         WHERE payee_id=? AND status='Active'
         ORDER BY expense_date DESC, sequence DESC LIMIT 500
-      `)
-          .bind(sourceId)
+      `,
+          )
+          .bind(...(hasExpItems ? [sourceId, sourceId] : [sourceId]))
           .all<ExpensePayeeRow>()
       )?.results || []
     : [];
@@ -1324,9 +1369,9 @@ async function readOwnerPartyRoleLedgerCore(
     role: typedRole,
     sourceId,
     openingBalancePaisa: 0,
-    closingBalancePaisa: 0,
+    closingBalancePaisa: roleBal.payablePaisa,
     receivablePaisa: 0,
-    payablePaisa: 0,
+    payablePaisa: roleBal.payablePaisa,
     complete: rows.length < 500,
     entries,
   };

@@ -25,6 +25,7 @@ export interface BalanceSheetReportResult {
   };
   readonly liabilities: {
     readonly outstandingLoan: number;
+    readonly expensePayable?: number;
     readonly total: number;
   };
   readonly equity: {
@@ -177,10 +178,20 @@ export function projectBalanceSheetReport(
       sourceNumber(field(lot, 'Purchase Price'), 'lot purchase price');
   }
   const totalAssets = cash + bank + mobileBanking + inventory;
+  const hasExpensePayable = Object.hasOwn(snapshot, 'expensePayable');
+  const expensePayable = hasExpensePayable
+    ? roundMoney(Math.max(0, sourceNumber(field(snapshot, 'expensePayable'), 'expense payable')))
+    : 0;
   return {
     asOf: defaultTo,
     assets: { cash, bank, mobileBanking, inventory, total: totalAssets },
-    liabilities: { outstandingLoan, total: outstandingLoan },
+    liabilities: hasExpensePayable
+      ? {
+          outstandingLoan,
+          expensePayable,
+          total: roundMoney(outstandingLoan + expensePayable),
+        }
+      : { outstandingLoan, total: outstandingLoan },
     equity: { ownerCapital, total: ownerCapital },
   };
 }

@@ -7,6 +7,7 @@ import type {
   HonoRouteContextLike,
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
+import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
 import {
   readOwnerExpenseSettingsBootstrap,
   readOwnerExpensePayees,
@@ -31,11 +32,15 @@ import {
 
 interface ExpenseFinanceWriteResult {
   readonly status?: string;
+  readonly code?: string;
   readonly message?: string;
   readonly id?: string;
   readonly name?: string;
   readonly itemStatus?: string;
   readonly expenseId?: string;
+  readonly settlementId?: string;
+  readonly paid?: number;
+  readonly due?: number;
   readonly roles?: unknown;
   readonly financeId?: string;
 }
@@ -59,8 +64,15 @@ export function registerOwnerExpenseFinanceRoutes(
     c.env?.OWNER_WRITE_GRANTS_ENABLED === 'true';
   const unauth = (c: HonoRouteContextLike): Response =>
     c.json({ success: false, message: 'Owner session required.' }, 401);
-  const denied = (c: HonoRouteContextLike): Response =>
-    c.json({ success: false, message: 'Owner Expense/Finance write access denied.' }, 403);
+  const denied = (c: HonoRouteContextLike, code?: string, msg?: string): Response =>
+    c.json(
+      {
+        success: false,
+        ...(code ? { code } : {}),
+        message: msg || 'Owner Expense/Finance write access denied.',
+      },
+      403,
+    );
   const unavailable = (c: HonoRouteContextLike, msg: string): Response =>
     c.json({ success: false, message: msg }, 503);
 
@@ -84,14 +96,16 @@ export function registerOwnerExpenseFinanceRoutes(
     okData: Record<string, unknown>,
     errMsg: string,
   ): Response {
-    if (res.status === 'created' || res.status === 'updated') {
+    if (res.status === 'created' || res.status === 'updated' || res.status === 'replayed') {
       return c.json({ success: true, data: okData }, res.status === 'created' ? 201 : 200);
     }
-    if (res.status === 'invalid') return c.json({ success: false, message: res.message }, 400);
-    if (res.status === 'denied') return denied(c);
-    if (res.status === 'not-found') return c.json({ success: false, message: 'Record not found.' }, 404);
+    if (res.status === 'invalid') {
+      return c.json({ success: false, ...(res.code ? { code: res.code } : {}), message: res.message }, 400);
+    }
+    if (res.status === 'denied') return denied(c, res.code, res.message);
+    if (res.status === 'not-found') return c.json({ success: false, message: res.message || 'Record not found.' }, 404);
     if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict') {
-      return c.json({ success: false, code: res.status, message: res.message || errMsg }, 409);
+      return c.json({ success: false, code: res.code || res.status, message: res.message || errMsg }, 409);
     }
     return unavailable(c, errMsg);
   }
@@ -235,17 +249,96 @@ export function registerOwnerExpenseFinanceRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'expenses', 'add')) {
+      return denied(c, 'STAFF_EXPENSE_ADD_DENIED', 'Your role does not have permission to add expenses.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
       const res = (await addOwnerExpense(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         payload: body,
       })) as ExpenseFinanceWriteResult;
-      return mapRes(c, res, { expenseId: res.expenseId }, 'Expense save unavailable.');
+      return mapRes(
+        c,
+        res,
+        {
+          expenseId: res.expenseId,
+          ...(res.paid !== undefined ? { paid: res.paid } : {}),
+          ...(res.due !== undefined ? { due: res.due } : {}),
+        },
+        'Expense save unavailable.',
+      );
     } catch {
       return unavailable(c, 'Expense save unavailable.');
+    }
+  });
+
+  app.post('/api/owner/expenses/pay-due', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'expenses', 'add')) {
+      return denied(c, 'STAFF_EXPENSE_PAY_DUE_DENIED', 'Your role does not have permission to settle due expenses.');
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = (await updateOwnerExpense(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        expenseId: body.expenseId,
+        payload: { ...body, action: 'pay-due' },
+      })) as ExpenseFinanceWriteResult;
+      return mapRes(
+        c,
+        res,
+        {
+          expenseId: res.expenseId,
+          settlementId: res.settlementId,
+          ...(res.paid !== undefined ? { paid: res.paid } : {}),
+          ...(res.due !== undefined ? { due: res.due } : {}),
+        },
+        'Expense due payment unavailable.',
+      );
+    } catch {
+      return unavailable(c, 'Expense due payment unavailable.');
+    }
+  });
+
+  app.post('/api/owner/expenses/pay-due/void', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'expenses', 'edit')) {
+      return denied(c, 'STAFF_EXPENSE_VOID_PAY_DUE_DENIED', 'Your role does not have permission to void expense due payments.');
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = (await updateOwnerExpense(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        expenseId: body.expenseId,
+        payload: { ...body, action: 'void-pay-due' },
+      })) as ExpenseFinanceWriteResult;
+      return mapRes(
+        c,
+        res,
+        {
+          expenseId: res.expenseId,
+          settlementId: res.settlementId,
+          ...(res.paid !== undefined ? { paid: res.paid } : {}),
+          ...(res.due !== undefined ? { due: res.due } : {}),
+        },
+        'Expense due payment void unavailable.',
+      );
+    } catch {
+      return unavailable(c, 'Expense due payment void unavailable.');
     }
   });
 
@@ -278,16 +371,29 @@ export function registerOwnerExpenseFinanceRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'expenses', 'edit')) {
+      return denied(c, 'STAFF_EXPENSE_EDIT_DENIED', 'Your role does not have permission to edit expenses.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
       const res = (await updateOwnerExpense(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
         expenseId: body.expenseId,
         payload: body.payload,
       })) as ExpenseFinanceWriteResult;
-      return mapRes(c, res, { expenseId: res.expenseId }, 'Expense update unavailable.');
+      return mapRes(
+        c,
+        res,
+        {
+          expenseId: res.expenseId,
+          ...(res.paid !== undefined ? { paid: res.paid } : {}),
+          ...(res.due !== undefined ? { due: res.due } : {}),
+        },
+        'Expense update unavailable.',
+      );
     } catch {
       return unavailable(c, 'Expense update unavailable.');
     }
