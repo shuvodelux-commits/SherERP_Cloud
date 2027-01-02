@@ -329,7 +329,7 @@ export function resolveStaffRouteRequirement(
     if (path === '/api/owner/expenses/ledger') {
       return { ownerOnly: false, module: 'expenses', action: 'view' };
     }
-    if (path.endsWith('/update')) return { ownerOnly: false, module: 'expenses', action: 'edit' };
+    if (path.endsWith('/update') || path.endsWith('/void')) return { ownerOnly: false, module: 'expenses', action: 'edit' };
     return { ownerOnly: false, module: 'expenses', action: isRead ? 'view' : 'add' };
   }
   if (path.startsWith('/api/owner/finance/')) {
