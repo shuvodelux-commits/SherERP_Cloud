@@ -1,3 +1,39 @@
+## 2 January 2027 — Wave 2 Stage C Remote Shop D1 Cutover (`0045`) & Live Worker Verification Complete (PRs #1285, #1287–#1291) (documentation-only)
+
+**Verified `main` baseline:** `7482290c` (after Wave 2 Master Plan `#1285` and Lanes 1–5 PRs `#1287`–`#1291` all merged with green GitHub Actions CI; `0` open PRs prior to this docs-only handoff PR). **Stage C Remote D1 Cutover Status (`0045`): APPLIED & VERIFIED** across all `3/3` active bound Shop D1s (`0` Control D1 migrations required) with explicit owner authorization, pre/post Cloudflare D1 Time Travel rollback bookmarks, local `chmod 600` SQL backups + SHA-256 hashes retained outside Git on `BILL-PC`, and verified `PRAGMA quick_check = ok` / `PRAGMA foreign_key_check = []`.
+
+**Owner-Approved Wave 2 Stage C Remote Shop D1 Cutover Record (`main@7482290c`, Wrangler `4.177.0`):**
+- **Local Live-Snapshot Restore & Double-Apply Dry-Run Rehearsal (`3/3` PASS):** Restored all `3` live pre-`0045` exports into `:memory:` SQLite (`preQc = ok`, `preFk = 0`, `had0045ColsBefore = false`). Applied all `11/11` statements of [`staging-migrations/shop-owner-write/0045_owner_expense_vouchers_due_and_payments.sql`](staging-migrations/shop-owner-write/0045_owner_expense_vouchers_due_and_payments.sql) (`owner_expense_items`, `owner_expense_payments`, `paid_paisa`/`due_paisa`/`operation_id`, `p1Qc = ok`, `p1Fk = 0`) and verified pass-2 idempotency (`8` `CREATE IF NOT EXISTS` statements re-run cleanly, `p2Qc = ok`, `p2Fk = 0`).
+- **Canary Shop — `shererp-shop-001` (`025723f2-8b85-4174-8a7d-48595a68f63a`, `APAC/SIN`, `0045`):**
+  - Pre-`0045` Time Travel bookmark: `000000c3-00000000-00005153-f202dbdcbd6271427510458bafe2d25a`
+  - Pre-cutover SQL backup (operator PC, `chmod 600`, outside Git): `/home/shoaib/backups/wave2-stagec-20270101/shererp-shop-001-pre-0045.sql` (`480,155` bytes, SHA-256 `9811587b8a4da43414a3f7edb36e1c7e8dea77250f7cc8002cdc419044cb58aa`)
+  - Post-`0045` verification: `11` queries executed in `23.04ms`, `117` tables (`new_tables = 2`, `new_cols = 3`, `new_idxs = 6`), `size_after = 1,998,848` bytes, `PRAGMA quick_check = ok`, `PRAGMA foreign_key_check = []`.
+  - Post-`0045` Time Travel bookmark: `000000c4-00000006-00005153-3b1a290dedc8d20b5147b9b79ab78249`
+- **Active Pool Shop 1 — `hisabiq-shop-pool-01` (`de9a545b-1677-4b36-ab62-4d9ae25e93f1`, `APAC/HKG`, `0045`):**
+  - Pre-`0045` Time Travel bookmark: `0000006c-00000000-00005153-19a9f06e0168d8fdfe5b1e449221d94f`
+  - Pre-cutover SQL backup: `/home/shoaib/backups/wave2-stagec-20270101/hisabiq-shop-pool-01-pre-0045.sql` (`151,166` bytes, SHA-256 `8e1ddda11cd5322de308c100cdb4ffc433aef161b8537bfbc05fc8d80638cd4b`)
+  - Post-`0045` verification: `115` tables (`new_tables = 2`, `new_cols = 3`, `new_idxs = 6`), `size_after = 1,650,688` bytes, `PRAGMA quick_check = ok`, `PRAGMA foreign_key_check = []`.
+  - Post-`0045` Time Travel bookmark: `0000006f-00000000-00005154-eeb9397ab5fe1f33acfc555a1b9bf8f0`
+- **Active Pool Shop 2 — `hisabiq-shop-pool-02` (`c57cdeb8-a132-4ef2-8487-00c6ed0735f6`, `APAC/SIN`, `0045`):**
+  - Pre-`0045` Time Travel bookmark: `000000a1-00000000-00005153-90d4777d471033fc1af3032504330b5a`
+  - Pre-cutover SQL backup: `/home/shoaib/backups/wave2-stagec-20270101/hisabiq-shop-pool-02-pre-0045.sql` (`661,757` bytes, SHA-256 `f9badfe2ba09ce34e4f98458de7a014913fdb50618e89b9ac5ea334624dbdecd`)
+  - Post-`0045` verification: `115` tables (`new_tables = 2`, `new_cols = 3`, `new_idxs = 6`), `size_after = 1,945,600` bytes, `PRAGMA quick_check = ok`, `PRAGMA foreign_key_check = []`.
+  - Post-`0045` Time Travel bookmark: `000000a4-00000000-00005154-b7528e72999ec097fdada0282f32bfc0`
+- **Untouched Pool Slot:** `hisabiq-shop-pool-03` (`fd138f6f-295a-4ce4-af00-dadc93cc3fcd`) remains an empty unbootstrapped pool slot and will automatically receive full schema `0001..0045` on next shop provisioning.
+
+**Verified Live Cloudflare Workers Deployments (Read-Only `wrangler deployments list` post-`#1291`):**
+- **`shererp` (Owner POS Worker):** Active `100%` version `12060604-9462-4fbc-8c61-9084e2275e50` (`2027-01-01T10:53:51Z`, promoted post-`#1291`).
+- **`admin` (Control Center Worker):** Active `100%` version `6fb58cb5-6c61-4d8b-87dd-89f299b87ac4` (`2027-01-01T10:55:06Z`, promoted post-`#1291`).
+- **`hisabiq-demo` (Demo Worker):** Active `100%` version `b679b673-be84-4d0b-a271-2c9832716065` (`2027-01-01T09:54:13Z`, promoted post-Lane 4 `#1290`; `#1291` touched tests/docs only).
+- **`hisabiq` (Public Preview Worker):** Active `100%` version `a41f0b64-0e37-4ca3-898b-622753eb4112` (`2026-11-20T07:05:06Z`, inert DB-free shell untouched).
+
+**Release Notes & Guardrails:**
+- **`/ui-refine-skill` gate:** Remains explicitly recorded as **UNVERIFIED** in [`docs/reviews/wave2-ui-refine/REPORT.md`](docs/reviews/wave2-ui-refine/REPORT.md) (Chromium Playwright 5-breakpoint Light/Dark EN/BN QA used as fallback).
+- **Guardrails:** Documentation-only PR (`PROJECT.md` only). `legacy/source`, `wrangler.preview.jsonc`, and `wrangler.demo.jsonc` are untouched; zero remote D1 writes or deployments occur in this PR.
+- **Next Tasks:** Run owner signed-in Chrome + thermal/A4 physical printer smoke check on live production, then proceed to Wave 3 planning per the Whole-ERP 5-Wave Roadmap.
+
+---
+
 ## 1 January 2027 — Wave 2 Complete: Multi-Leg Secondary Workflows, Multi-Line Due Expense Vouchers (`0045`), Live 7-Domain Refresh, Settings Consumption, Real-D1 Conservation Proof & Playwright QA (Lanes 1–5; PRs #1285, #1287–#1290 + Lane 5)
 
 **Verified `main` baseline prior to Lane 5 PR:** `2217f0cb269e538ba6dd9c0861a945e5a1885987` (`2217f0cb`, after Wave 2 Master Plan `#1285` and Lanes 1–4 PRs `#1287`–`#1290` all merged with `83/83` green GitHub Actions CI; `0` open PRs prior to this PR). **Stage C Remote D1 Cutover Status (`0045`): NOT YET APPLIED** — additive Shop D1 migration [`staging-migrations/shop-owner-write/0045_owner_expense_vouchers_due_and_payments.sql`](staging-migrations/shop-owner-write/0045_owner_expense_vouchers_due_and_payments.sql) is local/CI-verified only (`0` Control D1 migrations required) and requires explicit owner authorization + pre/post Cloudflare D1 Time Travel rollback bookmarks before remote cutover across `shererp-shop-001`, `hisabiq-shop-pool-01`, and `hisabiq-shop-pool-02`.
