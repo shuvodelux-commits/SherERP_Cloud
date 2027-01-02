@@ -1,142 +1,25 @@
 /**
- * Wave 3 pure workflow helpers:
- * - Canonical FINANCE_TRANSACTION_SPECS mapping (§1.4.1)
- * - Exact integer-paisa Payee Bulk Pay Due FIFO & manual allocation (Rules #3A, #24A)
- * - Finance ledger normalization across 0046 multi-leg & pre-0046 legacy rows (Rule #4A)
- * - Unified 7-role Party combined ledger normalization with ADR-007 non-netting (Rules #1A, #13A)
- * - Popup-free A4 & 58mm/80mm thermal Party Statement model builder (Rules #2A, #17A)
+ * Wave 3 Pure Workflow Helpers (Lane 2)
+ * - Canonical Finance tx_type mapping (FINANCE_TRANSACTION_SPECS)
+ * - Unified 7-Role Party Combined Ledger normalizer (ADR-007 zero cross-role netting)
+ * - Finance Ledger hydration normalizer (0046 multi-leg + pre-0046 single-leg fallback)
+ * - Payee Bulk Pay Due FIFO / manual integer-paisa allocator & deterministic leg slicer
+ * - Party Statement model builder & A4 / 58mm / 80mm thermal formatters (EN & BN)
+ * - Single-Owner auto-selector (Rule #7A)
+ *
+ * Pure zero-dependency TypeScript so it runs identically in Vite/React and Node tests.
  */
 
-export type Wave3FinanceRoleType = 'Owner' | 'Lender' | 'Borrower';
+export type PartyRoleKey =
+  | 'Customer'
+  | 'Supplier'
+  | 'Vendor'
+  | 'Owner'
+  | 'Lender'
+  | 'Borrower'
+  | 'Payee';
 
-export type Wave3FinanceCanonicalTxType =
-  | 'Owner Investment'
-  | 'Owner Withdrawal'
-  | 'Loan Received'
-  | 'Loan Repayment'
-  | 'Borrower Loan'
-  | 'Borrower Repayment'
-  | 'Opening Owner Capital'
-  | 'Opening Loan'
-  | 'Opening Borrower Loan';
-
-export interface FinanceTransactionSpec {
-  uiLabel: string;
-  txType: Wave3FinanceCanonicalTxType;
-  roleType: Wave3FinanceRoleType;
-  isOpening: boolean;
-  requiresLoansFeature: boolean;
-}
-
-export const FINANCE_TRANSACTION_SPECS: Readonly<Record<string, FinanceTransactionSpec>> = {
-  Capital: {
-    uiLabel: 'Capital',
-    txType: 'Owner Investment',
-    roleType: 'Owner',
-    isOpening: false,
-    requiresLoansFeature: false,
-  },
-  'Owner Investment': {
-    uiLabel: 'Capital',
-    txType: 'Owner Investment',
-    roleType: 'Owner',
-    isOpening: false,
-    requiresLoansFeature: false,
-  },
-  'Owner Drawing': {
-    uiLabel: 'Owner Drawing',
-    txType: 'Owner Withdrawal',
-    roleType: 'Owner',
-    isOpening: false,
-    requiresLoansFeature: false,
-  },
-  'Owner Withdrawal': {
-    uiLabel: 'Owner Drawing',
-    txType: 'Owner Withdrawal',
-    roleType: 'Owner',
-    isOpening: false,
-    requiresLoansFeature: false,
-  },
-  'Loan Taken': {
-    uiLabel: 'Loan Taken',
-    txType: 'Loan Received',
-    roleType: 'Lender',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Loan Received': {
-    uiLabel: 'Loan Taken',
-    txType: 'Loan Received',
-    roleType: 'Lender',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Loan Repaid': {
-    uiLabel: 'Loan Repaid',
-    txType: 'Loan Repayment',
-    roleType: 'Lender',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Loan Repayment': {
-    uiLabel: 'Loan Repaid',
-    txType: 'Loan Repayment',
-    roleType: 'Lender',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Loan Given': {
-    uiLabel: 'Loan Given',
-    txType: 'Borrower Loan',
-    roleType: 'Borrower',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Borrower Loan': {
-    uiLabel: 'Loan Given',
-    txType: 'Borrower Loan',
-    roleType: 'Borrower',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Loan Recovered': {
-    uiLabel: 'Loan Recovered',
-    txType: 'Borrower Repayment',
-    roleType: 'Borrower',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Borrower Repayment': {
-    uiLabel: 'Loan Recovered',
-    txType: 'Borrower Repayment',
-    roleType: 'Borrower',
-    isOpening: false,
-    requiresLoansFeature: true,
-  },
-  'Opening Owner Capital': {
-    uiLabel: 'Opening Owner Capital',
-    txType: 'Opening Owner Capital',
-    roleType: 'Owner',
-    isOpening: true,
-    requiresLoansFeature: false,
-  },
-  'Opening Loan': {
-    uiLabel: 'Opening Loan',
-    txType: 'Opening Loan',
-    roleType: 'Lender',
-    isOpening: true,
-    requiresLoansFeature: true,
-  },
-  'Opening Borrower Loan': {
-    uiLabel: 'Opening Borrower Loan',
-    txType: 'Opening Borrower Loan',
-    roleType: 'Borrower',
-    isOpening: true,
-    requiresLoansFeature: true,
-  },
-};
-
-export const PARTY_SEVEN_ROLES = [
+export const CANONICAL_PARTY_ROLES: readonly PartyRoleKey[] = [
   'Customer',
   'Supplier',
   'Vendor',
@@ -146,421 +29,334 @@ export const PARTY_SEVEN_ROLES = [
   'Payee',
 ] as const;
 
-export type Wave3PartyRole = (typeof PARTY_SEVEN_ROLES)[number];
+export type FinanceRoleType = 'Owner' | 'Lender' | 'Borrower';
 
-export function toExactPaisa(amount: number): number {
-  if (!Number.isFinite(amount)) return 0;
-  return Math.round(amount * 100);
+export interface FinanceTransactionSpec {
+  readonly uiLabel: string;
+  readonly canonicalType: string;
+  readonly roleType: FinanceRoleType;
+  readonly direction: 'inflow' | 'outflow' | 'opening';
+  readonly isOpening: boolean;
 }
 
-export function fromExactPaisa(paisa: number): number {
+export const FINANCE_TRANSACTION_SPECS: readonly FinanceTransactionSpec[] = [
+  { uiLabel: 'Capital', canonicalType: 'Owner Investment', roleType: 'Owner', direction: 'inflow', isOpening: false },
+  { uiLabel: 'Owner Drawing', canonicalType: 'Owner Withdrawal', roleType: 'Owner', direction: 'outflow', isOpening: false },
+  { uiLabel: 'Loan Taken', canonicalType: 'Loan Received', roleType: 'Lender', direction: 'inflow', isOpening: false },
+  { uiLabel: 'Loan Repaid', canonicalType: 'Loan Repayment', roleType: 'Lender', direction: 'outflow', isOpening: false },
+  { uiLabel: 'Loan Given', canonicalType: 'Borrower Loan', roleType: 'Borrower', direction: 'outflow', isOpening: false },
+  { uiLabel: 'Loan Recovered', canonicalType: 'Borrower Repayment', roleType: 'Borrower', direction: 'inflow', isOpening: false },
+  { uiLabel: 'Opening Owner Capital', canonicalType: 'Opening Owner Capital', roleType: 'Owner', direction: 'opening', isOpening: true },
+  { uiLabel: 'Opening Loan', canonicalType: 'Opening Loan', roleType: 'Lender', direction: 'opening', isOpening: true },
+  { uiLabel: 'Opening Borrower Loan', canonicalType: 'Opening Borrower Loan', roleType: 'Borrower', direction: 'opening', isOpening: true },
+] as const;
+
+const FINANCE_SPEC_LOOKUP = new Map<string, FinanceTransactionSpec>();
+for (const spec of FINANCE_TRANSACTION_SPECS) {
+  FINANCE_SPEC_LOOKUP.set(spec.uiLabel.toLowerCase(), spec);
+  FINANCE_SPEC_LOOKUP.set(spec.canonicalType.toLowerCase(), spec);
+}
+FINANCE_SPEC_LOOKUP.set('owner capital', FINANCE_TRANSACTION_SPECS[0]!);
+FINANCE_SPEC_LOOKUP.set('capital injection', FINANCE_TRANSACTION_SPECS[0]!);
+FINANCE_SPEC_LOOKUP.set('drawing', FINANCE_TRANSACTION_SPECS[1]!);
+FINANCE_SPEC_LOOKUP.set('loan repayment', FINANCE_TRANSACTION_SPECS[3]!);
+
+export function resolveCanonicalFinanceTxSpec(inputType: string): FinanceTransactionSpec | null {
+  const key = String(inputType || '').trim().toLowerCase();
+  if (!key) return null;
+  return FINANCE_SPEC_LOOKUP.get(key) ?? null;
+}
+
+export function isHistoricalOpeningFinanceType(inputType: string): boolean {
+  const spec = resolveCanonicalFinanceTxSpec(inputType);
+  return Boolean(spec?.isOpening);
+}
+
+export function toPaisa(amount: unknown): number {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n * 100);
+}
+
+export function fromPaisa(paisa: number): number {
   if (!Number.isFinite(paisa)) return 0;
   return Math.round(paisa) / 100;
 }
 
-export function resolveFinanceTransactionSpec(input: string): FinanceTransactionSpec | null {
-  const key = String(input || '').trim();
-  return FINANCE_TRANSACTION_SPECS[key] ?? null;
+export interface FinancePaymentLeg {
+  readonly paymentId?: string;
+  readonly method: string;
+  readonly bankAccountId: string;
+  readonly amountPaisa: number;
+  readonly amount: number;
+  readonly status: 'Active' | 'Reversed';
+  readonly cashEntryId?: string;
+  readonly bankEntryId?: string;
 }
 
-// ---------------------------------------------------------------------------
-// 1. Payee Bulk Pay Due Allocation (Rule #3A & #24A — exact integer paisa)
-// ---------------------------------------------------------------------------
-
-export interface OpenPayeeExpenseVoucher {
-  expenseId: string;
-  date: string;
-  sequence?: number;
-  duePaisa: number;
-  categoryName?: string;
+export interface NormalizedFinanceLedgerEntry {
+  readonly financeId: string;
+  readonly date: string;
+  readonly personId: string;
+  readonly partyId: string;
+  readonly personName: string;
+  readonly roleType: FinanceRoleType;
+  readonly txType: string;
+  readonly uiLabel: string;
+  readonly isOpening: boolean;
+  readonly amountPaisa: number;
+  readonly amount: number;
+  readonly paymentMethod: 'Cash' | 'Bank';
+  readonly bankAccountId: string;
+  readonly payments: readonly FinancePaymentLeg[];
+  readonly reference: string;
+  readonly notes: string;
+  readonly status: 'Active' | 'Cancelled';
+  readonly reversedAtMs: number;
+  readonly reversalReason: string;
+  readonly operationId: string;
 }
 
-export interface PayeeManualAllocationOverride {
-  expenseId: string;
-  selected?: boolean;
-  amountPaisa?: number;
-}
+export function normalizeFinanceLedgerEntries(
+  rawPayload: unknown,
+  options: { readonly includeCancelled?: boolean } = {},
+): NormalizedFinanceLedgerEntry[] {
+  const includeCancelled = Boolean(options.includeCancelled);
+  const rows: Record<string, unknown>[] = Array.isArray(rawPayload)
+    ? (rawPayload as Record<string, unknown>[])
+    : Array.isArray((rawPayload as Record<string, unknown> | null)?.entries)
+      ? (((rawPayload as Record<string, unknown>).entries) as Record<string, unknown>[])
+      : Array.isArray((rawPayload as Record<string, unknown> | null)?.transactions)
+        ? (((rawPayload as Record<string, unknown>).transactions) as Record<string, unknown>[])
+        : Array.isArray((rawPayload as Record<string, unknown> | null)?.rows)
+          ? (((rawPayload as Record<string, unknown>).rows) as Record<string, unknown>[])
+          : [];
 
-export interface PayeeBulkAllocationLine {
-  expenseId: string;
-  allocatedPaisa: number;
-  remainingDuePaisa: number;
-}
+  const result: NormalizedFinanceLedgerEntry[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const financeId = String(row.financeId ?? row.finance_id ?? row.id ?? row['Finance ID'] ?? '').trim();
+    if (!financeId) continue;
 
-export interface PayeeBulkAllocationResult {
-  allocations: PayeeBulkAllocationLine[];
-  totalAllocatedPaisa: number;
-  unallocatedPaisa: number;
-}
+    const rawStatus = String(row.status ?? row.Status ?? 'Active').trim();
+    const isCancelled = rawStatus.toLowerCase() === 'cancelled' || rawStatus.toLowerCase() === 'reversed' || rawStatus.toLowerCase() === 'voided';
+    const status: 'Active' | 'Cancelled' = isCancelled ? 'Cancelled' : 'Active';
+    if (!includeCancelled && status === 'Cancelled') continue;
 
-export function allocatePayeeBulkPayDue(
-  vouchers: readonly OpenPayeeExpenseVoucher[],
-  lumpSumPaisa: number,
-  manualOverrides?: readonly PayeeManualAllocationOverride[],
-): PayeeBulkAllocationResult {
-  const targetPaisa = Math.max(0, Math.round(Number(lumpSumPaisa) || 0));
-  const eligible = vouchers
-    .filter((v) => v && v.expenseId && Math.round(Number(v.duePaisa) || 0) > 0)
-    .map((v) => ({
-      ...v,
-      duePaisa: Math.round(Number(v.duePaisa) || 0),
-    }));
+    const rawType = String(row.txType ?? row.tx_type ?? row.type ?? row['Transaction Type'] ?? '').trim();
+    const spec = resolveCanonicalFinanceTxSpec(rawType);
+    const rawRole = String(row.roleType ?? row.role_type ?? row.role ?? spec?.roleType ?? 'Owner').trim();
+    const roleType: FinanceRoleType =
+      rawRole === 'Lender' || rawRole === 'Borrower' || rawRole === 'Owner' ? rawRole : (spec?.roleType ?? 'Owner');
 
-  if (targetPaisa === 0 || eligible.length === 0) {
-    return { allocations: [], totalAllocatedPaisa: 0, unallocatedPaisa: targetPaisa };
-  }
+    const amountPaisa =
+      row.amountPaisa !== undefined && row.amountPaisa !== null
+        ? Math.round(Number(row.amountPaisa) || 0)
+        : row.amount_paisa !== undefined && row.amount_paisa !== null
+          ? Math.round(Number(row.amount_paisa) || 0)
+          : toPaisa(row.amount ?? row.Amount ?? 0);
 
-  let remaining = targetPaisa;
-  const allocations: PayeeBulkAllocationLine[] = [];
+    const rawMethod = String(row.paymentMethod ?? row.payment_method ?? row['Payment Method'] ?? 'Cash').trim();
+    const paymentMethod: 'Cash' | 'Bank' = rawMethod.toLowerCase() === 'cash' ? 'Cash' : 'Bank';
+    const bankAccountId = String(row.bankAccountId ?? row.bank_account_id ?? row['Bank Account ID'] ?? '').trim();
 
-  if (manualOverrides && manualOverrides.length > 0) {
-    const voucherById = new Map(eligible.map((v) => [v.expenseId, v]));
-    const seen = new Set<string>();
-    for (const ov of manualOverrides) {
-      if (!ov || !ov.expenseId || ov.selected === false || seen.has(ov.expenseId)) continue;
-      const voucher = voucherById.get(ov.expenseId);
-      if (!voucher || remaining <= 0) continue;
-      seen.add(ov.expenseId);
-      const requested =
-        ov.amountPaisa === undefined
-          ? voucher.duePaisa
-          : Math.max(0, Math.round(Number(ov.amountPaisa) || 0));
-      const take = Math.min(voucher.duePaisa, requested, remaining);
-      if (take > 0) {
-        allocations.push({
-          expenseId: voucher.expenseId,
-          allocatedPaisa: take,
-          remainingDuePaisa: voucher.duePaisa - take,
-        });
-        remaining -= take;
+    let rawLegs: unknown[] = [];
+    if (Array.isArray(row.payments)) {
+      rawLegs = row.payments;
+    } else if (typeof row.payments_json === 'string' && row.payments_json.trim()) {
+      try {
+        const parsed = JSON.parse(row.payments_json);
+        if (Array.isArray(parsed)) rawLegs = parsed;
+      } catch {
+        rawLegs = [];
       }
     }
-  } else {
-    // FIFO oldest-first by date, then sequence, then expenseId
-    const sorted = [...eligible].sort((a, b) => {
-      const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
-      if (dateCmp !== 0) return dateCmp;
-      const seqCmp = (a.sequence ?? 0) - (b.sequence ?? 0);
-      if (seqCmp !== 0) return seqCmp;
-      return a.expenseId.localeCompare(b.expenseId);
-    });
-    for (const voucher of sorted) {
-      if (remaining <= 0) break;
-      const take = Math.min(voucher.duePaisa, remaining);
-      if (take > 0) {
-        allocations.push({
-          expenseId: voucher.expenseId,
-          allocatedPaisa: take,
-          remainingDuePaisa: voucher.duePaisa - take,
-        });
-        remaining -= take;
-      }
-    }
-  }
 
-  const totalAllocatedPaisa = allocations.reduce((sum, a) => sum + a.allocatedPaisa, 0);
-  return {
-    allocations,
-    totalAllocatedPaisa,
-    unallocatedPaisa: targetPaisa - totalAllocatedPaisa,
-  };
-}
-
-export interface PaymentLegInput {
-  method: string;
-  bankAccountId?: string;
-  amountPaisa: number;
-}
-
-export interface SlicedExpensePaymentLeg {
-  expenseId: string;
-  method: string;
-  bankAccountId: string;
-  amountPaisa: number;
-  operationId: string | null;
-}
-
-/**
- * Deterministically slices multi-leg payments across allocated vouchers (Rule #24A).
- * Attaches raw `operationId` ONLY on leg #0 so `0045` unique index is honored.
- */
-export function sliceBulkPayDuePayments(
-  allocations: readonly PayeeBulkAllocationLine[],
-  payments: readonly PaymentLegInput[],
-  operationId: string,
-): SlicedExpensePaymentLeg[] {
-  const activeAllocs = allocations
-    .filter((a) => a.allocatedPaisa > 0)
-    .map((a) => ({ expenseId: a.expenseId, remaining: Math.round(a.allocatedPaisa) }));
-  const activePays = payments
-    .filter((p) => p.amountPaisa > 0)
-    .map((p) => ({
-      method: String(p.method || 'Cash').trim() || 'Cash',
-      bankAccountId: String(p.bankAccountId || '').trim(),
-      remaining: Math.round(p.amountPaisa),
-    }));
-
-  const slices: SlicedExpensePaymentLeg[] = [];
-  let ai = 0;
-  let pi = 0;
-
-  while (ai < activeAllocs.length && pi < activePays.length) {
-    const alloc = activeAllocs[ai];
-    const pay = activePays[pi];
-    const take = Math.min(alloc.remaining, pay.remaining);
-    if (take > 0) {
-      slices.push({
-        expenseId: alloc.expenseId,
-        method: pay.method,
-        bankAccountId: pay.bankAccountId,
-        amountPaisa: take,
-        operationId: slices.length === 0 && operationId ? operationId : null,
-      });
-      alloc.remaining -= take;
-      pay.remaining -= take;
-    }
-    if (alloc.remaining <= 0) ai += 1;
-    if (pay.remaining <= 0) pi += 1;
-  }
-
-  return slices;
-}
-
-// ---------------------------------------------------------------------------
-// 2. Finance Ledger Hydration & Normalization (0046 multi-leg + legacy rows)
-// ---------------------------------------------------------------------------
-
-export interface NormalizedFinancePaymentLeg {
-  paymentId: string;
-  method: string;
-  bankAccountId: string;
-  amount: number;
-  amountPaisa: number;
-  status: 'Active' | 'Reversed';
-}
-
-export interface NormalizedFinanceLedgerRow {
-  financeId: string;
-  date: string;
-  personId: string;
-  partyId: string;
-  personName: string;
-  roleType: Wave3FinanceRoleType;
-  txType: string;
-  uiLabel: string;
-  isOpening: boolean;
-  amount: number;
-  amountPaisa: number;
-  paymentMethod: string;
-  bankAccountId: string;
-  payments: NormalizedFinancePaymentLeg[];
-  reference: string;
-  notes: string;
-  status: 'Active' | 'Cancelled';
-  reversedAtMs: number;
-  reversalReason: string;
-}
-
-export function normalizeFinanceLedgerRow(
-  raw: Record<string, unknown>,
-): NormalizedFinanceLedgerRow | null {
-  const financeId = String(raw.financeId ?? raw.finance_id ?? raw.id ?? '').trim();
-  if (!financeId) return null;
-
-  const amountPaisa =
-    typeof raw.amountPaisa === 'number'
-      ? Math.round(raw.amountPaisa)
-      : typeof raw.amount_paisa === 'number'
-        ? Math.round(raw.amount_paisa)
-        : toExactPaisa(Number(raw.amount ?? raw['Amount'] ?? 0));
-
-  const txType = String(raw.txType ?? raw.tx_type ?? raw.type ?? raw['Type'] ?? '').trim();
-  const spec = resolveFinanceTransactionSpec(txType);
-  const rawRole = String(raw.roleType ?? raw.role_type ?? spec?.roleType ?? 'Owner').trim();
-  const roleType: Wave3FinanceRoleType =
-    rawRole === 'Lender' || rawRole === 'Borrower' || rawRole === 'Owner' ? rawRole : 'Owner';
-
-  const rawStatus = String(raw.status ?? raw['Status'] ?? 'Active').trim();
-  const status: 'Active' | 'Cancelled' =
-    rawStatus === 'Cancelled' || rawStatus === 'Reversed' ? 'Cancelled' : 'Active';
-
-  const paymentMethod = String(
-    raw.paymentMethod ?? raw.payment_method ?? raw['Payment Method'] ?? 'Cash',
-  ).trim() || 'Cash';
-  const bankAccountId = String(
-    raw.bankAccountId ?? raw.bank_account_id ?? raw['Bank Account ID'] ?? '',
-  ).trim();
-
-  const rawPayments = Array.isArray(raw.payments) ? raw.payments : [];
-  const payments: NormalizedFinancePaymentLeg[] = rawPayments
-    .map((leg, idx) => {
-      const rec = (leg && typeof leg === 'object' ? leg : {}) as Record<string, unknown>;
+    const payments: FinancePaymentLeg[] = [];
+    for (const legObj of rawLegs) {
+      if (!legObj || typeof legObj !== 'object') continue;
+      const leg = legObj as Record<string, unknown>;
       const legPaisa =
-        typeof rec.amountPaisa === 'number'
-          ? Math.round(rec.amountPaisa)
-          : typeof rec.amount_paisa === 'number'
-            ? Math.round(rec.amount_paisa)
-            : toExactPaisa(Number(rec.amount ?? 0));
-      if (legPaisa <= 0) return null;
-      return {
-        paymentId: String(rec.paymentId ?? rec.payment_id ?? `${financeId}-L${idx + 1}`).trim(),
-        method: String(rec.method ?? paymentMethod).trim() || 'Cash',
-        bankAccountId: String(rec.bankAccountId ?? rec.bank_account_id ?? '').trim(),
-        amount: fromExactPaisa(legPaisa),
+        leg.amountPaisa !== undefined && leg.amountPaisa !== null
+          ? Math.round(Number(leg.amountPaisa) || 0)
+          : leg.amount_paisa !== undefined && leg.amount_paisa !== null
+            ? Math.round(Number(leg.amount_paisa) || 0)
+            : toPaisa(leg.amount ?? 0);
+      if (legPaisa <= 0) continue;
+      const legStatusRaw = String(leg.status ?? (status === 'Cancelled' ? 'Reversed' : 'Active')).trim().toLowerCase();
+      payments.push({
+        paymentId: String(leg.paymentId ?? leg.payment_id ?? '').trim() || undefined,
+        method: String(leg.method ?? paymentMethod).trim() || 'Cash',
+        bankAccountId: String(leg.bankAccountId ?? leg.bank_account_id ?? '').trim(),
         amountPaisa: legPaisa,
-        status: (String(rec.status ?? 'Active') === 'Reversed' ? 'Reversed' : 'Active') as
-          | 'Active'
-          | 'Reversed',
-      };
-    })
-    .filter((x): x is NormalizedFinancePaymentLeg => x !== null);
+        amount: fromPaisa(legPaisa),
+        status: legStatusRaw === 'reversed' || legStatusRaw === 'cancelled' ? 'Reversed' : 'Active',
+        cashEntryId: String(leg.cashEntryId ?? leg.cash_entry_id ?? '').trim() || undefined,
+        bankEntryId: String(leg.bankEntryId ?? leg.bank_entry_id ?? '').trim() || undefined,
+      });
+    }
 
-  // Backward-compatible single-leg fallback for pre-0046 rows (non-opening)
-  const isOpening = Boolean(spec?.isOpening);
-  if (payments.length === 0 && !isOpening && amountPaisa > 0) {
-    payments.push({
-      paymentId: `${financeId}-LEGACY`,
-      method: paymentMethod,
-      bankAccountId,
-      amount: fromExactPaisa(amountPaisa),
+    // Pre-0046 legacy single-leg fallback when no owner_finance_payments legs exist and not an opening row
+    if (payments.length === 0 && !spec?.isOpening && amountPaisa > 0) {
+      payments.push({
+        method: paymentMethod,
+        bankAccountId: paymentMethod === 'Bank' ? bankAccountId : '',
+        amountPaisa,
+        amount: fromPaisa(amountPaisa),
+        status: status === 'Cancelled' ? 'Reversed' : 'Active',
+      });
+    }
+
+    result.push({
+      financeId,
+      date: String(row.date ?? row.txDate ?? row.tx_date ?? row.Date ?? '').slice(0, 10),
+      personId: String(row.personId ?? row.person_id ?? row['Person ID'] ?? '').trim(),
+      partyId: String(row.partyId ?? row.party_id ?? '').trim(),
+      personName: String(row.personName ?? row.person_name ?? row['Person Name'] ?? '').trim(),
+      roleType,
+      txType: spec?.canonicalType ?? rawType,
+      uiLabel: spec?.uiLabel ?? rawType,
+      isOpening: Boolean(spec?.isOpening),
       amountPaisa,
-      status: status === 'Cancelled' ? 'Reversed' : 'Active',
+      amount: fromPaisa(amountPaisa),
+      paymentMethod,
+      bankAccountId,
+      payments,
+      reference: String(row.reference ?? row.reference_text ?? row.Reference ?? '').trim(),
+      notes: String(row.notes ?? row.notes_text ?? row.Notes ?? '').trim(),
+      status,
+      reversedAtMs: Math.max(0, Math.round(Number(row.reversedAtMs ?? row.reversed_at_ms ?? 0) || 0)),
+      reversalReason: String(row.reversalReason ?? row.reversal_reason ?? '').trim(),
+      operationId: String(row.operationId ?? row.operation_id ?? '').trim(),
     });
   }
 
-  return {
-    financeId,
-    date: String(raw.date ?? raw.txDate ?? raw.tx_date ?? raw['Date'] ?? '').trim(),
-    personId: String(raw.personId ?? raw.person_id ?? '').trim(),
-    partyId: String(raw.partyId ?? raw.party_id ?? '').trim(),
-    personName: String(raw.personName ?? raw.person_name ?? raw['Person'] ?? '').trim(),
-    roleType,
-    txType: spec?.txType ?? txType,
-    uiLabel: spec?.uiLabel ?? txType,
-    isOpening,
-    amount: fromExactPaisa(amountPaisa),
-    amountPaisa,
-    paymentMethod,
-    bankAccountId,
-    payments,
-    reference: String(raw.reference ?? raw.reference_text ?? raw['Reference'] ?? '').trim(),
-    notes: String(raw.notes ?? raw.notes_text ?? raw['Notes'] ?? '').trim(),
-    status,
-    reversedAtMs: Math.max(0, Math.round(Number(raw.reversedAtMs ?? raw.reversed_at_ms ?? 0) || 0)),
-    reversalReason: String(raw.reversalReason ?? raw.reversal_reason ?? '').trim(),
-  };
+  return result;
 }
 
-export function hydrateFinanceLedgerRows(
-  rows: readonly Record<string, unknown>[],
-): NormalizedFinanceLedgerRow[] {
-  if (!Array.isArray(rows)) return [];
-  return rows
-    .map((r) => (r && typeof r === 'object' ? normalizeFinanceLedgerRow(r) : null))
-    .filter((x): x is NormalizedFinanceLedgerRow => x !== null);
+export interface NormalizedPartyLedgerEntry {
+  readonly id: string;
+  readonly role: PartyRoleKey;
+  readonly date: string;
+  readonly reference: string;
+  readonly type: string;
+  readonly details: string;
+  readonly debitPaisa: number;
+  readonly creditPaisa: number;
+  readonly deltaPaisa: number;
+  readonly runningBalancePaisa: number;
+  readonly status: 'Active' | 'Cancelled';
+  readonly isCancelled: boolean;
+  readonly settlementId?: string;
+  readonly paymentId?: string;
+  readonly expenseId?: string;
 }
 
-// ---------------------------------------------------------------------------
-// 3. Unified Party 7-Role Combined Ledger Normalizer (ADR-007 Non-Netting)
-// ---------------------------------------------------------------------------
-
-export interface CombinedLedgerEntry {
-  id: string;
-  role: Wave3PartyRole;
-  date: string;
-  ref: string;
-  details: string;
-  debitPaisa: number;
-  creditPaisa: number;
-  runningBalancePaisa: number;
-  status: 'Active' | 'Cancelled' | 'Reversed';
-  isCancelled: boolean;
-}
-
-export interface RoleLedgerSummary {
-  role: Wave3PartyRole;
-  openingBalancePaisa: number;
-  periodDebitPaisa: number;
-  periodCreditPaisa: number;
-  closingBalancePaisa: number;
-  entries: CombinedLedgerEntry[];
+export interface NormalizedRoleLedger {
+  readonly role: PartyRoleKey;
+  readonly openingBalancePaisa: number;
+  readonly periodDebitPaisa: number;
+  readonly periodCreditPaisa: number;
+  readonly closingBalancePaisa: number;
+  readonly entries: readonly NormalizedPartyLedgerEntry[];
 }
 
 export interface NormalizedPartyCombinedLedger {
-  partyId: string;
-  roles: Wave3PartyRole[];
-  roleLedgers: Record<string, RoleLedgerSummary>;
-  timeline: CombinedLedgerEntry[];
+  readonly partyId: string;
+  readonly displayName: string;
+  readonly activeRoles: readonly PartyRoleKey[];
+  readonly roleLedgers: Readonly<Partial<Record<PartyRoleKey, NormalizedRoleLedger>>>;
+  /** Chronological timeline across all roles — strictly NO cross-role net balance (ADR-007). */
+  readonly allActivityTimeline: readonly NormalizedPartyLedgerEntry[];
 }
 
-export function normalizePartyCombinedLedger(
-  payload: Record<string, unknown>,
-  options: { includeCancelled?: boolean } = {},
+function normalizePartyRole(raw: unknown): PartyRoleKey | null {
+  const s = String(raw || '').trim().toLowerCase();
+  const match = CANONICAL_PARTY_ROLES.find((r) => r.toLowerCase() === s);
+  return match ?? null;
+}
+
+function isEntryCancelled(rawStatus: unknown): boolean {
+  const s = String(rawStatus ?? 'Active').trim().toLowerCase();
+  return s === 'cancelled' || s === 'reversed' || s === 'voided' || s === 'deleted';
+}
+
+export function normalizePartyCombinedLedgerResponse(
+  rawResponse: unknown,
+  options: { readonly includeCancelled?: boolean } = {},
 ): NormalizedPartyCombinedLedger {
   const includeCancelled = Boolean(options.includeCancelled);
-  const partyId = String(payload.partyId ?? payload.party_id ?? '').trim();
-  const rawRoleLedgers =
-    (payload.roleLedgers && typeof payload.roleLedgers === 'object'
-      ? (payload.roleLedgers as Record<string, Record<string, unknown>>)
-      : {}) ?? {};
+  const root = (rawResponse && typeof rawResponse === 'object' ? rawResponse : {}) as Record<string, unknown>;
+  const data = (root.data && typeof root.data === 'object' ? root.data : root) as Record<string, unknown>;
 
-  const roleLedgers: Record<string, RoleLedgerSummary> = {};
-  const timeline: CombinedLedgerEntry[] = [];
-  const activeRoles: Wave3PartyRole[] = [];
+  const partyId = String(data.partyId ?? data.party_id ?? '').trim();
+  const displayName = String(data.displayName ?? data.display_name ?? data.name ?? '').trim();
 
-  for (const role of PARTY_SEVEN_ROLES) {
-    const rawRole = rawRoleLedgers[role];
-    if (!rawRole) continue;
-    activeRoles.push(role);
+  const rawRoleLedgers = (data.roleLedgers && typeof data.roleLedgers === 'object'
+    ? data.roleLedgers
+    : {}) as Record<string, Record<string, unknown>>;
 
-    const openingBalancePaisa = Math.round(
-      Number(rawRole.openingBalancePaisa ?? rawRole.opening_balance_paisa ?? 0) || 0,
-    );
-    const rawEntries = Array.isArray(rawRole.entries) ? rawRole.entries : [];
+  const roleLedgers: Partial<Record<PartyRoleKey, NormalizedRoleLedger>> = {};
+  const allTimeline: NormalizedPartyLedgerEntry[] = [];
+  const roleSet = new Set<PartyRoleKey>();
+
+  for (const [roleKeyRaw, bucket] of Object.entries(rawRoleLedgers)) {
+    const role = normalizePartyRole(roleKeyRaw);
+    if (!role || !bucket || typeof bucket !== 'object') continue;
+    roleSet.add(role);
+
+    const openingBalancePaisa =
+      bucket.openingBalancePaisa !== undefined
+        ? Math.round(Number(bucket.openingBalancePaisa) || 0)
+        : toPaisa(bucket.openingBalance ?? 0);
+
+    const rawEntries = Array.isArray(bucket.entries) ? (bucket.entries as Record<string, unknown>[]) : [];
+    const sorted = [...rawEntries].sort((a, b) => {
+      const da = String(a.date ?? a.txDate ?? '').slice(0, 10);
+      const db = String(b.date ?? b.txDate ?? '').slice(0, 10);
+      if (da !== db) return da.localeCompare(db);
+      return String(a.id ?? a.reference ?? '').localeCompare(String(b.id ?? b.reference ?? ''));
+    });
 
     let running = openingBalancePaisa;
     let periodDebitPaisa = 0;
     let periodCreditPaisa = 0;
-    const entries: CombinedLedgerEntry[] = [];
+    const normalizedEntries: NormalizedPartyLedgerEntry[] = [];
 
-    for (let i = 0; i < rawEntries.length; i += 1) {
-      const e = (rawEntries[i] && typeof rawEntries[i] === 'object'
-        ? rawEntries[i]
-        : {}) as Record<string, unknown>;
-      const statusRaw = String(e.status ?? 'Active').trim();
-      const isCancelled = statusRaw === 'Cancelled' || statusRaw === 'Reversed' || statusRaw === 'Voided';
-      if (isCancelled && !includeCancelled) continue;
+    for (const item of sorted) {
+      const cancelled = isEntryCancelled(item.status);
+      if (!includeCancelled && cancelled) continue;
 
-      const debitPaisa = Math.max(
-        0,
-        Math.round(Number(e.debitPaisa ?? e.debit_paisa ?? toExactPaisa(Number(e.debit ?? 0))) || 0),
-      );
-      const creditPaisa = Math.max(
-        0,
-        Math.round(Number(e.creditPaisa ?? e.credit_paisa ?? toExactPaisa(Number(e.credit ?? 0))) || 0),
-      );
-
-      // Cancelled/Reversed rows always have ৳0 balance effect (Rule #13A)
-      if (!isCancelled) {
+      const debitPaisa =
+        item.debitPaisa !== undefined ? Math.round(Number(item.debitPaisa) || 0) : toPaisa(item.debit ?? 0);
+      const creditPaisa =
+        item.creditPaisa !== undefined ? Math.round(Number(item.creditPaisa) || 0) : toPaisa(item.credit ?? 0);
+      const effectiveDelta = cancelled ? 0 : debitPaisa - creditPaisa;
+      if (!cancelled) {
         periodDebitPaisa += debitPaisa;
         periodCreditPaisa += creditPaisa;
-        running += debitPaisa - creditPaisa;
+        running += effectiveDelta;
       }
 
-      const normalized: CombinedLedgerEntry = {
-        id: String(e.id ?? `${role}-${i + 1}`).trim(),
+      const entry: NormalizedPartyLedgerEntry = {
+        id: String(item.id ?? item.entryId ?? `${role}-${normalizedEntries.length + 1}`),
         role,
-        date: String(e.date ?? '').trim(),
-        ref: String(e.ref ?? e.reference ?? '').trim(),
-        details: String(e.details ?? e.description ?? e.notes ?? '').trim(),
-        debitPaisa: isCancelled ? 0 : debitPaisa,
-        creditPaisa: isCancelled ? 0 : creditPaisa,
+        date: String(item.date ?? item.txDate ?? '').slice(0, 10),
+        reference: String(item.reference ?? item.ref ?? '').trim(),
+        type: String(item.type ?? item.txType ?? '').trim(),
+        details: String(item.details ?? item.description ?? item.notes ?? '').trim(),
+        debitPaisa: cancelled ? debitPaisa : debitPaisa,
+        creditPaisa: cancelled ? creditPaisa : creditPaisa,
+        deltaPaisa: effectiveDelta,
         runningBalancePaisa: running,
-        status: isCancelled ? (statusRaw === 'Reversed' ? 'Reversed' : 'Cancelled') : 'Active',
-        isCancelled,
+        status: cancelled ? 'Cancelled' : 'Active',
+        isCancelled: cancelled,
+        settlementId: String(item.settlementId ?? item.settlement_id ?? '').trim() || undefined,
+        paymentId: String(item.paymentId ?? item.payment_id ?? '').trim() || undefined,
+        expenseId: String(item.expenseId ?? item.expense_id ?? '').trim() || undefined,
       };
-      entries.push(normalized);
-      timeline.push(normalized);
+      normalizedEntries.push(entry);
+      allTimeline.push(entry);
     }
 
     roleLedgers[role] = {
@@ -569,138 +365,285 @@ export function normalizePartyCombinedLedger(
       periodDebitPaisa,
       periodCreditPaisa,
       closingBalancePaisa: running,
-      entries,
+      entries: normalizedEntries,
     };
   }
 
-  // Chronological timeline across all roles — NEVER carries a cross-role net balance (Rule #1A)
-  timeline.sort((a, b) => {
-    const cmp = a.date.localeCompare(b.date);
-    if (cmp !== 0) return cmp;
+  allTimeline.sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
     return a.id.localeCompare(b.id);
   });
 
+  const activeRoles = CANONICAL_PARTY_ROLES.filter((r) => roleSet.has(r));
+
   return {
     partyId,
-    roles: activeRoles,
+    displayName,
+    activeRoles,
     roleLedgers,
-    timeline,
+    allActivityTimeline: allTimeline,
   };
 }
 
-// ---------------------------------------------------------------------------
-// 4. Party Statement Model Builder — A4 & 58mm/80mm Thermal (Rules #2A, #17A)
-// ---------------------------------------------------------------------------
-
-export type StatementFormat = 'a4' | 'thermal58' | 'thermal80';
-export type StatementLanguage = 'en' | 'bn';
-
-export interface PartyStatementInput {
-  shopName: string;
-  partyName: string;
-  partyPhone?: string;
-  role: Wave3PartyRole;
-  fromDate: string;
-  toDate: string;
-  openingBalancePaisa: number;
-  entries: readonly CombinedLedgerEntry[];
-  format: StatementFormat;
-  language: StatementLanguage;
+export interface OpenPayeeExpenseVoucher {
+  readonly expenseId: string;
+  readonly date: string;
+  readonly duePaisa: number;
+  readonly reference?: string;
 }
 
-export interface PartyStatementRow {
-  id: string;
-  date: string;
-  ref: string;
-  details: string;
-  debitPaisa: number;
-  creditPaisa: number;
-  signedDeltaPaisa: number;
-  runningBalancePaisa: number;
-  compactThermalLine: string;
+export interface PayeeBulkAllocationRow {
+  readonly expenseId: string;
+  readonly allocatedPaisa: number;
+  readonly remainingDuePaisa: number;
+}
+
+export interface PayeeBulkAllocationResult {
+  readonly mode: 'fifo' | 'manual';
+  readonly requestedPaisa: number;
+  readonly totalAllocatedPaisa: number;
+  readonly unallocatedPaisa: number;
+  readonly allocations: readonly PayeeBulkAllocationRow[];
+}
+
+/**
+ * Exact integer-paisa allocator for Payee Bulk Pay Due (Rule #3A):
+ * - Default FIFO (oldest unpaid EXP- voucher first, tie-broken by expenseId).
+ * - Optional manual overrides (Map/Record of expenseId -> desired paisa), clamped to [0, duePaisa] and total lump sum.
+ */
+export function allocatePayeeBulkPayDue(
+  vouchers: readonly OpenPayeeExpenseVoucher[],
+  totalPaymentPaisa: number,
+  manualOverrides?: Readonly<Record<string, number>> | null,
+): PayeeBulkAllocationResult {
+  const budget = Math.max(0, Math.round(Number(totalPaymentPaisa) || 0));
+  const openSorted = [...vouchers]
+    .filter((v) => v && v.expenseId && Math.round(Number(v.duePaisa) || 0) > 0)
+    .sort((a, b) => {
+      const da = String(a.date || '').slice(0, 10);
+      const db = String(b.date || '').slice(0, 10);
+      if (da !== db) return da.localeCompare(db);
+      return a.expenseId.localeCompare(b.expenseId);
+    });
+
+  const hasManual = Boolean(manualOverrides && Object.keys(manualOverrides).length > 0);
+  let remaining = budget;
+  const allocations: PayeeBulkAllocationRow[] = [];
+
+  for (const v of openSorted) {
+    const due = Math.round(Number(v.duePaisa) || 0);
+    let desired = 0;
+    if (hasManual && manualOverrides) {
+      const rawOverride = manualOverrides[v.expenseId];
+      desired = rawOverride === undefined ? 0 : Math.max(0, Math.round(Number(rawOverride) || 0));
+    } else {
+      desired = due;
+    }
+    const allocated = Math.min(due, desired, remaining);
+    remaining -= allocated;
+    if (allocated > 0) {
+      allocations.push({
+        expenseId: v.expenseId,
+        allocatedPaisa: allocated,
+        remainingDuePaisa: due - allocated,
+      });
+    }
+  }
+
+  const totalAllocatedPaisa = budget - remaining;
+  return {
+    mode: hasManual ? 'manual' : 'fifo',
+    requestedPaisa: budget,
+    totalAllocatedPaisa,
+    unallocatedPaisa: remaining,
+    allocations,
+  };
+}
+
+export interface PayeeBulkPaymentInput {
+  readonly method: string;
+  readonly bankAccountId?: string;
+  readonly amountPaisa: number;
+}
+
+export interface SlicedPayeeBulkLeg {
+  readonly legIndex: number;
+  readonly expenseId: string;
+  readonly method: string;
+  readonly bankAccountId: string;
+  readonly amountPaisa: number;
+  /** Raw operation_id attached ONLY to leg #0 to honor 0045 UNIQUE INDEX idx_owner_expense_payments_operation_id (Rule #24A). */
+  readonly operationId: string | null;
+}
+
+/**
+ * Deterministically slices multi-leg payments across allocated vouchers (Rule #24A).
+ * Guarantees sum(sliced legs) === sum(allocations) and attaches raw operationId ONLY on leg #0.
+ */
+export function slicePayeeBulkPaymentsDeterministically(
+  allocations: readonly PayeeBulkAllocationRow[],
+  payments: readonly PayeeBulkPaymentInput[],
+  operationId: string,
+): SlicedPayeeBulkLeg[] {
+  const cleanOpId = String(operationId || '').trim() || null;
+  const allocQueue = allocations
+    .filter((a) => a.allocatedPaisa > 0)
+    .map((a) => ({ expenseId: a.expenseId, remaining: Math.round(a.allocatedPaisa) }));
+  const payQueue = payments
+    .filter((p) => Math.round(Number(p.amountPaisa) || 0) > 0)
+    .map((p) => ({
+      method: String(p.method || 'Cash').trim() || 'Cash',
+      bankAccountId: String(p.bankAccountId || '').trim(),
+      remaining: Math.round(Number(p.amountPaisa) || 0),
+    }));
+
+  const legs: SlicedPayeeBulkLeg[] = [];
+  let ai = 0;
+  let pi = 0;
+
+  while (ai < allocQueue.length && pi < payQueue.length) {
+    const alloc = allocQueue[ai]!;
+    const pay = payQueue[pi]!;
+    const take = Math.min(alloc.remaining, pay.remaining);
+    if (take > 0) {
+      legs.push({
+        legIndex: legs.length,
+        expenseId: alloc.expenseId,
+        method: pay.method,
+        bankAccountId: pay.bankAccountId,
+        amountPaisa: take,
+        operationId: legs.length === 0 ? cleanOpId : null,
+      });
+      alloc.remaining -= take;
+      pay.remaining -= take;
+    }
+    if (alloc.remaining <= 0) ai += 1;
+    if (pay.remaining <= 0) pi += 1;
+  }
+
+  return legs;
 }
 
 export interface PartyStatementModel {
-  format: StatementFormat;
-  language: StatementLanguage;
-  title: string;
-  shopName: string;
-  partyName: string;
-  partyPhone: string;
-  role: Wave3PartyRole;
-  fromDate: string;
-  toDate: string;
-  openingBalancePaisa: number;
-  totalDebitPaisa: number;
-  totalCreditPaisa: number;
-  closingBalancePaisa: number;
-  rows: PartyStatementRow[];
+  readonly shopName: string;
+  readonly partyId: string;
+  readonly partyName: string;
+  readonly role: PartyRoleKey;
+  readonly language: 'en' | 'bn';
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly openingBalancePaisa: number;
+  readonly periodDebitPaisa: number;
+  readonly periodCreditPaisa: number;
+  readonly closingBalancePaisa: number;
+  /** Strictly Active-only rows (cancelled/reversed are ALWAYS excluded from printed statements per Rule #13A). */
+  readonly rows: readonly NormalizedPartyLedgerEntry[];
 }
 
-export function buildPartyStatementModel(input: PartyStatementInput): PartyStatementModel {
-  const from = String(input.fromDate || '').trim();
-  const to = String(input.toDate || '').trim();
+export function buildPartyStatementModel(params: {
+  readonly shopName: string;
+  readonly partyId: string;
+  readonly partyName: string;
+  readonly role: PartyRoleKey;
+  readonly language: 'en' | 'bn';
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly openingBalanceBeforeAllPaisa: number;
+  readonly entries: readonly NormalizedPartyLedgerEntry[];
+}): PartyStatementModel {
+  const from = String(params.fromDate || '').slice(0, 10);
+  const to = String(params.toDate || '').slice(0, 10);
 
-  // Printed statements ALWAYS include Active entries only (Rule #13A)
-  const activeEntries = input.entries.filter((e) => !e.isCancelled && e.status === 'Active');
+  const activeSorted = [...params.entries]
+    .filter((e) => !e.isCancelled && e.status === 'Active' && e.role === params.role)
+    .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : a.id.localeCompare(b.id)));
 
-  let openingBalancePaisa = Math.round(Number(input.openingBalancePaisa) || 0);
-  const periodEntries: CombinedLedgerEntry[] = [];
+  let openingBalancePaisa = Math.round(Number(params.openingBalanceBeforeAllPaisa) || 0);
+  let periodDebitPaisa = 0;
+  let periodCreditPaisa = 0;
+  const rows: NormalizedPartyLedgerEntry[] = [];
 
-  for (const entry of activeEntries) {
-    if (from && entry.date && entry.date < from) {
-      openingBalancePaisa += entry.debitPaisa - entry.creditPaisa;
+  for (const e of activeSorted) {
+    const delta = e.debitPaisa - e.creditPaisa;
+    if (from && e.date && e.date < from) {
+      openingBalancePaisa += delta;
       continue;
     }
-    if (to && entry.date && entry.date > to) {
+    if (to && e.date && e.date > to) {
       continue;
     }
-    periodEntries.push(entry);
+    periodDebitPaisa += e.debitPaisa;
+    periodCreditPaisa += e.creditPaisa;
+    const runningBalancePaisa = openingBalancePaisa + periodDebitPaisa - periodCreditPaisa;
+    rows.push({
+      ...e,
+      deltaPaisa: delta,
+      runningBalancePaisa,
+    });
   }
 
-  let running = openingBalancePaisa;
-  let totalDebitPaisa = 0;
-  let totalCreditPaisa = 0;
-
-  const rows: PartyStatementRow[] = periodEntries.map((entry) => {
-    totalDebitPaisa += entry.debitPaisa;
-    totalCreditPaisa += entry.creditPaisa;
-    const signedDeltaPaisa = entry.debitPaisa - entry.creditPaisa;
-    running += signedDeltaPaisa;
-    const sign = signedDeltaPaisa >= 0 ? '+' : '-';
-    const absTaka = (Math.abs(signedDeltaPaisa) / 100).toFixed(2);
-    return {
-      id: entry.id,
-      date: entry.date,
-      ref: entry.ref,
-      details: entry.details,
-      debitPaisa: entry.debitPaisa,
-      creditPaisa: entry.creditPaisa,
-      signedDeltaPaisa,
-      runningBalancePaisa: running,
-      compactThermalLine: `${entry.date} · ${entry.ref || entry.details} · ${sign}৳${absTaka}`,
-    };
-  });
-
-  const title =
-    input.language === 'bn'
-      ? `পার্টি স্টেটমেন্ট (${input.role})`
-      : `Party Statement (${input.role})`;
-
   return {
-    format: input.format,
-    language: input.language,
-    title,
-    shopName: String(input.shopName || '').trim(),
-    partyName: String(input.partyName || '').trim(),
-    partyPhone: String(input.partyPhone || '').trim(),
-    role: input.role,
+    shopName: String(params.shopName || '').trim(),
+    partyId: params.partyId,
+    partyName: params.partyName,
+    role: params.role,
+    language: params.language,
     fromDate: from,
     toDate: to,
     openingBalancePaisa,
-    totalDebitPaisa,
-    totalCreditPaisa,
-    closingBalancePaisa: running,
+    periodDebitPaisa,
+    periodCreditPaisa,
+    closingBalancePaisa: openingBalancePaisa + periodDebitPaisa - periodCreditPaisa,
     rows,
   };
+}
+
+function formatTakaPlain(paisa: number): string {
+  const sign = paisa < 0 ? '-' : '';
+  const abs = Math.abs(Math.round(paisa));
+  const whole = Math.floor(abs / 100);
+  const frac = abs % 100;
+  return frac === 0 ? `${sign}৳${whole}` : `${sign}৳${whole}.${String(frac).padStart(2, '0')}`;
+}
+
+/**
+ * Compact 58mm / 80mm thermal statement lines (Rule #17A):
+ * Shop header, Party & Role, Date Range, Opening, compact line list (Date · Ref · +/-Amount), Closing Balance.
+ */
+export function formatPartyStatementThermalLines(
+  model: PartyStatementModel,
+  paperWidth: '58mm' | '80mm' = '58mm',
+): string[] {
+  const isBn = model.language === 'bn';
+  const sep = paperWidth === '58mm' ? '------------------------' : '--------------------------------';
+  const lines: string[] = [];
+  if (model.shopName) lines.push(model.shopName);
+  lines.push(`${model.partyName} (${model.role})`);
+  lines.push(`${model.fromDate || 'Start'} .. ${model.toDate || 'Today'}`);
+  lines.push(sep);
+  lines.push(`${isBn ? 'প্রারম্ভিক জের' : 'Opening'}: ${formatTakaPlain(model.openingBalancePaisa)}`);
+  for (const r of model.rows) {
+    const sign = r.deltaPaisa >= 0 ? '+' : '-';
+    const amt = formatTakaPlain(Math.abs(r.deltaPaisa));
+    const refPart = r.reference || r.type || r.id;
+    lines.push(`${r.date} · ${refPart} · ${sign}${amt}`);
+  }
+  lines.push(sep);
+  lines.push(`${isBn ? 'সমাপনী জের' : 'Closing'}: ${formatTakaPlain(model.closingBalancePaisa)}`);
+  return lines;
+}
+
+export interface OwnerPartyOption {
+  readonly id: string;
+  readonly name: string;
+  readonly status?: string;
+}
+
+/**
+ * Rule #7A: Auto-select sole active Owner when shop has exactly 1 active Owner;
+ * otherwise return null so multi-partner shops explicitly pick Partner A vs Partner B.
+ */
+export function resolveAutoSelectedOwner(owners: readonly OwnerPartyOption[]): OwnerPartyOption | null {
+  const active = owners.filter((o) => o && o.id && String(o.status ?? 'Active').toLowerCase() === 'active');
+  return active.length === 1 ? active[0]! : null;
 }
