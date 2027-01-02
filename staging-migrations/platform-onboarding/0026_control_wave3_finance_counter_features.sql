@@ -19,16 +19,19 @@ UPDATE saas_plans
 SET features_json = json_insert(features_json, '$[#]', 'finance.loans')
 WHERE code IN ('PRO', 'PLUS')
   AND json_valid(features_json)
+  AND json_type(features_json) = 'array'
   AND NOT EXISTS (SELECT 1 FROM json_each(features_json) WHERE value = 'finance.loans');
 -- next statement
 UPDATE saas_plans
 SET features_json = json_insert(features_json, '$[#]', 'expenses.bulk_pay_due')
 WHERE code IN ('PRO', 'PLUS')
   AND json_valid(features_json)
+  AND json_type(features_json) = 'array'
   AND NOT EXISTS (SELECT 1 FROM json_each(features_json) WHERE value = 'expenses.bulk_pay_due');
 -- next statement
 UPDATE saas_plans
 SET features_json = json_insert(features_json, '$[#]', 'counter.cockpit')
 WHERE code IN ('PRO', 'PLUS')
   AND json_valid(features_json)
+  AND json_type(features_json) = 'array'
   AND NOT EXISTS (SELECT 1 FROM json_each(features_json) WHERE value = 'counter.cockpit');
