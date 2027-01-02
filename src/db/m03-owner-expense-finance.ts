@@ -246,6 +246,7 @@ interface FinancePaymentDbRow {
   readonly cash_entry_id?: string | null;
   readonly bank_entry_id?: string | null;
   readonly status: string;
+  readonly reversed_at_ms?: number | null;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -4261,7 +4262,8 @@ export async function addOwnerFinanceTransaction(
       }
     }
 
-    const now = Math.max(Date.now(), Number(existing.updated_at_ms || 0) + 1);
+    const expectedUpdatedAtMs = Number(existing.updated_at_ms || 0);
+    const now = Math.max(Date.now(), expectedUpdatedAtMs + 1);
     const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
     const hasAudit = await hasTable(auth.db, 'owner_audit_events');
     const personRoleGuard = `EXISTS(SELECT 1 FROM owner_finance_persons p
@@ -4270,6 +4272,10 @@ export async function addOwnerFinanceTransaction(
     const sessionCond =
       netCashDelta !== 0 && requireCashSession
         ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+        : '';
+    const bankActiveCond =
+      uniqueNewBankIds.length > 0
+        ? `AND (SELECT COUNT(*) FROM owner_bank_accounts WHERE account_id IN (${uniqueNewBankIds.map(() => '?').join(',')}) AND status='Active') = ${uniqueNewBankIds.length}`
         : '';
     const txUpdGuard = `EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=? AND status='Active' AND updated_at_ms=?)`;
     const paymentsJson = serializeFinanceLegsJson(legs);
@@ -4283,7 +4289,7 @@ export async function addOwnerFinanceTransaction(
           SET tx_date=?, person_id=?, role_type=?, tx_type=?, amount_paisa=?,
               payment_method=?, bank_account_id=?, reference_text=?, notes_text=?,
               payments_json=?, updated_at_ms=?
-          WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${personRoleGuard} ${sessionCond}
+          WHERE finance_id=? AND status='Active' AND updated_at_ms=? AND ${auth.sql} AND ${personRoleGuard} ${sessionCond} ${bankActiveCond}
           RETURNING finance_id
         `)
           .bind(
@@ -4299,9 +4305,11 @@ export async function addOwnerFinanceTransaction(
             paymentsJson,
             now,
             financeId,
+            expectedUpdatedAtMs,
             ...auth.bindings,
             personId,
             roleType,
+            ...uniqueNewBankIds,
           ),
       );
       if (oldMoney.activePaymentIds.length > 0) {
@@ -4322,7 +4330,7 @@ export async function addOwnerFinanceTransaction(
           UPDATE owner_finance_transactions
           SET tx_date=?, person_id=?, role_type=?, tx_type=?, amount_paisa=?,
               payment_method=?, bank_account_id=?, reference_text=?, notes_text=?, updated_at_ms=?
-          WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${personRoleGuard} ${sessionCond}
+          WHERE finance_id=? AND status='Active' AND updated_at_ms=? AND ${auth.sql} AND ${personRoleGuard} ${sessionCond} ${bankActiveCond}
           RETURNING finance_id
         `)
           .bind(
@@ -4337,9 +4345,11 @@ export async function addOwnerFinanceTransaction(
             notes,
             now,
             financeId,
+            expectedUpdatedAtMs,
             ...auth.bindings,
             personId,
             roleType,
+            ...uniqueNewBankIds,
           ),
       );
     }
@@ -4595,9 +4605,14 @@ export async function addOwnerFinanceTransaction(
         SELECT ${auth.sql} AS allowed,
           EXISTS(SELECT 1 FROM owner_finance_persons WHERE person_id=? AND status='Active') AS person_ok,
           ${personRoleGuard} AS role_ok,
-          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
+          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
+          ${
+            uniqueNewBankIds.length > 0
+              ? `(SELECT COUNT(*) FROM owner_bank_accounts WHERE account_id IN (${uniqueNewBankIds.map(() => '?').join(',')}) AND status='Active') = ${uniqueNewBankIds.length}`
+              : '1'
+          } AS bank_ok
       `)
-        .bind(...auth.bindings, personId, personId, roleType),
+        .bind(...auth.bindings, personId, personId, roleType, ...uniqueNewBankIds),
     );
 
     let results: readonly D1QueryResultLike[];
@@ -4626,7 +4641,18 @@ export async function addOwnerFinanceTransaction(
       if (netCashDelta !== 0 && requireCashSession && gateRow.session_ok === 0) {
         return { status: 'session-required', message: 'Start Day before editing a Cash finance transaction.' };
       }
-      return { status: 'not-found' };
+      if (uniqueNewBankIds.length > 0 && gateRow.bank_ok === 0) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Selected bank account is inactive or missing.',
+        };
+      }
+      return {
+        status: 'conflict',
+        code: 'FINANCE_CONCURRENT_MODIFICATION',
+        message: 'Finance transaction was modified concurrently. Reload and try again.',
+      };
     }
     if (lockCheck.overrideUsed && lockCheck.overrideAudit) {
       await recordLockDateOverrideAudit(scope, { token, ownerSubject, isStaff: false }, {
@@ -4706,6 +4732,13 @@ export async function addOwnerFinanceTransaction(
   }
 
   const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+  if (spec.isOpening && !ownerOrAdmin) {
+    return {
+      status: 'denied',
+      code: 'OPENING_FINANCE_OWNER_ONLY',
+      message: 'Only Owner or Administrator can record opening Finance balances.',
+    };
+  }
   const lockCheck = await checkPostingLockDate(
     auth.db,
     { isStaff: auth.isStaff, ownerSubject, staffSession: staffSession as never },
@@ -5306,7 +5339,10 @@ export async function readOwnerFinanceLedger(
   const chronological = windowedDesc.slice().reverse();
 
   // Load 0046 child payment legs for returned rows in batches of 90 to respect SQLite bind limits
-  const paymentsByFinanceId = new Map<string, OwnerFinancePaymentLegView[]>();
+  const paymentsByFinanceId = new Map<
+    string,
+    Array<{ readonly leg: OwnerFinancePaymentLegView; readonly reversedAtMs: number }>
+  >();
   if (has0046 && windowedDesc.length > 0) {
     const finIds = Array.from(new Set(windowedDesc.map((r) => r.finance_id).filter(Boolean)));
     for (let i = 0; i < finIds.length; i += 90) {
@@ -5314,7 +5350,7 @@ export async function readOwnerFinanceLedger(
       const payRes = await db
         .prepare(
           `SELECT payment_id, finance_id, operation_id, payment_date, method, bank_account_id,
-                  amount_paisa, cash_entry_id, bank_entry_id, status
+                  amount_paisa, cash_entry_id, bank_entry_id, status, reversed_at_ms
            FROM owner_finance_payments
            WHERE finance_id IN (${chunk.map(() => '?').join(',')})
            ORDER BY sequence ASC`,
@@ -5324,14 +5360,17 @@ export async function readOwnerFinanceLedger(
       for (const p of payRes?.results || []) {
         const list = paymentsByFinanceId.get(p.finance_id) || [];
         list.push({
-          paymentId: p.payment_id,
-          method: p.method,
-          bankAccountId: p.bank_account_id || '',
-          amount: Number(p.amount_paisa || 0) / 100,
-          amountPaisa: Number(p.amount_paisa || 0),
-          status: p.status === 'Reversed' ? 'Reversed' : 'Active',
-          ...(p.cash_entry_id ? { cashEntryId: p.cash_entry_id } : {}),
-          ...(p.bank_entry_id ? { bankEntryId: p.bank_entry_id } : {}),
+          leg: {
+            paymentId: p.payment_id,
+            method: p.method,
+            bankAccountId: p.bank_account_id || '',
+            amount: Number(p.amount_paisa || 0) / 100,
+            amountPaisa: Number(p.amount_paisa || 0),
+            status: p.status === 'Reversed' ? 'Reversed' : 'Active',
+            ...(p.cash_entry_id ? { cashEntryId: p.cash_entry_id } : {}),
+            ...(p.bank_entry_id ? { bankEntryId: p.bank_entry_id } : {}),
+          },
+          reversedAtMs: Number(p.reversed_at_ms || 0),
         });
         paymentsByFinanceId.set(p.finance_id, list);
       }
@@ -5397,10 +5436,15 @@ export async function readOwnerFinanceLedger(
       const personName = r.person_name || r.person_id;
       const ref = r.reference_text || '';
       const rawLegs = paymentsByFinanceId.get(r.finance_id);
+      const finalRevMs = Number(r.reversed_at_ms || 0);
       const activeOrLatestLegs: readonly OwnerFinancePaymentLegView[] = rawLegs
         ? isCancelled
-          ? rawLegs
-          : rawLegs.filter((l) => l.status === 'Active')
+          ? (() => {
+              const matchedFinal =
+                finalRevMs > 0 ? rawLegs.filter((x) => x.reversedAtMs === finalRevMs) : [];
+              return (matchedFinal.length > 0 ? matchedFinal : rawLegs).map((x) => x.leg);
+            })()
+          : rawLegs.filter((x) => x.leg.status === 'Active').map((x) => x.leg)
         : !spec?.isOpening && r.amount_paisa > 0
           ? [
               {

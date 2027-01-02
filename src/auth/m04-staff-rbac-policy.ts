@@ -337,7 +337,7 @@ export function resolveStaffRouteRequirement(
       return { ownerOnly: false, module: 'finance', action: 'view' };
     }
     if (path.endsWith('/reverse')) return { ownerOnly: false, module: 'finance', action: 'delete' };
-    if (path.endsWith('/update')) return { ownerOnly: false, module: 'finance', action: 'edit' };
+    if (path.endsWith('/update') || path.endsWith('/status')) return { ownerOnly: false, module: 'finance', action: 'edit' };
     return { ownerOnly: false, module: 'finance', action: isRead ? 'view' : 'add' };
   }
 

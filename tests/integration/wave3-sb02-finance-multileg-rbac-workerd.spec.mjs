@@ -1120,3 +1120,178 @@ test('W3-D17: lockDate & backdateDays parity (22A) + Owner-only audited Historic
     h.close();
   }
 });
+
+test('W3-D18 (security & review regression): blocks action-injection on POST /api/owner/finance/transactions, blocks Staff Opening create, maps /persons/status -> finance:edit, and filters final-reversal legs in ledger', async () => {
+  // Finding #5: /api/owner/finance/persons/status -> finance:edit
+  assert.deepEqual(resolveStaffRouteRequirement('POST', '/api/owner/finance/persons/status'), {
+    ownerOnly: false,
+    module: 'finance',
+    action: 'edit',
+  });
+
+  // Finding #1 (RBAC) + Finding #2 (Staff Opening create) + Finding #4 (final-reversal legs)
+  const h = await openShopEnv();
+  try {
+    h.seedCashSession({ openingPaisa: 500000 });
+    const bank = await addOwnerBankAccount(h.scope, {
+      token: h.token,
+      payload: { accountName: 'DBBL Main', bankName: 'DBBL', accountType: 'Bank', openingBalance: 10000 },
+    });
+    const person = await addOwnerFinancePerson(h.scope, {
+      token: h.token,
+      payload: { name: 'Sec Owner', roles: ['Owner', 'Lender'], phone: '01710000099' },
+    });
+
+    // Seed an active Finance transaction (Cash ৳2,000), then edit it (Cash ৳1,000 + Bank ৳2,000)
+    const created = await h.invoke('POST', '/api/owner/finance/transactions', {
+      personId: person.id,
+      roleType: 'Owner',
+      type: 'Owner Investment',
+      date: TODAY,
+      amount: 2000,
+      payments: [{ method: 'Cash', amount: 2000 }],
+    });
+    assert.equal(created.status, 201);
+    const financeId = created.body.data.financeId;
+
+    // Add-only Staff (finance: { view: true, add: true, edit: false, delete: false })
+    const addOnlyStaff = h.seedStaff({
+      userId: 'STF-FIN-ADD',
+      roleName: 'FinanceAdder',
+      permissions: { finance: { view: true, add: true, edit: false, delete: false } },
+      staffToken: 'c'.repeat(64),
+    });
+    const addOnlyCtx = await h.seedStaffTokenHash(addOnlyStaff);
+
+    // Finding #1a: Add-only Staff attempting action:'reverse' injection on /api/owner/finance/transactions MUST NOT reverse
+    const injectRev = await h.invoke(
+      'POST',
+      '/api/owner/finance/transactions',
+      {
+        action: 'reverse',
+        financeId,
+        reason: 'RBAC bypass attempt',
+      },
+      addOnlyCtx,
+    );
+    assert.equal(injectRev.status, 400);
+    assert.equal(
+      h.sqlite.prepare('SELECT status FROM owner_finance_transactions WHERE finance_id=?').get(financeId).status,
+      'Active',
+      'action:reverse injection on create endpoint must NOT cancel existing transaction',
+    );
+
+    // Finding #1b: Add-only Staff attempting action:'update' injection on /api/owner/finance/transactions MUST NOT update existing row
+    const injectUpd = await h.invoke(
+      'POST',
+      '/api/owner/finance/transactions',
+      {
+        action: 'update',
+        financeId,
+        personId: person.id,
+        roleType: 'Owner',
+        type: 'Owner Investment',
+        date: TODAY,
+        amount: 9999,
+        paymentMethod: 'Cash',
+        reason: 'RBAC update bypass attempt',
+      },
+      addOnlyCtx,
+    );
+    // Even if treated as a create, the original financeId MUST remain untouched at 200,000 paisa
+    assert.equal(
+      h.sqlite.prepare('SELECT amount_paisa FROM owner_finance_transactions WHERE finance_id=?').get(financeId).amount_paisa,
+      200000,
+      'action:update injection on create endpoint must NOT mutate existing transaction',
+    );
+    if (injectUpd.status === 201) {
+      assert.notEqual(injectUpd.body.data.financeId, financeId);
+    }
+
+    // Finding #2: Non-Owner/non-Admin Staff attempting to CREATE Opening Finance balance -> 403 OPENING_FINANCE_OWNER_ONLY
+    const staffOpCreate = await h.invoke(
+      'POST',
+      '/api/owner/finance/transactions',
+      {
+        personId: person.id,
+        roleType: 'Owner',
+        type: 'Opening Owner Capital',
+        date: TODAY,
+        amount: 25000,
+      },
+      addOnlyCtx,
+    );
+    assert.equal(staffOpCreate.status, 403);
+    assert.equal(staffOpCreate.body.code, 'OPENING_FINANCE_OWNER_ONLY');
+
+    // Finding #4: Edit financeId (Cash ৳1,000 + Bank ৳2,000 = 2 legs), then reverse it -> ledger shows ONLY the 2 final reversed legs (not 3)
+    const editRes = await h.invoke('POST', '/api/owner/finance/transactions/update', {
+      financeId,
+      personId: person.id,
+      roleType: 'Owner',
+      type: 'Owner Investment',
+      date: TODAY,
+      amount: 3000,
+      payments: [
+        { method: 'Cash', amount: 1000 },
+        { method: 'Bank', bankAccountId: bank.id, amount: 2000 },
+      ],
+      reason: 'Split before final reversal',
+    });
+    assert.equal(editRes.status, 200);
+    const revRes = await h.invoke('POST', '/api/owner/finance/transactions/reverse', {
+      financeId,
+      reason: 'Final cancel after edit',
+    });
+    assert.equal(revRes.status, 200);
+
+    // Total rows in owner_finance_payments is 3 (1 pre-edit + 2 final), but ledger must surface ONLY the 2 final legs
+    assert.equal(
+      h.sqlite.prepare('SELECT COUNT(*) AS n FROM owner_finance_payments WHERE finance_id=?').get(financeId).n,
+      3,
+    );
+    const ledCancelled = await readOwnerFinanceLedger(h.shopDb, { personId: person.id, includeCancelled: true });
+    const row = ledCancelled.transactions.find((t) => t.financeId === financeId);
+    assert.ok(row, 'cancelled row must appear when includeCancelled=true');
+    assert.equal(row.payments?.length, 2, 'cancelled edited transaction must show only its 2 final reversed legs');
+    assert.equal(
+      row.payments.reduce((s, l) => s + l.amountPaisa, 0),
+      300000,
+    );
+  } finally {
+    h.close();
+  }
+
+  // Finding #1c (Plan-Gate bypass): COUNTER shop posting action:'reverse' on /api/owner/finance/transactions MUST NOT reverse a Loan
+  const counterEnv = await openShopEnv({ planCode: 'COUNTER' });
+  try {
+    counterEnv.seedCashSession({ openingPaisa: 500000 });
+    const p = await addOwnerFinancePerson(counterEnv.scope, {
+      token: counterEnv.token,
+      payload: { name: 'Legacy Loan Lender', roles: ['Lender'] },
+    });
+    const now = Date.now();
+    counterEnv.sqlite
+      .prepare(
+        `INSERT INTO owner_finance_transactions
+           (finance_id, tx_date, person_id, role_type, tx_type, amount_paisa, payment_method, bank_account_id,
+            reference_text, notes_text, status, actor_id, created_at_ms, updated_at_ms)
+         VALUES ('FIN-LOAN-CNT1', ?, ?, 'Lender', 'Loan Received', 100000, 'Cash', '', 'L1', 'Pre-existing', 'Active', 'google:owner-sb02', ?, ?)`,
+      )
+      .run(TODAY, p.id, now, now);
+
+    const planBypass = await counterEnv.invoke('POST', '/api/owner/finance/transactions', {
+      action: 'reverse',
+      financeId: 'FIN-LOAN-CNT1',
+      reason: 'COUNTER plan bypass attempt',
+    });
+    assert.equal(planBypass.status, 400);
+    assert.equal(
+      counterEnv.sqlite.prepare("SELECT status FROM owner_finance_transactions WHERE finance_id='FIN-LOAN-CNT1'").get().status,
+      'Active',
+      'COUNTER shop must NOT bypass finance.loans via action:reverse injection on create route',
+    );
+  } finally {
+    counterEnv.close();
+  }
+});

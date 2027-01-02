@@ -536,7 +536,7 @@ export function registerOwnerExpenseFinanceRoutes(
         ownerSubject: ctx.ownerSubject,
         isStaff: ctx.isStaff === true,
         staffSession: ctx.staffSession,
-        payload: body,
+        payload: { ...body, action: 'create' },
       })) as ExpenseFinanceWriteResult;
       return mapRes(c, res, { financeId: res.financeId }, 'Finance transaction save unavailable.');
     } catch {
