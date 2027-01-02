@@ -152,6 +152,9 @@ export function resolveRouteFeatureRequirement(method: string, pathname: string)
   if (path === '/api/owner/bank/transfers' || path.startsWith('/api/owner/bank/transfers/')) {
     return 'bank.transfers';
   }
+  if (path === '/api/owner/expenses/payee-pay-due') {
+    return 'expenses.bulk_pay_due';
+  }
   if (path === '/api/owner/cheques' || path.startsWith('/api/owner/cheques/')) {
     return 'cheques.manage';
   }

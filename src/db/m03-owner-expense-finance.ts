@@ -91,6 +91,7 @@ export interface OwnerExpenseFinanceWriteOutcome {
   readonly paid?: number;
   readonly due?: number;
   readonly financeId?: string;
+  readonly excessPaisa?: number;
 }
 
 export interface OwnerExpenseLedgerRow {
@@ -116,6 +117,17 @@ export interface OwnerExpenseLedgerRow {
   readonly backdatedReason: string;
 }
 
+export interface OwnerFinancePaymentLegView {
+  readonly paymentId?: string;
+  readonly method: string;
+  readonly bankAccountId: string;
+  readonly amount: number;
+  readonly amountPaisa: number;
+  readonly status: 'Active' | 'Reversed';
+  readonly cashEntryId?: string;
+  readonly bankEntryId?: string;
+}
+
 export interface OwnerFinanceLedgerRow {
   readonly financeId: string;
   readonly date: string;
@@ -135,9 +147,14 @@ export interface OwnerFinanceLedgerRow {
   readonly balance: number;
   readonly paymentMethod: string;
   readonly bankAccountId: string;
+  readonly payments?: readonly OwnerFinancePaymentLegView[];
   readonly reference: string;
   readonly referenceNo: string;
   readonly notes: string;
+  readonly status?: string;
+  readonly reversedAtMs?: number;
+  readonly reversalReason?: string;
+  readonly operationId?: string;
   readonly createdBy: string;
   readonly isBackdated: boolean;
   readonly backdatedDays: number;
@@ -210,6 +227,25 @@ interface FinanceTxDbRow {
   readonly bank_account_id: string;
   readonly reference_text?: string | null;
   readonly notes_text?: string | null;
+  readonly status?: string | null;
+  readonly operation_id?: string | null;
+  readonly payments_json?: string | null;
+  readonly reversed_at_ms?: number | null;
+  readonly reversal_reason?: string | null;
+  readonly updated_at_ms?: number | null;
+}
+
+interface FinancePaymentDbRow {
+  readonly payment_id: string;
+  readonly finance_id: string;
+  readonly operation_id?: string | null;
+  readonly payment_date: string;
+  readonly method: string;
+  readonly bank_account_id: string;
+  readonly amount_paisa: number;
+  readonly cash_entry_id?: string | null;
+  readonly bank_entry_id?: string | null;
+  readonly status: string;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -530,6 +566,13 @@ async function hasExpense0045Schema(db: D1DatabaseLike): Promise<boolean> {
     (await hasTable(db, 'owner_expense_items')) &&
     (await hasTable(db, 'owner_expense_payments')) &&
     (await hasTableColumn(db, 'owner_expenses', 'paid_paisa'))
+  );
+}
+
+async function hasFinance0046Schema(db: D1DatabaseLike): Promise<boolean> {
+  return (
+    (await hasTable(db, 'owner_finance_payments')) &&
+    (await hasTableColumn(db, 'owner_finance_transactions', 'operation_id'))
   );
 }
 
@@ -3345,18 +3388,1258 @@ export async function setOwnerFinancePersonStatus(
   return { status: 'updated', id: personId, itemStatus: status };
 }
 
+interface ParsedFinanceLegsResult {
+  readonly legs: readonly ParsedExpensePaymentLeg[];
+  readonly amountPaisa: number;
+  readonly summaryPaymentMethod: 'Cash' | 'Bank';
+  readonly summaryBankAccountId: string;
+}
+
+function parseFinancePaymentLegs(
+  rec: Record<string, unknown>,
+  spec: FinanceTransactionSpec,
+  fallbackAmountPaisa: number | null,
+):
+  | { readonly ok: true; readonly data: ParsedFinanceLegsResult }
+  | { readonly ok: false; readonly status: 'invalid' | 'conflict'; readonly code?: string; readonly message: string } {
+  if (spec.isOpening) {
+    if (fallbackAmountPaisa === null) {
+      return { ok: false, status: 'invalid', message: 'Positive amount is required for opening finance entry.' };
+    }
+    return {
+      ok: true,
+      data: {
+        legs: [],
+        amountPaisa: fallbackAmountPaisa,
+        summaryPaymentMethod: 'Cash',
+        summaryBankAccountId: '',
+      },
+    };
+  }
+
+  if (Array.isArray(rec.payments) && rec.payments.length > 0) {
+    const legRes = parseExpensePaymentLegList(rec.payments, -1);
+    if (!legRes.ok) return legRes;
+    const sumPaisa = legRes.legs.reduce((s, l) => s + l.amountPaisa, 0);
+    if (sumPaisa <= 0 || sumPaisa > 1_000_000_000_000) {
+      return { ok: false, status: 'invalid', message: 'Finance payment legs total must be positive.' };
+    }
+    if (fallbackAmountPaisa !== null && sumPaisa !== fallbackAmountPaisa) {
+      return {
+        ok: false,
+        status: 'invalid',
+        message: 'Sum of finance payment legs must equal transaction amount.',
+      };
+    }
+    const firstBank = legRes.legs.find((l) => !l.isCash);
+    return {
+      ok: true,
+      data: {
+        legs: legRes.legs,
+        amountPaisa: sumPaisa,
+        summaryPaymentMethod: firstBank ? 'Bank' : 'Cash',
+        summaryBankAccountId: firstBank ? firstBank.bankAccountId : '',
+      },
+    };
+  }
+
+  if (fallbackAmountPaisa === null) {
+    return { ok: false, status: 'invalid', message: 'Positive amount is required for finance transaction.' };
+  }
+  const paymentMethod = normalizePaymentMethod(rec.paymentMethod);
+  const bankAccountId = paymentMethod === 'Bank' ? cleanText(rec.bankAccountId ?? '', 40) : '';
+  if (bankAccountId === null) {
+    return { ok: false, status: 'invalid', message: 'Invalid bankAccountId.' };
+  }
+  if (paymentMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
+    return {
+      ok: false,
+      status: 'invalid',
+      message: 'Valid active bank account is required for Bank finance transaction.',
+    };
+  }
+  const isCash = paymentMethod === 'Cash';
+  return {
+    ok: true,
+    data: {
+      legs: [
+        {
+          method: isCash ? 'Cash' : 'Bank',
+          isCash,
+          bankAccountId,
+          amountPaisa: fallbackAmountPaisa,
+          itemIndex: -1,
+        },
+      ],
+      amountPaisa: fallbackAmountPaisa,
+      summaryPaymentMethod: paymentMethod,
+      summaryBankAccountId: bankAccountId,
+    },
+  };
+}
+
+function financeCashDirectionSign(spec: FinanceTransactionSpec | null): 1 | -1 | 0 {
+  if (!spec || spec.isOpening) return 0;
+  return spec.cashDirection === 'in' ? 1 : spec.cashDirection === 'out' ? -1 : 0;
+}
+
+async function checkFinanceLoanOverpayment(
+  db: D1DatabaseLike,
+  personId: string,
+  roleType: string,
+  txType: string,
+  amountPaisa: number,
+  excludeFinanceId?: string,
+): Promise<{ readonly exceeded: boolean; readonly excessPaisa: number }> {
+  const isRepayment =
+    (roleType === 'Lender' && txType === 'Loan Repayment') ||
+    (roleType === 'Borrower' && txType === 'Borrower Repayment');
+  if (!isRepayment) return { exceeded: false, excessPaisa: 0 };
+
+  const res = excludeFinanceId
+    ? await db
+        .prepare(
+          `SELECT tx_type, COALESCE(SUM(amount_paisa), 0) AS sum_paisa
+           FROM owner_finance_transactions
+           WHERE status='Active' AND person_id=? AND role_type=? AND finance_id <> ?
+           GROUP BY tx_type`,
+        )
+        .bind(personId, roleType, excludeFinanceId)
+        .all<{ readonly tx_type: string; readonly sum_paisa?: number | null }>()
+    : await db
+        .prepare(
+          `SELECT tx_type, COALESCE(SUM(amount_paisa), 0) AS sum_paisa
+           FROM owner_finance_transactions
+           WHERE status='Active' AND person_id=? AND role_type=?
+           GROUP BY tx_type`,
+        )
+        .bind(personId, roleType)
+        .all<{ readonly tx_type: string; readonly sum_paisa?: number | null }>();
+
+  let outstandingPaisa = 0;
+  for (const r of res?.results || []) {
+    const s = Object.hasOwn(FINANCE_TRANSACTION_SPECS, r.tx_type)
+      ? FINANCE_TRANSACTION_SPECS[r.tx_type]
+      : null;
+    if (!s) continue;
+    outstandingPaisa += s.balanceEffect * Number(r.sum_paisa || 0);
+  }
+  const afterPaisa = outstandingPaisa - amountPaisa;
+  if (afterPaisa < 0) {
+    return { exceeded: true, excessPaisa: Math.min(amountPaisa, -afterPaisa) };
+  }
+  return { exceeded: false, excessPaisa: 0 };
+}
+
+async function loadExistingFinanceMoneyByChannel(
+  db: D1DatabaseLike,
+  existing: FinanceTxDbRow,
+  oldSpec: FinanceTransactionSpec | null,
+  has0046: boolean,
+): Promise<{
+  readonly cashPaisa: number;
+  readonly bankById: Map<string, number>;
+  readonly activePaymentIds: string[];
+}> {
+  const bankById = new Map<string, number>();
+  const activePaymentIds: string[] = [];
+  if (!oldSpec || oldSpec.isOpening) {
+    return { cashPaisa: 0, bankById, activePaymentIds };
+  }
+  let cashPaisa = 0;
+  if (has0046) {
+    const payRes = await db
+      .prepare(
+        `SELECT payment_id, method, bank_account_id, amount_paisa
+         FROM owner_finance_payments
+         WHERE finance_id=? AND status='Active'
+         ORDER BY sequence ASC`,
+      )
+      .bind(existing.finance_id)
+      .all<{
+        readonly payment_id: string;
+        readonly method: string;
+        readonly bank_account_id: string;
+        readonly amount_paisa: number;
+      }>();
+    const rows = payRes?.results || [];
+    if (rows.length > 0) {
+      for (const r of rows) {
+        activePaymentIds.push(r.payment_id);
+        const amt = Number(r.amount_paisa || 0);
+        if (String(r.method || '').trim().toLowerCase() === 'cash') {
+          cashPaisa += amt;
+        } else if (r.bank_account_id) {
+          bankById.set(r.bank_account_id, (bankById.get(r.bank_account_id) || 0) + amt);
+        }
+      }
+      return { cashPaisa, bankById, activePaymentIds };
+    }
+  }
+  // Pre-0046 single-leg fallback
+  const amt = Number(existing.amount_paisa || 0);
+  if (existing.payment_method === 'Cash') {
+    cashPaisa = amt;
+  } else if (existing.bank_account_id) {
+    bankById.set(existing.bank_account_id, amt);
+  }
+  return { cashPaisa, bankById, activePaymentIds };
+}
+
+interface FinanceLockDateOverrideAuditInfo {
+  readonly lockDate: string;
+  readonly targetDate: string;
+  readonly reason: string;
+}
+
+interface FinanceLockDateCheckResult {
+  readonly allowed: boolean;
+  readonly status?: number;
+  readonly code?: 'LOCK_DATE_BLOCKED' | 'LOCK_DATE_WARNING';
+  readonly message?: string;
+  readonly overrideUsed?: boolean;
+  readonly overrideAudit?: FinanceLockDateOverrideAuditInfo;
+}
+
+async function checkPostingLockDate(
+  db: D1DatabaseLike,
+  ctx: { readonly isStaff?: boolean; readonly ownerSubject?: unknown; readonly staffSession?: unknown },
+  targetDateIso: string,
+  body: Record<string, unknown>,
+): Promise<FinanceLockDateCheckResult> {
+  if (!(await hasTable(db, 'settings'))) return { allowed: true, overrideUsed: false };
+  const res = await db
+    .prepare(`SELECT key, value FROM settings WHERE key IN ('Posting Lock Date', 'lockDate')`)
+    .all<{ readonly key?: string; readonly value?: string }>();
+  let rawLock = '';
+  for (const r of res?.results || []) {
+    if (r?.key === 'Posting Lock Date' && typeof r.value === 'string' && r.value.trim()) {
+      rawLock = r.value.trim();
+      break;
+    }
+    if (r?.key === 'lockDate' && typeof r.value === 'string' && r.value.trim() && !rawLock) {
+      rawLock = r.value.trim();
+    }
+  }
+  if (!rawLock || !DATE_RE.test(rawLock)) return { allowed: true, overrideUsed: false };
+  const targetDate = DATE_RE.test(targetDateIso) ? targetDateIso : dhakaTodayIso();
+  if (targetDate > rawLock) return { allowed: true, overrideUsed: false };
+
+  if (ctx.isStaff === true) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'LOCK_DATE_BLOCKED',
+      message: `Posting date ${targetDate} is on or before the locked date (${rawLock}). Staff cannot post or modify locked periods.`,
+    };
+  }
+  if (body.overrideLockDate === true) {
+    const rawReason = body.overrideReason ?? body.reason ?? '';
+    const reason = typeof rawReason === 'string' ? rawReason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 140) : '';
+    return {
+      allowed: true,
+      overrideUsed: true,
+      overrideAudit: { lockDate: rawLock, targetDate, reason },
+    };
+  }
+  return {
+    allowed: false,
+    status: 409,
+    code: 'LOCK_DATE_WARNING',
+    message: `Posting date ${targetDate} is on or before the locked date (${rawLock}). Confirm with overrideLockDate: true to proceed.`,
+  };
+}
+
+async function recordLockDateOverrideAudit(
+  scope: OwnerOrStaffWriteScopeLike | null | undefined,
+  ctx: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly isStaff?: boolean },
+  {
+    sourceModule,
+    referenceId,
+    override,
+    nowMs = Date.now(),
+  }: {
+    readonly sourceModule: string;
+    readonly referenceId: string;
+    readonly override: FinanceLockDateOverrideAuditInfo;
+    readonly nowMs?: number;
+  },
+): Promise<void> {
+  const auth = await resolveOwnerOrStaffAuthContext(scope, ctx.token, false);
+  if (!auth) return;
+  if (!(await hasTable(auth.db, 'owner_audit_events'))) return;
+  const eventId = nextOwnerRecordId('AUD-LD-', nowMs);
+  const subj = String(ctx.ownerSubject || 'owner');
+  const actorId = subj.startsWith('google:') ? subj : `google:${subj}`;
+  const summary = `Owner lock date override (${override.targetDate} <= ${override.lockDate}) on ${referenceId}${override.reason ? `: ${override.reason}` : ''}`.slice(0, 300);
+  try {
+    await auth.db.batch<D1QueryResultLike>([
+      auth.db
+        .prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, ?, 'LOCK_DATE_OVERRIDE', ?, ?, ?, ?, ?
+          WHERE ${auth.sql}
+        `)
+        .bind(
+          eventId,
+          sourceModule.slice(0, 64),
+          referenceId.slice(0, 64),
+          actorId,
+          summary,
+          JSON.stringify({
+            lockDate: override.lockDate,
+            targetDate: override.targetDate,
+            overrideReason: override.reason,
+          }),
+          nowMs,
+          ...auth.bindings,
+        ),
+    ]);
+  } catch {
+    // Non-fatal if optional audit insert fails
+  }
+}
+
+function serializeFinanceLegsJson(legs: readonly ParsedExpensePaymentLeg[]): string {
+  return JSON.stringify(
+    legs.map((l) => ({
+      method: l.method,
+      bankAccountId: l.bankAccountId,
+      amountPaisa: l.amountPaisa,
+    })),
+  );
+}
+
 export async function addOwnerFinanceTransaction(
   scope: OwnerOrStaffWriteScopeLike | null | undefined,
   {
     token,
     ownerSubject,
+    isStaff = false,
+    staffSession = null,
     payload,
-  }: { readonly token?: unknown; readonly ownerSubject?: unknown; readonly payload?: unknown } = {},
+  }: {
+    readonly token?: unknown;
+    readonly ownerSubject?: unknown;
+    readonly isStaff?: boolean;
+    readonly staffSession?: unknown;
+    readonly payload?: unknown;
+  } = {},
 ): Promise<OwnerExpenseFinanceWriteOutcome> {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { status: 'invalid', message: 'Invalid finance transaction payload.' };
   }
   const rec = payload as Record<string, unknown>;
+  const action = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : 'create';
+  const today = dhakaTodayIso();
+
+  // --- Branch 1: Reverse / Void Finance Transaction (Wave 3 SB-W3-02, Rule #5A/#14A/#16A/#22A/#23A) ---
+  if (action === 'reverse') {
+    const financeId = cleanText(rec.financeId, 40);
+    const reason = cleanText(rec.reason, 250);
+    if (!financeId || !ID_RE.test(financeId) || reason === null || reason.length < 1) {
+      return { status: 'invalid', message: 'Valid financeId and reversal reason are required.' };
+    }
+    const auth = await authContext(scope, token, isStaff);
+    if (!auth) return { status: 'denied' };
+    const [preGate] = await auth.db.batch<D1QueryResultLike>([
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+    const has0046 = await hasFinance0046Schema(auth.db);
+    const existing = await auth.db
+      .prepare(
+        has0046
+          ? `SELECT finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
+                    payment_method, bank_account_id, reference_text, notes_text, status, updated_at_ms
+             FROM owner_finance_transactions WHERE finance_id=? LIMIT 1`
+          : `SELECT finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
+                    payment_method, bank_account_id, reference_text, notes_text, status, updated_at_ms
+             FROM owner_finance_transactions WHERE finance_id=? LIMIT 1`,
+      )
+      .bind(financeId)
+      .first<FinanceTxDbRow>();
+    if (!existing) return { status: 'not-found' };
+    if (existing.status !== 'Active') {
+      return { status: 'conflict', code: 'FINANCE_ALREADY_REVERSED', message: 'Finance transaction is already reversed.' };
+    }
+
+    const oldSpec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, existing.tx_type)
+      ? FINANCE_TRANSACTION_SPECS[existing.tx_type]
+      : null;
+    const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+
+    if (oldSpec?.isOpening) {
+      if (!ownerOrAdmin) {
+        return {
+          status: 'denied',
+          code: 'OPENING_FINANCE_OWNER_ONLY',
+          message: 'Only Owner or Administrator can reverse opening Finance balances.',
+        };
+      }
+      if (reason.length < 3) {
+        return {
+          status: 'invalid',
+          code: 'OPENING_FINANCE_REASON_REQUIRED',
+          message: 'A reason (at least 3 characters) is required to reverse an opening Finance balance.',
+        };
+      }
+    }
+
+    const lockCheck = await checkPostingLockDate(
+      auth.db,
+      { isStaff: auth.isStaff, ownerSubject, staffSession: staffSession as never },
+      existing.tx_date,
+      rec,
+    );
+    if (!lockCheck.allowed) {
+      return {
+        status: lockCheck.status === 403 ? 'denied' : 'conflict',
+        code: lockCheck.code,
+        message: lockCheck.message,
+      };
+    }
+
+    const oldMoney = await loadExistingFinanceMoneyByChannel(auth.db, existing, oldSpec, has0046);
+    const oldSign = financeCashDirectionSign(oldSpec);
+    const netCashDelta = -(oldSign * oldMoney.cashPaisa);
+    const requireCashSession = netCashDelta !== 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = netCashDelta !== 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+    let useOverdraft = false;
+    if (netCashDelta < 0 && hasCashBook && has0044Od) {
+      const drawer = await readOpenCashDrawerPaisa(auth.db);
+      if (drawer && drawer.drawerPaisa < -netCashDelta) {
+        if (!ownerOrAdmin) {
+          return {
+            status: 'denied',
+            code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+            message: 'Insufficient cash drawer funds — staff cannot overdraft cash.',
+          };
+        }
+        if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+          return {
+            status: 'conflict',
+            code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED',
+            message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.',
+          };
+        }
+        useOverdraft = true;
+      }
+    }
+
+    const now = Math.max(Date.now(), Number(existing.updated_at_ms || 0) + 1);
+    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+    const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+    const sessionCond =
+      netCashDelta !== 0 && requireCashSession
+        ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+        : '';
+    const txRevGuard = `EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=? AND status='Cancelled' AND updated_at_ms=?)`;
+
+    const stmts: D1PreparedStatementLike[] = [];
+    if (has0046) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_finance_transactions
+          SET status='Cancelled', reversed_at_ms=?, reversal_reason=?, updated_at_ms=?
+          WHERE finance_id=? AND status='Active' AND ${auth.sql} ${sessionCond}
+          RETURNING finance_id
+        `)
+          .bind(now, reason, now, financeId, ...auth.bindings),
+      );
+      if (oldMoney.activePaymentIds.length > 0) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            UPDATE owner_finance_payments
+            SET status='Reversed', reversed_at_ms=?
+            WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${txRevGuard}
+          `)
+            .bind(now, financeId, ...auth.bindings, financeId, now),
+        );
+      }
+    } else {
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_finance_transactions
+          SET status='Cancelled', updated_at_ms=?
+          WHERE finance_id=? AND status='Active' AND ${auth.sql} ${sessionCond}
+          RETURNING finance_id
+        `)
+          .bind(now, financeId, ...auth.bindings),
+      );
+    }
+
+    if (netCashDelta !== 0 && hasCashBook) {
+      const cashEntryId = nextOwnerRecordId('CSH-', now);
+      const debitPaisa = netCashDelta < 0 ? -netCashDelta : 0;
+      const creditPaisa = netCashDelta > 0 ? netCashDelta : 0;
+      const cDesc = `Finance reversal ${financeId}`;
+      if (has0044Od) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Finance Delete', ?, ?, ?, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${txRevGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(
+              cashEntryId,
+              today,
+              financeId,
+              debitPaisa,
+              creditPaisa,
+              cDesc,
+              reason,
+              actorId,
+              now,
+              useOverdraft ? 1 : 0,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      } else {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Finance Delete', ?, ?, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${txRevGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(cashEntryId, today, financeId, debitPaisa, creditPaisa, cDesc, reason, actorId, now, ...auth.bindings, financeId, now),
+        );
+      }
+    }
+
+    let bStep = 0;
+    for (const [bankId, amtPaisa] of oldMoney.bankById.entries()) {
+      const netBankDelta = -(oldSign * amtPaisa);
+      if (netBankDelta === 0) continue;
+      const bkeId = nextOwnerRecordId('BKE-', now + bStep);
+      const debitPaisa = netBankDelta < 0 ? -netBankDelta : 0;
+      const creditPaisa = netBankDelta > 0 ? netBankDelta : 0;
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Finance Reversal', ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${txRevGuard}
+        `)
+          .bind(
+            bkeId,
+            bankId,
+            today,
+            debitPaisa,
+            creditPaisa,
+            financeId,
+            `Finance reversal ${financeId}`,
+            reason,
+            actorId,
+            now,
+            ...auth.bindings,
+            financeId,
+            now,
+          ),
+        auth.db
+          .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+          .bind(netBankDelta, bankId, ...auth.bindings, bkeId),
+      );
+      if (hasAudit) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'finance', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+              AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-FIBR-', now + bStep + 10),
+              financeId,
+              actorId,
+              `Finance reversal ${financeId} posted to inactive bank ${bankId}`,
+              JSON.stringify({ financeId, bankAccountId: bankId, netBankDelta }),
+              now,
+              ...auth.bindings,
+              bkeId,
+              bankId,
+            ),
+        );
+      }
+      bStep += 1;
+    }
+
+    if (hasAudit) {
+      const auditAction = oldSpec?.isOpening ? 'OPENING_FINANCE_REVERSED' : 'FINANCE_REVERSED';
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, 'finance', ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${txRevGuard}
+        `)
+          .bind(
+            nextOwnerRecordId('AUD-FINR-', now + 40),
+            auditAction,
+            financeId,
+            actorId,
+            `${auditAction} ${financeId}: ${reason}`.slice(0, 300),
+            JSON.stringify({ financeId, txType: existing.tx_type, amountPaisa: existing.amount_paisa, reason }),
+            now,
+            ...auth.bindings,
+            financeId,
+            now,
+          ),
+      );
+    }
+
+    stmts.push(
+      auth.db
+        .prepare(`
+        SELECT ${auth.sql} AS allowed,
+          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
+      `)
+        .bind(...auth.bindings),
+    );
+
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await auth.db.batch<D1QueryResultLike>(stmts);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+        return {
+          status: auth.isStaff ? 'denied' : 'insufficient-drawer',
+          code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+          message: 'Insufficient cash in active Cash Session drawer.',
+        };
+      }
+      if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+        return { status: 'session-required', message: 'Start Day before reversing a Cash finance transaction.' };
+      }
+      throw err;
+    }
+    if (results.some((r) => r?.success !== true)) throw new Error('Finance transaction reversal unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) {
+      if (netCashDelta !== 0 && requireCashSession && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before reversing a Cash finance transaction.' };
+      }
+      return { status: 'conflict', code: 'FINANCE_ALREADY_REVERSED', message: 'Finance transaction could not be reversed.' };
+    }
+    if (lockCheck.overrideUsed && lockCheck.overrideAudit) {
+      await recordLockDateOverrideAudit(scope, { token, ownerSubject, isStaff: false }, {
+        sourceModule: 'finance',
+        referenceId: financeId,
+        override: lockCheck.overrideAudit,
+        nowMs: now,
+      });
+    }
+    return { status: 'updated', financeId };
+  }
+
+  // --- Branch 2: Atomic Edit Finance Transaction (Wave 3 SB-W3-02, Rule #5A/#11B/#14A/#16A/#22A/#23A) ---
+  if (action === 'update') {
+    const financeId = cleanText(rec.financeId, 40);
+    const rawPersonId = rec.personId;
+    const roleType = rec.roleType;
+    const txType = cleanText(rec.type ?? rec.txType, 80);
+    const spec =
+      txType && Object.hasOwn(FINANCE_TRANSACTION_SPECS, txType)
+        ? FINANCE_TRANSACTION_SPECS[txType]
+        : null;
+    const fallbackAmtPaisa =
+      rec.amount !== undefined && rec.amount !== null && String(rec.amount).trim() !== ''
+        ? parsePositivePaisa(rec.amount)
+        : null;
+    const date = typeof rec.date === 'string' && DATE_RE.test(rec.date) ? rec.date : today;
+    const reference = cleanText(rec.reference ?? '', 120);
+    const notes = cleanText(rec.notes ?? '', 250);
+    const reason = cleanText(rec.reason ?? '', 250);
+
+    if (
+      !financeId ||
+      !ID_RE.test(financeId) ||
+      typeof rawPersonId !== 'string' ||
+      (!ID_RE.test(rawPersonId) && !isUnifiedPartyId(rawPersonId)) ||
+      typeof roleType !== 'string' ||
+      !FINANCE_ROLES.has(roleType) ||
+      !spec ||
+      spec.role !== roleType ||
+      reference === null ||
+      notes === null ||
+      reason === null
+    ) {
+      return {
+        status: 'invalid',
+        message: 'Valid financeId, personId, matching roleType, canonical transaction type, and amount are required.',
+      };
+    }
+
+    const legParsed = parseFinancePaymentLegs(rec, spec, fallbackAmtPaisa);
+    if (!legParsed.ok) {
+      return {
+        status: legParsed.status,
+        ...(legParsed.code ? { code: legParsed.code } : {}),
+        message: legParsed.message,
+      };
+    }
+    const { legs, amountPaisa, summaryPaymentMethod, summaryBankAccountId } = legParsed.data;
+
+    const auth = await authContext(scope, token, isStaff);
+    if (!auth) return { status: 'denied' };
+    const [preGate] = await auth.db.batch<D1QueryResultLike>([
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+    const has0046 = await hasFinance0046Schema(auth.db);
+    const existing = await auth.db
+      .prepare(
+        `SELECT finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
+                payment_method, bank_account_id, reference_text, notes_text, status, updated_at_ms
+         FROM owner_finance_transactions WHERE finance_id=? LIMIT 1`,
+      )
+      .bind(financeId)
+      .first<FinanceTxDbRow>();
+    if (!existing || existing.status !== 'Active') return { status: 'not-found' };
+
+    const oldSpec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, existing.tx_type)
+      ? FINANCE_TRANSACTION_SPECS[existing.tx_type]
+      : null;
+    if (Boolean(oldSpec?.isOpening) !== Boolean(spec.isOpening)) {
+      return {
+        status: 'invalid',
+        message: 'Cannot convert between Opening Finance and Cash/Bank Finance transaction types.',
+      };
+    }
+
+    const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+    if (spec.isOpening || oldSpec?.isOpening) {
+      if (!ownerOrAdmin) {
+        return {
+          status: 'denied',
+          code: 'OPENING_FINANCE_OWNER_ONLY',
+          message: 'Only Owner or Administrator can edit opening Finance balances.',
+        };
+      }
+      if (reason.length < 3) {
+        return {
+          status: 'invalid',
+          code: 'OPENING_FINANCE_REASON_REQUIRED',
+          message: 'A reason (at least 3 characters) is required to edit an opening Finance balance.',
+        };
+      }
+    }
+
+    // Lock date check on both historical tx_date and new target date (Rule #22A)
+    const lockTarget = existing.tx_date < date ? existing.tx_date : date;
+    const lockCheck = await checkPostingLockDate(
+      auth.db,
+      { isStaff: auth.isStaff, ownerSubject, staffSession: staffSession as never },
+      lockTarget,
+      rec,
+    );
+    if (!lockCheck.allowed) {
+      return {
+        status: lockCheck.status === 403 ? 'denied' : 'conflict',
+        code: lockCheck.code,
+        message: lockCheck.message,
+      };
+    }
+    const bdCheck = await checkExpenseStaffBackdate(auth.db, ownerOrAdmin, date, today);
+    if (!bdCheck.ok) return bdCheck.outcome;
+
+    let personId = rawPersonId;
+    if (isUnifiedPartyId(rawPersonId)) {
+      const resolved = await resolvePartyRoleSourceId(auth.db, {
+        id: rawPersonId,
+        role: roleType as FinanceRole,
+      });
+      if (resolved.status !== 'ok') return { status: resolved.status, message: resolved.message };
+      personId = resolved.sourceId;
+    }
+
+    // Loan overpayment gate (Rule #11B)
+    const overpay = await checkFinanceLoanOverpayment(auth.db, personId, roleType, String(txType), amountPaisa, financeId);
+    if (overpay.exceeded && rec.confirmLoanOverpayment !== true) {
+      return {
+        status: 'conflict',
+        code: 'LOAN_OVERPAYMENT_CONFIRM_REQUIRED',
+        excessPaisa: overpay.excessPaisa,
+        message: `Loan repayment exceeds outstanding principal by ${(overpay.excessPaisa / 100).toFixed(2)}.`,
+      };
+    }
+
+    // Validate all new non-cash bank legs are Active
+    const newBankById = new Map<string, number>();
+    let newCashPaisa = 0;
+    for (const leg of legs) {
+      if (leg.isCash) {
+        newCashPaisa += leg.amountPaisa;
+      } else {
+        newBankById.set(leg.bankAccountId, (newBankById.get(leg.bankAccountId) || 0) + leg.amountPaisa);
+      }
+    }
+    const uniqueNewBankIds = Array.from(newBankById.keys());
+    if (uniqueNewBankIds.length > 0) {
+      const activeRes = await auth.db
+        .prepare(
+          `SELECT account_id FROM owner_bank_accounts WHERE account_id IN (${uniqueNewBankIds.map(() => '?').join(',')}) AND status='Active'`,
+        )
+        .bind(...uniqueNewBankIds)
+        .all<{ readonly account_id: string }>();
+      const activeSet = new Set((activeRes?.results || []).map((r) => r.account_id));
+      for (const bid of uniqueNewBankIds) {
+        if (!activeSet.has(bid)) {
+          return {
+            status: 'conflict',
+            code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+            message: 'Selected bank account is inactive or missing.',
+          };
+        }
+      }
+    }
+
+    const oldMoney = await loadExistingFinanceMoneyByChannel(auth.db, existing, oldSpec, has0046);
+    const oldSign = financeCashDirectionSign(oldSpec);
+    const newSign = financeCashDirectionSign(spec);
+    const netCashDelta = newSign * newCashPaisa - oldSign * oldMoney.cashPaisa;
+
+    const requireCashSession = netCashDelta !== 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = netCashDelta !== 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+    let useOverdraft = false;
+    if (netCashDelta < 0 && hasCashBook && has0044Od) {
+      const drawer = await readOpenCashDrawerPaisa(auth.db);
+      if (drawer && drawer.drawerPaisa < -netCashDelta) {
+        if (!ownerOrAdmin) {
+          return {
+            status: 'denied',
+            code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+            message: 'Insufficient cash drawer funds — staff cannot overdraft cash.',
+          };
+        }
+        if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+          return {
+            status: 'conflict',
+            code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED',
+            message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.',
+          };
+        }
+        useOverdraft = true;
+      }
+    }
+
+    const now = Math.max(Date.now(), Number(existing.updated_at_ms || 0) + 1);
+    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+    const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+    const personRoleGuard = `EXISTS(SELECT 1 FROM owner_finance_persons p
+      WHERE p.person_id=? AND p.status='Active'
+        AND EXISTS(SELECT 1 FROM json_each(p.roles_json) j WHERE j.value=?))`;
+    const sessionCond =
+      netCashDelta !== 0 && requireCashSession
+        ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+        : '';
+    const txUpdGuard = `EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=? AND status='Active' AND updated_at_ms=?)`;
+    const paymentsJson = serializeFinanceLegsJson(legs);
+
+    const stmts: D1PreparedStatementLike[] = [];
+    if (has0046) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_finance_transactions
+          SET tx_date=?, person_id=?, role_type=?, tx_type=?, amount_paisa=?,
+              payment_method=?, bank_account_id=?, reference_text=?, notes_text=?,
+              payments_json=?, updated_at_ms=?
+          WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${personRoleGuard} ${sessionCond}
+          RETURNING finance_id
+        `)
+          .bind(
+            date,
+            personId,
+            roleType,
+            txType,
+            amountPaisa,
+            summaryPaymentMethod,
+            summaryBankAccountId,
+            reference,
+            notes,
+            paymentsJson,
+            now,
+            financeId,
+            ...auth.bindings,
+            personId,
+            roleType,
+          ),
+      );
+      if (oldMoney.activePaymentIds.length > 0) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            UPDATE owner_finance_payments
+            SET status='Reversed', reversed_at_ms=?
+            WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${txUpdGuard}
+          `)
+            .bind(now, financeId, ...auth.bindings, financeId, now),
+        );
+      }
+    } else {
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_finance_transactions
+          SET tx_date=?, person_id=?, role_type=?, tx_type=?, amount_paisa=?,
+              payment_method=?, bank_account_id=?, reference_text=?, notes_text=?, updated_at_ms=?
+          WHERE finance_id=? AND status='Active' AND ${auth.sql} AND ${personRoleGuard} ${sessionCond}
+          RETURNING finance_id
+        `)
+          .bind(
+            date,
+            personId,
+            roleType,
+            txType,
+            amountPaisa,
+            summaryPaymentMethod,
+            summaryBankAccountId,
+            reference,
+            notes,
+            now,
+            financeId,
+            ...auth.bindings,
+            personId,
+            roleType,
+          ),
+      );
+    }
+
+    let cashEntryIdForLegs = '';
+    if (netCashDelta !== 0 && hasCashBook) {
+      cashEntryIdForLegs = nextOwnerRecordId('CSH-', now);
+      const debitPaisa = netCashDelta < 0 ? -netCashDelta : 0;
+      const creditPaisa = netCashDelta > 0 ? netCashDelta : 0;
+      const cDesc = `Finance edit ${financeId}`;
+      if (has0044Od) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Finance Edit', ?, ?, ?, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${txUpdGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(
+              cashEntryIdForLegs,
+              today,
+              financeId,
+              debitPaisa,
+              creditPaisa,
+              cDesc,
+              reason || notes,
+              actorId,
+              now,
+              useOverdraft ? 1 : 0,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      } else {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Finance Edit', ?, ?, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${txUpdGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(
+              cashEntryIdForLegs,
+              today,
+              financeId,
+              debitPaisa,
+              creditPaisa,
+              cDesc,
+              reason || notes,
+              actorId,
+              now,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      }
+    }
+
+    const allBankIds = Array.from(new Set([...oldMoney.bankById.keys(), ...newBankById.keys()]));
+    const newBankEntryByAccount = new Map<string, string>();
+    let bStep = 0;
+    for (const bankId of allBankIds) {
+      const oldB = oldMoney.bankById.get(bankId) || 0;
+      const newB = newBankById.get(bankId) || 0;
+      const netBankDelta = newSign * newB - oldSign * oldB;
+      if (netBankDelta === 0) continue;
+      const bkeId = nextOwnerRecordId('BKE-', now + bStep);
+      const debitPaisa = netBankDelta < 0 ? -netBankDelta : 0;
+      const creditPaisa = netBankDelta > 0 ? netBankDelta : 0;
+      if (newB > 0) newBankEntryByAccount.set(bankId, bkeId);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Finance Edit', ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${txUpdGuard}
+        `)
+          .bind(
+            bkeId,
+            bankId,
+            today,
+            debitPaisa,
+            creditPaisa,
+            financeId,
+            `Finance edit ${financeId}`,
+            reason || notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            financeId,
+            now,
+          ),
+        auth.db
+          .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+          .bind(netBankDelta, bankId, ...auth.bindings, bkeId),
+      );
+      if (oldMoney.bankById.has(bankId) && hasAudit) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'finance', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+              AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-FIBR-', now + bStep + 10),
+              financeId,
+              actorId,
+              `Finance edit ${financeId} reversal posted to inactive bank ${bankId}`,
+              JSON.stringify({ financeId, bankAccountId: bankId, netBankDelta }),
+              now,
+              ...auth.bindings,
+              bkeId,
+              bankId,
+            ),
+        );
+      }
+      bStep += 1;
+    }
+
+    if (has0046 && legs.length > 0) {
+      for (let i = 0; i < legs.length; i += 1) {
+        const leg = legs[i];
+        const paymentId = nextOwnerRecordId('FPAY-', now + i + 20);
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_finance_payments(
+              payment_id, finance_id, operation_id, payment_date, method, bank_account_id,
+              amount_paisa, cash_entry_id, bank_entry_id, notes_text, status, actor_id, created_at_ms, reversed_at_ms
+            )
+            SELECT ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, 0
+            WHERE ${auth.sql} AND ${txUpdGuard}
+          `)
+            .bind(
+              paymentId,
+              financeId,
+              date,
+              leg.method,
+              leg.bankAccountId,
+              leg.amountPaisa,
+              leg.isCash ? cashEntryIdForLegs : '',
+              leg.isCash ? '' : (newBankEntryByAccount.get(leg.bankAccountId) || ''),
+              notes,
+              actorId,
+              now,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      }
+    }
+
+    if (hasAudit && (spec.isOpening || overpay.exceeded || useOverdraft)) {
+      if (spec.isOpening) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'finance', 'OPENING_FINANCE_EDITED', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${txUpdGuard}
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-FINO-', now + 40),
+              financeId,
+              actorId,
+              `Opening finance edited ${financeId}: ${reason}`.slice(0, 300),
+              JSON.stringify({ financeId, oldAmountPaisa: existing.amount_paisa, newAmountPaisa: amountPaisa, reason }),
+              now,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      }
+      if (overpay.exceeded) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'finance', 'LOAN_OVERPAYMENT_CONFIRMED', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${txUpdGuard}
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-FLOP-', now + 45),
+              financeId,
+              actorId,
+              `Loan overpayment confirmed on edit ${financeId} (+${(overpay.excessPaisa / 100).toFixed(2)})`,
+              JSON.stringify({ financeId, personId, roleType, txType, excessPaisa: overpay.excessPaisa }),
+              now,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      }
+      if (useOverdraft) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'finance', 'CASH_OVERDRAFT_CONFIRMED', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND ${txUpdGuard}
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-FCOD-', now + 50),
+              financeId,
+              actorId,
+              `Owner cash overdraft confirmed on finance edit ${financeId}`,
+              JSON.stringify({ financeId, netCashDelta }),
+              now,
+              ...auth.bindings,
+              financeId,
+              now,
+            ),
+        );
+      }
+    }
+
+    stmts.push(
+      auth.db
+        .prepare(`
+        SELECT ${auth.sql} AS allowed,
+          EXISTS(SELECT 1 FROM owner_finance_persons WHERE person_id=? AND status='Active') AS person_ok,
+          ${personRoleGuard} AS role_ok,
+          EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok
+      `)
+        .bind(...auth.bindings, personId, personId, roleType),
+    );
+
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await auth.db.batch<D1QueryResultLike>(stmts);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+        return {
+          status: auth.isStaff ? 'denied' : 'insufficient-drawer',
+          code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+          message: 'Insufficient cash in active Cash Session drawer.',
+        };
+      }
+      if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+        return { status: 'session-required', message: 'Start Day before editing a Cash finance transaction.' };
+      }
+      throw err;
+    }
+    if (results.some((r) => r?.success !== true)) throw new Error('Finance transaction update unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) {
+      if (gateRow.person_ok === 0) return { status: 'not-found' };
+      if (gateRow.role_ok === 0) return { status: 'invalid', message: 'Finance person does not hold the selected role.' };
+      if (netCashDelta !== 0 && requireCashSession && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before editing a Cash finance transaction.' };
+      }
+      return { status: 'not-found' };
+    }
+    if (lockCheck.overrideUsed && lockCheck.overrideAudit) {
+      await recordLockDateOverrideAudit(scope, { token, ownerSubject, isStaff: false }, {
+        sourceModule: 'finance',
+        referenceId: financeId,
+        override: lockCheck.overrideAudit,
+        nowMs: now,
+      });
+    }
+    return { status: 'updated', financeId };
+  }
+
+  // --- Branch 3: Create Finance Transaction (single-leg backward-compatible + 0046 multi-leg) ---
   const rawPersonId = rec.personId;
   const roleType = rec.roleType;
   const txType = cleanText(rec.type ?? rec.txType, 80);
@@ -3364,13 +4647,15 @@ export async function addOwnerFinanceTransaction(
     txType && Object.hasOwn(FINANCE_TRANSACTION_SPECS, txType)
       ? FINANCE_TRANSACTION_SPECS[txType]
       : null;
-  const amountPaisa = parsePositivePaisa(rec.amount);
-  const date = typeof rec.date === 'string' && DATE_RE.test(rec.date) ? rec.date : dhakaTodayIso();
-  const paymentMethod = spec?.isOpening ? 'Cash' : normalizePaymentMethod(rec.paymentMethod);
-  const bankAccountId =
-    !spec?.isOpening && paymentMethod === 'Bank' ? cleanText(rec.bankAccountId ?? '', 40) : '';
+  const fallbackAmountPaisa =
+    rec.amount !== undefined && rec.amount !== null && String(rec.amount).trim() !== ''
+      ? parsePositivePaisa(rec.amount)
+      : null;
+  const date = typeof rec.date === 'string' && DATE_RE.test(rec.date) ? rec.date : today;
   const reference = cleanText(rec.reference ?? '', 120);
   const notes = cleanText(rec.notes ?? '', 250);
+  const rawOpId = cleanText(rec.operationId ?? '', 64);
+
   if (
     typeof rawPersonId !== 'string' ||
     (!ID_RE.test(rawPersonId) && !isUnifiedPartyId(rawPersonId)) ||
@@ -3378,10 +4663,10 @@ export async function addOwnerFinanceTransaction(
     !FINANCE_ROLES.has(roleType) ||
     !spec ||
     spec.role !== roleType ||
-    amountPaisa === null ||
-    bankAccountId === null ||
     reference === null ||
-    notes === null
+    notes === null ||
+    rawOpId === null ||
+    (rawOpId !== '' && !EXP_OP_RE.test(rawOpId))
   ) {
     return {
       status: 'invalid',
@@ -3389,14 +4674,54 @@ export async function addOwnerFinanceTransaction(
         'Valid personId, matching roleType, canonical transaction type, and positive amount are required.',
     };
   }
-  if (!spec.isOpening && paymentMethod === 'Bank' && !BANK_ID.test(bankAccountId)) {
+
+  const legParsed = parseFinancePaymentLegs(rec, spec, fallbackAmountPaisa);
+  if (!legParsed.ok) {
     return {
-      status: 'invalid',
-      message: 'Valid active bank account is required for Bank finance transaction.',
+      status: legParsed.status,
+      ...(legParsed.code ? { code: legParsed.code } : {}),
+      message: legParsed.message,
     };
   }
-  const auth = await authContext(scope, token);
+  const { legs, amountPaisa, summaryPaymentMethod, summaryBankAccountId } = legParsed.data;
+
+  const auth = await authContext(scope, token, isStaff);
   if (!auth) return { status: 'denied' };
+  const [preGate] = await auth.db.batch<D1QueryResultLike>([
+    auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+  ]);
+  if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+  const has0046 = await hasFinance0046Schema(auth.db);
+
+  // Idempotent replay by operationId (0046)
+  if (rawOpId && has0046) {
+    const prior = await auth.db
+      .prepare(`SELECT finance_id FROM owner_finance_transactions WHERE operation_id=? LIMIT 1`)
+      .bind(rawOpId)
+      .first<{ readonly finance_id?: string }>();
+    if (prior?.finance_id) {
+      return { status: 'replayed', financeId: prior.finance_id };
+    }
+  }
+
+  const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+  const lockCheck = await checkPostingLockDate(
+    auth.db,
+    { isStaff: auth.isStaff, ownerSubject, staffSession: staffSession as never },
+    date,
+    rec,
+  );
+  if (!lockCheck.allowed) {
+    return {
+      status: lockCheck.status === 403 ? 'denied' : 'conflict',
+      code: lockCheck.code,
+      message: lockCheck.message,
+    };
+  }
+  const bdCheck = await checkExpenseStaffBackdate(auth.db, ownerOrAdmin, date, today);
+  if (!bdCheck.ok) return bdCheck.outcome;
+
   let personId = rawPersonId;
   if (isUnifiedPartyId(rawPersonId)) {
     const resolved = await resolvePartyRoleSourceId(auth.db, {
@@ -3408,65 +4733,101 @@ export async function addOwnerFinanceTransaction(
     }
     personId = resolved.sourceId;
   }
+
+  // Loan overpayment confirmation gate (Rule #11B)
+  const overpay = await checkFinanceLoanOverpayment(auth.db, personId, roleType, String(txType), amountPaisa);
+  if (overpay.exceeded && rec.confirmLoanOverpayment !== true) {
+    return {
+      status: 'conflict',
+      code: 'LOAN_OVERPAYMENT_CONFIRM_REQUIRED',
+      excessPaisa: overpay.excessPaisa,
+      message: `Loan repayment exceeds outstanding principal by ${(overpay.excessPaisa / 100).toFixed(2)}.`,
+    };
+  }
+
+  const cashLegs = legs.filter((l) => l.isCash);
+  const bankLegs = legs.filter((l) => !l.isCash);
+  const totalCashPaisa = cashLegs.reduce((s, l) => s + l.amountPaisa, 0);
+  const uniqueBankIds = Array.from(new Set(bankLegs.map((l) => l.bankAccountId)));
+
+  // Active bank account guard (409 ACTIVE_BANK_ACCOUNT_REQUIRED)
+  if (uniqueBankIds.length > 0) {
+    const activeRes = await auth.db
+      .prepare(
+        `SELECT account_id FROM owner_bank_accounts WHERE account_id IN (${uniqueBankIds.map(() => '?').join(',')}) AND status='Active'`,
+      )
+      .bind(...uniqueBankIds)
+      .all<{ readonly account_id: string }>();
+    const activeSet = new Set((activeRes?.results || []).map((r) => r.account_id));
+    for (const bid of uniqueBankIds) {
+      if (!activeSet.has(bid)) {
+        return {
+          status: 'conflict',
+          code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+          message: 'Selected bank account is inactive or missing.',
+        };
+      }
+    }
+  }
+
+  const requireCashSession =
+    !spec.isOpening && totalCashPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+  const hasCashBook =
+    !spec.isOpening && totalCashPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+  const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+
+  let useOverdraft = false;
+  if (!spec.isOpening && totalCashPaisa > 0 && spec.cashDirection === 'out' && hasCashBook && has0044Od) {
+    const drawer = await readOpenCashDrawerPaisa(auth.db);
+    if (drawer && drawer.drawerPaisa < totalCashPaisa) {
+      if (!ownerOrAdmin) {
+        return {
+          status: 'denied',
+          code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
+          message: 'Insufficient cash drawer funds — staff cannot overdraft cash.',
+        };
+      }
+      if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+        return {
+          status: 'conflict',
+          code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED',
+          message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.',
+        };
+      }
+      useOverdraft = true;
+    }
+  }
+
   const now = Date.now();
   const financeId = nextOwnerRecordId('FIN-', now);
-  const actorId = 'google:' + String(ownerSubject || 'owner');
-  const requireCashSession =
-    !spec.isOpening && paymentMethod === 'Cash' ? await isCashSessionRequired(auth.db) : false;
-
+  const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+  const hasAudit = await hasTable(auth.db, 'owner_audit_events');
   const personRoleGuard = `EXISTS(SELECT 1 FROM owner_finance_persons p
     WHERE p.person_id=? AND p.status='Active'
       AND EXISTS(SELECT 1 FROM json_each(p.roles_json) j WHERE j.value=?))`;
-
-  const stmts: D1PreparedStatementLike[] = [];
-  if (spec.isOpening) {
-    stmts.push(
-      auth.db
-        .prepare(`
-        INSERT INTO owner_finance_transactions(
-          finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
-          payment_method, bank_account_id, reference_text, notes_text,
-          status, actor_id, created_at_ms, updated_at_ms
-        )
-        SELECT ?, ?, ?, ?, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?, ?
-        WHERE ${auth.sql} AND ${personRoleGuard}
-        RETURNING finance_id
-      `)
-        .bind(
-          financeId,
-          date,
-          personId,
-          roleType,
-          txType,
-          amountPaisa,
-          reference,
-          notes,
-          actorId,
-          now,
-          now,
-          ...auth.bindings,
-          personId,
-          roleType,
-        ),
-    );
-  } else if (paymentMethod === 'Cash') {
-    const hasCashBook = await hasTable(auth.db, 'owner_cash_book');
-    const debitPaisa = spec.cashDirection === 'out' ? amountPaisa : 0;
-    const creditPaisa = spec.cashDirection === 'in' ? amountPaisa : 0;
-    const sessionCond = requireCashSession
+  const sessionCond =
+    !spec.isOpening && totalCashPaisa > 0 && requireCashSession
       ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
       : '';
+  const bankActiveCond =
+    uniqueBankIds.length > 0
+      ? `AND (SELECT COUNT(*) FROM owner_bank_accounts WHERE account_id IN (${uniqueBankIds.map(() => '?').join(',')}) AND status='Active') = ${uniqueBankIds.length}`
+      : '';
+  const paymentsJson = serializeFinanceLegsJson(legs);
+
+  const stmts: D1PreparedStatementLike[] = [];
+  if (has0046) {
     stmts.push(
       auth.db
         .prepare(`
         INSERT INTO owner_finance_transactions(
           finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
           payment_method, bank_account_id, reference_text, notes_text,
-          status, actor_id, created_at_ms, updated_at_ms
+          status, actor_id, created_at_ms, updated_at_ms,
+          operation_id, payments_json, reversed_at_ms, reversal_reason
         )
-        SELECT ?, ?, ?, ?, ?, ?, 'Cash', '', ?, ?, 'Active', ?, ?, ?
-        WHERE ${auth.sql} AND ${personRoleGuard}
-          ${sessionCond}
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?, ?, ?, 0, ''
+        WHERE ${auth.sql} AND ${personRoleGuard} ${sessionCond} ${bankActiveCond}
         RETURNING finance_id
       `)
         .bind(
@@ -3476,6 +4837,43 @@ export async function addOwnerFinanceTransaction(
           roleType,
           txType,
           amountPaisa,
+          summaryPaymentMethod,
+          summaryBankAccountId,
+          reference,
+          notes,
+          actorId,
+          now,
+          now,
+          rawOpId || null,
+          paymentsJson,
+          ...auth.bindings,
+          personId,
+          roleType,
+          ...uniqueBankIds,
+        ),
+    );
+  } else {
+    stmts.push(
+      auth.db
+        .prepare(`
+        INSERT INTO owner_finance_transactions(
+          finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
+          payment_method, bank_account_id, reference_text, notes_text,
+          status, actor_id, created_at_ms, updated_at_ms
+        )
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, ?
+        WHERE ${auth.sql} AND ${personRoleGuard} ${sessionCond} ${bankActiveCond}
+        RETURNING finance_id
+      `)
+        .bind(
+          financeId,
+          date,
+          personId,
+          roleType,
+          txType,
+          amountPaisa,
+          summaryPaymentMethod,
+          summaryBankAccountId,
           reference,
           notes,
           actorId,
@@ -3484,10 +4882,46 @@ export async function addOwnerFinanceTransaction(
           ...auth.bindings,
           personId,
           roleType,
+          ...uniqueBankIds,
         ),
     );
-    if (hasCashBook) {
-      const cashEntryId = nextOwnerRecordId('CSH-', now);
+  }
+
+  let cashEntryId = '';
+  if (!spec.isOpening && totalCashPaisa > 0 && hasCashBook) {
+    cashEntryId = nextOwnerRecordId('CSH-', now);
+    const debitPaisa = spec.cashDirection === 'out' ? totalCashPaisa : 0;
+    const creditPaisa = spec.cashDirection === 'in' ? totalCashPaisa : 0;
+    if (has0044Od) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Finance', ?, ?, ?, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=?)
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+          .bind(
+            cashEntryId,
+            date,
+            financeId,
+            debitPaisa,
+            creditPaisa,
+            txType,
+            notes,
+            actorId,
+            now,
+            useOverdraft ? 1 : 0,
+            ...auth.bindings,
+            financeId,
+          ),
+      );
+    } else {
       stmts.push(
         auth.db
           .prepare(`
@@ -3516,75 +4950,137 @@ export async function addOwnerFinanceTransaction(
           ),
       );
     }
-  } else {
-    const debitPaisa = spec.cashDirection === 'out' ? amountPaisa : 0;
-    const creditPaisa = spec.cashDirection === 'in' ? amountPaisa : 0;
-    const balDelta = creditPaisa - debitPaisa;
-    const bankEntryId = nextOwnerRecordId('BKE-', now);
+  }
+
+  const bankEntryByAccount = new Map<string, string>();
+  if (!spec.isOpening && bankLegs.length > 0) {
+    const bankSums = new Map<string, number>();
+    for (const l of bankLegs) {
+      bankSums.set(l.bankAccountId, (bankSums.get(l.bankAccountId) || 0) + l.amountPaisa);
+    }
+    let bStep = 0;
+    for (const [bankId, bankPaisa] of bankSums.entries()) {
+      const debitPaisa = spec.cashDirection === 'out' ? bankPaisa : 0;
+      const creditPaisa = spec.cashDirection === 'in' ? bankPaisa : 0;
+      const balDelta = creditPaisa - debitPaisa;
+      const bankEntryId = nextOwnerRecordId('BKE-', now + bStep);
+      bankEntryByAccount.set(bankId, bankEntryId);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Finance', ?, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=?)
+        `)
+          .bind(
+            bankEntryId,
+            bankId,
+            date,
+            debitPaisa,
+            creditPaisa,
+            financeId,
+            txType,
+            notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            financeId,
+          ),
+        auth.db
+          .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND status='Active' AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+          .bind(balDelta, bankId, ...auth.bindings, bankEntryId),
+      );
+      bStep += 1;
+    }
+  }
+
+  if (has0046 && !spec.isOpening && legs.length > 0) {
+    for (let i = 0; i < legs.length; i += 1) {
+      const leg = legs[i];
+      const paymentId = nextOwnerRecordId('FPAY-', now + i + 20);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_finance_payments(
+            payment_id, finance_id, operation_id, payment_date, method, bank_account_id,
+            amount_paisa, cash_entry_id, bank_entry_id, notes_text, status, actor_id, created_at_ms, reversed_at_ms
+          )
+          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, 0
+          WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=?)
+        `)
+          .bind(
+            paymentId,
+            financeId,
+            i === 0 ? (rawOpId || null) : null,
+            date,
+            leg.method,
+            leg.bankAccountId,
+            leg.amountPaisa,
+            leg.isCash ? cashEntryId : '',
+            leg.isCash ? '' : (bankEntryByAccount.get(leg.bankAccountId) || ''),
+            notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            financeId,
+          ),
+      );
+    }
+  }
+
+  if (hasAudit && overpay.exceeded) {
     stmts.push(
       auth.db
         .prepare(`
-        INSERT INTO owner_finance_transactions(
-          finance_id, tx_date, person_id, role_type, tx_type, amount_paisa,
-          payment_method, bank_account_id, reference_text, notes_text,
-          status, actor_id, created_at_ms, updated_at_ms
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
         )
-        SELECT ?, ?, ?, ?, ?, ?, 'Bank', ?, ?, ?, 'Active', ?, ?, ?
-        WHERE ${auth.sql} AND ${personRoleGuard}
-          AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active')
-        RETURNING finance_id
-      `)
-        .bind(
-          financeId,
-          date,
-          personId,
-          roleType,
-          txType,
-          amountPaisa,
-          bankAccountId,
-          reference,
-          notes,
-          actorId,
-          now,
-          now,
-          ...auth.bindings,
-          personId,
-          roleType,
-          bankAccountId,
-        ),
-      auth.db
-        .prepare(`
-        INSERT INTO owner_bank_book(
-          entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
-          reference_text, description_text, notes_text, actor_id, created_at_ms
-        )
-        SELECT ?, ?, ?, 'Finance', ?, ?, ?, ?, ?, ?, ?
+        SELECT ?, 'finance', 'LOAN_OVERPAYMENT_CONFIRMED', ?, ?, ?, ?, ?
         WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=?)
       `)
         .bind(
-          bankEntryId,
-          bankAccountId,
-          date,
-          debitPaisa,
-          creditPaisa,
+          nextOwnerRecordId('AUD-FLOP-', now + 45),
           financeId,
-          txType,
-          notes,
           actorId,
+          `Loan overpayment confirmed on ${financeId} (+${(overpay.excessPaisa / 100).toFixed(2)})`,
+          JSON.stringify({ financeId, personId, roleType, txType, excessPaisa: overpay.excessPaisa }),
           now,
           ...auth.bindings,
           financeId,
         ),
-      auth.db
-        .prepare(`
-        UPDATE owner_bank_accounts
-        SET current_balance_paisa = current_balance_paisa + ?
-        WHERE account_id=? AND status='Active' AND ${auth.sql}
-          AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-      `)
-        .bind(balDelta, bankAccountId, ...auth.bindings, bankEntryId),
     );
   }
+  if (hasAudit && useOverdraft) {
+    stmts.push(
+      auth.db
+        .prepare(`
+        INSERT INTO owner_audit_events(
+          event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+        )
+        SELECT ?, 'finance', 'CASH_OVERDRAFT_CONFIRMED', ?, ?, ?, ?, ?
+        WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_finance_transactions WHERE finance_id=?)
+      `)
+        .bind(
+          nextOwnerRecordId('AUD-FCOD-', now + 50),
+          financeId,
+          actorId,
+          `Owner cash overdraft confirmed on finance ${financeId}`,
+          JSON.stringify({ financeId, totalCashPaisa }),
+          now,
+          ...auth.bindings,
+          financeId,
+        ),
+    );
+  }
+
   stmts.push(
     auth.db
       .prepare(`
@@ -3594,7 +5090,7 @@ export async function addOwnerFinanceTransaction(
         EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok,
         EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Active') AS bank_ok
     `)
-      .bind(...auth.bindings, personId, personId, roleType, bankAccountId),
+      .bind(...auth.bindings, personId, personId, roleType, summaryBankAccountId),
   );
 
   let results: readonly D1QueryResultLike[];
@@ -3604,7 +5100,8 @@ export async function addOwnerFinanceTransaction(
     const msg = err instanceof Error ? err.message : String(err ?? '');
     if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
       return {
-        status: 'insufficient-drawer',
+        status: auth.isStaff ? 'denied' : 'insufficient-drawer',
+        code: 'OWNER_CASH_INSUFFICIENT_DRAWER',
         message: 'Insufficient cash in active Cash Session drawer.',
       };
     }
@@ -3613,6 +5110,13 @@ export async function addOwnerFinanceTransaction(
         status: 'session-required',
         message: 'Start Day before recording a Cash finance transaction.',
       };
+    }
+    if (/UNIQUE constraint failed: owner_finance_transactions\.operation_id/i.test(msg) && rawOpId) {
+      const prior = await auth.db
+        .prepare(`SELECT finance_id FROM owner_finance_transactions WHERE operation_id=? LIMIT 1`)
+        .bind(rawOpId)
+        .first<{ readonly finance_id?: string }>();
+      if (prior?.finance_id) return { status: 'replayed', financeId: prior.finance_id };
     }
     throw err;
   }
@@ -3626,16 +5130,28 @@ export async function addOwnerFinanceTransaction(
     if (gateRow.role_ok === 0) {
       return { status: 'invalid', message: 'Finance person does not hold the selected role.' };
     }
-    if (!spec.isOpening && paymentMethod === 'Cash' && requireCashSession && gateRow.session_ok === 0) {
+    if (!spec.isOpening && totalCashPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
       return {
         status: 'session-required',
         message: 'Start Day before recording a Cash finance transaction.',
       };
     }
-    if (!spec.isOpening && paymentMethod === 'Bank' && gateRow.bank_ok === 0) {
-      return { status: 'conflict', message: 'Selected bank account is inactive or missing.' };
+    if (!spec.isOpening && uniqueBankIds.length > 0 && gateRow.bank_ok === 0) {
+      return {
+        status: 'conflict',
+        code: 'ACTIVE_BANK_ACCOUNT_REQUIRED',
+        message: 'Selected bank account is inactive or missing.',
+      };
     }
     return { status: 'not-found' };
+  }
+  if (lockCheck.overrideUsed && lockCheck.overrideAudit) {
+    await recordLockDateOverrideAudit(scope, { token, ownerSubject, isStaff: false }, {
+      sourceModule: 'finance',
+      referenceId: financeId,
+      override: lockCheck.overrideAudit,
+      nowMs: now,
+    });
   }
   return { status: 'created', financeId };
 }
@@ -3710,7 +5226,10 @@ export async function readOwnerFinanceLedger(
       : '';
   const queryLike = rawQuery ? escapeLike(rawQuery) : null;
 
-  const whereParts: string[] = [`t.status = 'Active'`];
+  const includeCancelled = filters?.includeCancelled === true || filters?.includeVoided === true;
+  const has0046 = await hasFinance0046Schema(db);
+
+  const whereParts: string[] = includeCancelled ? ['1=1'] : [`t.status = 'Active'`];
   const binds: unknown[] = [];
   if (personFilter) {
     whereParts.push('t.person_id = ?');
@@ -3740,9 +5259,12 @@ export async function readOwnerFinanceLedger(
     binds.push(queryLike, queryLike, queryLike, queryLike, queryLike, queryLike);
   }
 
+  const extra0046Cols = has0046
+    ? ', t.status, t.operation_id, t.payments_json, t.reversed_at_ms, t.reversal_reason'
+    : ', t.status';
   const listSql = `
     SELECT t.sequence, t.finance_id, t.tx_date, t.person_id, p.person_name, t.role_type, t.tx_type,
-           t.amount_paisa, t.payment_method, t.bank_account_id, t.reference_text, t.notes_text
+           t.amount_paisa, t.payment_method, t.bank_account_id, t.reference_text, t.notes_text${extra0046Cols}
     FROM owner_finance_transactions t
     LEFT JOIN owner_finance_persons p ON p.person_id=t.person_id
     WHERE ${whereParts.join(' AND ')}
@@ -3782,6 +5304,39 @@ export async function readOwnerFinanceLedger(
   const hasMore = rawRows.length > 1000;
   const windowedDesc = rawRows.slice(0, 1000);
   const chronological = windowedDesc.slice().reverse();
+
+  // Load 0046 child payment legs for returned rows in batches of 90 to respect SQLite bind limits
+  const paymentsByFinanceId = new Map<string, OwnerFinancePaymentLegView[]>();
+  if (has0046 && windowedDesc.length > 0) {
+    const finIds = Array.from(new Set(windowedDesc.map((r) => r.finance_id).filter(Boolean)));
+    for (let i = 0; i < finIds.length; i += 90) {
+      const chunk = finIds.slice(i, i + 90);
+      const payRes = await db
+        .prepare(
+          `SELECT payment_id, finance_id, operation_id, payment_date, method, bank_account_id,
+                  amount_paisa, cash_entry_id, bank_entry_id, status
+           FROM owner_finance_payments
+           WHERE finance_id IN (${chunk.map(() => '?').join(',')})
+           ORDER BY sequence ASC`,
+        )
+        .bind(...chunk)
+        .all<FinancePaymentDbRow>();
+      for (const p of payRes?.results || []) {
+        const list = paymentsByFinanceId.get(p.finance_id) || [];
+        list.push({
+          paymentId: p.payment_id,
+          method: p.method,
+          bankAccountId: p.bank_account_id || '',
+          amount: Number(p.amount_paisa || 0) / 100,
+          amountPaisa: Number(p.amount_paisa || 0),
+          status: p.status === 'Reversed' ? 'Reversed' : 'Active',
+          ...(p.cash_entry_id ? { cashEntryId: p.cash_entry_id } : {}),
+          ...(p.bank_entry_id ? { bankEntryId: p.bank_entry_id } : {}),
+        });
+        paymentsByFinanceId.set(p.finance_id, list);
+      }
+    }
+  }
 
   // Compute exact pre-window running balances per (person, role) before oldest windowed row.
   const runningByPerson = new Map<string, Record<FinanceRole, number>>();
@@ -3825,8 +5380,9 @@ export async function readOwnerFinanceLedger(
       const spec = Object.hasOwn(FINANCE_TRANSACTION_SPECS, r.tx_type)
         ? FINANCE_TRANSACTION_SPECS[r.tx_type]
         : null;
+      const isCancelled = r.status === 'Cancelled';
       const effect = spec ? spec.balanceEffect : 1;
-      const signedPaisa = effect * r.amount_paisa;
+      const signedPaisa = isCancelled ? 0 : effect * r.amount_paisa;
       let pb = runningByPerson.get(r.person_id);
       if (!pb) {
         pb = { Owner: 0, Lender: 0, Borrower: 0 };
@@ -3834,12 +5390,28 @@ export async function readOwnerFinanceLedger(
       }
       let balancePaisa = 0;
       if (r.role_type === 'Owner' || r.role_type === 'Lender' || r.role_type === 'Borrower') {
-        pb[r.role_type] += signedPaisa;
+        if (!isCancelled) pb[r.role_type] += signedPaisa;
         balancePaisa = pb[r.role_type];
       }
       const amount = r.amount_paisa / 100;
       const personName = r.person_name || r.person_id;
       const ref = r.reference_text || '';
+      const rawLegs = paymentsByFinanceId.get(r.finance_id);
+      const activeOrLatestLegs: readonly OwnerFinancePaymentLegView[] = rawLegs
+        ? isCancelled
+          ? rawLegs
+          : rawLegs.filter((l) => l.status === 'Active')
+        : !spec?.isOpening && r.amount_paisa > 0
+          ? [
+              {
+                method: r.payment_method || 'Cash',
+                bankAccountId: r.payment_method === 'Bank' ? (r.bank_account_id || '') : '',
+                amount,
+                amountPaisa: r.amount_paisa,
+                status: isCancelled ? 'Reversed' : 'Active',
+              },
+            ]
+          : [];
       return {
         financeId: r.finance_id,
         date: r.tx_date,
@@ -3854,14 +5426,23 @@ export async function readOwnerFinanceLedger(
         accountLabel: spec ? spec.accountLabel : r.role_type,
         amount,
         signedAmount: signedPaisa / 100,
-        debit: spec && spec.cashDirection === 'out' ? amount : 0,
-        credit: spec && spec.cashDirection === 'in' ? amount : 0,
+        debit: !isCancelled && spec && spec.cashDirection === 'out' ? amount : 0,
+        credit: !isCancelled && spec && spec.cashDirection === 'in' ? amount : 0,
         balance: balancePaisa / 100,
         paymentMethod: r.payment_method,
         bankAccountId: r.bank_account_id,
+        payments: activeOrLatestLegs,
         reference: ref,
         referenceNo: ref,
         notes: r.notes_text || '',
+        status: isCancelled ? 'Cancelled' : 'Active',
+        ...(has0046
+          ? {
+              reversedAtMs: Number(r.reversed_at_ms || 0),
+              reversalReason: r.reversal_reason || '',
+              operationId: r.operation_id || '',
+            }
+          : {}),
         createdBy: '',
         isBackdated: false,
         backdatedDays: 0,

@@ -21,10 +21,14 @@ export interface BalanceSheetReportResult {
     readonly bank: number;
     readonly mobileBanking: number;
     readonly inventory: number;
+    readonly loanReceivable?: number;
+    readonly overpaidLoanReceivable?: number;
+    readonly ownerDrawingAdvance?: number;
     readonly total: number;
   };
   readonly liabilities: {
     readonly outstandingLoan: number;
+    readonly overpaidLoanPayable?: number;
     readonly expensePayable?: number;
     readonly total: number;
   };
@@ -91,6 +95,10 @@ const roundMoney = (value: number): number =>
 function requireFinanceSummary(snapshot: SourceRow): {
   readonly ownerCapital: number;
   readonly outstandingLoan: number;
+  readonly borrowerReceivable: number;
+  readonly lenderCredit: number;
+  readonly ownerAdvance: number;
+  readonly borrowerCredit: number;
 } {
   const summary = field(snapshot, 'financeSummary');
   if (
@@ -114,7 +122,22 @@ function requireFinanceSummary(snapshot: SourceRow): {
       'Unreconciled Finance summary: gross Owner/Lender balances must be nonnegative',
     );
   }
-  return { ownerCapital, outstandingLoan };
+  const optNonNeg = (key: string): number => {
+    const val = field(summary, key);
+    if (val === undefined || val === null) return 0;
+    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+      throw new TypeError('Trusted Finance summary requires nonnegative finite ' + key);
+    }
+    return roundMoney(val);
+  };
+  return {
+    ownerCapital,
+    outstandingLoan,
+    borrowerReceivable: optNonNeg('borrowerReceivable'),
+    lenderCredit: optNonNeg('lenderCredit'),
+    ownerAdvance: optNonNeg('ownerAdvance'),
+    borrowerCredit: optNonNeg('borrowerCredit'),
+  };
 }
 
 /**
@@ -132,7 +155,14 @@ export function projectBalanceSheetReport(
   const cashRows = validatedRows(snapshot, 'activeCashRows');
   const bankAccounts = validatedRows(snapshot, 'bankAccounts');
   const stockLots = validatedRows(snapshot, 'stockLots');
-  const { ownerCapital, outstandingLoan } = requireFinanceSummary(snapshot);
+  const {
+    ownerCapital,
+    outstandingLoan,
+    borrowerReceivable,
+    lenderCredit,
+    ownerAdvance,
+    borrowerCredit,
+  } = requireFinanceSummary(snapshot);
 
   let cashUnrounded = 0;
   for (const row of cashRows) {
@@ -177,21 +207,45 @@ export function projectBalanceSheetReport(
       sourceNumber(field(lot, 'Remaining Quantity'), 'remaining quantity') *
       sourceNumber(field(lot, 'Purchase Price'), 'lot purchase price');
   }
-  const totalAssets = cash + bank + mobileBanking + inventory;
+  const baseAssets = cash + bank + mobileBanking + inventory;
   const hasExpensePayable = Object.hasOwn(snapshot, 'expensePayable');
+  const allowWave3FinanceReclass =
+    hasExpensePayable || field(snapshot, 'includeWave3FinanceReclass') === true;
+  const effBorrowerReceivable = allowWave3FinanceReclass ? borrowerReceivable : 0;
+  const effLenderCredit = allowWave3FinanceReclass ? lenderCredit : 0;
+  const effOwnerAdvance = allowWave3FinanceReclass ? ownerAdvance : 0;
+  const effBorrowerCredit = allowWave3FinanceReclass ? borrowerCredit : 0;
+  const hasWave3AssetReclass =
+    effBorrowerReceivable > 0 || effLenderCredit > 0 || effOwnerAdvance > 0;
+  const totalAssets = hasWave3AssetReclass
+    ? roundMoney(baseAssets + effBorrowerReceivable + effLenderCredit + effOwnerAdvance)
+    : baseAssets;
   const expensePayable = hasExpensePayable
     ? roundMoney(Math.max(0, sourceNumber(field(snapshot, 'expensePayable'), 'expense payable')))
     : 0;
+  const hasOverpaidLoanPayable = effBorrowerCredit > 0;
+  const liabilitiesTotal =
+    hasExpensePayable || hasOverpaidLoanPayable
+      ? roundMoney(outstandingLoan + effBorrowerCredit + expensePayable)
+      : outstandingLoan;
   return {
     asOf: defaultTo,
-    assets: { cash, bank, mobileBanking, inventory, total: totalAssets },
-    liabilities: hasExpensePayable
-      ? {
-          outstandingLoan,
-          expensePayable,
-          total: roundMoney(outstandingLoan + expensePayable),
-        }
-      : { outstandingLoan, total: outstandingLoan },
+    assets: {
+      cash,
+      bank,
+      mobileBanking,
+      inventory,
+      ...(effBorrowerReceivable > 0 ? { loanReceivable: effBorrowerReceivable } : {}),
+      ...(effLenderCredit > 0 ? { overpaidLoanReceivable: effLenderCredit } : {}),
+      ...(effOwnerAdvance > 0 ? { ownerDrawingAdvance: effOwnerAdvance } : {}),
+      total: totalAssets,
+    },
+    liabilities: {
+      outstandingLoan,
+      ...(hasOverpaidLoanPayable ? { overpaidLoanPayable: effBorrowerCredit } : {}),
+      ...(hasExpensePayable ? { expensePayable } : {}),
+      total: liabilitiesTotal,
+    },
     equity: { ownerCapital, total: ownerCapital },
   };
 }

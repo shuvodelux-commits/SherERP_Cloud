@@ -202,6 +202,7 @@ export async function loadOwnerOperationalSnapshot(
     hasExpenses,
     hasFinancePersons,
     hasFinanceTx,
+    hasFinancePayments,
     hasCustomers,
     hasCustomerLedger,
     hasCustomerOpenings,
@@ -239,6 +240,7 @@ export async function loadOwnerOperationalSnapshot(
     hasTable(db, 'owner_expenses'),
     hasTable(db, 'owner_finance_persons'),
     hasTable(db, 'owner_finance_transactions'),
+    hasTable(db, 'owner_finance_payments'),
     hasTable(db, 'owner_customer_master'),
     hasTable(db, 'owner_customer_ledger'),
     hasTable(db, 'owner_customer_openings'),
@@ -284,6 +286,7 @@ export async function loadOwnerOperationalSnapshot(
     expenseRows,
     financePersonRows,
     financeTxRows,
+    financePaymentRows,
     customerRows,
     customerLedgerDbRows,
     purchaseReturnDbRows,
@@ -453,6 +456,13 @@ export async function loadOwnerOperationalSnapshot(
                             notes_text, status, actor_id, created_at_ms
                      FROM owner_finance_transactions ORDER BY sequence DESC LIMIT 2000`,
         ).then((r) => r.reverse())
+      : [],
+    hasFinancePayments
+      ? safeAll(
+          db,
+          `SELECT finance_id, method, amount_paisa
+                     FROM owner_finance_payments WHERE status = 'Active' ORDER BY sequence ASC LIMIT 5000`,
+        )
       : [],
     hasCustomers
       ? safeAll(
@@ -1338,6 +1348,13 @@ export async function loadOwnerOperationalSnapshot(
     ...cashBankTransfersMapped,
   ];
 
+  const cancelledFinanceIds = new Set<string>(
+    financeTxRows
+      .filter((r) => r.status === 'Cancelled' && r.finance_id)
+      .map((r) => String(r.finance_id)),
+  );
+  const FINANCE_BANK_ENTRY_TYPES = new Set(['Finance', 'Finance Edit', 'Finance Reversal']);
+
   const bankRows: Record<string, unknown>[] = bankBookRows.map((r) => {
     let ref = String(r.reference_text || '');
     const entryIdStr = String(r.entry_id || '');
@@ -1359,6 +1376,10 @@ export async function loadOwnerOperationalSnapshot(
       ref = 'BTR-' + entryIdStr.slice(7);
     }
     const accId = String(r.bank_account_id || '');
+    const isVoidedFinanceBankRow =
+      FINANCE_BANK_ENTRY_TYPES.has(String(r.entry_type || '')) &&
+      ref !== '' &&
+      cancelledFinanceIds.has(ref);
     return {
       'Entry ID': r.entry_id,
       'Bank Account ID': accId,
@@ -1372,7 +1393,7 @@ export async function loadOwnerOperationalSnapshot(
       Debit: toMoney(r.debit_paisa),
       Credit: toMoney(r.credit_paisa),
       'Reversal Of': r.reversal_of || '',
-      Status: r.is_reversed === 1 ? 'Reversed' : 'Active',
+      Status: r.is_reversed === 1 || isVoidedFinanceBankRow ? 'Reversed' : 'Active',
       'Created By': r.actor_id || '',
     };
   });
@@ -1414,23 +1435,68 @@ export async function loadOwnerOperationalSnapshot(
       pb[roleType] += signed;
     }
   }
-  const daybookFinanceTransactions: Record<string, unknown>[] = financeTxRows.map((r) => {
+  const financeLegsByTxId = new Map<string, { cashPaisa: number; bankPaisa: number }>();
+  for (const leg of financePaymentRows) {
+    const fid = String(leg.finance_id || '');
+    if (!fid) continue;
+    let bucket = financeLegsByTxId.get(fid);
+    if (!bucket) {
+      bucket = { cashPaisa: 0, bankPaisa: 0 };
+      financeLegsByTxId.set(fid, bucket);
+    }
+    const amt = Number(leg.amount_paisa || 0);
+    if (String(leg.method || '').trim().toLowerCase() === 'cash') {
+      bucket.cashPaisa += amt;
+    } else {
+      bucket.bankPaisa += amt;
+    }
+  }
+  const daybookFinanceTransactions: Record<string, unknown>[] = [];
+  for (const r of financeTxRows) {
     const isDel = r.status === 'Cancelled';
     const pid = String(r.person_id || '');
-    return {
-      'Finance ID': r.finance_id,
+    const fid = String(r.finance_id || '');
+    const baseRow = {
       Date: r.tx_date,
       'Created At': isoStampFromMs(r.created_at_ms),
       'Transaction Type': r.tx_type,
       Person: personNameById.get(pid) || pid,
-      'Payment Method': r.payment_method || 'Cash',
-      Amount: toMoney(r.amount_paisa),
       Notes: r.notes_text || '',
       'Reference No': r.reference_text || '',
       'Created By': r.actor_id || '',
       'Is Deleted': isDel,
     };
-  });
+    const legs = !isDel ? financeLegsByTxId.get(fid) : undefined;
+    if (legs && legs.cashPaisa > 0 && legs.bankPaisa > 0) {
+      // Primary row retains exact Finance ID so Daybook bank-dedup suppresses all BKE rows referencing fid
+      daybookFinanceTransactions.push({
+        'Finance ID': fid,
+        ...baseRow,
+        'Payment Method': 'Bank',
+        Amount: toMoney(legs.bankPaisa),
+      });
+      daybookFinanceTransactions.push({
+        'Finance ID': `${fid}-CASH`,
+        ...baseRow,
+        'Payment Method': 'Cash',
+        Amount: toMoney(legs.cashPaisa),
+      });
+    } else if (legs && (legs.cashPaisa > 0 || legs.bankPaisa > 0)) {
+      daybookFinanceTransactions.push({
+        'Finance ID': fid,
+        ...baseRow,
+        'Payment Method': legs.bankPaisa > 0 ? 'Bank' : 'Cash',
+        Amount: toMoney(legs.bankPaisa > 0 ? legs.bankPaisa : legs.cashPaisa),
+      });
+    } else {
+      daybookFinanceTransactions.push({
+        'Finance ID': fid,
+        ...baseRow,
+        'Payment Method': r.payment_method || 'Cash',
+        Amount: toMoney(r.amount_paisa),
+      });
+    }
+  }
 
   let ownerCapitalPaisa = 0;
   let ownerAdvancePaisa = 0;
