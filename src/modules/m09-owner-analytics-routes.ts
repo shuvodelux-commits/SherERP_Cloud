@@ -18,6 +18,7 @@ import { projectProfitReport } from './profit-report-read.ts';
 import { projectBalanceSheetReport } from './balance-sheet-report-read.ts';
 import { loadOwnerOperationalSnapshot } from '../db/m03-owner-analytics-snapshot.ts';
 import { resolveEffectiveShopFeatureAccess } from '../db/m14-tenant-portal.ts';
+import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
 
 interface OperationalSnapshotLike {
   readonly dashboardStats?: unknown;
@@ -128,6 +129,8 @@ export function registerOwnerAnalyticsRoutes(
     }
   });
 
+  const FINANCE_BANK_ENTRY_TYPES = new Set(['Finance', 'Finance Edit', 'Finance Reversal']);
+
   app.post('/api/owner/daybook/transactions', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
@@ -138,7 +141,30 @@ export function registerOwnerAnalyticsRoutes(
     if (!filters) return c.json({ success: false, message: 'Invalid Day Book filters.' }, 400);
     try {
       const snap = (await loadOwnerOperationalSnapshot(ctx.scope.shopDb)) as OperationalSnapshotLike;
-      return c.json({ success: true, data: projectDayBookCompleteSnapshot(snap.daybookSnapshot as object, filters, true) });
+      const isStaff = ctx.isStaff === true;
+      const canViewFinance = !isStaff || hasStaffModulePermission(ctx.staffSession, 'finance', 'view');
+      const isAdminActor = !isStaff || ctx.staffSession?.role === 'Administrator';
+      let daybookSnap = snap.daybookSnapshot as Record<string, unknown>;
+      if (!canViewFinance && daybookSnap && typeof daybookSnap === 'object') {
+        const rawBankEntries = Array.isArray(daybookSnap.bankEntries)
+          ? (daybookSnap.bankEntries as readonly Record<string, unknown>[])
+          : [];
+        const rawCashRows = Array.isArray(daybookSnap.cashBookRows)
+          ? (daybookSnap.cashBookRows as readonly Record<string, unknown>[])
+          : [];
+        daybookSnap = {
+          ...daybookSnap,
+          financeTransactions: [],
+          bankEntries: rawBankEntries.filter(
+            (b) => !FINANCE_BANK_ENTRY_TYPES.has(String(b?.Type ?? '')),
+          ),
+          cashBookRows: rawCashRows,
+        };
+      }
+      return c.json({
+        success: true,
+        data: projectDayBookCompleteSnapshot(daybookSnap, filters, isAdminActor),
+      });
     } catch {
       return unavailable(c, 'Day Book transactions unavailable.');
     }

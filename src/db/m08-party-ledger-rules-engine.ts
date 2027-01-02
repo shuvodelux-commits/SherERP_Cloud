@@ -204,6 +204,9 @@ export interface StatementLedgerEntryInput {
   readonly notes?: string;
   readonly status?: string;
   readonly internalOnly?: boolean;
+  readonly settlementId?: string;
+  readonly paymentId?: string;
+  readonly expenseId?: string;
 }
 
 function cleanText(value: unknown, maxLen: number): string | null {
@@ -626,6 +629,8 @@ export function buildCleanPartyStatement({
 
   let broughtForwardPaisa = Math.round(Number(openingBalancePaisa || 0));
   let running = broughtForwardPaisa;
+  let periodDebitPaisa = 0;
+  let periodCreditPaisa = 0;
   const rows: Array<{
     readonly entryId: string;
     readonly date: string;
@@ -642,6 +647,9 @@ export function buildCleanPartyStatement({
     readonly notes: string;
     readonly status: string;
     readonly runningBalancePaisa: number;
+    readonly settlementId?: string;
+    readonly paymentId?: string;
+    readonly expenseId?: string;
   }> = [];
 
   for (const e of sorted) {
@@ -669,6 +677,8 @@ export function buildCleanPartyStatement({
       continue;
     }
 
+    periodDebitPaisa += debit;
+    periodCreditPaisa += credit;
     running += debit - credit;
     const paidCashOrBank =
       typeof e.paidCashOrBankPaisa === 'number'
@@ -691,6 +701,9 @@ export function buildCleanPartyStatement({
       notes: e.notes || '',
       status: e.status || 'Active',
       runningBalancePaisa: running,
+      ...(e.settlementId ? { settlementId: e.settlementId } : {}),
+      ...(e.paymentId ? { paymentId: e.paymentId } : {}),
+      ...(e.expenseId ? { expenseId: e.expenseId } : {}),
     });
   }
 
@@ -702,6 +715,8 @@ export function buildCleanPartyStatement({
     fromDate: effectiveFrom,
     toDate: effectiveTo,
     broughtForwardPaisa,
+    periodDebitPaisa,
+    periodCreditPaisa,
     closingBalancePaisa: running,
     hiddenVoidedCount,
     rows,
@@ -957,6 +972,8 @@ export async function readOwnerPartyCombinedLedger(
     todayIso = dhakaTodayIso(),
     customerCleanView = true,
     includeVoided = false,
+    includeCancelled = false,
+    allowFinanceRoles = true,
   }: {
     readonly roles?: readonly string[] | null;
     readonly fromDate?: string;
@@ -965,6 +982,8 @@ export async function readOwnerPartyCombinedLedger(
     readonly todayIso?: string;
     readonly customerCleanView?: boolean;
     readonly includeVoided?: boolean;
+    readonly includeCancelled?: boolean;
+    readonly allowFinanceRoles?: boolean;
   } = {},
 ) {
   if (!db || typeof partyId !== 'string' || !PARTY_ID_RE.test(partyId)) {
@@ -973,41 +992,95 @@ export async function readOwnerPartyCombinedLedger(
   const party = await readOwnerPartyDetail(db, partyId);
   if (!party) return null;
 
-  const summary = computePartyCombinedBalance(party.roleBalances, roles);
+  const FINANCE_ROLE_SET = new Set<string>(['Owner', 'Lender', 'Borrower']);
+  const visiblePartyRoles = allowFinanceRoles
+    ? party.roles
+    : party.roles.filter((r) => !FINANCE_ROLE_SET.has(r));
+  const visibleRoleBalances = allowFinanceRoles
+    ? party.roleBalances
+    : party.roleBalances.filter((rb) => !FINANCE_ROLE_SET.has(rb.role));
+  const requestedRoles = Array.isArray(roles)
+    ? roles.filter((r) => allowFinanceRoles || !FINANCE_ROLE_SET.has(r))
+    : null;
+
+  const effectiveIncludeVoided = Boolean(includeVoided || includeCancelled);
+  const effectiveCleanView = effectiveIncludeVoided ? false : customerCleanView;
+
+  const summary = computePartyCombinedBalance(visibleRoleBalances, requestedRoles);
   const combinedEntries: StatementLedgerEntryInput[] = [];
   let combinedOpeningPaisa = 0;
 
   const hasCusLedger = await hasTable(db, 'owner_customer_ledger');
-  for (const role of summary.selectedRoles) {
+  const hasFinanceTx = await hasTable(db, 'owner_finance_transactions');
+  const hasExp = await hasTable(db, 'owner_expenses');
+  const hasExpItems = hasExp && (await hasTable(db, 'owner_expense_items'));
+  const hasExpPayments = hasExp && (await hasTable(db, 'owner_expense_payments'));
+
+  const roleLedgers: Partial<
+    Record<
+      PartyRoleName,
+      {
+        readonly role: PartyRoleName;
+        readonly openingBalancePaisa: number;
+        readonly periodDebitPaisa: number;
+        readonly periodCreditPaisa: number;
+        readonly closingBalancePaisa: number;
+        readonly entries: ReturnType<typeof buildCleanPartyStatement>['rows'];
+      }
+    >
+  > = {};
+
+  const selectedRoleSet = new Set<string>(summary.selectedRoles);
+  const rolesForRoleLedgers: PartyRoleName[] =
+    requestedRoles && requestedRoles.length > 0
+      ? [...summary.selectedRoles]
+      : (visiblePartyRoles.filter((r): r is PartyRoleName => ROLE_SET.has(r)));
+
+  for (const role of rolesForRoleLedgers) {
+    const includeInCombinedSummary = selectedRoleSet.has(role);
     const isReceivablePositiveRole = role === 'Customer' || role === 'Borrower';
     const roleLedger = await readOwnerPartyRoleLedger(db, partyId, role);
     if (!roleLedger) continue;
 
     // Sign convention for combined running balance:
-    // + = Receivable (They owe us), - = Payable (We owe them)
+    // + = Receivable (They owe us), - = Payable/Equity (We owe them)
     const sign = isReceivablePositiveRole ? 1 : -1;
-    combinedOpeningPaisa += sign * Number(roleLedger.openingBalancePaisa || 0);
+    const roleOpeningSigned = sign * Number(roleLedger.openingBalancePaisa || 0);
+    if (includeInCombinedSummary) {
+      combinedOpeningPaisa += roleOpeningSigned;
+    }
+
+    const perRoleEntries: StatementLedgerEntryInput[] = [];
+    // Owner, Lender, and Payee entries from readOwnerPartyRoleLedger already use
+    // credit = +payable/equity and debit = +payment/withdrawal; Customer already uses
+    // debit = +receivable and credit = +payment; Supplier, Vendor, and Borrower swap.
+    const shouldSwapDebitCredit = role === 'Supplier' || role === 'Vendor' || role === 'Borrower';
 
     for (const e of roleLedger.entries) {
       if (e.kind === 'Note') continue;
       const d = Number(e.debitPaisa || 0);
       const c = Number(e.creditPaisa || 0);
-      combinedEntries.push({
+      const mapped: StatementLedgerEntryInput = {
         entryId: e.entryId,
         date: e.date,
         role,
         kind: e.kind,
         reference: e.reference,
-        debitPaisa: sign > 0 ? d : c,
-        creditPaisa: sign > 0 ? c : d,
+        debitPaisa: shouldSwapDebitCredit ? c : d,
+        creditPaisa: shouldSwapDebitCredit ? d : c,
         discountPaisa: Number((e as { readonly discountPaisa?: number }).discountPaisa || 0),
         paymentMethod: e.paymentMethod || '',
         notes: e.notes || '',
         status: 'Active',
-      });
+        ...(e.settlementId ? { settlementId: e.settlementId } : {}),
+        ...(e.paymentId ? { paymentId: e.paymentId } : {}),
+        ...(e.expenseId ? { expenseId: e.expenseId } : {}),
+      };
+      perRoleEntries.push(mapped);
+      if (includeInCombinedSummary) combinedEntries.push(mapped);
     }
 
-    // Include cancelled Customer rows so Clean Customer View can count/hide them or Owner can toggle Show Voided
+    // Cancelled Customer rows
     if (role === 'Customer' && party.sourceIds.Customer && hasCusLedger) {
       const cancelledRows =
         (
@@ -1023,7 +1096,7 @@ export async function readOwnerPartyCombinedLedger(
             .all<PartyRuleDbRow>()
         )?.results || [];
       for (const cr of cancelledRows) {
-        combinedEntries.push({
+        const mapped: StatementLedgerEntryInput = {
           entryId: String(cr.entry_id || ''),
           date: String(cr.entry_date || ''),
           role: 'Customer',
@@ -1035,9 +1108,117 @@ export async function readOwnerPartyCombinedLedger(
           paymentMethod: String(cr.payment_method || ''),
           notes: String(cr.notes_text || ''),
           status: 'Cancelled',
-        });
+        };
+        perRoleEntries.push(mapped);
+        if (includeInCombinedSummary) combinedEntries.push(mapped);
       }
     }
+
+    // Cancelled Finance rows (Owner / Lender / Borrower)
+    if (
+      (role === 'Owner' || role === 'Lender' || role === 'Borrower') &&
+      party.sourceIds[role] &&
+      hasFinanceTx
+    ) {
+      const cancelledFin =
+        (
+          await db
+            .prepare(`
+              SELECT finance_id, tx_date, tx_type, amount_paisa, payment_method, reference_text, notes_text
+              FROM owner_finance_transactions
+              WHERE person_id = ? AND role_type = ? AND status = 'Cancelled'
+              ORDER BY tx_date ASC, sequence ASC LIMIT 200
+            `)
+            .bind(party.sourceIds[role], role)
+            .all<PartyRuleDbRow>()
+        )?.results || [];
+      for (const cf of cancelledFin) {
+        const amt = Number(cf.amount_paisa || 0);
+        const mapped: StatementLedgerEntryInput = {
+          entryId: String(cf.finance_id || ''),
+          date: String(cf.tx_date || ''),
+          role,
+          kind: String(cf.tx_type || 'Finance'),
+          reference: String(cf.reference_text || cf.finance_id || ''),
+          debitPaisa: role === 'Borrower' ? amt : 0,
+          creditPaisa: role === 'Borrower' ? 0 : amt,
+          paymentMethod: String(cf.payment_method || ''),
+          notes: String(cf.notes_text || ''),
+          status: 'Cancelled',
+        };
+        perRoleEntries.push(mapped);
+        if (includeInCombinedSummary) combinedEntries.push(mapped);
+      }
+    }
+
+    // Cancelled/Reversed Payee rows (0045 voided DueSettlement legs & cancelled expenses)
+    if (role === 'Payee' && party.sourceIds.Payee && hasExp) {
+      const payeeSrcId = party.sourceIds.Payee;
+      if (hasExpPayments) {
+        const revPays =
+          (
+            await db
+              .prepare(
+                hasExpItems
+                  ? `SELECT p.payment_id, p.settlement_id, p.expense_id, p.payment_date, p.method, p.amount_paisa, p.notes_text
+                     FROM owner_expense_payments p
+                     JOIN owner_expenses e ON e.expense_id = p.expense_id
+                     WHERE p.phase = 'DueSettlement' AND p.status = 'Reversed'
+                       AND (e.payee_id = ? OR EXISTS(SELECT 1 FROM owner_expense_items i WHERE i.expense_id = e.expense_id AND i.payee_id = ?))
+                     ORDER BY p.payment_date ASC, p.sequence ASC LIMIT 200`
+                  : `SELECT p.payment_id, p.settlement_id, p.expense_id, p.payment_date, p.method, p.amount_paisa, p.notes_text
+                     FROM owner_expense_payments p
+                     JOIN owner_expenses e ON e.expense_id = p.expense_id
+                     WHERE p.phase = 'DueSettlement' AND p.status = 'Reversed' AND e.payee_id = ?
+                     ORDER BY p.payment_date ASC, p.sequence ASC LIMIT 200`,
+              )
+              .bind(...(hasExpItems ? [payeeSrcId, payeeSrcId] : [payeeSrcId]))
+              .all<PartyRuleDbRow>()
+          )?.results || [];
+        for (const rp of revPays) {
+          const amt = Number(rp.amount_paisa || 0);
+          const mapped: StatementLedgerEntryInput = {
+            entryId: String(rp.payment_id || ''),
+            date: String(rp.payment_date || ''),
+            role: 'Payee',
+            kind: 'Pay Due',
+            reference: String(rp.settlement_id || rp.payment_id || ''),
+            debitPaisa: amt,
+            creditPaisa: 0,
+            paymentMethod: String(rp.method || 'Cash'),
+            notes: String(rp.notes_text || ''),
+            status: 'Cancelled',
+            settlementId: String(rp.settlement_id || '') || undefined,
+            paymentId: String(rp.payment_id || '') || undefined,
+            expenseId: String(rp.expense_id || '') || undefined,
+          };
+          perRoleEntries.push(mapped);
+          if (includeInCombinedSummary) combinedEntries.push(mapped);
+        }
+      }
+    }
+
+    const perRoleStmt = buildCleanPartyStatement({
+      partyName: party.displayName,
+      partyPhone: party.phone,
+      scopeTitleRole: role,
+      openingBalancePaisa: roleOpeningSigned,
+      fromDate,
+      toDate,
+      viewWindow,
+      todayIso,
+      customerCleanView: effectiveCleanView,
+      includeVoided: effectiveIncludeVoided,
+      entries: perRoleEntries,
+    });
+    roleLedgers[role] = {
+      role,
+      openingBalancePaisa: perRoleStmt.broughtForwardPaisa,
+      periodDebitPaisa: perRoleStmt.periodDebitPaisa,
+      periodCreditPaisa: perRoleStmt.periodCreditPaisa,
+      closingBalancePaisa: perRoleStmt.closingBalancePaisa,
+      entries: perRoleStmt.rows,
+    };
   }
 
   const scopeTitleRole =
@@ -1052,8 +1233,8 @@ export async function readOwnerPartyCombinedLedger(
     toDate,
     viewWindow,
     todayIso,
-    customerCleanView,
-    includeVoided,
+    customerCleanView: effectiveCleanView,
+    includeVoided: effectiveIncludeVoided,
     entries: combinedEntries,
   });
 
@@ -1062,8 +1243,9 @@ export async function readOwnerPartyCombinedLedger(
     partyName: party.displayName,
     partyNameBn: party.nameBn || '',
     partyPhone: party.phone || '',
-    roles: party.roles,
-    roleBalances: party.roleBalances,
+    roles: visiblePartyRoles,
+    roleBalances: visibleRoleBalances,
+    roleLedgers,
     summary,
     documentTitleEn: statement.documentTitleEn,
     documentTitleBn: statement.documentTitleBn,

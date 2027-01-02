@@ -93,6 +93,9 @@ export interface OwnerPartyRoleLedgerEntry {
   readonly paymentMethod: string;
   readonly notes: string;
   readonly balancePaisa: number;
+  readonly settlementId?: string;
+  readonly paymentId?: string;
+  readonly expenseId?: string;
 }
 
 export interface OwnerPartyRoleLedgerResult {
@@ -306,9 +309,24 @@ interface ExpensePayeeRow {
   readonly expense_date: string;
   readonly category_name?: string | null;
   readonly amount_paisa?: number | null;
+  readonly paid_paisa?: number | null;
+  readonly due_paisa?: number | null;
   readonly payment_method?: string | null;
   readonly reference_text?: string | null;
   readonly notes_text?: string | null;
+  readonly created_at_ms?: number | null;
+}
+
+interface ExpensePayeePaymentRow {
+  readonly sequence: number;
+  readonly payment_id: string;
+  readonly settlement_id?: string | null;
+  readonly expense_id: string;
+  readonly payment_date: string;
+  readonly method?: string | null;
+  readonly amount_paisa?: number | null;
+  readonly notes_text?: string | null;
+  readonly created_at_ms?: number | null;
 }
 
 const PARTY_ROLE_SET = new Set<string>(PARTY_ROLES);
@@ -1322,9 +1340,10 @@ async function readOwnerPartyRoleLedgerCore(
     };
   }
 
-  // Payee (expense history + gross 0045 Due Expense payable)
+  // Payee (expense history + 0045 Due Expense & Pay Due settlement rows with running payable)
   const hasExp = await hasTable(db, 'owner_expenses');
   const hasExpItems = hasExp && (await hasTable(db, 'owner_expense_items'));
+  const hasExpPayments = hasExp && (await hasTable(db, 'owner_expense_payments'));
   const rows = hasExp
     ? (
         await db
@@ -1332,38 +1351,123 @@ async function readOwnerPartyRoleLedgerCore(
             hasExpItems
               ? `
         SELECT e.sequence, e.expense_id, e.expense_date, e.category_name, e.amount_paisa,
-               e.payment_method, e.reference_text, e.notes_text
+               e.paid_paisa, e.due_paisa, e.payment_method, e.reference_text, e.notes_text, e.created_at_ms
         FROM owner_expenses e
         WHERE e.status='Active'
           AND (
             e.payee_id=?
             OR EXISTS(SELECT 1 FROM owner_expense_items i WHERE i.expense_id=e.expense_id AND i.payee_id=? AND i.status='Active')
           )
-        ORDER BY e.expense_date DESC, e.sequence DESC LIMIT 500
+        ORDER BY e.expense_date ASC, e.sequence ASC LIMIT 500
       `
               : `
         SELECT sequence, expense_id, expense_date, category_name, amount_paisa,
-               payment_method, reference_text, notes_text
+               payment_method, reference_text, notes_text, created_at_ms
         FROM owner_expenses
         WHERE payee_id=? AND status='Active'
-        ORDER BY expense_date DESC, sequence DESC LIMIT 500
+        ORDER BY expense_date ASC, sequence ASC LIMIT 500
       `,
           )
           .bind(...(hasExpItems ? [sourceId, sourceId] : [sourceId]))
           .all<ExpensePayeeRow>()
       )?.results || []
     : [];
-  const entries: OwnerPartyRoleLedgerEntry[] = rows.map((r) => ({
-    entryId: r.expense_id,
-    kind: r.category_name || 'Expense',
-    reference: r.reference_text || r.expense_id,
-    date: r.expense_date,
-    debitPaisa: Number(r.amount_paisa || 0),
-    creditPaisa: 0,
-    paymentMethod: r.payment_method || '',
-    notes: r.notes_text || '',
-    balancePaisa: 0,
-  }));
+
+  const expIds = rows.map((r) => r.expense_id).filter(Boolean);
+  const dueSettlementPayments: ExpensePayeePaymentRow[] = [];
+  const settledSumByExpense = new Map<string, number>();
+  if (hasExpPayments && expIds.length > 0) {
+    for (let i = 0; i < expIds.length; i += 90) {
+      const chunk = expIds.slice(i, i + 90);
+      const payRes = await db
+        .prepare(
+          `SELECT sequence, payment_id, settlement_id, expense_id, payment_date, method, amount_paisa, notes_text, created_at_ms
+           FROM owner_expense_payments
+           WHERE expense_id IN (${chunk.map(() => '?').join(',')})
+             AND phase = 'DueSettlement'
+             AND status = 'Active'
+           ORDER BY payment_date ASC, sequence ASC`,
+        )
+        .bind(...chunk)
+        .all<ExpensePayeePaymentRow>();
+      for (const p of payRes?.results || []) {
+        dueSettlementPayments.push(p);
+        const amt = Number(p.amount_paisa || 0);
+        settledSumByExpense.set(p.expense_id, (settledSumByExpense.get(p.expense_id) || 0) + amt);
+      }
+    }
+  }
+
+  interface PayeeLedgerEvent {
+    readonly date: string;
+    readonly sortMs: number;
+    readonly sortTie: number;
+    readonly entry: Omit<OwnerPartyRoleLedgerEntry, 'balancePaisa'>;
+  }
+  const payeeEvents: PayeeLedgerEvent[] = [];
+
+  for (const r of rows) {
+    const amt = Number(r.amount_paisa || 0);
+    const dueNow = hasExpItems ? Number(r.due_paisa || 0) : 0;
+    const settledLater = settledSumByExpense.get(r.expense_id) || 0;
+    const paidAtCreate = hasExpItems ? Math.max(0, amt - dueNow - settledLater) : amt;
+    const isDueVoucher = hasExpItems && (dueNow > 0 || settledLater > 0);
+    payeeEvents.push({
+      date: r.expense_date,
+      sortMs: Number(r.created_at_ms || 0),
+      sortTie: 0,
+      entry: {
+        entryId: r.expense_id,
+        kind: isDueVoucher ? 'Due Expense' : (r.category_name || 'Expense'),
+        reference: r.reference_text || r.expense_id,
+        date: r.expense_date,
+        debitPaisa: paidAtCreate,
+        creditPaisa: amt,
+        paymentMethod: r.payment_method || '',
+        notes: r.notes_text || '',
+        expenseId: r.expense_id,
+      },
+    });
+  }
+
+  for (const p of dueSettlementPayments) {
+    const amt = Number(p.amount_paisa || 0);
+    payeeEvents.push({
+      date: p.payment_date,
+      sortMs: Number(p.created_at_ms || 0),
+      sortTie: 1,
+      entry: {
+        entryId: p.payment_id,
+        kind: 'Pay Due',
+        reference: p.settlement_id || p.payment_id,
+        date: p.payment_date,
+        debitPaisa: amt,
+        creditPaisa: 0,
+        paymentMethod: p.method || 'Cash',
+        notes: p.notes_text || '',
+        settlementId: p.settlement_id || undefined,
+        paymentId: p.payment_id,
+        expenseId: p.expense_id,
+      },
+    });
+  }
+
+  payeeEvents.sort((a, b) => {
+    const d = a.date.localeCompare(b.date);
+    if (d !== 0) return d;
+    if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+    return a.sortTie - b.sortTie;
+  });
+
+  let runningPayable = 0;
+  const entriesChrono: OwnerPartyRoleLedgerEntry[] = payeeEvents.map((ev) => {
+    runningPayable += ev.entry.creditPaisa - ev.entry.debitPaisa;
+    return {
+      ...ev.entry,
+      balancePaisa: runningPayable,
+    };
+  });
+  const entries = entriesChrono.reverse().slice(0, 500);
   return {
     partyId,
     role: typedRole,

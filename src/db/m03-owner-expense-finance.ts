@@ -88,6 +88,21 @@ export interface OwnerExpenseFinanceWriteOutcome {
   readonly itemStatus?: string;
   readonly expenseId?: string;
   readonly settlementId?: string;
+  readonly payeeId?: string;
+  readonly totalPaid?: number;
+  readonly allocations?: readonly {
+    readonly expenseId: string;
+    readonly paymentIds: readonly string[];
+    readonly paid: number;
+    readonly due: number;
+  }[];
+  readonly paymentId?: string;
+  readonly voidedPaymentIds?: readonly string[];
+  readonly affectedExpenses?: readonly {
+    readonly expenseId: string;
+    readonly paid: number;
+    readonly due: number;
+  }[];
   readonly paid?: number;
   readonly due?: number;
   readonly financeId?: string;
@@ -2200,21 +2215,937 @@ export async function updateOwnerExpense(
     token,
     ownerSubject,
     isStaff,
+    staffSession = null,
     expenseId,
     payload,
   }: {
     readonly token?: unknown;
     readonly ownerSubject?: unknown;
     readonly isStaff?: boolean;
+    readonly staffSession?: unknown;
     readonly expenseId?: unknown;
     readonly payload?: unknown;
   } = {},
 ): Promise<OwnerExpenseFinanceWriteOutcome> {
+  const rec = asRecord(payload);
+  const action = typeof rec.action === 'string' ? rec.action.trim() : '';
+
+  // --- Action A0: Payee Bulk Pay Due (POST /api/owner/expenses/payee-pay-due, Wave 3 SB-W3-03) ---
+  if (action === 'payee-pay-due') {
+    const rawPayeeId = cleanText(rec.payeeId ?? '', 40);
+    const rawPartyId = cleanText(rec.partyId ?? '', 40);
+    const payDate = typeof rec.date === 'string' && DATE_RE.test(rec.date) ? rec.date : dhakaTodayIso();
+    const notes = cleanText(rec.notes ?? rec.note ?? '', 250);
+    const rawOpId =
+      rec.operationId !== undefined && rec.operationId !== null && rec.operationId !== ''
+        ? cleanText(rec.operationId, 64)
+        : '';
+    if (
+      rawPayeeId === null ||
+      rawPartyId === null ||
+      (!rawPayeeId && !rawPartyId) ||
+      notes === null ||
+      rawOpId === null ||
+      (rawOpId && !EXP_OP_RE.test(rawOpId))
+    ) {
+      return { status: 'invalid', message: 'Valid payeeId/partyId, notes, and operationId are required.' };
+    }
+    const rawPayments = Array.isArray(rec.payments)
+      ? rec.payments
+      : rec.amount !== undefined
+        ? [{ method: rec.method ?? rec.paymentMethod ?? 'Cash', bankAccountId: rec.bankAccountId ?? '', amount: rec.amount }]
+        : null;
+    if (!rawPayments || rawPayments.length === 0) {
+      return { status: 'invalid', message: 'At least one positive payment leg is required.' };
+    }
+    const legRes = parseExpensePaymentLegList(rawPayments, -1);
+    if (!legRes.ok) {
+      return {
+        status: legRes.status,
+        ...(legRes.code ? { code: legRes.code } : {}),
+        message: legRes.message,
+      };
+    }
+    const legs = legRes.legs;
+    const payTotalPaisa = legs.reduce((s, l) => s + l.amountPaisa, 0);
+    if (payTotalPaisa <= 0 || payTotalPaisa > 1_000_000_000_000) {
+      return { status: 'invalid', message: 'Bulk settlement amount must be positive.' };
+    }
+
+    const auth = await authContext(scope, token, isStaff);
+    if (!auth) return { status: 'denied' };
+    const [preGate] = await auth.db.batch<D1QueryResultLike>([
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+    const has0045 = await hasExpense0045Schema(auth.db);
+    if (!has0045) {
+      return { status: 'conflict', code: 'MIGRATION_0045_REQUIRED', message: 'Bulk payee due settlement requires Shop D1 migration 0045.' };
+    }
+
+    let payeeId = rawPayeeId;
+    const partyCandidate = isUnifiedPartyId(rawPayeeId) ? rawPayeeId : isUnifiedPartyId(rawPartyId) ? rawPartyId : '';
+    if (partyCandidate) {
+      const resolved = await resolvePartyRoleSourceId(auth.db, { id: partyCandidate, role: 'Payee' });
+      if (resolved.status !== 'ok') {
+        return { status: resolved.status, message: resolved.message };
+      }
+      payeeId = resolved.sourceId;
+    }
+    if (!payeeId || !ID_RE.test(payeeId)) {
+      return { status: 'invalid', message: 'Valid Payee ID is required.' };
+    }
+
+    // Idempotent replay by operationId
+    if (rawOpId) {
+      const priorPay = await auth.db
+        .prepare(`SELECT settlement_id FROM owner_expense_payments WHERE operation_id=? LIMIT 1`)
+        .bind(rawOpId)
+        .first<{ readonly settlement_id?: string }>();
+      if (priorPay?.settlement_id) {
+        const priorRows =
+          (
+            await auth.db
+              .prepare(`SELECT payment_id, expense_id, amount_paisa FROM owner_expense_payments WHERE settlement_id=? ORDER BY sequence ASC`)
+              .bind(priorPay.settlement_id)
+              .all<{ readonly payment_id: string; readonly expense_id: string; readonly amount_paisa: number }>()
+          )?.results || [];
+        const byExp = new Map<string, string[]>();
+        let sumPaisa = 0;
+        for (const pr of priorRows) {
+          sumPaisa += Number(pr.amount_paisa || 0);
+          const list = byExp.get(pr.expense_id) || [];
+          list.push(pr.payment_id);
+          byExp.set(pr.expense_id, list);
+        }
+        const expIds = Array.from(byExp.keys());
+        const expMap = new Map<string, { readonly paid: number; readonly due: number }>();
+        if (expIds.length > 0) {
+          const expRows =
+            (
+              await auth.db
+                .prepare(`SELECT expense_id, paid_paisa, due_paisa, amount_paisa FROM owner_expenses WHERE expense_id IN (${expIds.map(() => '?').join(',')})`)
+                .bind(...expIds)
+                .all<ExpenseDbRow>()
+            )?.results || [];
+          for (const er of expRows) {
+            expMap.set(er.expense_id, {
+              paid: Number(er.paid_paisa ?? er.amount_paisa ?? 0) / 100,
+              due: Number(er.due_paisa ?? 0) / 100,
+            });
+          }
+        }
+        return {
+          status: 'replayed',
+          settlementId: priorPay.settlement_id,
+          payeeId,
+          totalPaid: sumPaisa / 100,
+          allocations: expIds.map((eid) => ({
+            expenseId: eid,
+            paymentIds: byExp.get(eid) || [],
+            paid: expMap.get(eid)?.paid ?? 0,
+            due: expMap.get(eid)?.due ?? 0,
+          })),
+        };
+      }
+    }
+
+    const ownerOrAdmin = await isExpenseActorOwnerOrAdmin(auth, ownerSubject);
+    const lockCheck = await checkPostingLockDate(
+      auth.db,
+      { isStaff: auth.isStaff, ownerSubject, staffSession },
+      payDate,
+      rec,
+    );
+    if (!lockCheck.allowed) {
+      return {
+        status: lockCheck.status === 403 ? 'denied' : 'conflict',
+        code: lockCheck.code,
+        message: lockCheck.message,
+      };
+    }
+    const bdCheck = await checkExpenseStaffBackdate(auth.db, ownerOrAdmin, payDate, dhakaTodayIso());
+    if (!bdCheck.ok) return bdCheck.outcome;
+
+    // Load all active open vouchers (due_paisa > 0) linked to this Payee in FIFO order
+    const openVouchers =
+      (
+        await auth.db
+          .prepare(`
+          SELECT e.expense_id, e.expense_date, e.amount_paisa, e.paid_paisa, e.due_paisa, e.updated_at_ms
+          FROM owner_expenses e
+          WHERE e.status='Active' AND e.due_paisa > 0
+            AND (
+              e.payee_id=?
+              OR EXISTS(SELECT 1 FROM owner_expense_items i WHERE i.expense_id=e.expense_id AND i.payee_id=? AND i.status='Active')
+            )
+          ORDER BY e.expense_date ASC, e.sequence ASC
+          LIMIT 500
+        `)
+          .bind(payeeId, payeeId)
+          .all<ExpenseDbRow>()
+      )?.results || [];
+
+    if (openVouchers.length === 0) {
+      return {
+        status: 'conflict',
+        code: 'EXCEEDS_EXPENSE_DUE',
+        message: 'No open due expenses found for this payee.',
+      };
+    }
+
+    const allocPlan: Array<{ readonly expense: ExpenseDbRow; readonly allocatedPaisa: number }> = [];
+    if (Array.isArray(rec.allocations) && rec.allocations.length > 0) {
+      const byId = new Map<string, ExpenseDbRow>(openVouchers.map((v) => [v.expense_id, v]));
+      const seenExp = new Set<string>();
+      let allocSum = 0;
+      for (const rawAlloc of rec.allocations) {
+        if (!rawAlloc || typeof rawAlloc !== 'object' || Array.isArray(rawAlloc)) {
+          return { status: 'invalid', message: 'Invalid manual allocation entry.' };
+        }
+        const aRec = rawAlloc as Record<string, unknown>;
+        const eid = cleanText(aRec.expenseId ?? '', 40);
+        const amtPaisa = parsePositivePaisa(aRec.amount);
+        if (!eid || !ID_RE.test(eid) || amtPaisa === null || seenExp.has(eid)) {
+          return { status: 'invalid', message: 'Each manual allocation requires a unique expenseId and positive amount.' };
+        }
+        const v = byId.get(eid);
+        if (!v) {
+          return { status: 'conflict', code: 'EXCEEDS_EXPENSE_DUE', message: `Expense ${eid} has no open due for this payee.` };
+        }
+        const vDue = Number(v.due_paisa || 0);
+        if (amtPaisa > vDue) {
+          return {
+            status: 'conflict',
+            code: 'EXCEEDS_EXPENSE_DUE',
+            message: `Allocation for ${eid} exceeds remaining due (${(vDue / 100).toFixed(2)}).`,
+          };
+        }
+        seenExp.add(eid);
+        allocSum += amtPaisa;
+        allocPlan.push({ expense: v, allocatedPaisa: amtPaisa });
+      }
+      if (allocSum !== payTotalPaisa) {
+        return {
+          status: 'invalid',
+          message: 'Sum of manual voucher allocations must equal total payment amount.',
+        };
+      }
+    } else {
+      const totalOpenDue = openVouchers.reduce((s, v) => s + Number(v.due_paisa || 0), 0);
+      if (payTotalPaisa > totalOpenDue) {
+        return {
+          status: 'conflict',
+          code: 'EXCEEDS_EXPENSE_DUE',
+          message: `Payment (${(payTotalPaisa / 100).toFixed(2)}) exceeds total open payee due (${(totalOpenDue / 100).toFixed(2)}).`,
+        };
+      }
+      let rem = payTotalPaisa;
+      for (const v of openVouchers) {
+        if (rem <= 0) break;
+        const take = Math.min(rem, Number(v.due_paisa || 0));
+        if (take > 0) {
+          allocPlan.push({ expense: v, allocatedPaisa: take });
+          rem -= take;
+        }
+      }
+    }
+
+    // Deterministically slice payment legs across allocated vouchers (leg #0 gets raw operation_id per Rule #24A)
+    const allocQueue = allocPlan.map((a) => ({ expenseId: a.expense.expense_id, remaining: a.allocatedPaisa }));
+    const payQueue = legs.map((l) => ({ ...l, remaining: l.amountPaisa }));
+    const slicedLegs: Array<{
+      readonly legIndex: number;
+      readonly expenseId: string;
+      readonly method: string;
+      readonly isCash: boolean;
+      readonly bankAccountId: string;
+      readonly amountPaisa: number;
+      readonly operationId: string | null;
+    }> = [];
+    let ai = 0;
+    let pi = 0;
+    while (ai < allocQueue.length && pi < payQueue.length) {
+      const a = allocQueue[ai];
+      const p = payQueue[pi];
+      const take = Math.min(a.remaining, p.remaining);
+      if (take > 0) {
+        slicedLegs.push({
+          legIndex: slicedLegs.length,
+          expenseId: a.expenseId,
+          method: p.method,
+          isCash: p.isCash,
+          bankAccountId: p.bankAccountId,
+          amountPaisa: take,
+          operationId: slicedLegs.length === 0 ? (rawOpId || null) : null,
+        });
+        a.remaining -= take;
+        p.remaining -= take;
+      }
+      if (a.remaining <= 0) ai += 1;
+      if (p.remaining <= 0) pi += 1;
+    }
+
+    const totalCashPaisa = legs.filter((l) => l.isCash).reduce((s, l) => s + l.amountPaisa, 0);
+    const bankSums = new Map<string, number>();
+    for (const l of legs) {
+      if (!l.isCash) {
+        bankSums.set(l.bankAccountId, (bankSums.get(l.bankAccountId) || 0) + l.amountPaisa);
+      }
+    }
+    const uniqueBankIds = Array.from(bankSums.keys());
+    if (uniqueBankIds.length > 0) {
+      const activeRes = await auth.db
+        .prepare(`SELECT account_id FROM owner_bank_accounts WHERE account_id IN (${uniqueBankIds.map(() => '?').join(',')}) AND status='Active'`)
+        .bind(...uniqueBankIds)
+        .all<{ readonly account_id: string }>();
+      const activeSet = new Set((activeRes?.results || []).map((r) => r.account_id));
+      for (const bid of uniqueBankIds) {
+        if (!activeSet.has(bid)) {
+          return { status: 'conflict', code: 'ACTIVE_BANK_ACCOUNT_REQUIRED', message: 'Selected bank account is inactive or missing.' };
+        }
+      }
+    }
+
+    const requireCashSession = totalCashPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = totalCashPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const has0044Od = hasCashBook ? await hasTableColumn(auth.db, 'owner_cash_book', 'allow_overdraft') : false;
+    let useOverdraft = false;
+    if (totalCashPaisa > 0 && hasCashBook && has0044Od) {
+      const drawer = await readOpenCashDrawerPaisa(auth.db);
+      if (drawer && drawer.drawerPaisa < totalCashPaisa) {
+        if (!ownerOrAdmin) {
+          return { status: 'denied', code: 'OWNER_CASH_INSUFFICIENT_DRAWER', message: 'Insufficient cash drawer funds — staff cannot overdraft cash.' };
+        }
+        if (rec.confirmCashOverdraft !== true && rec.allowCashOverdraft !== true) {
+          return { status: 'conflict', code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED', message: 'Cash drawer balance will go negative. Explicit Owner/Admin confirmation is required.' };
+        }
+        useOverdraft = true;
+      }
+    }
+
+    const maxUpdated = allocPlan.reduce((m, a) => Math.max(m, Number(a.expense.updated_at_ms || 0)), 0);
+    const now = Math.max(Date.now(), maxUpdated + 1);
+    const settlementId = nextOwnerRecordId('EXPS-', now);
+    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+    const hasAudit = await hasTable(auth.db, 'owner_audit_events');
+    const sessionCond =
+      totalCashPaisa > 0 && requireCashSession
+        ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+        : '';
+    const bankActiveCond =
+      uniqueBankIds.length > 0
+        ? `AND (SELECT COUNT(*) FROM owner_bank_accounts WHERE account_id IN (${uniqueBankIds.map(() => '?').join(',')}) AND status='Active') = ${uniqueBankIds.length}`
+        : '';
+    const precondOrClauses = allocPlan
+      .map(() => `(expense_id=? AND status='Active' AND due_paisa >= ? AND updated_at_ms=?)`)
+      .join(' OR ');
+    const precondBinds: unknown[] = [];
+    for (const a of allocPlan) {
+      precondBinds.push(a.expense.expense_id, a.allocatedPaisa, Number(a.expense.updated_at_ms || 0));
+    }
+
+    const stmts: D1PreparedStatementLike[] = [];
+    const firstExpId = allocPlan[0].expense.expense_id;
+    for (let i = 0; i < allocPlan.length; i += 1) {
+      const a = allocPlan[i];
+      if (i === 0) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            UPDATE owner_expenses
+            SET paid_paisa = COALESCE(paid_paisa, amount_paisa) + ?,
+                due_paisa = due_paisa - ?,
+                updated_at_ms = ?
+            WHERE expense_id=? AND status='Active' AND due_paisa >= ? AND updated_at_ms=?
+              AND (SELECT COUNT(*) FROM owner_expenses WHERE ${precondOrClauses}) = ${allocPlan.length}
+              AND ${auth.sql} ${sessionCond} ${bankActiveCond}
+            RETURNING expense_id
+          `)
+            .bind(
+              a.allocatedPaisa,
+              a.allocatedPaisa,
+              now,
+              a.expense.expense_id,
+              a.allocatedPaisa,
+              Number(a.expense.updated_at_ms || 0),
+              ...precondBinds,
+              ...auth.bindings,
+              ...uniqueBankIds,
+            ),
+        );
+      } else {
+        stmts.push(
+          auth.db
+            .prepare(`
+            UPDATE owner_expenses
+            SET paid_paisa = COALESCE(paid_paisa, amount_paisa) + ?,
+                due_paisa = due_paisa - ?,
+                updated_at_ms = ?
+            WHERE expense_id=? AND status='Active' AND due_paisa >= ? AND updated_at_ms=?
+              AND EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND updated_at_ms=?)
+              AND ${auth.sql}
+          `)
+            .bind(
+              a.allocatedPaisa,
+              a.allocatedPaisa,
+              now,
+              a.expense.expense_id,
+              a.allocatedPaisa,
+              Number(a.expense.updated_at_ms || 0),
+              firstExpId,
+              now,
+              ...auth.bindings,
+            ),
+        );
+      }
+    }
+
+    const allExpIds = allocPlan.map((a) => a.expense.expense_id);
+    const allExpGuard = `(SELECT COUNT(*) FROM owner_expenses WHERE expense_id IN (${allExpIds.map(() => '?').join(',')}) AND status='Active' AND updated_at_ms=?) = ${allExpIds.length}`;
+    const allExpGuardBinds: unknown[] = [...allExpIds, now];
+
+    // Update owner_expense_items FIFO per allocated voucher
+    for (const a of allocPlan) {
+      const dueItems =
+        (
+          await auth.db
+            .prepare(`SELECT item_id, due_paisa FROM owner_expense_items WHERE expense_id=? AND status='Active' AND due_paisa > 0 ORDER BY line_number ASC`)
+            .bind(a.expense.expense_id)
+            .all<{ readonly item_id: string; readonly due_paisa: number }>()
+        )?.results || [];
+      let remItem = a.allocatedPaisa;
+      for (const it of dueItems) {
+        if (remItem <= 0) break;
+        const take = Math.min(remItem, Number(it.due_paisa || 0));
+        if (take <= 0) continue;
+        remItem -= take;
+        stmts.push(
+          auth.db
+            .prepare(`
+            UPDATE owner_expense_items
+            SET paid_paisa = paid_paisa + ?, due_paisa = due_paisa - ?, updated_at_ms = ?
+            WHERE item_id=? AND status='Active' AND ${auth.sql} AND ${allExpGuard}
+          `)
+            .bind(take, take, now, it.item_id, ...auth.bindings, ...allExpGuardBinds),
+        );
+      }
+    }
+
+    // Aggregated Cash book entry
+    let sharedCashEntryId = '';
+    if (totalCashPaisa > 0 && hasCashBook) {
+      sharedCashEntryId = nextOwnerRecordId('CSH-PD-', now);
+      const cDesc = `Payee bulk due payment ${settlementId}`;
+      if (has0044Od) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms, allow_overdraft
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${allExpGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(sharedCashEntryId, payDate, settlementId, totalCashPaisa, cDesc, notes, actorId, now, useOverdraft ? 1 : 0, ...auth.bindings, ...allExpGuardBinds),
+        );
+      } else {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_cash_book(
+              entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+              debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+            )
+            SELECT ?, NULL, s.sequence, ?, 'Expense', ?, ?, 0, ?, ?, ?, ?
+            FROM owner_mvp_cash_sessions s
+            WHERE s.status='Open' AND ${auth.sql} AND ${allExpGuard}
+            ORDER BY s.sequence DESC LIMIT 1
+          `)
+            .bind(sharedCashEntryId, payDate, settlementId, totalCashPaisa, cDesc, notes, actorId, now, ...auth.bindings, ...allExpGuardBinds),
+        );
+      }
+    }
+
+    // Per-bank book entry & balance decrement
+    const bankEntryByAccount = new Map<string, string>();
+    let bStep = 0;
+    for (const [bankId, bankPaisa] of bankSums.entries()) {
+      const bankEntryId = nextOwnerRecordId('BKE-PD-', now + bStep);
+      bankEntryByAccount.set(bankId, bankEntryId);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Expense', ?, 0, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${allExpGuard}
+        `)
+          .bind(bankEntryId, bankId, payDate, bankPaisa, settlementId, `Payee bulk due payment ${settlementId}`, notes, actorId, now, ...auth.bindings, ...allExpGuardBinds),
+        auth.db
+          .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa - ?
+          WHERE account_id=? AND status='Active' AND ${auth.sql}
+            AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+          .bind(bankPaisa, bankId, ...auth.bindings, bankEntryId),
+      );
+      bStep += 1;
+    }
+
+    // Insert deterministically sliced owner_expense_payments rows
+    const paymentIdsByExpense = new Map<string, string[]>();
+    for (let i = 0; i < slicedLegs.length; i += 1) {
+      const sl = slicedLegs[i];
+      const paymentId = nextOwnerRecordId('EXPP-', now + i + 20);
+      const list = paymentIdsByExpense.get(sl.expenseId) || [];
+      list.push(paymentId);
+      paymentIdsByExpense.set(sl.expenseId, list);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_expense_payments(
+            payment_id, settlement_id, expense_id, item_id, operation_id, phase, payment_date,
+            method, bank_account_id, amount_paisa, cash_entry_id, bank_entry_id,
+            notes_text, status, actor_id, created_at_ms, reversed_at_ms
+          )
+          SELECT ?, ?, ?, '', ?, 'DueSettlement', ?, ?, ?, ?, ?, ?, ?, 'Active', ?, ?, 0
+          WHERE ${auth.sql} AND ${allExpGuard}
+        `)
+          .bind(
+            paymentId,
+            settlementId,
+            sl.expenseId,
+            sl.operationId,
+            payDate,
+            sl.method,
+            sl.bankAccountId,
+            sl.amountPaisa,
+            sl.isCash ? sharedCashEntryId : '',
+            sl.isCash ? '' : (bankEntryByAccount.get(sl.bankAccountId) || ''),
+            notes,
+            actorId,
+            now,
+            ...auth.bindings,
+            ...allExpGuardBinds,
+          ),
+      );
+    }
+
+    if (hasAudit && useOverdraft) {
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_audit_events(
+            event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+          )
+          SELECT ?, 'expense', 'CASH_OVERDRAFT_CONFIRMED', ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${allExpGuard}
+        `)
+          .bind(
+            nextOwnerRecordId('AUD-EBOD-', now + 60),
+            settlementId,
+            actorId,
+            `Owner cash overdraft confirmed on payee bulk settlement ${settlementId}`,
+            JSON.stringify({ settlementId, payeeId, totalCashPaisa }),
+            now,
+            ...auth.bindings,
+            ...allExpGuardBinds,
+          ),
+      );
+    }
+
+    stmts.push(
+      auth.db
+        .prepare(`SELECT ${auth.sql} AS allowed, EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok`)
+        .bind(...auth.bindings),
+    );
+
+    let results: readonly D1QueryResultLike[];
+    try {
+      results = await auth.db.batch<D1QueryResultLike>(stmts);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (/OWNER_CASH_INSUFFICIENT_DRAWER/.test(msg)) {
+        return has0044Od && ownerOrAdmin
+          ? { status: 'conflict', code: 'CASH_OVERDRAFT_CONFIRM_REQUIRED', message: 'Cash overdraft confirmation required.' }
+          : { status: 'denied', code: 'OWNER_CASH_INSUFFICIENT_DRAWER', message: 'Insufficient cash drawer funds.' };
+      }
+      if (/OWNER_CASH_SESSION_REQUIRED/.test(msg)) {
+        return { status: 'session-required', message: 'Start Day before settling a Cash expense due.' };
+      }
+      throw err;
+    }
+    if (results.some((r) => r?.success !== true)) throw new Error('Payee bulk due payment unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if (!results[0]?.results?.length) {
+      if (totalCashPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before settling a Cash expense due.' };
+      }
+      return { status: 'conflict', message: 'Expense due changed concurrently or bank account is inactive.' };
+    }
+    if (lockCheck.overrideUsed && lockCheck.overrideAudit) {
+      await recordLockDateOverrideAudit(scope, { token, ownerSubject, isStaff: false }, {
+        sourceModule: 'expense',
+        referenceId: settlementId,
+        override: lockCheck.overrideAudit,
+        nowMs: now,
+      });
+    }
+    return {
+      status: 'created',
+      settlementId,
+      payeeId,
+      totalPaid: payTotalPaisa / 100,
+      allocations: allocPlan.map((a) => {
+        const curPaid =
+          a.expense.paid_paisa !== null && a.expense.paid_paisa !== undefined
+            ? Number(a.expense.paid_paisa)
+            : Number(a.expense.amount_paisa);
+        const curDue = Number(a.expense.due_paisa || 0);
+        return {
+          expenseId: a.expense.expense_id,
+          paymentIds: paymentIdsByExpense.get(a.expense.expense_id) || [],
+          paid: (curPaid + a.allocatedPaisa) / 100,
+          due: Math.max(0, curDue - a.allocatedPaisa) / 100,
+        };
+      }),
+    };
+  }
+
+  // --- Action B: Dual-Granularity Void Pay Due (single paymentId OR whole settlementId OR legacy expenseId+settlementId) ---
+  if (action === 'void-pay-due') {
+    const targetPaymentId = cleanText(rec.paymentId ?? '', 40);
+    const reqSettlementId = cleanText(rec.settlementId ?? '', 40);
+    const scopeMode = typeof rec.scope === 'string' ? rec.scope.trim().toLowerCase() : '';
+    const cleanExpId = typeof expenseId === 'string' && ID_RE.test(expenseId) ? expenseId : '';
+    const reason = cleanText(rec.reason ?? 'Void expense due payment', 250);
+    if (
+      targetPaymentId === null ||
+      reqSettlementId === null ||
+      reason === null ||
+      (!targetPaymentId && !reqSettlementId) ||
+      (targetPaymentId && !ID_RE.test(targetPaymentId)) ||
+      (reqSettlementId && !ID_RE.test(reqSettlementId))
+    ) {
+      return { status: 'invalid', message: 'Valid paymentId or settlementId and reason are required.' };
+    }
+
+    const auth = await authContext(scope, token, isStaff);
+    if (!auth) return { status: 'denied' };
+    const [preGate] = await auth.db.batch<D1QueryResultLike>([
+      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
+    ]);
+    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
+
+    const has0045 = await hasExpense0045Schema(auth.db);
+    if (!has0045) return { status: 'not-found' };
+
+    interface VoidLegRow {
+      readonly payment_id: string;
+      readonly settlement_id?: string | null;
+      readonly expense_id: string;
+      readonly payment_date: string;
+      readonly method: string;
+      readonly bank_account_id?: string | null;
+      readonly amount_paisa: number;
+      readonly status: string;
+    }
+
+    let matchedRows: readonly VoidLegRow[] = [];
+    let resolvedSettlementId = reqSettlementId;
+    if (targetPaymentId) {
+      const row = await auth.db
+        .prepare(
+          `SELECT payment_id, settlement_id, expense_id, payment_date, method, bank_account_id, amount_paisa, status
+           FROM owner_expense_payments
+           WHERE payment_id=? AND phase='DueSettlement' LIMIT 1`,
+        )
+        .bind(targetPaymentId)
+        .first<VoidLegRow>();
+      if (!row) return { status: 'not-found', message: 'Due payment leg not found.' };
+      if (row.status !== 'Active') {
+        return { status: 'conflict', code: 'PAY_DUE_ALREADY_VOIDED', message: 'Payment leg is already voided.' };
+      }
+      matchedRows = [row];
+      resolvedSettlementId = String(row.settlement_id || reqSettlementId || '');
+    } else if (scopeMode === 'settlement' || !cleanExpId) {
+      matchedRows =
+        (
+          await auth.db
+            .prepare(
+              `SELECT payment_id, settlement_id, expense_id, payment_date, method, bank_account_id, amount_paisa, status
+               FROM owner_expense_payments
+               WHERE settlement_id=? AND phase='DueSettlement'
+               ORDER BY sequence ASC`,
+            )
+            .bind(reqSettlementId)
+            .all<VoidLegRow>()
+        )?.results || [];
+      if (matchedRows.length === 0) return { status: 'not-found', message: 'Due payment settlement not found.' };
+    } else {
+      matchedRows =
+        (
+          await auth.db
+            .prepare(
+              `SELECT payment_id, settlement_id, expense_id, payment_date, method, bank_account_id, amount_paisa, status
+               FROM owner_expense_payments
+               WHERE expense_id=? AND settlement_id=? AND phase='DueSettlement'
+               ORDER BY sequence ASC`,
+            )
+            .bind(cleanExpId, reqSettlementId)
+            .all<VoidLegRow>()
+        )?.results || [];
+      if (matchedRows.length === 0) return { status: 'not-found', message: 'Due payment settlement not found.' };
+    }
+
+    const activeLegs = matchedRows.filter((l) => l.status === 'Active');
+    if (activeLegs.length === 0) {
+      return { status: 'conflict', code: 'PAY_DUE_ALREADY_VOIDED', message: 'Due payment settlement is already voided.' };
+    }
+
+    // LockDate check on earliest leg payment date (Rule #22A)
+    const earliestDate = activeLegs.reduce(
+      (min, l) => (l.payment_date < min ? l.payment_date : min),
+      activeLegs[0].payment_date,
+    );
+    const lockCheck = await checkPostingLockDate(
+      auth.db,
+      { isStaff: auth.isStaff, ownerSubject, staffSession },
+      earliestDate,
+      rec,
+    );
+    if (!lockCheck.allowed) {
+      return {
+        status: lockCheck.status === 403 ? 'denied' : 'conflict',
+        code: lockCheck.code,
+        message: lockCheck.message,
+      };
+    }
+
+    const restoreByExpense = new Map<string, number>();
+    let cashRevPaisa = 0;
+    const bankRevById = new Map<string, number>();
+    const targetPaymentIds: string[] = [];
+    for (const l of activeLegs) {
+      const a = Number(l.amount_paisa || 0);
+      targetPaymentIds.push(l.payment_id);
+      restoreByExpense.set(l.expense_id, (restoreByExpense.get(l.expense_id) || 0) + a);
+      if (l.method === 'Cash' || !l.bank_account_id) {
+        cashRevPaisa += a;
+      } else {
+        bankRevById.set(l.bank_account_id, (bankRevById.get(l.bank_account_id) || 0) + a);
+      }
+    }
+
+    const affectedExpIds = Array.from(restoreByExpense.keys());
+    const expRows =
+      (
+        await auth.db
+          .prepare(
+            `SELECT expense_id, amount_paisa, paid_paisa, due_paisa, status, updated_at_ms
+             FROM owner_expenses WHERE expense_id IN (${affectedExpIds.map(() => '?').join(',')})`,
+          )
+          .bind(...affectedExpIds)
+          .all<ExpenseDbRow>()
+      )?.results || [];
+    const expById = new Map<string, ExpenseDbRow>(expRows.map((r) => [r.expense_id, r]));
+    for (const eid of affectedExpIds) {
+      const er = expById.get(eid);
+      if (!er || er.status !== 'Active') return { status: 'not-found', message: `Active expense ${eid} not found.` };
+    }
+
+    const requireCashSession = cashRevPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
+    const hasCashBook = cashRevPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
+    const hasAudit = bankRevById.size > 0 ? await hasTable(auth.db, 'owner_audit_events') : false;
+    const maxUpdated = expRows.reduce((m, r) => Math.max(m, Number(r.updated_at_ms || 0)), 0);
+    const now = Math.max(Date.now(), maxUpdated + 1);
+    const today = dhakaTodayIso(now);
+    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
+    const refId = resolvedSettlementId || targetPaymentId || affectedExpIds[0];
+
+    const payPlaceholders = targetPaymentIds.map(() => '?').join(',');
+    const sessionCond =
+      cashRevPaisa > 0 && requireCashSession
+        ? `AND EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`
+        : '';
+    const voidGuard = `(SELECT COUNT(*) FROM owner_expense_payments WHERE payment_id IN (${payPlaceholders}) AND status='Reversed' AND reversed_at_ms=?) = ${targetPaymentIds.length}`;
+    const voidGuardBinds: unknown[] = [...targetPaymentIds, now];
+
+    const stmts: D1PreparedStatementLike[] = [
+      auth.db
+        .prepare(`
+        UPDATE owner_expense_payments
+        SET status='Reversed', reversed_at_ms=?
+        WHERE payment_id IN (${payPlaceholders}) AND status='Active'
+          AND (SELECT COUNT(*) FROM owner_expense_payments WHERE payment_id IN (${payPlaceholders}) AND status='Active') = ${targetPaymentIds.length}
+          AND ${auth.sql} ${sessionCond}
+        RETURNING payment_id
+      `)
+        .bind(now, ...targetPaymentIds, ...targetPaymentIds, ...auth.bindings),
+    ];
+
+    const affectedExpensesSummary: Array<{ readonly expenseId: string; readonly paid: number; readonly due: number }> = [];
+    for (const [eid, restorePaisa] of restoreByExpense.entries()) {
+      const er = expById.get(eid)!;
+      const curPaid =
+        er.paid_paisa !== null && er.paid_paisa !== undefined
+          ? Number(er.paid_paisa)
+          : Number(er.amount_paisa);
+      const newPaid = Math.max(0, curPaid - restorePaisa);
+      const newDue = Number(er.due_paisa || 0) + restorePaisa;
+      affectedExpensesSummary.push({ expenseId: eid, paid: newPaid / 100, due: newDue / 100 });
+
+      stmts.push(
+        auth.db
+          .prepare(`
+          UPDATE owner_expenses
+          SET paid_paisa = MAX(0, COALESCE(paid_paisa, amount_paisa) - ?),
+              due_paisa = due_paisa + ?,
+              updated_at_ms = ?
+          WHERE expense_id=? AND status='Active' AND ${auth.sql} AND ${voidGuard}
+        `)
+          .bind(restorePaisa, restorePaisa, now, eid, ...auth.bindings, ...voidGuardBinds),
+      );
+
+      // Restore item dues LIFO
+      const paidItems =
+        (
+          await auth.db
+            .prepare(`SELECT item_id, paid_paisa FROM owner_expense_items WHERE expense_id=? AND status='Active' AND paid_paisa > 0 ORDER BY line_number DESC`)
+            .bind(eid)
+            .all<{ readonly item_id: string; readonly paid_paisa: number }>()
+        )?.results || [];
+      let rem = restorePaisa;
+      for (const it of paidItems) {
+        if (rem <= 0) break;
+        const take = Math.min(rem, Number(it.paid_paisa || 0));
+        if (take <= 0) continue;
+        rem -= take;
+        stmts.push(
+          auth.db
+            .prepare(`
+            UPDATE owner_expense_items
+            SET paid_paisa = paid_paisa - ?, due_paisa = due_paisa + ?, updated_at_ms = ?
+            WHERE item_id=? AND status='Active' AND ${auth.sql} AND ${voidGuard}
+          `)
+            .bind(take, take, now, it.item_id, ...auth.bindings, ...voidGuardBinds),
+        );
+      }
+    }
+
+    if (cashRevPaisa > 0 && hasCashBook) {
+      const cshId = nextOwnerRecordId('CSH-VP-', now);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_cash_book(
+            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
+            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, NULL, s.sequence, ?, 'Expense Update', ?, 0, ?, ?, ?, ?, ?
+          FROM owner_mvp_cash_sessions s
+          WHERE s.status='Open' AND ${auth.sql} AND ${voidGuard}
+          ORDER BY s.sequence DESC LIMIT 1
+        `)
+          .bind(cshId, today, refId, cashRevPaisa, `Void expense due payment ${refId}`, reason, actorId, now, ...auth.bindings, ...voidGuardBinds),
+      );
+    }
+
+    let bIdx = 0;
+    for (const [bId, bAmt] of bankRevById.entries()) {
+      const bkeId = nextOwnerRecordId('BKE-VP-', now + bIdx);
+      stmts.push(
+        auth.db
+          .prepare(`
+          INSERT INTO owner_bank_book(
+            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
+            reference_text, description_text, notes_text, actor_id, created_at_ms
+          )
+          SELECT ?, ?, ?, 'Expense Update', 0, ?, ?, ?, ?, ?, ?
+          WHERE ${auth.sql} AND ${voidGuard}
+        `)
+          .bind(bkeId, bId, today, bAmt, refId, `Void expense due payment ${refId}`, reason, actorId, now, ...auth.bindings, ...voidGuardBinds),
+        auth.db
+          .prepare(`
+          UPDATE owner_bank_accounts
+          SET current_balance_paisa = current_balance_paisa + ?
+          WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+        `)
+          .bind(bAmt, bId, ...auth.bindings, bkeId),
+      );
+      if (hasAudit) {
+        stmts.push(
+          auth.db
+            .prepare(`
+            INSERT INTO owner_audit_events(
+              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
+            )
+            SELECT ?, 'expense', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
+            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
+              AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
+          `)
+            .bind(
+              nextOwnerRecordId('AUD-EIBR-', now + bIdx + 10),
+              refId,
+              actorId,
+              `Expense due payment void ${refId} reversed into inactive bank ${bId}`,
+              JSON.stringify({ settlementId: resolvedSettlementId, paymentId: targetPaymentId || undefined, bankAccountId: bId }),
+              now,
+              ...auth.bindings,
+              bkeId,
+              bId,
+            ),
+        );
+      }
+      bIdx += 1;
+    }
+
+    stmts.push(
+      auth.db
+        .prepare(`SELECT ${auth.sql} AS allowed, EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok`)
+        .bind(...auth.bindings),
+    );
+    const results = await auth.db.batch<D1QueryResultLike>(stmts);
+    if (results.some((r) => r?.success !== true)) throw new Error('Expense due payment void unavailable');
+    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
+    if (gateRow?.allowed !== 1) return { status: 'denied' };
+    if ((results[0]?.results?.length || 0) !== targetPaymentIds.length) {
+      if (cashRevPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
+        return { status: 'session-required', message: 'Start Day before voiding a Cash due payment.' };
+      }
+      return { status: 'conflict', code: 'PAY_DUE_ALREADY_VOIDED', message: 'Expense due payment could not be voided.' };
+    }
+    if (lockCheck.overrideUsed && lockCheck.overrideAudit) {
+      await recordLockDateOverrideAudit(scope, { token, ownerSubject, isStaff: false }, {
+        sourceModule: 'expense',
+        referenceId: refId,
+        override: lockCheck.overrideAudit,
+        nowMs: now,
+      });
+    }
+    const single = affectedExpensesSummary.length === 1 ? affectedExpensesSummary[0] : null;
+    return {
+      status: 'updated',
+      settlementId: resolvedSettlementId,
+      ...(targetPaymentId ? { paymentId: targetPaymentId } : {}),
+      ...(single ? { expenseId: single.expenseId, paid: single.paid, due: single.due } : {}),
+      voidedPaymentIds: targetPaymentIds,
+      affectedExpenses: affectedExpensesSummary,
+    };
+  }
+
   if (typeof expenseId !== 'string' || !ID_RE.test(expenseId)) {
     return { status: 'invalid', message: 'Invalid expense ID.' };
   }
-  const rec = asRecord(payload);
-  const action = typeof rec.action === 'string' ? rec.action.trim() : '';
 
   // --- Action A: Settle Due Expense (POST /api/owner/expenses/pay-due) ---
   if (action === 'pay-due') {
@@ -2514,191 +3445,6 @@ export async function updateOwnerExpense(
       return { status: 'conflict', message: 'Expense due changed concurrently or bank account is inactive.' };
     }
     return { status: 'created', expenseId, settlementId, paid: newPaid / 100, due: newDue / 100 };
-  }
-
-  // --- Action B: Void Individual Pay Due Settlement (POST /api/owner/expenses/pay-due/void) ---
-  if (action === 'void-pay-due') {
-    const settlementId = cleanText(rec.settlementId ?? '', 40);
-    const reason = cleanText(rec.reason ?? 'Void expense due payment', 250);
-    if (!settlementId || reason === null) {
-      return { status: 'invalid', message: 'Valid settlementId and reason are required.' };
-    }
-    const auth = await authContext(scope, token, isStaff);
-    if (!auth) return { status: 'denied' };
-    const [preGate] = await auth.db.batch<D1QueryResultLike>([
-      auth.db.prepare(`SELECT ${auth.sql} AS allowed`).bind(...auth.bindings),
-    ]);
-    if ((preGate?.results?.[0] as AllowedGateRow | undefined)?.allowed !== 1) return { status: 'denied' };
-
-    const has0045 = await hasExpense0045Schema(auth.db);
-    if (!has0045) return { status: 'not-found' };
-
-    const exp = await auth.db
-      .prepare(`SELECT expense_id, amount_paisa, paid_paisa, due_paisa, status, updated_at_ms FROM owner_expenses WHERE expense_id=? LIMIT 1`)
-      .bind(expenseId)
-      .first<ExpenseDbRow>();
-    if (!exp || exp.status !== 'Active') return { status: 'not-found' };
-
-    const legs = (
-      await auth.db
-        .prepare(`SELECT payment_id, method, bank_account_id, amount_paisa FROM owner_expense_payments WHERE expense_id=? AND settlement_id=? AND phase='DueSettlement' AND status='Active' ORDER BY sequence ASC`)
-        .bind(expenseId, settlementId)
-        .all<{ readonly payment_id: string; readonly method: string; readonly bank_account_id?: string | null; readonly amount_paisa: number }>()
-    )?.results || [];
-    if (legs.length === 0) return { status: 'not-found', message: 'Active due payment settlement not found.' };
-
-    let totalVoidPaisa = 0;
-    let cashRevPaisa = 0;
-    const bankRevById = new Map<string, number>();
-    for (const l of legs) {
-      const a = Number(l.amount_paisa || 0);
-      totalVoidPaisa += a;
-      if (l.method === 'Cash' || !l.bank_account_id) {
-        cashRevPaisa += a;
-      } else {
-        bankRevById.set(l.bank_account_id, (bankRevById.get(l.bank_account_id) || 0) + a);
-      }
-    }
-
-    const requireCashSession = cashRevPaisa > 0 ? await isCashSessionRequired(auth.db) : false;
-    const hasCashBook = cashRevPaisa > 0 ? await hasTable(auth.db, 'owner_cash_book') : false;
-    const hasAudit = bankRevById.size > 0 ? await hasTable(auth.db, 'owner_audit_events') : false;
-    const now = Math.max(Date.now(), Number(exp.updated_at_ms || 0) + 1);
-    const today = dhakaTodayIso(now);
-    const actorId = formatExpenseActorId(auth.isStaff, ownerSubject);
-    const curPaid = exp.paid_paisa !== null && exp.paid_paisa !== undefined ? Number(exp.paid_paisa) : Number(exp.amount_paisa);
-    const newPaid = Math.max(0, curPaid - totalVoidPaisa);
-    const newDue = Number(exp.due_paisa || 0) + totalVoidPaisa;
-
-    const conds: string[] = [`expense_id=?`, `status='Active'`, auth.sql];
-    const condBinds: unknown[] = [expenseId, ...auth.bindings];
-    if (cashRevPaisa > 0 && requireCashSession) {
-      conds.push(`EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open')`);
-    }
-
-    const updGuard = `EXISTS(SELECT 1 FROM owner_expenses WHERE expense_id=? AND updated_at_ms=?)`;
-    const stmts: D1PreparedStatementLike[] = [
-      auth.db
-        .prepare(`
-        UPDATE owner_expenses
-        SET paid_paisa = MAX(0, COALESCE(paid_paisa, amount_paisa) - ?),
-            due_paisa = due_paisa + ?,
-            updated_at_ms = ?
-        WHERE ${conds.join(' AND ')}
-        RETURNING expense_id
-      `)
-        .bind(totalVoidPaisa, totalVoidPaisa, now, ...condBinds),
-      auth.db
-        .prepare(`
-        UPDATE owner_expense_payments
-        SET status='Reversed', reversed_at_ms=?
-        WHERE expense_id=? AND settlement_id=? AND status='Active' AND ${auth.sql} AND ${updGuard}
-      `)
-        .bind(now, expenseId, settlementId, ...auth.bindings, expenseId, now),
-    ];
-
-    // Restore item dues LIFO
-    const paidItems = (
-      await auth.db
-        .prepare(`SELECT item_id, paid_paisa FROM owner_expense_items WHERE expense_id=? AND status='Active' AND paid_paisa > 0 ORDER BY line_number DESC`)
-        .bind(expenseId)
-        .all<{ readonly item_id: string; readonly paid_paisa: number }>()
-    )?.results || [];
-    let rem = totalVoidPaisa;
-    for (const it of paidItems) {
-      if (rem <= 0) break;
-      const take = Math.min(rem, Number(it.paid_paisa || 0));
-      if (take <= 0) continue;
-      rem -= take;
-      stmts.push(
-        auth.db
-          .prepare(`
-          UPDATE owner_expense_items
-          SET paid_paisa = paid_paisa - ?, due_paisa = due_paisa + ?, updated_at_ms = ?
-          WHERE item_id=? AND status='Active' AND ${auth.sql} AND ${updGuard}
-        `)
-          .bind(take, take, now, it.item_id, ...auth.bindings, expenseId, now),
-      );
-    }
-
-    if (cashRevPaisa > 0 && hasCashBook) {
-      const cshId = nextOwnerRecordId('CSH-VP-', now);
-      stmts.push(
-        auth.db
-          .prepare(`
-          INSERT INTO owner_cash_book(
-            entry_id, operation_id, cash_sequence, entry_date, source_module, source_id,
-            debit_paisa, credit_paisa, description_text, notes_text, actor_id, created_at_ms
-          )
-          SELECT ?, NULL, s.sequence, ?, 'Expense Update', ?, 0, ?, ?, ?, ?, ?
-          FROM owner_mvp_cash_sessions s
-          WHERE s.status='Open' AND ${auth.sql} AND ${updGuard}
-          ORDER BY s.sequence DESC LIMIT 1
-        `)
-          .bind(cshId, today, expenseId, cashRevPaisa, `Void expense due payment ${settlementId}`, reason, actorId, now, ...auth.bindings, expenseId, now),
-      );
-    }
-    let bIdx = 0;
-    for (const [bId, bAmt] of bankRevById.entries()) {
-      const bkeId = nextOwnerRecordId('BKE-VP-', now + bIdx);
-      stmts.push(
-        auth.db
-          .prepare(`
-          INSERT INTO owner_bank_book(
-            entry_id, bank_account_id, entry_date, entry_type, debit_paisa, credit_paisa,
-            reference_text, description_text, notes_text, actor_id, created_at_ms
-          )
-          SELECT ?, ?, ?, 'Expense Update', 0, ?, ?, ?, ?, ?, ?
-          WHERE ${auth.sql} AND ${updGuard}
-        `)
-          .bind(bkeId, bId, today, bAmt, expenseId, `Void expense due payment ${settlementId}`, reason, actorId, now, ...auth.bindings, expenseId, now),
-        auth.db
-          .prepare(`
-          UPDATE owner_bank_accounts
-          SET current_balance_paisa = current_balance_paisa + ?
-          WHERE account_id=? AND ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-        `)
-          .bind(bAmt, bId, ...auth.bindings, bkeId),
-      );
-      if (hasAudit) {
-        stmts.push(
-          auth.db
-            .prepare(`
-            INSERT INTO owner_audit_events(
-              event_id, source_module, action, reference_id, actor_id, summary_text, payload_json, created_at_ms
-            )
-            SELECT ?, 'expense', 'HISTORICAL_INACTIVE_BANK_REVERSAL', ?, ?, ?, ?, ?
-            WHERE ${auth.sql} AND EXISTS(SELECT 1 FROM owner_bank_book WHERE entry_id=?)
-              AND EXISTS(SELECT 1 FROM owner_bank_accounts WHERE account_id=? AND status='Inactive')
-          `)
-            .bind(
-              nextOwnerRecordId('AUD-EIBR-', now + bIdx + 10),
-              expenseId,
-              actorId,
-              `Expense due payment void ${settlementId} reversed into inactive bank ${bId}`,
-              JSON.stringify({ expenseId, settlementId, bankAccountId: bId }),
-              now,
-              ...auth.bindings,
-              bkeId,
-              bId,
-            ),
-        );
-      }
-      bIdx += 1;
-    }
-
-    stmts.push(auth.db.prepare(`SELECT ${auth.sql} AS allowed, EXISTS(SELECT 1 FROM owner_mvp_cash_sessions WHERE status='Open') AS session_ok`).bind(...auth.bindings));
-    const results = await auth.db.batch<D1QueryResultLike>(stmts);
-    if (results.some((r) => r?.success !== true)) throw new Error('Expense due payment void unavailable');
-    const gateRow = results[results.length - 1]?.results?.[0] as AllowedGateRow | undefined;
-    if (gateRow?.allowed !== 1) return { status: 'denied' };
-    if (!results[0]?.results?.length) {
-      if (cashRevPaisa > 0 && requireCashSession && gateRow.session_ok === 0) {
-        return { status: 'session-required', message: 'Start Day before voiding a Cash due payment.' };
-      }
-      return { status: 'conflict', message: 'Expense due payment could not be voided.' };
-    }
-    return { status: 'updated', expenseId, settlementId, paid: newPaid / 100, due: newDue / 100 };
   }
 
   // --- Action C: Full Multi-Leg / Multi-Line / Payee / Due Expense Update ---

@@ -13,6 +13,7 @@ import type {
 } from '../types/worker-env.js';
 import { dhakaTodayIso } from '../db/m03-owner-dhaka-date.ts';
 import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
+import { checkShopFeatureEntitlement } from './m14-subscription-guard.ts';
 import {
   archiveOwnerPartyStrict,
   evaluateStaffTimeWindow,
@@ -36,7 +37,12 @@ import {
 } from '../db/m08-party-ledger-rules-engine.ts';
 
 interface PartyRouteCtxLike {
-  readonly scope: { readonly shopDb: { prepare(sql: string): { bind(...args: unknown[]): { first<T = Record<string, unknown>>(): Promise<T | null> } } } };
+  readonly scope: {
+    readonly shopId?: string | null;
+    readonly shopDb: {
+      prepare(sql: string): { bind(...args: unknown[]): { first<T = Record<string, unknown>>(): Promise<T | null> } };
+    };
+  };
   readonly token?: string;
   readonly ownerSubject?: string;
   readonly isStaff?: boolean;
@@ -140,6 +146,30 @@ export function registerOwnerPartyLedgerRulesRoutes(
     return unavailable(c, fallbackErr);
   }
 
+  async function requireUnified7RoleEntitlement(
+    c: HonoRouteContextLike,
+    ctx: PartyRouteCtxLike,
+    body: Record<string, unknown>,
+  ): Promise<Response | null> {
+    if (c.env?.OWNER_PORTAL_ENABLED !== 'true' || !c.env?.CONTROL_DB || !ctx.scope?.shopId) {
+      return null;
+    }
+    const requestedRoles = Array.isArray(body.roles)
+      ? body.roles.filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+      : [];
+    const needsUnified = body.timeline === true || requestedRoles.length > 1;
+    if (!needsUnified) return null;
+    const gate = await checkShopFeatureEntitlement(
+      c.env.CONTROL_DB,
+      ctx.scope.shopId,
+      'parties.unified_7role',
+    );
+    if (!gate.allowed) {
+      return c.json({ success: false, code: gate.code, message: gate.message }, gate.status);
+    }
+    return null;
+  }
+
   // 1. Selectable Multi-Role Combined Ledger (with server-side Staff View-Window B/F rollup)
   app.post('/api/owner/parties/:partyId/combined-ledger', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
@@ -147,15 +177,23 @@ export function registerOwnerPartyLedgerRulesRoutes(
     if (!ctx) return unauth(c);
     if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = (await readJson(c)) || {};
+    const planGate = await requireUnified7RoleEntitlement(c, ctx, body);
+    if (planGate) return planGate;
     const viewWindow = resolveStaffPartiesWindow(ctx, 'view');
+    const allowFinanceRoles =
+      ctx.isStaff !== true || hasStaffModulePermission(ctx.staffSession as never, 'finance', 'view');
+    const includeCancelled =
+      (body.includeCancelled === true || body.includeVoided === true) && ctx.isStaff !== true;
     try {
       const data = await readOwnerPartyCombinedLedger(ctx.scope.shopDb as never, c.req.param('partyId'), {
         roles: Array.isArray(body.roles) ? (body.roles as string[]) : null,
         fromDate: typeof body.fromDate === 'string' ? body.fromDate : '',
         toDate: typeof body.toDate === 'string' ? body.toDate : '',
         viewWindow,
-        customerCleanView: body.customerCleanView !== false,
-        includeVoided: body.includeVoided === true && ctx.isStaff !== true,
+        customerCleanView: includeCancelled ? false : body.customerCleanView !== false,
+        includeVoided: includeCancelled,
+        includeCancelled,
+        allowFinanceRoles,
       });
       return data ? c.json({ success: true, data }, 200) : c.notFound();
     } catch (e) {
@@ -164,14 +202,18 @@ export function registerOwnerPartyLedgerRulesRoutes(
     }
   });
 
-  // 2. Clean Customer / Supplier / Account Statement (Zero "Invoice" label)
+  // 2. Clean Customer / Supplier / Account Statement (Zero "Invoice" label; ALWAYS Active-only per Rule #13A)
   app.post('/api/owner/parties/:partyId/statement', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = (await currentOwnerContext(c)) as PartyRouteCtxLike | null;
     if (!ctx) return unauth(c);
     if (isStaffSessionMissing(ctx)) return staffSessionDenied(c);
     const body = (await readJson(c)) || {};
+    const planGate = await requireUnified7RoleEntitlement(c, ctx, body);
+    if (planGate) return planGate;
     const viewWindow = resolveStaffPartiesWindow(ctx, 'view');
+    const allowFinanceRoles =
+      ctx.isStaff !== true || hasStaffModulePermission(ctx.staffSession as never, 'finance', 'view');
     try {
       const data = await readOwnerPartyCombinedLedger(ctx.scope.shopDb as never, c.req.param('partyId'), {
         roles: Array.isArray(body.roles) ? (body.roles as string[]) : null,
@@ -180,6 +222,8 @@ export function registerOwnerPartyLedgerRulesRoutes(
         viewWindow,
         customerCleanView: true,
         includeVoided: false,
+        includeCancelled: false,
+        allowFinanceRoles,
       });
       return data ? c.json({ success: true, data }, 200) : c.notFound();
     } catch (e) {

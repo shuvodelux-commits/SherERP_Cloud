@@ -40,6 +40,12 @@ interface ExpenseFinanceWriteResult {
   readonly itemStatus?: string;
   readonly expenseId?: string;
   readonly settlementId?: string;
+  readonly payeeId?: string;
+  readonly totalPaid?: number;
+  readonly allocations?: unknown;
+  readonly paymentId?: string;
+  readonly voidedPaymentIds?: readonly string[];
+  readonly affectedExpenses?: unknown;
   readonly paid?: number;
   readonly due?: number;
   readonly roles?: unknown;
@@ -319,6 +325,54 @@ export function registerOwnerExpenseFinanceRoutes(
     }
   });
 
+  async function requireBulkPayeeEntitlement(
+    c: HonoRouteContextLike,
+    ctx: { readonly scope?: { readonly shopId?: string | null } | null },
+  ): Promise<Response | null> {
+    if (c.env?.OWNER_PORTAL_ENABLED !== 'true' || !c.env?.CONTROL_DB || !ctx.scope?.shopId) return null;
+    const gate = await checkShopFeatureEntitlement(c.env.CONTROL_DB, ctx.scope.shopId, 'expenses.bulk_pay_due');
+    if (!gate.allowed) {
+      return c.json({ success: false, code: gate.code, message: gate.message }, gate.status);
+    }
+    return null;
+  }
+
+  app.post('/api/owner/expenses/payee-pay-due', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'expenses', 'add')) {
+      return denied(c, 'STAFF_EXPENSE_PAY_DUE_DENIED', 'Your role does not have permission to settle due expenses.');
+    }
+    const planGate = await requireBulkPayeeEntitlement(c, ctx);
+    if (planGate) return planGate;
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    try {
+      const res = (await updateOwnerExpense(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        staffSession: ctx.staffSession,
+        expenseId: '',
+        payload: { ...body, action: 'payee-pay-due' },
+      })) as ExpenseFinanceWriteResult;
+      return mapRes(
+        c,
+        res,
+        {
+          settlementId: res.settlementId,
+          payeeId: res.payeeId,
+          totalPaid: res.totalPaid,
+          allocations: res.allocations || [],
+        },
+        'Payee bulk due payment unavailable.',
+      );
+    } catch {
+      return unavailable(c, 'Payee bulk due payment unavailable.');
+    }
+  });
+
   app.post('/api/owner/expenses/pay-due/void', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
@@ -328,11 +382,16 @@ export function registerOwnerExpenseFinanceRoutes(
     }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    if (body.paymentId || body.scope === 'settlement' || !body.expenseId) {
+      const planGate = await requireBulkPayeeEntitlement(c, ctx);
+      if (planGate) return planGate;
+    }
     try {
       const res = (await updateOwnerExpense(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         isStaff: ctx.isStaff === true,
+        staffSession: ctx.staffSession,
         expenseId: body.expenseId,
         payload: { ...body, action: 'void-pay-due' },
       })) as ExpenseFinanceWriteResult;
@@ -340,8 +399,11 @@ export function registerOwnerExpenseFinanceRoutes(
         c,
         res,
         {
-          expenseId: res.expenseId,
+          ...(res.expenseId ? { expenseId: res.expenseId } : {}),
           settlementId: res.settlementId,
+          ...(res.paymentId ? { paymentId: res.paymentId } : {}),
+          ...(res.voidedPaymentIds ? { voidedPaymentIds: res.voidedPaymentIds } : {}),
+          ...(res.affectedExpenses ? { affectedExpenses: res.affectedExpenses } : {}),
           ...(res.paid !== undefined ? { paid: res.paid } : {}),
           ...(res.due !== undefined ? { due: res.due } : {}),
         },
@@ -386,13 +448,18 @@ export function registerOwnerExpenseFinanceRoutes(
     }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const updatePayload =
+      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? { ...(body.payload as Record<string, unknown>), action: 'update' }
+        : body.payload;
     try {
       const res = (await updateOwnerExpense(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
         isStaff: ctx.isStaff === true,
+        staffSession: ctx.staffSession,
         expenseId: body.expenseId,
-        payload: body.payload,
+        payload: updatePayload,
       })) as ExpenseFinanceWriteResult;
       return mapRes(
         c,
