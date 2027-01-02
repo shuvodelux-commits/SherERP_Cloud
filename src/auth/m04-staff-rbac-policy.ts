@@ -63,7 +63,7 @@ const MODULE_ALIASES: Readonly<Record<string, readonly string[]>> = Object.freez
   cash: ['cash', 'cashSession', 'finance', 'pos'],
   bank: ['bank', 'finance', 'accounts'],
   expenses: ['expenses', 'expense', 'finance'],
-  finance: ['finance', 'accounts', 'bank'],
+  finance: ['finance'],
   vendors: ['vendors', 'parties'],
   reports: ['reports', 'analytics', 'daybook'],
   daybook: ['daybook', 'reports', 'cash'],
@@ -336,7 +336,8 @@ export function resolveStaffRouteRequirement(
     if (path === '/api/owner/finance/ledger') {
       return { ownerOnly: false, module: 'finance', action: 'view' };
     }
-    if (path.endsWith('/update')) return { ownerOnly: false, module: 'finance', action: 'edit' };
+    if (path.endsWith('/reverse')) return { ownerOnly: false, module: 'finance', action: 'delete' };
+    if (path.endsWith('/update') || path.endsWith('/status')) return { ownerOnly: false, module: 'finance', action: 'edit' };
     return { ownerOnly: false, module: 'finance', action: isRead ? 'view' : 'add' };
   }
 

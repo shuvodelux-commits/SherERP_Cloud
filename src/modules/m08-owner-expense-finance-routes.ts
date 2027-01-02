@@ -8,6 +8,7 @@ import type {
   OwnerRouteInstallerDeps,
 } from '../types/worker-env.js';
 import { hasStaffModulePermission } from '../auth/m04-staff-rbac-policy.ts';
+import { checkShopFeatureEntitlement } from './m14-subscription-guard.ts';
 import {
   readOwnerExpenseSettingsBootstrap,
   readOwnerExpensePayees,
@@ -43,6 +44,7 @@ interface ExpenseFinanceWriteResult {
   readonly due?: number;
   readonly roles?: unknown;
   readonly financeId?: string;
+  readonly excessPaisa?: number;
 }
 
 export function registerOwnerExpenseFinanceRoutes(
@@ -105,7 +107,15 @@ export function registerOwnerExpenseFinanceRoutes(
     if (res.status === 'denied') return denied(c, res.code, res.message);
     if (res.status === 'not-found') return c.json({ success: false, message: res.message || 'Record not found.' }, 404);
     if (res.status === 'session-required' || res.status === 'insufficient-drawer' || res.status === 'conflict') {
-      return c.json({ success: false, code: res.code || res.status, message: res.message || errMsg }, 409);
+      return c.json(
+        {
+          success: false,
+          code: res.code || res.status,
+          ...(res.excessPaisa !== undefined ? { excessPaisa: res.excessPaisa } : {}),
+          message: res.message || errMsg,
+        },
+        409,
+      );
     }
     return unavailable(c, errMsg);
   }
@@ -399,11 +409,50 @@ export function registerOwnerExpenseFinanceRoutes(
     }
   });
 
-  // Finance Module (6)
+  // Finance Module (8: bootstrap, persons CRUD, transactions create/update/reverse, ledger)
+  async function requireFinanceLoansEntitlement(
+    c: HonoRouteContextLike,
+    ctx: { readonly scope?: { readonly shopId?: string | null; readonly shopDb?: unknown } | null },
+    roleType: unknown,
+    financeId?: unknown,
+  ): Promise<Response | null> {
+    if (c.env?.OWNER_PORTAL_ENABLED !== 'true' || !c.env?.CONTROL_DB || !ctx.scope?.shopId) return null;
+    const requestedRole = typeof roleType === 'string' ? roleType.trim() : '';
+    let existingRole = '';
+    if (typeof financeId === 'string' && financeId.trim() && ctx.scope.shopDb) {
+      const db = ctx.scope.shopDb as {
+        prepare(sql: string): { bind(...args: unknown[]): { first<T>(): Promise<T | null> } };
+      };
+      try {
+        const row = await db
+          .prepare('SELECT role_type FROM owner_finance_transactions WHERE finance_id = ? LIMIT 1')
+          .bind(financeId.trim())
+          .first<{ readonly role_type?: string }>();
+        existingRole = String(row?.role_type || '').trim();
+      } catch {
+        existingRole = '';
+      }
+    }
+    const touchesLoan =
+      requestedRole === 'Lender' ||
+      requestedRole === 'Borrower' ||
+      existingRole === 'Lender' ||
+      existingRole === 'Borrower';
+    if (!touchesLoan) return null;
+    const gate = await checkShopFeatureEntitlement(c.env.CONTROL_DB, ctx.scope.shopId, 'finance.loans');
+    if (!gate.allowed) {
+      return c.json({ success: false, code: gate.code, message: gate.message }, gate.status);
+    }
+    return null;
+  }
+
   app.get('/api/owner/finance/bootstrap', protectLogin, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'view')) {
+      return denied(c, 'STAFF_FINANCE_VIEW_DENIED', 'Your role does not have permission to view Finance.');
+    }
     try {
       return c.json({ success: true, data: await readOwnerFinanceBootstrap(ctx.scope.shopDb) });
     } catch {
@@ -415,6 +464,9 @@ export function registerOwnerExpenseFinanceRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'add')) {
+      return denied(c, 'STAFF_FINANCE_ADD_DENIED', 'Your role does not have permission to add Finance people.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -429,6 +481,9 @@ export function registerOwnerExpenseFinanceRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'edit')) {
+      return denied(c, 'STAFF_FINANCE_EDIT_DENIED', 'Your role does not have permission to update Finance people.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -447,6 +502,9 @@ export function registerOwnerExpenseFinanceRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'edit')) {
+      return denied(c, 'STAFF_FINANCE_EDIT_DENIED', 'Your role does not have permission to change Finance person status.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
     try {
@@ -465,13 +523,20 @@ export function registerOwnerExpenseFinanceRoutes(
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'add')) {
+      return denied(c, 'STAFF_FINANCE_ADD_DENIED', 'Your role does not have permission to record Finance transactions.');
+    }
     const body = await readJson(c);
     if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const planGate = await requireFinanceLoansEntitlement(c, ctx, body.roleType);
+    if (planGate) return planGate;
     try {
       const res = (await addOwnerFinanceTransaction(ctx.scope, {
         token: ctx.token,
         ownerSubject: ctx.ownerSubject,
-        payload: body,
+        isStaff: ctx.isStaff === true,
+        staffSession: ctx.staffSession,
+        payload: { ...body, action: 'create' },
       })) as ExpenseFinanceWriteResult;
       return mapRes(c, res, { financeId: res.financeId }, 'Finance transaction save unavailable.');
     } catch {
@@ -479,10 +544,63 @@ export function registerOwnerExpenseFinanceRoutes(
     }
   });
 
+  app.post('/api/owner/finance/transactions/update', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'edit')) {
+      return denied(c, 'STAFF_FINANCE_EDIT_DENIED', 'Your role does not have permission to edit Finance transactions.');
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const planGate = await requireFinanceLoansEntitlement(c, ctx, body.roleType, body.financeId);
+    if (planGate) return planGate;
+    try {
+      const res = (await addOwnerFinanceTransaction(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        staffSession: ctx.staffSession,
+        payload: { ...body, action: 'update' },
+      })) as ExpenseFinanceWriteResult;
+      return mapRes(c, res, { financeId: res.financeId }, 'Finance transaction update unavailable.');
+    } catch {
+      return unavailable(c, 'Finance transaction update unavailable.');
+    }
+  });
+
+  app.post('/api/owner/finance/transactions/reverse', protectLogin, limitBody, async (c) => {
+    if (!enabled(c)) return c.notFound();
+    const ctx = await currentOwnerContext(c);
+    if (!ctx || !ctx.token || !ctx.scope) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'delete')) {
+      return denied(c, 'STAFF_FINANCE_DELETE_DENIED', 'Your role does not have permission to reverse Finance transactions.');
+    }
+    const body = await readJson(c);
+    if (!body) return c.json({ success: false, message: 'Invalid JSON.' }, 400);
+    const planGate = await requireFinanceLoansEntitlement(c, ctx, body.roleType, body.financeId);
+    if (planGate) return planGate;
+    try {
+      const res = (await addOwnerFinanceTransaction(ctx.scope, {
+        token: ctx.token,
+        ownerSubject: ctx.ownerSubject,
+        isStaff: ctx.isStaff === true,
+        staffSession: ctx.staffSession,
+        payload: { ...body, action: 'reverse' },
+      })) as ExpenseFinanceWriteResult;
+      return mapRes(c, res, { financeId: res.financeId, status: 'Cancelled' }, 'Finance transaction reversal unavailable.');
+    } catch {
+      return unavailable(c, 'Finance transaction reversal unavailable.');
+    }
+  });
+
   app.post('/api/owner/finance/ledger', protectLogin, limitBody, async (c) => {
     if (!enabled(c)) return c.notFound();
     const ctx = await currentOwnerContext(c);
     if (!ctx || !ctx.scope?.shopDb) return unauth(c);
+    if (ctx.isStaff === true && !hasStaffModulePermission(ctx.staffSession, 'finance', 'view')) {
+      return denied(c, 'STAFF_FINANCE_VIEW_DENIED', 'Your role does not have permission to view Finance ledger.');
+    }
     const body = await readJson(c);
     try {
       return c.json({ success: true, data: await readOwnerFinanceLedger(ctx.scope.shopDb, body || {}) });
