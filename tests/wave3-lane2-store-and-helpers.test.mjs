@@ -52,12 +52,107 @@ test('W3-U01: normalizePartyCombinedLedgerResponse hydrates 7 ADR-007 roles with
   assert.equal(withCancelled.roleLedgers.Customer?.closingBalancePaisa, 120000);
 });
 
-test('W3-U02 (helper): normalizeFinanceLedgerEntries parses 0046 multi-leg rows, pre-0046 legacy single-leg fallback, canonical tx_type & single-Owner auto-select', () => {
+test('W3-U01b (regression): same-day entries preserve createdAtMs / sequence / stable input order instead of alphabetical ID inversion (EXP-001 before EPAY-001)', () => {
+  // 1. No sequence/createdAtMs -> stable input order keeps EXP-001 before EPAY-001 even though 'EPAY-001' < 'EXP-001'
+  const stableRes = normalizePartyCombinedLedgerResponse({
+    partyId: 'PTY-000011',
+    displayName: 'Same Day Payee',
+    roleLedgers: {
+      Payee: {
+        openingBalancePaisa: 0,
+        entries: [
+          { id: 'EXP-001', date: '2027-01-02', reference: 'EXP-001', type: 'Due Expense', debitPaisa: 0, creditPaisa: 80000, status: 'Active' },
+          { id: 'EPAY-001', date: '2027-01-02', reference: 'EPAY-001', type: 'Pay Due', debitPaisa: 50000, creditPaisa: 0, status: 'Active' },
+        ],
+      },
+    },
+  });
+  const stableRows = stableRes.roleLedgers.Payee?.entries ?? [];
+  assert.deepEqual(
+    stableRows.map((r) => r.id),
+    ['EXP-001', 'EPAY-001'],
+  );
+  assert.deepEqual(
+    stableRows.map((r) => r.runningBalancePaisa),
+    [-80000, -30000],
+  );
+  assert.deepEqual(
+    stableRes.allActivityTimeline.map((r) => r.id),
+    ['EXP-001', 'EPAY-001'],
+  );
+
+  // 2. Explicit sequence orders same-day rows regardless of input order
+  const seqRes = normalizePartyCombinedLedgerResponse({
+    partyId: 'PTY-000012',
+    displayName: 'Sequenced Payee',
+    roleLedgers: {
+      Payee: {
+        openingBalancePaisa: 0,
+        entries: [
+          { id: 'EPAY-001', date: '2027-01-02', sequence: 2, reference: 'EPAY-001', type: 'Pay Due', debitPaisa: 50000, creditPaisa: 0, status: 'Active' },
+          { id: 'EXP-001', date: '2027-01-02', sequence: 1, reference: 'EXP-001', type: 'Due Expense', debitPaisa: 0, creditPaisa: 80000, status: 'Active' },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(
+    seqRes.roleLedgers.Payee?.entries.map((r) => r.id),
+    ['EXP-001', 'EPAY-001'],
+  );
+
+  // 3. Cross-table createdAtMs takes precedence over table-local sequence on the same day
+  const tsRes = normalizePartyCombinedLedgerResponse({
+    partyId: 'PTY-000013',
+    displayName: 'Timestamped Payee',
+    roleLedgers: {
+      Payee: {
+        openingBalancePaisa: 0,
+        entries: [
+          { id: 'EPAY-001', date: '2027-01-02', sequence: 1, created_at_ms: 1798848002000, reference: 'EPAY-001', type: 'Pay Due', debitPaisa: 50000, creditPaisa: 0, status: 'Active' },
+          { id: 'EXP-001', date: '2027-01-02', sequence: 9, created_at_ms: 1798848001000, reference: 'EXP-001', type: 'Due Expense', debitPaisa: 0, creditPaisa: 80000, status: 'Active' },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(
+    tsRes.roleLedgers.Payee?.entries.map((r) => r.id),
+    ['EXP-001', 'EPAY-001'],
+  );
+
+  // 4. buildPartyStatementModel preserves same-day chronological running balances
+  const stmt = buildPartyStatementModel({
+    shopName: 'HisabIQ Demo Shop',
+    partyId: 'PTY-000013',
+    partyName: 'Timestamped Payee',
+    role: 'Payee',
+    language: 'en',
+    fromDate: '2027-01-02',
+    toDate: '2027-01-02',
+    openingBalanceBeforeAllPaisa: 0,
+    entries: tsRes.roleLedgers.Payee?.entries ?? [],
+  });
+  assert.deepEqual(
+    stmt.rows.map((r) => ({ id: r.id, running: r.runningBalancePaisa })),
+    [
+      { id: 'EXP-001', running: -80000 },
+      { id: 'EPAY-001', running: -30000 },
+    ],
+  );
+});
+
+test('W3-U02 (helper): normalizeFinanceLedgerEntries parses 0046 multi-leg rows, pre-0046 legacy fallback, UI FinanceTransactionType aliases & single-Owner auto-select', () => {
   assert.equal(FINANCE_TRANSACTION_SPECS.length, 9);
   assert.equal(resolveCanonicalFinanceTxSpec('Capital')?.canonicalType, 'Owner Investment');
   assert.equal(resolveCanonicalFinanceTxSpec('Owner Drawing')?.canonicalType, 'Owner Withdrawal');
   assert.equal(resolveCanonicalFinanceTxSpec('Loan Taken')?.canonicalType, 'Loan Received');
   assert.equal(resolveCanonicalFinanceTxSpec('Loan Given')?.canonicalType, 'Borrower Loan');
+  // Existing UI FinanceTransactionType aliases
+  assert.equal(resolveCanonicalFinanceTxSpec('Owner Credit')?.canonicalType, 'Owner Investment');
+  assert.equal(resolveCanonicalFinanceTxSpec('Owner Debit')?.canonicalType, 'Owner Withdrawal');
+  assert.equal(resolveCanonicalFinanceTxSpec('Lender Credit')?.canonicalType, 'Loan Received');
+  assert.equal(resolveCanonicalFinanceTxSpec('Lender Debit')?.canonicalType, 'Loan Repayment');
+  assert.equal(resolveCanonicalFinanceTxSpec('Borrower Debit')?.canonicalType, 'Borrower Loan');
+  assert.equal(resolveCanonicalFinanceTxSpec('Borrower Credit')?.canonicalType, 'Borrower Repayment');
   assert.equal(isHistoricalOpeningFinanceType('Opening Owner Capital'), true);
   assert.equal(isHistoricalOpeningFinanceType('Owner Investment'), false);
 
@@ -106,7 +201,7 @@ test('W3-U02 (helper): normalizeFinanceLedgerEntries parses 0046 multi-leg rows,
   );
 });
 
-test('W3-U04: allocatePayeeBulkPayDue & slicePayeeBulkPaymentsDeterministically enforce exact FIFO, manual override, and leg #0-only operationId', () => {
+test('W3-U04: allocatePayeeBulkPayDue & slicePayeeBulkPaymentsDeterministically enforce exact FIFO, manual override, leg #0-only operationId, and RangeError on payment/allocation mismatch', () => {
   const vouchers = [
     { expenseId: 'EXP-003', date: '2027-01-03', duePaisa: 300000 },
     { expenseId: 'EXP-001', date: '2027-01-01', duePaisa: 200000 },
@@ -148,6 +243,38 @@ test('W3-U04: allocatePayeeBulkPayDue & slicePayeeBulkPaymentsDeterministically 
   assert.equal(
     legs.reduce((sum, l) => sum + l.amountPaisa, 0),
     500000,
+  );
+
+  // Strict mismatch guard: underpaid or overpaid payment total MUST throw RangeError (never silently truncate)
+  assert.throws(
+    () =>
+      slicePayeeBulkPaymentsDeterministically(
+        fifo.allocations,
+        [{ method: 'Cash', amountPaisa: 400000 }],
+        'op-mismatch-under',
+      ),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      slicePayeeBulkPaymentsDeterministically(
+        fifo.allocations,
+        [{ method: 'Cash', amountPaisa: 600000 }],
+        'op-mismatch-over',
+      ),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      slicePayeeBulkPaymentsDeterministically(
+        fifo.allocations,
+        [
+          { method: 'Cash', amountPaisa: -100 },
+          { method: 'Bank', bankAccountId: 'BNK-1', amountPaisa: 500100 },
+        ],
+        'op-negative',
+      ),
+    RangeError,
   );
 });
 

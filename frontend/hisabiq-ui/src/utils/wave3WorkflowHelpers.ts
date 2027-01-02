@@ -1,9 +1,9 @@
 /**
- * Wave 3 Pure Workflow Helpers (Lane 2)
- * - Canonical Finance tx_type mapping (FINANCE_TRANSACTION_SPECS)
- * - Unified 7-Role Party Combined Ledger normalizer (ADR-007 zero cross-role netting)
+ * Wave 3 Pure Workflow Helpers (SB-W3-04a / Lane 2)
+ * - Canonical Finance tx_type mapping (FINANCE_TRANSACTION_SPECS + legacy UI FinanceTransactionType aliases)
+ * - Unified 7-Role Party Combined Ledger normalizer (ADR-007 zero cross-role netting, chronological intraday sorting)
  * - Finance Ledger hydration normalizer (0046 multi-leg + pre-0046 single-leg fallback)
- * - Payee Bulk Pay Due FIFO / manual integer-paisa allocator & deterministic leg slicer
+ * - Payee Bulk Pay Due FIFO / manual integer-paisa allocator & strict deterministic leg slicer
  * - Party Statement model builder & A4 / 58mm / 80mm thermal formatters (EN & BN)
  * - Single-Owner auto-selector (Rule #7A)
  *
@@ -60,6 +60,13 @@ FINANCE_SPEC_LOOKUP.set('owner capital', FINANCE_TRANSACTION_SPECS[0]!);
 FINANCE_SPEC_LOOKUP.set('capital injection', FINANCE_TRANSACTION_SPECS[0]!);
 FINANCE_SPEC_LOOKUP.set('drawing', FINANCE_TRANSACTION_SPECS[1]!);
 FINANCE_SPEC_LOOKUP.set('loan repayment', FINANCE_TRANSACTION_SPECS[3]!);
+// Existing HisabIQ UI FinanceTransactionType aliases (data/financeAccounts.ts)
+FINANCE_SPEC_LOOKUP.set('owner credit', FINANCE_TRANSACTION_SPECS[0]!);
+FINANCE_SPEC_LOOKUP.set('owner debit', FINANCE_TRANSACTION_SPECS[1]!);
+FINANCE_SPEC_LOOKUP.set('lender credit', FINANCE_TRANSACTION_SPECS[2]!);
+FINANCE_SPEC_LOOKUP.set('lender debit', FINANCE_TRANSACTION_SPECS[3]!);
+FINANCE_SPEC_LOOKUP.set('borrower debit', FINANCE_TRANSACTION_SPECS[4]!);
+FINANCE_SPEC_LOOKUP.set('borrower credit', FINANCE_TRANSACTION_SPECS[5]!);
 
 export function resolveCanonicalFinanceTxSpec(inputType: string): FinanceTransactionSpec | null {
   const key = String(inputType || '').trim().toLowerCase();
@@ -247,6 +254,8 @@ export interface NormalizedPartyLedgerEntry {
   readonly runningBalancePaisa: number;
   readonly status: 'Active' | 'Cancelled';
   readonly isCancelled: boolean;
+  readonly sequence?: number;
+  readonly createdAtMs?: number;
   readonly settlementId?: string;
   readonly paymentId?: string;
   readonly expenseId?: string;
@@ -281,6 +290,77 @@ function isEntryCancelled(rawStatus: unknown): boolean {
   return s === 'cancelled' || s === 'reversed' || s === 'voided' || s === 'deleted';
 }
 
+function parseOptionalOrderNumber(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * Strictly transitive chronological sorter for ledger entries:
+ * 1. Date (`YYYY-MM-DD`) ascending.
+ * 2. Within the same date, orders by `createdAtMs` (if all entries on that date provide it),
+ *    then by `sequence` (if all entries on that date provide it), and finally preserves
+ *    stable original input order (never alphabetical ID tie-breaking that would invert
+ *    e.g. `EPAY-001` before `EXP-001`).
+ */
+function sortChronologicallyStable<T>(
+  items: readonly T[],
+  metaOf: (item: T) => { readonly date: string; readonly sequence?: number; readonly createdAtMs?: number },
+): T[] {
+  interface IndexedItem {
+    readonly item: T;
+    readonly index: number;
+    readonly date: string;
+    readonly sequence?: number;
+    readonly createdAtMs?: number;
+  }
+
+  const buckets = new Map<string, IndexedItem[]>();
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]!;
+    const meta = metaOf(item);
+    const date = meta.date;
+    let bucket = buckets.get(date);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(date, bucket);
+    }
+    bucket.push({
+      item,
+      index,
+      date,
+      sequence: meta.sequence,
+      createdAtMs: meta.createdAtMs,
+    });
+  }
+
+  const sortedDates = [...buckets.keys()].sort((a, b) => a.localeCompare(b));
+  const ordered: T[] = [];
+
+  for (const date of sortedDates) {
+    const bucket = buckets.get(date)!;
+    const allHaveCreatedAt = bucket.every((entry) => entry.createdAtMs !== undefined);
+    const allHaveSequence = bucket.every((entry) => entry.sequence !== undefined);
+
+    bucket.sort((a, b) => {
+      if (allHaveCreatedAt && a.createdAtMs !== b.createdAtMs) {
+        return a.createdAtMs! - b.createdAtMs!;
+      }
+      if (allHaveSequence && a.sequence !== b.sequence) {
+        return a.sequence! - b.sequence!;
+      }
+      return a.index - b.index;
+    });
+
+    for (const entry of bucket) {
+      ordered.push(entry.item);
+    }
+  }
+
+  return ordered;
+}
+
 export function normalizePartyCombinedLedgerResponse(
   rawResponse: unknown,
   options: { readonly includeCancelled?: boolean } = {},
@@ -311,12 +391,11 @@ export function normalizePartyCombinedLedgerResponse(
         : toPaisa(bucket.openingBalance ?? 0);
 
     const rawEntries = Array.isArray(bucket.entries) ? (bucket.entries as Record<string, unknown>[]) : [];
-    const sorted = [...rawEntries].sort((a, b) => {
-      const da = String(a.date ?? a.txDate ?? '').slice(0, 10);
-      const db = String(b.date ?? b.txDate ?? '').slice(0, 10);
-      if (da !== db) return da.localeCompare(db);
-      return String(a.id ?? a.reference ?? '').localeCompare(String(b.id ?? b.reference ?? ''));
-    });
+    const sorted = sortChronologicallyStable(rawEntries, (item) => ({
+      date: String(item.date ?? item.txDate ?? '').slice(0, 10),
+      sequence: parseOptionalOrderNumber(item.sequence ?? item.seq),
+      createdAtMs: parseOptionalOrderNumber(item.createdAtMs ?? item.created_at_ms),
+    }));
 
     let running = openingBalancePaisa;
     let periodDebitPaisa = 0;
@@ -338,6 +417,9 @@ export function normalizePartyCombinedLedgerResponse(
         running += effectiveDelta;
       }
 
+      const sequence = parseOptionalOrderNumber(item.sequence ?? item.seq);
+      const createdAtMs = parseOptionalOrderNumber(item.createdAtMs ?? item.created_at_ms);
+
       const entry: NormalizedPartyLedgerEntry = {
         id: String(item.id ?? item.entryId ?? `${role}-${normalizedEntries.length + 1}`),
         role,
@@ -345,12 +427,14 @@ export function normalizePartyCombinedLedgerResponse(
         reference: String(item.reference ?? item.ref ?? '').trim(),
         type: String(item.type ?? item.txType ?? '').trim(),
         details: String(item.details ?? item.description ?? item.notes ?? '').trim(),
-        debitPaisa: cancelled ? debitPaisa : debitPaisa,
-        creditPaisa: cancelled ? creditPaisa : creditPaisa,
+        debitPaisa,
+        creditPaisa,
         deltaPaisa: effectiveDelta,
         runningBalancePaisa: running,
         status: cancelled ? 'Cancelled' : 'Active',
         isCancelled: cancelled,
+        ...(sequence !== undefined ? { sequence } : {}),
+        ...(createdAtMs !== undefined ? { createdAtMs } : {}),
         settlementId: String(item.settlementId ?? item.settlement_id ?? '').trim() || undefined,
         paymentId: String(item.paymentId ?? item.payment_id ?? '').trim() || undefined,
         expenseId: String(item.expenseId ?? item.expense_id ?? '').trim() || undefined,
@@ -369,10 +453,11 @@ export function normalizePartyCombinedLedgerResponse(
     };
   }
 
-  allTimeline.sort((a, b) => {
-    if (a.date !== b.date) return a.date.localeCompare(b.date);
-    return a.id.localeCompare(b.id);
-  });
+  const orderedTimeline = sortChronologicallyStable(allTimeline, (entry) => ({
+    date: entry.date,
+    sequence: entry.sequence,
+    createdAtMs: entry.createdAtMs,
+  }));
 
   const activeRoles = CANONICAL_PARTY_ROLES.filter((r) => roleSet.has(r));
 
@@ -381,7 +466,7 @@ export function normalizePartyCombinedLedgerResponse(
     displayName,
     activeRoles,
     roleLedgers,
-    allActivityTimeline: allTimeline,
+    allActivityTimeline: orderedTimeline,
   };
 }
 
@@ -478,7 +563,8 @@ export interface SlicedPayeeBulkLeg {
 
 /**
  * Deterministically slices multi-leg payments across allocated vouchers (Rule #24A).
- * Guarantees sum(sliced legs) === sum(allocations) and attaches raw operationId ONLY on leg #0.
+ * Throws a RangeError if any amount is negative or if sum(payments) !== sum(allocations)
+ * (never silently truncates money). Attaches raw operationId ONLY on leg #0.
  */
 export function slicePayeeBulkPaymentsDeterministically(
   allocations: readonly PayeeBulkAllocationRow[],
@@ -486,16 +572,42 @@ export function slicePayeeBulkPaymentsDeterministically(
   operationId: string,
 ): SlicedPayeeBulkLeg[] {
   const cleanOpId = String(operationId || '').trim() || null;
-  const allocQueue = allocations
-    .filter((a) => a.allocatedPaisa > 0)
-    .map((a) => ({ expenseId: a.expenseId, remaining: Math.round(a.allocatedPaisa) }));
-  const payQueue = payments
-    .filter((p) => Math.round(Number(p.amountPaisa) || 0) > 0)
-    .map((p) => ({
-      method: String(p.method || 'Cash').trim() || 'Cash',
-      bankAccountId: String(p.bankAccountId || '').trim(),
-      remaining: Math.round(Number(p.amountPaisa) || 0),
-    }));
+
+  const allocQueue: Array<{ expenseId: string; remaining: number }> = [];
+  let totalAllocatedPaisa = 0;
+  for (const a of allocations) {
+    const amt = Math.round(Number(a.allocatedPaisa) || 0);
+    if (amt < 0) {
+      throw new RangeError(`Payee bulk allocation for ${a.expenseId} cannot be negative (${amt} paisa).`);
+    }
+    if (amt > 0) {
+      allocQueue.push({ expenseId: a.expenseId, remaining: amt });
+      totalAllocatedPaisa += amt;
+    }
+  }
+
+  const payQueue: Array<{ method: string; bankAccountId: string; remaining: number }> = [];
+  let totalPaymentsPaisa = 0;
+  for (const p of payments) {
+    const amt = Math.round(Number(p.amountPaisa) || 0);
+    if (amt < 0) {
+      throw new RangeError(`Payee bulk payment leg (${p.method}) cannot be negative (${amt} paisa).`);
+    }
+    if (amt > 0) {
+      payQueue.push({
+        method: String(p.method || 'Cash').trim() || 'Cash',
+        bankAccountId: String(p.bankAccountId || '').trim(),
+        remaining: amt,
+      });
+      totalPaymentsPaisa += amt;
+    }
+  }
+
+  if (totalPaymentsPaisa !== totalAllocatedPaisa) {
+    throw new RangeError(
+      `Payee bulk payment total (${totalPaymentsPaisa} paisa) must equal allocated voucher total (${totalAllocatedPaisa} paisa).`,
+    );
+  }
 
   const legs: SlicedPayeeBulkLeg[] = [];
   let ai = 0;
@@ -554,9 +666,14 @@ export function buildPartyStatementModel(params: {
   const from = String(params.fromDate || '').slice(0, 10);
   const to = String(params.toDate || '').slice(0, 10);
 
-  const activeSorted = [...params.entries]
-    .filter((e) => !e.isCancelled && e.status === 'Active' && e.role === params.role)
-    .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : a.id.localeCompare(b.id)));
+  const activeFiltered = params.entries.filter(
+    (e) => !e.isCancelled && e.status === 'Active' && e.role === params.role,
+  );
+  const activeSorted = sortChronologicallyStable(activeFiltered, (e) => ({
+    date: e.date,
+    sequence: e.sequence,
+    createdAtMs: e.createdAtMs,
+  }));
 
   let openingBalancePaisa = Math.round(Number(params.openingBalanceBeforeAllPaisa) || 0);
   let periodDebitPaisa = 0;
