@@ -74,6 +74,7 @@ const UPGRADE_SENTINEL_TABLES: readonly string[] = [
   'owner_cash_bank_transfers',
   'owner_expense_items',
   'owner_expense_payments',
+  'owner_finance_payments',
 ];
 
 /**
