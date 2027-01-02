@@ -1,6 +1,6 @@
--- M03/M08 Wave 3 0046: Additive Multi-Leg Finance Payments, Idempotency & Reversal Tracking.
--- Strictly additive (0018 untouched; owner_finance_transactions.status stays in ('Active','Cancelled')
--- and payment_method stays in ('Cash','Bank')).
+-- M03/M08 Wave 3 0046: Additive Multi-Leg Finance Payments, Operation Idempotency & Reversal Audit
+-- Strictly additive (0018 untouched; owner_finance_transactions.status stays in ('Active','Cancelled');
+-- owner_finance_transactions.payment_method stays in ('Cash','Bank')).
 ALTER TABLE owner_finance_transactions
   ADD COLUMN operation_id TEXT CHECK(operation_id IS NULL OR length(operation_id) BETWEEN 8 AND 64);
 -- next statement
